@@ -28,6 +28,7 @@ from jiuwenswarm.runtime.session.model import (
     SessionLifecycleContext,
 )
 from jiuwenswarm.server.ipc.protocol import (
+    IpcError,
     KIND_CANCEL,
     KIND_DELIVERY_ACK,
     KIND_GATEWAY_ATTACH,
@@ -62,6 +63,65 @@ logger = logging.getLogger(__name__)
 
 _MAX_QUEUED_REQUESTS = 32
 _DRAIN_TIMEOUT = 5.0
+_COMPLETION_REPLY_LIMIT = 2048
+_COMPLETION_REPLY_TIMEOUT = 5.0
+
+
+class _CompletionReplySender:
+    """Bound completion replies without blocking the session's receive loop."""
+
+    def __init__(self, conn: IpcConnection, generation: int) -> None:
+        self.conn = conn
+        self.generation = generation
+        self.failure: asyncio.Future[IpcError] = asyncio.get_running_loop().create_future()
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._ready = asyncio.Event()
+        self._closing = False
+        self._task = asyncio.create_task(self._run(), name="runtime-completion-replies")
+
+    def enqueue(self, frame: dict[str, Any]) -> None:
+        if self._closing:
+            raise IpcError("completion reply sender is closing")
+        if self.failure.done():
+            raise self.failure.result()
+        dispatch_id = str(frame.get("dispatch_id") or "")
+        if dispatch_id in self._pending:
+            return
+        # Include the in-flight write in the bound and coalesce its retries.
+        if len(self._pending) >= _COMPLETION_REPLY_LIMIT:
+            raise IpcError("completion reply backlog exceeded")
+        self._pending[dispatch_id] = frame
+        self._ready.set()
+
+    async def _run(self) -> None:
+        try:
+            while True:
+                await self._ready.wait()
+                while self._pending:
+                    dispatch_id = next(iter(self._pending))
+                    async with asyncio.timeout(_COMPLETION_REPLY_TIMEOUT):
+                        await self.conn.send(self._pending[dispatch_id])
+                    self._pending.pop(dispatch_id)
+                self._ready.clear()
+                if self._closing:
+                    return
+        except TimeoutError:
+            self.failure.set_result(IpcError("completion reply send timed out"))
+        except Exception as exc:  # noqa: BLE001 - retire this IPC session on write failure
+            self.failure.set_result(IpcError(f"completion reply send failed: {exc}"))
+
+    async def close(self, *, flush: bool = False, timeout: float = _COMPLETION_REPLY_TIMEOUT) -> None:
+        self._closing = True
+        try:
+            if flush:
+                # Cancelling a native pipe write closes the pipe. Give a normal
+                # shutdown time to finish replies before it sends shutdown.done.
+                self._ready.set()
+                await asyncio.wait({self._task}, timeout=max(0.0, min(timeout, _COMPLETION_REPLY_TIMEOUT)))
+        finally:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._pending.clear()
 
 
 class WorkerDispatcher:
@@ -84,6 +144,26 @@ class WorkerDispatcher:
         self._draining = False
         self._failure = ""
         self._startup_priorities: dict[str, tuple[Any, Any, object]] = {}
+        self._completion_reply_sender: _CompletionReplySender | None = None
+
+    def completion_replies(self, conn: IpcConnection) -> _CompletionReplySender:
+        """Return the bounded reply sender owned by the current IPC session."""
+        sender = self._completion_reply_sender
+        generation = self._bridge.holder.generation
+        if sender is None:
+            sender = self._completion_reply_sender = _CompletionReplySender(conn, generation)
+        elif sender.conn is not conn or sender.generation != generation:
+            raise IpcError("previous completion reply sender is still attached")
+        return sender
+
+    async def retire_completion_replies(
+        self, generation: int | None = None, *, flush: bool = False, timeout: float = _COMPLETION_REPLY_TIMEOUT,
+    ) -> None:
+        """Drop transport replies without cancelling accepted Runtime work."""
+        sender = self._completion_reply_sender
+        if sender is not None and (generation is None or sender.generation == generation):
+            self._completion_reply_sender = None
+            await sender.close(flush=flush, timeout=timeout)
 
     async def bind_runtime(self, runtime: Any) -> None:
         """Publish the Runtime before it reports ``AGENT_READY``."""
@@ -188,9 +268,11 @@ class WorkerDispatcher:
                     self._bridge.events.finish(record.dispatch_id)
                 # Repeated receipts remain valid after the journal was pruned.
                 # Front can forget its retry only once this response arrives.
-                await conn.send({"kind": KIND_REQUEST_DONE_ACK, "dispatch_id": message.get("dispatch_id"),
-                                 "generation": generation, "worker_instance": self._bridge.events.instance,
-                                 "acknowledged": True})
+                self.completion_replies(conn).enqueue({
+                    "kind": KIND_REQUEST_DONE_ACK, "dispatch_id": message.get("dispatch_id"),
+                    "generation": generation, "worker_instance": self._bridge.events.instance,
+                    "acknowledged": True,
+                })
             return True
         if kind == KIND_STREAM_RETENTION:
             retained = message.get("dispatch_ids")
@@ -355,6 +437,7 @@ class WorkerDispatcher:
     async def retire_generation(self, generation: int) -> None:
         """Invalidate transport delivery waiters, retaining accepted execution."""
         self._bridge.detach(generation)
+        await self.retire_completion_replies(generation)
 
     async def drain(self, *, timeout: float = _DRAIN_TIMEOUT) -> bool:
         """Stop new work and cancel active dispatch.
@@ -362,6 +445,7 @@ class WorkerDispatcher:
         Return False when a task is still running after ``timeout``. The caller
         must not shut the Runtime down while that task can still use it.
         """
+        deadline = asyncio.get_running_loop().time() + timeout
         async with self._state_lock:
             self._draining = True
             self.shutdown_requested = True
@@ -373,9 +457,11 @@ class WorkerDispatcher:
             tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
+        await self.retire_completion_replies(flush=True, timeout=timeout)
         if not tasks:
             return True
-        done, pending = await asyncio.wait(set(tasks), timeout=timeout)
+        remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+        done, pending = await asyncio.wait(set(tasks), timeout=remaining)
         for task in pending:
             logger.warning("[Worker] dispatch still running after shutdown timeout")
         for task in done:

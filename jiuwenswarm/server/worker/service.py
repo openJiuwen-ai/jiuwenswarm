@@ -546,12 +546,26 @@ async def _send_hello(
 
 
 async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bool:
-    arm_stall_dump()
-    try:
+    async def receive() -> bool:
         while True:
             message = await conn.recv()
             arm_stall_dump()
             if not await dispatcher.handle(message, conn):
                 return False
+
+    replies = dispatcher.completion_replies(conn)
+    receiver = asyncio.create_task(receive(), name="runtime-ipc-dispatch")
+    clean_shutdown = False
+    arm_stall_dump()
+    try:
+        done, _ = await asyncio.wait({receiver, replies.failure}, return_when=asyncio.FIRST_COMPLETED)
+        if receiver in done:
+            result = receiver.result()
+            clean_shutdown = result is False
+            return result
+        raise replies.failure.result()
     finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        await dispatcher.retire_completion_replies(replies.generation, flush=clean_shutdown)
         cancel_stall_dump()

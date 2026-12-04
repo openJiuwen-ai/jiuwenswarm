@@ -13,6 +13,8 @@ files:
   - jiuwenswarm/server/supervisor/runtime_supervisor.py
   - jiuwenswarm/server/worker/dispatcher.py
   - jiuwenswarm/server/worker/event_store.py
+  - jiuwenswarm/server/worker/service.py
+  - tests/unit_tests/agentserver/test_worker_completion_replies.py
   - tests/unit_tests/agentserver/test_inflight_stream_recovery.py
   - tests/unit_tests/agentserver/fixtures/inflight_stream_runtime.py
 designs: []
@@ -68,6 +70,33 @@ Windows Python 3.11.15，按目标分支核对实际安装的 Core/Gateway/E2A g
 交付前目标分支更新到 develop `f163f3875218aa2e0c0d5eb3cc520180c8620dfd`、
 0.2.10 `c2fa7b150236ee0e81426539f70a13663ec2df83`，上游新增仅为 REA 下载源顺序。
 重放后核对恢复源码、测试和依赖指纹未变，并在两个候选上各补跑六个真实 Worker 场景。
+
+## 完成确认回复背压复查与修正
+
+初版 PR 的 Worker 在串行 IPC 接收循环中直接等待 `request.done.ack` 回复写入。
+另一个流占住共享写锁时，接收循环无法继续消费 wire ACK、取消或关闭帧，会把接收队列推到上限。
+该 P1 是本次确认协议新增的等待点；不将其混同为原长稳事故中其他 IPC 阻塞的已证实根因。
+
+修正遵循 SC-08/SC-09：每个连接一个有界发送任务，合并重复确认，保留正在发送项计入上限，
+超时或发送失败通知会话退出，连接退役清空回复。沿用 Front 对未明确确认项的重试，
+不取消驻留 Worker 的已接纳业务，不改变接纳、记录回收、回放和跨实例隔离的既有规则。
+
+以初版 develop `e6189350f46cc7f16fbade876fbb9e274fb520f9`、0.2.10
+`5af3262614d1646a1970c65b2fad039bc5947e09` 为修正前对照，使用生产 StreamConnection/Dispatcher/会话接收入口：
+两分支均在真实 loopback TCP、Front 暂停读、约 2 MiB 待写缓冲时，复现 ACK 消费 0/257、积压 256 并报
+`ipc business receive backlog exceeded`。修正后同条件消费 257/257，积压为 0 且无接收错误。
+独立新增回归确认回复受阻期间取消与关闭仍可消费，并覆盖重复确认、超时、写入失败、溢出和旧代次清理。
+
+修正过程的首轮十文件回归中，develop 为 360 通过、1 失败、1 平台跳过；0.2.10 为 353 通过、1 平台跳过。
+develop 失败位于 2048 帧回放后的正常关闭：取消仍在写入的完成回复会关闭 Windows 管道，阻止 `shutdown.done`。
+随后补充正常关闭限时排空回复、共享 drain 超时预算和取消时清理，并用两种关闭入口的真实本机管道测试
+确定性覆盖该时序；业务回放 1..2049 和跨会话恢复在首轮失败前已完成，失败不能当作全轮通过。
+
+最终 0210 十文件回归为 357 通过、1 项平台条件跳过、0 失败；涵盖新增十项回复/关闭回归及六个真实 Worker 原流恢复场景。
+
+修正证据保存在隔离工作区 `fix-reply-backpressure/` 的 `tcp-before-after-*.json`、
+`*-environment.json`、首轮 `full-*.xml`、最终 `final-*.xml` 和对应日志；
+比较的是生产传输路径与确定性 Runtime，非原事故重放。
 
 ## 遗留与重验条件
 

@@ -1,0 +1,321 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Completion reply backpressure must not block inbound IPC control frames."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from multiprocessing import Pipe
+import socket
+import threading
+from contextlib import asynccontextmanager
+
+import pytest
+
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.server.ipc.protocol import (
+    IpcError, KIND_CANCEL, KIND_DELIVERY_ACK, KIND_REQUEST, KIND_REQUEST_DONE_ACK,
+    KIND_SHUTDOWN, KIND_SHUTDOWN_DONE, dump_agent_request,
+)
+from jiuwenswarm.server.ipc.stream import PipeConnection, StreamConnection
+from jiuwenswarm.server.worker import dispatcher as dispatcher_module
+from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
+from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
+from jiuwenswarm.server.worker.service import _read_session
+
+
+async def _until(predicate):
+    async with asyncio.timeout(3):
+        while not predicate():
+            await asyncio.sleep(0.002)
+
+
+def _receipt(bridge, dispatch_id="completed", generation=1):
+    return {"kind": KIND_REQUEST_DONE_ACK, "dispatch_id": dispatch_id,
+            "generation": generation, "worker_instance": bridge.events.instance}
+
+
+class _BlockedConnection:
+    def __init__(self, *, fail=False):
+        self.inbound = asyncio.Queue()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.sent = []
+        self.fail = fail
+
+    async def recv(self):
+        return await self.inbound.get()
+
+    async def send(self, frame):
+        self.started.set()
+        await self.release.wait()
+        if self.fail:
+            raise ConnectionError("injected write failure")
+        self.sent.append(frame)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_receipts_share_a_bounded_inflight_reply(monkeypatch):
+    monkeypatch.setattr(dispatcher_module, "_COMPLETION_REPLY_LIMIT", 3)
+    holder, conn = ConnHolder(), _BlockedConnection()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    try:
+        for _ in range(1000):
+            await dispatcher.handle(_receipt(bridge), conn)
+        await asyncio.wait_for(conn.started.wait(), 1)
+        for dispatch_id in ["second", "third"]:
+            await dispatcher.handle(_receipt(bridge, dispatch_id), conn)
+        with pytest.raises(IpcError, match="completion reply backlog exceeded"):
+            await dispatcher.handle(_receipt(bridge, "overflow"), conn)
+        conn.release.set()
+        await _until(lambda: len(conn.sent) == 3)
+        assert [frame["dispatch_id"] for frame in conn.sent] == ["completed", "second", "third"]
+        assert all(frame["acknowledged"] for frame in conn.sent)
+    finally:
+        await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "write", "overflow"])
+async def test_reply_failure_retires_session_and_preserves_accepted_work(monkeypatch, failure):
+    monkeypatch.setattr(dispatcher_module, "_COMPLETION_REPLY_TIMEOUT", 0.05)
+    monkeypatch.setattr(dispatcher_module, "_COMPLETION_REPLY_LIMIT", 1)
+    holder, conn = ConnHolder(), _BlockedConnection(fail=failure == "write")
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Runtime:
+        async def dispatch_parsed_request(self, ws, request, lock):
+            started.set()
+            await release.wait()
+
+    await dispatcher.bind_runtime(Runtime())
+    await dispatcher.mark_ready()
+    request = AgentRequest(request_id="active", req_method=ReqMethod.CHAT_SEND,
+                           session_id="session", is_stream=True, params={"query": "wait"})
+    await dispatcher.handle({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": "active",
+                             "payload": dump_agent_request(request)}, conn)
+    await asyncio.wait_for(started.wait(), 1)
+    receiver = asyncio.create_task(_read_session(conn, dispatcher))
+    try:
+        await conn.inbound.put(_receipt(bridge))
+        await asyncio.wait_for(conn.started.wait(), 1)
+        if failure == "write":
+            conn.release.set()
+        elif failure == "overflow":
+            await conn.inbound.put(_receipt(bridge, "second"))
+        match = {"timeout": "send timed out", "write": "send failed", "overflow": "backlog exceeded"}[failure]
+        with pytest.raises(IpcError, match=match):
+            await asyncio.wait_for(receiver, 1)
+        await dispatcher.retire_generation(holder.close_session())
+        assert dispatcher._completion_reply_sender is None
+        assert len(dispatcher._tasks) == 1
+        assert not next(iter(dispatcher._tasks)).done()
+
+        new = _BlockedConnection()
+        new.release.set()
+        holder.open_session(new)
+        await dispatcher.handle(_receipt(bridge, generation=1), new)
+        await dispatcher.handle(_receipt(bridge, generation=2), new)
+        await _until(lambda: bool(new.sent))
+        assert len(new.sent) == 1
+        assert new.sent[0]["generation"] == 2
+        assert not conn.sent
+    finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        release.set()
+        await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+async def test_generation_retirement_discards_blocked_replies():
+    holder, conn = ConnHolder(), _BlockedConnection()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    try:
+        await dispatcher.handle(_receipt(bridge), conn)
+        await asyncio.wait_for(conn.started.wait(), 1)
+        sender = dispatcher._completion_reply_sender
+        await dispatcher.retire_generation(holder.close_session())
+        assert sender._task.done()
+        assert not sender._pending
+        conn.release.set()
+        await asyncio.sleep(0)
+        assert not conn.sent
+    finally:
+        await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_shutdown_reply_flush_is_bounded_and_cancellable(cancel):
+    holder, conn = ConnHolder(), _BlockedConnection()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    await dispatcher.handle(_receipt(bridge), conn)
+    await asyncio.wait_for(conn.started.wait(), 1)
+    sender = dispatcher._completion_reply_sender
+    drain = asyncio.create_task(dispatcher.drain(timeout=0.02 if not cancel else 5))
+    try:
+        if cancel:
+            await asyncio.sleep(0.005)
+            drain.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(drain, 0.3)
+        else:
+            assert await asyncio.wait_for(drain, 0.3)
+        assert sender._task.done()
+        assert not sender._pending
+        assert dispatcher._completion_reply_sender is None
+        assert not conn.sent
+    finally:
+        drain.cancel()
+        await asyncio.gather(drain, return_exceptions=True)
+        await dispatcher.drain()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", ["session", "drain"])
+async def test_normal_shutdown_finishes_native_reply_before_shutdown_done(shutdown):
+    worker_native, front_native = Pipe()
+    conn, front = PipeConnection(worker_native), PipeConnection(front_native)
+    holder = ConnHolder()
+    holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    started, release = threading.Event(), threading.Event()
+    native_send = conn._send_bytes_locked
+
+    def gated_send(frame, message=None, issued_at=None):
+        started.set()
+        if not release.wait(2):
+            raise TimeoutError("test did not release native write")
+        native_send(frame, message, issued_at)
+
+    conn._send_bytes_locked = gated_send
+    task = None
+    try:
+        if shutdown == "session":
+            task = asyncio.create_task(_read_session(conn, dispatcher))
+            await front.send(_receipt(bridge))
+        else:
+            await dispatcher.handle(_receipt(bridge), conn)
+        await _until(started.is_set)
+        if shutdown == "session":
+            await front.send({"kind": KIND_SHUTDOWN, "generation": 1})
+        else:
+            task = asyncio.create_task(dispatcher.drain())
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        release.set()
+        result = await asyncio.wait_for(task, 1)
+        assert result is (shutdown == "drain")
+        await conn.send({"kind": KIND_SHUTDOWN_DONE, "ok": True})
+        assert (await asyncio.wait_for(front.recv(), 1))["acknowledged"] is True
+        assert (await asyncio.wait_for(front.recv(), 1))["kind"] == KIND_SHUTDOWN_DONE
+    finally:
+        release.set()
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await dispatcher.drain()
+        await asyncio.gather(conn.close(), front.close())
+
+
+@asynccontextmanager
+async def _tcp_pair():
+    accepted = asyncio.get_running_loop().create_future()
+    server = await asyncio.start_server(lambda reader, writer: accepted.set_result((reader, writer)),
+                                        "127.0.0.1", 0)
+    front_reader, front_writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+    worker_reader, worker_writer = await accepted
+    worker_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 0)
+    front_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    worker_writer.transport.set_write_buffer_limits(high=4096, low=2048)
+    worker = StreamConnection(worker_reader, worker_writer)
+    front = StreamConnection(front_reader, front_writer)
+    try:
+        yield worker, front, worker_writer, front_writer
+    finally:
+        # Abort queued writes before waiting for close with Front still paused.
+        front_writer.transport.resume_reading()
+        worker_writer.transport.abort()
+        front_writer.transport.abort()
+        await asyncio.wait_for(asyncio.gather(worker.close(), front.close()), 3)
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_consumable():
+    async with _tcp_pair() as (conn, front, worker_writer, front_writer):
+        holder = ConnHolder()
+        holder.open_session(conn)
+        bridge = WorkerGatewayBridge(holder)
+        consumed = []
+        bridge.acknowledge = lambda frame: consumed.append(frame)
+        dispatcher = WorkerDispatcher(bridge)
+        cancelled = asyncio.Event()
+
+        class Runtime:
+            async def dispatch_parsed_request(self, ws, request, lock):
+                if request.req_method == ReqMethod.CHAT_CANCEL:
+                    cancelled.set()
+                else:
+                    for index in range(16):
+                        await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
+                                                  "index": index, "payload": "x" * (2 * 1024 * 1024)}))
+
+        await dispatcher.bind_runtime(Runtime())
+        await dispatcher.mark_ready()
+        receiver = asyncio.create_task(_read_session(conn, dispatcher))
+        front_pump = None
+        front_writer.transport.pause_reading()
+        try:
+            request = AgentRequest(request_id="other-stream", session_id="other-session",
+                                   req_method=ReqMethod.CHAT_SEND, params={"query": "output"}, is_stream=True)
+            await front.send({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": "other-stream",
+                              "payload": dump_agent_request(request)})
+            await _until(lambda: worker_writer.transport.get_write_buffer_size() > 4096)
+            await asyncio.sleep(0.1)
+            assert worker_writer.transport.get_write_buffer_size() > 4096
+            await front.send(_receipt(bridge))
+            for index in range(257):
+                await front.send({"kind": KIND_DELIVERY_ACK, "generation": 1,
+                                  "wire_id": f"wire-{index}", "delivered": True})
+            await _until(lambda: len(consumed) == 257 or receiver.done())
+            assert len(consumed) == 257
+            assert not conn._reader_error
+            assert not conn._pending
+            await front.send({"kind": KIND_CANCEL, "generation": 1, "request_id": "cancel",
+                              "session_id": "other-session"})
+            await asyncio.wait_for(cancelled.wait(), 1)
+            await front.send({"kind": KIND_SHUTDOWN, "generation": 1})
+            await _until(lambda: dispatcher.shutdown_requested)
+            assert worker_writer.transport.get_write_buffer_size() > 4096
+            front_writer.transport.resume_reading()
+
+            async def read_reply():
+                while (await front.recv())["kind"] != KIND_REQUEST_DONE_ACK:
+                    pass
+
+            front_pump = asyncio.create_task(read_reply())
+            assert await asyncio.wait_for(receiver, 2) is False
+            await asyncio.wait_for(front_pump, 2)
+            assert dispatcher._completion_reply_sender is None
+        finally:
+            if front_pump is not None:
+                front_pump.cancel()
+                await asyncio.gather(front_pump, return_exceptions=True)
+            receiver.cancel()
+            await asyncio.gather(receiver, return_exceptions=True)
+            await dispatcher.drain(timeout=1)
