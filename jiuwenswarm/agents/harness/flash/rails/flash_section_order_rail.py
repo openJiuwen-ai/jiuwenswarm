@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
+from weakref import WeakValueDictionary
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.prompts import PromptSection
@@ -152,9 +153,10 @@ class FlashSectionOrderRail(DeepAgentRail):
         super().__init__()
         self._config_provider = config_provider
         self._system_prompt_builder: Any = None
-        # 层级重整幂等：段名 → 已处理段对象引用。对象未变（跨轮驻留）跳过；变（重注入）重做。
-        # 存对象引用而非 id()：强引用阻止旧段被 GC、地址不会被复用；``is`` 才是真对象同一性。
-        self._transformed: dict[str, Any] = {}
+        # 层级重整幂等：段名 → 已处理段对象的弱引用。对象未变（跨轮驻留）跳过；变（重注入）
+        # 或已被 GC（弱引用失效、entry 自动移除）重做。弱引用既保同一性（``is`` 判断），
+        # 又不阻止旧段被回收；旧段 GC 后地址即使被新段复用，weakref 也已失效——不复现 id() 复用误判。
+        self._transformed: WeakValueDictionary[str, Any] = WeakValueDictionary()
 
     def _enabled_by_config(self) -> bool:
         """每轮现读 flash.section_order.enabled（热重载同步）。provider 缺省时默认启用。"""
@@ -172,7 +174,7 @@ class FlashSectionOrderRail(DeepAgentRail):
 
     def uninit(self, agent: Any) -> None:
         self._system_prompt_builder = None
-        self._transformed = {}
+        self._transformed = WeakValueDictionary()
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = (

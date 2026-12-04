@@ -13,7 +13,8 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import gc
+import weakref
 
 from _flash_test_utils import FakeBuilder as _FakeBuilder
 from openjiuwen.harness.prompts import PromptSection
@@ -30,7 +31,9 @@ from jiuwenswarm.agents.harness.flash.rails.flash_section_order_rail import (
 
 
 def _sec(name, priority, text="正文", language="cn"):
-    return SimpleNamespace(name=name, content={language: text}, priority=priority)
+    # 用 PromptSection 而非 SimpleNamespace：SimpleNamespace 无 __weakref__，无法被
+    # WeakValueDictionary 弱引用；生产里段对象就是 PromptSection（支持弱引用）。
+    return PromptSection(name=name, content={language: text}, priority=priority)
 
 
 def _builder(*sections) -> _FakeBuilder:
@@ -219,6 +222,25 @@ class TestHierarchyNormalize:
         rail._normalize_hierarchy(b)
         section = b.get_section("safety_general")
         assert rail._transformed["safety_general"] is section
+
+    def test_removed_section_is_reclaimable(self) -> None:
+        """段从 builder 移除后其对象可被 GC 回收（评审 P2-1：幂等标记不钉住旧段正文）。
+
+        ``_transformed`` 用 ``WeakValueDictionary`` 只存弱引用：段被 remove_section 移除、
+        再无其它强引用后即被回收，``weakref`` 返回 None。强引用版本会一直持有旧段、
+        此断言失败。
+        """
+        b = _builder(_sec("safety_general", 100, "# 安全原则"))
+        rail = FlashSectionOrderRail()
+        rail._normalize_hierarchy(b)
+        section = b.get_section("safety_general")
+        ref = weakref.ref(section)
+
+        b.remove_section("safety_general")
+        del section
+        gc.collect()
+
+        assert ref() is None  # 移除后段对象已被回收，未被 _transformed 钉住
 
     def test_domain_headers_cover_all_bands(self) -> None:
         assert set(_DOMAIN_HEADERS) == {
