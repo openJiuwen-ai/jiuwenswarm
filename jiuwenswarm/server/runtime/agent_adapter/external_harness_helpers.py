@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.core.common.constants.constant import INTERACTION
+from openjiuwen.core.foundation.llm import Model
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.stream.base import OutputSchema
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
@@ -926,10 +927,40 @@ async def start_external_harness(
     language: str,
     cwd: str | Path,
     env: Mapping[str, str],
+    fallback_model: Model | None = None,
 ) -> HarnessIOAdapter:
     """Create and start one session-owned External Harness adapter."""
     config = _merge_host_external_cli_config(provider_name, _runtime_config(runtime))
     try:
+        cli_agent = _PROVIDER_TO_CLI_AGENT.get(provider_name)
+        if cli_agent is not None and fallback_model is not None and "fallback_model" not in config:
+            from openjiuwen.agent_teams.external.cli_agent.model_compat import (
+                provider_filter_for_cli,
+                team_model_config_to_external,
+            )
+            from openjiuwen.agent_teams.external.cli_agent.spawn import model_choice
+            from openjiuwen.agent_teams.schema.team import ExternalCliModelConfig
+            from openjiuwen.harness.schema.deep_agent_spec import ModelSpec
+            from openjiuwen.harness_protocol import ModelChoice
+            from openjiuwen.harness_providers import provider_model_config
+
+            primary = ExternalCliModelConfig.model_validate(config.get("model") or {})
+            if primary.api_base is None and primary.provider is None:
+                fallback = team_model_config_to_external(
+                    ModelSpec(
+                        model_client_config=fallback_model.model_client_config,
+                        model_request_config=fallback_model.model_config,
+                    ),
+                    cli_agent=cli_agent,
+                )
+                provider_filter = provider_filter_for_cli(cli_agent)
+                compatible = provider_filter is None or provider_filter(
+                    fallback_model.model_client_config.client_provider,
+                )
+                if fallback and fallback.api_base and compatible:
+                    config["fallback_model"] = provider_model_config(
+                        provider_name, ModelChoice(), fallback=model_choice(fallback),
+                    )["fallback_model"]
         harness = create_harness(
             manifest=package_path,
             provider=provider_name,
@@ -1402,6 +1433,16 @@ async def _ensure_external_harness(
         from jiuwenswarm.common.i18n import to_runtime_language
 
         language = to_runtime_language(resolve_preferred_language()) or "cn"
+    fallback_model = None
+    if binding["provider_name"] in _PROVIDER_TO_CLI_AGENT:
+        try:
+            fallback_model = adapter._resolve_model_for_request(request)  # pylint: disable=protected-access
+        except Exception as exc:
+            logger.warning(
+                "%s authentication fallback unavailable; keeping native login: %s",
+                binding["provider_name"],
+                _visible_error(exc, "model resolution failed"),
+            )
     io = await start_external_harness(
         session_id=session_id,
         agent_template_name=str(binding["agent_template_name"]),
@@ -1411,6 +1452,7 @@ async def _ensure_external_harness(
         language=str(language),
         cwd=_external_workspace(adapter, session_id),
         env=dict(os.environ),
+        fallback_model=fallback_model,
     )
     adapter._external_harness = io  # pylint: disable=protected-access
     return io

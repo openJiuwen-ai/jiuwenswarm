@@ -134,9 +134,94 @@ def _make_directory_link(link, target):
 
 
 @pytest.mark.parametrize("level", ["home", "team", "workspaces", "member", "view", "team-workspace"])
-def test_migration_never_traverses_linked_team_paths(openjiuwen_home, tmp_path, level):
+def test_migration_accepts_linked_paths_within_the_resolved_team_home(openjiuwen_home, tmp_path, level):
+    library = _make_library(tmp_path, ["skill-a", "skill-b"])
+    teams_home = get_agent_teams_home()
+    member = teams_home / TEAM_NAME / "workspaces" / f"{MEMBER_NAME}_workspace"
+    links = {
+        "home": teams_home,
+        "team": teams_home / TEAM_NAME,
+        "workspaces": teams_home / TEAM_NAME / "workspaces",
+        "member": member,
+        "view": member / "skills",
+        "team-workspace": teams_home / TEAM_NAME / "team-workspace",
+    }
+    link = links[level]
+    target = tmp_path / "profile" / ".agent_teams" if level == "home" else teams_home / "storage"
+    view = _team_view_dir() if level == "team-workspace" else _member_view_dir()
+    physical_view = target / view.relative_to(link)
+    _make_legacy_view(physical_view, library, ["skill-a"])
+    _make_directory_link(link, target)
+
+    assert migrate_team_skill_views(library_dir=library, strict=True) == 1
+    assert migrate_team_skill_views(library_dir=library, strict=True) == 0
+
+    if level == "team-workspace":
+        metadata = team_skill_visibility_path(TEAM_NAME)
+        scope, entity_id = SCOPE_TEAM, TEAM_NAME
+    else:
+        metadata = member_skill_visibility_path(TEAM_NAME, MEMBER_NAME)
+        scope, entity_id = SCOPE_MEMBER, MEMBER_NAME
+    document = read_skill_visibility(metadata, scope=scope, entity_id=entity_id)
+    assert document.allow == ["skill-a"]
+    assert document.authority == AUTHORITY_MIGRATION
+    assert not view.exists()
+    assert (library / "skill-a" / "SKILL.md").is_file()
+    if level != "view":
+        assert link.is_dir()
+        assert link.resolve() == target.resolve()
+
+
+@pytest.mark.parametrize("mode", ["predefined", "dynamic"])
+@pytest.mark.parametrize("legacy_view", [False, True])
+def test_preparation_accepts_sdk_member_workspace_links(
+    openjiuwen_home, tmp_path, monkeypatch, mode, legacy_view,
+):
+    from openjiuwen.agent_teams.team_workspace.binder import MemberWorkspaceBinder, TeamMemberBinding
+    from openjiuwen.agent_teams.team_workspace.dir_links import is_dir_link
+    from openjiuwen.agent_teams.team_workspace.paths import member_real_dir
+    from jiuwenswarm.agents.harness.team import bootstrap
+    from jiuwenswarm.common import utils
+
+    library = _make_library(tmp_path, ["skill-a", "skill-b"])
+    workspace = MemberWorkspaceBinder().setup(TeamMemberBinding(TEAM_NAME, MEMBER_NAME, mode=mode))
+    target = member_real_dir(TEAM_NAME, MEMBER_NAME, mode)
+    assert is_dir_link(workspace)
+    assert workspace.resolve() == target.resolve()
+    sentinel = target / "notes.txt"
+    sentinel.write_text("member-owned content", encoding="utf-8")
+    if legacy_view:
+        _make_legacy_view(target / "skills", library, ["skill-a"])
+    monkeypatch.setattr(bootstrap, "get_workspace_root_dir", lambda: openjiuwen_home)
+    monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: library)
+    migration = Mock(wraps=bootstrap.migrate_team_skill_views)
+    monkeypatch.setattr(bootstrap, "migrate_team_skill_views", migration)
+    preparation = bootstrap.TeamStoragePreparation()
+
+    with preparation.activate():
+        assert sentinel.read_text(encoding="utf-8") == "member-owned content"
+        assert is_dir_link(workspace)
+        metadata = member_skill_visibility_path(TEAM_NAME, MEMBER_NAME)
+        if legacy_view:
+            document = read_skill_visibility(metadata, scope=SCOPE_MEMBER, entity_id=MEMBER_NAME)
+            assert document.allow == ["skill-a"]
+            assert document.authority == AUTHORITY_MIGRATION
+            assert not (target / "skills").exists()
+        else:
+            assert not metadata.exists()
+    preparation.prepare()
+    migration.assert_called_once_with(library_dir=library.resolve(), strict=True)
+
+
+@pytest.mark.parametrize("linked_home", [False, True])
+@pytest.mark.parametrize("level", ["team", "workspaces", "member", "view", "team-workspace"])
+def test_migration_never_traverses_linked_team_paths(openjiuwen_home, tmp_path, level, linked_home):
     library = _make_library(tmp_path, ["skill-a"])
     teams_home = get_agent_teams_home()
+    if linked_home:
+        physical_home = tmp_path / "profile" / ".agent_teams"
+        physical_home.mkdir(parents=True)
+        _make_directory_link(teams_home, physical_home)
     member = teams_home / TEAM_NAME / "workspaces" / f"{MEMBER_NAME}_workspace"
     links = {
         "home": teams_home,
@@ -161,6 +246,42 @@ def test_migration_never_traverses_linked_team_paths(openjiuwen_home, tmp_path, 
     assert sentinel.read_text(encoding="utf-8") == "outside user content"
     assert (external_view / "skill-a" / "SKILL.md").is_file()
     assert not list(outside.rglob("skills-visibility.json"))
+
+
+def test_migration_removes_an_empty_linked_view_without_removing_its_target(openjiuwen_home, tmp_path):
+    library = _make_library(tmp_path, ["skill-a"])
+    target = get_agent_teams_home() / "empty-view"
+    target.mkdir(parents=True)
+    (target / ".workspace").write_text("", encoding="utf-8")
+    view = _member_view_dir()
+    _make_directory_link(view, target)
+
+    assert migrate_team_skill_views(library_dir=library, strict=True) == 0
+
+    assert not view.exists()
+    assert target.is_dir()
+    assert not list(target.iterdir())
+    assert not member_skill_visibility_path(TEAM_NAME, MEMBER_NAME).exists()
+
+
+def test_migration_rejects_a_workspace_link_that_leaves_then_returns_home(openjiuwen_home, tmp_path):
+    library = _make_library(tmp_path, ["skill-a"])
+    teams_home = get_agent_teams_home()
+    physical_view = teams_home / "legacy-view"
+    _make_legacy_view(physical_view, library, ["skill-a"])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _make_directory_link(outside / "skills", physical_view)
+    workspace = _member_view_dir().parent
+    _make_directory_link(workspace, outside)
+    assert (workspace / "skills").resolve().is_relative_to(teams_home.resolve())
+
+    with pytest.raises(ValueError, match="linked Team migration path"):
+        migrate_team_skill_views(library_dir=library, strict=True)
+    assert migrate_team_skill_views(library_dir=library) == 0
+
+    assert (physical_view / "skill-a" / "SKILL.md").is_file()
+    assert not member_skill_visibility_path(TEAM_NAME, MEMBER_NAME).exists()
 
 
 def test_migration_retains_copies_containing_nested_directory_links(openjiuwen_home, tmp_path):
@@ -322,11 +443,15 @@ def test_strict_migration_retains_user_directories_and_explicit_authority(
 @pytest.fixture
 def openjiuwen_home(tmp_path):
     """Point the agent-teams layout at a throwaway home for one test."""
+    from openjiuwen.agent_teams.paths import configure_global_skills_dir, global_skills_dir
+
+    previous_library = global_skills_dir()
     configure_openjiuwen_home(tmp_path / "openjiuwen")
     try:
         yield tmp_path / "openjiuwen"
     finally:
         reset_openjiuwen_home()
+        configure_global_skills_dir(previous_library)
 
 
 def _make_library(tmp_path, names: list[str]):

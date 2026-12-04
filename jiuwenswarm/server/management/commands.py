@@ -19,6 +19,7 @@ from agent_gateway.common.mode_matrix import is_team_mode
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.server.utils.stream_utils import build_manual_compact_state
 from jiuwenswarm.server.runtime.session.session_history import (
     append_compact_history_records,
 )
@@ -112,14 +113,6 @@ def _build_simplify_prompt(target: str = "") -> str:
     if target:
         prompt += f"\n\n## Additional Focus\n\n{target}"
     return prompt
-
-
-def _extract_compact_summary_processor(summary: str) -> str:
-    for line in str(summary or "").splitlines():
-        key, sep, value = line.partition(":")
-        if sep and key.strip().lower() == "processor":
-            return value.strip()
-    return ""
 
 
 def resolve_status_code_graph(config: dict | None, workspace: str) -> dict[str, object]:
@@ -296,54 +289,24 @@ class CommandsManagement:
                     or result_data.get("summary")
                     or ""
                 ).strip()
-                if result == "compressed" and stats:
-                    before_tokens = stats.get("raw_total_tokens", 0)
-                    after_tokens = stats.get("total_tokens", 0)
-                    if before_tokens > 0:
-                        rate = round(
-                            (before_tokens - after_tokens) / before_tokens * 100, 1
-                        )
-                    else:
-                        rate = 0
-                    stats_summary = (
-                        f"✓ Context compacted: {after_tokens / 1000:.1f}K/"
-                        f"{before_tokens / 1000:.1f}K tokens ({rate:.1f}% saved)"
+                if result == "compressed" and summary:
+                    append_compact_history_records(
+                        session_id=session_id,
+                        request_id=request.request_id,
+                        channel_id=channel_id,
+                        summary=summary,
+                        timestamp=_dt.datetime.now().timestamp(),
+                        trigger="manual",
+                        stats=stats,
+                        mode=params.get("mode", "agent"),
                     )
-                    if summary:
-                        append_compact_history_records(
-                            session_id=session_id,
-                            request_id=request.request_id,
-                            channel_id=channel_id,
-                            summary=summary,
-                            timestamp=_dt.datetime.now().timestamp(),
-                            trigger="manual",
-                            stats=stats,
-                            mode=params.get("mode", "agent"),
-                        )
-                        compression_state_payload: dict[str, Any] = {
-                            **state,
-                            "event_type": "context.compression_state",
-                            "status": state.get("status") or "completed",
-                            "phase": state.get("phase") or "active_compress",
-                            "processor": state.get("processor")
-                            or _extract_compact_summary_processor(summary),
-                            "before": state.get("before") or {"tokens": before_tokens},
-                            "after": state.get("after") or {"tokens": after_tokens},
-                            "saved": state.get("saved")
-                            or {
-                                "tokens": before_tokens - after_tokens,
-                                "percent": rate,
-                            },
-                            "summary": stats_summary,
-                            "compact_summary": summary,
+                    await host.send_push(
+                        {
+                            "channel_id": channel_id,
+                            "session_id": session_id,
+                            "payload": build_manual_compact_state(state, summary, stats),
                         }
-                        await host.send_push(
-                            {
-                                "channel_id": channel_id,
-                                "session_id": session_id,
-                                "payload": compression_state_payload,
-                            }
-                        )
+                    )
                 if result in {"compressed", "noop"}:
                     build_usage_event = getattr(agent, "get_context_usage_event", None)
                     if callable(build_usage_event):

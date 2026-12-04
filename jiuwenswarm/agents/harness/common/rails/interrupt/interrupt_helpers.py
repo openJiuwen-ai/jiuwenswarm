@@ -18,6 +18,7 @@ from collections.abc import Callable
 from copy import deepcopy
 
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, pending_interrupts
 
 from agent_gateway.common.interrupt_resume import answers_paused_calls
 
@@ -82,6 +83,7 @@ _AUTO_REVIEWER_UI_METADATA_KEYS = (
     "remaining_forbidden_actions",
     "reviewer_status",
     "risk_level",
+    "tool_category",
     "user_authorization",
     "user_review_hint",
 )
@@ -90,6 +92,18 @@ _AUTO_REVIEWER_UI_LIST_METADATA_KEYS = frozenset(
 )
 _AUTO_REVIEWER_UI_MAX_LIST_ITEMS = 8
 _AUTO_REVIEWER_UI_MAX_TEXT_LENGTH = 512
+
+
+def has_pending_skill_evolution_approval(agent: Any) -> bool:
+    """Return whether a mounted agent still awaits a Skill evolution answer."""
+    loop_session = getattr(agent, "loop_session", None)
+    if loop_session is None:
+        return False
+    state = loop_session.get_state(INTERRUPTION_KEY)
+    return any(
+        interrupt.kind == InterruptKind.SKILL_EVOLUTION_APPROVAL
+        for interrupt in pending_interrupts(state)
+    )
 
 
 def resolve_permission_workspace_dir(session_id: str | None = None) -> Path:
@@ -192,6 +206,8 @@ def build_permission_rail(
     trusted_search_urls: Any = None,
     channel_id: str = "",
     session_artifact_paths: Any = None,
+    base_rail_factory: Callable[..., Any] | None = None,
+    policy_evaluator_factory: Callable[..., Any] | None = None,
 ) -> Any | None:
     """Build openjiuwen PermissionInterruptRail for tool permission checks.
 
@@ -629,6 +645,12 @@ def build_permission_rail(
                         "ask 需有效 A4P cron intent token，或将工具设为 allow/deny"
                     )
 
+            from jiuwenswarm.runtime.client_tools import supports_host_approval
+            if channel == "ag-ui" or not supports_host_approval(req.ctx):
+                return PermissionConfirmResponse(
+                    approved=False, auto_confirm=False,
+                    feedback="[PERMISSION_DENIED] This channel has no human approval interface.",
+                )
             if channel != "acp":
                 return "interrupt"
 
@@ -959,7 +981,7 @@ def build_permission_rail(
         if channel_id == "process_cli":
             from jiuwenswarm.channels.process_cli.permissions import ProcessCliPermissionInterruptRail
             permission_rail_class = ProcessCliPermissionInterruptRail
-        permission_rail = permission_rail_class(
+        permission_rail = (base_rail_factory or permission_rail_class)(
             config=permission_config,
             tool_names=tool_names,
             llm=llm,
@@ -1020,6 +1042,10 @@ def build_permission_rail(
                 trusted_search_urls=trusted_search_urls,
                 written_permissions=_get_written_permissions,
                 session_artifact_paths=session_artifact_paths,
+                policy_evaluator=(
+                    policy_evaluator_factory(permission_rail, effective_workspace_root)
+                    if policy_evaluator_factory is not None else None
+                ),
             )
             permission_rail.set_trusted_dirs(None)
 
@@ -1759,6 +1785,15 @@ def _default_interrupt_options() -> list[dict[str, str]]:
     return options
 
 
+def single_use_permission_options(options: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Restrict the original permission card to the current invocation."""
+    available = _default_interrupt_options() if options is None else options
+    return [
+        option for option in available
+        if resolve_permission_action(option.get("value") or option.get("label")) in {ALLOW_ONCE, REJECT}
+    ]
+
+
 def _is_always_allow_option(option: dict[str, Any]) -> bool:
     """权限「永久记住」与演进「总是允许」均映射到 ALWAYS_ALLOW。"""
     return resolve_permission_action(option.get("value") or option.get("label")) == ALWAYS_ALLOW
@@ -1800,7 +1835,7 @@ def _question_options_from_ui_options(
     message: str,
 ) -> list[dict[str, Any]]:
     if _extract_interrupt_metadata(value_obj).get("process_cli_allow_once_only") is True:
-        return [option for option in _default_interrupt_options() if option["value"] in {ALLOW_ONCE, REJECT}]
+        return single_use_permission_options()
     options = []
     for option in _extract_ui_options(value_obj):
         normalized = _normalize_question_option(option)

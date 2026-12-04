@@ -22,7 +22,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.ipc.protocol import (
@@ -35,6 +35,10 @@ from jiuwenswarm.server.ipc.protocol import (
     decode_frame,
     encode_frame,
 )
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.process_identity import WindowsProcessIdentity
+
 
 logger = logging.getLogger(__name__)
 
@@ -512,8 +516,9 @@ class StreamConnection(IpcConnection):
 class PipeConnection(IpcConnection):
     """Named-pipe connection. ``send_bytes`` supplies its own framing."""
 
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, *, server_identity: WindowsProcessIdentity | None = None) -> None:
         super().__init__()
+        self.server_identity = server_identity
         self._conn = conn
         self._write_lock = asyncio.Lock()
         # The reader thread answers heartbeats while the loop is blocked, so

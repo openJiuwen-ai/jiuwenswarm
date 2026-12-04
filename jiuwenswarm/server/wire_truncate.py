@@ -76,6 +76,7 @@ _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES = frozenset(
         "chat.reasoning",
         "chat.final",
         "chat.tool_call",
+        "chat.client_tool_request",
         "chat.tool_result",
         "chat.subtask_update",
         "chat.subagent_activity",
@@ -105,6 +106,13 @@ _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
 def history_assistant_event_is_restorable(record: dict) -> bool:
     """True when an assistant history row should survive a session refresh."""
     event_type = record.get("event_type")
+    if event_type == "chat.ask_user_question" and record.get("source") == "confirm_interrupt":
+        questions = record.get("questions")
+        # The CUA approval rail emits one question with this persisted header.
+        # Keep the original approval in storage without replaying it as a clarification.
+        question = questions[0] if isinstance(questions, list) and len(questions) == 1 else None
+        if isinstance(question, dict) and question.get("header") == "操作确认: cua_agent":
+            return False
     if event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES:
         return True
     if event_type != "chat.notice":
@@ -115,6 +123,7 @@ _HISTORY_COLLAPSE_KEEP_KEYS = {
     "id",
     "role",
     "request_id",
+    "tool_call_id",
     "channel_id",
     "session_id",
     "timestamp",
@@ -302,6 +311,8 @@ def is_restorable_history_record(record: Any) -> bool:
             if channel_id not in ("web", "tui"):
                 return False
         return has_content or has_media
+    if role == "tool":
+        return bool(record.get("tool_call_id"))
     event_type = record.get("event_type")
     if not event_type:
         return has_content

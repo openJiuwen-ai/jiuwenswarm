@@ -123,22 +123,17 @@ export function ExpandedPanelTabs({
   const generatedId = useId();
   const tabPanelId = idPrefix ?? generatedId;
   const tabListRef = useRef<HTMLDivElement | null>(null);
-  const closingTimersRef = useRef(new Map<string, number>());
-  const onTabCloseRef = useRef(onTabClose);
+  const closingTimersRef = useRef(new Map<string, { timer: number; close: () => void }>());
   /** Measured width per closing tab, so the collapse starts from the real width instead of `auto`. */
   const [closingWidths, setClosingWidths] = useState<ReadonlyMap<string, number>>(() => new Map());
 
-  useEffect(() => {
-    onTabCloseRef.current = onTabClose;
-  }, [onTabClose]);
-
   useEffect(() => () => {
-    const pending = [...closingTimersRef.current.entries()];
+    const pending = [...closingTimersRef.current.values()];
     closingTimersRef.current.clear();
     // Unmounting mid-animation must not swallow the click: finish those closes immediately.
-    for (const [key, timer] of pending) {
+    for (const { timer, close } of pending) {
       window.clearTimeout(timer);
-      onTabCloseRef.current?.(key);
+      close();
     }
   }, []);
 
@@ -158,15 +153,17 @@ export function ExpandedPanelTabs({
       return;
     }
     setClosingWidths((current) => new Map(current).set(key, width));
-    closingTimersRef.current.set(key, window.setTimeout(() => {
+    const close = () => onTabClose(key);
+    const timer = window.setTimeout(() => {
       closingTimersRef.current.delete(key);
       setClosingWidths((current) => {
         const next = new Map(current);
         next.delete(key);
         return next;
       });
-      onTabCloseRef.current?.(key);
-    }, TAB_EXIT_MS));
+      close();
+    }, TAB_EXIT_MS);
+    closingTimersRef.current.set(key, { timer, close });
   };
 
   return (

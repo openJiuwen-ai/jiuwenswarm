@@ -8,6 +8,7 @@
     "unknownVersion": "unknown"
   },
   "userLogin": {
+    "expired": "Your login authorization has expired. Please sign in again.",
     "language": "Interface language",
     "title": "JiuwenSwarm Sign In",
     "username": "Username",
@@ -376,7 +377,7 @@
         "requirement": "Microsoft 365: version 2504 or later on Windows, or 16.96 or later on Mac. Not on the web.",
         "data": "WorkSwarm for Office connects only to WorkSwarm on this computer. WorkSwarm sends the document content to the model service you configured in WorkSwarm.",
         "installNotice": "The system may ask you to trust a local certificate (on macOS, with your login password); Office uses it to connect securely to WorkSwarm on this computer.",
-        "removeNotice": "Office stops loading WorkSwarm, and the local certificate is deleted once no other add-in remains installed.",
+        "removeNotice": "Office stops loading WorkSwarm and the task panes in open documents disconnect; the ribbon button goes away when you restart Office. The local certificate is deleted once no other add-in remains installed.",
         "steps": {
           "restart": "Restart Office",
           "openPane": "Open WorkSwarm from Home → Add-ins",
@@ -389,7 +390,7 @@
         "requirement": "WPS Office for Mac or Windows, international or China edition.",
         "data": "WorkSwarm for WPS connects only to WorkSwarm on this computer. WorkSwarm sends the document content to the model service you configured in WorkSwarm.",
         "installNotice": "WorkSwarm joins the WPS add-in list; your other add-ins stay as they are. It takes effect after you restart WPS.",
-        "removeNotice": "WPS stops loading WorkSwarm; your other add-ins stay as they are.",
+        "removeNotice": "WPS stops loading WorkSwarm; your other add-ins stay as they are. Until you restart WPS, the WorkSwarm tab and WorkSwarm in documents already open keep working.",
         "steps": {
           "restart": "Restart WPS",
           "trust": "Trust WorkSwarm when WPS asks; it asks only the first time",
@@ -740,6 +741,8 @@
   },
   "videoLive": {
     "screenCapture": {
+      "modelUnsupported": "The current model or endpoint does not support image input. Screen sharing has stopped; voice chat continues. Service details: {{reason}}",
+      "imagePreviouslyRejected": "The service already rejected image input on this connection",
       "failed": "Screen sharing failed: {{reason}} [{{errorType}}]; native error: {{nativeMessage}}; stage: {{stage}}; elapsed: {{elapsedMs}} ms; diagnostic ID: {{captureId}}",
       "permissionOrCancel": "Sharing was not authorized: selection may have been cancelled, or browser/system screen-recording permission denied; the exception alone does not identify which",
       "aborted": "Capture was aborted: the picker may have been cancelled, a previous request may still be pending, or system capture may have failed",
@@ -760,7 +763,6 @@
     },
     "errors": {
       "startFailed": "Failed to start the Full-duplex session.",
-      "joyaiTextNotAccepted": "The text input was not accepted by the JoyAI session.",
       "qwenTextNotAccepted": "The text input was not accepted by the Qwen Realtime session.",
       "textSendFailed": "Failed to send the text input."
     },
@@ -807,8 +809,11 @@
     "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings."
   },
   "settingsPanel": {
+    "realtimeModel": {
+      "imageNotConfigured": "Image understanding is disabled for this realtime model. Enable it in model settings.","provider": "Provider", "api_base": "WebSocket URL", "api_key": "API key", "model_name": "Model name", "voice": "Voice", "add": "Add realtime model", "select": "Select a realtime model"},
     "memory": {
       "reconnect": "Reconnect",
+      "copyFailed": "Unable to copy automatically. Select the text and copy it manually.",
       "errors": {
         "not_enabled": "Enable the Memory management page in Settings.",
         "disconnected": "Swarm is disconnected. Reconnect and retry.",
@@ -818,6 +823,7 @@
       }
     },
     "multimodal": {
+      "realtime": "Realtime audio and video",
       "tab": "Multimodal models",
       "tabHelp": "Manage models for image, audio and video understanding, and image and video generation. Adjust tool switches and model bindings in Settings → Agent → Tools.",
       "purpose": "Model purpose",
@@ -850,6 +856,8 @@
       "empty": "No multimodal models configured",
       "emptyDescription": "Add a model and select its capabilities. If any matching tools are off, you can choose to enable them or keep them off when you save.",
       "tools": {
+        "realtime": "Realtime conversation",
+        "realtime_vision": "Image understanding",
         "vision": "Image processing",
         "audio": "Audio processing",
         "video": "Video understanding",
@@ -1357,7 +1365,6 @@
       "notConfigured": "Full-duplex model is not configured",
       "dialogTitle": "Configure full-duplex model",
       "providerLabel": "Model channel",
-      "joyaiModelLabel": "JoyAI model",
       "voiceSectionTitle": "Speech transcription and synthesis",
       "voiceProtocolLabel": "Voice channel",
       "voiceApiKeyLabel": "Voice API key",
@@ -1368,6 +1375,9 @@
       "ttsVoiceLabel": "Speech synthesis voice",
       "qwenModelLabel": "Qwen model",
       "qwenVoiceLabel": "Qwen voice",
+      "doubaoProvider": "Doubao Seed-Realtime",
+      "doubaoKeyLabel": "Doubao Voice API Key",
+      "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
       "replyLanguageLabel": "Reply language",
       "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",
       "replyLanguageMatch": "Match conversation",
@@ -1375,9 +1385,11 @@
       "replyLanguageEn": "English",
       "deleteTitle": "Delete full-duplex model settings",
       "deleteConfirm": "This clears the saved full-duplex endpoint, model, and API key.",
-      "requiredFields": "Fields marked * are required. Complete them to save. Saved API keys do not need to be entered again."
+      "requiredFields": "Only the API key is required. Leave other fields blank to use the defaults shown in gray. Saved keys do not need to be entered again."
     },
     "fields": {
+      "realtime_model_id": {"title": "Realtime model", "description": "", "placeholder": "Select a realtime model"},
+      "realtime_reply_language": {"title": "Reply language", "description": "", "placeholder": ""},
       "vision_enabled": {
         "title": "Image processing",
         "description": "Use the selected model for this media type. Turning this off retains the model selection."
@@ -1487,7 +1499,7 @@
       },
       "asr_api_key": {
         "title": "Speech transcription API key",
-        "description": "Used for general speech transcription; JoyAI has separate settings.",
+        "description": "Used for speech transcription in regular chat.",
         "placeholder": "e.g. sk-..."
       },
       "asr_model": {
@@ -1509,7 +1521,7 @@
       },
       "skill_retrieval_enabled": {
         "title": "Automatic Skill Retrieval",
-        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills."
+        "description": "Dynamically select the agent's skill discovery strategy based on the number of installed Skills. Start a new session after enabling this setting."
       },
       "topic_recommendation_enabled": {
         "title": "Topic recommendations",
@@ -1697,7 +1709,7 @@
         "description": "Stop adding periodic Todo reminders to the context of Code agents in scheduled teams. Members can still use Todo tools."
       },
       "task_full_duplex_enabled": {
-        "title": "Enable Full-duplex in task chat",
+        "title": "Full-duplex realtime conversation",
         "description": "Full-duplex is only available in single-Agent mode; its entry is hidden in swarm/team mode. Show a Full-duplex action when the composer is empty. Start a continuous voice conversation; the switch below controls optional screen sharing."
       },
       "kv_cache_affinity_enabled": {
@@ -1870,6 +1882,7 @@
         "notePlaceholder": "Describe issues in the selected range (optional). e.g. answer missed the point; tool failure not retried; expected file missing",
         "cancel": "Cancel",
         "start": "Start",
+        "confirmPluginGeneration": "Confirm range and generate SwarmSkill",
         "starting": "Starting…",
         "summary": "{{count}} Agent(s) selected · {{spans}} node(s)",
         "emptyNodes": "The selection has no complete trajectory record to diagnose. Records that are not fully covered (start and end) were left out.",
@@ -2594,12 +2607,25 @@
       "unsafePath": "The package contains symlinks or unsafe paths and was rejected",
       "credentialDetected": "Plaintext credentials detected in package files; remove them and retry",
       "limitExceeded": "File count, single file, or archive size exceeds the limit",
-      "alreadyExists": "An asset with the same id already exists; overwriting is not supported",
+      "alreadyExists": "An asset with the same id already exists. Delete or rename it first",
+      "alreadyExistsAgent": "An Expert with the same id already exists. Delete or rename it first",
+      "alreadyExistsGroup": "An Expert Team with the same id already exists. Delete or rename it first",
       "builtinReadOnly": "Conflicts with a built-in asset; overwriting is not allowed",
       "uploadFailed": "File upload failed, please try again",
       "downloadFailed": "Failed to download the export package; export again or retry later",
+      "checksumMismatch": "Export file failed the integrity check and may be corrupted; export again",
       "saveFailed": "Failed to save the file, please try again",
       "requestFailed": "Request failed, please try again"
+    },
+    "actions": {
+      "export": "Export",
+      "exporting": "Exporting…"
+    },
+    "messages": {
+      "exportSavedDesktop": "Saved to your computer",
+      "exportSavedBrowser": "Saved to the selected location",
+      "exportStartedBrowser": "Download started; check your browser downloads",
+      "exportCancelled": "Save cancelled"
     }
   },
   "artifacts": {
@@ -2799,6 +2825,8 @@
     "addAttachment": "Add attachment",
     "removeImage": "Remove image",
     "sendTask": "Send message without interrupting model",
+    "taskDeliveryFailed": "Send failed: {{error}}",
+    "taskDeliveryUnknown": "Delivery is not yet confirmed. Please wait and do not resend.",
     "editTask": "Edit",
     "dragTask": "Drag to reorder",
     "queueModeEnabled": "Queue mode enabled",
@@ -2810,8 +2838,6 @@
     "editTaskDropAttachments": "Editing will remove the {{count}} attachment(s) carried by this task. Continue?",
     "holdToSpeak": "Hold to speak",
     "send": "Send (Enter)",
-    "agentGroupDeletedTitle": "Expert Team Deleted",
-    "agentGroupDeletedDescription": "The Expert Team bound to this conversation has been deleted and can no longer be used. Chat history is still available.",
     "placeholderAgentGroupDeleted": "This Expert Team has been deleted",
     "stop": "Stop",
     "taskFullDuplexStart": "Start full-duplex voice",
@@ -2824,7 +2850,7 @@
       "configured": "Configured Models",
       "free": "Limited-time Free Models",
       "getFreeModels": "Get limited-time free models",
-      "addModel": "Add Custom Model/Model Group",
+      "addModel": "Add Custom Model",
       "errors": {
         "CONVERSATION_BUSY": "Wait for this conversation to finish before changing models.",
         "MODEL_UNAVAILABLE": "This model is unavailable. Choose another model.",
@@ -2859,6 +2885,12 @@
     },
     "configLockedHistory": "Session has messages — create a new session to change config",
     "modeSwitchDisabledProcessing": "This conversation is running. Start a new conversation to choose another mode",
+    "sessionModeSwitch": {
+      "busy": "This conversation is still running. Stop it, then switch modes again.",
+      "conflict": "Mode not switched: this conversation's mode was changed elsewhere.",
+      "uncertain": "Couldn't confirm the mode switch. Check the connection and try again.",
+      "failed": "Failed to switch mode: {{error}}"
+    },
     "teamSelect": {
       "unavailable": "Unavailable",
       "unavailableHint": "This Expert Team is unavailable. Reinstall its package to continue; history is preserved.",
@@ -3035,6 +3067,7 @@
       "compactBusy": "Compaction is already running. Please wait.",
       "compactNoop": "The context is already optimal — no compaction needed.",
       "compactDone": "✓ Context compacted: {{after}}K / {{before}}K tokens ({{rate}}% saved)",
+      "compactDoneWithoutStats": "✓ Context compacted",
       "compactIncomplete": "Compaction did not finish. Try again later.",
       "compactFailed": "Compaction failed: network error or request timeout.",
       "planTeamUnsupported": "Plan mode is only available for single agents, not team sessions.",
@@ -3235,6 +3268,7 @@
       "loadFiles": "Failed to load session files",
       "deleteSession": "Failed to delete session: {{sessionId}}",
       "restoreFailed": "Failed to restore session: {{sessionId}}",
+      "authRequired": "Please sign in to open this session: {{sessionId}}",
       "switchSession": "Failed to switch session. Please try again."
     }
   },
@@ -3253,11 +3287,11 @@
       "botId": "bot_id",
       "groupId": "group_id",
       "userId": "user_id",
-      "jiuwenclawId": "jiuwenclaw_id",
+      "clusterId": "cluster_id",
       "apply": "Apply",
       "switching": "Switching...",
       "logout": "Log out",
-      "customRequired": "bot_id, group_id, user_id and jiuwenclaw_id are required",
+      "customRequired": "bot_id, group_id, user_id and cluster_id are required",
       "noMatch": "No matches",
       "pleaseSelect": "Select"
     }
@@ -4655,11 +4689,12 @@
         "saving": "Saving…",
         "saveFailed": "Failed to save the skill orchestration setting. Please try again.",
         "toggleLabel": "Enable skill orchestration",
+        "disabledEmptyGraph": "Enable skill orchestration to build the graph.",
         "connectionRequired": "Connect to the server to change skill orchestration"
       },
       "stats": {
-        "skillsSuffix": " skills",
-        "edgesSuffix": " links"
+        "skillsSuffix": " canvas skills",
+        "edgesSuffix": " canvas links"
       },
       "searchPlaceholder": "Search skills and filter graph",
       "minConfidence": "Minimum link strength {{percent}}%",
@@ -4961,7 +4996,7 @@
       "skillNetInstallFailedHint": "SkillNet install failed. Check the skill URL or dependencies.",
       "importFailed": "Import failed",
       "importFailedHint": "Import failed. Check the path or permissions.",
-      "localSkillUploadDisabled": "Local Skill upload is not enabled for this Agent template.",
+      "localSkillUploadDisabled": "\"Allow local Skill upload\" is not enabled for this Agent template.",
       "localSkillUploadUnavailable": "Could not verify the current Agent configuration. Please try again later.",
       "knowledgeSkillExists": "Skill \"{{name}}\" already exists. Use another name or uninstall it first.",
       "knowledgeSkillExistsGeneric": "A skill with this name already exists. Use another name or uninstall it first.",
@@ -5047,8 +5082,10 @@
       "expandUnlimitedHint": "Quota is unlimited; expansion is not applicable",
       "expandSoon": "Expansion requests will connect to admin approval soon. Clean deletable files first, or ask an admin to raise the quota.",
       "expandTitle": "Request workspace expansion",
-      "expandDialogHint": "Enter the target quota (GiB) and a reason. The new limit takes effect after approval.",
-      "expandLimitLabel": "Target quota (GiB)",
+      "expandDialogHint": "Enter the target quota and a reason. You can choose the unit. The new limit takes effect after approval.",
+      "expandLimitLabel": "Target quota",
+      "expandUnitLabel": "Quota unit",
+      "expandCurrentHint": "Current quota: {{quota}}",
       "expandReasonLabel": "Reason",
       "expandApproverLabel": "Approver",
       "expandApproverPlaceholder": "Select an approver",
@@ -5058,9 +5095,11 @@
       "expandApproverEmpty": "No approvers available. Ask an admin to grant approval permission.",
       "expandApproverLoadFailed": "Failed to load approvers",
       "expandSubmit": "Submit request",
-      "expandInvalidLimit": "Enter a valid target quota in GiB",
+      "expandInvalidLimit": "Enter a valid target quota",
       "expandReasonRequired": "Please provide a reason",
       "expandMustIncrease": "Target quota must be greater than the current limit",
+      "expandPendingExists": "A pending expansion request already exists. Wait for it to finish, or cancel it before submitting again.",
+      "expandPendingExistsWithOrder": "A pending expansion request already exists ({{orderNum}}). Wait for it to finish, or cancel it before submitting again.",
       "expandFailed": "Failed to submit expansion request",
       "expandSubmittedTitle": "Request submitted",
       "expandSubmittedBody": "Your expansion request was submitted. The new quota takes effect after approval. Track progress under <approvals>My Requests</approvals>.",
@@ -5153,6 +5192,8 @@
     "confirm": {
       "deleteTitle": "Delete Expert “{{name}}”?",
       "deleteMessage": "Are you sure you want to delete Expert “{{name}}”? This cannot be undone.",
+      "uninstallTitle": "Uninstall the Expert “{{name}}”?",
+      "uninstallMessage": "Are you sure you want to uninstall Expert “{{name}}”? You can reinstall it later.",
       "uninstallGroupTitle": "Uninstall the Expert Team “{{name}}”?",
       "uninstallGroupMessage": "Uninstall the Expert Team “{{name}}”?"
     },
@@ -5169,6 +5210,9 @@
       "actionError": "The action could not be completed. Try again in a moment.",
       "agentAccessDenied": "You are outside the authorized scope. The action was denied.",
       "duplicateName": "An Expert with this name already exists. Choose a different name and try again.",
+      "deleteSuccess": "Expert \"{{name}}\" was deleted.",
+      "createSuccess": "Expert \"{{name}}\" was created.",
+      "installSuccess": "Expert \"{{name}}\" was installed.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
       "agentDefinitionUnavailable": "This Expert definition is incomplete and cannot be used right now.",
       "skillUnavailable": "A selected skill is no longer available. Refresh the skill list and try again.",
@@ -5247,6 +5291,7 @@
       "tagScrollNext": "View domain tags to the right",
       "removeTag": "Remove domain tag {{name}}",
       "customTagPlaceholder": "Enter a custom domain tag",
+      "customTagTooLong": "These custom domain tags exceed {{max}} characters: {{tags}}. Legacy tags are preserved in display and data, but shorten or remove the over-long tags before saving your edits.",
       "addCustomTag": "Add",
       "removeCustomTag": "Remove custom domain tag {{name}}",
       "tagOptions": {
@@ -5268,10 +5313,11 @@
       "personaLabel": "Persona",
       "personaPlaceholder": "Keep Markdown and line breaks in the persona",
       "personaPreview": "Persona Markdown preview",
-      "uploadHint": "Supports .zip and .tar files; once extracted, the folder must include manifest.json, persona files, and README.md, and the .json file must declare package_type.",
+      "uploadHint": "Supports .zip files; once extracted, the folder must include manifest.json and persona files, and the .json file must declare package_type. A missing README.md is synthesized from the manifest.",
       "uploadPlaceholder": "Click or drag a file here",
-      "webUploadPlaceholder": "Click to upload a file",
-      "uploadInvalidType": "Only .zip and .tar files are supported",
+      "webUploadPlaceholder": "Click to choose or drag a .zip file here",
+      "webUploadInvalidType": "Browser upload only supports .zip asset packages",
+      "uploadInvalidType": "Only .zip files are supported",
       "uploadDirectoryUnsupported": "Folders cannot be dragged here. Compress the folder into a .zip or .tar file before uploading.",
       "uploadVirtualFileUnsupported": "Files cannot be dragged directly from WinRAR or another archive app. Extract or copy the file to a local folder before uploading.",
       "uploadPickerUnsupported": "Local file selection is not supported in this environment",
@@ -5402,8 +5448,8 @@
         "uploadKindLabel": "Category",
         "uploadGroupTab": "Expert Team",
         "uploadAgentTab": "Expert",
-        "uploadHint": "Supports uploading .zip and .tar Expert Team packages. The extracted package root must contain manifest.json, declare package_type: \"agent_group\", and configure the Expert Team name, Leader, and expert members. The package must include the member definitions, personas, and other files referenced by the configuration; README.md documentation is recommended.",
-        "uploadInvalidType": "Only .zip, .tar and .tar.gz Expert Team packages are supported",
+        "uploadHint": "Supports uploading .zip Expert Team packages. The extracted package root must contain manifest.json, declare package_type: \"agent_group\", and configure the Expert Team name, Leader, and expert members. The package must include the member definitions, personas, and other files referenced by the configuration; README.md documentation is recommended.",
+        "uploadInvalidType": "Only .zip Expert Team packages are supported",
         "errors": {
           "nameRequired": "Enter an Expert Team name",
           "descriptionRequired": "Enter an Expert Team capability description",
@@ -5919,7 +5965,7 @@
       "transientState": "The repository is merging or rebasing; branch switching is temporarily unavailable.",
       "branchNotFound": "Branch not found; refresh and try again.",
       "branchAlreadyExists": "A branch with this name already exists.",
-      "gitNotFound": "Git is not installed in this environment; branch features are unavailable.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run to use branch features.",
       "operationFailed": "Git operation failed; please retry later."
     },
     "publish": {
@@ -5964,7 +6010,7 @@
       "pushRejected": "The remote rejected the push; sync remote changes and check branch protection or permissions.",
       "gitTimeout": "Git operation timed out; check repository status and network, then retry.",
       "notGitRepository": "This project is not a Git repository.",
-      "gitNotFound": "Git is not installed in this environment.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run.",
       "projectDirMissing": "The project directory does not exist."
     },
     "reviewPanel": {
@@ -6321,6 +6367,18 @@
       "pending": "Pending install/connect",
       "available": "Connected"
     },
+    "filters": {
+      "all": "All",
+      "installed": "Installed",
+      "uninstalled": "Not installed",
+      "preset": "Preset"
+    },
+    "mineSourceFilter": {
+      "all": "All",
+      "preset": "Preset",
+      "custom": "Custom",
+      "hub": "From marketplace"
+    },
     "create": {
       "menuLabel": "Create",
       "manual": "Create manually",
@@ -6363,7 +6421,17 @@
       "installNetwork": "Failed to download a dependency. Please check your network connection and retry.",
       "installScriptDep": "The CLI install script requires PowerShell. Please enable or restore PowerShell and retry.",
       "cliIncomplete": "The CLI is incomplete or outdated. Please reconnect to retry.",
-      "cliIncompleteNamed": "The CLI is incomplete or outdated. Please run the following command to install or upgrade it, then retry: {{command}}"
+      "cliIncompleteNamed": "The CLI is incomplete or outdated. Please run the following command to install or upgrade it, then retry: {{command}}",
+      "authRejected": "Authentication was rejected. Check that the token is correct and not expired",
+      "credentialsInvalid": "The token was rejected. Re-enter it and retry",
+      "authTimeout": "Authorization failed or did not complete. Reconnect to retry",
+      "httpError": "The server returned HTTP {{status}}. Check the service and retry",
+      "connectTimeout": "Connection timed out. Check that the service is available",
+      "unreachable": "Cannot reach the server. Check the address and network",
+      "commandNotFound": "Startup command \"{{command}}\" was not found. Check the command or PATH",
+      "handshakeFailed": "MCP handshake failed. Check the connector configuration",
+      "invalidConfig": "Invalid connector configuration. Check the address and required fields",
+      "connectFailed": "Connection failed. Check the configuration and retry"
     },
     "card": {
       "connect": "Connect",
@@ -6417,6 +6485,12 @@
         "remoteMcp": "Remote Connector",
         "skillOnly": "Skills only",
         "hub": "OpenJiuwen Agentic Hub"
+      },
+      "defaultSwitch": {
+        "label": "Use by default",
+        "hint": "When checked, new sessions will use this connector by default",
+        "unavailableHint": "Marked as default, but currently disconnected — new sessions will skip it",
+        "disabledDisconnected": "Connect first to set as default"
       },
       "cliSpecPresentHint": "Supports CLI-driven setup",
       "config": {
@@ -6492,6 +6566,7 @@
       "type": "Type",
       "typeStdio": "STDIO",
       "typeHttp": "Streamable HTTP",
+      "typeSse": "SSE",
       "command": "Startup command",
       "args": "Arguments",
       "pleaseInput": "Please enter",
@@ -6500,11 +6575,21 @@
       "value": "Value",
       "bearerTokenEnvKey": "Bearer token env var",
       "headers": "Headers",
+      "headersRequest": "Request headers",
+      "headersHint": "Optional. Auth example: key Authorization, value Bearer ${MCP_BEARER_TOKEN}.",
       "headersFromEnv": "Headers from env var",
       "envPassthrough": "Env passthrough",
       "envVarName": "Env var name",
+      "timeoutS": "Timeout (seconds)",
+      "timeoutSHint": "Optional",
+      "timeoutInvalid": "Timeout must be a positive number",
+      "customConfig": "Custom configuration (JSON object)",
+      "customConfigHint": "Optional. Runtime extensions only, e.g. {\"dynamic_token_url\": \"https://.../token\"}. Do not repeat fields already set above.",
+      "customConfigInvalid": "Custom configuration must be a JSON object.",
+      "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
-      "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below."
+      "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",
@@ -6570,11 +6655,20 @@
       "versionLoadFailed": "Version v{{version}} failed to load and was rolled back to v{{previous}}. Reason: {{error}}",
       "versionUnavailable": "This version failed to load and cannot be selected",
       "busyMessage": "A running task is using this plugin. Wait for the task to finish or terminate it before trying again.",
+      "hostVersionTooLow": "This WorkSwarm version is too low for the plugin. Upgrade WorkSwarm or install a compatible plugin version.",
+      "hostVersionTooLowWithVersions": "This WorkSwarm version is too low for the plugin: it needs WorkSwarm {{required}}, but this is {{current}}. Upgrade WorkSwarm and try again.",
+      "hostVersionUnknown": "The current WorkSwarm version could not be determined, so plugin compatibility cannot be verified.",
       "publish": "Publish",
       "uninstallConfirm": "Choose how to uninstall: \"Uninstall v{{version}}\" removes only the active version and keeps other installed versions (inactive); \"Uninstall all\" deletes every version of \"{{name}}\" from the workspace and cannot be undone.",
       "uninstallSingleConfirm": "Uninstall \"{{name}}\"? v{{version}} is the only version in the workspace, so uninstalling deletes all of its files and cannot be undone.",
       "uninstallVersion": "Uninstall v{{version}}",
-      "uninstallAll": "Uninstall all"
+      "uninstallAll": "Uninstall all",
+      "uninstallFallbackTitle": "Version to keep active",
+      "uninstallFallbackMessage": "v{{version}} is the active version. Enable another installed version after uninstalling, or uninstall without enabling one.",
+      "uninstallFallbackSelect": "Version to enable",
+      "uninstallFallbackEnable": "Uninstall and enable v{{version}}",
+      "uninstallFallbackNone": "Uninstall only",
+      "statusNotEffective": "Not active"
     },
     "common": {
       "back": "Back",
@@ -7133,12 +7227,21 @@
     "enhancedGroup": "Enhanced capabilities",
     "enhancedGroupOptional": "Enhanced capabilities (optional)",
     "continueInstall": "Continue installation",
+    "installComplete": "All applicable enhanced capabilities are installed",
+    "continueInstallCompleteHint": "All automatically installable capabilities have been handled. Remaining capabilities require manual setup or are unavailable on this system.",
     "goUse": "Use REA",
     "viewDetails": "View details",
     "gotIt": "Got it",
     "memberDetails": "Components",
     "installCancelled": "Installation was cancelled. Installed capabilities are kept for later.",
     "mcpDetailsTitle": "REA MCP details",
+    "usageNotes": "Usage notes",
+    "openApp": "Open {{name}}",
+    "openingApp": "Opening…",
+    "hopperSelectDemo": "Open Hopper and choose Demo or activate a commercial license",
+    "hopperCheckAgain": "Return to this page and click Check",
+    "hopperDemoComplete": "Demo or commercial licensing is complete",
+    "hopperReady": "Hopper is ready for analysis",
     "tools": "Tools",
     "inventoryGroups": "Tool groups / available tools",
     "state": "State",
@@ -7164,9 +7267,13 @@
     },
     "stats": {
       "all": "All",
+      "available": "Available",
+      "partial": "Partial",
+      "needsAction": "Needs setup",
       "installed": "Installed",
       "installing": "Installing",
       "uninstalled": "Not installed",
+      "unsupported": "Not applicable",
       "failed": "Failed",
       "check": "Check"
     },
@@ -7176,10 +7283,8 @@
       "verifying": "Verifying",
       "detecting": "Detecting",
       "needsAction": "Needs setup",
-      "detected": "Detected",
       "unsupported": "Not supported",
       "notInstalled": "Not installed",
-      "downloaded": "Downloaded",
       "partial": "Partially available",
       "failed": "Failed"
     },
@@ -7236,10 +7341,8 @@
       "installing": "This capability is being prepared.",
       "detecting": "This capability will be detected after the base environment is ready.",
       "needsAction": "Some external software or account details are still needed.",
-      "detected": "The required software was found, but setup is not finished.",
       "unsupported": "This capability is not supported on the current system.",
       "notInstalled": "This capability is not installed yet.",
-      "downloaded": "The installer is downloaded, but installation is not finished.",
       "partial": "Some tools are ready, so related tasks can already be handled.",
       "failed": "The last installation did not finish. Check again when ready."
     },
@@ -7248,10 +7351,8 @@
       "installing": "Installing",
       "detecting": "Waiting for detection",
       "needsAction": "Setup required",
-      "detected": "Found, not configured",
       "unsupported": "Not supported on this system",
       "notInstalled": "Not installed",
-      "downloaded": "Downloaded, not installed",
       "partial": "Partially available",
       "failed": "Installation or verification failed"
     },
@@ -7547,10 +7648,12 @@
       },
       "approval": {
         "title": "The employee requests permission for these tool calls",
+        "waiting": "Waiting for approval",
         "expires": "Approve before {{time}}. The request is denied after it expires.",
         "truncated": "Arguments are truncated. Approval still applies only to this complete call.",
-        "approveOne": "Allow this call once",
-        "rejectAll": "Reject all calls",
+        "approveOne": "Allow this operation once",
+        "rejectAll": "Reject the operations above",
+        "approveHint": "Only the selected operation will be allowed. The other operations will be rejected.",
         "status": {
           "approved": "Approved; resuming",
           "rejected": "Rejected",

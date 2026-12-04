@@ -253,6 +253,20 @@ async def test_only_valid_equivalent_installed_pack_suppresses_creation(created_
 
 
 @pytest.mark.asyncio
+async def test_shared_recipe_install_receipt_only_acknowledges_its_session(created_pack_environment):
+    environment = created_pack_environment
+    _, _, document = await _create(environment)
+    document.unlink()
+    restarted, _ = environment.start()
+
+    await _submit(restarted, "trace-after-install-same-session", "local-a")
+    assert len(environment.pushes) == 1
+    await _submit(restarted, "trace-after-install-other-session", "local-b")
+    assert len(environment.pushes) == 2
+    assert environment.pushes[-1]["session_id"] == "local-b"
+
+
+@pytest.mark.asyncio
 async def test_workflow_node_ids_are_resolved_to_member_ids(created_pack_environment):
     environment = created_pack_environment
     service, _, document = await _create(environment)

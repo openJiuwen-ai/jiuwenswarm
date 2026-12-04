@@ -44,6 +44,7 @@ from openjiuwen.core.extension.manifest import parse_manifest_mapping
 from openjiuwen.core.extension.package_manager import PackageManager
 from openjiuwen.core.extension.versions import specifier_matches
 
+from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ActiveInstance,
@@ -52,6 +53,8 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    bundle_copy_exists,
+    record_copy_exists,
 )
 
 logger = logging.getLogger(__name__)
@@ -239,6 +242,7 @@ async def _install_bundle(
                 overall_status="failed",
                 error=error.message,
             )
+    await asyncio.to_thread(_reject_host_version_mismatch, root, spec)
     _cancel_retry(f"{spec.bundle_id}@{spec.version}")
     levels = dependency_levels(spec)
     install_dir = Path(manager.install_dir)
@@ -656,6 +660,10 @@ async def _install_single(
             StatusCode.EXTENSION_DOMAIN_MISMATCH,
             reason=f"unsupported package domain: {domain}",
         )
+    if domain == DOMAIN_GATEWAY:
+        # AgentServer copies go through Core's resolve step, which applies the
+        # same rule; Gateway copies skip it and would otherwise load unchecked.
+        _ensure_host_requirement(package_id, manifest.requires_host)
     requires = tuple((item.package_id, item.version) for item in manifest.requires_packages)
     _reject_single_cycle(package_id, requires, store, Path(manager.install_dir))
     if store.get_bundle(package_id) is not None:
@@ -1027,14 +1035,48 @@ async def recover_containers(manager: Any) -> None:
             )
 
 
+def prune_missing_records(
+    store: ExtensionInstallState, install_dir: Path,
+) -> None:
+    """Drop ledger rows whose copies were removed outside the manager.
+
+    A manual delete leaves the record and its active claim behind; pruning at
+    startup keeps the market, the detail page and "My Extensions" on the same
+    disk facts. In-flight work keeps its row: pending and uninstalling are
+    written before or across the copy.
+    """
+
+    for record in store.packages():
+        if record.status in {"pending", "uninstalling"}:
+            continue
+        if not record_copy_exists(record, install_dir):
+            store.remove(record.package_id, record.version)
+            logger.info(
+                "[ExtensionsV2] dropped stale package record %s@%s",
+                record.package_id,
+                record.version,
+            )
+    for container in store.bundles():
+        if container.status in {"pending", "uninstalling"}:
+            continue
+        if not bundle_copy_exists(container, install_dir):
+            store.remove_bundle(container.bundle_id, container.version)
+            logger.info(
+                "[ExtensionsV2] dropped stale bundle record %s@%s",
+                container.bundle_id,
+                container.version,
+            )
+
+
 def register_active_managed_roots(manager: Any) -> None:
     """Register the bundle member roots that are allowed to load at startup."""
 
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    prune_missing_records(store, Path(manager.install_dir))
+    store.reconcile_claims()
     register = getattr(manager, "register_managed_root", None)
     if register is None:
         return
-    store.reconcile_claims()
     for record in store.bundles():
         if not record.active:
             continue
@@ -2187,6 +2229,54 @@ def _requirements(root: Path) -> tuple[tuple[str, str], ...]:
         (dependency.package_id, dependency.version)
         for dependency in manifest.requires_packages
     )
+
+
+def _ensure_host_requirement(package_id: str, specifier: str | None) -> None:
+    """Apply Core's ``requires.host`` rule to one package manifest."""
+
+    if specifier is None:
+        return
+    host_version = get_runtime_version()
+    try:
+        matched = specifier_matches(host_version, specifier)
+    except ValueError as exc:
+        matched, reason = False, str(exc)
+    else:
+        reason = f"requires host {specifier}, current host is {host_version}"
+    if not matched:
+        raise ExtensionFailure(
+            StatusCode.EXTENSION_HOST_VERSION_TOO_LOW,
+            package_id=package_id,
+            reason=reason,
+        )
+
+
+def ensure_stored_host_requirement(root: Path, package_id: str = "") -> None:
+    """Check one stored copy's ``requires.host`` before the host loads it.
+
+    Gateway-domain packages skip Core's resolve step, so management actions
+    check the stored manifest with the same rule the loader applies.
+    """
+
+    document = read_bundle_json(root)
+    if document is None:
+        return
+    manifest = parse_manifest_mapping(document, root, require_domain=False)
+    _ensure_host_requirement(package_id or manifest.package_id, manifest.requires_host)
+
+
+def _reject_host_version_mismatch(bundle_root: Path, spec: BundleSpec) -> None:
+    """Apply Core's requires.host rule to the container root and its members.
+
+    The bundle install path activates members directly, so the resolve step
+    that rejects an incompatible standalone install never runs for them; the
+    container root has no activation step of its own either.
+    """
+
+    targets = [(Path(bundle_root), spec.bundle_id)]
+    targets.extend((member.root, member.package_id) for member in spec.members)
+    for root, package_id in targets:
+        ensure_stored_host_requirement(root, package_id)
 
 
 def _reject_single_cycle(

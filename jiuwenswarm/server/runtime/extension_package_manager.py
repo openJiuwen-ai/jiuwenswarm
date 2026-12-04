@@ -1138,6 +1138,38 @@ def _kind_root(kind: str, *, agent_workspace: Path | None = None) -> Path:
     return _equipment_workspace(agent_workspace) / "plugins" / kind
 
 
+_BUILTIN_SEEDED_MARKER = ".builtin_seeded"
+
+
+def builtin_package_seed_ids(kind: str) -> set[str]:
+    """Return the shipped package ids already seeded in this home."""
+    marker = _kind_root(kind) / _BUILTIN_SEEDED_MARKER
+    try:
+        return set(marker.read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def builtin_package_seeded(kind: str, package_id: str) -> bool:
+    """Whether a shipped package of this kind was already seeded in this home.
+
+    Reads the ``.builtin_seeded`` marker next to the kind root (same contract
+    as the AgentGroup shelf): once a package id is recorded, later starts do
+    not seed it again, so an explicit uninstall is respected.
+    """
+    return package_id in builtin_package_seed_ids(kind)
+
+
+def mark_builtin_package_seeded(kind: str, package_id: str) -> None:
+    """Record a shipped package id in the ``.builtin_seeded`` marker."""
+    if builtin_package_seeded(kind, package_id):
+        return
+    marker = _kind_root(kind) / _BUILTIN_SEEDED_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with marker.open("a", encoding="utf-8") as stream:
+        stream.write(f"{package_id}\n")
+
+
 def expert_package_roots(package_type: str) -> tuple[Path, Path, Path]:
     """Return ``(marketplace.json, local/, built_in/)`` for installed expert packages.
 
@@ -4842,6 +4874,113 @@ def import_plugin_package(params: dict) -> dict:
     )
 
 
+# Leave headroom inside the web client's 15s RPC timeout for copy + round trip.
+_CONNECTOR_PROBE_BUDGET_S = 8.0
+
+
+async def import_plugin_package_checked(params: dict) -> dict:
+    """Import a plugin package, rolling the copy back when a connector is unknown.
+
+    The upload flow imports first and installs right after. An install blocked
+    by a connector no catalog can resolve would leave a package that
+    ``filter=mine`` hides while its id stays occupied, so the user could neither
+    use it nor upload it again. Validate the declared host connectors as soon as
+    the copy lands and drop the import instead.
+    """
+    result = import_plugin_package(params)
+    package_id = result.get("id")
+    if not isinstance(package_id, str) or not package_id:
+        return result
+    try:
+        names = manifest_connector_names(_PLUGIN_PACKAGE_KIND, package_id)
+    except Exception:  # noqa: BLE001 - the install gate would fail on the same manifest
+        _discard_imported_plugin(package_id)
+        raise
+    try:
+        missing = await _unknown_plugin_connectors(names)
+    except asyncio.CancelledError:
+        # A dropped client or shutdown cancels this RPC task at its only suspension
+        # point; the caller will never run the install, so the copy must not stay.
+        _discard_imported_plugin(package_id)
+        raise
+    except Exception:  # noqa: BLE001 - dependency probing must not fail the import
+        logger.warning(
+            "[extension_package_manager] connector check failed for %s",
+            package_id,
+            exc_info=True,
+        )
+        return result
+    if not missing:
+        return result
+    _discard_imported_plugin(package_id)
+    raise ValueError(f"mcp '{missing[0]}' not found")
+
+
+async def _unknown_plugin_connectors(names: list[str]) -> list[str]:
+    """Return declared connectors that neither the registry nor the Hub resolves.
+
+    Only a definitive not-found counts: a registry/Hub failure, or an enterprise
+    catalog that needs a source_id this RPC does not carry, stays
+    unresolved-but-unknown so a flaky catalogue cannot delete a valid import.
+    The Hub probe is bounded by ``_CONNECTOR_PROBE_BUDGET_S`` so a slow Hub
+    cannot push the import past the web client's RPC timeout.
+    """
+    if not names:
+        return []
+    from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
+    from jiuwenswarm.server.runtime.mcp.marketplace import show_mcp_with_hub
+    from jiuwenswarm.server.runtime.mcp.registry import get_mcp
+
+    missing: list[str] = []
+    deadline = time.monotonic() + _CONNECTOR_PROBE_BUDGET_S
+    for name in names:
+        if get_mcp(name) is not None:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "[extension_package_manager] connector probe budget exhausted before %r; keeping the import",
+                name,
+            )
+            break
+        try:
+            item = await asyncio.wait_for(show_mcp_with_hub(name), timeout=remaining)
+        except TimeoutError:
+            logger.warning(
+                "[extension_package_manager] connector probe for %r timed out; keeping the import",
+                name,
+            )
+            break
+        except HubNotFoundError:
+            missing.append(name)
+            continue
+        except Exception:  # noqa: BLE001 - unresolved is not the same as not-found
+            logger.warning(
+                "[extension_package_manager] connector %r could not be resolved; keeping the import",
+                name,
+                exc_info=True,
+            )
+            continue
+        if item is None:
+            missing.append(name)
+    return missing
+
+
+def _discard_imported_plugin(package_id: str) -> None:
+    """Remove a just-imported plugin copy whose connectors cannot be resolved."""
+    local_dir = Path(extended_path(get_local_root(_PLUGIN_PACKAGE_KIND))) / package_id
+    try:
+        if local_dir.is_dir():
+            _rmtree(local_dir)
+        remove_plugin_marketplace_entry(package_id)
+    except Exception:  # noqa: BLE001 - the connector error stays the user-facing one
+        logger.warning(
+            "[extension_package_manager] failed to roll back imported plugin %s",
+            package_id,
+            exc_info=True,
+        )
+
+
 def _install_package(
     package_id: str,
     *,
@@ -4960,12 +5099,8 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
     """
     if not _agent_group_catalog_bound():
         return []
-    marker_path = _kind_root(_AGENT_GROUP_KIND) / ".builtin_seeded"
-    try:
-        seeded = set(marker_path.read_text(encoding="utf-8").split())
-    except OSError:
-        seeded = set()
     installed: list[str] = []
+    seeded = builtin_package_seed_ids(_AGENT_GROUP_KIND)
     for resource_dir in _iter_resource_package_dirs(_AGENT_GROUP_KIND):
         package_id = resource_dir.name
         if package_id in seeded:
@@ -4976,13 +5111,11 @@ def ensure_builtin_agent_groups_installed() -> list[str]:
             if not is_agent_group_installed(package_id):
                 install_agent_group({"id": package_id})
                 installed.append(package_id)
-            marker_path.parent.mkdir(parents=True, exist_ok=True)
-            with marker_path.open("a", encoding="utf-8") as stream:
-                stream.write(f"{package_id}\n")
+            mark_builtin_package_seeded(_AGENT_GROUP_KIND, package_id)
+            seeded.add(package_id)
         except Exception as exc:  # noqa: BLE001 - one bad shelf package must not block startup
             logger.warning("builtin agent_group %r not installed: %s", package_id, exc)
             continue
-        seeded.add(package_id)
     return installed
 
 
@@ -5139,6 +5272,19 @@ def uninstall_plugin_package(params: dict) -> None:
     _rmtree(pkg_dir)
     remove_plugin_marketplace_entry(package_id)
     store.remove(record.asset_id if record is not None else requested_id)
+    # The bundled memory plugin is seeded once per home; recording the id here
+    # keeps a later start from reinstalling what the user just uninstalled.
+    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+
+    if package_id == MEMORY_PLUGIN_ID:
+        try:
+            mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, package_id)
+        except OSError as exc:
+            logger.warning(
+                "Uninstalled builtin memory plugin %s, but could not record the seed marker: %s. "
+                "The next start may reinstall it.",
+                package_id, exc,
+            )
 
 
 def is_agent_template_installed(package_id: str) -> bool:

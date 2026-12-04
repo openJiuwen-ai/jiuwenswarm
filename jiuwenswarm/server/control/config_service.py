@@ -28,6 +28,7 @@ from jiuwenswarm.common.browser_settings import project_browser_decision
 from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
@@ -526,6 +527,7 @@ def get_panel() -> dict[str, Any]:
         (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     )
     payload["runtime_platform"] = runtime_platform
+    payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
     payload.update(cua_backend_settings())
     try:

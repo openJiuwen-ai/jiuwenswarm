@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from agent_gateway.common.mode_matrix import (
+    base_mode_without_plan,
     deprecate_mode,
     is_code_profile_mode,
     is_single_agent_mode,
@@ -366,8 +367,22 @@ def _awaits_answers(execution: SessionExecutionSnapshot) -> bool:
     return bool(execution.waiting_control_ids) and not execution.state.terminal
 
 
+class SessionModeSwitchError(ValueError):
+    """A requested Session mode change cannot be committed."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def is_stateless_method_request(request: AgentRequest) -> bool:
     """Return whether the RPC skips session adapter setup."""
+    if request.req_method in (
+        ReqMethod.ASSETS_EXPORT,
+        ReqMethod.ASSETS_IMPORT,
+        ReqMethod.ASSETS_STAGE_LOCAL,
+    ):
+        return True
     return request.req_method is not None and request.req_method.value.startswith(
         ("skills.", "skilldev.", "plugins.", "symphony.", "agent_groups.", "agent_templates.", "plugin_packages.")
     )
@@ -458,6 +473,7 @@ class AgentRuntime:
         ] = {}
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
+        self._team_recovery_consumers: set[asyncio.Task] = set()
         if team_execution_controller is not None:
             set_reporter = getattr(
                 team_execution_controller,
@@ -686,6 +702,26 @@ class AgentRuntime:
         for request_id in request_ids:
             if not self._session_coordinator.has_control_target(session_id, request_id):
                 await self._clear_pending_interaction(session_id, request_id)
+
+    async def _settle_swarmflow_reply(
+        self, request: AgentRequest, response: AgentResponse
+    ) -> None:
+        """Retire the human turn that ``chat.swarmflow_reply`` just answered.
+
+        The reply is delivered straight to the Team instead of through control
+        delivery, so neither the Session's waiting controls nor the admission
+        bookkeeping learn that the question is answered, and both keep offering
+        it to a client that binds the conversation again.
+        """
+        if request.req_method != ReqMethod.CHAT_SWARMFLOW_REPLY or not response.ok:
+            return
+        payload = response.payload if isinstance(response.payload, dict) else {}
+        interaction_id = str(payload.get("interaction_id") or "").strip()
+        if not interaction_id:
+            return
+        session_id = request.session_id or "default"
+        self._session_coordinator.answered_interaction(session_id, interaction_id)
+        await self._clear_pending_interaction(session_id, interaction_id)
 
     @property
     def session_message_service(self) -> Any | None:
@@ -1427,10 +1463,10 @@ class AgentRuntime:
         team_paused = False
         lifecycle_pause_result = None
         target_request_id = str(params.get("target_request_id") or "").strip()
-        # Only the web cron path fences a specific execution. Other transports
+        # Web cron and application Runs fence a specific execution. Other transports
         # (for example process-cli request-scoped cancels) must keep the
         # adapter's semantic-interrupt path before the coordinator cancel.
-        if target_request_id and request.channel_id == "web":
+        if target_request_id and request.channel_id in {"web", "ag-ui"}:
             from jiuwenswarm.common.schema.agent import AgentResponse
 
             expected_id = str(params.get("expected_execution_id") or "").strip()
@@ -1466,6 +1502,19 @@ class AgentRuntime:
                     request.session_id, reason="cron request cancellation",
                     generation=snapshot.generation, expected_request_id=target_request_id,
                 )
+            if request.channel_id == "ag-ui":
+                from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+                metadata = get_session_metadata(request.session_id, enable_writeback=False)
+                fact = metadata.get("application_execution", {})
+                can_cancel = fact.get("state") in {"preparing", "accepted", "waiting_client_tools"}
+                execution_matches = not expected_id or bool(owners)
+                if fact.get("request_id") == target_request_id and can_cancel and execution_matches:
+                    from jiuwenswarm.runtime.request import cancel_request
+                    manager = await self.resolve_manager(request)
+                    native_response = await cancel_request(manager, request, allow_create=True)
+                    producer_stopped = native_response.ok and native_response.payload.get("success") is True
+                elif not owners or expected_id:
+                    producer_stopped = False
             result = None
             if targets:
                 results = []
@@ -1498,7 +1547,7 @@ class AgentRuntime:
                             )
             stop_confirmed = (
                 producer_stopped and not result.timed_out
-                if result is not None else bool(owners)
+                if result is not None else (producer_stopped if request.channel_id == "ag-ui" else bool(owners))
             )
             if stop_confirmed and stopped_at is not None and targets:
                 question_ids = set()
@@ -2004,7 +2053,7 @@ class AgentRuntime:
         )
 
         async with self._tenant.scoped_manager(request) as manager:
-            request, metadata = self._normalize_request_with_metadata(request)
+            request, metadata = await self._normalize_chat_after_claim(request)
             refusal = self._swarm_npc_chat_refusal(request, metadata)
             if refusal is not None:
                 return [refusal]
@@ -2080,7 +2129,7 @@ class AgentRuntime:
                     agent_execution=_agent_execution,
                 )
             finally:
-                from jiuwenswarm.extensions.video_duplex.backend.session_receipts import finish_request
+                from jiuwenswarm.server.runtime.session.session_receipts import finish_request
 
                 try:
                     finish_request(request)
@@ -2100,7 +2149,7 @@ class AgentRuntime:
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
-        from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+        from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
         prepare_request(request)
         channel_id = request.channel_id or "default"
@@ -2165,7 +2214,7 @@ class AgentRuntime:
                 self._session_coordinator.bind_agent(
                     request.session_id or "default", request.request_id, agent,
                 )
-                if not readonly_goal_get:
+                if not readonly_goal_get and channel_id != "ag-ui":
                     plan_result = await self._plan_controller.ensure_state(
                         request,
                         mode,
@@ -2183,6 +2232,7 @@ class AgentRuntime:
                 response = await agent.execute_message(request)
             else:
                 response = await agent.process_message(request)
+            await self._settle_swarmflow_reply(request, response)
             event = RuntimeEvent.from_agent_message(
                 response,
                 request_id=request.request_id,
@@ -2285,7 +2335,7 @@ class AgentRuntime:
                 raise end_error
         if cancellation is not None:
             raise cancellation
-        from jiuwenswarm.extensions.video_duplex.backend.session_receipts import publish_result, finish_request
+        from jiuwenswarm.server.runtime.session.session_receipts import publish_result, finish_request
 
         for event in events:
             await publish_result(request, event)
@@ -2540,7 +2590,7 @@ class AgentRuntime:
             set_runtime_context,
         )
 
-        request, metadata = self._normalize_request_with_metadata(request)
+        request, metadata = await self._normalize_chat_after_claim(request)
         refusal = self._swarm_npc_chat_refusal(request, metadata)
         if refusal is not None:
             yield refusal
@@ -2793,7 +2843,7 @@ class AgentRuntime:
                     and event.event_type != "chat.moa_status"
                 ):
                     event.payload["execution_id"] = execution_id
-                from jiuwenswarm.extensions.video_duplex.backend.session_receipts import publish_result
+                from jiuwenswarm.server.runtime.session.session_receipts import publish_result
 
                 await publish_result(request, event)
                 yield event
@@ -2810,7 +2860,7 @@ class AgentRuntime:
                         cause=ExecutionCancelCause.CONSUMER_CLOSED,
                     )
                 await stream.aclose()
-                from jiuwenswarm.extensions.video_duplex.backend.session_receipts import finish_request
+                from jiuwenswarm.server.runtime.session.session_receipts import finish_request
 
                 finish_request(request)
             finally:
@@ -2831,7 +2881,7 @@ class AgentRuntime:
         manager = await self._get_request_manager(request)
         if trigger_hook:
             await self._trigger_before_chat_request_hook(request)
-        from jiuwenswarm.extensions.video_duplex.backend.session_receipts import prepare_request
+        from jiuwenswarm.server.runtime.session.session_receipts import prepare_request
 
         prepare_request(request)
         channel_id = request.channel_id or "default"
@@ -2909,7 +2959,7 @@ class AgentRuntime:
                 self._session_coordinator.bind_agent(
                     request.session_id or "default", request.request_id, agent,
                 )
-                if not readonly_goal_get:
+                if not readonly_goal_get and channel_id != "ag-ui":
                     plan_result = await self._plan_controller.ensure_state(
                         request,
                         mode,
@@ -3548,6 +3598,161 @@ class AgentRuntime:
         if not requests:
             self._pending_chat_requests.pop(session_id, None)
 
+    def switch_session_mode(
+        self,
+        *,
+        session_id: str,
+        target_mode: str,
+        expected_mode: str | None,
+        channel_id: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        """Synchronously commit a Session route while retaining project ownership."""
+        from jiuwenswarm.enterprise.edition import is_enterprise
+        from jiuwenswarm.server.runtime.session.session_history import (
+            append_session_mode_changed,
+        )
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            SessionModeBusyError,
+            SessionModeConflictError,
+            compare_and_set_session_mode,
+            get_session_metadata,
+            mode_switch_session_visible_to,
+            normalize_switchable_session_mode,
+            session_mode_switch_blocker,
+        )
+
+        if normalize_switchable_session_mode(target_mode) != target_mode:
+            raise SessionModeSwitchError("unsupported mode", code="BAD_REQUEST")
+        if is_enterprise():
+            # The enterprise Web UI fixes the mode once a conversation has messages and
+            # never sends mode.set; refuse it here so the rule does not rest on the client.
+            raise SessionModeSwitchError("enterprise edition sessions cannot switch mode", code="BAD_REQUEST")
+        metadata = get_session_metadata(
+            session_id, cache_bust=True, enable_writeback=False,
+        )
+        if not metadata or not mode_switch_session_visible_to(
+            metadata, channel_id=channel_id, user_id=user_id,
+        ):
+            raise SessionModeSwitchError("session not found", code="NOT_FOUND")
+        blocker = session_mode_switch_blocker(metadata)
+        if blocker is not None:
+            raise SessionModeSwitchError(blocker, code="BAD_REQUEST")
+        already_current = normalize_switchable_session_mode(metadata.get("mode")) == target_mode
+        busy_reason = None if already_current else self._session_mode_switch_busy_reason(session_id)
+        if busy_reason is not None:
+            # SESSION_BUSY alone cannot be diagnosed; name the signal that refused.
+            logger.info(
+                "Session mode switch refused as busy: session=%s target=%s reason=%s",
+                session_id, target_mode, busy_reason,
+            )
+            raise SessionModeSwitchError("session is busy", code="SESSION_BUSY")
+        try:
+            previous_mode, written, changed = compare_and_set_session_mode(
+                session_id, target_mode, expected_mode,
+                channel_id=channel_id, user_id=user_id,
+            )
+        except SessionModeConflictError as exc:
+            raise SessionModeSwitchError(str(exc), code="MODE_CONFLICT") from exc
+        except SessionModeBusyError as exc:
+            raise SessionModeSwitchError(str(exc), code="SESSION_BUSY") from exc
+        except FileNotFoundError as exc:
+            raise SessionModeSwitchError("session not found", code="NOT_FOUND") from exc
+        if changed:
+            try:
+                append_session_mode_changed(
+                    session_id=session_id,
+                    channel_id=channel_id,
+                    previous_mode=previous_mode,
+                    mode=target_mode,
+                )
+            except Exception:
+                logger.warning("failed to record session mode change: %s", session_id, exc_info=True)
+        return {
+            "previous_mode": previous_mode,
+            "mode": written["mode"],
+            "work_mode": written.get("work_mode"),
+            "project_id": written.get("project_id"),
+            "changed": changed,
+        }
+
+    @staticmethod
+    def get_session_mode(*, session_id: str, channel_id: str, user_id: str) -> dict[str, Any]:
+        """Return the persisted Session route for an uncertain client retry."""
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_metadata,
+            mode_switch_session_visible_to,
+            normalize_switchable_session_mode,
+        )
+
+        metadata = get_session_metadata(
+            session_id, cache_bust=True, enable_writeback=False,
+        )
+        if not metadata or not mode_switch_session_visible_to(
+            metadata, channel_id=channel_id, user_id=user_id,
+        ):
+            raise SessionModeSwitchError("session not found", code="NOT_FOUND")
+        mode = normalize_switchable_session_mode(metadata.get("mode"))
+        if mode is None:
+            raise SessionModeSwitchError(
+                "session mode is unknown; choose an explicit mode",
+                code="MODE_UNKNOWN",
+            )
+        return {
+            "mode": mode,
+            "work_mode": metadata.get("work_mode"),
+            "project_id": metadata.get("project_id"),
+        }
+
+    def _session_mode_switch_busy_reason(self, session_id: str) -> str | None:
+        """Name the signal that keeps a Session busy for mode.set, or None when idle."""
+        pending = self._pending_chat_requests.get(session_id)
+        if pending and not self.has_parked_team_streams(session_id):
+            return f"pending_chat_requests={sorted(pending)}"
+        controller = self._admission_controller
+        for name in ("is_user_active", "is_heartbeat_active", "has_pending_interaction"):
+            probe = getattr(controller, name, None)
+            if callable(probe) and probe(session_id):
+                return f"admission.{name}"
+        snapshot = self._session_coordinator.snapshot_session(session_id)
+        for execution in snapshot.executions if snapshot else ():
+            if self._execution_blocks_mode_switch(session_id, execution):
+                return (
+                    f"execution request={execution.request_id} kind={execution.work_kind.value} "
+                    f"state={execution.state.value}"
+                )
+        # Every running execution that owns work was named above. What is left
+        # is Team work no execution stands for: the leader, a member or a flow.
+        from jiuwenswarm.agents.harness.team.team_manager import is_team_session_running
+
+        if is_team_session_running(session_id):
+            return "team_session_running"
+        return None
+
+    def _execution_blocks_mode_switch(
+        self, session_id: str, execution: SessionExecutionSnapshot,
+    ) -> bool:
+        """Whether one coordinator execution still owns work that mode.set must not interrupt."""
+        if execution.state.terminal:
+            return False
+        # A Team observer only watches the event stream: it submits no input and
+        # owns no turn, so its own state says nothing. One that attaches after a
+        # round ended, while the leader stream is still alive (a page reload),
+        # stays RUNNING until the next round. Only the Team work it watches
+        # holds the Session.
+        if execution.team and execution.team.observation_only:
+            from jiuwenswarm.agents.harness.team.team_manager import team_session_has_active_work
+
+            return team_session_has_active_work(session_id)
+        if execution.state in {
+            SessionExecutionState.QUEUED,
+            SessionExecutionState.RUNNING,
+            SessionExecutionState.WAITING_FOR_CONTROL,
+        }:
+            return True
+        # WAITING_FOR_INPUT: a request parked on a released Team round owns no turn either.
+        return not self.has_parked_team_streams(session_id)
+
     def is_session_running(
         self, session_id: str, *, ignore_heartbeats: bool = False
     ) -> bool:
@@ -3578,14 +3783,15 @@ class AgentRuntime:
         return is_team_session_running(session_id)
 
     def has_parked_team_streams(self, session_id: str) -> bool:
-        """Whether every pending chat request is parked on a released Team round.
+        """Whether pending chat requests only observe or park on released rounds.
 
         A Team first-request handler stays alive for the whole persistent
         leader stream; once its round was released it no longer owns team
         work, only the parked response stream.  Lifecycle actions may pass
         such handlers and leave that stream alone.  A request still
         preparing or mid-round has no released-round marker, so mixed states
-        keep the Session running.
+        keep the Session running. Registered attach-only subscriptions never
+        own a round and do not require a released-round marker.
         """
         requests = getattr(self, "_pending_chat_requests", {}).get(session_id)
         if not requests:
@@ -3982,6 +4188,9 @@ class AgentRuntime:
                 raise
             except BaseException as exc:
                 cleanup_errors.append(exc)
+            consumers = tuple(getattr(self, "_team_recovery_consumers", ()))
+            if consumers:
+                await asyncio.gather(*consumers, return_exceptions=True)
             try:
                 await self._session_provisioner.close_background_tasks()
             except BaseException as exc:
@@ -4339,6 +4548,7 @@ class AgentRuntime:
         if not session_id:
             return request, {}
         from jiuwenswarm.server.runtime.session.session_metadata import (
+            MODE_SWITCH_CHANNELS,
             get_session_metadata,
         )
 
@@ -4357,6 +4567,9 @@ class AgentRuntime:
             return request, {}
         if not isinstance(metadata, dict):
             return request, {}
+        from jiuwenswarm.runtime.client_tools import validate_application_request
+
+        validate_application_request(request, metadata)
         resolved_mode = metadata.get("mode")
         if not isinstance(resolved_mode, str) or not resolved_mode.strip():
             return request, metadata
@@ -4374,10 +4587,16 @@ class AgentRuntime:
             if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
-            if requested_mode.is_team == is_team_mode(resolved_mode):
+            # A committed mode.set fixes the route; chat may only drift plan state.
+            if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
+                if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
+                    resolved_mode
+                ):
+                    return request, metadata
+            elif requested_mode.is_team == is_team_mode(resolved_mode):
                 return request, metadata
             logger.warning(
-                "Runtime corrected cross-type mode: session=%s request=%s channel=%s "
+                "Runtime corrected uncommitted mode: session=%s request=%s channel=%s "
                 "requested=%r effective=%r",
                 session_id, request.request_id, request.channel_id, raw_mode, resolved_mode,
             )
@@ -4386,6 +4605,54 @@ class AgentRuntime:
         if not normalized_params.get("work_mode") and metadata.get("work_mode"):
             normalized_params["work_mode"] = metadata["work_mode"]
         return replace(request, params=normalized_params), metadata
+
+    async def _normalize_chat_after_claim(self, request: AgentRequest) -> tuple[AgentRequest, dict[str, Any]]:
+        """Claim a persisted mode-switch Session before deciding its chat work kind.
+
+        A mode.set in another AgentServer may commit between an early route
+        read and Runtime admission. Claiming first and then reading metadata
+        again makes the subsequent Agent/Team classification use the committed
+        mode; mode.set cannot commit after the claim while this owner is live.
+        """
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            MODE_SWITCH_CHANNELS,
+            get_session_metadata,
+            mode_switch_channel_owns,
+        )
+
+        if (
+            request.channel_id in MODE_SWITCH_CHANNELS
+            and request.session_id
+            and request.req_method in self._chat_turn_methods()
+        ):
+            # An already-adopted Session needs only the authoritative route read
+            # in normalize_request. Cold Sessions still check metadata before
+            # adoption, then read again after claiming to avoid a mode race.
+            snapshot = self._session_coordinator.snapshot_session(request.session_id)
+            if snapshot is not None and snapshot.state not in {
+                RuntimeSessionState.QUIESCING,
+                RuntimeSessionState.CLOSED,
+            }:
+                await self._ensure_session_registered(request)
+                return self._normalize_request_with_metadata(request)
+
+            try:
+                metadata = get_session_metadata(
+                    request.session_id, cache_bust=True, enable_writeback=False,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning(
+                    "Runtime admission could not read session %s: %s",
+                    request.session_id, exc,
+                )
+                metadata = None
+            if isinstance(metadata, dict):
+                # A chat the caller refuses as read-only is neither adopted nor read again.
+                if self._swarm_npc_chat_refusal(request, metadata) is not None:
+                    return request, metadata
+                if mode_switch_channel_owns(metadata, request.channel_id):
+                    await self._ensure_session_registered(request)
+        return self._normalize_request_with_metadata(request)
 
     @classmethod
     def uses_session_runtime(
@@ -4629,6 +4896,66 @@ class AgentRuntime:
             context,
             reason=cause.value,
         )
+
+    async def recover_team_execution(
+        self,
+        session_id: str,
+        channel_id: str,
+        request_id: str,
+        restore: Callable[[int], Awaitable[asyncio.Task | None]],
+    ) -> None:
+        """Adopt interrupted Team work without manufacturing a chat request.
+
+        Return when restore admission settles. The Coordinator retains the
+        recovered stream as owned background execution until it exits or is
+        explicitly cancelled through the usual Session lifecycle.
+        """
+        self._require_started()
+        await self._register_session(session_id=session_id, channel_id=channel_id)
+        manager = await self.resolve_manager()
+        admitted = asyncio.get_running_loop().create_future()
+
+        async def operation(context: TeamExecutionContext) -> AsyncIterator[None]:
+            stream_task = await restore(context.session.generation)
+            yield None
+            if stream_task is not None:
+                await stream_task
+
+        async def consume() -> None:
+            from jiuwenswarm.runtime.context import reset_runtime_context, set_runtime_context
+
+            context_token = set_runtime_context(self, manager)
+            try:
+                events = self._session_coordinator.run_team_stream(
+                    session_id, request_id, SessionWorkKind.TEAM_BACKGROUND, operation,
+                    details=TeamExecutionDetails(background_trigger="worker_recovery", waiter_kind=TeamWaiterKind.NONE),
+                    channel_id=channel_id,
+                )
+                async with aclosing(events):
+                    async for _ in events:
+                        if not admitted.done():
+                            admitted.set_result(None)
+            except BaseException as exc:
+                if not admitted.done():
+                    admitted.set_exception(exc)
+                elif not isinstance(exc, asyncio.CancelledError):
+                    logger.exception("[Runtime] recovered Team stream failed session=%s", session_id)
+            finally:
+                if not admitted.done():
+                    admitted.set_exception(
+                        RuntimeStateError("Team recovery stream ended before admission"),
+                    )
+                reset_runtime_context(context_token)
+
+        consumer = asyncio.create_task(consume(), name=f"team-recovery-owner:{session_id}")
+        self._team_recovery_consumers.add(consumer)
+        consumer.add_done_callback(self._team_recovery_consumers.discard)
+        try:
+            await admitted
+        except BaseException:
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+            raise
 
     async def _ensure_session_registered(self, request: AgentRequest) -> None:
         """Idempotently adopt direct callers that already own a product ID."""

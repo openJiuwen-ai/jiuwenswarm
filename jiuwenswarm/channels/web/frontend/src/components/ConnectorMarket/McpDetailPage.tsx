@@ -1,5 +1,6 @@
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
+import { isEnterprise } from '../../edition';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Unlink2, Trash2, Wrench, Terminal, AlertCircle, Info, ExternalLink, Pencil } from 'lucide-react';
@@ -14,9 +15,21 @@ import { CliAuthModal } from './CliAuthModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { IconAvatar } from './Buttons';
 import { canCancelConnect, deriveCardState, deriveMcpAvailability } from './mcpState';
-import type { ConnectorConnectResponse, ConnectorIntegrationType } from '../../types/connector';
+import {
+  getEquipmentDefaults,
+  setEquipmentDefaults,
+  type EquipmentDefaultsView,
+} from '../../services/equipmentDefaultsApi';
+import type {
+  ConnectorConnectResponse,
+  ConnectorIntegrationType,
+} from '../../types/connector';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
+import {
+  resolveDetailConnector,
+  resolveDetailConnectorPersonal,
+} from './resolveDetailConnector';
 
 const MEMORY_CONNECTION = 'connectorMarket.detail.memoryConnection';
 const MEMORY_MCP_URL = 'AGENT_MEMORY_MCP_URL';
@@ -41,6 +54,8 @@ function integrationTypeLabelKey(type: ConnectorIntegrationType): string {
 
 interface McpDetailPageProps {
   name: string;
+  /** True when opened from「我的扩展」— prefer myConnectors in lookup order. */
+  fromMy?: boolean;
   onBack: () => void;
   /** "会话使用"点击——真正入口是 ChatPanel 输入框的"+"面板，这里没有真实目的地。 */
   onUse?: () => void;
@@ -90,36 +105,42 @@ interface McpDetailPageProps {
 // 数据模型下 source==='built_in' 分支的真实状态，用户已确认接受，**不额外加 source 判断特殊处理**
 // （不做"预置解绑就退回列表"这种分流，交给下面的派生逻辑统一渲染，跟 customize 走同一套代码）。
 //
-// 2026-08-17 之前这里是按 fromMy（进入路径：广场/我的）门控的，因为那时"我的MCP"恒等于
-// customize，fromMy 和 source 是等价判据；按 MCP 接口文档 v2 改造后"我的MCP"也会展示已连接的
-// 预置 MCP（见 connectorStore.ts 头注释），fromMy 不再等价于 source，入口路径（fromMy）不再需要
-// 作为 prop 传入。
-//
-// 详情页可达性也变了：新方案要求"已安装+未连接"这个中间态也能打开详情页（展示断联 banner），
+// 详情页可达性：新方案要求"已安装+未连接"这个中间态也能打开详情页（展示断联 banner），
 // 不再是旧版"不是 connected 就整个拒绝进入"，见 mcpState.ts deriveMcpAvailability。
-export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: McpDetailPageProps) {
+//
+// Enterprise only: fromMy 调整查找顺序；同 asset_id 多卡时 prefer installed。
+// Personal keeps legacy first-match lookup so standalone behavior stays unchanged.
+export function McpDetailPage({
+  name,
+  fromMy = false,
+  onBack,
+  onUse,
+  onUseExample,
+  onEdit,
+}: McpDetailPageProps) {
   const { t } = useTranslation();
-  // Marketplace cards come from builtinConnectors (or search hits); the merged
-  // `connectors` view can be shadowed by a same package_name local entry whose
-  // id is not the Hub asset uuid. Prefer id/hubAssetId match across all lists.
   const connector = useConnectorStore((s) => {
-    const lists = [s.builtinConnectors, s.connectors, s.myConnectors];
-    for (const list of lists) {
-      const byAsset = list.find((c) => c.id === name || c.hubAssetId === name);
-      if (byAsset) return byAsset;
+    const personalLists = [s.builtinConnectors, s.connectors, s.myConnectors];
+    if (!isEnterprise()) {
+      return resolveDetailConnectorPersonal(name, personalLists);
     }
-    for (const list of lists) {
-      const byRuntime = list.find((c) => c.runtimePackageName === name);
-      if (byRuntime) return byRuntime;
-    }
-    return undefined;
+    const lists = fromMy
+      ? [s.myConnectors, s.connectors, s.builtinConnectors]
+      : personalLists;
+    return resolveDetailConnector(name, lists);
   });
   // Cache by runtime name + sourceId (enterprise multi-source); see detailCacheKey.
+  // Preset show is unscoped: loadDetail writes the bare name. Reading with the
+  // catalogue source id looks up a different slot, so the tools never render
+  // and the page falls back to the list card ("Enterprise preset MCP").
   const runtimeName = connector?.runtimePackageName ?? name;
   const catalogSourceId = useConnectorStore((s) => s.catalogSourceId);
-  const detailSourceId = connector?.sourceId || catalogSourceId || undefined;
+  const presetDetail = isEnterprise() && connector?.source === 'preset';
+  const detailSourceId = presetDetail
+    ? undefined
+    : connector?.sourceId || catalogSourceId || undefined;
   const detail = useConnectorStore(
-    (s) => s.detailCache[detailCacheKey(runtimeName, connector?.sourceId || s.catalogSourceId)],
+    (s) => s.detailCache[detailCacheKey(runtimeName, detailSourceId)],
   );
   const tools = detail?.tools;
   // mcp.show 一次性带回的预置技能（name+description），之前只用了同批返回的 tools，这份完全
@@ -139,6 +160,33 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
   const [confirmUnbind, setConfirmUnbind] = useState(false);
   const [busy, setBusy] = useState(false);
   const confirmActionRef = useRef(false);
+  // One fresh mcp.show per preset open. A previous visit can cache tools: []
+  // from before the server learned how to list preset tools; the short-circuit
+  // in loadDetail would keep that empty card until a full reload.
+  const presetRefreshKey = useRef<string | null>(null);
+
+  // 全局默认装备开关的视图数据。defaults 为 null（get 未返回）时开关置灰且不参与
+  // 切换——PUT 语义要求"完整期望清单"，读不到现有清单时盲开会把其他默认项清掉，
+  // 宁可禁用也不盲写。get 失败时整块隐藏（网关未放行 RPC 时即此态），不展示禁用的
+  // 错误态。挂载时读一次即可：runtime 集是用户标记（不随本页连接状态即时变化），
+  // 断连后仍显示开启 + unavailable 提示，重进详情页自然刷新。
+  const [defaultsView, setDefaultsView] = useState<EquipmentDefaultsView | null>(null);
+  const [defaultsLoadFailed, setDefaultsLoadFailed] = useState(false);
+  const [defaultsBusy, setDefaultsBusy] = useState(false);
+  const [defaultsError, setDefaultsError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getEquipmentDefaults()
+      .then((view) => {
+        if (!cancelled) setDefaultsView(view);
+      })
+      .catch(() => {
+        if (!cancelled) setDefaultsLoadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 卡片统一状态机（见 mcpState.ts）。busy 用 busyMap[name]。
   const detailBusyKind = busyMap[name] ?? busyMap[runtimeName];
@@ -161,16 +209,23 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
   // 操作清空），这个 effect 就会重新触发去重新拉，不用等重新挂载。
   useEffect(() => {
     // Need a catalogue card (or at least source_id) before calling mcp.show — enterprise
-    // remote detail rejects requests without source_id.
+    // remote hub detail rejects requests without source_id. Presets resolve without it.
     if (!connector) return;
     // mcp.show 一次性带回 skills+tools（见文档 §5.2）；未安装 Hub 也走远程 get_detail。
     // 当前 source 的 cache key 有值时 loadDetail 自己的守卫会短路，不会产生多余请求。
+    const sourceId = presetDetail ? undefined : detailSourceId;
+    if (connector.source === 'hub' && !connector.installed && !sourceId) return;
+    const showId =
+      connector.source === 'hub' && !connector.installed
+        ? connector.hubAssetId || connector.id
+        : runtimeName;
+    if (presetDetail) {
+      if (presetRefreshKey.current === runtimeName) return;
+      presetRefreshKey.current = runtimeName;
+      loadDetail(runtimeName, { sourceId, id: showId, refresh: true });
+      return;
+    }
     if (!detail) {
-      const sourceId = detailSourceId;
-      const showId =
-        connector.source === 'hub' && !connector.installed
-          ? connector.hubAssetId || connector.id
-          : runtimeName;
       loadDetail(runtimeName, { sourceId, id: showId });
     }
   }, [
@@ -182,6 +237,7 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
     connector?.id,
     catalogSourceId,
     detailSourceId,
+    presetDetail,
     runtimeName,
     detail,
     loadDetail,
@@ -200,7 +256,10 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
   // 是嵌套函数，TS 不会把上面 `if (!connector) return null` 的窄化带进闭包）。
   const isCustomize = connector.source === 'customize';
   const isHub = connector.source === 'hub';
-  const isDeleteMode = isHub || (isCustomize && !linked);
+  // Preset detail chrome is enterprise-only; personal edition keeps prior actions.
+  const isPreset = isEnterprise() && connector.source === 'preset';
+  // Presets are admin-delivered: no uninstall / disconnect / delete.
+  const isDeleteMode = !isPreset && (isHub || (isCustomize && !linked));
   const canConfigureMemory =
     connectorInstalled && !isCustomize && runtimeName === 'agent-memory' && connector.integrationType === 'remote-mcp';
 
@@ -223,6 +282,42 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
       },
     });
   }
+
+  // ---- 全局默认装备开关的派生与切换 -----------------------------
+  // connector.name 就是 state.json / defaults RPC 使用的运行时名（与扩展面板勾选、
+  // chat.send mcp 字段同一标识，见 ExtensionPickerPanel 的 enabledMcps 用法）。早捕获
+  // 成常量供闭包使用——`if (!connector) return null` 的窄化不会带进嵌套函数（同上）。
+  const connectorName = connector.name;
+  const runtimeDefaults = defaultsView?.runtime ?? [];
+  const isDefaultOn = runtimeDefaults.includes(connectorName);
+  const defaultsUnavailable = isDefaultOn
+    ? (defaultsView?.unavailable ?? []).includes(connectorName)
+    : false;
+  const defaultSwitchDisabled = !linked || defaultsBusy || !defaultsView;
+  const defaultSwitchTitle = !linked
+    ? t('connectorMarket.detail.defaultSwitch.disabledDisconnected')
+    : undefined;
+
+  async function handleToggleDefault(next: boolean) {
+    if (!defaultsView || defaultsBusy) return;
+    const nextList = next
+      ? Array.from(new Set([...runtimeDefaults, connectorName]))
+      : runtimeDefaults.filter((n) => n !== connectorName);
+    setDefaultsBusy(true);
+    setDefaultsError(null);
+    try {
+      // set 是 PUT 语义：传完整期望清单。响应与 GET 同源（写后由后端按落盘
+      // 状态组装，含 unavailable），整体替换本地视图即可。
+      const resp = await setEquipmentDefaults(nextList);
+      setDefaultsView(resp);
+    } catch (err) {
+      // 后端校验（未连接等）错误原样透出，hint 区红字显示；视图保持旧值不动。
+      setDefaultsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDefaultsBusy(false);
+    }
+  }
+  // ---------------------------------------------------------------------------
 
   async function handleInstall() {
     setInstalling(true);
@@ -350,7 +445,8 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
             .detail-action（见 index.css，发布/编辑/解绑为文字链接态、使用/安装为 28px 药丸），
             不再各写一套内联 Tailwind，保证 MCP 与插件详情页操作区视觉一致。 */
             <div className="detail-actions" data-testid="connector-market-mcp-detail-actions">
-              {canShowAssetPublish(connector.installed) && (
+              {/* Enterprise has no Hub publish for connectors (same gate as Agent/Group detail). */}
+              {canShowAssetPublish(connector.installed) && !isPreset && !isEnterprise() && (
                 <button
                   type="button"
                   className="detail-action"
@@ -375,12 +471,13 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
                   {t('connectorMarket.card.edit')}
                 </button>
               )}
-              {installed && (
+              {installed && !isPreset && (
                 // 2026-08-19 用户明确要求：自定义 MCP 断联态（isDeleteMode，即已经解绑过一次）这个
                 // 按钮不只是文案变"卸载"，点击后要走真删除（handleDelete/mcp.delete_custom），图标也
                 // 要换成垃圾桶 Trash2——Unlink2 是"解绑"语义，用在"删除"上不对。只在 isDeleteMode 时
                 // 切换，built_in 走 error 态落进 installed&&!linked 时（"从没连上过"，不是"卸载"
                 // 语境）维持原来的解绑图标/文案/行为。
+                // Enterprise mcp_template presets: no unbind / uninstall (admin-delivered).
                 <button
                   type="button"
                   className="detail-action"
@@ -400,14 +497,14 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
                 <button
                   type="button"
                   onClick={handleUse}
-                  disabled={installing || !linked}
+                  disabled={installing || !(linked || isPreset)}
                   className="detail-action detail-action--use"
                   data-testid="connector-market-mcp-detail-use"
                 >
                   {t('connectorMarket.card.use')}
                 </button>
               )}
-              {!installed && !installing && (
+              {!installed && !isPreset && !installing && (
                 <button
                   type="button"
                   className="detail-action detail-action--install"
@@ -432,8 +529,8 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
           }
         />
 
-        {/* 尚未连接是普通状态，只有连接失败才使用错误样式。 */}
-        {!linked && (
+        {/* 尚未连接是普通状态，只有连接失败才使用错误样式。预置连接器无连接态，不展示断联条。 */}
+        {!linked && !isPreset && (
           <div
             className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] ${cardState === 'error' ? 'bg-danger-subtle text-danger' : 'bg-secondary text-text-muted'}`}
             role={cardState === 'error' ? 'alert' : 'status'}
@@ -462,6 +559,43 @@ export function McpDetailPage({ name, onBack, onUse, onUseExample, onEdit }: Mcp
                 <ExternalLink size={12} />
               </button>
             )}
+          </div>
+        )}
+
+        {/* 全局默认装备复选框（社区对齐形态：每个 MCP 一个
+            "默认使用"复选框）。勾选=新会话默认勾选此连接器（state.json
+            is_default），取消=恢复逐会话手动选择。断连/达上限时置灰；清单读取
+            失败时整块隐藏；被标记但断连的项保持勾选态并提示"新会话会跳过"。 */}
+        {!defaultsLoadFailed && (
+          <div
+            className="flex items-center justify-between gap-3 rounded-lg bg-secondary px-3 py-2 text-[13px]"
+            data-testid="connector-market-mcp-detail-default-row"
+          >
+            <label
+              className="flex shrink-0 cursor-pointer items-center gap-2 font-medium"
+              title={defaultSwitchTitle}
+              data-testid="connector-market-mcp-detail-default-label"
+            >
+              <input
+                type="checkbox"
+                checked={isDefaultOn}
+                onChange={(e) => handleToggleDefault(e.target.checked)}
+                disabled={defaultSwitchDisabled}
+                className="h-3.5 w-3.5 rounded border-border"
+                data-testid="connector-market-mcp-detail-default-checkbox"
+              />
+              {t('connectorMarket.detail.defaultSwitch.label')}
+            </label>
+            <span
+              className={defaultsError ? 'text-danger' : 'text-text-muted'}
+              data-testid="connector-market-mcp-detail-default-hint"
+            >
+              {defaultsError
+                ? defaultsError
+                : defaultsUnavailable
+                  ? t('connectorMarket.detail.defaultSwitch.unavailableHint')
+                  : t('connectorMarket.detail.defaultSwitch.hint')}
+            </span>
           </div>
         )}
 

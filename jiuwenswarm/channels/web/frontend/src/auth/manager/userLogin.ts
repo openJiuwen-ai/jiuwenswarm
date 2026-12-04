@@ -1,5 +1,7 @@
 import { managerAuthenticatedFetch, setManagerTokens } from './authSession';
 
+import { beginFederatedSession } from './federationExpiry';
+
 export interface FederationConnection {
   connection_id: string;
   name: string;
@@ -18,6 +20,7 @@ export interface FederationConfiguration {
 interface TokenBundle {
   access_token: string;
   refresh_token: string;
+  federation_expires_at?: number;
   federation?: { connection_id: string; user_id: string; access_token: string; token_type: string };
 }
 
@@ -37,7 +40,8 @@ function json(body: unknown, authorization?: string): RequestInit {
   };
 }
 
-function saveSession(bundle: TokenBundle): void {
+function saveSession(bundle: TokenBundle, externalToken?: string): void {
+  beginFederatedSession(externalToken || bundle.federation?.access_token, bundle.federation_expires_at);
   setManagerTokens(bundle.access_token, bundle.refresh_token);
   setFederationToken(bundle.federation);
 }
@@ -69,7 +73,7 @@ export const AuthApi = {
     saveSession(await request<TokenBundle>(
       `/federation/${encodeURIComponent(connectionId)}/token-login?surface=user`,
       json({}, `Bearer ${token}`),
-    ));
+    ), token);
   },
   async exchangeFederationCode(code: string): Promise<void> {
     saveSession(await request<TokenBundle>('/federation/exchange?surface=user', json({ code })));

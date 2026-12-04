@@ -1,5 +1,6 @@
 """Regression checks for the frozen lazy-adapter startup gate."""
 from pathlib import Path
+from shutil import copytree
 from types import SimpleNamespace
 
 import pytest
@@ -67,6 +68,7 @@ def test_verifier_rejects_missing_rea_handler(monkeypatch):
 def gateway_extensions(tmp_path, monkeypatch):
     from agent_gateway.extensions.loader import ExtensionLoader
 
+    monkeypatch.delenv(verifier._LEGACY_ADX_REQUIRED_ENV, raising=False)
     for name in ("agentos", "runtime_management_extension"):
         root = tmp_path / "extensions" / name
         root.mkdir(parents=True)
@@ -130,6 +132,38 @@ def test_verifier_rejects_missing_registration_entry(gateway_extensions):
     (gateway_extensions / "agentos" / "extension.py").write_text("", encoding="utf-8")
     with pytest.raises(RuntimeError, match="registration entry"):
         verifier.verify_gateway_extensions()
+
+
+@pytest.mark.parametrize(
+    "source_file, bundled_adx",
+    [(None, False), ("extension.yaml", True), ("extension.py", False)],
+    ids=["current-gateway", "legacy-gateway", "missing-legacy-adx"],
+)
+@pytest.mark.filterwarnings("ignore:__package__ != __spec__.parent:ImportWarning")
+def test_launcher_checks_adx_against_installed_gateway(gateway_extensions, monkeypatch, tmp_path, source_file, bundled_adx):
+    installed = tmp_path / "installed"
+    if source_file:
+        adx = installed / "extensions" / "adx"
+        adx.mkdir(parents=True)
+        (adx / source_file).touch()
+    if bundled_adx:
+        copytree(gateway_extensions / "agentos", gateway_extensions / "adx")
+    monkeypatch.setattr(verifier, "find_spec", lambda _: SimpleNamespace(submodule_search_locations=[str(installed)]))
+    monkeypatch.setenv(verifier._LEGACY_ADX_REQUIRED_ENV, "0" if source_file else "1")
+
+    def run(args, *, env, **kwargs):
+        with monkeypatch.context() as child:
+            child.setenv(verifier._LEGACY_ADX_REQUIRED_ENV, env[verifier._LEGACY_ADX_REQUIRED_ENV])
+            if source_file and not bundled_adx:
+                with pytest.raises(RuntimeError, match=r"adx.*extension.yaml"):
+                    verifier.verify_gateway_extensions()
+            else:
+                verifier.verify_gateway_extensions()
+                assert ("agent_gateway.loaded_extension.adx" in verifier.sys.modules) == bundled_adx
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(verifier.subprocess, "run", run)
+    assert verifier.run_isolated(tmp_path / "workswarm.exe") == 0
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])

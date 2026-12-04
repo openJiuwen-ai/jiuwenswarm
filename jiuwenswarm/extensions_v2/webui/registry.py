@@ -21,6 +21,7 @@ from jiuwenswarm.extensions_v2.webui.models import (
     RenderNode,
     RenderTarget,
     UiRenderInput,
+    normalized_open_when,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class RenderInstance:
     root: RenderNode | None = None
     updated_at: float = 0.0
     visible_when: Mapping[str, Any] | None = None
+    open_when: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +118,7 @@ class ActiveRenderRegistry:
         instance.mode = request.mode
         instance.root = _snapshot_content(request.root) if request.mode is RenderMode.REPLACE else None
         instance.visible_when = _snapshot_content(request.visible_when)
+        instance.open_when = normalized_open_when(request)
         instance.updated_at = time.monotonic()
         return RenderFrame(
             target=instance.target,
@@ -123,6 +126,7 @@ class ActiveRenderRegistry:
             mode=instance.mode,
             root=instance.root,
             visible_when=instance.visible_when,
+            open_when=instance.open_when,
         )
 
     def restore(self, instance: RenderInstance, previous: RenderInstance) -> None:
@@ -134,6 +138,7 @@ class ActiveRenderRegistry:
         instance.mode = previous.mode
         instance.root = previous.root
         instance.visible_when = previous.visible_when
+        instance.open_when = previous.open_when
         instance.updated_at = previous.updated_at
 
     @asynccontextmanager

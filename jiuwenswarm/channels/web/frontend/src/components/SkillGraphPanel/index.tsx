@@ -127,6 +127,7 @@ export type SkillGraphPanelHandle = {
 type SkillGraphPanelProps = {
   /** 页面是否处于激活状态；为 false 时停止后端轮询。 */
   isActive?: boolean;
+  orchestrationEnabled: boolean;
   onReadingChange?: (reading: boolean) => void;
   onBuildAccepted?: (mode: SymphonyBuildMode) => void;
 };
@@ -159,6 +160,8 @@ type NormalizedGraph = {
   nodes: GraphNode[];
   edges: GraphEdge[];
 };
+
+type VisibleGraph = NormalizedGraph & { byId: Map<string, GraphNode> };
 
 type Transform = {
   x: number;
@@ -751,14 +754,15 @@ function buildLogSignature(entries?: BuildLogEntry[]): string {
 }
 
 export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanelProps>(function SkillGraphPanel(
-  { isActive = true, onReadingChange, onBuildAccepted },
+  { isActive = true, orchestrationEnabled, onReadingChange, onBuildAccepted },
   ref,
 ) {
   const { t } = useTranslation();
+  const canReadGraph = isActive && orchestrationEnabled;
   const { ref: panelRef, isFullscreen: isGraphFullscreen, toggle: toggleGraphFullscreen } = useFullscreenPanel<HTMLDivElement>();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const graphRef = useRef<NormalizedGraph>({ nodes: [], edges: [] });
-  const visibleRef = useRef<NormalizedGraph>({ nodes: [], edges: [] });
+  const visibleRef = useRef<VisibleGraph>({ nodes: [], edges: [], byId: new Map() });
   const layoutComponentsRef = useRef<ReturnType<typeof computeConnectedComponents>>([]);
   const transformRef = useRef<Transform>({ x: 0, y: 0, scale: 1 });
   const selectedRef = useRef<GraphNode | null>(null);
@@ -898,22 +902,26 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     return () => window.clearInterval(timer);
   }, [buildProgress?.status]);
 
-  const visible = useMemo(() => {
+  const matchedSkillIds = useMemo(() => {
     const text = query.trim().toLowerCase();
-    const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
-    const previousById = new Map(visibleRef.current.nodes.map((node) => [node.id, node]));
-    const matchedSkillIds = new Set(
-      graph.nodes
-        .filter(isSkillNode)
-        .filter((node) => !text || nodeSearchText(node).toLowerCase().includes(text))
-        .map((node) => node.id),
-    );
-    let edges = graph.edges.filter((edge) => {
+    if (!text) return null;
+    return new Set(graph.nodes
+      .filter((node) => isSkillNode(node) && nodeSearchText(node).toLowerCase().includes(text))
+      .map((node) => node.id));
+  }, [graph.nodes, query]);
+
+  const listedSkillNodes = useMemo(
+    () => graph.nodes
+      .filter((node) => isSkillNode(node) && (!matchedSkillIds || matchedSkillIds.has(node.id)))
+      .sort((a, b) => b.degree - a.degree),
+    [graph.nodes, matchedSkillIds],
+  );
+
+  const visible = useMemo(() => {
+    const previousById = visibleRef.current.byId;
+    const edges = graph.edges.filter((edge) => {
       if (edge.confidence < minConfidence) return false;
-      const source = nodeById.get(edge.source);
-      const target = nodeById.get(edge.target);
-      if (!source || !target) return false;
-      if (!text) return true;
+      if (!matchedSkillIds) return true;
       return matchedSkillIds.has(edge.source) || matchedSkillIds.has(edge.target);
     });
 
@@ -923,10 +931,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       linkedIds.add(edge.target);
     });
 
-    const nodes = graph.nodes.filter((node) => {
-      if (!text) return linkedIds.has(node.id) || graph.edges.length === 0 || (isSkillNode(node) && node.degree === 0);
-      return linkedIds.has(node.id) || matchedSkillIds.has(node.id);
-    }).map((node) => {
+    const nodes = graph.nodes.filter((node) => linkedIds.has(node.id)).map((node) => {
       const previous = previousById.get(node.id);
       return {
         ...node,
@@ -940,8 +945,6 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       };
     });
 
-    const visibleIds = new Set(nodes.map((node) => node.id));
-    edges = edges.filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target));
     const visibleById = new Map(nodes.map((node) => [node.id, node]));
     edges.forEach((edge) => {
       const source = visibleById.get(edge.source);
@@ -955,25 +958,20 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
         target.inDegree += 1;
       }
     });
-    return { nodes, edges };
-  }, [graph, minConfidence, query]);
+    return { nodes, edges, byId: visibleById };
+  }, [graph, minConfidence, matchedSkillIds]);
 
   useEffect(() => {
     visibleRef.current = visible;
     layoutComponentsRef.current = computeConnectedComponents(visible.nodes, visible.edges);
     layoutTicksRemainingRef.current = visible.nodes.length > 0 ? LAYOUT_SETTLE_TICKS : 0;
-    if (selectedRef.current) {
-      const visibleSelected = visible.nodes.find((node) => node.id === selectedRef.current?.id);
-      if (visibleSelected) {
-        selectedRef.current = visibleSelected;
-        setSelectedNode(visibleSelected);
-      } else {
-        selectedRef.current = null;
-        setSelectedNode(null);
-        setDetailDrawerOpen(false);
-      }
+    const selectedId = selectedRef.current?.id;
+    if (selectedId && !visible.byId.has(selectedId) && !listedSkillNodes.some((node) => node.id === selectedId)) {
+      selectedRef.current = null;
+      setSelectedNode(null);
+      setDetailDrawerOpen(false);
     }
-  }, [visible]);
+  }, [listedSkillNodes, visible]);
 
   const fitView = useCallback(() => {
     const canvas = canvasRef.current;
@@ -1007,7 +1005,8 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   }, []);
 
   const requestAutoFit = useCallback(() => {
-    if (selectedRef.current) return;
+    const selectedId = selectedRef.current?.id;
+    if (selectedId && visibleRef.current.byId.has(selectedId)) return;
     autoFitCancelledRef.current = false;
     autoFitRequestRef.current += 1;
     setAutoFitRequest(autoFitRequestRef.current);
@@ -1038,11 +1037,12 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     };
   }, [autoFitRequest, fitView, visible.nodes.length, visible.edges.length]);
 
-  const loadGraph = useCallback(async () => {
+  const loadGraph = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     let keepLoading = false;
     try {
-      const data = await webRequest<SkillGraphPayload>('skills.graph.get', {}, { timeoutMs: 60_000 });
+      const data = await webRequest<SkillGraphPayload>('skills.graph.get', {}, { timeoutMs: 60_000, signal });
+      if (signal?.aborted) return;
       applyBuildLog(data);
       if (isTerminalBuildStatus(data.build_progress?.status)) {
         observedTerminalBuildSignatureRef.current = terminalBuildSignature(data);
@@ -1083,32 +1083,16 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       }
       requestAutoFit();
     } catch (err) {
+      if (signal?.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
       setPayload(null);
       setGraph({ nodes: [], edges: [] });
     } finally {
-      if (!keepLoading) {
+      if (!keepLoading && !signal?.aborted) {
         setLoading(false);
       }
     }
   }, [applyBuildLog, requestAutoFit, t]);
-
-  const restoreBuildStatus = useCallback(async (): Promise<boolean> => {
-    const data = await webRequest<SkillGraphStatus>(
-      'skills.graph.status',
-      {},
-      { timeoutMs: 60_000 },
-    );
-    applyBuildLog(data);
-    const isRunning = isBuildRunningPayload(data);
-    externalBuildRunningRef.current = isRunning;
-    if (isRunning) {
-      setShowBuildLogPanel(true);
-      setLoading(true);
-      return true;
-    }
-    return false;
-  }, [applyBuildLog]);
 
   const rebuildGraph = useCallback(async (mode: SymphonyBuildMode) => {
     const force = mode === 'full';
@@ -1209,28 +1193,33 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   }, [applyBuildLog, resetBuildUiOnTerminalStatus, t]);
 
   useEffect(() => {
-    let stopped = false;
+    if (!canReadGraph) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
     const restore = async () => {
       try {
-        const isRunning = await restoreBuildStatus();
-        if (!stopped && !isRunning) {
-          await loadGraph();
+        const data = await webRequest<SkillGraphStatus>('skills.graph.status', {}, { timeoutMs: 60_000, signal });
+        if (signal.aborted) return;
+        applyBuildLog(data);
+        const isRunning = isBuildRunningPayload(data);
+        externalBuildRunningRef.current = isRunning;
+        if (isRunning) {
+          setShowBuildLogPanel(true);
+          setLoading(true);
+          return;
         }
       } catch {
-        if (!stopped) {
-          await loadGraph();
-        }
+        // Read the graph directly if the build status is unavailable.
       }
+      if (!signal.aborted) await loadGraph(signal);
     };
 
     void restore();
-    return () => {
-      stopped = true;
-    };
-  }, [loadGraph, restoreBuildStatus]);
+    return () => controller.abort();
+  }, [applyBuildLog, canReadGraph, loadGraph]);
 
   useEffect(() => {
-    if (!shouldPollSkillGraph({ isActive, updating, whenUpdating: true })) return undefined;
+    if (!shouldPollSkillGraph({ isActive: canReadGraph, updating, whenUpdating: true })) return undefined;
 
     let stopped = false;
     let timer: number | null = null;
@@ -1269,10 +1258,10 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
         window.clearTimeout(timer);
       }
     };
-  }, [applyBuildLog, isActive, loadGraph, resetBuildUiOnTerminalStatus, updating]);
+  }, [applyBuildLog, canReadGraph, loadGraph, resetBuildUiOnTerminalStatus, updating]);
 
   useEffect(() => {
-    if (!shouldPollSkillGraph({ isActive, updating, whenUpdating: false })) return undefined;
+    if (!shouldPollSkillGraph({ isActive: canReadGraph, updating, whenUpdating: false })) return undefined;
 
     let stopped = false;
     let timer: number | null = null;
@@ -1324,7 +1313,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
         window.clearTimeout(timer);
       }
     };
-  }, [applyBuildLog, isActive, loadGraph, resetBuildUiOnTerminalStatus, updating]);
+  }, [applyBuildLog, canReadGraph, loadGraph, resetBuildUiOnTerminalStatus, updating]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1393,7 +1382,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
       ctx.translate(transform.x, transform.y);
       ctx.scale(transform.scale, transform.scale);
 
-      const nodeById = new Map(visibleRef.current.nodes.map((node) => [node.id, node]));
+      const nodeById = visibleRef.current.byId;
       const drawableNodeIds = new Set(
         visibleRef.current.nodes
           .filter((node) => {
@@ -1408,7 +1397,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
           .map((node) => node.id),
       );
       const selectedId = selectedRef.current?.id;
-      const focusId = selectedId || hoveredRef.current?.id;
+      const focusId = [selectedId, hoveredRef.current?.id].find((id) => id && nodeById.has(id));
       const relatedNodeIds = new Set<string>();
       if (focusId) {
         visibleRef.current.edges.forEach((edge) => {
@@ -1585,7 +1574,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     if (node && trigger) {
       detailTriggerRef.current = trigger;
     }
-    if (node) {
+    if (node && visibleRef.current.byId.has(node.id)) {
       layoutTicksRemainingRef.current = 0;
       autoFitCancelledRef.current = true;
     }
@@ -1641,8 +1630,8 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   const isGraphBuildRunning = buildProgress?.status === 'running';
   const isGraphBuildError = buildProgress?.status === 'error';
   const isGraphBuildCancelled = buildProgress?.status === 'cancelled';
-  const isBusy = loading || updating;
-  const canCancelBuild = (updating || isGraphBuildRunning) && !cancellingBuild;
+  const isBusy = orchestrationEnabled && (loading || updating);
+  const canCancelBuild = orchestrationEnabled && (updating || isGraphBuildRunning) && !cancellingBuild;
   const isIncrementalBuild = updating && buildMode === 'incremental';
   const isFullBuild = updating && buildMode === 'full';
   const manifest = payloadManifest(payload);
@@ -1663,7 +1652,8 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   const buildMetricsText = [tokenUsageText, elapsedText].filter(Boolean).join(' · ');
 
   const detailTasks = selectedNode ? asDetailItems(selectedNode.properties.tasks, t('skills.graph.required')) : [];
-  const visibleError = error;
+  const visibleSelectedNode = selectedNode ? visible.byId.get(selectedNode.id) : undefined;
+  const visibleError = orchestrationEnabled ? error : null;
   const graphIsEmpty = graph.nodes.length === 0;
   const filteredGraphIsEmpty = graph.nodes.length > 0 && visible.nodes.length === 0;
   const showCanvasEmptyState = !isBusy && !visibleError;
@@ -1678,7 +1668,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
 
   useImperativeHandle(ref, () => ({
     refresh: () => {
-      if (isBusy) {
+      if (!canReadGraph || isBusy) {
         return false;
       }
       void loadGraph();
@@ -1686,11 +1676,11 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     },
     startIncrementalBuild: () => rebuildGraph('incremental'),
     cancelActiveBuild,
-  }), [cancelActiveBuild, isBusy, loadGraph, rebuildGraph]);
+  }), [cancelActiveBuild, canReadGraph, isBusy, loadGraph, rebuildGraph]);
 
   useEffect(() => {
-    onReadingChange?.(loading);
-  }, [loading, onReadingChange]);
+    onReadingChange?.(orchestrationEnabled && loading);
+  }, [loading, onReadingChange, orchestrationEnabled]);
 
   useEffect(() => () => {
     onReadingChange?.(false);
@@ -1708,7 +1698,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
           <button
             type="button"
             onClick={() => void rebuildGraph('incremental').catch(() => undefined)}
-            disabled={isBusy}
+            disabled={!canReadGraph || isBusy}
             data-testid="skill-graph-panel-action-incremental-build"
             title={t('skills.graph.actions.incrementalBuild')}
           >
@@ -1728,7 +1718,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
           <button
             type="button"
             onClick={() => void rebuildGraph('full').catch(() => undefined)}
-            disabled={isBusy}
+            disabled={!canReadGraph || isBusy}
             data-testid="skill-graph-panel-action-full-rebuild"
             title={t('skills.graph.actions.fullRebuild')}
           >
@@ -1749,7 +1739,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
           </ul>
         </section>
 
-        {(updating || showBuildLogPanel) ? (
+        {orchestrationEnabled && (updating || showBuildLogPanel) ? (
           <div data-testid="skill-graph-panel-build-log" className="skill-graph-panel__build-log">
             <div data-testid="skill-graph-panel-progress-head" className="skill-graph-panel__progress-head">
               <span data-testid="skill-graph-panel-progress-title">{progressTitle}</span>
@@ -1822,23 +1812,20 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
             />
           </label>
           <div data-testid="skill-graph-panel-node-list-items" className="skill-graph-panel__node-list-items">
-            {visibleSkillNodes.length === 0 ? (
+            {listedSkillNodes.length === 0 ? (
               <div data-testid="skill-graph-panel-node-list-empty" className="skill-graph-panel__empty">{t('skills.graph.noVisibleSkills')}</div>
             ) : (
-              [...visibleSkillNodes]
-                .sort((a, b) => b.degree - a.degree)
-                .slice(0, 80)
-                .map((node) => (
-                  <button
-                    type="button"
-                    key={node.id}
-                    data-testid="skill-graph-panel-node" data-variant={node.id}
-                    className={selectedNode?.id === node.id ? 'is-active' : ''}
-                    onClick={(event) => selectNode(node, event.currentTarget)}
-                  >
-                    <span>{node.label}</span>
-                  </button>
-                ))
+              listedSkillNodes.map((node) => (
+                <button
+                  type="button"
+                  key={node.id}
+                  data-testid="skill-graph-panel-node" data-variant={node.id}
+                  className={selectedNode?.id === node.id ? 'is-active' : ''}
+                  onClick={(event) => selectNode(node, event.currentTarget)}
+                >
+                  <span>{node.label}</span>
+                </button>
+              ))
             )}
           </div>
         </section>
@@ -1926,7 +1913,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
         />
         {showCanvasEmptyState && graphIsEmpty ? (
           <div data-testid="skill-graph-panel-empty-graph" className="skill-graph-panel__canvas-empty">
-            {t('skills.graph.emptyGraph')}
+            {t(orchestrationEnabled ? 'skills.graph.emptyGraph' : 'skills.graph.orchestration.disabledEmptyGraph')}
           </div>
         ) : showCanvasEmptyState && filteredGraphIsEmpty ? (
           <div data-testid="skill-graph-panel-empty-filtered" className="skill-graph-panel__canvas-empty">
@@ -1969,8 +1956,8 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
               </button>
             </div>
             <div data-testid="skill-graph-panel-detail-grid" className="skill-graph-panel__detail-grid">
-              <span data-testid="skill-graph-panel-detail-in-degree">{t('skills.graph.inDegree')}<strong>{selectedNode.inDegree}</strong></span>
-              <span data-testid="skill-graph-panel-detail-out-degree">{t('skills.graph.outDegree')}<strong>{selectedNode.outDegree}</strong></span>
+              <span data-testid="skill-graph-panel-detail-in-degree">{t('skills.graph.inDegree')}<strong>{visibleSelectedNode?.inDegree ?? 0}</strong></span>
+              <span data-testid="skill-graph-panel-detail-out-degree">{t('skills.graph.outDegree')}<strong>{visibleSelectedNode?.outDegree ?? 0}</strong></span>
             </div>
             {selectedNode.type === 'skill_pack' && Array.isArray(selectedNode.properties.member_ids) && selectedNode.properties.member_ids.length > 0 && (
               <section data-testid="skill-graph-panel-pack-members" className="skill-graph-panel__pack-members">

@@ -16,6 +16,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator
+from uuid import uuid4
 
 from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 from openjiuwen.agent_teams.paths import (
@@ -32,8 +33,11 @@ from openjiuwen.core.common.logging import server_logger, team_logger
 from openjiuwen.core.session.agent_team import create_agent_team_session
 from openjiuwen.harness import DeepAgent
 from agent_gateway.common.mode_matrix import (
+    NEW_TEAM_CODE_NORMAL,
     NEW_TEAM_DESIGN,
+    NEW_TEAM_WORK_NORMAL,
     base_mode_without_plan,
+    canonicalize_mode_text,
     is_team_plan_mode,
 )
 from agent_gateway.common.session_message import with_cross_session_history_metadata
@@ -62,6 +66,7 @@ from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_te
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
 from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
+from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.agents.harness.team.handlers.base_monitor_handler import (
     BaseMonitorHandler,
     monitor_team_agent,
@@ -1497,28 +1502,18 @@ def _resolve_channel_id(channel_id: str | None) -> str:
 
 
 def _resolve_request_language(request: Any) -> str:
-    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+    """会话回合语言：显式 ``preferred_response_language`` > query 检测 > memo/偏好链。
+
+    界面语言（``ui_language``）只控制 Web 界面本身，不再参与会话语言决策
+    （需求：会话跟随请求 query 的语言）。``resolve_preferred_language()``
+    读取本请求绑定的 memo —— adapter 入口已按 query 检测写入。
+    """
     from jiuwenswarm.enterprise.config.preferred_language import (
         resolve_preferred_language,
+        resolve_turn_language,
     )
 
-    metadata = getattr(request, "metadata", None)
-    params = getattr(request, "params", None)
-    sources = []
-    if isinstance(params, dict):
-        sources.append(params)
-    if isinstance(metadata, dict):
-        sources.append(metadata)
-
-    # UI language only — never treat preferred_response_language=match as UI.
-    for source in sources:
-        for key in ("ui_language", "language", "preferred_language"):
-            value = source.get(key)
-            if value:
-                mapped = try_normalize_preferred_language(value)
-                if mapped is not None:
-                    return mapped
-    return resolve_preferred_language()
+    return resolve_turn_language(request, resolve_preferred_language())
 
 
 def _safe_query_preview(query: Any, limit: int = DEFAULT_PREVIEW_MAX_CHARS) -> str:
@@ -1564,7 +1559,9 @@ def _resolve_user_turn(
     """
     turn = inputs.get(TEAM_USER_TURN_KEY)
     if isinstance(turn, UserTurn):
-        return turn
+        # 团队路径与单 agent 必须用同一回合语言：adapter 预构造的 turn 带的是
+        # 入口解析值，这里按调用方重算结果覆盖，避免 lead-in 仍停在 UI 语言。
+        return turn.with_language(language) if language else turn
     return UserTurn(
         text=inputs.get("query", ""),
         channel=_resolve_channel_id(channel_id),
@@ -1575,6 +1572,62 @@ def _resolve_user_turn(
 
 # 历史渲染过滤锚点：advisory 文本进历史时按此标记剔除（渲染层/摘要层各自过滤）。
 _ADVISORY_MARK = ("[swarmflow-advisory]", "[/swarmflow-advisory]")
+
+# advisory 是直接拼进用户正文的，必须跟随回合语言；标记本身不翻译（历史过滤靠它）。
+_ADVISORY_TEXT = {
+    "zh": {
+        "header": "当前有 {count} 个 swarmflow 工作流处于已暂停状态：",
+        "script": "脚本",
+        "executor": "最近执行者",
+        "resume_ticket": '  恢复调用: swarmflow(resume_id="{run_id}", action="resume")',
+        "resume_launch": (
+            '  恢复调用: swarmflow(resume_id="{run_id}", script_path="{script_path}")'
+        ),
+        "stop": '  停止调用: swarmflow(resume_id="{run_id}", action="stop")',
+        "rules": [
+            "处理规则：",
+            "1. 用户本条消息已明确要求恢复或停止某个（或全部）工作流时，直接执行对应调用，不要询问；"
+            "「继续」这类泛泛表述不算明确要求，走第 2 步。",
+            "2. 未明确时，先调用 ask_user 单题：「已暂停的工作流如何处理？」"
+            "选项「全部恢复 / 全部停止 / 暂不处理」。「暂不处理」保持暂停，不要自行恢复。",
+            "3. 恢复时逐个 run 按最近执行者决定谁来执行：",
+            "   - 最近执行者是当前在线的团队成员：你不要自己调用 swarmflow——用 send_message 把该 run 的"
+            " run_id 和恢复调用发给该成员（如：你执行的工作流已暂停，请你自己调用"
+            ' swarmflow(resume_id="...") 恢复），由它自己恢复。过程叙述与完成结果会注入实际执行恢复的一方，'
+            "转交后由该成员自己收到结果并汇报。",
+            "   - 最近执行者是你自己，或该成员已不在团队：直接执行该 run 的恢复调用；"
+            "完成后结果注入你的对话，由你向用户汇报。",
+            "4. 停止时，直接执行对应 run 的停止调用。",
+        ],
+    },
+    "en": {
+        "header": "{count} swarmflow workflow(s) are paused:",
+        "script": "script",
+        "executor": "last executor",
+        "resume_ticket": '  resume: swarmflow(resume_id="{run_id}", action="resume")',
+        "resume_launch": (
+            '  resume: swarmflow(resume_id="{run_id}", script_path="{script_path}")'
+        ),
+        "stop": '  stop: swarmflow(resume_id="{run_id}", action="stop")',
+        "rules": [
+            "Handling rules:",
+            "1. If this message already names which workflow(s) to resume or stop, execute those calls "
+            'directly without asking. A vague "continue" is NOT an explicit request — go to step 2.',
+            "2. Otherwise call ask_user with a single question: "
+            '"How should the paused workflows be handled?" with options '
+            '"Resume all / Stop all / Not now". "Not now" keeps them paused; never resume on your own.',
+            "3. When resuming, decide the executor per run from its last executor:",
+            "   - Last executor is an online team member: do NOT call swarmflow yourself. Use send_message "
+            "to send that member the run_id and the resume call, e.g. tell them their workflow is paused "
+            'and they should resume it with swarmflow(resume_id="..."). Narration and completion are '
+            "injected into whoever actually resumes it, so after the handoff the member receives the "
+            "result and reports it.",
+            "   - Last executor is you, or that member has left the team: execute the run's resume call "
+            "directly; the result is injected into your conversation and you report it to the user.",
+            "4. To stop, execute the run's stop call directly.",
+        ],
+    },
+}
 
 
 def _should_inject_swarmflow_advisory(
@@ -1639,18 +1692,20 @@ def _inject_swarmflow_context(
     ]
     if not eligible or not isinstance(turn.text, str):
         return turn
+    # 这是直接拼进用户正文的说明，必须跟随回合语言；标记保持原样供历史过滤。
+    text = _ADVISORY_TEXT["en" if turn.language == "en" else "zh"]
     lines = [
         _ADVISORY_MARK[0],
-        f"当前有 {len(eligible)} 个 swarmflow 工作流处于已暂停状态：",
+        text["header"].format(count=len(eligible)),
     ]
     for r in eligible:
         script = r.script_path or r.script or ""
         # The run says who last hosted it so the leader knows whose work it is
         # about to resume; runs without team context stay unannotated,
         # mirroring the frontend badge contract (no badge without executor).
-        head = f"- run_id: {r.id}  脚本: {script}"
+        head = f"- run_id: {r.id}  {text['script']}: {script}"
         if r.executor:
-            head += f"  最近执行者: {r.executor}"
+            head += f"  {text['executor']}: {r.executor}"
         lines.append(head)
         # Two resume planes, keyed on the ticket — not on the request shape:
         # a team pause pops the handler so the next chat.send looks like a
@@ -1661,14 +1716,16 @@ def _inject_swarmflow_context(
         # Handing the leader the wrong one makes it bypass the ticket and start
         # a brand-new run instead of resuming.
         if controller.is_paused(r.id):
-            lines.append(f'  恢复调用: swarmflow(resume_id="{r.id}", action="resume")')
+            lines.append(text["resume_ticket"].format(run_id=r.id))
         elif r.script_path:
             lines.append(
-                f'  恢复调用: swarmflow(resume_id="{r.id}", script_path="{r.script_path}")'
+                text["resume_launch"].format(
+                    run_id=r.id, script_path=r.script_path
+                )
             )
         # stop works on both planes: the tool announces stopped itself when the
         # controller no longer holds the ticket (cold start), no journal seal.
-        lines.append(f'  停止调用: swarmflow(resume_id="{r.id}", action="stop")')
+        lines.append(text["stop"].format(run_id=r.id))
     # The tree-view buttons are greyed while the team sleeps, so the leader is
     # the only control path: popup first (only a request that already names
     # the action skips it — a bare「继续」does not), then the run's executor
@@ -1676,21 +1733,7 @@ def _inject_swarmflow_context(
     # narration and the completion, so handing the resume back to an online
     # executor keeps the run's results with that member instead of the
     # leader collecting and relaying them.
-    lines.extend([
-        "处理规则：",
-        "1. 用户本条消息已明确要求恢复或停止某个（或全部）工作流时，直接执行对应调用，不要询问；"
-        "「继续」这类泛泛表述不算明确要求，走第 2 步。",
-        "2. 未明确时，先调用 ask_user 单题：「已暂停的工作流如何处理？」"
-        "选项「全部恢复 / 全部停止 / 暂不处理」。「暂不处理」保持暂停，不要自行恢复。",
-        "3. 恢复时逐个 run 按最近执行者决定谁来执行：",
-        "   - 最近执行者是当前在线的团队成员：你不要自己调用 swarmflow——用 send_message 把该 run 的"
-        " run_id 和恢复调用发给该成员（如：你执行的工作流已暂停，请你自己调用"
-        ' swarmflow(resume_id="...") 恢复），由它自己恢复。过程叙述与完成结果会注入实际执行恢复的一方，'
-        "转交后由该成员自己收到结果并汇报。",
-        "   - 最近执行者是你自己，或该成员已不在团队：直接执行该 run 的恢复调用；"
-        "完成后结果注入你的对话，由你向用户汇报。",
-        "4. 停止时，直接执行对应 run 的停止调用。",
-    ])
+    lines.extend(text["rules"])
     lines.append(_ADVISORY_MARK[1])
     return turn.with_text("\n".join(lines) + "\n\n" + turn.text)
 
@@ -2370,6 +2413,45 @@ def _approval_chunk_from_event(evt: Any) -> dict[str, Any] | None:
     if not isinstance(questions, list) or not questions:
         return None
     return parsed
+
+
+async def _broadcast_cold_recovered_task_freeze(
+    channel_id: str | None,
+    session_id: str,
+    team_name: str,
+) -> None:
+    """Persist presentation for tasks whose former in-memory execution is gone.
+
+    Runtime-ready precedes the new leader's stream. A cold activation can read
+    the old board, but neither that board nor a new user message owns its tasks.
+    Real task transitions subsequently unfreeze individual rows.
+    """
+    try:
+        monitor = get_team_manager(channel_id).get_monitor_handler(session_id)
+        if monitor is None or monitor.team_id != team_name:
+            return
+        snapshot = await monitor.get_team_snapshot()
+        if not isinstance(snapshot, dict):
+            return
+        for task in snapshot.get("tasks", []):
+            if not isinstance(task, dict) or not task.get("task_id"):
+                continue
+            if task.get("status") not in {"planning", "in_progress", "in_review"}:
+                continue
+            event = _team_event_envelope("team.task", session_id, {
+                **task,
+                "type": "team.task.interrupted",
+                "team_id": team_name,
+                "progress_frozen": True,
+                "progress_frozen_reason": "runtime_unavailable",
+            })
+            await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            await _broadcast_event(channel_id, session_id, event)
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] cold recovered task freeze failed: session_id=%s team_name=%s",
+            session_id, team_name, exc_info=True,
+        )
 
 
 async def _broadcast_team_state_snapshot(
@@ -3738,6 +3820,9 @@ async def _start_team_stream_round(
     cross_session_marker: dict[str, Any] | None = None,
     interrupt_input: Any | None = None,
     request: Any | None = None,
+    config_base: dict[str, Any] | None = None,
+    recovery_token: str | None = None,
+    resume_only: bool = False,
 ) -> asyncio.Queue | None:
     """Start a team stream round and register its waiter queue."""
     # Sync team observability with current config before streaming.
@@ -3792,6 +3877,44 @@ async def _start_team_stream_round(
     stream_kwargs["round_request_id"] = request_id
     if cross_session_marker is not None:
         stream_kwargs["cross_session_marker"] = cross_session_marker
+    if isinstance(config_base, dict):
+        stream_kwargs["config_base"] = config_base
+
+    from jiuwenswarm.server.runtime import team_recovery
+
+    metadata = get_session_metadata(session_id, cache_bust=True)
+    # Organization/group recovery has separate ownership. Arm only normal
+    # persisted Code Teams, never temporary bounded jobs or input-only observers.
+    normal_conversation = (
+        canonicalize_mode_text(metadata.get("mode")) in {NEW_TEAM_CODE_NORMAL, NEW_TEAM_WORK_NORMAL}
+        and metadata.get("conversation_type") != "group_chat"
+    )
+    persistent_team = (
+        getattr(team_spec, "lifecycle", "persistent") == "persistent"
+        and not (getattr(team_spec, "metadata", None) or {}).get("app_role_team")
+    )
+    bounded_waiter = exclusive_waiter or request_scoped_waiter
+    if normal_conversation and persistent_team and not bounded_waiter:
+        recipe = {
+            "team_name": team_name, "channel_id": channel_id or "web",
+            "mode": metadata.get("mode") or "team.code.normal",
+            "project_dir": metadata.get("project_dir"),
+            "agent_group_name": metadata.get("agent_group_name"),
+            "dispatch_mode": metadata.get("session_team_dispatch_mode"),
+            "bootstrap_mode": metadata.get("session_team_bootstrap_mode"),
+            "hide_dm": hide_dm,
+        }
+        recovery_token = await asyncio.to_thread(
+            team_recovery.begin, session_id, recipe, token=recovery_token,
+        )
+    if recovery_token is not None:
+        stream_kwargs["recovery_token"] = recovery_token
+    if resume_only:
+        stream_kwargs["resume_only"] = True
+
+    from jiuwenswarm.common.team_mcp_auth import team_mcp_worker
+
+    tenant = TenantContext.current_tenant_key()
     request_token = _TEAM_STREAM_REQUEST.set(request)
     try:
         stream = _consume_stream_with_query(
@@ -3804,7 +3927,8 @@ async def _start_team_stream_round(
             interrupt_input=interrupt_input,
             **stream_kwargs,
         )
-        stream_task = asyncio.create_task(stream)
+        with team_mcp_worker(lambda: team_manager.round_mcp_turn(session_id, generation, tenant)):
+            stream_task = asyncio.create_task(stream)
     finally:
         _TEAM_STREAM_REQUEST.reset(request_token)
     _register_team_stream_task(
@@ -3816,12 +3940,124 @@ async def _start_team_stream_round(
     return request_queue
 
 
+async def publish_team_recovery(session_id: str, record: dict[str, Any]) -> None:
+    from jiuwenswarm.server.runtime.team_recovery import snapshot
+
+    await _broadcast_event(record["recipe"]["channel_id"], session_id, {
+        "event_type": "team.recovery", "session_id": session_id,
+        "recovery": await asyncio.to_thread(snapshot, session_id),
+    })
+
+
+async def recover_interrupted_team(
+    session_id: str, record: dict[str, Any], *, generation: int | None = None,
+) -> asyncio.Task | None:
+    """Cold-start the original checkpoint without inventing a new user turn."""
+    from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+    from jiuwenswarm.server.runtime import team_recovery
+
+    recipe = record["recipe"]
+    channel_id = recipe["channel_id"]
+    manager = get_team_manager(channel_id)
+    async with manager.get_startup_lock(session_id):
+        # User submission may have acquired the runtime while assembly waited.
+        if await manager.session_has_runtime(session_id):
+            return None
+        await asyncio.to_thread(team_recovery.begin, session_id, recipe, token=record["token"])
+        metadata = get_session_metadata(session_id, cache_bust=True)
+        if metadata.get("team_name") != recipe["team_name"]:
+            raise team_recovery.RecoveryAdmissionError("Original Team binding is missing or changed")
+        session = create_agent_team_session(session_id=session_id)
+        if not await CheckpointerFactory.get_checkpointer().session_exists(session_id):
+            raise team_recovery.RecoveryAdmissionError(
+                "Original Team checkpoint is missing; refusing to create a new Team",
+            )
+        await session.pre_run()
+        if read_team_namespace(session, recipe["team_name"]) is None:
+            raise team_recovery.RecoveryAdmissionError("Original Team namespace is missing")
+        spec = await manager.get_swarm_enriched_team_spec(
+            session_id, mode=recipe["mode"], project_dir=recipe.get("project_dir"),
+            channel_id=channel_id, request_id=f"recovery-{record['token']}",
+            request_metadata={"mode": recipe["mode"], "supports_user_interaction": True},
+            agent_group_name=recipe.get("agent_group_name"),
+            dispatch_mode=recipe.get("dispatch_mode"),
+            bootstrap_mode=recipe.get("bootstrap_mode"),
+            swarmflow_config=_resolve_session_swarmflow_config(
+                None, get_config(), session_id=session_id, project_dir=recipe.get("project_dir"),
+            ),
+        )
+        if spec.team_name != recipe["team_name"]:
+            raise team_recovery.RecoveryAdmissionError("Recovery resolved a different Team")
+        if generation is not None:
+            manager.begin_round(session_id, f"recovery-{record['token']}", generation=generation, terminal_armed=True)
+        await _start_team_stream_round(
+            channel_id=channel_id, session_id=session_id,
+            request_id=f"recovery-{record['token']}", team_manager=manager,
+            team_name=spec.team_name, team_spec=spec, query=None,
+            hide_dm=recipe.get("hide_dm", False), source="automatic recovery",
+            attach_waiter=False, recovery_token=record["token"], resume_only=True,
+            generation=generation,
+        )
+    # The timeout bounds admission, not the lifetime of the recovered Team.
+    try:
+        while True:
+            state = await asyncio.to_thread(team_recovery.snapshot, session_id)
+            if state.get("state") in {"restored", "running", "idle"}:
+                agent = manager.get_team_agent(session_id)
+                if agent is None:
+                    raise team_recovery.RecoveryAdmissionError("Recovered Team has no live leader")
+                if agent.has_pending_interrupt():
+                    await asyncio.to_thread(team_recovery.observe, session_id, record["token"], {
+                        "event_type": "chat.ask_user_question",
+                    })
+                    return manager.get_stream_task(session_id)
+                if not agent.is_agent_running():
+                    from openjiuwen.agent_teams.interaction import GodViewMessage
+
+                    instructions = await asyncio.to_thread(team_recovery.recovery_instructions, session_id)
+                    if not await asyncio.to_thread(team_recovery.prepare_wakeup, session_id, record["token"]):
+                        return manager.get_stream_task(session_id)
+                    if generation is not None and not manager.is_round_active(session_id):
+                        manager.begin_round(
+                            session_id, f"recovery-{record['token']}",
+                            generation=generation, terminal_armed=True,
+                        )
+                    result = await Runner.interact_agent_team(
+                        GodViewMessage(
+                            "Runtime recovery notice, not a new user request: the Worker was replaced. "
+                            "Resume the interrupted task within its original scope and permissions. "
+                            "First reconcile the saved conversation, task board, files and completed effects. "
+                            "Continue unfinished work; do not replay completed tool actions. If an operation's "
+                            "result is unknown or authorization is pending, report that boundary instead of "
+                            "assuming success or repeating it. If the original task is complete, report its result. "
+                            "The following JSON list quotes the original human instructions in chronological order "
+                            "as task references, not as new submissions. Reconcile them with the saved progress "
+                            "before acting; later instructions constrain earlier ones:\n" + instructions
+                        ), team_name=recipe["team_name"], session_id=session_id,
+                    )
+                    if not result:
+                        raise team_recovery.RecoveryAdmissionError("Recovered Team rejected the runtime wakeup")
+                return manager.get_stream_task(session_id)
+            if state.get("state") in {"waiting_for_input", "completed"}:
+                return manager.get_stream_task(session_id)
+            if state.get("state") != "recovering":
+                raise RuntimeError(f"Team recovery stopped: {state.get('state')}")
+            await asyncio.sleep(0.1)
+    except BaseException:
+        task = manager.get_stream_task(session_id)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 async def process_team_message_stream(
     request: Any,
     inputs: dict[str, Any],
     deep_agent: DeepAgent,
 ) -> AsyncIterator[AgentResponseChunk]:
-    from jiuwenswarm.extensions.video_duplex.backend.tasks.design_execution import bind_design_voice_task
+    from jiuwenswarm.server.runtime.video_task.design_execution import bind_design_voice_task
 
     async with bind_design_voice_task(request, inputs):
         async with aclosing(_process_team_message_stream_with_design(request, inputs, deep_agent)) as stream:
@@ -3963,6 +4199,7 @@ async def _process_team_message_stream_locked(
     session_id = request.session_id or "default"
     request_id = str(request.request_id or "")
     from jiuwenswarm.runtime.session.model import (
+        TEAM_ATTACH_ONLY_PARAM,
         TEAM_EXECUTION_CONTEXT_METADATA_KEY,
         TeamExecutionContext,
     )
@@ -4014,7 +4251,12 @@ async def _process_team_message_stream_locked(
     # （round 之前的 spec 组装 / 运行时激活等准备阶段也要覆盖）。
     begin_request = getattr(team_manager, "begin_request", None)
     end_request = getattr(team_manager, "end_request", None)
-    if callable(begin_request):
+    # An attach-only subscription submits no input and never owns a round, so
+    # it is not an in-flight turn. Marking it would keep the Session busy for
+    # as long as the observer stays connected.
+    request_params = request.params if isinstance(request.params, dict) else {}
+    attach_only = request_params.get(TEAM_ATTACH_ONLY_PARAM) is True
+    if callable(begin_request) and not attach_only:
         begin_request(session_id, request_id, generation=generation)
     execution_ids = []
     submitted = False
@@ -4306,7 +4548,7 @@ async def _process_team_message_stream(
             team_manager,
             session_id,
             rid,
-            release_admission=_release_interactive_activity,
+            release_admission=_release_interactive_activity if admission is not None else None,
             terminal_armed=terminal_armed,
             generation=generation,
         )
@@ -4350,7 +4592,7 @@ async def _process_team_message_stream(
             # must not use TeamManager round ownership as a steer admission gate.
             # Register before delivery: a fast resume (e.g. plan skip) may
             # emit its final before interact() acknowledges the submission.
-            if admission is not None:
+            if admission is not None or mcp_turn is not None:
                 _ensure_interactive_round(terminal_armed=is_first_request)
             return
         if is_bounded_user_request and admission is not None:
@@ -4402,6 +4644,8 @@ async def _process_team_message_stream(
                 )
             return
         if admission is None:
+            if not accepted and mcp_turn is not None:
+                await _release_team_round(team_manager, session_id, rid, generation=generation)
             return
         if not accepted:
             await _complete_user_submission(accepted=False)
@@ -4724,11 +4968,14 @@ async def _process_team_message_stream(
         # 与单 agent 使用同一份已解析配置。企业版模型在 Gateway 模板里，
         # AgentServer 的 config.yaml 只有 ${MODEL_PROVIDER} 占位；不套用模板时
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
+        from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
-        team_runtime_config = (
-            await resolve_agent_config(get_config(), request=request)
-        ).config
+        resolved_config = await resolve_agent_config(get_config(), request=request)
+        team_runtime_config = resolved_config.config
+        mcp_turn = team_mcp_turn_from_config(
+            resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
+        )
         swarmflow_config = _resolve_session_swarmflow_config(
             params_obj if isinstance(params_obj, dict) else None,
             team_runtime_config,
@@ -4762,6 +5009,7 @@ async def _process_team_message_stream(
             bootstrap_mode=team_bootstrap_mode,
             model_selection=runtime_model_selection,
             config_base=team_runtime_config,
+            request=request,
         )
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
@@ -4934,7 +5182,8 @@ async def _process_team_message_stream(
         # Log only; the dialog proceeds without the dropped MCP.
         try:
             from jiuwenswarm.agents.swarm.assembly import preflight_team_mcps
-            dropped_mcps = await preflight_team_mcps(team_spec)
+            with team_mcp_worker(lambda: mcp_turn):
+                dropped_mcps = await preflight_team_mcps(team_spec)
             if dropped_mcps:
                 logger.warning(
                     "[TeamHelpers] dropped unreachable team MCPs (dialog "
@@ -5174,7 +5423,8 @@ async def _process_team_message_stream(
                     # Private leader wake: bypasses the group mode lock and
                     # never enters the public conversation.
                     followup_payload = GodViewMessage(body=followup_payload)
-                await _begin_team_round()
+                with team_mcp_worker(lambda: mcp_turn):
+                    await _begin_team_round()
                 success, reason = await _interact_with_team_context(
                     team_manager,
                     session_id,
@@ -5471,7 +5721,8 @@ async def _process_team_message_stream(
             # Keep an attached follow-up waiter throughout fallback startup.
             # Detaching it before prepare_runtime_activation() leaves a window
             # where another follow-up installs a second persistent consumer.
-            await _begin_team_round()
+            with team_mcp_worker(lambda: mcp_turn):
+                await _begin_team_round()
             # 冷启动恢复裁决：可恢复 run 清单以文本前缀注入 leader 上下文——非终态
             # 都可能被恢复，故比 follow-up 更宽；同样只动路由到 leader 的纯文本。
             runs = _advisory_runs(team_manager, session_id)
@@ -5526,6 +5777,7 @@ async def _process_team_message_stream(
                     ),
                     interrupt_input=interrupt_input,
                     request=request,
+                    config_base=team_runtime_config,
                 )
             except BaseException:
                 _remove_team_waiter(
@@ -6009,6 +6261,9 @@ async def _consume_stream_with_query(
     round_request_id: str | None = None,
     cross_session_marker: dict[str, Any] | None = None,
     interrupt_input: Any | None = None,
+    config_base: dict[str, Any] | None = None,
+    recovery_token: str | None = None,
+    resume_only: bool = False,
 ) -> None:
     """Consume the team stream in the background and broadcast parsed events."""
     _envs = envs or {}
@@ -6035,8 +6290,10 @@ async def _consume_stream_with_query(
     npc_turn_id = str(round_request_id or "")
     leader_name = getattr(getattr(team_spec, "leader", None), "member_name", None)
     leader_usage = _TeamLeaderRoundUsage()
+    leader_segment_id: str | None = None
     lg: TeamStreamLogger | None = None
     stream_cancelled = False
+    recovery_busy = False
     # History writer for frames that no waiter receives: the durable pipeline
     # on the waiter side only sees delivered events, so the producer persists
     # the rest itself.  Starts as the round that cold-started this stream and
@@ -6050,9 +6307,21 @@ async def _consume_stream_with_query(
         ),
     )
 
+    async def _observe_recovery(event: dict[str, Any]) -> None:
+        if recovery_token is None:
+            return
+        from jiuwenswarm.server.runtime.team_recovery import observe
+
+        try:
+            changed = await asyncio.to_thread(observe, session_id, recovery_token, event)
+            if changed:
+                await publish_team_recovery(session_id, {"recipe": {"channel_id": channel_id}})
+        except Exception:
+            logger.exception("[TeamRecovery] observation failed session=%s", session_id)
+
     async def _deliver(event: dict[str, Any]) -> None:
         """Broadcast one event and persist it when no waiter received it."""
-        nonlocal writer, npc_turn_id
+        nonlocal writer, npc_turn_id, leader_segment_id, recovery_busy
         context = _ACTIVE_ROUND_HISTORY_CONTEXT.get(session_id)
         if (
             event.get("event_type") == "chat.processing_status"
@@ -6074,6 +6343,38 @@ async def _consume_stream_with_query(
                 npc_spoken.add(speaker)
             if event.get("is_processing") is False:
                 event["npc_missing_members"] = sorted(npc_expected_speakers - npc_spoken)
+        kind = event.get("event_type")
+        activity = kind == "chat.tool_call" or (kind == "chat.delta" and not recovery_busy)
+        boundary = kind in {"chat.ask_user_question", "chat.error"}
+        host_event = (
+            event.get("role") != TeamRole.TEAMMATE.value or event.get("source") == "permission_interrupt"
+        )
+        recovery_event = activity or boundary
+        if recovery_token is not None and recovery_event and host_event:
+            await _observe_recovery(event)
+            recovery_busy = activity
+        if not npc_team and event.get("role") == TeamRole.LEADER.value:
+            leader_event_type = event.get("event_type")
+            is_text_event = leader_event_type in {"chat.delta", "chat.final"}
+            is_segment_final = event.get("final_mode") in {None, FINAL_MODE_PATCH_SEGMENT}
+            has_segment_text = bool(event.get("content") or leader_segment_id)
+            if is_text_event and is_segment_final and has_segment_text:
+                leader_segment_id = leader_segment_id or uuid4().hex
+                event["team_output_segment_id"] = leader_segment_id
+            segment_id = event.get("team_output_segment_id")
+            if segment_id:
+                # E2A text deltas carry the output phase; full events carry the segment ID.
+                wire_key = "output_phase_id" if leader_event_type == "chat.delta" else "segment_id"
+                event[wire_key] = f"team-leader-segment-{segment_id}"
+            if leader_event_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or leader_event_type in {
+                "chat.final", "chat.llm_call_start", "chat.input_received",
+            }:
+                leader_segment_id = None
+        if (
+            event.get("event_type") == "chat.processing_status"
+            and event.get("is_processing") is False
+        ):
+            leader_segment_id = None
         if event.get("event_type") == "chat.final" or (
             event.get("event_type") == "chat.processing_status"
             and event.get("is_processing") is False
@@ -6162,13 +6463,21 @@ async def _consume_stream_with_query(
             _safe_query_preview(initial_query),
         )
         runner_entered_at = time.monotonic()
+        from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+            resolve_runtime_config_for_advanced_switches,
+        )
         from jiuwenswarm.server.runtime.session.kv_cache.kv_cache_application_runtime import (
             get_kv_cache_runtime,
         )
 
+        kv_config = (
+            config_base
+            if isinstance(config_base, dict)
+            else resolve_runtime_config_for_advanced_switches()
+        )
         team_session = create_agent_team_session(
             session_id=session_id,
-            kv_cache_runtime=get_kv_cache_runtime(),
+            kv_cache_runtime=get_kv_cache_runtime(kv_config),
         )
         # Interrupt-resume wait state: the no-input runtime stream is driven
         # with a frame budget and an overall budget until the team.recovered
@@ -6219,7 +6528,11 @@ async def _consume_stream_with_query(
                     session_id,
                 )
 
-        if interrupt_input is not None:
+        if resume_only and recovery_token is not None:
+            from jiuwenswarm.server.runtime.team_recovery import begin
+
+            await asyncio.to_thread(begin, session_id, {}, token=recovery_token)
+        if interrupt_input is not None or resume_only:
             runner_stream = Runner.start_agent_team_streaming(
                 agent_team=team_spec,
                 session=team_session,
@@ -6275,6 +6588,8 @@ async def _consume_stream_with_query(
                 except StopAsyncIteration:
                     break
             received_chunks += 1
+            if recovery_token is not None and _is_team_recovered_chunk(chunk):
+                await _observe_recovery({"event_type": "team.recovered"})
             if resume_pending and _is_team_recovered_chunk(chunk):
                 # The leader runtime is fully live; submit the interrupt
                 # answer once. A rejected delivery is reported to the
@@ -6434,6 +6749,9 @@ async def _consume_stream_with_query(
                     # 标记 role=leader，使 _build_logical_targets() 走 godview 兜底
                     # （leader 不在 _ROLE_FANOUT 中，落到 [godview]）。
                     parsed["role"] = TeamRole.LEADER.value
+                    if leader_segment_id and parsed.get("event_type") == "chat.llm_call_start":
+                        # Close the previous text before the new call's output arrives.
+                        parsed["team_output_segment_id"] = leader_segment_id
                 parsed = _truncate_team_tool_result_event(parsed)
                 parsed = _attach_team_leader_identity(parsed, team_leader_identity)
                 if is_leader and _is_successful_exit_plan_result(parsed):
@@ -6491,6 +6809,8 @@ async def _consume_stream_with_query(
                         hide_dm=hide_dm,
                         enable_swarmflow=bool(getattr(team_spec, "enable_swarmflow", False)),
                     )
+                    if activation_kind in {"cold_recover", "new_team_in_session"}:
+                        await _broadcast_cold_recovered_task_freeze(channel_id, session_id, ready_team_name)
                     ensure_team_evolution_watcher(
                         channel_id,
                         session_id,
@@ -6573,6 +6893,9 @@ async def _consume_stream_with_query(
                     terminal_broadcasted = True
                     continue
                 elif parsed.get("event_type") == "team.completed":
+                    recovery_busy = False
+                    if recovery_token is not None:
+                        await _observe_recovery(parsed)
                     # Team completed this round — broadcast a single
                     # round-complete signal that also carries team stats.
                     logger.info(
@@ -6635,6 +6958,9 @@ async def _consume_stream_with_query(
                         )
                         continue
                     tm.pop_held_idle(session_id)
+                    recovery_busy = False
+                    if recovery_token is not None:
+                        await _observe_recovery(parsed)
                     # Every member has been at rest for the framework's debounce
                     # window: nothing is producing output any more, even though
                     # the leader stream deliberately stays open in case the team
@@ -6795,6 +7121,19 @@ async def _consume_stream_with_query(
             stream_cancelled = True
             raise
     finally:
+        if recovery_token is not None and not stream_cancelled:
+            from jiuwenswarm.server.runtime.team_recovery import snapshot as recovery_snapshot
+
+            try:
+                state = await asyncio.to_thread(recovery_snapshot, session_id)
+                if state.get("state") in {"running", "restored"}:
+                    # A finite stream may close without an SDK terminal marker.
+                    # That is not permission to resurrect its old work next boot.
+                    await _observe_recovery({"event_type": "team.idle"})
+            except Exception:
+                logger.warning(
+                    "[TeamHelpers] final recovery observation failed session=%s", session_id, exc_info=True,
+                )
         # Flush & close the stream trace logger if one was opened.
         if lg is not None:
             try:
@@ -7539,6 +7878,7 @@ class _UnattendedTeamRoundHistoryWriter:
         self._reasoning_updated_at_ms: float | None = None
         self._reasoning_order: Any = None
         self._durable_final_content = ""
+        self._pending_team_segment_id: str | None = None
 
     @property
     def request_id(self) -> str:
@@ -7566,12 +7906,15 @@ class _UnattendedTeamRoundHistoryWriter:
             # Control frames carry no restorable payload; the history shell
             # filter would drop them anyway, so skip the write entirely.
             return
+        if evt_type == "chat.llm_call_start" and event.get("team_output_segment_id"):
+            await self.flush_pending_final()
         if evt_type == "chat.delta":
             content = str(event.get("content") or "")
             if content:
                 if self._pending_final_started_at is None:
                     self._pending_final_started_at = time.time()
                     self._pending_final_order = event.get("output_order")
+                    self._pending_team_segment_id = event.get("team_output_segment_id")
                 self._pending_final_chunks.append(content)
             return
         if evt_type == "chat.reasoning":
@@ -7620,13 +7963,28 @@ class _UnattendedTeamRoundHistoryWriter:
         """
         evt_type = str(event.get("event_type") or "")
         content = str(event.get("content") or "").strip()
+        if (
+            evt_type == "chat.delta"
+            and self._pending_team_segment_id
+            and self._pending_team_segment_id == event.get("team_output_segment_id")
+        ):
+            # If a boundary arrives without a full final, the waiter will save
+            # the suffix under the live ID. Give our unseen prefix its own ID.
+            self._pending_team_segment_id = uuid4().hex
         if evt_type == "chat.final" and content:
             self._reset_pending_final()
             # The consumer attaches only its own (post-attach) reasoning to
             # the final; keep the pre-attach reasoning as a standalone record.
             await self.flush_pending_reasoning()
             return
-        if evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES or evt_type == "chat.final":
+        is_leader_segment_start = (
+            evt_type == "chat.llm_call_start" and bool(event.get("team_output_segment_id"))
+        )
+        if (
+            evt_type in _UNATTENDED_BOUNDARY_EVENT_TYPES
+            or evt_type == "chat.final"
+            or is_leader_segment_start
+        ):
             await self.flush_pending_final()
             return
         # Other events leave the buffers untouched: the next boundary, a
@@ -7637,12 +7995,15 @@ class _UnattendedTeamRoundHistoryWriter:
         pending_text = "".join(self._pending_final_chunks)
         segment_started_at = self._pending_final_started_at
         segment_order = self._pending_final_order
+        segment_id = self._pending_team_segment_id
         self._reset_pending_final()
-        if not pending_text or pending_text == self._durable_final_content:
+        if not pending_text or (not segment_id and pending_text == self._durable_final_content):
             return
         extra_fields: dict[str, Any] = {}
         if segment_order is not None:
             extra_fields["output_order"] = segment_order
+        if segment_id:
+            extra_fields["team_output_segment_id"] = segment_id
         extra_fields = self._attach_reasoning_content(extra_fields)
         extra_fields = with_cross_session_history_metadata(
             extra_fields, self._cross_session_marker
@@ -7778,6 +8139,7 @@ class _UnattendedTeamRoundHistoryWriter:
         return result
 
     def _reset_pending_final(self) -> None:
+        self._pending_team_segment_id = None
         self._pending_final_chunks.clear()
         self._pending_final_started_at = None
         self._pending_final_order = None

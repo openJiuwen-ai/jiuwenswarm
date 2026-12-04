@@ -11,7 +11,7 @@ import { applyBrowserDisplaySettings, browserDisplayRevision } from '../../deskt
 import { usePersonalContextStore } from '../../../stores/personalContextStore';
 import { parseContextCapacity } from '../modules/personalContext/capacitySetting';
 
-export type SettingsSourceOption = { value: SettingValue; label: string; title?: string };
+export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
 export type SettingsSourceController = {
   optionsFor?: (key: string) => readonly SettingsSourceOption[];
@@ -27,6 +27,10 @@ export type SettingsSourceController = {
 };
 
 const SettingsSourceContext = createContext<SettingsSourceController | null>(null);
+
+export function SettingsControllerProvider({ value, children }: { value: SettingsSourceController; children: ReactNode }) {
+  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
+}
 
 export function useSettingsSource(): SettingsSourceController {
   const value = useContext(SettingsSourceContext);

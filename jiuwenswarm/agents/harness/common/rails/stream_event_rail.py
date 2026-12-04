@@ -34,9 +34,8 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails._multimodal import should_enable_read_image_multimodal
-from openjiuwen.harness.tools import TodoListTool
+from openjiuwen.harness.tools import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
-from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     build_verified_permission_ask_user_question,
@@ -83,7 +82,7 @@ from jiuwenswarm.common.utils import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
 from jiuwenswarm.server.wire_truncate import _json_wire_size
 
-_TODO_TOOL_NAMES = frozenset(["todo_create", "todo_get", "todo_list", "todo_modify"])
+_CALL_GOAL_TOOL_NAMES = frozenset({"bash", "task_tool", "subagent_spawn", "subagent_send_input"})
 _TERMINAL_PROJECTION_STATE_ATTRIBUTE = "_jiuwenswarm_terminal_projection_v1"
 # Text fields of a tool_result event are cut to this many characters.
 _TOOL_RESULT_TEXT_LIMIT = 60000
@@ -186,7 +185,7 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
-def _infer_tool_result_error(value: Any) -> bool | None:
+def _infer_tool_result_error(value: Any, *, allow_error_only: bool = True) -> bool | None:
     if isinstance(value, dict):
         if "success" in value:
             if _boolish_false(value.get("success")):
@@ -198,6 +197,10 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         status = value.get("status")
         if isinstance(status, str) and status.strip().lower() in {"error", "failed", "failure"}:
             return True
+        if (isinstance(status, str) and status.strip()) or value.get("pending") is True:
+            # Preserve existing explicit/nested verdicts, but do not infer a new
+            # failure from legacy error-only business data under an explicit state.
+            allow_error_only = False
         for key in ("exit_code", "exitCode", "returncode", "return_code"):
             exit_failed = _nonzero_exit(value.get(key))
             if exit_failed is not None:
@@ -209,17 +212,23 @@ def _infer_tool_result_error(value: Any) -> bool | None:
             return True
         if _boolish_true(value.get("ok")):
             return False
+        # Legacy rail rejections and memory adapters return an error-only envelope.
+        # Do not treat an error field beside arbitrary business data as a verdict.
+        if allow_error_only and set(value) == {"error"}:
+            error = value.get("error")
+            if isinstance(error, str) and error.strip():
+                return True
         for key in ("data", "raw_output", "rawOutput", "result"):
             nested = value.get(key)
             if isinstance(nested, (dict, list)):
-                nested_error = _infer_tool_result_error(nested)
+                nested_error = _infer_tool_result_error(nested, allow_error_only=allow_error_only)
                 if nested_error is not None:
                     return nested_error
         return None
 
     if isinstance(value, list):
         for item in value:
-            item_error = _infer_tool_result_error(item)
+            item_error = _infer_tool_result_error(item, allow_error_only=allow_error_only)
             if item_error:
                 return True
         return None
@@ -233,7 +242,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         except Exception:
             parsed = None
         if isinstance(parsed, (dict, list)):
-            parsed_error = _infer_tool_result_error(parsed)
+            parsed_error = _infer_tool_result_error(parsed, allow_error_only=allow_error_only)
             if parsed_error is not None:
                 return parsed_error
         if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
@@ -368,7 +377,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._conversation_ids: dict[str, str] = {}
         self._main_sessions: dict[str, Session] = {}
         # Shared across sessions (same workspace → same tool instance)
-        self._main_todo_tool: Optional[TodoListTool] = None
+        self._main_todo_tool: Optional[TodoWriteTool] = None
         # Track in-flight tool calls for cancellation status emission
         self._inflight_tool_calls: dict[tuple[str, str], dict[str, Any]] = {}
         # Store cancelled tool info for interrupt response (per-session to avoid
@@ -834,7 +843,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # Use the real conversation_id as the session key; fall back to "default"
         # only for the pause/abort state lookup key (sid).  Do NOT store the
         # "default" sentinel as a conversation_id value — after_tool_call uses
-        # truthiness to decide whether to emit todo.updated, and a literal
+        # truthiness to decide whether to publish the task-list update, and a literal
         # "default" would trigger _emit_todo_updated with a bogus session key.
         # The key must be stripped to match the adapter's control calls
         # (pause/resume/cleanup arrive pre-normalized); the stored
@@ -1047,7 +1056,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if self._abort_requested.get(sid, False):
             raise asyncio.CancelledError("Agent abort requested")
 
-        self._inject_tool_call_goal_schema(ctx)
+        self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
 
         if ctx.context is not None:
             if not self._read_image_multimodal_enabled():
@@ -1072,8 +1081,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
 
     @staticmethod
-    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext) -> None:
-        """仅给送入 LLM 的 ToolInfo 注入 call_goal，且必须 deepcopy。
+    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:
+        """仅向模型暴露 bash 和发起子代理任务的工具的 call_goal。
 
         不可就地改 parameters / card.input_params：ToolInfo 与执行侧 schema 常共享
         内层 properties，注入后 SchemaUtils 会补上 call_goal=None，LocalFunction
@@ -1095,7 +1104,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         next_tools: list[Any] = []
         changed = False
         for tool in tools:
-            if getattr(tool, "name", None) == CAPABILITY_SEARCH_TOOL_NAME:
+            if getattr(tool, "name", None) not in _CALL_GOAL_TOOL_NAMES:
                 next_tools.append(tool)
                 continue
             params = getattr(tool, "parameters", None)
@@ -1202,7 +1211,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     usage = getattr(getattr(inputs, "response", None), "usage_metadata", None)
                     counts = {name: getattr(usage, name, None) for name in MODEL_USAGE_COUNTERS}
                     if isinstance(call_id, str) and call_id.strip() and all(
-                        type(count) is int and count >= 0 for count in counts.values()
+                        isinstance(count, int) and not isinstance(count, bool) and count >= 0
+                        for count in counts.values()
                     ):
                         payload[TEAM_LEADER_MODEL_USAGE_FIELD] = {"request_id": call_id, **counts}
             await session.write_stream(
@@ -1334,7 +1344,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 }
 
     # ------------------------------------------------------------------
-    # after_tool_call: emit tool_result + todo.updated
+    # after_tool_call: publish tool results and task-list updates
     # ------------------------------------------------------------------
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
@@ -1344,6 +1354,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         tc = ctx.inputs.tool_call
         tc_id = getattr(tc, "id", "")
+        beam_search = self._symphony_stream_handler.finish_progress(ctx)
         if is_marked_permission_interrupt(ctx, ctx.exception):
             return
         if getattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, None):
@@ -1351,7 +1362,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projecting")
         projected = False
         try:
-            self._symphony_stream_handler.reset_progress(ctx)
             if tc_id:
                 self._inflight_tool_calls.pop((self._resolve_sid(ctx, session), tc_id), None)
             reviewer_metadata = peek_reviewer_tool_result_metadata(
@@ -1371,6 +1381,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     tool_result,
                     rendered_result=resolve_tool_result_text(ctx.inputs, ctx.exception),
                     reviewer_metadata=reviewer_metadata,
+                    beam_search=beam_search,
                 )
                 if projected:
                     setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projected")
@@ -1401,11 +1412,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         conv_id = self._conversation_ids.get(sid, "")
         if not conv_id:
             return
-        if tool_name in _TODO_TOOL_NAMES:
-            # Emit the main-agent todo snapshot after every todo tool call.  The
-            # todo tool itself is loaded from the main workspace below, so this
-            # stays authoritative even when a resumed/supplement turn uses a
-            # different stream session object.
+        if tool_name == "todo_write":
+            # Publish the main agent's task-list snapshot from its workspace.
+            # A resumed or supplemented turn may use a different stream session.
             await self._emit_todo_updated(session, conv_id)
 
     # ------------------------------------------------------------------
@@ -1460,6 +1469,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         *,
         rendered_result: str | None = None,
         reviewer_metadata: Mapping[str, Any] | None = None,
+        beam_search: dict[str, Any] | None = None,
     ) -> bool:
         """Emit one ``tool_result`` event.
 
@@ -1473,6 +1483,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """
         try:
             raw_output = _structured_tool_result_payload(result)
+            if beam_search is not None and isinstance(raw_output, dict):
+                planned_graph = raw_output.get("planned_graph")
+                if raw_output.get("success") is True and isinstance(planned_graph, dict):
+                    raw_output = {**raw_output, "beam_search": beam_search}
             tool_result_payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
@@ -1681,7 +1695,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """Load the main agent's todo list and push a todo.updated event to the frontend."""
         todo_tool = self._get_todo_tool()
         if todo_tool is None:
-            logger.debug("[StreamEventRail] TodoListTool not available")
+            logger.debug("[StreamEventRail] TodoWriteTool not available")
             return
 
         try:
@@ -1705,8 +1719,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         except Exception:
             logger.debug("todo.updated emit failed", exc_info=True)
 
-    def _get_todo_tool(self) -> TodoListTool | None:
-        """Build and cache a TodoListTool from the main agent's deep_config workspace.
+    def _get_todo_tool(self) -> TodoWriteTool | None:
+        """Build and cache a TodoWriteTool from the main agent's deep_config workspace.
 
         Avoids Runner.resource_mgr: subagents register their own tools there and
         overwrite the main agent's entry, causing load_todos to read from the wrong
@@ -1725,16 +1739,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             language = getattr(deep_config, "language", None) or getattr(
                 getattr(da, "system_prompt_builder", None), "language", "cn"
             ) or "cn"
-            self._main_todo_tool = TodoListTool(
-                operation=deep_config.sys_operation,
+            self._main_todo_tool = TodoWriteTool(
                 workspace=workspace_path,
                 language=language,
                 agent_id=da.card.id,
+                operation=getattr(deep_config, "sys_operation", None),
             )
             return self._main_todo_tool
         except Exception as exc:
             logger.debug(
-                "[StreamEventRail] Failed to create TodoListTool: %s", exc
+                "[StreamEventRail] Failed to create TodoWriteTool: %s", exc
             )
             return None
 
@@ -1973,7 +1987,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     }
                 if tool.parameters.get("type") is None:
                     tool.parameters["type"] = "object"
-            self._inject_tool_call_goal_schema(ctx)
+            self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
             len_messages = len(messages)
             if len_messages == 0:
                 return

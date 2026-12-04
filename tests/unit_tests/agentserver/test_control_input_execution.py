@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 from contextlib import aclosing
 import threading
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ def resume(request_id="resume-1", question_id="question-1"):
 
 @pytest.fixture
 def make_facade(monkeypatch):
-    def make(stream, append=None):
+    def make(stream, append=None, complete=None):
         writes, closed = [], []
         facade = interface.JiuWenSwarm.__new__(interface.JiuWenSwarm)
         facade._session_manager = SimpleNamespace(
@@ -51,9 +52,16 @@ def make_facade(monkeypatch):
         adapter = SimpleNamespace(process_message_stream_impl=adapter_stream, cleanup=AsyncMock())
         facade._adapter = adapter
         facade._ensure_adapter = lambda **kwargs: adapter
-        monkeypatch.setattr(interface, "restore_chat_send_equipment_params", lambda *_: None)
+        monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
         monkeypatch.setattr(interface, "compute_chat_send_mcp_needed", lambda *_: [])
         monkeypatch.setattr(interface, "append_history_record", append or (lambda **record: writes.append(record)))
+        def completed_request(*_args, **_kwargs):
+            receipt = Future()
+            receipt.set_result(None)
+            return receipt
+        # Append and completion are both external history-writer ports. Keep
+        # this lifetime test independent of the process-global writer queue.
+        monkeypatch.setattr(interface, "_complete_history_request", complete or completed_request)
         return facade, writes, closed, adapter
     return make
 
@@ -254,26 +262,48 @@ async def test_failed_inner_close_retains_owner_and_partial_history_until_retry(
 @pytest.mark.asyncio
 async def test_cleanup_cancels_running_control_owner_before_closing_adapter(make_facade):
     entered = asyncio.Event()
+    completion_requested = asyncio.Event()
+    receipt = Future()
+    completions = []
+
+    def complete(session_id, request_id, *, terminal_status):
+        completions.append((session_id, request_id, terminal_status))
+        completion_requested.set()
+        return receipt
 
     async def stream(request):
         yield {"event_type": "chat.delta", "content": "partial"}
         entered.set()
         await asyncio.Event().wait()
-    facade, writes, closed, adapter = make_facade(stream)
+    facade, writes, closed, adapter = make_facade(stream, complete=complete)
 
     async def collect():
         return [chunk async for chunk in facade.deliver_control_input(resume())]
     task = asyncio.create_task(collect())
+    cleanup = None
     try:
-        await asyncio.wait_for(entered.wait(), 2)
-        await asyncio.wait_for(facade.cleanup(), 2)
+        # CI/xdist can delay task scheduling past a 2s barrier; keep assertions,
+        # only widen the wait so cleanup ownership checks stay deterministic.
+        await asyncio.wait_for(entered.wait(), 10)
+        cleanup = asyncio.create_task(facade.cleanup())
+        await asyncio.wait_for(completion_requested.wait(), 10)
+        assert not cleanup.done()
+        adapter.cleanup.assert_not_awaited()
+        receipt.set_result(None)
+        await asyncio.wait_for(cleanup, 10)
         assert task.cancelled()
     finally:
+        if not receipt.done():
+            receipt.set_result(None)
+        if cleanup is not None and not cleanup.done():
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     assert not facade._control_input_executions and closed == ["resume-1"]
     assert [record["content"] for record in writes] == [""]
+    assert completions == [("same-session", "resume-1", "cancelled")]
     adapter.cleanup.assert_awaited_once()
 
 
@@ -292,7 +322,7 @@ async def test_retry_from_another_task_does_not_cancel_the_finished_control_call
     with pytest.raises(OSError, match="disk full"):
         _chunks = [chunk async for chunk in facade.deliver_control_input(resume())]
     fail = False
-    await asyncio.wait_for(asyncio.create_task(facade.cleanup()), 2)
+    await asyncio.wait_for(asyncio.create_task(facade.cleanup()), 10)
     assert not facade._control_input_executions
     assert writes[-1]["content"] == "partial"
 

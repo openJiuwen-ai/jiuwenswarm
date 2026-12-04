@@ -244,6 +244,7 @@ function SimpleSettingItem({
       title: option.title ?? option.label,
       label: (
         <span className="settings-select__label" data-testid="settings-select-label">
+          {option.icon ? <span className="settings-select__icon">{option.icon}</span> : null}
           {option.label}
         </span>
       ),
@@ -252,6 +253,7 @@ function SimpleSettingItem({
     control = (
       <Select
         className="settings-select"
+        placeholder={item.placeholderKey ? t(item.placeholderKey) : undefined}
         aria-label={title}
         title={entries[selectedIndex]?.label}
         value={String(selectedIndex)}
@@ -281,6 +283,7 @@ function SimpleSettingItem({
         className={item.component === 'select' ? 'setting-row--select' : undefined}
       >
         {control}
+        {item.component === 'select' && item.controlSuffix ? <item.controlSuffix /> : null}
       </SettingRow>
       {item.component === 'select' && configuring && item.configure ? (
         <item.configure onClose={() => setConfiguring(false)} />

@@ -734,23 +734,28 @@ def get_evolution_review_feedback_min_confidence(config: dict[str, Any] | None) 
 
 
 def get_evolution_auto_save_enabled(config: dict[str, Any] | None = None) -> bool:
-    """Return canonical ``react.evolution.auto_save`` without disk/env reads."""
-    return _get_evolution_config(config).get("auto_save") is True
+    """Return the evolution auto-save policy implied by the permission profile."""
+    permissions = config.get("permissions") if isinstance(config, dict) else None
+    return isinstance(permissions, dict) and permissions.get("enabled") is False
+
+
+def _ensure_evolution_config(data: dict[str, Any]) -> dict[str, Any]:
+    react = data.get("react")
+    if not isinstance(react, dict):
+        react = {}
+        data["react"] = react
+    evolution = react.get("evolution")
+    if not isinstance(evolution, dict):
+        evolution = {}
+        react["evolution"] = evolution
+    return evolution
 
 
 def update_skill_evolution_enabled_in_config(enabled: bool) -> None:
     """Atomically update the canonical evolution capability switch."""
 
     def mutator(data: dict[str, Any]) -> dict[str, Any]:
-        react = data.get("react")
-        if not isinstance(react, dict):
-            react = {}
-            data["react"] = react
-        evolution = react.get("evolution")
-        if not isinstance(evolution, dict):
-            evolution = {}
-            react["evolution"] = evolution
-        evolution["skill_evolution"] = bool(enabled)
+        _ensure_evolution_config(data)["skill_evolution"] = bool(enabled)
         return data
 
     update_config(mutator)
@@ -1297,7 +1302,7 @@ def update_permissions_enabled_in_config(value: bool) -> None:
 
 
 def update_permissions_profile_in_config(profile: str) -> None:
-    """Atomically persist the Web permission profile to runtime fields."""
+    """Atomically persist permissions and the derived evolution auto-save value."""
     runtime_values = {
         "default": (True, "manual"),
         "automatic": (True, "auto"),
@@ -1315,6 +1320,7 @@ def update_permissions_profile_in_config(profile: str) -> None:
             data["permissions"] = permissions
         permissions["enabled"] = enabled
         permissions["mode"] = mode
+        _ensure_evolution_config(data)["auto_save"] = get_evolution_auto_save_enabled(data)
         return data
 
     update_config(_mutate)
@@ -3695,13 +3701,7 @@ def get_mcp_servers() -> list[dict[str, Any]]:
       connect/disconnect/enable/disable 经 mcp handler 写 state.json。
     """
     # A. config.yaml — 手填 MCP（raw, no env resolve）.
-    data = get_config_raw()
-    mcp_cfg = data.get("mcp", {})
-    if not isinstance(mcp_cfg, dict):
-        servers_yaml: list[dict[str, Any]] = []
-    else:
-        servers_yaml = [item for item in mcp_cfg.get("servers", [])
-                        if isinstance(item, dict)]
+    servers_yaml = get_config_yaml_mcp_servers()
 
     # B. mcp/state.json — 已连接 MCP（state==connected）.
     state_mcps: list[dict[str, Any]] = []
@@ -3733,7 +3733,39 @@ def get_config_yaml_mcp_servers() -> list[dict[str, Any]]:
     mcp_cfg = data.get("mcp", {})
     if not isinstance(mcp_cfg, dict):
         return []
-    return [item for item in mcp_cfg.get("servers", []) if isinstance(item, dict)]
+    servers = mcp_cfg.get("servers")
+    if not isinstance(servers, list):
+        return []
+    return [item for item in servers if isinstance(item, dict)]
+
+
+def get_default_equipment_mcp_names() -> list[str]:
+    """Effective global default MCP set for fresh web sessions.
+
+    The default equipment's single source of truth is the ``is_default`` flag
+    on state.json MCP records (runtime UI toggles), filtered to live
+    (connected/connecting) records by ``list_default_mcps``. ``mcp.servers``
+    config.yaml registrations are already visible to every session by design
+    and need no default mechanism. Any provider failure degrades to ``[]``:
+    default equipment must never break chat.send. Read by
+    ``restore_chat_send_equipment_params`` when a session has no equipment
+    snapshot yet; an empty list simply means the feature is off (per-session
+    manual selection behavior).
+    """
+    try:
+        from jiuwenswarm.common.external_providers import provider
+
+        names = provider("mcp_state").list_default_mcps()
+        return sorted(
+            {
+                name.strip()
+                for name in names
+                if isinstance(name, str) and name.strip()
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[config] failed to read state.json default mcps: %s", exc)
+        return []
 
 
 def upsert_mcp_server_in_config(server: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -4116,17 +4148,28 @@ def _deep_merge(
 
 
 _LEGACY_AGENT_SUBMODE_KEYS: tuple[str, ...] = ("plan", "fast", "agent.plan", "agent.fast")
+_SYMPHONY_GRAPH_MIGRATION_PENDING = "_symphony_graph_migration_pending"
+_LEGACY_SYMPHONY_SECTIONS = ("enabled", "paths", "fingerprint", "build", "evolution", "skill_retrieval")
+_LEGACY_SYMPHONY_ORCHESTRATION_FIELDS = ("mode", "top_k", "max_depth")
 
 
 def _migrate_legacy_symphony_config(
     user_data: dict[str, Any],
     template_data: dict[str, Any],
-    user_config_path: Path,
 ) -> bool:
-    """Convert the Symphony section before merging defaults and back up the original YAML."""
+    """Convert the Symphony section before merging defaults."""
     symphony = user_data.get("symphony")
     if not isinstance(symphony, dict):
         return False
+
+    # Importing Core Symphony can initialize file logging during workspace setup.
+    orchestration = symphony.get("orchestration")
+    has_legacy_orchestration = isinstance(orchestration, dict) and any(
+        key in orchestration for key in _LEGACY_SYMPHONY_ORCHESTRATION_FIELDS
+    )
+    if not has_legacy_orchestration and not any(key in symphony for key in _LEGACY_SYMPHONY_SECTIONS):
+        return False
+
     from jiuwenswarm.common.symphony_config import load_symphony_config, migrate_legacy_symphony_config
 
     converted = migrate_legacy_symphony_config(symphony, template=template_data.get("symphony"))
@@ -4134,17 +4177,79 @@ def _migrate_legacy_symphony_config(
         return False
 
     load_symphony_config({"symphony": converted})
+    user_data["symphony"] = converted
+    return True
+
+
+def _backup_legacy_symphony_config(user_config_path: Path) -> None:
     backup = user_config_path.with_name(f"{user_config_path.name}.symphony-legacy.bak")
     if backup.exists():
         backup = backup.with_name(f"{backup.stem}.{uuid.uuid4().hex}.bak")
     shutil.copy2(user_config_path, backup)
-    user_data["symphony"] = converted
     logger.warning(
         "Migrated legacy Symphony settings; original configuration is in %s. "
         "Old indexes need rebuilding; retired builder model/cache options are not used by the Runtime.",
         backup,
     )
-    return True
+
+
+def _migrate_symphony_graph_on_upgrade(
+    user_data: dict[str, Any],
+    previous_version: object,
+    current_version: str,
+    legacy_symphony: dict[str, Any] | None,
+) -> int:
+    """Attempt the upgrade import and track interrupted work separately from config_version."""
+    from jiuwenswarm.common.paths import get_symphony_dir
+    from jiuwenswarm.common.version_source import is_newer_runtime_version_label
+
+    pending = user_data.get(_SYMPHONY_GRAPH_MIGRATION_PENDING)
+    pending_version = pending.get("version") if isinstance(pending, dict) else None
+    if isinstance(pending_version, str):
+        if current_version != pending_version and not is_newer_runtime_version_label(current_version, pending_version):
+            return 0
+        old_graph_dir = pending.get("legacy_graph_dir")
+    elif previous_version is None or previous_version == "":
+        if legacy_symphony is None:
+            return 0
+        old_graph_dir = None
+    elif isinstance(previous_version, str) and is_newer_runtime_version_label(current_version, previous_version):
+        old_graph_dir = None
+    else:
+        return 0
+
+    if legacy_symphony is not None:
+        legacy_paths = legacy_symphony.get("paths")
+        graph_dir = resolve_env_vars(legacy_paths.get("graph_dir")) if isinstance(legacy_paths, dict) else None
+        old_graph_dir = graph_dir.strip() if isinstance(graph_dir, str) and graph_dir.strip() else str(
+            get_symphony_dir() / "graph"
+        )
+
+    next_pending = None
+    try:
+        from openjiuwen.core.common.exception.errors import BaseError
+
+        from jiuwenswarm.common.legacy_graph_migration import migrate_legacy_graph
+        from jiuwenswarm.common.symphony_config import load_symphony_config
+    except ImportError:
+        logger.warning("Symphony graph upgrade skipped: required Core APIs are unavailable", exc_info=True)
+    else:
+        try:
+            source = Path(old_graph_dir).expanduser().resolve() if isinstance(old_graph_dir, str) else None
+            migrate_legacy_graph(load_symphony_config(user_data), legacy_graph_dir=source)
+        except (OSError, BaseError):
+            logger.warning("Symphony graph upgrade did not finish; will retry on the next startup", exc_info=True)
+            next_pending = {"version": current_version, "legacy_graph_dir": old_graph_dir}
+        except ValueError:
+            logger.warning("Symphony graph upgrade skipped: incompatible configuration or storage", exc_info=True)
+
+    if next_pending is not None and next_pending != pending:
+        user_data[_SYMPHONY_GRAPH_MIGRATION_PENDING] = next_pending
+        return 1
+    if next_pending is None and _SYMPHONY_GRAPH_MIGRATION_PENDING in user_data:
+        del user_data[_SYMPHONY_GRAPH_MIGRATION_PENDING]
+        return 1
+    return 0
 
 
 def _migrate_legacy_agent_submode_memory(user_data: dict[str, Any]) -> None:
@@ -4262,12 +4367,14 @@ def migrate_config_from_template(
         user_data = load_yaml_round_trip(user_config_path)
         if user_data is None:
             user_data = {}
+        previous_version = user_data.get("config_version")
+        previous_symphony = user_data.get("symphony")
 
         # 结构性迁移：plan/fast 子模式 memory 配置 -> 合并后的 modes.agent.memory
         # 必须在 _deep_merge 之前执行，否则旧子节点会被静默丢弃而非迁移。
         _migrate_legacy_agent_submode_memory(user_data)
         _migrate_legacy_kv_cache_affinity_config(user_data)
-        legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data, user_config_path)
+        legacy_symphony_migrated = _migrate_legacy_symphony_config(user_data, template_data)
         # team_observability / agent_observability（以及旧的两个 team/agent 开关）
         # -> observability.enabled
         # 必须在 _deep_merge 之前执行：合并会先按模板塞入默认的 observability 段，
@@ -4288,8 +4395,9 @@ def migrate_config_from_template(
             if "extensions" in user_data and extensions is None:
                 # Environment-driven markers can resolve differently after a child reloads its dotenv files.
                 user_data["extensions"] = {}
-            elif isinstance(extensions, dict) and (
-                extensions.get("extension_dirs") == "${EXTENSION_DIRS:-jiuwenswarm/extensions}"
+            elif isinstance(extensions, dict) and extensions.get("extension_dirs") in (
+                "${EXTENSION_DIRS:-}",
+                "${EXTENSION_DIRS:-jiuwenswarm/extensions}",
             ):
                 extensions["extension_dirs"] = local_extension_dirs
                 changes += 1
@@ -4303,16 +4411,23 @@ def migrate_config_from_template(
         if not user_data:
             return False
 
-        # This diagnostic label does not control whether template migration runs.
+        # The template still syncs every startup. The version gates artifact upgrades only.
         from jiuwenswarm.common.version import get_runtime_version_label
 
         version_label = get_runtime_version_label()
+        if isinstance(user_data.get("symphony"), dict) and user_config_path.resolve() == get_config_file().resolve():
+            changes += _migrate_symphony_graph_on_upgrade(
+                user_data, previous_version, version_label,
+                previous_symphony if legacy_symphony_migrated else None,
+            )
         if user_data.get("config_version") != version_label:
             user_data["config_version"] = version_label
             changes += 1
 
         # Only write if there are actual changes
         if changes:
+            if legacy_symphony_migrated:
+                _backup_legacy_symphony_config(user_config_path)
             dump_yaml_round_trip(user_config_path, user_data)
             return True
 
@@ -4931,7 +5046,8 @@ def get_sandbox_endpoint() -> dict[str, Any]:
     }
     if sandbox_type == "adx-environment":
         for key in ("image", "rootfs", "runtime", "workdir", "mounts", "cpu", "cpu_limit",
-                    "memory", "mem_limit", "idle_timeout", "user", "group", "network", "connection",
+                    "memory", "mem_limit", "idle_timeout", "idle_action", "pause_policy", "failover",
+                    "user", "group", "network", "connection",
                     "env", "create_timeout", "schedule_timeout", "endpoint_file", "restart_policy"):
             if key in sandbox:
                 result[key] = sandbox[key]

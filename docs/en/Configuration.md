@@ -57,6 +57,15 @@ Each model type supports the following parameters:
 
 ![Model Configuration Tab](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
 
+#### Non-streaming model responses
+
+For a directly selected model in native single-agent chat, set `provider_streaming: false`
+under the existing `models.defaults[].model_client_config` entry in `config.yaml`.
+This option requires an OpenAI-compatible Chat Completions endpoint that accepts
+non-streaming requests. Each model response arrives in full before the agent emits
+its text. The agent still sends tool progress and completion events through the
+normal chat stream. The default is `true`.
+
 #### Configuration Examples
 
 **OpenAI-compatible API**
@@ -284,7 +293,7 @@ Common self-evolution settings are listed below:
 - The Skill page shows saved experience and its change details.
 - `/evolve <skill_name> [user_intent]` starts an immediate evolution review for the named Skill.
 
-> 💡 **Note**: `react.evolution.auto_save` remains an advanced YAML-only approval setting and is not shown in the frontend. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
+> 💡 **Note**: `react.evolution.auto_save` follows the permission profile: Full Access sets it to true, and Default permissions or Smart Approval sets it to false. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
 
 > ⚠️ **Upgrade note**: An upgrade synchronizes the configuration structure with the new template, but it does not translate values from legacy `enabled`, `auto_scan`, `skill_create`, or related environment variables into `skill_evolution`. If those capabilities were previously enabled, check this switch again after upgrading.
 
@@ -450,6 +459,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |

@@ -385,6 +385,156 @@ def test_convert_hub_app_keeps_one_registration_and_directory(tmp_path, monkeypa
     assert (archive / ".git").is_dir()
 
 
+def test_download_again_after_conversion_uses_a_new_id(tmp_path, monkeypatch):
+    payload = _app_zip()
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    root_a = tmp_path / "apps-a"
+    root_b = tmp_path / "apps-b"
+    root_c = tmp_path / "apps-c"
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    installed = asyncio.run(hub_install.install_hub_app(
+        manager=manager, asset_id=ASSET, install_root=root_a,
+        owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+    ))
+    first_id = installed["app_id"]
+    first_dir = Path(installed["work_dir"])
+    converted = asyncio.run(manager.convert_to_local(first_id, OWNER))
+    assert converted["app_id"] == first_id
+
+    async def start(install_dir):
+        response = await manager.start_install(
+            asset_id=ASSET, install_dir=str(install_dir), owner_id=OWNER,
+        )
+        if not response["job_id"]:
+            return response
+        await manager._get_job(response["job_id"], OWNER).task
+        return manager.install_status(response["job_id"], OWNER)
+
+    # The converted app still owns the original directory.
+    occupied = asyncio.run(start(root_a))
+    assert occupied["state"] == "failed"
+    assert occupied["error"]["code"] == "install_path_conflict"
+
+    # Moving the files does not release the directory while it is still registered.
+    moved_dir = first_dir.rename(tmp_path / "moved-gomoku")
+    reserved = asyncio.run(start(root_a))
+    assert reserved["state"] == "failed"
+    assert reserved["error"]["code"] == "install_path_conflict"
+    assert not first_dir.exists()
+    assert manager.service.get_app(first_id).work_dir == str(first_dir)
+    moved_dir.rename(first_dir)
+
+    # An empty directory receives an independent copy under a derived id.
+    second = asyncio.run(start(root_b))
+    assert second["state"] == "done", second
+    second_result = second["result"]
+    second_id = second_result["app_id"]
+    second_dir = (root_b / "gomoku").resolve()
+    assert Path(second_result["work_dir"]) == second_dir
+    assert second_id == hub_install.app_install_id_for_destination(first_id, second_dir)
+    assert second_id != first_id
+    local = manager.service.get_app(first_id)
+    assert local.source == "local" and local.work_dir == str(first_dir)
+    hub_copy = manager.service.get_app(second_id)
+    assert hub_copy.source == "hub" and hub_copy.hub_asset_id == ASSET
+
+    listing = asyncio.run(manager.market_list(owner_id=OWNER))
+    assert listing["items"][0]["installed"] is True
+    assert listing["items"][0]["installed_app_id"] == second_id
+    detail = asyncio.run(manager.market_detail(asset_id=ASSET, owner_id=OWNER))
+    assert detail["installed_app_id"] == second_id
+
+    # One Hub copy per asset: another directory is refused as already installed.
+    already = asyncio.run(start(root_c))
+    assert already["state"] == "done" and already["already_installed"] is True
+    assert already["app_id"] == second_id
+
+    # Converting the second copy frees the asset for the next download cycle.
+    assert asyncio.run(manager.convert_to_local(second_id, OWNER))["app_id"] == second_id
+    third = asyncio.run(start(root_c))
+    assert third["state"] == "done", third
+    third_id = third["result"]["app_id"]
+    assert third_id not in {first_id, second_id}
+    assert len([app for app in manager.storage.list_apps() if app.source == "local"]) == 2
+
+
+def test_reinstall_protects_derived_app_during_project_binding(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    manager.service.allow_hub_code = True
+    payload = _app_zip()
+    port = FakePort(payload)
+    monkeypatch.setattr(manager, "_hub_port", lambda: port)
+    monkeypatch.setattr(manager, "_hub_endpoint", lambda: (port, HUB_URL))
+    monkeypatch.setattr(hub_install, "hub_app_downloader", lambda: _downloader(payload))
+    open_editor = AsyncMock(return_value={"session_id": "local-editor"})
+    monkeypatch.setattr(manager.editors, "open", open_editor)
+    reinstall_params = {"asset_id": ASSET, "owner_id": OWNER, "install_dir": str(tmp_path / "second")}
+
+    async def run():
+        first = await hub_install.install_hub_app(
+            manager=manager, asset_id=ASSET, install_root=tmp_path / "first",
+            owner_id=OWNER, hub_port=port, downloader=_downloader(payload),
+        )
+        await manager.convert_to_local(first["app_id"], OWNER)
+
+        async def request(method, params):
+            if method == ReqMethod.PROJECT_LIST:
+                market = await manager.market_detail(asset_id=ASSET, owner_id=OWNER)
+                app_id = market["installed_app_id"]
+                assert app_id and app_id != first["app_id"]
+                retry = await manager.start_install(**reinstall_params)
+                assert retry["job_id"] == started["job_id"]
+                with pytest.raises(AppMarketError) as conflict:
+                    await manager.convert_to_local(app_id, OWNER)
+                assert conflict.value.code == "app_operation_conflict"
+                with pytest.raises(AppMarketError) as conflict:
+                    await asyncio.wait_for(manager.delete_app(app_id, OWNER), timeout=1)
+                assert conflict.value.code == "app_operation_conflict"
+                editor = await asyncio.wait_for(
+                    manager.edit_session(first["app_id"], OWNER, None, {}), timeout=1,
+                )
+                assert editor["session_id"] == "local-editor"
+                snapshot = manager.install_status(started["job_id"], OWNER)
+                assert snapshot["app_id"] == first["app_id"]
+                assert snapshot["resolved_app_id"] == app_id
+                rows = {item["app_id"]: item for item in manager.list_apps(OWNER)["apps"]}
+                assert rows[app_id]["installing"] is True
+                assert rows[first["app_id"]]["installing"] is False
+                return True, {"projects": []}
+            assert method == ReqMethod.PROJECT_CREATE
+            return True, {
+                "project": {
+                    "project_id": "proj_reinstalled",
+                    "project_dir": params["project_dir"],
+                    "work_mode": params["work_mode"],
+                }
+            }
+
+        started = await manager.start_install(**reinstall_params, project_request=request)
+        await manager._get_job(started["job_id"], OWNER).task
+        status = manager.install_status(started["job_id"], OWNER)
+        assert status["state"] == "done", status
+        app_id = status["result"]["app_id"]
+        assert status["resolved_app_id"] == app_id
+        assert all(not row["installing"] for row in manager.list_apps(OWNER)["apps"])
+        assert manager.service.get_app(app_id).project_id == "proj_reinstalled"
+        assert manager.storage.load_install_record(app_id) is not None
+        updating = await manager.start_update(app_id=app_id, owner_id=OWNER)
+        retry = await manager.start_install(**reinstall_params, version="2.0.0")
+        assert retry["job_id"] == updating["job_id"]
+        assert retry["app_id"] == app_id
+        await manager._get_job(updating["job_id"], OWNER).task
+        await manager.convert_to_local(app_id, OWNER)
+        assert manager.service.get_app(app_id).source == "local"
+        assert manager.storage.load_install_record(app_id) is None
+
+    asyncio.run(run())
+
+
 def test_hub_registration_does_not_inherit_project_or_editor(tmp_path):
     manager = _manager(tmp_path)
     app_dir = tmp_path / "installs" / "copy"
@@ -1523,3 +1673,132 @@ def test_local_delete_deregisters_even_if_cleanup_fails(tmp_path, monkeypatch, e
     assert result["work_dir"] == str(source)
     assert (source / "index.html").is_file()
     assert (Path(result["preserved_dir"]) / "data" / "save.json").is_file()
+
+
+def test_rewrite_entry_version_matches_the_hub_scan_window(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    entry = app / "index.html"
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        '<body><meta name="application-version" content="1.0.0"></body></html>',
+        encoding="utf-8",
+    )
+    assert hub_install.rewrite_entry_version(app, "2.0.0") == "1.0.0"
+    text = entry.read_text(encoding="utf-8")
+    assert '<head><meta name="application-version" content="2.0.0">' in text
+    # The Hub stops reading at <body>, so a later declaration stays untouched.
+    assert '<body><meta name="application-version" content="1.0.0">' in text
+    assert hub_install.rewrite_entry_version(app, "2.0.0") is None
+
+    headless = tmp_path / "headless"
+    headless.mkdir()
+    (headless / "index.html").write_text(
+        '<html><meta name="application-version" content="1.0.0"><body>demo</body></html>',
+        encoding="utf-8",
+    )
+    # The Hub accepts a declaration without an explicit <head>; publishing must
+    # align it even though the install-side parser does not read it.
+    assert hub_install.rewrite_entry_version(headless, "2.0.0") == "1.0.0"
+    assert 'content="2.0.0"' in (headless / "index.html").read_text(encoding="utf-8")
+
+    undeclared = tmp_path / "undeclared"
+    undeclared.mkdir()
+    page = "<html><body>demo</body></html>"
+    (undeclared / "index.html").write_text(page, encoding="utf-8")
+    assert hub_install.rewrite_entry_version(undeclared, "2.0.0") is None
+    assert (undeclared / "index.html").read_text(encoding="utf-8") == page
+
+
+def test_rewrite_entry_version_only_changes_html_meta_attributes(tmp_path):
+    entry = tmp_path / "index.html"
+    before_meta = (
+        '<html>\r\n<head>\r\n'
+        '<script>const template = \'<meta name="application-version" content="9.9.9"><body>\';</script>\r\n'
+        '<!-- <body> -->\r\n'
+    )
+    real_meta = '<META data-note="a > b" content="1&#46;0.0" NAME="application-version">'
+    after_meta = '</head><body><meta name="application-version" content="8.8.8"></body></html>'
+    entry.write_bytes((before_meta + real_meta + after_meta).encode("utf-8"))
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    expected_meta = real_meta.replace("1&#46;0.0", "2.0.0")
+    assert entry.read_bytes() == (before_meta + expected_meta + after_meta).encode("utf-8")
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+    no_meta = (before_meta + after_meta).encode("utf-8")
+    entry.write_bytes(no_meta)
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") is None
+    assert entry.read_bytes() == no_meta
+
+
+@pytest.mark.parametrize("version", ["2.0", "3.0"])
+def test_rewrite_entry_version_preserves_shadowed_template_metadata(tmp_path, version):
+    entry = tmp_path / "index.html"
+    template = '<template id="example"><meta name="application-version" content="1.0"></template>'
+    declared = '<meta name="application-version" content="2.0">'
+    before = f"<html><head>{template}{declared}</head><body>Demo</body></html>".encode()
+    entry.write_bytes(before)
+
+    assert hub_install.rewrite_entry_version(tmp_path, version) == (None if version == "2.0" else "2.0")
+    assert entry.read_bytes() == before.replace(declared.encode(), declared.replace("2.0", version).encode())
+
+
+def test_rewrite_entry_version_aligns_the_last_declaration_in_each_validation_scope(tmp_path):
+    entry = tmp_path / "index.html"
+    entry.write_bytes(
+        b'<html><head><meta name="application-version" content="1.0"></head>'
+        b'<meta name="application-version" content="2.0"><body>Demo</body></html>'
+    )
+
+    assert hub_install.rewrite_entry_version(tmp_path, "3.0") == "2.0"
+    assert entry.read_bytes() == (
+        b'<html><head><meta name="application-version" content="3.0"></head>'
+        b'<meta name="application-version" content="3.0"><body>Demo</body></html>'
+    )
+
+
+def test_rewrite_entry_version_limits_scanning_to_64_kib_of_bytes(tmp_path):
+    entry = tmp_path / "index.html"
+    padding = "应用" * 12_000
+    meta = '<meta name="application-version" content="1.0.0">'
+    after_head = "</head>" + padding + meta + "<body>Demo</body></html>"
+    html = ("<html><head>" + meta + after_head).encode("utf-8")
+    entry.write_bytes(html)
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    expected_meta = meta.replace("1.0.0", "2.0.0")
+    assert entry.read_bytes() == ("<html><head>" + expected_meta + after_head).encode("utf-8")
+
+
+def test_entry_metadata_ignores_head_tokens_inside_body(tmp_path):
+    entry = tmp_path / "index.html"
+    embedded = '<template><head><meta name="application-version" content="0.1.0"></head></template>'
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        f"<body>{embedded}</body></html>",
+        encoding="utf-8",
+    )
+    # The body token closes the metadata scope; template content is application
+    # data even when it looks like a document head.
+    assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
+
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    text = entry.read_text(encoding="utf-8")
+    assert '<head><meta name="application-version" content="2.0.0">' in text
+    assert embedded in text
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"
+
+
+def test_entry_metadata_ignores_a_head_reopened_after_body(tmp_path):
+    entry = tmp_path / "index.html"
+    entry.write_text(
+        '<html><head><meta name="application-version" content="1.0.0"></head>'
+        '<body>demo</body><head><meta name="application-version" content="0.1.0"></head></html>',
+        encoding="utf-8",
+    )
+    # A later head must not override the validated declaration, otherwise the
+    # publishing rewrite (which stops at <body>) could never satisfy it.
+    assert hub_install.read_entry_metadata(tmp_path, "1.0.0")["application-version"] == "1.0.0"
+    assert hub_install.rewrite_entry_version(tmp_path, "2.0.0") == "1.0.0"
+    assert hub_install.read_entry_metadata(tmp_path, "2.0.0")["application-version"] == "2.0.0"

@@ -1858,7 +1858,8 @@ test('Audit regressions: unsettled tool result withheld, OTLP task assignee norm
     ['team-member:s:t:architect', snapshot([request('a1', 60_000, 100_000, 50)], [toolCell(2, 60_000, 5, 'design')])],
   ]);
   const eventRecords = [
-    otlpEvent('agentteam.task.created', 60_000, {
+    spanRecord('task.t-norm.created', BASE + 60_000, {
+      'agentteam.event_type': 'task_created',
       'agentteam.task.id': 't-norm',
       'agentteam.task.assignee': '@架构师',
     }),

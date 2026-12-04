@@ -28,7 +28,7 @@ import zipfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.enterprise.edition import is_enterprise
 from jiuwenswarm.server.runtime.marketplace.hub_asset_installer import (
@@ -61,6 +61,7 @@ MAX_APP_ZIP_BYTES = 600 * 1024 * 1024
 MAX_APP_SOURCE_BYTES = 512 * 1024 * 1024
 MAX_APP_SINGLE_FILE_BYTES = 64 * 1024 * 1024
 MAX_APP_PACKAGE_NAME = 64
+_ENTRY_VERSION_SCAN_BYTES = 64 * 1024
 _PACKAGE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 _WINDOWS_DEVICE_NAME = re.compile(r"^(?:con|prn|aux|nul|(?:com|lpt)[1-9])$")
 _RESERVED_PACKAGE_PATHS = (
@@ -165,7 +166,11 @@ class _HtmlMeta(html.parser.HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "head":
-            self.in_head = True
+            # Only the first head section is metadata scope. A <head> token
+            # inside the body (a template or a code sample) must not reopen it,
+            # otherwise its content could be mistaken for the entry declaration.
+            if not self.head_complete:
+                self.in_head = True
         elif tag == "body":
             self.in_head = False
             self.head_complete = True
@@ -186,7 +191,7 @@ class _HtmlMeta(html.parser.HTMLParser):
 
 def read_entry_metadata(package_root: Path, version: str) -> dict[str, str]:
     entry = package_root / "index.html"
-    limit = 64 * 1024
+    limit = _ENTRY_VERSION_SCAN_BYTES
     with entry.open("rb") as source:
         raw = source.read(limit + 1)
     parser = _HtmlMeta()
@@ -200,6 +205,111 @@ def read_entry_metadata(package_root: Path, version: str) -> dict[str, str]:
     if declared and declared != version:
         raise AppInstallError("app_artifact_changed", "HTML entry version differs from Hub version")
     return {**parser.values, "icon_href": parser.icon_href}
+
+
+_META_ATTRIBUTE_PATTERN = re.compile(
+    r"""([^\s=/>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?"""
+)
+
+
+class _EntryVersionParser(_HtmlMeta):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._line_starts = [0, *(match.end() for match in re.finditer("\n", text))]
+        self._in_body = False
+        self.install_declaration: tuple[int, str, str] | None = None
+        self.hub_declaration: tuple[int, str, str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_starttag(tag, attrs)
+        if tag == "body":
+            self._in_body = True
+        if tag != "meta" or self._in_body:
+            return
+        values = dict(attrs)
+        if (values.get("name") or "").strip().lower() != "application-version":
+            return
+
+        line, column = self.getpos()
+        declaration = (
+            self._line_starts[line - 1] + column,
+            self.get_starttag_text() or "",
+            (values.get("content") or "").strip(),
+        )
+        # Both validators use the last declaration in their respective scopes.
+        # Hub also reads metadata outside an explicit head, up to the body.
+        self.hub_declaration = declaration
+        if self.in_head:
+            self.install_declaration = declaration
+
+
+def _parse_entry_versions(text: str) -> _EntryVersionParser:
+    parser = _EntryVersionParser(text)
+    try:
+        parser.feed(text)
+    except (ValueError, AssertionError) as exc:
+        raise AppInstallError("invalid_plugin_structure", "Invalid HTML application entry") from exc
+    return parser
+
+
+def _version_content_span(raw_tag: str) -> tuple[int, int]:
+    # HTMLParser decodes attribute values. Find the actual value in the raw tag
+    # to preserve the rest of the HTML, including the original quote style.
+    content = None
+    for match in _META_ATTRIBUTE_PATTERN.finditer(raw_tag, len("<meta")):
+        if match.group(1).lower() == "content":
+            content = match
+    if content is None or content.group(2) is None:
+        raise AppInstallError("invalid_plugin_structure", "Invalid HTML application-version attribute")
+    start, end = content.span(2)
+    if content.group(2).startswith(('"', "'")):
+        return start + 1, end - 1
+    return start, end
+
+
+def rewrite_entry_version(package_root: Path, version: str) -> str | None:
+    """Align the effective HTML declarations in a private publishing snapshot.
+
+    Returns the last previous declaration that was replaced, or None.
+    """
+    entry = Path(package_root) / "index.html"
+    if entry.is_symlink() or not entry.is_file():
+        return None
+    limit = _ENTRY_VERSION_SCAN_BYTES
+    with entry.open("rb") as source:
+        text = source.read(limit).decode("utf-8", errors="surrogateescape")
+        parser = _parse_entry_versions(text)
+        # The install declaration precedes the Hub declaration when they differ.
+        declarations = dict.fromkeys((parser.install_declaration, parser.hub_declaration))
+        parts = []
+        cursor = 0
+        previous_version = None
+        for declaration in declarations:
+            if declaration is None:
+                continue
+            offset, raw_tag, previous = declaration
+            if not previous or previous == version:
+                continue
+            start, end = _version_content_span(raw_tag)
+            parts.extend((text[cursor:offset + start], version))
+            cursor = offset + end
+            previous_version = previous
+        if previous_version is None:
+            return None
+        parts.append(text[cursor:])
+        rewritten = "".join(parts).encode("utf-8", errors="surrogateescape") + source.read()
+
+    # A longer version can move the head/body delimiter, or the Hub's last
+    # declaration, past the byte window. Check the bytes Hub will receive.
+    verified = _parse_entry_versions(rewritten[:limit].decode("utf-8", errors="replace"))
+    if len(rewritten) > limit and not verified.head_complete:
+        raise AppInstallError("app_entry_head_too_large", "Application HTML head exceeds 64 KiB")
+    for declaration in (verified.install_declaration, verified.hub_declaration):
+        if declaration and declaration[2] and declaration[2] != version:
+            raise AppInstallError("app_artifact_changed", "HTML entry version differs from Hub version")
+
+    entry.write_bytes(rewritten)
+    return previous_version.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
 
 
 def _require_app_detail(detail: HubAssetDetail) -> None:
@@ -566,6 +676,36 @@ def default_install_root(configured_root: str = "", user_workspace: Path | None 
     return get_market_apps_dir()
 
 
+def app_install_id_for_destination(app_id: str, destination: Path) -> str:
+    """Give a second copy of one asset its own deterministic id.
+
+    The base id stays reserved by a converted local app, so a fresh copy needs
+    an id derived from the directory the user picked. The same directory always
+    maps to the same id, which keeps retries and recovery stable.
+    """
+    try:
+        key = os.path.normcase(str(destination.expanduser().resolve()))
+    except (OSError, RuntimeError):
+        key = os.path.normcase(str(destination))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    return f"{app_id}-{digest}"
+
+
+def _ensure_install_destination_available(storage: MarketStorage, destination: Path) -> None:
+    if destination.exists() or destination.is_symlink():
+        raise AppInstallError(
+            "install_path_conflict",
+            f"Install destination already exists: {destination}. "
+            "Choose another install directory or remove the existing folder first.",
+        )
+    if storage.has_overlapping_work_dir(destination):
+        raise AppInstallError(
+            "install_path_conflict",
+            f"Install destination overlaps a registered application directory: {destination}. "
+            "Choose another install directory.",
+        )
+
+
 async def install_hub_app(
     *,
     manager: Any,
@@ -582,6 +722,7 @@ async def install_hub_app(
     job_id: str = "",
     project_request: CoreRequest | None = None,
     on_committed: Callable[[dict[str, Any]], None] | None = None,
+    on_app_id_resolved: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Register a Hub app and report its committed result before project binding."""
     asset = str(asset_id or "").strip()
@@ -612,7 +753,6 @@ async def install_hub_app(
     _check_detail(detail)
 
     root = Path(install_root).expanduser().resolve()
-    root.mkdir(parents=True, exist_ok=True)
     package_name = validate_package_name(detail.package_name)
     destination = root / package_name
     if os.name == "nt" and len(str(destination)) > 240:
@@ -620,12 +760,18 @@ async def install_hub_app(
             "invalid_plugin_structure",
             f"Install path is too long for Windows: {destination}",
         )
-    if destination.exists() or destination.is_symlink():
-        raise AppInstallError(
-            "install_path_conflict",
-            f"Install destination already exists: {destination}. "
-            "Choose another install directory or remove the existing folder first.",
-        )
+    _ensure_install_destination_available(manager.storage, destination)
+    if manager.service.get_app(app_id) is not None:
+        # A converted local app keeps the deterministic id. Only the registration
+        # collides, so a fresh copy in another directory gets a derived id.
+        app_id = app_install_id_for_destination(app_id, destination)
+        if manager.service.get_app(app_id) is not None:
+            raise AppInstallError(
+                "app_operation_conflict", "Application id is already in use"
+            )
+    if on_app_id_resolved is not None:
+        await on_app_id_resolved(app_id)
+    root.mkdir(parents=True, exist_ok=True)
     _ensure_disk_space(root, detail.source_size or detail.file_size or 0)
     operation = _prepare_operation(operation_dir, job_id, app_id, root, destination, "install")
     try:
@@ -663,8 +809,7 @@ async def install_hub_app(
         operation["record"] = record
         _write_operation(operation_dir, operation)
         progress("committing")
-        if destination.exists() or destination.is_symlink():
-            raise AppInstallError("install_path_conflict", f"Install destination already exists: {destination}")
+        _ensure_install_destination_available(manager.storage, destination)
         result.destination.rename(destination)
         progress("registering")
         manifest = await _register_installed_app(
@@ -1270,6 +1415,7 @@ __all__ = [
     "hub_app_downloader",
     "install_hub_app",
     "load_install_record",
+    "rewrite_entry_version",
     "uninstall_hub_app",
     "update_hub_app",
     "validate_app_archive_paths",

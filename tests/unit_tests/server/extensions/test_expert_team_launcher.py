@@ -418,11 +418,19 @@ async def test_expert_spec_snapshots_group_name_without_changing_team_alias(monk
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
     from jiuwenswarm.agents.swarm import assembly
     from jiuwenswarm.server.runtime import extension_package_manager as catalog
+    from jiuwenswarm.agents.swarm import config as team_config
 
     identity = {"id": "asset", "name": "expert-group", "display_name": "专家团"}
-    monkeypatch.setattr(TeamManager, "load_default_team_spec", lambda _: _FakeSpec("owner"))
+    snapshot = {"mcp": {"servers": [{"name": "enterprise"}]}}
+    resolve = AsyncMock(return_value=snapshot)
+    monkeypatch.setattr(team_config, "resolve_team_config", resolve)
+    def load(_, *, config_base):
+        assert config_base is snapshot
+        return _FakeSpec("owner")
+    monkeypatch.setattr(TeamManager, "load_default_team_spec", load)
     monkeypatch.setattr(catalog, "resolve_agent_group_display_identity", lambda _: identity)
-    monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", lambda *args, **kwargs: None)
+    enrich = Mock()
+    monkeypatch.setattr(assembly, "enrich_team_spec_for_swarm", enrich)
     spec = await JiuwenExpertTeamLauncher()._build_enriched_spec(
         team_id="expert", session_id="session", agent_group_name="expert-group",
         agent_group_package=SimpleNamespace(capabilities=("analysis",)),
@@ -432,6 +440,8 @@ async def test_expert_spec_snapshots_group_name_without_changing_team_alias(monk
     assert spec.metadata["agent_group_name"] == "expert-group"
     assert spec.metadata["display_name"] == "Team alias"
     assert spec.metadata["capabilities"] == ["analysis"]
+    resolve.assert_awaited_once_with("session")
+    assert enrich.call_args.kwargs["config_base"] is snapshot
 
 
 @pytest.mark.asyncio
@@ -936,7 +946,7 @@ async def test_build_preserves_bootstrap_capabilities_after_swarm_enrichment(
     monkeypatch.setattr(
         TeamManager,
         "load_default_team_spec",
-        lambda _session_id: _FakeSpec("default"),
+        lambda _session_id, **kwargs: _FakeSpec("default"),
     )
 
     def _fake_enrich(spec, **_kwargs):
@@ -969,7 +979,7 @@ async def test_group_lifecycle_rail_is_an_opt_in_leader_spec(monkeypatch, group_
     from jiuwenswarm.agents.swarm.group_org_lifecycle import organization_lifecycle_spec, POLICY
     from openjiuwen.harness.schema.deep_agent_spec import RailSpec
 
-    monkeypatch.setattr(TeamManager, "load_default_team_spec", lambda _: _FakeSpec("default"))
+    monkeypatch.setattr(TeamManager, "load_default_team_spec", lambda _, **kwargs: _FakeSpec("default"))
 
     def _enrich(spec, **_kwargs):
         spec.agents = {

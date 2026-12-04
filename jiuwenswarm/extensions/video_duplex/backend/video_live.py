@@ -10,44 +10,23 @@ import os
 import re
 from pathlib import Path
 from typing import Any
-import uuid
 
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure
+from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.extensions.video_duplex.backend import (
-    joyai_action_helper,
-    joyai_provider,
     settings,
     video_search,
-    video_voice,
 )
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import (
-    QWEN_OMNI_PROXY_PATH,
-    QwenOmniRealtimeConfig,
-)
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import qwen_omni_tools
-from jiuwenswarm.extensions.video_duplex.backend.tasks.prompts import task_receipt_followup
-from jiuwenswarm.extensions.video_duplex.backend.video_files import normalize_file_items
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import qwen_omni_tools
+from jiuwenswarm.server.runtime.video_task.files import normalize_file_items
+
+from .realtime_gateway import get_provider
 from .task_adapter import task_agent_query
 
-_ALLOWED_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 logger = logging.getLogger(__name__)
 
-
-def _parse_joyai_task_operation(delegation: str, call_id: str):
-    """Validate an explicit control before any operation is executed."""
-    from .qwen_omni_tools import parse_qwen_omni_tool_call
-
-    value = json.loads(delegation)
-    if not isinstance(value, dict) or set(value) != {"name", "arguments"}:
-        raise ValueError("Invalid task operation")
-    if value.get("name") not in {
-        "jiuwen_delegate", "jiuwen_queue_manage", "jiuwen_task_query",
-        "jiuwen_task_modify", "jiuwen_task_cancel", "jiuwen_task_answer",
-    }:
-        raise ValueError("Unsupported task operation")
-    return parse_qwen_omni_tool_call({**value, "call_id": call_id})
 
 _CONVERSATION_EVENT_KINDS = {
     "user",
@@ -60,7 +39,7 @@ _CONVERSATION_EVENT_KINDS = {
 
 
 _REALTIME_TELEMETRY_EVENT = re.compile(
-    r"^(?:realtime|qwen|joyai|search_result|barge_in|task_trace)_[a-z0-9_]{1,80}$"
+    r"^(?:realtime|qwen|search_result|barge_in|task_trace)_[a-z0-9_]{1,80}$"
 )
 _REALTIME_TELEMETRY_FIELDS = {
     "event", "client_time", "level", "peak_level", "threshold",
@@ -95,8 +74,8 @@ def _append_jsonl(path: Path, event: dict[str, Any]) -> None:
 
 
 _VERBOSE_REALTIME_EVENTS = {
-    "qwen_vad_candidate_rejected", "qwen_provider_vad",
-    "qwen_audio_blocked_during_speech", "qwen_tool_result_waiting",
+    "realtime_vad_candidate_rejected", "realtime_provider_vad",
+    "realtime_audio_blocked_during_speech", "realtime_tool_result_waiting",
     "search_result_duplicate_ignored",
 }
 _CONTENT_FIELDS = {
@@ -123,7 +102,7 @@ def _append_realtime_log(source: str, event: dict[str, Any]) -> None:
                     if debug or (failed and key in {"raw_content", "model_raw_content"}):
                         result[key] = item[:2_000]
                 elif key in {"search_job", "queue_management"} and isinstance(item, dict):
-                    from .tasks.diagnostics import receipt_state
+                    from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state
 
                     result[key] = receipt_state(item)
                 else:
@@ -152,48 +131,17 @@ def _append_realtime_session_log(event: dict[str, Any]) -> None:
     _append_realtime_log("session", event)
 
 
-def _append_qwen_realtime_error_log(event: dict[str, Any]) -> None:
-    _append_realtime_log("qwen", event)
+def _append_realtime_error_log(event: dict[str, Any]) -> None:
+    _append_realtime_log("realtime_error", event)
 
 
 def _append_video_event_log(event: dict[str, Any]) -> None:
     _append_realtime_log("video", event)
 
 
-def _append_asr_log(event: dict[str, Any]) -> None:
-    _append_realtime_log("asr", event)
-
-
-def _append_joyai_log(event: dict[str, Any]) -> None:
-    _append_realtime_log("joyai", event)
-
-
-def _validate_joyai_result(result: Any) -> None:
-    """Reject broken internal action results before using them for task control."""
-    if (
-        not isinstance(result, dict)
-        or any(not isinstance(result.get(key), str) for key in ("decision", "response", "delegation"))
-        or result.get("decision") not in {"silence", "response", "delegation"}
-    ):
-        raise ValueError("JoyAI returned an invalid action result")
-
-
-def _is_allowed_image_data_url(value: str) -> bool:
-    header, separator, _ = value.partition(",")
-    if not separator or not header.lower().startswith("data:"):
-        return False
-    parts = header[5:].lower().split(";")
-    return parts[0] in _ALLOWED_IMAGE_MIME_TYPES and "base64" in parts[1:]
-
 
 def _video_live_mode() -> str:
-    mode = os.environ.get("VIDEO_LIVE_MODE", "realtime").strip().casefold()
-    return "realtime" if mode == "realtime" else "joyai"
-
-
-def _uses_joyai_voice_channel() -> bool:
-    """Return whether JoyAI mode should use its native ASR/TTS WebSockets."""
-    return joyai_provider.uses_native_voice_channel(_video_live_mode())
+    return "realtime"
 
 
 def video_duplex_enabled() -> bool:
@@ -217,13 +165,6 @@ def register_video_live_handler(
         normalize_media_attachments=normalize_media_attachments,
         # Resolve the logger at execution time so runtime/test overrides remain effective.
         log_event=lambda event: _append_video_event_log(event),
-        qwen_active=lambda: _video_live_mode() == "realtime",
-    )
-    voice_handlers = video_voice.create_voice_handlers(
-        channel,
-        use_joyai_voice=lambda: _uses_joyai_voice_channel(),
-        log_event=lambda event: _append_video_event_log(event),
-        log_asr=lambda event: _append_asr_log(event),
     )
 
     from .realtime_context import ContextRestoreExpired, RealtimeContextRestorer
@@ -242,25 +183,13 @@ def register_video_live_handler(
             )
             return
         context_payload = {"context_restore": restored} if restored else {}
-        if _video_live_mode() == "joyai":
-            api_base, _, model = joyai_provider.model_config()
-            if not api_base or not model:
-                await channel.send_response(
-                    ws, req_id, ok=False,
-                    error="请配置 JOYAI_API_BASE 和 JOYAI_MODEL_NAME",
-                    code="VIDEO_CONFIG_ERROR",
-                )
-                return
-            await channel.send_response(
-                ws, req_id, ok=True,
-                payload={"provider": "joyai", "model": model, "reply_language": settings.reply_language(),
-                         **context_payload},
-            )
-            return
-        config = QwenOmniRealtimeConfig.from_environment()
         try:
-            config.validate()
-        except ValueError as exc:
+            provider = settings.realtime_provider()
+            image_input_enabled = settings.image_input_enabled()
+            adapter = get_provider(provider)
+            config = adapter.connection_settings()
+            url, model, voice = adapter.PROXY_PATH, config["model"], config["voice"]
+        except (ValueError, KeyError, MultimodalError) as exc:
             await channel.send_response(
                 ws,
                 req_id,
@@ -269,378 +198,28 @@ def register_video_live_handler(
                 code="VIDEO_CONFIG_ERROR",
             )
             return
+        tools = qwen_omni_tools(queue_manager=True)
         await channel.send_response(
             ws,
             req_id,
             ok=True,
             payload={
-                "provider": "qwen_omni",
-                "url": QWEN_OMNI_PROXY_PATH,
-                "model": config.model,
-                "voice": config.voice,
-                "tools": qwen_omni_tools(queue_manager=True),
+                "provider": provider,
+                "url": url,
+                "model": model,
+                "voice": voice,
+                "tools": tools,
                 "reply_language": settings.reply_language(),
+                "image_input_enabled": image_input_enabled,
                 **context_payload,
-            },
-        )
-
-    async def _joyai_frame(ws, req_id, params, session_id):
-        params = params if isinstance(params, dict) else {}
-        frame_data_url = str(params.get("frame_data_url") or "").strip()
-        instruction = str(params.get("instruction") or "").strip()
-        requested_session_id = str(params.get("joyai_session_id") or "").strip()
-        search_session_id = str(params.get("search_session_id") or "").strip()
-        question = str(params.get("question") or "").strip()
-        tool_context = str(params.get("tool_context") or "").strip()
-        approval_context = str(params.get("approval_context") or "").strip()
-        frame_time_range = str(params.get("frame_time_range") or "").strip()
-        reply_language = joyai_provider.normalize_response_language(
-            params.get("reply_language", settings.reply_language())
-        )
-        request_kind = str(params.get("request_kind") or "frame").strip().casefold()
-        if frame_data_url:
-            invalid_frame = not _is_allowed_image_data_url(frame_data_url)
-        else:
-            invalid_frame = request_kind != "user"
-        if invalid_frame:
-            await channel.send_response(
-                ws, req_id, ok=False,
-                error="frame_data_url must be a base64 JPEG, PNG, or WebP data URL",
-                code="BAD_REQUEST",
-            )
-            return
-        if len(frame_data_url) > joyai_provider.MAX_FRAME_CHARS:
-            await channel.send_response(
-                ws, req_id, ok=False, error="frame_data_url is too large", code="BAD_REQUEST"
-            )
-            return
-        if request_kind not in {"user", "frame"}:
-            await channel.send_response(
-                ws, req_id, ok=False, error="request_kind is invalid", code="BAD_REQUEST"
-            )
-            return
-        if (
-            len(instruction) > joyai_provider.MAX_INSTRUCTION_CHARS
-            or (not instruction and request_kind != "frame")
-        ):
-            await channel.send_response(
-                ws, req_id, ok=False,
-                error=(
-                    "instruction may be empty only for frame-only requests; "
-                    "otherwise it must contain 1-"
-                    f"{joyai_provider.MAX_INSTRUCTION_CHARS} characters"
-                ),
-                code="BAD_REQUEST",
-            )
-            return
-        if len(tool_context) > joyai_provider.MAX_TOOL_CONTEXT_CHARS:
-            await channel.send_response(
-                ws, req_id, ok=False,
-                error=(
-                    "tool_context must not exceed "
-                    f"{joyai_provider.MAX_TOOL_CONTEXT_CHARS} characters"
-                ),
-                code="BAD_REQUEST",
-            )
-            return
-        if len(approval_context) > joyai_provider.MAX_APPROVAL_CONTEXT_CHARS or (
-            approval_context and request_kind != "user"
-        ):
-            await channel.send_response(
-                ws, req_id, ok=False,
-                error=(
-                    "approval_context is allowed only for user requests, up to "
-                    f"{joyai_provider.MAX_APPROVAL_CONTEXT_CHARS} characters"
-                ),
-                code="BAD_REQUEST",
-            )
-            return
-        if tool_context and request_kind != "user":
-            await channel.send_response(
-                ws, req_id, ok=False,
-                error="tool_context is allowed only for user requests",
-                code="BAD_REQUEST",
-            )
-            return
-        if len(requested_session_id) > 200:
-            await channel.send_response(
-                ws, req_id, ok=False, error="joyai_session_id is too long", code="BAD_REQUEST"
-            )
-            return
-        if len(frame_time_range) > 100 or (
-            frame_time_range
-            and not re.fullmatch(
-                r"\d+(?:\.\d+)? seconds ~ \d+(?:\.\d+)? seconds",
-                frame_time_range,
-            )
-        ):
-            await channel.send_response(
-                ws, req_id, ok=False, error="frame_time_range is invalid", code="BAD_REQUEST"
-            )
-            return
-        upstream_session_id = requested_session_id or str(session_id or f"joyai-{uuid.uuid4().hex}")
-        search_session_id = search_session_id or upstream_session_id
-        restore_instructions = ""
-        restore_token = params.get("restore_token")
-        if restore_token:
-            try:
-                if request_kind != "user":
-                    raise ValueError("Restored context is allowed only for user requests")
-                restore_instructions = await context_restorer.instructions(ws, search_session_id, restore_token)
-            except ContextRestoreExpired as exc:
-                await channel.send_response(ws, req_id, ok=False, error=str(exc), code="CONTEXT_RESTORE_EXPIRED")
-                return
-            except Exception as exc:
-                await channel.send_response(
-                    ws, req_id, ok=False,
-                    error=duplex_failure(exc, stage="会话上下文恢复", request_id=req_id),
-                    code="CONTEXT_RESTORE_FAILED",
-                )
-                return
-        request_log = {
-            "request_id": str(req_id),
-            "joyai_session_id": upstream_session_id,
-            "instruction": instruction,
-            "request_kind": request_kind,
-            "frame_only": not bool(instruction),
-            "frame_chars": len(frame_data_url),
-            "frame_time_range": frame_time_range,
-            "tool_context_chars": len(tool_context),
-            "approval_context_chars": len(approval_context),
-        }
-        await asyncio.to_thread(_append_joyai_log, {**request_log, "stage": "requested"})
-        try:
-            model_instruction = instruction
-            if request_kind == "user":
-                extra = {"restore_instructions": restore_instructions} if restore_instructions else {}
-                if approval_context:
-                    extra["approval_context"] = approval_context
-                model_instruction = joyai_provider.ground_user_instruction(
-                    instruction, tool_context, reply_language, **extra
-                )
-            request_args = [frame_data_url, model_instruction, upstream_session_id]
-            if frame_time_range:
-                request_args.append(frame_time_range)
-            protocol_invalid = False
-            try:
-                result = await joyai_provider.request_frame(*request_args)
-            except joyai_provider.JoyAIActionProtocolError as exc:
-                if request_kind != "user":
-                    raise
-                protocol_invalid = True
-                result = {**exc.completion, "decision": "response", "response": "", "delegation": ""}
-            if request_kind == "user" and result.get("decision") == "delegation":
-                delegation = str(result.get("delegation") or "").strip()
-                # Plain-text delegation remains a supported legacy format.
-                # Structured controls must pass the same parser used for execution.
-                if delegation.startswith(("{", "[", "```")):
-                    try:
-                        _parse_joyai_task_operation(delegation, str(params.get("command_id") or req_id) + ":0")
-                    except (ValueError, TypeError):
-                        protocol_invalid = True
-            if request_kind == "user" and (protocol_invalid or result.get("decision") != "delegation"):
-                try:
-                    owner, scope = await search_manager.scope(ws, {"search_session_id": search_session_id})
-                    snapshot = search_manager.snapshot(owner, scope)
-                    jobs = snapshot["jobs"]
-                    active = [job for job in jobs if job["status"] not in {"completed", "failed", "cancelled"}]
-                    recent = active[:8] + [job for job in jobs[-8:] if job not in active[:8]]
-                    task_fields = (
-                        "job_id", "title", "question", "status", "revision", "parent_id", "successor_id",
-                    )
-                    task_context = [{key: job.get(key) for key in task_fields} for job in recent]
-                    for task in task_context:
-                        task["question"] = str(task.get("question") or "")[:1000]
-                    result = await joyai_action_helper.review_action(
-                        instruction=instruction,
-                        result=result,
-                        context=json.dumps({"restored_history": restore_instructions,
-                                            "confirmed_tool_results": tool_context}, ensure_ascii=False),
-                        current_tasks=task_context,
-                        reply_language=reply_language,
-                        command_id=str(params.get("command_id") or req_id),
-                        protocol_invalid=protocol_invalid,
-                    )
-                except Exception as exc:
-                    # The original answer may promise an action that was never
-                    # submitted. Withhold it if review cannot establish a result.
-                    error = duplex_failure(exc, stage="JoyAI 辅助模型复核", request_id=req_id)
-                    await asyncio.to_thread(_append_joyai_log, {
-                        **request_log, "stage": "failed", "error_code": "JOYAI_ACTION_HELPER_ERROR",
-                        "error_type": type(exc).__name__, "error": error,
-                    })
-                    await channel.send_response(
-                        ws, req_id, ok=False,
-                        error=f"{error}; no new task was submitted. Retry or check the task list.",
-                        code="JOYAI_ACTION_HELPER_ERROR",
-                    )
-                    return
-            _validate_joyai_result(result)
-        except Exception as exc:  # noqa: BLE001
-            error = duplex_failure(exc, stage="JoyAI 模型请求", request_id=req_id)
-            error_code = (
-                "JOYAI_RATE_LIMIT"
-                if isinstance(exc, joyai_provider.JoyAIRateLimitError)
-                else "JOYAI_ERROR"
-            )
-            await asyncio.to_thread(
-                _append_joyai_log,
-                {
-                    **request_log,
-                    "stage": "failed",
-                    "error": error,
-                    "error_code": error_code,
-                    "error_type": type(exc).__name__,
-                },
-            )
-            await channel.send_response(
-                ws, req_id, ok=False, error=error, code=error_code
-            )
-            return
-
-        # JoyAI has a delegation marker rather than native function calls. Only
-        # explicit schema-validated JSON is a control. Reviewed proposals enter
-        # the same validation and command deduplication path as native calls.
-        scheduling = None
-        task_title = ""
-        operation_count = 0
-        queue_management = None
-        search_job = None
-        tools_used: list[str] = []
-        while operation_count < 3:
-            delegation = str(result.get("delegation") or "").strip()
-            if result.get("decision") != "delegation" or not delegation.startswith("{"):
-                break
-            try:
-                call = _parse_joyai_task_operation(
-                    delegation, f"{params.get('command_id') or req_id}:{operation_count}",
-                )
-                owner, scope = await search_manager.scope(
-                    ws, {"search_session_id": search_session_id}
-                )
-                if call.name == "jiuwen_queue_manage":
-                    if request_kind != "user":
-                        raise ValueError("Queue management requires an explicit user request")
-                    management_instruction = question or instruction
-                    queue_management = await search_manager.manage_queue_call(
-                        owner, scope, call, management_instruction,
-                        allow_answers=False, reply_language=reply_language,
-                    )
-                    tools_used.append(call.name)
-                    response_text = queue_management.get("response", "")
-                    if queue_management.get("state") == "incomplete":
-                        response_text = (
-                            "Queue management did not finish. "
-                            "Check the task list and scheduled jobs for any changes already applied."
-                            if reply_language == "en" or (
-                                reply_language == "match" and not re.search(r"[\u4e00-\u9fff]", question or instruction)
-                            ) else "队列管理未全部完成，请查看任务列表和定时任务确认已执行的操作。"
-                        )
-                    # Only the manager's receipt-based answer reaches chat/TTS.
-                    # Never speak JoyAI's unconfirmed acknowledgement or ask it
-                    # to issue another operation for the same request.
-                    result = {**result, "decision": "response", "response": response_text, "delegation": ""}
-                    break
-                if call.name == "jiuwen_delegate":
-                    task_title = call.arguments.get("title", "")
-                    scheduling = {
-                        k: call.arguments.get(k)
-                        for k in ("independent", "depends_on", "resources")
-                        if k in call.arguments
-                    }
-                    result = {**result, "delegation": call.task}
-                    break
-                if call.name == "jiuwen_task_answer" and scope.startswith("task-duplex:"):
-                    # The original browser question controller owns validation and submission.
-                    result = {**result, "decision": "response", "response": "", "delegation": "",
-                              "interaction_answer": call.arguments}
-                    break
-                receipt = await search_manager.operate(
-                    owner, scope, call, ws=ws, approvals_only=True, user_instruction=question or instruction,
-                )
-                operation_count += 1
-                # Feed facts through the same provider conversation, including ids
-                # needed for query -> modify. A receipt cannot manufacture a task.
-                followup = model_instruction + "\n\n" + task_receipt_followup(receipt)
-                result = await joyai_provider.request_frame(
-                    frame_data_url, followup, upstream_session_id
-                )
-                _validate_joyai_result(result)
-            except Exception as exc:
-                error = duplex_failure(exc, stage="JoyAI 队列操作", request_id=req_id)
-                error += f" [completed_operations={operation_count}]; 请核对任务列表，部分操作可能已执行"
-                await asyncio.to_thread(_append_joyai_log, {
-                    **request_log, "stage": "task_operation_failed", "error": error,
-                    "error_type": type(exc).__name__, "operation_count": operation_count,
-                })
-                await channel.send_response(
-                    ws, req_id, ok=False, error=error, code="TASK_REQUEST_REJECTED"
-                )
-                return
-        if operation_count == 3 and result.get("decision") == "delegation":
-            await channel.send_response(
-                ws, req_id, ok=False,
-                error="Task operation limit reached; query current state",
-                code="TASK_REQUEST_REJECTED",
-            )
-            return
-
-        delegation = str(result.get("delegation") or "").strip()
-        if result.get("decision") == "delegation" and delegation:
-            try:
-                search_job = await search_manager.start(
-                    ws,
-                    question=question or delegation,
-                    query=delegation,
-                    title=task_title,
-                    search_session_id=search_session_id,
-                    visual_context=str(result.get("response") or ""),
-                    frame_data_url=frame_data_url,
-                    command_id=str(params.get("command_id") or req_id),
-                    **({"scheduling": scheduling} if scheduling is not None else {}),
-                )
-            except ValueError as exc:
-                await channel.send_response(
-                    ws, req_id, ok=False,
-                    error=duplex_failure(exc, stage="JoyAI 任务提交", request_id=req_id),
-                    code="TASK_REQUEST_REJECTED",
-                )
-                return
-            tools_used.append("jiuwen_delegate")
-            if result.get("action_helper_delegated"):
-                result["response"] = joyai_action_helper.submission_response(search_job, reply_language, instruction)
-        await asyncio.to_thread(
-            _append_joyai_log,
-            {
-                **request_log,
-                "stage": "completed",
-                "decision": result.get("decision"),
-                "response": result.get("response"),
-                "delegation": result.get("delegation"),
-                "raw_content": result.get("raw_content"),
-                "model_raw_content": result.get("model_raw_content"),
-                "latency_ms": result.get("latency_ms"),
-                "timing": result.get("timing"),
-                "tools_used": tools_used,
-                "search_job": search_job,
-                **({"interaction_answer": result["interaction_answer"]} if result.get("interaction_answer") else {}),
-                **({"queue_management": queue_management} if queue_management is not None else {}),
-            },
-        )
-        await channel.send_response(
-            ws,
-            req_id,
-            ok=True,
-            payload={
-                "response": result.get("response"),
-                "search_job": search_job,
-                **({"interaction_answer": result["interaction_answer"]} if result.get("interaction_answer") else {}),
-                **({"queue_management": queue_management} if queue_management is not None else {}),
             },
         )
 
     async def _realtime_telemetry(ws, req_id, params, session_id):
         event_name = str(params.get("event") or "").strip() if isinstance(params, dict) else ""
+        # Older clients may still send shared diagnostics under the Qwen prefix.
+        if event_name.startswith("qwen_"):
+            event_name = "realtime_error" if event_name == "qwen_realtime_error" else "realtime_" + event_name[5:]
         if not _REALTIME_TELEMETRY_EVENT.fullmatch(event_name):
             await channel.send_response(
                 ws, req_id, ok=False, error="unsupported telemetry event", code="BAD_REQUEST"
@@ -652,12 +231,13 @@ def register_video_live_handler(
                 continue
             if isinstance(value, (str, int, float, bool)):
                 allowed[key] = value
-        if event_name == "qwen_tool_call_invalid":
+        if event_name == "realtime_tool_call_invalid":
             arguments = params.get("arguments")
             if isinstance(arguments, dict):
                 arguments = json.dumps(arguments, ensure_ascii=False)
             if isinstance(arguments, str):
                 allowed["arguments"] = arguments[:2_000]
+        allowed["event"] = event_name
         for key in ("question", "query", "text", "transcript"):
             if isinstance(allowed.get(key), str):
                 allowed[key] = allowed[key][:1_000]
@@ -665,7 +245,7 @@ def register_video_live_handler(
             if isinstance(allowed.get(key), str):
                 allowed[key] = allowed[key][:50_000]
         if event_name.startswith("task_trace_"):
-            from .tasks.diagnostics import trace_task
+            from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 
             if event_name.startswith("task_trace_") and isinstance(params.get("jobs"), list):
                 allowed["jobs"] = []
@@ -678,8 +258,8 @@ def register_video_live_handler(
                         if isinstance(job.get(key), (str, int, float, bool))
                     })
             trace_task(event_name, **{key: value for key, value in allowed.items() if key != "event"})
-        elif event_name == "qwen_realtime_error":
-            await asyncio.to_thread(_append_qwen_realtime_error_log, allowed)
+        elif event_name == "realtime_error":
+            await asyncio.to_thread(_append_realtime_error_log, allowed)
         elif event_name in {
             "realtime_answer_final",
             "search_result_received",
@@ -713,7 +293,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="SESSION_NOT_READY",
-                message="A persisted session is required before appending Full-duplex history.",
+                error="A persisted session is required before appending Full-duplex history.",
             )
             return
         if not event_id or len(event_id) > 160:
@@ -722,7 +302,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="INVALID_EVENT_ID",
-                message="event_id is required and must not exceed 160 characters.",
+                error="event_id is required and must not exceed 160 characters.",
             )
             return
         if kind not in _CONVERSATION_EVENT_KINDS:
@@ -731,7 +311,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="INVALID_EVENT_KIND",
-                message="Unsupported Full-duplex conversation event kind.",
+                error="Unsupported Full-duplex conversation event kind.",
             )
             return
 
@@ -750,7 +330,7 @@ def register_video_live_handler(
                 req_id,
                 ok=False,
                 code="CONTENT_TOO_LARGE",
-                message="Full-duplex history content exceeds 100000 characters.",
+                error="Full-duplex history content exceeds 100000 characters.",
             )
             return
 
@@ -777,7 +357,7 @@ def register_video_live_handler(
                     req_id,
                     ok=False,
                     code="INVALID_TOOL_CALL",
-                    message="tool_call must be an object.",
+                    error="tool_call must be an object.",
                 )
                 return
             event_type = "chat.tool_call"
@@ -791,7 +371,7 @@ def register_video_live_handler(
                     req_id,
                     ok=False,
                     code="INVALID_TOOL_RESULT",
-                    message="tool_result must be an object.",
+                    error="tool_result must be an object.",
                 )
                 return
             event_type = "chat.tool_result"
@@ -802,7 +382,7 @@ def register_video_live_handler(
             if not files:
                 await channel.send_response(
                     ws, req_id, ok=False, code="INVALID_FILES",
-                    message="files must contain named file resources.",
+                    error="files must contain named file resources.",
                 )
                 return
             event_type = "chat.file"
@@ -819,15 +399,16 @@ def register_video_live_handler(
                     "timestamp": timestamp,
                     "event_type": event_type,
                     "extra": extra,
+                    "wait_for_persistence": params.get("wait_for_persistence") is True,
                 },
                 visible_session_id,
                 WebChannel.connection_user_id(ws) or "",
                 metadata=getattr(ws, "_web_routing", None),
             )
-        except Exception:
+        except Exception as exc:
             await channel.send_response(
                 ws, req_id, ok=False, code="VIDEO_HISTORY_UNAVAILABLE",
-                message="Unable to append Full-duplex history.",
+                error=duplex_failure(exc, stage="全双工历史同步", request_id=req_id),
             )
             return
 
@@ -842,7 +423,8 @@ def register_video_live_handler(
             ws,
             req_id,
             ok=True,
-            payload={"persisted": True, "event_id": event_id},
+            payload={**result, "accepted": result.get("accepted", True),
+                     "persisted": result.get("persisted", True), "event_id": event_id},
         )
 
     async def _core_receipts(ws, req_id, params, session_id):
@@ -866,11 +448,10 @@ def register_video_live_handler(
     handlers = {
         "video.realtime.config": _realtime_config,
         "video.core.subscribe": _core_receipts,
-        "video.joyai.frame": _joyai_frame,
         "video.realtime.telemetry": _realtime_telemetry,
         "video.conversation.append": _append_conversation,
-        **voice_handlers,
-        "video.qwen.tool": search_manager.handle_qwen_tool,
+        "video.realtime.tool": search_manager.handle_realtime_tool,
+        "video.qwen.tool": search_manager.handle_realtime_tool,
         "video.search.status": search_manager.handle_status,
         "video.search.answer": search_manager.handle_answer,
         "video.search.list": search_manager.handle_list,

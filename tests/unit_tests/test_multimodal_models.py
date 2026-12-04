@@ -14,6 +14,60 @@ def empty_state():
     return migrate_catalogue({}, {})
 
 
+@pytest.mark.parametrize("caps", [[], ["realtime"], ["realtime", "realtime_vision"]])
+def test_realtime_model_uses_catalogue_without_binding_http_tools(caps):
+    model = {
+        "model_id": f"mm_{uuid4()}", "display_name": "Realtime",
+        "purpose": "realtime", "capabilities": caps,
+        "connection": {"provider": "qwen_omni", "protocol": "realtime",
+                       "api_base": "wss://example.invalid/realtime", "api_key": "test-key",
+                       "model_name": "omni", "voice": "Tina"},
+    }
+    state = empty_state()
+    updated, result = transition(state, "models.upsert", {"mode": "create", "model": model})
+    assert updated["tools"] == state["tools"]
+    assert result["changed_tools"] == []
+    assert updated["models"][0]["connection"] == model["connection"]
+    validate_catalogue(updated)
+    deleted, _ = transition(updated, "models.delete", {"model_id": model["model_id"]})
+    assert deleted["models"] == []
+
+
+@pytest.mark.parametrize("provider,endpoint", [
+    ("qwen_omni", "https://example.invalid"),
+    ("unsupported", "wss://example.invalid"),
+    ("doubao", "wss://user:secret@example.invalid"),
+])
+def test_realtime_model_rejects_incompatible_connections(provider, endpoint):
+    with pytest.raises(MultimodalError, match="MM_VALIDATION_FAILED"):
+        validate_model({
+            "model_id": f"mm_{uuid4()}", "display_name": "Realtime",
+            "purpose": "realtime", "capabilities": [],
+            "connection": {"provider": provider, "protocol": "realtime",
+                           "api_base": endpoint, "api_key": "test", "model_name": "omni"},
+        })
+
+
+def test_saved_realtime_connection_is_imported_once(tmp_path, monkeypatch):
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+
+    monkeypatch.setenv("QWEN_OMNI_API_KEY", "saved-key")
+    monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "saved-model")
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "qwen_omni")
+    monkeypatch.delenv("VIDEO_REALTIME_MODEL_ID", raising=False)
+    monkeypatch.delenv("DOUBAO_REALTIME_API_KEY", raising=False)
+    state = empty_state()
+    updates = MultimodalStore._import_realtime_models(tmp_path / "config.yaml", state)
+    model = state["models"][0]
+    assert model["purpose"] == "realtime"
+    assert model["connection"]["api_key"] == "saved-key"
+    assert model["connection"]["model_name"] == "saved-model"
+    assert updates["VIDEO_REALTIME_MODEL_ID"] == model["model_id"]
+    assert MultimodalStore._import_realtime_models(tmp_path / "config.yaml", state) == {}
+    assert len(state["models"]) == 1
+    validate_catalogue(state)
+
+
 def model_for(capabilities, name="model-a"):
     generation = capabilities[0] in ("visual_gen", "video_gen")
     return {"model_id": f"mm_{uuid4()}", "display_name": name,

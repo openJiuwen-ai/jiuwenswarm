@@ -11,6 +11,7 @@ member records are written by the host that loaded the member.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 import tempfile
 import time
@@ -19,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import portalocker
+
+logger = logging.getLogger(__name__)
 
 _LOCK_TIMEOUT = 5.0
 _PACKAGE_STATUSES = {"pending", "active", "standby", "disabled", "failed", "uninstalling"}
@@ -258,6 +261,65 @@ class ExtensionInstallState:
             / "system_plugin_install_state.json"
         )
 
+    # ── last active versions ──────────────────────────────────────────────
+    #
+    # The shared ledger cannot carry this hint: the Gateway rewrites the file
+    # with only ``packages`` and ``bundles``, so a per-package marker lives in
+    # its own sidecar file next to the ledger.
+
+    @property
+    def _last_active_path(self) -> Path:
+        return self.path.with_name("system_plugin_last_active.json")
+
+    def last_active_version(self, package_id: str) -> str:
+        """Return the version this host last activated for ``package_id``."""
+
+        if not package_id:
+            return ""
+        payload = self._read_last_active()
+        version = payload.get(package_id)
+        return version if isinstance(version, str) else ""
+
+    def _read_last_active(self) -> dict[str, str]:
+        try:
+            payload = json.loads(self._last_active_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(key): value
+            for key, value in payload.items()
+            if isinstance(value, str) and value
+        }
+
+    def _remember_last_active(self, package_id: str, version: str) -> None:
+        if not package_id or not version:
+            return
+        path = self._last_active_path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path = path.with_suffix(path.suffix + ".lock")
+            with portalocker.Lock(
+                str(lock_path), mode="a+b", timeout=_LOCK_TIMEOUT, check_interval=0.05,
+            ):
+                payload = self._read_last_active()
+                if payload.get(package_id) == version:
+                    return
+                payload[package_id] = version
+                staging = path.with_name(f".{path.name}.{time.time_ns()}.tmp")
+                staging.write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                )
+                staging.replace(path)
+        except (OSError, portalocker.exceptions.LockException) as exc:
+            # The ledger mutation already committed; a hint failure must stay a
+            # hint and never surface as a failed management operation.
+            logger.warning(
+                "[ExtensionsV2] could not remember last active %s@%s: %s",
+                package_id, version, exc,
+            )
+
     # ── file access ───────────────────────────────────────────────────────
 
     def _load(self) -> tuple[dict[str, ExtensionInstallRecord], dict[str, ExtensionBundleRecord]]:
@@ -339,6 +401,12 @@ class ExtensionInstallState:
     # ── package records ───────────────────────────────────────────────────
 
     def get(self, package_id: str, version: str = "") -> ExtensionInstallRecord | None:
+        """Return the record that represents a package id.
+
+        Preference: the loaded copy, the enabled copy, the version this host
+        activated last (see ``last_active_version``), then the highest version.
+        """
+
         records = [
             record
             for record in self._load()[0].values()
@@ -346,7 +414,16 @@ class ExtensionInstallState:
         ]
         if not records:
             return None
-        return max(records, key=_record_preference)
+        last_active = self.last_active_version(package_id)
+        return max(
+            records,
+            key=lambda record: (
+                record.active,
+                record.enabled,
+                record.version == last_active,
+                _version_text_key(record.version),
+            ),
+        )
 
     def packages(self) -> list[ExtensionInstallRecord]:
         """Return every package record, including both host domains."""
@@ -416,6 +493,7 @@ class ExtensionInstallState:
             return None, True
 
         self._transaction(change)
+        self._remember_last_active(record.package_id, record.version)
 
     def mark(self, package_id: str, *, version: str = "", active: bool | None = None,
              enabled: bool | None = None, status: str = "", error: str = "") -> None:
@@ -728,6 +806,7 @@ class ExtensionInstallState:
             return None, True
 
         self._transaction(change)
+        self._remember_last_active(claim.package_id, claim.version)
 
     def disable_instance(
         self,
@@ -932,6 +1011,33 @@ def _record_preference(record: ExtensionInstallRecord) -> tuple[bool, bool, str]
     """Prefer the loaded copy, then the enabled copy, then the newest record."""
 
     return record.active, record.enabled, record.installed_at
+
+
+def record_copy_exists(
+    record: ExtensionInstallRecord, install_dir: Path | None = None
+) -> bool:
+    """Return whether a package record still has its copied version on disk.
+
+    A manual delete or a moved data root leaves the ledger row behind; readers
+    that project install state must check the copy before trusting the record.
+    """
+
+    candidates = [Path(record.install_path)] if record.install_path else []
+    if install_dir is not None:
+        candidates.append(Path(install_dir) / record.package_id / record.version)
+    return not candidates or any(path.is_dir() for path in candidates)
+
+
+def bundle_copy_exists(
+    record: ExtensionBundleRecord, install_dir: Path | None = None
+) -> bool:
+    """Return whether a bundle record still has its version directory on disk."""
+
+    if install_dir is not None:
+        # Same layout as bundle_version_dir: <install>/<bundle_id>/<version>.
+        return (Path(install_dir) / record.bundle_id / record.version).is_dir()
+    roots = [Path(member.root) for member in record.member_records if member.root]
+    return not roots or any(root.is_dir() for root in roots)
 
 
 def _version_text_key(version: str) -> tuple[int, int, int, str]:

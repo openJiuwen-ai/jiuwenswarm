@@ -10,6 +10,7 @@ files:
 - jiuwenswarm/enterprise/config/effective/loader.py
 - jiuwenswarm/enterprise/config/effective/schemas.py
 - jiuwenswarm/enterprise/config/config_provider.py
+- jiuwenswarm/enterprise/team/swarmflow_policy.py
 - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
 - jiuwenswarm/agents/harness/team/team_manager.py
 - jiuwenswarm/server/runtime/expert_team_batch.py
@@ -45,3 +46,14 @@ design_note: 企业最小接入设计方案（外部文档 §4.2），仓内无�
 - TUI 及其他端尚未消费 `swarmflow_allowed` / `swarmflow_budget_cap` 快照（web 门禁先行）；后端强制关闭对所有端生效。
 - 企业并发/预算为「每会话配额」，不做跨会话的全企业共享池；governor/ledger 跟团队实例同生命周期，重建/重启后计数归零。
 - `swarmflow_load_failed` 仅由 loader 置位；手动写进 config.yaml 的 `jiuwen_team.swarmflow` 子字典开始被消费（新增能力），需在发版说明提示。
+
+## 修订 2026-11-30：策略来源切换为集群级 team_swarmflow_policy
+
+| 主题 | 变更 |
+|---|---|
+| 来源切换 | `expert_package_template.swarmflow`（expert_package 引用链，自下而上）**废弃**：运行时不再读取（`fetch_expert_package_swarmflow` 删除），专家包模板表单不再编辑该字段（DB 列保留不删，存量数据视为无效遗留）。新来源为集群级 `team_swarmflow_policy` 表（管理面配额管理页配置，与团队配额/用户空间配额并列；JSON 列承载同一组六键） |
+| 新链路 | 管理面 `core/quota/team_swarmflow_policy.py` 先推 gateway（`PUT /api/v1/team-swarmflow/policies`）再落 manager DB；gateway 接收端（manager_config 区）落共享企业库 `team_swarmflow_policy` 表；解析端 `agent_gateway.enterprise.team.swarmflow_policy.TeamSwarmflowPolicyStore`（SQLite 镜像 + 共享库双路径）；AgentServer 侧 `jiuwenswarm/enterprise/team/swarmflow_policy.py` 封装 `resolve_enterprise_swarmflow(request)`，身份取 `request_identity`（无请求/无身份 → 空 OwnerIdentity，仅命中无条件策略），共享库读取经 `run_team_store` 防阻塞事件循环 |
+| 读取顺序契约（新） | match_expr（user_id/group_id/bot_id，`e2a.match_expressions`）命中行按 `(priority, updated_at)` 取最高；无条件策略参与优先级竞争并充当无命中时的兜底；无任何命中 → None（运行时沿用 config.yaml）。原「expert_package 引用列表顺序」契约作废 |
+| 解析优先级（开关） | request params > 会话 metadata 持久化 > **集群策略（新）** > config.yaml `enable_swarmflow`（原「企业 default_enabled」档位由集群策略承担）；`allowed=False` 强制关闭与 fail-closed（读取异常 → `swarmflow_load_failed=True` → `{"allowed": False}`）语义不变 |
+| 模型粒度边界 | match_expr 只支持 user_id/group_id/bot_id 三字段（`e2a/match_expressions.py` 白名单，禁止 agent_id/service_id）——集群策略**不能**按专家模板区分；如需模板粒度差异需另行设计 |
+| 验证 | jiuwenswarm：test_session_swarmflow_config（新集群 resolve 组替换原 fetch 组）+ test_effective_loader_slots（loader 接线/fail-closed/未配置三用例，新增）全绿；test_team_helpers/test_team_manager_registry/test_expert_team_batch/test_member_limits 回归。manager：test_team_swarmflow_policy（新增）+ test_expert_package_swarmflow（改废弃回归）+ 邻接配额测试全绿。gateway/manager-web 改动随仓验证 |

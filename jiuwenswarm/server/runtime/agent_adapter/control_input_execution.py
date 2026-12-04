@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
@@ -56,13 +57,14 @@ class ControlInputExecutionService:
         self._runner = asyncio.current_task()
         self._running = True
         request, ports, facade = self.request, self._ports, self._facade
+        application_terminal = None
         try:
             if not ports.is_interrupt_resume_payload(request.params):
                 raise ValueError("control input must answer an active interaction")
             adapter = facade._ensure_adapter(mode=facade._adapter_mode_for_request(request))
             self.session_id = facade._session_manager.get_session_id(request.session_id)
             params = request.params if isinstance(request.params, dict) else {}
-            ports.restore_equipment(self.session_id, params)
+            await ports.restore_equipment(self.session_id, params)
             inputs, _memory_mode, _user_turn = await facade._build_inputs_async(request)
             await facade.reconcile_session_mcp(
                 request.session_id, ports.compute_mcp_needed(params),
@@ -94,7 +96,29 @@ class ControlInputExecutionService:
             async for chunk in self._stream:
                 payload = getattr(chunk, "payload", None)
                 if isinstance(payload, dict):
-                    await self.history.commit_assistant_event(payload)
+                    if request.channel_id == "ag-ui" and payload.get("event_type") == "execution.status":
+                        if payload.get("state") != "accepted":
+                            self.completion.observe(chunk)
+                            application_terminal = chunk
+                            continue
+                        from jiuwenswarm.runtime.client_tools import client_tool_answers
+
+                        for answer in client_tool_answers(params.get("answers", [])):
+                            await write_record(
+                                session_id=self.session_id, request_id=request.request_id,
+                                channel_id=request.channel_id, role="tool",
+                                content=answer.result.model_dump_json(), timestamp=time.time(),
+                                extra={"tool_call_id": answer.request_id, "interrupt_id": answer.interrupt_id},
+                            )
+                    if (
+                        payload.get("event_type") == "chat.subtask_update"
+                        and payload.get("_cua_cancel_history_persisted")
+                    ):
+                        payload = dict(payload)
+                        payload.pop("_cua_cancel_history_persisted")
+                        chunk = replace(chunk, payload=payload)
+                    else:
+                        await self.history.commit_assistant_event(payload)
                 # A failed final/tool/question write propagates before this
                 # boundary can be acknowledged to the caller.
                 self.completion.observe(chunk)
@@ -113,6 +137,8 @@ class ControlInputExecutionService:
                 await self.aclose()
             finally:
                 self._running = False
+        if application_terminal is not None:
+            yield application_terminal
 
     async def aclose(self):
         if self.closed:

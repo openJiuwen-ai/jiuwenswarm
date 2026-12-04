@@ -5,14 +5,19 @@ import json
 import logging
 import time
 from typing import Any
+from uuid import uuid4
 
 from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
+
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskModification
 from jiuwenswarm.extensions.video_duplex.backend.tasks.store import task_database
+from jiuwenswarm.server.runtime.session.core_receipts import receipt_payload
+from jiuwenswarm.server.runtime.video_task.diagnostics import receipt_state, task_state, trace_task
+
+from .realtime_tools import delegate_matches_input, parse_qwen_omni_tool_call as parse_realtime_tool_call
 from .tasks.errors import QueueVersionConflict, TaskRevisionConflict, TaskNotFound
 from .tasks.interactions import approval_cards, approval_option_labels, voice_approval_answers
-from .tasks.diagnostics import receipt_state, task_state, trace_task
 from .tasks.prompts import (
     EMPTY_QUERY_INSTRUCTIONS,
     QUEUE_CONFLICT_INSTRUCTIONS,
@@ -21,8 +26,6 @@ from .tasks.prompts import (
     REVISION_CONFLICT_INSTRUCTIONS,
     task_query_instructions,
 )
-from .qwen_omni_tools import delegate_matches_input, parse_qwen_omni_tool_call
-from .core_receipts import receipt_payload
 
 logger = logging.getLogger(__name__)
 EVENT_SEND_TIMEOUT = 2
@@ -88,7 +91,7 @@ async def task_agent_query(client, method, params, session, owner, *, metadata=N
         raise RuntimeError("AgentServer client is unavailable")
     response = await client.send_request(
         e2a_from_agent_fields(
-            request_id="task-query-" + str(time.time_ns()),
+            request_id="task-query-" + uuid4().hex,
             req_method=method, params=params, session_id=session,
             user_id=owner or None, channel_id="video_tool", timestamp=time.time(),
             metadata=metadata,
@@ -443,7 +446,7 @@ class AgentTaskExecutor:
             self.client.get("value") if isinstance(self.client, dict) else self.client
         )
         request = e2a_from_agent_fields(
-            request_id="cancel-" + task["request_id"] + "-" + str(time.time_ns()),
+            request_id="cancel-" + task["request_id"] + "-" + uuid4().hex,
             channel_id="web",
             session_id=task["core_session_id"],
             req_method=ReqMethod.CHAT_CANCEL,
@@ -524,13 +527,12 @@ class VideoSearchManager:
         *,
         normalize_media_attachments=None,
         log_event,
-        qwen_active,
         max_concurrency=2,
         path=None,
         authorize=task_identity,
         scheduled_jobs=gateway_scheduled_jobs,
     ):
-        self.channel, self.log_event, self.qwen_active = channel, log_event, qwen_active
+        self.channel, self.log_event = channel, log_event
         self.client, self.normalize_media = agent_client, normalize_media_attachments
         self.path, self.authorize, self.concurrency = path, authorize, max_concurrency
         self._service = None
@@ -924,12 +926,10 @@ class VideoSearchManager:
                        receipt=receipt_state(payload), elapsed_ms=round((time.monotonic() - started) * 1000))
         await self.channel.send_response(ws, req_id, ok=True, payload=payload)
 
-    async def handle_qwen_tool(self, ws, req_id, params, session_id):
+    async def handle_realtime_tool(self, ws, req_id, params, session_id):
         async def run():
             owner, scope = await self.scope(ws, params)
-            if not self.qwen_active():
-                raise ValueError("Qwen Omni Realtime is not the active provider")
-            call = parse_qwen_omni_tool_call(params)
+            call = parse_realtime_tool_call(params)
             if call.name == "jiuwen_queue_manage":
                 instruction = str(params.get("question") or call.task).strip()
                 result = await self.manage_queue_call(owner, scope, call, instruction)
@@ -983,19 +983,22 @@ class VideoSearchManager:
             }
 
         await self._respond(ws, req_id, run, trace={
-            "source": "qwen", "call_id": params.get("call_id"),
+            "source": "realtime", "call_id": params.get("call_id"),
             "name": params.get("name"), "search_session_id": params.get("search_session_id"),
             "arguments": str(params.get("arguments") or "")[:6000],
             "question": str(params.get("question") or "")[:1000],
         })
 
-    async def manage_queue_call(self, owner, scope, call, instruction, *, allow_answers=True, reply_language="match"):
+    # Compatibility entry point for existing gateway integrations.
+    handle_qwen_tool = handle_realtime_tool
+
+    async def manage_queue_call(self, owner, scope, call, instruction, *, reply_language="match"):
         """Share deduplication and lifecycle for provider queue management calls."""
         from .cron_control import CronControl
         from .queue_manager import manage_queue
 
         key = (owner, scope, call.call_id)
-        signature = (call.task, instruction, allow_answers, reply_language)
+        signature = (call.task, instruction, reply_language)
         existing = self._queue_requests.get(key)
         if existing is not None and existing[0] != signature:
             raise ValueError("Queue command ID reused with different instructions")
@@ -1007,17 +1010,15 @@ class VideoSearchManager:
                 del self._queue_requests[expired]
             task = asyncio.create_task(manage_queue(
                 self, owner, scope, call, instruction,
-                allow_answers=allow_answers, reply_language=reply_language,
+                reply_language=reply_language,
                 cron=CronControl(owner),
             ))
             self._queue_requests[key] = (signature, task)
         return await asyncio.shield(self._queue_requests[key][1])
 
-    async def operate(self, owner, scope, call, *, ws=None, approvals_only=False, user_instruction=""):
+    async def operate(self, owner, scope, call, *, ws=None, user_instruction=""):
         args = call.arguments
         if call.name == "jiuwen_form_answer":
-            if approvals_only:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
             with self.service.store.transaction() as db:
                 tasks = self.service.store.rows(db, owner, scope)
                 replay, pending = [], []
@@ -1147,8 +1148,6 @@ class VideoSearchManager:
                     ws, owner, scope, args["interaction_id"], args["answers"]
                 )
             interaction = self.service.get(owner, scope, args["job_id"]).get("interaction")
-            if approvals_only and approval_cards(interaction) is None:
-                raise ValueError("JoyAI voice form answers are disabled; complete the on-screen form")
             try:
                 result = await self.service.answer(
                     owner,

@@ -46,6 +46,7 @@ class SwarmConnectorHubProvider(ConnectorSourceProvider):
         display_name: str | None = None,
         hub_port: HubAssetPort | None = None,
         verify_ssl: bool = True,
+        allow_insecure_http: bool = False,
         download_allowed_hosts: tuple[str, ...] = (),
         trust_policy: HubTrustPolicy | None = None,
     ) -> None:
@@ -53,6 +54,7 @@ class SwarmConnectorHubProvider(ConnectorSourceProvider):
         self.source_id = str(source_id or "").strip() or OPENJIUWEN_HUB_SOURCE_ID
         self.display_name = str(display_name or "").strip() or _DEFAULT_DISPLAY_NAME
         self.verify_ssl = verify_ssl
+        self.allow_insecure_http = bool(allow_insecure_http)
         self.download_allowed_hosts = tuple(download_allowed_hosts)
         self._hub = hub_port or create_default_hub_asset_port()
         self._hub_trust_policy = trust_policy or HubTrustPolicy()

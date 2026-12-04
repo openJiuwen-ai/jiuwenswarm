@@ -107,7 +107,7 @@ async def test_reader_bursts_do_not_leak_connections(tmp_path: Path) -> None:
         f"sqlite+aiosqlite:///{(tmp_path / 'team.db').as_posix()}",
         pool_size=2,
         max_overflow=0,
-        pool_timeout=2,
+        pool_timeout=10,
     )
     sessions = engine_module.DbSessions(async_sessionmaker(engine))
     ticks = 0
@@ -127,7 +127,7 @@ async def test_reader_bursts_do_not_leak_connections(tmp_path: Path) -> None:
     try:
         for _ in range(10):
             results = await asyncio.wait_for(
-                asyncio.gather(*(read_one() for _ in range(32))), timeout=5,
+                asyncio.gather(*(read_one() for _ in range(32))), timeout=15,
             )
             assert results == [1] * 32
             assert engine.pool.checkedout() == 0

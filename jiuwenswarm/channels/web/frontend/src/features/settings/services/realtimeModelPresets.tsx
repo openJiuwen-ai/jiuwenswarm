@@ -1,0 +1,25 @@
+import presets from '../../../../../../../resources/realtime_models.json';
+import qwenLogo from '../../../assets/providers/qwen.svg';
+import doubaoLogo from '../../../assets/providers/doubao.svg';
+import type { MultimodalConnection } from './multimodalSettings';
+
+export type RealtimeProvider = keyof typeof presets;
+const icons: Record<RealtimeProvider, string> = { qwen_omni: qwenLogo, doubao: doubaoLogo };
+export function realtimeProvider(provider: unknown): RealtimeProvider {
+  return provider === 'doubao' ? 'doubao' : 'qwen_omni';
+}
+export function realtimeProviderIcon(provider: unknown) {
+  return <img src={icons[realtimeProvider(provider)]} alt="" aria-hidden data-testid="settings-video-duplex-model-icon" />;
+}
+export const realtimeProviderOptions = Object.entries(presets).map(([provider, preset]) => ({
+  value: provider,
+  label: <><span className="settings-select__icon">{realtimeProviderIcon(provider)}</span>{preset.label}</>,
+}));
+export function realtimeConnection(initial: Partial<MultimodalConnection> = {}): MultimodalConnection {
+  const provider = realtimeProvider(initial.provider);
+  const preset = presets[provider];
+  const text = (key: keyof MultimodalConnection, fallback: string) =>
+    typeof initial[key] === 'string' ? initial[key] as string : fallback;
+  return { provider, protocol: 'realtime', api_base: text('api_base', preset.api_base),
+    model_name: text('model_name', preset.model_name), voice: text('voice', preset.voice), api_key: text('api_key', '') };
+}

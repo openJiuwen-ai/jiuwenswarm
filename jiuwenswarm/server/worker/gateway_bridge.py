@@ -117,6 +117,12 @@ class WorkerGatewayBridge:
                             and record.delivery_generation not in {None, generation}):
                         # Keep replayable output behind this dispatch's journal
                         # cursor. Critical replies must retain delivery ACKs.
+                        log = logger.info if payload.get("is_complete") is True else logger.debug
+                        log(
+                            "[Worker] wire_retained reason=delivery_generation_changed request_id=%s "
+                            "dispatch_id=%s sequence=%s generation=%s owner_generation=%s",
+                            request_id, dispatch_id, frame.get("sequence"), generation, record.delivery_generation,
+                        )
                         return
                 else:
                     frame = {"request_id": request_id, "dispatch_id": dispatch_id, "payload": payload}
@@ -124,18 +130,31 @@ class WorkerGatewayBridge:
                 if conn is None:
                     if critical:
                         raise ConnectionError("response has no Gateway delivery path")
+                    log = logger.info if payload.get("is_complete") is True else logger.debug
+                    log("[Worker] wire_retained reason=no_ipc request_id=%s dispatch_id=%s sequence=%s generation=%s",
+                        request_id, dispatch_id, frame.get("sequence"), generation)
                     return
                 self._acks[wire_id] = (future, _DELIVERED.get(), generation)
                 while len(self._acks) > 4096:
                     discard = next((key for key, value in self._acks.items() if value[0] is None), None)
                     if discard is None:
                         break
+                    logger.warning("[Worker] delivery_ack_tracking_evicted wire_id=%s generation=%s pending_count=%s",
+                                   discard, self._acks[discard][2], len(self._acks))
                     del self._acks[discard]
                 await conn.send({**frame, "kind": KIND_WIRE, "wire_id": wire_id,
                                  "generation": generation, "requires_ack": critical})
+                if critical or payload.get("is_complete") is True:
+                    logger.info("[Worker] wire_sent request_id=%s dispatch_id=%s wire_id=%s generation=%s "
+                                "sequence=%s requires_ack=%s", request_id, dispatch_id, wire_id, generation,
+                                frame.get("sequence"), critical)
             if future is not None and not await asyncio.wait_for(future, timeout=_DELIVERY_TIMEOUT):
                 raise ConnectionError("Front could not deliver response to Gateway")
-        except (OSError, RuntimeError, asyncio.TimeoutError):
+        except (OSError, RuntimeError) as exc:  # asyncio.TimeoutError subclasses OSError (3.11+)
+            logger.warning("[Worker] wire_send_failed request_id=%s dispatch_id=%s wire_id=%s "
+                           "generation=%s critical=%s retained=%s error_type=%s",
+                           request_id, dispatch_id, wire_id, self._holder.generation, critical,
+                           replayable, type(exc).__name__)
             if critical:
                 raise
             logger.info("[Worker] stream retained for Gateway reattachment")
@@ -147,35 +166,66 @@ class WorkerGatewayBridge:
         wire_id = str(message.get("wire_id") or "")
         pending = self._acks.get(wire_id)
         if pending is None or message.get("generation") != pending[2]:
+            logger.debug("[Worker] delivery_ack_ignored wire_id=%s generation=%s reason=%s",
+                         wire_id, message.get("generation"), "unknown_wire" if pending is None else "stale_generation")
             return
         self._acks.pop(wire_id, None)
         future, flag, _ = pending
         delivered = message.get("delivered") is True
+        if future is not None or not delivered:
+            log = logger.info if delivered else logger.warning
+            log("[Worker] delivery_ack_received wire_id=%s generation=%s delivered=%s requires_ack=%s",
+                wire_id, message.get("generation"), delivered, future is not None)
         if delivered and flag is not None:
             flag.append(True)
         if future is not None and not future.done():
             future.set_result(delivered)
 
     def detach(self, generation: int) -> None:
+        detached = 0
         for wire_id, (future, _flag, owner) in list(self._acks.items()):
             if owner != generation:
                 continue
             self._acks.pop(wire_id, None)
+            detached += 1
             if future is not None and not future.done():
                 future.set_result(False)
+        if detached:
+            logger.info("[Worker] delivery_waiters_detached generation=%s count=%s", generation, detached)
 
     async def replay(self, frames: list[dict[str, Any]], generation: int,
                      include: Callable[[dict[str, Any]], bool] | None = None) -> None:
+        sent = filtered = 0
+        logger.info("[Worker] replay_started generation=%s worker_instance=%s frame_count=%s",
+                    generation, self.events.instance, len(frames))
         for index, frame in enumerate(frames):
             if self._holder.generation != generation or self._holder.conn is None:
+                logger.info(
+                    "[Worker] replay_interrupted reason=connection_changed "
+                    "generation=%s current=%s sent=%s filtered=%s remaining=%s",
+                    generation, self._holder.generation, sent, filtered, len(frames) - index,
+                )
                 return
             if include is not None and not include(frame):
+                filtered += 1
                 continue
             frame["payload"]["metadata"]["runtime_event"]["replayed"] = True
-            await self._holder.conn.send({**frame, "kind": KIND_WIRE,
-                                         "generation": generation, "replayed": True})
+            try:
+                await self._holder.conn.send({**frame, "kind": KIND_WIRE,
+                                             "generation": generation, "replayed": True})
+            except (OSError, RuntimeError) as exc:
+                logger.warning(
+                    "[Worker] replay_interrupted reason=send_failed generation=%s request_id=%s "
+                    "dispatch_id=%s sequence=%s sent=%s filtered=%s error_type=%s",
+                    generation, frame.get("request_id"), frame.get("dispatch_id"), frame.get("sequence"),
+                    sent, filtered, type(exc).__name__,
+                )
+                raise
+            sent += 1
             if index % 32 == 0:
                 await asyncio.sleep(0)
+        logger.info("[Worker] replay_finished generation=%s worker_instance=%s sent=%s filtered=%s",
+                    generation, self.events.instance, sent, filtered)
 
     async def close(self) -> None:
         return None

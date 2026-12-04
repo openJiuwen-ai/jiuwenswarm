@@ -214,6 +214,8 @@ export function ProgressSection({
   workflowRuns,
   metricTasks = tasks,
   teamMetrics = false,
+  // 保守默认：未显式传值时不旋转（与 CompactTaskList 的默认 true 方向相反，
+  // 前者面向面板内部调用，后者面向未透传的既有调用方，均为有意设计）。
   sessionActive = false,
   sessionPaused = false,
 }: {
@@ -306,6 +308,7 @@ export function ProgressSection({
               emptyText={t('team.noTasks')}
               emptyIllustration={emptyIllustration}
               workflowRuns={workflowRuns}
+              sessionActive={sessionActive}
             />
           )}
           {groups.map((group) => {
@@ -325,6 +328,7 @@ export function ProgressSection({
                   emptyText={t('team.noTasks')}
                   emptyIllustration={emptyIllustration}
                   workflowRuns={workflowRuns}
+                  sessionActive={sessionActive}
                 />
                 {remaining > 0 && (
                   <div className="px-2 py-1 text-xs text-text-muted">{t('team.moreTasks', { count: remaining })}</div>
@@ -352,6 +356,7 @@ export function ProgressSection({
           emptyText={t('team.noTasks')}
           emptyIllustration={emptyIllustration}
           workflowRuns={workflowRuns}
+          sessionActive={sessionActive}
         />
       </div>
     </div>
@@ -551,6 +556,7 @@ export function TaskPlanningPanel({
                     emptyText={t('team.noTasks')}
                     emptyIllustration={emptyIllustration}
                     workflowRuns={workflowRuns}
+                    sessionActive={sessionActive}
                   />
                 </div>
               )}

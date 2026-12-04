@@ -1,6 +1,11 @@
-import type { ReaSetupJob, ReaSetupScan } from './types';
+import type {
+  ReaEnhancedInstallResult,
+  ReaSetupJob,
+  ReaSetupScan,
+} from './types';
 
 export const ACTIVE_INSTALL_JOB_STORAGE_KEY = 'reaSetup.activeJob.v2';
+export const SCAN_CACHE_STORAGE_KEY = 'reaSetup.scan.v5';
 export const REMAINING_DISPLAY_INTERVAL_MS = 30000;
 
 export type ReaSetupRequestFailure = 'stale-job' | 'retryable' | 'fatal';
@@ -28,14 +33,187 @@ export type VisualState =
   | 'installing'
   | 'verifying'
   | 'needsAction'
-  | 'detected'
   | 'unsupported'
   | 'notInstalled'
-  | 'downloaded'
   | 'partial'
   | 'failed';
 
+export function normalizeCapabilityMemberVisualState(
+  state: VisualState,
+): VisualState {
+  return state === 'partial' ? 'available' : state;
+}
+
+export interface ReaSetupVisualStats {
+  total: number;
+  available: number;
+  partial: number;
+  installed: number;
+  installing: number;
+  needsAction: number;
+  notInstalled: number;
+  unsupported: number;
+  failed: number;
+}
+
+export function summarizeReaSetupVisualStates(
+  states: readonly VisualState[],
+  includePartialAsInstalled = false,
+): ReaSetupVisualStats {
+  return {
+    total: states.length,
+    available: states.filter((state) => state === 'available').length,
+    partial: states.filter((state) => state === 'partial').length,
+    installed: states.filter(
+      (state) => state === 'available' || (includePartialAsInstalled && state === 'partial'),
+    ).length,
+    installing: states.filter(
+      (state) => state === 'installing' || state === 'verifying',
+    ).length,
+    needsAction: states.filter((state) => state === 'needsAction').length,
+    notInstalled: states.filter(
+      (state) => (
+        state === 'notInstalled'
+        || (!includePartialAsInstalled && state === 'partial')
+      ),
+    ).length,
+    unsupported: states.filter((state) => state === 'unsupported').length,
+    failed: states.filter((state) => state === 'failed').length,
+  };
+}
+
+export function isReaSetupGroupComplete(stats: ReaSetupVisualStats): boolean {
+  const applicable = stats.total - stats.unsupported;
+  return applicable > 0
+    && stats.installed === applicable
+    && stats.installing === 0
+    && stats.needsAction === 0
+    && stats.notInstalled === 0
+    && stats.failed === 0;
+}
+
+export function isReaSetupCardsComplete(
+  cards: readonly {
+    visualState: VisualState;
+    members: readonly { visualState: VisualState }[];
+  }[],
+): boolean {
+  const applicable = cards.filter((card) => card.visualState !== 'unsupported');
+  if (applicable.length === 0) return false;
+  return applicable.every((card) => (
+    card.visualState === 'available'
+    || (
+      card.visualState === 'partial'
+      && card.members.length > 0
+      && card.members.every(
+        (member) => member.visualState === 'available'
+          || member.visualState === 'unsupported',
+      )
+    )
+  ));
+}
+
+export function hasPendingReaCapabilityInstall(
+  cards: readonly {
+    visualState: VisualState;
+    members: readonly { visualState: VisualState }[];
+  }[],
+): boolean {
+  return cards.some((card) => (
+    card.visualState === 'notInstalled'
+    || card.visualState === 'failed'
+    || card.members.some(
+      (member) => member.visualState === 'notInstalled' || member.visualState === 'failed',
+    )
+  ));
+}
+
+export function canConfigureReaCapability(options: {
+  state: VisualState;
+  memberCount: number;
+  hasAssistedSetup: boolean;
+}): boolean {
+  return options.memberCount <= 1
+    && options.hasAssistedSetup
+    && options.state !== 'unsupported'
+    && options.state !== 'installing'
+    && options.state !== 'verifying';
+}
+
+export function isReaCapabilityManuallyConfigurable(options: {
+  hasAssistedSetup: boolean;
+  installMode?: string;
+  installSupported?: boolean;
+  autoInstall?: boolean;
+}): boolean {
+  if (!options.hasAssistedSetup) return false;
+  if (['manual', 'manual_license', 'system'].includes(options.installMode ?? '')) {
+    return true;
+  }
+  return options.installSupported === false && options.autoInstall === false;
+}
+
+export function shouldShowReaCapabilityGuide(options: {
+  configureVisible: boolean;
+  guideActionCount: number;
+  id: string;
+  state: VisualState;
+  memberCount: number;
+}): boolean {
+  if (options.configureVisible) return false;
+  if (options.id === 'hopper') return true;
+  return options.guideActionCount > 0
+    || options.state === 'partial'
+    || (
+      options.memberCount > 1
+      && options.state === 'needsAction'
+    )
+    || options.state === 'unsupported'
+    || options.state === 'failed';
+}
+
 type JobStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export function readCachedReaSetupScan(storage: JobStorage | null): ReaSetupScan | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(SCAN_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<ReaSetupScan>;
+    if (
+      typeof value.ready !== 'boolean'
+      || !value.platform_id
+      || !Array.isArray(value.base)
+      || !Array.isArray(value.enhanced)
+      || !Array.isArray(value.enhanced_plan)
+    ) {
+      storage.removeItem(SCAN_CACHE_STORAGE_KEY);
+      return null;
+    }
+    return value as ReaSetupScan;
+  } catch {
+    storage.removeItem(SCAN_CACHE_STORAGE_KEY);
+    return null;
+  }
+}
+
+export function writeCachedReaSetupScan(storage: JobStorage | null, scan: ReaSetupScan): void {
+  if (!storage) return;
+  try {
+    storage.setItem(SCAN_CACHE_STORAGE_KEY, JSON.stringify(scan));
+  } catch {
+    // Cache is best effort and never authoritative.
+  }
+}
+
+export function clearCachedReaSetupScan(storage: JobStorage | null): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(SCAN_CACHE_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable in restricted browser contexts.
+  }
+}
 
 function isActiveStatus(status: ReaSetupJob['status'] | undefined): boolean {
   return status === 'queued' || status === 'running';
@@ -257,7 +435,10 @@ export function mergeReaSetupScan(
     enhanced: previous?.enhanced ?? [],
     enhanced_plan: previous?.enhanced_plan ?? [],
     capability_cards: previous?.capability_cards ?? [],
-    rea_inventory_diagnostics: previous?.rea_inventory_diagnostics ?? {},
+    rea_inventory_diagnostics: {
+      ...(previous?.rea_inventory_diagnostics ?? {}),
+      ...(next.rea_inventory_diagnostics ?? {}),
+    },
   };
 }
 
@@ -266,11 +447,29 @@ export function resolveEnhancedVisualState(evidence: {
   available?: boolean | null;
   inventoryState?: string | null;
 }): VisualState {
-  if (evidence.available === true) return 'available';
+  if (evidence.available === true && evidence.inventoryState === 'configured') {
+    return 'available';
+  }
   if (evidence.planState === 'unsupported') return 'unsupported';
   if (evidence.planState === 'needs_action') return 'needsAction';
   if (evidence.inventoryState === 'partial') return 'partial';
+  if (evidence.inventoryState === 'configured' && evidence.available === false) {
+    return 'failed';
+  }
   return 'notInstalled';
+}
+
+export function isEnhancedResultReady(
+  result: Pick<
+    ReaEnhancedInstallResult,
+    'ok' | 'verified' | 'source' | 'state'
+  >,
+): boolean {
+  return (
+    (result.state === 'installed' || result.state === 'reused')
+    && result.ok === true
+    && (result.verified === true || result.source === 'live-mcp')
+  );
 }
 
 export function resolveActiveComponentVisualState(evidence: {
@@ -316,6 +515,28 @@ export function aggregateCapabilityVisualState(
   if (options.liveState) return options.liveState;
   if (memberStates.some((state) => state === 'needsAction')) return 'needsAction';
   return 'notInstalled';
+}
+
+export function shouldShowContinueInstallCompletionHint(
+  cards: readonly {
+    visualState: VisualState;
+    members: readonly { visualState: VisualState }[];
+  }[],
+): boolean {
+  if (cards.length === 0) return false;
+  const isTerminalState = (state: VisualState): boolean =>
+    state === 'available'
+    || state === 'needsAction'
+    || state === 'unsupported';
+  return cards.every(
+    (card) =>
+      isTerminalState(card.visualState)
+      || (
+        card.visualState === 'partial'
+        && card.members.length > 0
+        && card.members.every((member) => isTerminalState(member.visualState))
+      ),
+  );
 }
 
 export function stabilizeRemainingSeconds(

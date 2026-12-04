@@ -40,10 +40,17 @@ class RequestContext:
         request: Any,
         *,
         strip_debug: Callable[[str], tuple[str, bool]],
+        turn_language: str | None = None,
     ) -> RequestContext:
         params = dict(request.params) if isinstance(request.params, dict) else {}
         ui_language = try_normalize_preferred_language(params.get("ui_language"))
-        language = ui_language if ui_language is not None else resolve_preferred_language()
+        # 会话语言优先用调用方解析好的回合语言（跟 query / 显式指定）；
+        # ui_language 只在前者缺失时兜底，且仅影响 lead-in 与系统类回合。
+        language = (
+            turn_language
+            or ui_language
+            or resolve_preferred_language()
+        )
         query = params.get("query")
         if query is None or query == "":
             query = params.get("content", "")

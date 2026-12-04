@@ -3,6 +3,8 @@ import { componentCatalog as contractCatalog } from '../../src/features/webui/ca
 import { componentRendererRegistry } from '../../src/features/webui/renderer/adapters/componentRegistry.ts';
 
 export { componentRendererRegistry };
+export * from '../../src/features/webui/iframeMessageBridge.ts';
+export { usePluginTrajectorySelection } from '../../src/features/trajectory/usePluginTrajectorySelection.ts';
 export { buttonIcon } from '../../src/features/webui/renderer/adapters/webuiButton/buttonIcon.tsx';
 export { browserClientCapabilities } from '../../src/features/webui/client/browserClient.ts';
 export { GatewayImage } from '../../src/features/webui/client/GatewayResources.tsx';
@@ -44,9 +46,37 @@ export { createComponentState } from '../../src/features/webui/renderer/componen
 export { orderSettingsNodes, composePluginSettings } from '../../src/features/settings/registry/pluginLocations.ts';
 export { readSettingsCatalog } from '../../src/features/settings/registry/usePluginSettings.tsx';
 export { readPreference, writePreference } from '../../src/features/webui/client/preferences.ts';
-export { usePluginSettings } from '../../src/features/settings/registry/usePluginSettings.tsx';
+export { usePluginSettings, usePluginSettingsCatalogWarmup } from '../../src/features/settings/registry/usePluginSettings.tsx';
+export {
+  notifyPluginPackagesChanged,
+  pluginSettingsCatalogStore,
+} from '../../src/features/settings/registry/pluginSettingsCatalog.ts';
 export { SettingsServicesProvider } from '../../src/features/settings/services/SettingsServicesProvider.tsx';
-export { panelNavigation, requestPanelOpen } from '../../src/features/webui/client/panelNavigation.ts';
+export {
+  clearPanelNavigationSession,
+  panelNavigation,
+  requestHostPanelOpen,
+  requestPanelOpen,
+} from '../../src/features/webui/client/panelNavigation.ts';
+export {
+  emitFileSignal,
+  emitModeSignal,
+  emitSubagentSignal,
+  emitToolCallSignal,
+  emitToolDoneSignal,
+  getSessionHostPanelSignals,
+  matchesOpenWhenToken,
+  normalizeSignalCandidates,
+  resetHostPanelSignals,
+} from '../../src/features/webui/client/hostPanelSignals.ts';
 export { useWebUIPanels } from '../../src/features/webui/react/useWebUIPanels.tsx';
+export { useWebUIPluginPanelTabs } from '../../src/features/webui/react/useWebUIPluginPanelTabs.tsx';
+export {
+  clearConversationPluginPanelTabs,
+  createWebUIPluginPanelTabsStore,
+  getWebUIPluginPanelTabsStore,
+  setConversationPanelExpanded,
+} from '../../src/features/webui/react/pluginPanelTabsStore.ts';
+export { chooseWebUIPluginPanel } from '../../src/features/webui/react/pluginPanelTabs.ts';
 export * as transfersModule from '../../src/features/webui/transfers/index.ts';
 export { WebUIUploadContext } from '../../src/features/webui/renderer/adapters/webuiFileImport/uploadContext.ts';

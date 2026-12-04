@@ -138,6 +138,8 @@ Cards for installed experts show the package's display name and avatar. The name
 
 ---
 
+For an ordinary browser task, a mounted Browser Agent can be called directly with `task_tool(subagent_type="browser_agent", task_description=...)`. It does not need an expert plan. A call with only `plan_id` and `node_id` runs a plan node; a successful node alone does not establish that the Browser Agent ran.
+
 ## Operation Guide
 
 ### 1. Prepare installed skills
@@ -182,24 +184,32 @@ Open:
 Left sidebar -> Skills -> Skill Graph
 ```
 
+On startup after an upgrade, the application imports the last published legacy Skill Graph. It compares application versions and build dates and checks the source graph and target storage formats. The import preserves skill nodes, relationships, and build metadata in the graph and requires no model call. If you already copied the old graph directory to `runtime/graph`, the import first saves that copy beside the Runtime root. A graph already published by the new Runtime takes precedence. The imported graph may still need a refresh under the current skill inventory and build settings.
+
+Configuration upgrades are saved even if the graph import fails. An interrupted import retries on the next startup. Incompatible storage is logged and skipped.
+
 #### How to read the skill graph
 
 | Element | Description |
 |---------|-------------|
-| **Node** | An installed skill. The node label usually matches the skill name or skill ID |
-| **Edge** | A connectable relationship between two skills, meaning the upstream skill output can be used by the downstream skill |
-| **Direction** | `A -> B` means skill A can feed its output into skill B |
+| **Node** | Blue nodes represent individual skills. Each installed SkillPack appears as one orange node |
+| **Edge** | A solid line connects compatible skills. Dashed orange lines point from a SkillPack to its member skills |
+| **Direction** | On a solid line, `A -> B` means skill A can feed its output into skill B |
 | **Link strength** | The percentage indicating how strongly two skills can connect; higher link strength makes an edge a stronger orchestration candidate |
 | **In-degree** | How many upstream skills can feed into this skill under the current filters |
 | **Out-degree** | How many downstream skills this skill can feed under the current filters |
+
+After uninstalling a SkillPack, refresh the Skill Graph to remove its node and links. Its installed member skills remain in the skill list. If the graph was imported during an upgrade, run an incremental build once to bring it up to date with the installed skills.
 
 #### Page areas
 
 | Area | Purpose |
 |------|---------|
-| **Left panel** | Shows visible skill/link counts, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
+| **Left panel** | Shows the number of skills and links on the canvas, graph build controls, minimum link strength, search, and the skill list. Build progress and logs appear here while a build is running |
 | **Canvas** | Shows the relationship graph. Drag to pan, scroll to zoom, or use the top-right zoom-out, zoom percentage, and zoom-in controls; click a node to inspect it |
 | **Right details** | Shows the selected skill's ID, in-degree, out-degree, description, tasks, and linked skills. On narrower pages, it opens as a right-side overlay drawer without shrinking the canvas |
+
+The skill list shows all skills in the graph by default, including isolated skills you can select to view their details. Search filters the list by keyword. The canvas shows skills with at least one link that meets the active filters and shows an empty state when no links remain.
 
 In **Linked skills**:
 
@@ -211,7 +221,7 @@ In **Linked skills**:
 
 | Action | Description |
 |--------|-------------|
-| **Search skills** | Enter keywords in the left search box to filter both the list and graph while keeping linked nodes for matches |
+| **Search skills** | Enter keywords to filter the skill list. The canvas keeps links incident to a matching skill, subject to the minimum link strength |
 | **Adjust minimum link strength** | Hide edges below the current link-strength threshold; higher values show fewer links |
 | **Incremental build** | Update the graph after adding, removing, or changing skills |
 | **Cancel build** | Cancel a long-running graph build while keeping completed work so the build can continue later |
@@ -251,7 +261,7 @@ When a skill looks relevant, the agent may read its `SKILL.md` before executing 
 
 1. Open left sidebar -> **Skills** -> **Skill Graph**.
 2. Turn on **Enable skill orchestration** at the top of the page. The setting is saved and takes effect as soon as you toggle it.
-3. Confirm the required skills are installed. If you recently added, removed, or changed skills, open **Skills** -> **Skill Graph** and run **Incremental build**. The page reads the current graph automatically when opened.
+3. Confirm the required skills are installed. If you recently added, removed, or changed skills, open **Skills** -> **Skill Graph** and run **Incremental build**. With orchestration enabled, the page reads the current graph automatically when opened. The refresh and build buttons are unavailable while orchestration is off.
 
 **Enable skill orchestration** is the Symphony master switch. Skill Retrieval is still controlled by the separate **Skill Retrieval** switch on the configuration page.
 
@@ -308,6 +318,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 ### Switches, models and sessions
 
 - `retrieval.enabled` controls tree retrieval. Discover SkillPack enables experience collection and supplies its required orchestration setting at runtime. Swarm defaults these switches to `false`, and `null` inherits the default.
+- Automatic Skill Retrieval enables `capability_search` in both Work and Code modes. Start a new session after enabling it. When retrieval is disabled, both modes use `react.skill_mode` for skill discovery.
 - The Discover SkillPack switch saves `orchestration.experience.enabled`. Set `orchestration.plan.dynamic_graph_enabled` independently to use existing dynamic observations in planning.
 - Tree and graph builds use the host default model. Online planning uses the current session model. There is no retrieval-specific `llm` configuration. Fingerprint `max_output_tokens: null` inherits the host model output budget.
 - Discovery derives `retrieval.prompt.context_window_tokens` from the actual session model unless explicitly configured. Saved settings affect new sessions; existing sessions retain their frozen budget and index version. The tool and prompt Rail share the same capability view bound to the agent's Runtime.
@@ -317,7 +328,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 
 If `capability.sources` is omitted, Swarm uses the workspace `skills` directory. An explicit list replaces that default. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`. The template supports `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>`. Refresh the taxonomy and the orchestration graph after adding an expert source. The graph panel displays Skills as circles and experts as diamonds. A link shows a possible handoff between capabilities of the same type. Expert plans describe those handoffs for the team scheduler.
 
-Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Old signatures and layouts are not reused. Rebuild with the new configuration; old directories are neither migrated nor deleted automatically. Failed refreshes preserve the last published version; cancellation prevents publication.
+Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Rebuild legacy retrieval indexes and caches with the new configuration. Compatible skill graphs follow the upgrade import described above. Failed refreshes preserve the last published version, and cancellation prevents publication.
 
 For the flattened retrieval configuration, fetch the updated YAML template. Current Runtime indexes and v2 Discovery session snapshots can be reused.
 
@@ -327,6 +338,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |
@@ -492,6 +504,8 @@ Disabling discovery stops new automatic work, distillation, installation and pub
 ### Use
 
 Ask the Agent to distill a completed multi-Skill workflow. `skillpack_distill` reads persisted real execution evidence and produces a candidate. Installation requires confirmation after inspecting the members and instructions.
+
+By default, anonymous Web sessions in the same personal workspace share SkillPack drafts. Restricting a request to the current session or specific traces uses that evidence scope. Installation confirmation belongs to the requesting session, and the server revalidates execution evidence and members before installing.
 
 Automatic discovery checks currently installed Packs. A Pack with the same complete members and directed execution chain suppresses duplicate creation offers across sessions and restarts, even when disabled. A different execution order remains a different combination. Explicit distillation requests, installation confirmation and execution validation are unchanged.
 

@@ -293,6 +293,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             title={t('connectorMarket.confirmUninstall.title', { name: title })}
             message={t('connectorMarket.confirmUninstallPlugin.message')}
             confirmLabel={t('connectorMarket.card.uninstall')}
+            busy={uninstalling}
             onCancel={() => setConfirmUninstall(false)}
             onConfirm={handleUninstall}
           />

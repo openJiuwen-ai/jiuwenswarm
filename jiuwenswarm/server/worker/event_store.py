@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import os
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
@@ -24,6 +26,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
 from jiuwenswarm.server.ipc.protocol import request_scope
 
+logger = logging.getLogger(__name__)
 
 _SESSION_INSPECTION_METHODS = frozenset({
     ReqMethod.HISTORY_GET,
@@ -51,6 +54,9 @@ class DispatchRecord:
     # Set only by events carrying an explicit is_processing payload; distinguishes
     # the stream's own processing claim from busy flags set by other bookkeeping.
     stream_processing_claim: bool = False
+    # A round can finish before its persistent handler finishes memory cleanup.
+    # Keep that fact independently of segment finals and the execution ledger.
+    round_settled: bool = False
     entered_at_ns: int | None = None
     interactions: dict[str, dict[str, Any]] = field(default_factory=dict)
     terminal: dict[str, Any] | None = None
@@ -67,6 +73,23 @@ class DispatchRecord:
         )
 
     @property
+    def terminal_settles_turn(self) -> bool:
+        """Whether the recorded terminal already proves this turn is no longer running.
+
+        ``chat.final`` is only a segment boundary inside a Team round, so it must
+        keep the turn busy. ``chat.error`` and ``runtime.completed`` are true
+        terminals: the failure handler may still be writing the last frame, but
+        the conversation must not be reported as processing again.
+        """
+        if self.round_settled:
+            return True
+        terminal = self.terminal
+        if not isinstance(terminal, dict):
+            return False
+        event = str(terminal.get("event_type") or "")
+        return "chat.error" in event or "runtime.completed" in event
+
+    @property
     def has_pending_execution(self) -> bool:
         """Retain queued work without treating inspection RPC delivery as execution."""
         if not self.active or self.is_passive_subscription:
@@ -77,6 +100,13 @@ class DispatchRecord:
             action = str(self.request.params.get("action") or "get").strip().lower()
             return action != "get"
         return True
+
+    def retain_pending_user_questions(self) -> None:
+        """Keep questions for authoritative recovery after a quiet round."""
+        self.interactions = {
+            key: value for key, value in self.interactions.items()
+            if value.get("event_type") == "chat.ask_user_question"
+        }
 
 
 class WorkerEventStore:
@@ -217,6 +247,8 @@ class WorkerEventStore:
             if expired_record is not None:
                 expired_record.expired_sequence = expired["sequence"]
         if record:
+            previous_state = (record.is_processing, record.stream_processing_claim, len(record.interactions))
+            previous_active = record.active
             body = wire.get("body") or wire.get("payload") or {}
             if isinstance(body, dict):
                 # E2A custom chunks and terminal results wrap the native event.
@@ -224,13 +256,24 @@ class WorkerEventStore:
                 if isinstance(nested, dict):
                     body = {**body, **nested}
                 record.last_execution_id = str(body.get("execution_id") or record.last_execution_id)
-                if "is_processing" in body:
-                    record.is_processing = bool(body["is_processing"])
+                processing_value = bool(body["is_processing"]) if "is_processing" in body else None
+                if processing_value is not None:
+                    record.is_processing = processing_value
+                    if processing_value:
+                        record.round_settled = False
+                        record.terminal = None
                     # The stream's own claim survives ledger pruning in
                     # dispatcher._reconcile_execution_state; only the stream's
                     # false or a terminal event retires it.
-                    record.stream_processing_claim = bool(body["is_processing"])
+                    record.stream_processing_claim = processing_value
                 event = str(body.get("event_type") or wire.get("response_kind") or "")
+                round_terminal = (
+                    event == "chat.processing_status"
+                    and processing_value is False
+                    and body.get("is_complete") is True
+                )
+                if round_terminal:
+                    record.round_settled = True
                 interaction = str(body.get("interaction_id") or body.get("control_id")
                                   or (body.get("request_id") if "ask_user" in event else "") or "")
                 if interaction and any(kind in event for kind in ("ask_user", "permission", "approval", "interrupted")):
@@ -239,14 +282,32 @@ class WorkerEventStore:
                 # A suspended interaction emits chat.final for the output
                 # segment. Only execution completion clears its pending input.
                 final_segment = "chat.final" in event and body.get("final_mode") != "patch_segment"
-                if "runtime.completed" in event or "chat.error" in event or final_segment:
+                execution_terminal = "runtime.completed" in event or "chat.error" in event
+                if execution_terminal or final_segment or round_terminal:
                     record.terminal = copy.deepcopy(body)
                     record.is_processing = False
                     record.stream_processing_claim = False
-                    record.interactions.clear()
+                    if round_terminal:
+                        record.retain_pending_user_questions()
+                    else:
+                        record.interactions.clear()
                     if not record.active:
                         self.finish(dispatch_id)
             record.last_sequence = self._sequence
+            current_state = (record.is_processing, record.stream_processing_claim, len(record.interactions))
+            if isinstance(body, dict) and (current_state != previous_state or "is_processing" in body):
+                logger.info(
+                    "[Worker] session_state_event worker_instance=%s pid=%s session_id=%s request_id=%s "
+                    "dispatch_id=%s sequence=%s event=%s round_id=%s before_active=%s after_active=%s "
+                    "before_processing=%s after_processing=%s before_stream_claim=%s after_stream_claim=%s "
+                    "before_interactions=%s after_interactions=%s terminal_settles_turn=%s passive=%s",
+                    self.instance, os.getpid(), record.request.session_id, record.request.request_id,
+                    dispatch_id, self._sequence, event, body.get("round_id") or body.get("rid"),
+                    previous_active, record.active, previous_state[0], current_state[0],
+                    previous_state[1], current_state[1], previous_state[2], current_state[2],
+                    record.terminal_settles_turn,
+                    record.is_passive_subscription,
+                )
         return frame
 
     def snapshot(self, request: AgentRequest, *, after: int = 0) -> dict[str, Any]:
@@ -260,7 +321,8 @@ class WorkerEventStore:
             # work. A busy snapshot here can strand the first UI input in its
             # task queue before chat.send is ever submitted.
             "is_processing": any(
-                record.has_pending_execution or record.is_processing
+                (record.has_pending_execution and not record.terminal_settles_turn)
+                or record.is_processing
                 for record in records if not record.is_passive_subscription
             ),
             "dispatches": [{

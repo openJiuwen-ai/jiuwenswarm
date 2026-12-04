@@ -61,6 +61,8 @@ from jiuwenswarm.server.runtime.marketplace.extension_install_state import (
     ExtensionBundleRecord,
     ExtensionInstallRecord,
     ExtensionInstallState,
+    bundle_copy_exists,
+    record_copy_exists,
 )
 from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
 from jiuwenswarm.server.runtime.marketplace.hub_extensions import download_system_plugin_archive
@@ -125,13 +127,13 @@ class PackageManagementAdapter(GatewayAdapter):
             payload = await _dispatch(manager, method, parsed, require_all_members=require_all_members)
         except PackageNotFound as exc:
             return _error_response(request, f"package {exc} not found", code=_PACKAGE_NOT_FOUND)
+        except HubNotFoundError as exc:
+            return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
         except ValueError as exc:
             return _error_response(request, str(exc), code="INVALID_PARAMS")
         except ExtensionFailure as exc:
             return await _failed_request(request, manager, parsed.package_id, exc.message, code=exc.status.name)
-        except Exception as exc:  # noqa: BLE001 - keep management failures at the request boundary
-            if method == ReqMethod.EXTENSIONS_V2_SHOW.value and isinstance(exc, HubNotFoundError):
-                return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
+        except Exception:  # noqa: BLE001 - keep management failures at the request boundary
             logger.exception("[ExtensionsV2] management request failed: %s", method)
             return await _failed_request(request, manager, parsed.package_id, "V2 package management failed")
         should_notify = method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value) or (
@@ -169,6 +171,10 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value):
+        # A manual delete leaves ledger rows and loaded instances behind; clear
+        # them so the same id can be installed again without a restart.
+        await _reconcile_missing_copies(manager)
     if method == ReqMethod.EXTENSIONS_V2_CATALOG.value:
         state = await manager.query()
         examples_dir = resolve_examples_dir()
@@ -210,20 +216,26 @@ async def _dispatch(
             )
         except PackageNotFound:
             if bundle_record is not None:
-                detail = await get_hub_system_plugin(
+                hub = await get_hub_system_plugin(
                     bundle_record.asset_id or bundle_record.bundle_id, parsed.version,
                 )
-                return {"package": hub_detail(detail, state, store)}
-            record = store.get(parsed.package_id) or store.by_asset(parsed.package_id)
-            hub_key = record.asset_id if record is not None and record.asset_id else parsed.package_id
-            detail = await get_hub_system_plugin(hub_key, parsed.version)
-            return {"package": hub_detail(detail, state, store)}
+            else:
+                record = store.get(parsed.package_id) or store.by_asset(parsed.package_id)
+                hub_key = record.asset_id if record is not None and record.asset_id else parsed.package_id
+                hub = await get_hub_system_plugin(hub_key, parsed.version)
+            entry = _installed_entry_by_name(
+                hub.package_name or hub.asset_id, parsed, store, state, install_dir, manager,
+            )
+            if entry is None:
+                return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
+            if bundle_record is None and entry.is_bundle:
+                bundle_record = store.active_bundle(entry.package_id) or store.get_bundle(entry.package_id)
         detail = project_detail(entry, state, install_dir=install_dir)
         if entry.is_bundle:
             if bundle_record is not None and bundle_record.asset_id:
                 try:
                     hub = await get_hub_system_plugin(bundle_record.asset_id, "")
-                    hub_projected = hub_detail(hub, state, store)
+                    hub_projected = hub_detail(hub, state, store, install_dir=install_dir)
                     detail["versions"] = merge_versions(
                         detail.get("versions") or [], hub_projected.get("versions") or [],
                     )
@@ -240,10 +252,10 @@ async def _dispatch(
             return {"package": detail}
         if parsed.version and parsed.version != detail.get("installedVersion"):
             hub = await get_hub_system_plugin(record.asset_id, parsed.version)
-            return {"package": hub_detail(hub, state, store)}
+            return {"package": hub_detail(hub, state, store, install_dir=install_dir)}
         try:
             hub = await get_hub_system_plugin(record.asset_id, "")
-            hub_projected = hub_detail(hub, state, store)
+            hub_projected = hub_detail(hub, state, store, install_dir=install_dir)
             detail["versions"] = merge_versions(
                 detail.get("versions") or [], hub_projected.get("versions") or [],
             )
@@ -362,6 +374,8 @@ async def _dispatch(
                 await containers.promote_same_version_standby(
                     manager, store, parsed.package_id, record.version,
                 )
+            if store.active_instance(parsed.package_id) is None:
+                _disable_other_versions(store, parsed.package_id, record.version)
             return {"reports": [_success_report(parsed.package_id, "uninstall")]}
         report = await (
             manager.uninstall(parsed.package_id, parsed.version)
@@ -374,6 +388,8 @@ async def _dispatch(
                 await containers.promote_same_version_standby(
                     manager, store, parsed.package_id, record.version,
                 )
+            if store.active_instance(parsed.package_id) is None:
+                _disable_other_versions(store, parsed.package_id, record.version if record else "")
         return {"reports": [report]}
     if method == ReqMethod.EXTENSIONS_V2_RELOAD.value:
         store = ExtensionInstallState.for_install_dir(resolve_install_dir())
@@ -386,6 +402,7 @@ async def _dispatch(
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
         if record is not None and record.domain == DOMAIN_GATEWAY:
+            _ensure_gateway_host_requirement(record)
             store.mark(parsed.package_id, status="pending")
             return {"reports": [_success_report(parsed.package_id, "reload")]}
         report = await manager.reload(parsed.package_id)
@@ -409,6 +426,7 @@ async def _dispatch(
         record = store.get(parsed.package_id)
         if record is not None and record.domain == DOMAIN_GATEWAY:
             if parsed.enable is True:
+                _ensure_gateway_host_requirement(record)
                 store.switch_active_instance(
                     ActiveInstance(
                         package_id=parsed.package_id,
@@ -547,7 +565,9 @@ async def _resolve_container_source(
             asset_id = current.asset_id if current is not None else ""
             return stored, origin, asset_id
     try:
-        source = resolve_install_source(requested_id, examples_dir=examples_dir, install_dir=install_dir)
+        source = resolve_install_source(
+            requested_id, examples_dir=examples_dir, install_dir=install_dir, version=version,
+        )
         entry = entry_from_root(source)
         if version and (entry is None or entry.version != version):
             raise PackageNotFound(requested_id)
@@ -597,6 +617,19 @@ def _selected_bundle(
     if parsed.version:
         return store.get_bundle(parsed.package_id, parsed.version)
     return store.active_bundle(parsed.package_id) or store.get_bundle(parsed.package_id)
+
+
+def _ensure_gateway_host_requirement(record: Any) -> None:
+    """Check a stored Gateway copy's requires.host before handing it to the Gateway."""
+
+    install_dir = resolve_install_dir()
+    root = (
+        Path(record.install_path)
+        if record.install_path
+        else Path(install_dir) / record.package_id / record.version
+    )
+    if root.is_dir():
+        containers.ensure_stored_host_requirement(root, record.package_id)
 
 
 def _active_version(manager: ExtensionManager, package_id: str) -> str:
@@ -870,12 +903,7 @@ def _encode(value: object) -> Any:
         state = {field.name: _encode(getattr(value, field.name)) for field in fields(value)}
         state["package_ids"] = sorted(record.package_id for record in value.packages if record.successful)
         state["installed_packages"] = [
-            {
-                "package_id": root.parent.name,
-                "version": root.name,
-                "domain": _installed_package_domain(root),
-                "install_path": str(root),
-            }
+            _installed_package_entry(root)
             for root in value.installed
             if not _is_bundle_root(root)
         ]
@@ -893,6 +921,100 @@ def _encode(value: object) -> Any:
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     raise TypeError(f"unsupported management result type: {type(value).__name__}")
+
+
+def _disable_other_versions(
+    store: ExtensionInstallState, package_id: str, version: str,
+) -> None:
+    """Keep every remaining copy off when the active version leaves without a fallback.
+
+    The Gateway promotes an orphaned enabled standby on its next sync, so leaving
+    the other versions enabled would silently resurrect one after an uninstall.
+    """
+
+    for other in store.packages():
+        if other.package_id != package_id or other.version == version:
+            continue
+        if other.status in {"pending", "uninstalling", "failed"}:
+            # Keep a failed copy for the retry path, its error and disabled state.
+            continue
+        store.mark(
+            package_id, version=other.version, active=False, enabled=False, status="disabled",
+        )
+
+
+async def _reconcile_missing_copies(manager: ExtensionManager) -> None:
+    """Drop records and runtime instances whose copies were deleted by hand.
+
+    Refresh requests only project disk facts; an install must also release the
+    stale ledger rows and loaded instances so the same id can be installed again
+    without restarting the service.
+    """
+
+    install_dir = Path(resolve_install_dir())
+    store = ExtensionInstallState.for_install_dir(install_dir)
+    try:
+        containers.prune_missing_records(store, install_dir)
+        store.reconcile_claims()
+    except Exception:  # noqa: BLE001 - reconciliation must not block the install
+        logger.warning("[ExtensionsV2] install state reconciliation failed", exc_info=True)
+        return
+    active_packages = getattr(manager, "active_packages", None)
+    release_missing = getattr(manager, "release_missing_version", None)
+    if callable(active_packages) and callable(release_missing):
+        for record in active_packages():
+            root = getattr(record, "root", None)
+            if root is None or Path(root).is_dir():
+                continue
+            try:
+                await release_missing(record.package_id, record.version)
+            except Exception:  # noqa: BLE001 - reconciliation must not block the install
+                logger.warning(
+                    "[ExtensionsV2] stale copy %s@%s was not released",
+                    record.package_id, record.version, exc_info=True,
+                )
+    prune_rows = getattr(manager, "prune_missing_report_rows", None)
+    if callable(prune_rows):
+        try:
+            await prune_rows()
+        except Exception:  # noqa: BLE001 - reconciliation must not block the install
+            logger.warning("[ExtensionsV2] stale report rows were not pruned", exc_info=True)
+
+
+def _installed_entry_by_name(
+    package_name: str,
+    parsed: _Request,
+    store: ExtensionInstallState,
+    state: Any,
+    install_dir: Path,
+    manager: ExtensionManager,
+) -> Any | None:
+    """Resolve the installed copy behind a Hub card so both entry points agree.
+
+    The marketplace opens cards by asset id while "My Extensions" addresses the
+    package id; reusing the installed projection keeps member cards, details and
+    README identical instead of showing the Hub profile.
+    """
+
+    if parsed.version or not package_name:
+        return None
+    bundle = store.active_bundle(package_name) or store.get_bundle(package_name)
+    record = store.get(package_name)
+    installed = (bundle is not None and bundle_copy_exists(bundle, install_dir)) or (
+        record is not None and record_copy_exists(record, install_dir)
+    )
+    if not installed:
+        return None
+    try:
+        return find_entry(
+            package_name,
+            resolve_examples_dir(),
+            state,
+            install_dir=install_dir,
+            accepted_roots=manager.accepted_roots(package_name),
+        )
+    except PackageNotFound:
+        return None
 
 
 def _bundle_by_asset(store: ExtensionInstallState, asset_id: str) -> Any:
@@ -928,12 +1050,33 @@ def _agentserver_query_result(state: QueryResult) -> QueryResult:
     )
 
 
-def _installed_package_domain(root: Path) -> str | None:
-    """Read one installed package domain for the slash-command presentation."""
+def _installed_package_entry(root: Path) -> dict[str, str | None]:
+    """Return one installed copy's identity, read from its manifest.
+
+    Bundle members have no per-package version directory
+    (``<store>/<bundle>/<version>/plugins/<member>``), so the copied layout
+    cannot name them; the manifest owns the package id and version. The path
+    segments remain the fallback for an unreadable manifest.
+    """
+
+    package_id, version = root.parent.name, root.name
+    domain: str | None = None
     try:
-        return package_domain(read_manifest_document(root))
+        document = read_manifest_document(root)
     except (OSError, ValueError):
-        return None
+        document = None
+    if document is not None:
+        package = document.get("package")
+        if isinstance(package, dict):
+            package_id = str(package.get("id") or "").strip() or package_id
+            version = str(package.get("version") or "").strip() or version
+        domain = package_domain(document)
+    return {
+        "package_id": package_id,
+        "version": version,
+        "domain": domain,
+        "install_path": str(root),
+    }
 
 
 def _is_bundle_root(root: Path) -> bool:
