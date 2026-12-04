@@ -70,6 +70,20 @@ Worker 启动后代码或已安装依赖发生变化，IPC 断开后重新连接
 
 profile 路径项另留 `profile-layout-baseline.xml`（legacy 配置下的基线失败）、`profile-layout-default-baseline.xml` 与 `profile-layout-fixed-develop.xml`（默认布局重验）。文档同步工具发现了基线已存在的索引漂移；本次仅保留新故障记录的自动生成条目，未夹带历史索引清理。
 
+## 2026-12-04 修订：锁未释放时保留关闭失败原因
+
+合入后 develop CI（候选 `637c6484529234377713d8b9370ffe13522ae706`，Linux、Python 3.11.5）中，`tests/unit_tests/agentserver/test_debug_worker_shutdown_budget.py::test_debug_stop_observes_persistence_and_actual_worker_exit[5.0-options1-False]` 失败：Worker 已被强制结束（退出码 -9）、CLI 返回 1，但输出只有 `Worker IPC lifetime lease is still held`，缺少测试要求的 `forced to exit`。
+
+根因：本次修复把强制退出等结论推迟到生命周期锁检查之后。强制结束时只等待根进程退出，锁检查不等待；锁仍被占用时直接抛出只含锁信息的 `RuntimeError`，已确定的关闭失败原因被丢弃。CI 中锁在检查时仍被占用的具体持有方未取得证据，推断与被强杀后尚未退出的子进程有关。
+
+决策：锁未释放时仍抛出 `RuntimeError`（不是 `WorkerShutdownIncomplete`），替换入口照旧拒绝启动新 Worker；报错信息以 `Worker IPC lifetime lease is still held` 开头，并追加强制结束、失败应答或缺少应答的原因。不在退役路径中增加等待锁释放的时间，也不改变替换许可条件。
+
+验证（macOS、Python 3.13，swarm `.venv` 使用本地 editable agent-core）：
+
+- `test_incomplete_shutdown_requires_released_lifetime_lease` 在锁被占用的三种失败场景中断言报错保留失败原因；修复前该文件 3 failed、12 passed，修复后 15 passed。
+- `test_worker_identity_replacement.py`、`test_worker_shutdown_deadline.py`、`test_worker_legacy_compatibility.py`、`test_agentserver_regressions.py` 与 `tests/unit_tests/test_debug_launcher.py` 共 203 passed（`-o addopts= --no-cov --asyncio-mode=auto`）。
+- `test_debug_worker_shutdown_budget.py` 修复后连续 3 次 2 passed；修复前在本机同样通过，本机未复现 CI 中锁仍被占用的时序，Linux CI 结果以重跑为准。
+
 ## 检视、资料同步与限制
 
 本次同步中英文生命周期说明，并以回归用例固定“持久化未确认与可安全替换分别判断”的边界；已有进程身份不变量不变。代码复查覆盖身份验证、强制退出、退出观察、生命周期锁及启动锁顺序，以及最终停止和升级关闭调用方。
