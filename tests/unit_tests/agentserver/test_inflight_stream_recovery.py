@@ -687,23 +687,30 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
 
 @pytest.mark.asyncio
 @pytest.mark.slow
-@pytest.mark.parametrize(("finish_offline", "delayed_resume", "uncertain_send", "record_churn", "lost_receipt"), [
-    (False, False, False, False, False), (True, False, False, False, False),
-    (True, True, False, False, False), (True, False, True, False, False),
-    (True, False, False, True, False), (True, False, False, False, True),
+@pytest.mark.parametrize(("finish_offline", "delayed_resume", "uncertain_send", "record_churn", "lost_receipt", "credit_stall"), [
+    (False, False, False, False, False, False), (True, False, False, False, False, False),
+    (True, True, False, False, False, False), (True, False, True, False, False, False),
+    (True, False, False, True, False, False), (True, False, False, False, True, False),
+    (True, False, False, False, False, True),
 ])
 async def test_real_worker_resumes_original_stream_once(
     monkeypatch, tmp_path, ipc_dir, finish_offline, delayed_resume, uncertain_send, record_churn, lost_receipt,
+    credit_stall,
 ):
     source = Path(supervisor_module.__file__).resolve().parents[3]
     bootstrap = tmp_path / "bootstrap"
     bootstrap.mkdir()
-    (bootstrap / "sitecustomize.py").write_text(
+    bootstrap_code = (
         "import sys\n"
         "if 'jiuwenswarm.server.worker.main' in getattr(sys, 'orig_argv', []):\n"
         "    from inflight_stream_runtime import configure\n"
-        "    configure()\n", encoding="utf-8",
+        "    configure()\n"
     )
+    if credit_stall:
+        bootstrap_code += ("    from jiuwenswarm.server.ipc import flow_control\n"
+                           "    flow_control._CREDIT_STALL_TIMEOUT = 0.5\n")
+        monkeypatch.setattr(supervisor_module, "_HEARTBEAT_INTERVAL", 0.05)
+    (bootstrap / "sitecustomize.py").write_text(bootstrap_code, encoding="utf-8")
     paths = [str(bootstrap), str(Path(__file__).parent / "fixtures"), str(source)]
     if os.environ.get("PYTHONPATH"):
         paths.append(os.environ["PYTHONPATH"])
@@ -716,6 +723,8 @@ async def test_real_worker_resumes_original_stream_once(
         socket_path=str(ipc_dir / "runtime.pipe"))
     reconnect = asyncio.Event()
     detached = asyncio.Event()
+    consumer_release = asyncio.Event()
+    consumer_paused = asyncio.Event()
     schedule = supervisor._schedule_restart
 
     async def delay_reconnect(reason, *, reason_code="ipc_eof"):
@@ -724,6 +733,16 @@ async def test_real_worker_resumes_original_stream_once(
         return await schedule(reason, reason_code=reason_code)
 
     monkeypatch.setattr(supervisor, "_schedule_restart", delay_reconnect)
+    if credit_stall:
+        handle = supervisor._handle
+
+        async def pause_business_consumer(message, *, received_at=None):
+            if message.get("kind") == KIND_WIRE and (message.get("payload") or {}).get("index") == 5:
+                consumer_paused.set()
+                await consumer_release.wait()
+            await handle(message, received_at=received_at)
+
+        monkeypatch.setattr(supervisor, "_handle", pause_business_consumer)
     if record_churn:
         resume = supervisor._resume_streams
 
@@ -794,14 +813,26 @@ async def test_real_worker_resumes_original_stream_once(
 
             monkeypatch.setattr(original_conn, "send", uncertain_write)
             monkeypatch.setattr(original_conn, "close", broken_close)
-        frame_count = 600 if delayed_resume else 40
+        frame_count = 600 if delayed_resume or credit_stall else 40
         request = AgentRequest(request_id="original", channel_id="web", user_id="owner",
             session_id="inflight-session", req_method=ReqMethod.CHAT_SEND,
             params={"query": "run exactly once", "frames": frame_count}, is_stream=True)
         pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, request, asyncio.Lock()))
         await _until(lambda: sum("index" in frame for frame in gateway.frames) == 5)
         old_generation = supervisor._generation
-        if not uncertain_send:
+        if credit_stall:
+            connection = supervisor._conn
+            (tmp_path / "release-4").touch()
+            await asyncio.wait_for(consumer_paused.wait(), 5)
+            await _until(lambda: (tmp_path / "at-19").exists())
+            (tmp_path / "release-19").touch()
+            await _until(lambda: (tmp_path / "finished").exists())
+            await _until(lambda: connection._reader_error is not None)
+            _received_at, beat = connection.liveness_snapshot()
+            assert beat is not None and beat[0].get("loop_beat_age", 99) < 1.5
+            assert supervisor.worker_pid == pid and not pending.done()
+            consumer_release.set()
+        elif not uncertain_send:
             await supervisor._conn.close()
         await asyncio.wait_for(detached.wait(), 5)
         # This is the bug's externally visible invariant, before any replay.
@@ -832,6 +863,7 @@ async def test_real_worker_resumes_original_stream_once(
         assert not supervisor._pending and not supervisor._routes and not supervisor._streams
     finally:
         reconnect.set()
+        consumer_release.set()
         for index in [4, 19]:
             (tmp_path / f"release-{index}").touch()
         if pending is not None and not pending.done():

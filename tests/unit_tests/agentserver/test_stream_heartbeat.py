@@ -426,6 +426,20 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
                 await asyncio.sleep(0.001)
             since = time.monotonic()
 
+        if case == "disconnected":
+            await worker.send(done)
+            assert await front.recv() == done
+            await worker.close()
+            async with asyncio.timeout(1):
+                while front._reader_error is None:
+                    await asyncio.sleep(0.005)
+            # A known EOF beats cached completion evidence. Starting the probe
+            # before close races a valid result against a future disconnection.
+            result = await front.probe_heartbeat(0.15, correlated=True, request_since=since,
+                                                 generation=generation)
+            assert result.state == "connection_closed" and result.frame is None
+            return
+
         owner = front._loop
         await stream.on_loop(owner, front._write_lock.acquire())
         reader = asyncio.create_task(front.recv())
@@ -447,11 +461,6 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
                 reader = asyncio.create_task(front.recv())
             await worker.send(done)
             assert await asyncio.wait_for(reader, 1) == done
-            if case == "disconnected":
-                await worker.close()
-                async with asyncio.timeout(1):
-                    while front._reader_error is None:
-                        await asyncio.sleep(0.005)
             result = await asyncio.wait_for(probe, 1)
             if case in {"fresh", "legacy_heartbeat_first"}:
                 assert result.state == "business_reply" and result.frame == done
@@ -462,8 +471,6 @@ async def test_backpressured_probe_requires_a_fresh_business_round_trip(case, tr
                         await asyncio.sleep(0.001)
                 again = await front.probe_heartbeat(0.04, correlated=True, request_since=since, generation=generation)
                 assert again.state == "write_timeout"
-            elif case == "disconnected":
-                assert result.state == "connection_closed" and result.frame is None
             else:
                 assert result.state == "write_timeout" and result.frame is None
         finally:

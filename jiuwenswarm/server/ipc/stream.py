@@ -412,6 +412,17 @@ class _BufferedConnection(IpcConnection):
     async def _send_control(self, message: dict[str, Any]) -> None:
         raise NotImplementedError
 
+    async def _wait_for_send_capacity(self, size: int, *, since: float) -> None:
+        try:
+            await self._credits.wait(size, since=since)
+        except TimeoutError as exc:
+            logger.warning("[IPC] business send capacity wait expired; transport=%s reason=%s",
+                           "pipe" if isinstance(self, PipeConnection) else "stream", exc)
+            # Retire only this transport. Replayable Runtime output must follow
+            # the normal detach path rather than fail the accepted execution.
+            await self._close()
+            raise ConnectionError(str(exc)) from None
+
     async def send_with_write_timeout(self, message: dict[str, Any], timeout: float) -> None:
         """Limit native writing after business capacity and the write lock are acquired."""
         issued_at = time.monotonic() if message.get("kind") == KIND_REQUEST else None
@@ -581,9 +592,10 @@ class StreamConnection(_BufferedConnection):
                 initial_hello = self._credits.advertise()
         frame = encode_frame(message)
         control = initial_hello or self._credits.is_control(message)
+        capacity_since = self._loop.time()
         while True:
             if not control:
-                await self._credits.wait(len(frame))
+                await self._wait_for_send_capacity(len(frame), since=capacity_since)
             async with self._locked_write():
                 if not control and not self._credits.reserve(len(frame)):
                     continue
@@ -700,9 +712,10 @@ class PipeConnection(_BufferedConnection):
                 initial_hello = self._credits.advertise()
         frame = encode_frame(message)
         control = initial_hello or self._credits.is_control(message)
+        capacity_since = self._loop.time()
         while True:
             if not control:
-                await self._credits.wait(len(frame))
+                await self._wait_for_send_capacity(len(frame), since=capacity_since)
             async with self._locked_write():
                 if not control and not self._credits.reserve(len(frame)):
                     continue

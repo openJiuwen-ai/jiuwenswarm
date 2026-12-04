@@ -17,6 +17,9 @@ from jiuwenswarm.server.ipc.protocol import IpcError, KIND_DELIVERY_ACK, KIND_HE
 KIND_FLOW = "ipc.flow"
 FLOW_CAPABILITY = "receive-credits-v1"
 _CONTROL_KINDS = frozenset({KIND_FLOW, KIND_HEARTBEAT, KIND_DELIVERY_ACK})
+# Match the existing grace for a stalled business loop; brief overload is not EOF.
+_CREDIT_STALL_TIMEOUT = 180.0
+_CREDIT_WAIT_TIMEOUT = 600.0
 
 
 class ReceiveCredits:
@@ -28,6 +31,7 @@ class ReceiveCredits:
         self._ready = asyncio.Event()
         self._state = "legacy"
         self._closed = False
+        self._last_progress = 0.0
         self._tx_messages = self._tx_bytes = 0
         self._tx_limit_messages = self._tx_limit_bytes = 0
         self._rx_messages = self._rx_bytes = 0
@@ -105,6 +109,8 @@ class ReceiveCredits:
                 raise IpcError("ipc peer granted excess receive credits")
             self._tx_messages += count
             self._tx_bytes += byte_count
+            if count or byte_count:
+                self._last_progress = asyncio.get_running_loop().time()
             self._changed.set()
         else:
             raise IpcError("unexpected ipc receive credit frame")
@@ -124,7 +130,9 @@ class ReceiveCredits:
         if self._closed:
             raise ConnectionError("ipc connection is closed")
 
-    async def wait(self, size: int) -> None:
+    async def wait(self, size: int, *, since: float) -> None:
+        loop = asyncio.get_running_loop()
+        blocked_at = loop.time()
         while True:
             self._check_open()
             if self._state == "legacy":
@@ -133,8 +141,20 @@ class ReceiveCredits:
                 raise IpcError("ipc frame exceeds peer receive window")
             if self._tx_messages > 0 and self._tx_bytes >= size:
                 return
+            now = loop.time()
+            progress_deadline = max(blocked_at, self._last_progress) + _CREDIT_STALL_TIMEOUT
+            budget_deadline = since + _CREDIT_WAIT_TIMEOUT
+            if now >= budget_deadline:
+                raise TimeoutError("ipc business receive capacity wait exceeded its send budget")
+            if now >= progress_deadline:
+                raise TimeoutError("ipc peer stopped consuming business frames")
             self._changed.clear()
-            await self._changed.wait()
+            try:
+                async with asyncio.timeout_at(min(progress_deadline, budget_deadline)):
+                    await self._changed.wait()
+            except TimeoutError:
+                # Recheck close, capacity and progress before committing a timeout.
+                continue
 
     def reserve(self, size: int) -> bool:
         """Recheck under the writer lock, including a concurrent negotiation."""
