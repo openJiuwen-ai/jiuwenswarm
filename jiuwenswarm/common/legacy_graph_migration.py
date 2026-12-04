@@ -23,6 +23,16 @@ _LEGACY_SNAPSHOT_SCHEMA = "JiuwenSwarm-symphony-graph-source-v2"
 _TARGET_RUNTIME_SCHEMA = "symphony.runtime.v1"
 
 
+def is_legacy_skill_graph(payload: dict[str, Any]) -> bool:
+    """Identify a Swarm graph that predates the Core skill inventory."""
+    snapshot = payload.get("source_snapshot")
+    return (
+        payload.get("schema_version") == _LEGACY_GRAPH_SCHEMA
+        and isinstance(snapshot, dict)
+        and snapshot.get("schema_version") == _LEGACY_SNAPSHOT_SCHEMA
+    )
+
+
 def migrate_legacy_graph(config: SymphonyConfig, *, legacy_graph_dir: Path | None = None) -> None:
     """Publish the prior Swarm graph during a workspace upgrade.
 
@@ -100,12 +110,7 @@ def _read_legacy_graph(graph_dir: Path) -> dict[str, Any] | None:
         logger.warning("Cannot read legacy Symphony graph in %s", graph_dir, exc_info=True)
         return None
 
-    snapshot = payload.get("source_snapshot")
-    if (
-        payload.get("schema_version") != _LEGACY_GRAPH_SCHEMA
-        or not isinstance(snapshot, dict)
-        or snapshot.get("schema_version") != _LEGACY_SNAPSHOT_SCHEMA
-    ):
+    if not is_legacy_skill_graph(payload):
         return None
     if not isinstance(payload.get("generated_at"), str) or any(
         not isinstance(payload.get(key), dict) for key in ("config", "lookup")
