@@ -1705,31 +1705,18 @@ def _download_detail(
 def _preferred_download_sources(sources: list[str]) -> list[str]:
     """Try verified domestic mirrors and proxies before foreign origins."""
 
-    if _platform_id().startswith("macos-"):
-        ranked_prefixes = (
-            ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
-            ("https://mirror.nju.edu.cn/", 1),
-            ("https://mirrors.aliyun.com/", 2),
-            ("https://mirrors.cloud.tencent.com/", 3),
-            ("https://mirrors.huaweicloud.com/", 3),
-            ("https://registry.npmmirror.com/", 3),
-            ("https://gh-proxy.org/", 4),
-            ("https://ghfast.top/", 5),
-            ("https://gh-proxy.com/", 6),
-        )
-        default_priority = 7
-    else:
-        ranked_prefixes = (
-            ("https://mirrors.aliyun.com/", 0),
-            ("https://mirror.nju.edu.cn/", 0),
-            ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
-            ("https://mirrors.cloud.tencent.com/", 1),
-            ("https://mirrors.huaweicloud.com/", 1),
-            ("https://registry.npmmirror.com/", 1),
-            ("https://gh-proxy.com/", 2),
-            ("https://ghfast.top/", 2),
-        )
-        default_priority = 3
+    ranked_prefixes = (
+        ("https://mirrors.tuna.tsinghua.edu.cn/", 0),
+        ("https://mirror.nju.edu.cn/", 1),
+        ("https://mirrors.aliyun.com/", 2),
+        ("https://mirrors.cloud.tencent.com/", 3),
+        ("https://mirrors.huaweicloud.com/", 3),
+        ("https://registry.npmmirror.com/", 3),
+        ("https://gh-proxy.org/", 4),
+        ("https://ghfast.top/", 5),
+        ("https://gh-proxy.com/", 6),
+    )
+    default_priority = 7
     indexed = list(enumerate(sources))
 
     def rank(item: tuple[int, str]) -> tuple[int, int]:
@@ -1810,11 +1797,8 @@ def _download_component_artifact(
                 sources.append(source_url)
                 source_timeouts[source_url] = fallback_timeout
     component_id = str(component.get("id") or "")
-    # The verified proxy is materially faster for these large macOS assets.
-    if (
-        _platform_id().startswith("macos-")
-        and component_id in {"ghidra", "jadx"}
-    ):
+    # The verified proxy is materially faster for these large assets.
+    if component_id in {"ghidra", "jadx"}:
         for source in list(sources):
             if source.startswith("https://github.com/"):
                 proxied = f"https://gh-proxy.org/{source}"
