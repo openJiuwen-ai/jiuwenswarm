@@ -159,7 +159,7 @@ interface RawConnectorDetail extends RawConnectorSummary {
   timeout_s?: number;
   dynamic_token_url?: string;
   ssl_verify?: boolean;
-  server_tls_verify?: boolean;
+  server_tls_verify?: boolean | null;
 }
 
 function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
@@ -180,7 +180,7 @@ function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
     timeoutS: raw.timeout_s,
     dynamicTokenUrl: raw.dynamic_token_url,
     sslVerify: raw.ssl_verify,
-    serverTlsVerify: raw.server_tls_verify,
+    serverTlsVerify: raw.server_tls_verify ?? undefined,
   };
 }
 

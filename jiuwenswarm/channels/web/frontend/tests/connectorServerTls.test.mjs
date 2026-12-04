@@ -5,9 +5,10 @@ import { build } from 'esbuild';
 
 test('custom MCP details and registration preserve independent server and token TLS settings', async () => {
   const calls = [];
+  let serverTlsVerify = false;
   globalThis.__tlsWebRequest = async (action, body) => {
     calls.push({ action, body });
-    if (action === 'mcp.show') return { item: { name: 'demo', server_tls_verify: false, ssl_verify: true } };
+    if (action === 'mcp.show') return { item: { name: 'demo', server_tls_verify: serverTlsVerify, ssl_verify: true } };
     return { type: 'registered', name: 'demo' };
   };
   try {
@@ -29,6 +30,8 @@ test('custom MCP details and registration preserve independent server and token 
     const detail = await connectorApi.show('demo');
     assert.equal(detail.serverTlsVerify, false);
     assert.equal(detail.sslVerify, true);
+    serverTlsVerify = null;
+    assert.equal((await connectorApi.show('demo')).serverTlsVerify, undefined);
     const params = { name: 'demo', transport: 'sse', url: 'https://example.test/sse' };
     for (const value of [false, true, null]) {
       await connectorApi.registerCustom({ ...params, serverTlsVerify: value, sslVerify: true });
