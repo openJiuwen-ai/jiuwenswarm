@@ -88,7 +88,7 @@ dependencies = [
     "gitcode-cli==0.12.0",
     "imageio-ffmpeg>=0.5.1,<1",
     # Enterprise / link-mtls / manager-config.
-    "openjiuwen-runtime-foundation==0.1.2b1",
+    "openjiuwen-runtime-foundation==0.1.2b3",
 ]
 
 [project.optional-dependencies]
@@ -257,7 +257,7 @@ override-dependencies = [
     "openjiuwen[codex] @ git+https://gitcode.com/openJiuwen/agent-core.git@a1d7a76b50db382188110d4f4482ce19783ec2bb ; extra == 'codex'",
     "openjiuwen[postgres,zmq] @ git+https://gitcode.com/openJiuwen/agent-core.git@a1d7a76b50db382188110d4f4482ce19783ec2bb ; extra == 'distribute'",
     "openjiuwen-e2a @ git+https://gitcode.com/openJiuwen/agent-protocol.git@15146004031aa4b8328b944491d6c3b8473bcfea#subdirectory=openjiuwen-e2a",
-    "openjiuwen-runtime-foundation==0.1.2b1",
+    "openjiuwen-runtime-foundation==0.1.2b3",
 ]
 
 [tool.uv.sources]
