@@ -17,6 +17,7 @@ from jiuwenswarm.server.ipc import stream
 from jiuwenswarm.server.ipc import flow_control
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
+from jiuwenswarm.server.worker import gateway_bridge as bridge_module
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY, KIND_FLOW
 from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.ipc.protocol import KIND_DELIVERY_ACK, KIND_HEARTBEAT, IpcError, encode_frame
@@ -169,7 +170,10 @@ async def test_full_business_handoff_keeps_control_live_during_main_loop_stall(
 
 
 @pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
-async def test_stream_receipt_burst_is_consumed_without_the_business_loop(transport, tmp_path):
+@pytest.mark.parametrize("ack_delivered", [True, False])
+async def test_stream_receipt_burst_is_consumed_without_the_business_loop(
+    transport, ack_delivered, tmp_path, monkeypatch,
+):
     async with _pair(transport, tmp_path) as (worker, front):
         await _negotiate(worker, front)
         holder = ConnHolder()
@@ -177,6 +181,7 @@ async def test_stream_receipt_burst_is_consumed_without_the_business_loop(transp
         bridge = WorkerGatewayBridge(holder)
         tracking, delivered = begin_delivery_tracking()
         frames = []
+        log_release = threading.Event()
 
         async def collect():
             for _ in range(600):
@@ -190,32 +195,43 @@ async def test_stream_receipt_burst_is_consumed_without_the_business_loop(transp
             assert len(bridge._acks) == 600
             consumed = threading.Event()
 
+            def blocked_log(*_args, **_kwargs):
+                log_release.wait(2)
+
+            for method in ("log", "debug", "info", "warning"):
+                monkeypatch.setattr(bridge_module.logger, method, blocked_log)
+
             async def acknowledge():
                 await asyncio.sleep(0.05)
                 for frame in frames:
                     assert frame["requires_ack"] is False
                     await front.send({"kind": KIND_DELIVERY_ACK, "wire_id": frame["wire_id"],
-                                      "generation": generation, "delivered": True})
+                                      "generation": generation, "delivered": ack_delivered})
                 async with asyncio.timeout(0.6):
                     while bridge._acks:
                         await asyncio.sleep(0.005)
-                assert delivered
+                assert bool(delivered) is ack_delivered
                 assert worker.diagnostics()["receive_pending"] == 0
                 consumed.set()
 
             acknowledging = asyncio.run_coroutine_threadsafe(acknowledge(), front._loop)
             time.sleep(0.8)
             assert consumed.is_set(), "stream ACKs must not wait for the business loop"
+            if hasattr(bridge, "_ack_diagnostics"):
+                assert len(bridge._ack_diagnostics) == (0 if ack_delivered else 128)
+                assert bridge._ack_diagnostics_dropped == (0 if ack_delivered else 472)
+            log_release.set()
             await asyncio.wrap_future(acknowledging)
             assert not bridge._acks
         finally:
+            log_release.set()
             end_delivery_tracking(tracking)
             collecting.cancel()
 
 
 @pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
 @pytest.mark.parametrize("delivered", [True, False])
-async def test_critical_receipt_completes_on_its_future_owner_after_stall(transport, delivered, tmp_path):
+async def test_critical_receipt_completes_on_its_future_owner_after_stall(transport, delivered, tmp_path, monkeypatch):
     async with _pair(transport, tmp_path) as (worker, front):
         await _negotiate(worker, front)
         holder = ConnHolder()
@@ -224,10 +240,17 @@ async def test_critical_receipt_completes_on_its_future_owner_after_stall(transp
         token = begin_request_dispatch("critical")
         tracking, flag = begin_delivery_tracking()
         send = asyncio.create_task(bridge.send('{"request_id":"critical","ok":true}'))
+        log_release = threading.Event()
         try:
             frame = await front.recv()
             assert frame["requires_ack"] is True
             accepted = threading.Event()
+
+            def blocked_log(*_args, **_kwargs):
+                log_release.wait(2)
+
+            for method in ("log", "debug", "info", "warning"):
+                monkeypatch.setattr(bridge_module.logger, method, blocked_log)
 
             async def acknowledge():
                 await asyncio.sleep(0.03)
@@ -246,6 +269,7 @@ async def test_critical_receipt_completes_on_its_future_owner_after_stall(transp
             acknowledging = asyncio.run_coroutine_threadsafe(acknowledge(), front._loop)
             time.sleep(0.4)
             assert accepted.is_set()
+            log_release.set()
             await asyncio.wrap_future(acknowledging)
             if delivered:
                 await send
@@ -253,6 +277,7 @@ async def test_critical_receipt_completes_on_its_future_owner_after_stall(transp
                 with pytest.raises(ConnectionError):
                     await send
         finally:
+            log_release.set()
             send.cancel()
             await asyncio.gather(send, return_exceptions=True)
             end_delivery_tracking(tracking)

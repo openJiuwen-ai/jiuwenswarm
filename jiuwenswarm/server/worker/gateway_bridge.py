@@ -182,7 +182,7 @@ class WorkerGatewayBridge:
         try:
             future.get_loop().call_soon_threadsafe(complete)
         except RuntimeError:
-            logger.debug("[Worker] receipt owner loop already closed")
+            return
 
     def detach(self, generation: int) -> None:
         with self._ack_lock:

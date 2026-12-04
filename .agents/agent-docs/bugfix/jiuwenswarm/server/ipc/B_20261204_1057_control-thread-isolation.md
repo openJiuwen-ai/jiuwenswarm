@@ -251,3 +251,27 @@ Core/Gateway/E2A/foundation 锁定依赖非 editable，未改动本轮依赖锁�
 
 证据位于 `D:\work_space\ipc-control-isolation-20261204\capacity-stall-final-20261204`。
 仍未覆盖鸿蒙真机、原生 Linux/macOS 或真实模型长稳；最新提交远端 CI 单独核对。
+
+## 最新基线与 ACK 诊断适配
+
+本轮再次 rebase 到 develop `f6ed002c2357700f452168671ffb39bd042c598c` 和 releases/0.2.10
+`0b016ce7d7865b0b4a1086c1c03b6409175b495c`。依赖锁与上一轮相同。
+上节的 667/761 项及 26 个安装场景属于旧基线验证；本节记录新基线的独立结果。
+
+develop 新合入的请求投递诊断原本在业务循环消费 ACK 时输出日志；与本 PR 的 I/O 消费组合后，
+需避免同步日志处理器和 ACK 锁重新耦合业务与 I/O。保留这些诊断，以最多 128 条记录、一个待执行通知
+合并提交至业务循环；普通成功流 ACK 不增加通知。溢出只累计诊断丢弃数，不改变投递结果。
+ACK 注册表只在短锁内修改，日志输出均在锁外及业务循环；过期 Future 的 owner loop 关闭时也不在 I/O 写日志。
+release 没有该新增诊断，保持原日志功能，并移除关闭 Future owner 时的 I/O 同步 debug 日志。
+
+扩展成功/失败的普通及 critical ACK 场景，业务循环与同步日志处理器暂停期间仍完成真实 TCP/本机管道消费。
+develop 的投递诊断与 ACK 专项 **20 passed、4 skipped**；release **8 passed、4 skipped**。
+诊断关联及不输出业务正文的上游测试一并通过；失败 ACK 突发验证 128 条上限及丢弃计数。
+
+本分支 20 模块新基线回归 **763 passed、43 skipped、27 deselected**；
+七种真实 Worker 原流恢复 **7 passed**，默认阈值下 60 秒业务停顿两种传输 **2 passed**。
+WHL 非 editable 安装后 **34 个场景通过**：11 个真实 Worker、22 个真实 IPC 和 1 个业务活性判据；
+新增 8 个安装后 ACK/诊断线程场景。父子进程从 site-packages 导入，11 个产品文件与最终源码核对。
+仍验证同 Worker、完整输出、业务只执行一次、601 条 ACK 和进程实际退出；平台/模型限制同上节。
+
+新基线证据：`D:\work_space\ipc-control-isolation-20261204\capacity-stall-rebased-20261204`。
