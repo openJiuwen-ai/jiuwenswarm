@@ -28,23 +28,50 @@ gateway_get_config_dir() {
     fi
 }
 
+# Gateway 配置模板来源，优先级：
+# 1. 显式 GATEWAY_CONFIG_TEMPLATE_FILE（部署机或目标机上的文件），找不到直接报错；
+# 2. 目标机已安装 agent-gateway 包内的 resources/config.agentos.yaml，
+#    Gateway 配置项以 agent-gateway 仓为准，新增键不需要再改部署模板；
+# 3. 随部署脚本提供的模板（兜底，可能缺少 agent-gateway 新增的键）。
 gateway_get_template_file() {
     local host="$1"
-    local template="${DEPLOY_VARS["GATEWAY_CONFIG_TEMPLATE_FILE"]:-${GATEWAY_CONFIG_TEMPLATE_FILE}}"
+    local explicit="${DEPLOY_VARS["GATEWAY_CONFIG_TEMPLATE_FILE"]:-${GATEWAY_CONFIG_TEMPLATE_FILE:-}}"
+    local py="python${DEPLOY_VARS["PYTHON_VERSION"]:-3.11}"
+    local path status=0
 
-    if [ -f "${template}" ]; then
-        echo "${template}"
+    if [ -n "${explicit}" ]; then
+        if [ -f "${explicit}" ]; then
+            echo "${explicit}"
+            return 0
+        fi
+        exec_on_host "${host}" "test -f '${explicit}'" >/dev/null 2>&1 || status=$?
+        case "${status}" in
+            0) printf '%s\n' "${explicit}" ;;
+            1) echo "Gateway template not found on ${host}: ${explicit}" >&2 ;;
+            *) echo "Failed to check Gateway template on ${host} (exit ${status}): ${explicit}" >&2 ;;
+        esac
+        return "${status}"
+    fi
+
+    # 诊断信息必须走 stderr：本函数在 $(...) 中调用，stdout 只允许输出路径。
+    path=$(exec_on_host "${host}" \
+        "${py} -c 'import agent_gateway, pathlib, sys; p = pathlib.Path(agent_gateway.__file__).resolve().parent / \"resources\" / \"config.agentos.yaml\"; print(p); sys.exit(0 if p.is_file() else 1)'" \
+        2>/dev/null | tr -d '\r' | tail -n 1) || true
+    # python 只在模板文件存在时输出路径并返回 0；路径可能在目标机上，
+    # 本地不校验存在性，由 gateway_gen_config 统一拉回本地渲染。
+    if [ -n "${path}" ]; then
+        echo "${path}"
         return 0
     fi
 
-    local status=0
-    exec_on_host "${host}" "test -f '${template}'" >/dev/null 2>&1 || status=$?
-    case "${status}" in
-        0) printf '%s\n' "${template}" ;;
-        1) echo "Gateway template not found on ${host}: ${template}" >&2 ;;
-        *) echo "Failed to check Gateway template on ${host} (exit ${status}): ${template}" >&2 ;;
-    esac
-    return "${status}"
+    if [ -f "${GATEWAY_CONFIG_TEMPLATE_FALLBACK}" ]; then
+        warning "agent-gateway package template not found on ${host}; falling back to ${GATEWAY_CONFIG_TEMPLATE_FALLBACK} (keys added in agent-gateway may be missing)"
+        echo "${GATEWAY_CONFIG_TEMPLATE_FALLBACK}"
+        return 0
+    fi
+
+    echo "AgentOS Gateway template not found on ${host}. Install agent-gateway or set GATEWAY_CONFIG_TEMPLATE_FILE." >&2
+    return 1
 }
 
 # ADX 部署固定使用 /root；若目标机 JIUWENSWARM_HOME（或 $HOME）不是 /root 则提示，
