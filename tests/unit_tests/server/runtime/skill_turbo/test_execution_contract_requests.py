@@ -327,8 +327,10 @@ async def test_delivery_survives_independent_tool_calls_and_session_reload(
     finally:
         sender.clear_sent_files_for_session(sid)
 
+
+@pytest.mark.parametrize('large_receipt', [False, True])
 async def test_flash_batch_delivery_closes_todo_without_repeating_stages_or_send(
-        batch_fixture, queued_flash, monkeypatch):
+        batch_fixture, queued_flash, monkeypatch, large_receipt):
     from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
     from jiuwenswarm.server.runtime.session import session_history
     from jiuwenswarm.common import file_transfer_config
@@ -359,6 +361,17 @@ async def test_flash_batch_delivery_closes_todo_without_repeating_stages_or_send
         assert '成功发送' in sent
 
     batch_fixture.control['generate'] = {'wait': deliver}
+    if large_receipt:
+        facts = {'generate_fact': 'generate-ready', 'delivery_status': 'partial',
+            'page_errors': [{'page': page, 'error': '页面降级说明' * 100} for page in range(5)],
+            'handover': {'notes': '交付质量说明' * 400}, 'summary': '已交付，部分页面降级。' * 200}
+        assert all(len(json.dumps(facts[key], ensure_ascii=False).encode('utf-8')) > 2048
+                   for key in ('page_errors', 'handover', 'summary'))
+        batch_fixture.specs[-1]['outputs']['facts'] = list(facts)
+        batch_fixture.specs[-1]['outputs']['postconditions'] = [
+            {'kind': 'fact', 'key': key} for key in facts]
+        batch_fixture.save()
+        batch_fixture.control['generate']['result'] = {'facts': facts}
     try:
         result, _ = await queued_flash.invoke('skill_acceleration_exec', {
             'query': 'Make final file', 'skill': 'demo-craft',
@@ -367,6 +380,10 @@ async def test_flash_batch_delivery_closes_todo_without_repeating_stages_or_send
         assert [item['accelerator'] for item in result['results']] == ['prep', 'outline', 'generate']
         assert result['task_progress']['task_complete'], result['task_progress']
         assert result['next_action'] is None
+        if large_receipt:
+            assert {key: result['facts'][key] for key in facts} == facts
+            assert all(result['facts_provenance'][key]['verified'] for key in facts)
+            assert not any(warning['code'] == 'fact_invalid' for warning in result['warnings'])
         _, msg = await queued_flash.invoke('todo', {'action': 'modify', 'modify_action': 'update',
             'todos': [{'id': 'root', 'status': 'completed'}]})
         assert 'TASK_INCOMPLETE' not in msg.content
