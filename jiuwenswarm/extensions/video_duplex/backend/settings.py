@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from jiuwenswarm.common.utils import get_env_file
+from jiuwenswarm.common.realtime_model_defaults import REALTIME_FIELD_DEFAULTS as FIELD_DEFAULTS
 from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
 
@@ -23,14 +24,7 @@ SETTING_ENV_KEYS = {
     "doubao_api_key": "DOUBAO_REALTIME_API_KEY",
     "reply_language": "VIDEO_DUPLEX_REPLY_LANGUAGE",
 }
-FIELD_DEFAULTS = {
-    "qwen_omni_realtime_url": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
-    "qwen_omni_model": "qwen3.5-omni-flash-realtime",
-    "qwen_omni_voice": "Tina",
-    "doubao_realtime_url": "wss://openspeech.bytedance.com/api/v3/realtime",
-    "doubao_model": "1.3.0.0",  # NOSONAR: Seed model version identifier, not an IP address.
-    "doubao_voice": "zh_female_vv_jupiter_bigtts",
-}
+
 SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {

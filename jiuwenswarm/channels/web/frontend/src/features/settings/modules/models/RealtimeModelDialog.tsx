@@ -12,9 +12,13 @@ export function RealtimeModelDialog({ initialConnection, metadata, displayName, 
   onDraftChange: (connection: MultimodalConnection) => void; onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const initialText = (key: keyof MultimodalConnection, fallback: string) =>
+    typeof initialConnection[key] === 'string' ? initialConnection[key] as string : fallback;
   const form = useForm<MultimodalConnection>({ initialValues: {
-    provider: 'qwen_omni', protocol: 'realtime', api_base: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime',
-    model_name: 'qwen3.5-omni-flash-realtime', api_key: '', voice: 'Tina', ...initialConnection,
+    provider: initialText('provider', 'qwen_omni'), protocol: 'realtime',
+    api_base: initialText('api_base', 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime'),
+    model_name: initialText('model_name', 'qwen3.5-omni-flash-realtime'),
+    api_key: initialText('api_key', ''), voice: initialText('voice', 'Tina'),
   } });
   useFormState(form);
   const connection = form.getValues();

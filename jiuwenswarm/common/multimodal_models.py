@@ -75,7 +75,8 @@ def validate_model(model: Any) -> dict[str, Any]:
     if not _valid_capabilities(caps, purpose):
         invalid("capabilities")
     else:
-        result["capabilities"] = [tool for tool in (("realtime", "realtime_vision") if purpose == "realtime" else CAPABILITIES) if tool in caps]
+        allowed_caps = ("realtime", "realtime_vision") if purpose == "realtime" else CAPABILITIES
+        result["capabilities"] = [tool for tool in allowed_caps if tool in caps]
     connection = result.get("connection")
     if not isinstance(connection, dict):
         invalid("connection")
@@ -98,7 +99,9 @@ def validate_model(model: Any) -> dict[str, Any]:
         optional = optional_credentials and field in ("api_key", "model_name")
         if _length(value) > maximum or (not optional and not value):
             invalid(f"connection.{field}")
-        elif field == "api_base" and not re.match(r"^wss?://" if purpose == "realtime" else r"^https?://", value, re.IGNORECASE):
+        elif field == "api_base" and not re.match(
+            r"^wss?://" if purpose == "realtime" else r"^https?://", value, re.IGNORECASE,
+        ):
             invalid("connection.api_base")
         else:
             connection[field] = value
@@ -237,7 +240,10 @@ def transition(state: dict, operation: str, params: dict) -> tuple[dict, dict]:
         if mode == "create" and old is not None and old != model:
             raise MultimodalError("MM_MODEL_ID_CONFLICT", {"model_id": model_id})
         affected = [tool for tool in references(state, model_id) if tool not in model["capabilities"]]
-        added = [tool for tool in CAPABILITIES if tool in model["capabilities"] and (old is None or tool not in old["capabilities"])]
+        added = [
+            tool for tool in CAPABILITIES
+            if tool in model["capabilities"] and (old is None or tool not in old["capabilities"])
+        ]
         activation_tools = [tool for tool in added if not tools[tool]["enabled"]]
         _confirm(params, affected, activation_tools)
         if old is None:

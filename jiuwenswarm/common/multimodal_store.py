@@ -4,6 +4,7 @@
 from copy import deepcopy
 from io import StringIO
 import os
+import logging
 import re
 from pathlib import Path
 
@@ -20,6 +21,9 @@ from jiuwenswarm.common.multimodal_projection import (
 )
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.realtime_model_defaults import REALTIME_FIELD_DEFAULTS
+
+logger = logging.getLogger(__name__)
 
 
 def _credentials(value, *, encrypt: bool, secret: bool = False, environment_references: bool = False):
@@ -123,7 +127,16 @@ class MultimodalStore:
         path = get_config_file()
         with config_write_lock(config_path=path):
             raw, state = self._load(path, migrate=True)
-            updates = self._import_realtime_models(path, state)
+            imported = deepcopy(state)
+            try:
+                updates = self._import_realtime_models(path, imported)
+            except Exception as exc:
+                # Optional legacy data must not prevent the authoritative catalogue from loading.
+                # Retain the marker as unset so a repaired legacy connection can be retried.
+                logger.warning("Legacy realtime model import skipped (%s)", type(exc).__name__)
+                updates = {}
+            else:
+                state = imported
             self._commit(path, raw, state, updates)
 
     @staticmethod
@@ -133,10 +146,6 @@ class MultimodalStore:
             return {}
         from uuid import uuid4
 
-        try:
-            from jiuwenswarm.extensions.video_duplex.backend.settings import FIELD_DEFAULTS
-        except ModuleNotFoundError:
-            return {}
         env = {**os.environ, **{key: value for key, value in dotenv_values(path.with_name(".env")).items()
                                if value is not None}}
         env = _credentials({key: value for key, value in env.items()
@@ -154,9 +163,9 @@ class MultimodalStore:
             model_id = f"mm_{uuid4()}"
             connection = {
                 "provider": provider, "protocol": "realtime", "api_key": key,
-                "api_base": env.get(url_key) or FIELD_DEFAULTS[field + "_realtime_url"],
-                "model_name": env.get(model_key) or FIELD_DEFAULTS[field + "_model"],
-                "voice": env.get(prefix + "_VOICE") or FIELD_DEFAULTS[field + "_voice"],
+                "api_base": env.get(url_key) or REALTIME_FIELD_DEFAULTS[field + "_realtime_url"],
+                "model_name": env.get(model_key) or REALTIME_FIELD_DEFAULTS[field + "_model"],
+                "voice": env.get(prefix + "_VOICE") or REALTIME_FIELD_DEFAULTS[field + "_voice"],
             }
             state["models"].append({"model_id": model_id, "display_name": connection["model_name"],
                                     "purpose": "realtime", "capabilities": [], "connection": connection})

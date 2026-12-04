@@ -615,3 +615,22 @@ for (const language of ['zh', 'en']) {
     });
   }
 }
+
+
+for (const value of [undefined, null, 123]) {
+  test(`realtime normalizes malformed connection fields before rendering (${value})`, async (t) => {
+    const state = await mountDialog(t, 'realtime', 'zh', { connection: {
+      provider: 'qwen_omni', protocol: 'realtime', api_base: value, api_key: value, model_name: value, voice: value,
+    } });
+    const button = get('settings-realtime-model-dialog-save-btn');
+    assert.equal(button.disabled, true);
+    assert.equal(fieldNode('api_key').querySelector('input').value, '');
+    assert.match(fieldNode('api_base').querySelector('input').value, /^wss:/);
+    await inputField('api_key', 'repaired-key');
+    await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true })));
+    await act(async () => button.click());
+    assert.equal(state.writes.length, 1);
+    assert.equal(state.writes[0].model.connection.api_key, 'repaired-key');
+    assert.equal(state.closed(), 1);
+  });
+}

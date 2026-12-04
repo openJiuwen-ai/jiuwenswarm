@@ -14,6 +14,7 @@ from typing import Any
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.utils import append_jsonl_log, get_user_workspace_dir
 from jiuwenswarm.extensions.video_duplex.backend.error_details import duplex_failure
+from jiuwenswarm.common.multimodal_models import MultimodalError
 from jiuwenswarm.extensions.video_duplex.backend import (
     settings,
     video_search,
@@ -182,12 +183,13 @@ def register_video_live_handler(
             )
             return
         context_payload = {"context_restore": restored} if restored else {}
-        provider = settings.realtime_provider()
         try:
+            provider = settings.realtime_provider()
+            image_input_enabled = settings.image_input_enabled()
             adapter = get_provider(provider)
             config = adapter.connection_settings()
             url, model, voice = adapter.PROXY_PATH, config["model"], config["voice"]
-        except ValueError as exc:
+        except (ValueError, KeyError, MultimodalError) as exc:
             await channel.send_response(
                 ws,
                 req_id,
@@ -208,7 +210,7 @@ def register_video_live_handler(
                 "voice": voice,
                 "tools": tools,
                 "reply_language": settings.reply_language(),
-                "image_input_enabled": settings.image_input_enabled(),
+                "image_input_enabled": image_input_enabled,
                 **context_payload,
             },
         )
