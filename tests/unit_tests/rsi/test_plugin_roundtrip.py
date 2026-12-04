@@ -115,7 +115,8 @@ async def test_optimized_plugin_can_be_installed_and_restored_in_fresh_agent(tmp
         written_files=[action.target_path],
     )
     spec = _load_harness_plugin(work)
-    assert spec.prompt_sections[0].content["en"] == "Verify the result before reporting completion."
+    # A monolingual section fills a single language slot; which one is core's call.
+    assert "Verify the result before reporting completion." in spec.prompt_sections[0].content.values()
     published = run / "published" / "coding-guard"
     shutil.copytree(work, published)
     refs = run / "published" / "harness_refs.yaml"
