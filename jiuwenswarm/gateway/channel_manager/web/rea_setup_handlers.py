@@ -283,6 +283,17 @@ def _transition_steps(
                 step["finished_at"] = now
     for step in steps:
         if step is not target and step.get("status") == "running":
+            step_id_str = str(step.get("id") or "")
+            # Enhanced installs run components in parallel; component-level
+            # progress callbacks must not close out another component's running
+            # step. Job-level stages (empty component_id) still close every
+            # leftover running step.
+            if (
+                component_id
+                and step_id_str.startswith("component_")
+                and not step_id_str.startswith(f"component_{component_id}_")
+            ):
+                continue
             step["status"] = "succeeded"
             step["finished_at"] = now
     if target is not None:
