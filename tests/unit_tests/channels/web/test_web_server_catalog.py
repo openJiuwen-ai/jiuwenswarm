@@ -161,12 +161,13 @@ async def test_agent_catalog_checks_live_admission_and_resource_scope():
 
 
 @pytest.mark.asyncio
-async def test_agent_catalog_requires_configured_agent_template():
+async def test_agent_catalog_shows_context_without_agent_template():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)
     user = User("Alice", {"A": "Organization A"})
     config_id = "00000000-0000-0000-0000-000000000002"
     runtime_id = "00000000-0000-0000-0000-000000000001"
+    expected_id = "0000000000000000000007n42DGM5Tflk9n8mt7FhcA"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
@@ -178,7 +179,8 @@ async def test_agent_catalog_requires_configured_agent_template():
                 "login_policy": "allow", "enabled": True,
             }])
             await db.execute(insert(catalog.agents), [{
-                "jiuwenclaw_id": "X", "resource_id": "bot", "ref_template_id": config_id,
+                "jiuwenclaw_id": "X", "resource_id": "bot",
+                "resource_name": "Resource bot", "ref_template_id": config_id,
                 "enabled": True,
             }])
             await db.execute(insert(catalog.service_resources), [{
@@ -190,8 +192,17 @@ async def test_agent_catalog_requires_configured_agent_template():
             }])
 
         async with engine.connect() as db:
-            # No configured Agent template: hidden, but still counted as matched.
-            assert await catalog.contexts(db, user) == ([], 1)
+            # No configured Agent template: still exposed, named by resource.
+            contexts, matched = await catalog.contexts(db, user)
+            assert matched == 1
+            assert contexts == [{
+                "bot_id": "bot", "group_id": "A", "user_id": "Alice",
+                "jiuwenclaw_id": "X", "runtime_template_id": runtime_id,
+                "agent_template_id": config_id, "agent_name": "Resource bot",
+                "agent_id": expected_id,
+                "allow_local_skill_upload": False,
+                "group_name": "Organization A", "jiuwenclaw_name": "Cluster X",
+            }]
 
         async with engine.begin() as db:
             await db.execute(insert(catalog.agent_definitions), [{
@@ -201,7 +212,8 @@ async def test_agent_catalog_requires_configured_agent_template():
 
         async with engine.connect() as db:
             # First-fit resolves the highest-priority scope (rt-a), not rt-b.
-            assert await catalog.contexts(db, user) == ([], 1)
+            contexts, _ = await catalog.contexts(db, user)
+            assert contexts[0]["agent_name"] == "Resource bot"
 
         async with engine.begin() as db:
             await db.execute(insert(catalog.agent_definitions), [{
@@ -216,7 +228,7 @@ async def test_agent_catalog_requires_configured_agent_template():
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
                 "jiuwenclaw_id": "X", "runtime_template_id": runtime_id,
                 "agent_template_id": config_id, "agent_name": "Configured",
-                "agent_id": "0000000000000000000007n42DGM5Tflk9n8mt7FhcA",
+                "agent_id": expected_id,
                 "allow_local_skill_upload": False,
                 "allow_custom_connector": False,
                 "group_name": "Organization A", "jiuwenclaw_name": "Cluster X",

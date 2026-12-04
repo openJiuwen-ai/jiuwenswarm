@@ -205,25 +205,6 @@ test('no authorized context shows the original grant hint', async () => {
   );
 });
 
-test('missing agent templates shows the add-template hint', async () => {
-  await render(
-    (url) => (url.endsWith('/agent-contexts')
-      ? [200, { code: 200, data: { contexts: [], empty_reason: 'no_agent_template' } }]
-      : success(url)),
-    () => {
-      assert.equal(document.querySelector('[data-testid="probe"]'), null);
-      assert.match(
-        document.querySelector('[data-testid="enterprise-entry-status"]').textContent,
-        /add Agent Templates/i,
-      );
-      assert.match(
-        document.querySelector('[data-testid="enterprise-entry-title"]').textContent,
-        /^No Agent$/i,
-      );
-    },
-  );
-});
-
 test('personal edition renders without Identity or Manager calls', async () => {
   await render(
     () => {
