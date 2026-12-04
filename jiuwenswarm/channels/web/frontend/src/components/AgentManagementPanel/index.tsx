@@ -960,7 +960,7 @@ export function AgentManagementPanel({
 
   const handleInstall = async (
     id: string,
-    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; onError?: (message: string) => void } = {},
+    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; suppressSuccessToast?: boolean; onError?: (message: string) => void } = {},
   ): Promise<InstallOutcome> => {
     markBusy(id);
     setActionNotice(null);
@@ -978,6 +978,13 @@ export function AgentManagementPanel({
         await loadCatalog({ includeTeamCompatibility: true });
       } else {
         await refreshAfterAction(id);
+      }
+      // 安装成功反馈：右上角浅绿底成功 toast（与创建/删除成功提示同一风格）。
+      // 创建/导入流程传入 suppressSuccessToast，避免与「已创建/已导入」提示重复；
+      // failed/uncertain 走错误反馈，queued 为挂起状态，均不弹成功提示。
+      if (!options.suppressSuccessToast) {
+        const installedAgent = catalogRef.current.find(item => item.id === id);
+        showActionSuccess(t('agentManagement.states.installSuccess', { name: installedAgent?.displayName ?? id }));
       }
       return 'installed';
     } catch (error) {
@@ -1229,7 +1236,7 @@ export function AgentManagementPanel({
         }
         const id = draft.id || deriveAgentId(draft.name);
         await client.createAgent({ ...draft, id });
-        installOutcome = await handleInstall(id);
+        installOutcome = await handleInstall(id, { suppressSuccessToast: true });
       }
       await loadCatalog();
       setEditingId(null);
@@ -1356,6 +1363,7 @@ export function AgentManagementPanel({
       } else {
         const outcome = await handleInstall(result.id, {
           suppressInlineError: true,
+          suppressSuccessToast: true,
           onError: (message) => { installErrorMessage = message; },
         });
         installFailed = outcome === 'failed';

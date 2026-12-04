@@ -696,7 +696,7 @@ test('group card actions keep uninstall in the detail page and install created g
     panelSource,
     /importAssetFromPath\(path, kind === 'group' \? 'agent_group' : 'agent_template'\)[\s\S]*groupClient\.installGroup\(result\.id\)/,
   );
-  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id\)/);
+  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id, \{ suppressSuccessToast: true \}\)/);
   assert.match(
     panelSource,
     /importAssetFromPath\(path, kind === 'group'[\s\S]*handleInstall\(result\.id, \{\s*suppressInlineError: true,/,
@@ -709,6 +709,26 @@ test('group card actions keep uninstall in the detail page and install created g
     panelSource,
     /const issueKey = assetIssueKeyForKind\(error, kind\);[\s\S]*formatActionError\(error, t\(kind === 'group'/,
   );
+});
+
+test('install success surfaces a top-right global toast and create/import do not double-toast (#7788)', () => {
+  // The installed branch surfaces the shared top-right success toast with the
+  // user-facing display name, using the same light-green surface.
+  assert.match(
+    panelSource,
+    /if \(!options\.suppressSuccessToast\) \{\s*const installedAgent = catalogRef\.current\.find\(item => item\.id === id\);\s*showActionSuccess\(t\('agentManagement\.states\.installSuccess', \{ name: installedAgent\?\.displayName \?\? id \}\)\);/,
+  );
+  // Create and import flows suppress the install toast to avoid double feedback.
+  assert.match(panelSource, /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/);
+  assert.match(panelSource, /suppressInlineError: true,\s*suppressSuccessToast: true,/);
+  // Direct install entry points (card onInstall and detail onInstallAgent) do
+  // not suppress, so they surface the toast.
+  assert.match(panelSource, /onInstall=\{handleInstall\}/);
+  assert.match(panelSource, /onInstallAgent=\{\(id\) => \{ void handleInstall\(id, \{ includeTeamCompatibility: true \}\); \}\}/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.installSuccess, /\{\{name\}\}/);
+  }
 });
 
 test('delete expert success surfaces a top-right global toast (#7061)', () => {
@@ -756,7 +776,7 @@ test('manual expert create success surfaces a top-right global toast (#7061)', (
   // instead of a greedy span across the whole try block.
   assert.match(
     panelSource,
-    /installOutcome = await handleInstall\(id\);/,
+    /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/,
   );
   assert.match(
     panelSource,

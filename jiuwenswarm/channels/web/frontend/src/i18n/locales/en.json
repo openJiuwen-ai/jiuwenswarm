@@ -5044,6 +5044,7 @@
       "duplicateName": "An Expert with this name already exists. Choose a different name and try again.",
       "deleteSuccess": "Expert \"{{name}}\" was deleted.",
       "createSuccess": "Expert \"{{name}}\" was created.",
+      "installSuccess": "Expert \"{{name}}\" was installed.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
       "agentDefinitionUnavailable": "This Expert definition is incomplete and cannot be used right now.",
       "skillUnavailable": "A selected skill is no longer available. Refresh the skill list and try again.",
