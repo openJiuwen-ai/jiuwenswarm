@@ -1906,6 +1906,17 @@ def test_member_goal_remains_yaml_only_and_leader_cli_is_rejected() -> None:
         load_team_spec_dict(config_base=config)
 
 
+def test_blank_leader_cli_agent_keeps_a_native_leader_goal() -> None:
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["modes"]["team"]["demo_team"].update({
+        "dispatch_mode": "scheduled",
+        "leader": {"goal": {}, "cli_agent": "  "},
+    })
+    loaded = load_team_spec_dict(config_base=config)
+    assert loaded["leader"]["cli_agent"] is None
+    assert loaded["leader"]["goal"] is not None
+
+
 @pytest.mark.parametrize(("raw", "expected"), [(" claude ", "claude"), ("", None), (None, None)])
 def test_leader_cli_agent_reaches_the_team_spec(raw: str | None, expected: str | None) -> None:
     from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
