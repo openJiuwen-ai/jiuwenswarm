@@ -1372,14 +1372,10 @@ class RuntimeSupervisor:
                 attributes=self._worker_attrs(),
             )
         self._start_side_tasks()
-        retained = {dispatch_id for dispatch_id, stream in self._streams.items()
-                    if stream.worker is not None and stream.worker[0] == self._worker_instance
-                    and dispatch_id in self._pending and not self._pending[dispatch_id].done()}
-        retained.update(dispatch_id for dispatch_id, instance in self._completion_acks.items()
-                        if instance == self._worker_instance)
         if self._worker_instance is not None:
             await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
-                             "worker_instance": self._worker_instance, "dispatch_ids": sorted(retained)})
+                             "worker_instance": self._worker_instance,
+                             "dispatch_ids": sorted(self._retained_dispatch_ids())})
         if self._gateway_ws is not None:
             await conn.send({"kind": KIND_GATEWAY_ATTACH})
         if self._streams or self._completion_acks:
@@ -1388,6 +1384,20 @@ class RuntimeSupervisor:
             self._side_tasks.append(asyncio.create_task(
                 self._resume_streams_connected(conn), name="runtime-stream-resubscribe",
             ))
+
+    def _retained_dispatch_ids(self) -> set[str]:
+        """Collect live streams and unconfirmed receipts belonging to this Worker."""
+        retained: set[str] = set()
+        for dispatch_id, stream in self._streams.items():
+            if stream.worker is None or stream.worker[0] != self._worker_instance:
+                continue
+            if dispatch_id not in self._pending or self._pending[dispatch_id].done():
+                continue
+            retained.add(dispatch_id)
+        for dispatch_id, instance in self._completion_acks.items():
+            if instance == self._worker_instance:
+                retained.add(dispatch_id)
+        return retained
 
     async def _resume_streams_connected(self, conn: IpcConnection) -> None:
         try:
@@ -1716,8 +1726,8 @@ class RuntimeSupervisor:
                 return
             dispatch_id = str(message.get("dispatch_id") or "")
             pending = self._pending.get(dispatch_id)
-            if (message.get("completion_ack_required") is True and dispatch_id
-                    and (pending is None or pending.done())):
+            retained_completion = message.get("completion_ack_required") is True and bool(dispatch_id)
+            if retained_completion and (pending is None or pending.done()):
                 # This request has already terminated at the Front. Its journal
                 # release must not wait behind unrelated Gateway output.
                 self._queue_completion_release(message)
@@ -1732,8 +1742,9 @@ class RuntimeSupervisor:
             return
         if kind == KIND_REQUEST_DONE_ACK:
             dispatch_id = str(message.get("dispatch_id") or "")
-            if (self._accepts_peer_generation(message) and message.get("acknowledged") is True
-                    and message.get("worker_instance") == self._worker_instance
+            if not self._accepts_peer_generation(message) or message.get("acknowledged") is not True:
+                return
+            if (message.get("worker_instance") == self._worker_instance
                     and self._completion_acks.get(dispatch_id) == self._worker_instance):
                 self._completion_acks.pop(dispatch_id, None)
             return
@@ -1870,10 +1881,11 @@ class RuntimeSupervisor:
     def _remember_completion_ack(self, message: dict[str, Any]) -> bool:
         dispatch_id = message.get("dispatch_id")
         instance = message.get("worker_instance")
-        if (message.get("completion_ack_required") is not True
-                or not isinstance(dispatch_id, str) or not dispatch_id
-                or not isinstance(instance, str) or not instance or instance != self._worker_instance
-                or not self._accepts_peer_generation(message)):
+        if message.get("completion_ack_required") is not True or not self._accepts_peer_generation(message):
+            return False
+        if not isinstance(dispatch_id, str) or not dispatch_id:
+            return False
+        if not isinstance(instance, str) or not instance or instance != self._worker_instance:
             return False
         # A receipt permits journal reclamation only after preceding wire frames
         # have been consumed or their request has terminally failed at the Front.
@@ -2414,8 +2426,9 @@ class RuntimeSupervisor:
             try:
                 await connection.send_heartbeats(_HEARTBEAT_INTERVAL)
             except (OSError, RuntimeError, IpcError) as exc:
-                if (not self._stopping and not self._closing and not self._terminating
-                        and generation == self._generation):
+                if generation != self._generation:
+                    return
+                if not self._stopping and not self._closing and not self._terminating:
                     logger.warning("[Supervisor] IPC heartbeat sender stopped: %s: %s", type(exc).__name__, exc)
             return
         while not self._stopping and generation == self._generation:
