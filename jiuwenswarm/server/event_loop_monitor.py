@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import gc
+import json
 import logging
 import os
 import queue
@@ -14,6 +16,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,16 @@ _MEM_TREND_INTERVAL_S = float(
 _MEM_WARN_PCT = float(
     os.environ.get("JIUWENSWARM_MEM_WARN_PCT", "0.85")
 )
+#: 主循环 watchdog 阈值（秒）：心跳超过该时长未更新即视为停摆，
+#: dump 现场后退出进程，由宿主重启 sidecar。<=0 关闭。
+#:
+#: 默认 120s：覆盖本次事故 231s 的永久停摆，又高于 118s 的启动/长工具
+#: 窗口，避免把正常长任务误杀。需要更快止血时用 env 调小。
+_WATCHDOG_THRESHOLD_S = max(
+    0.0, float(os.environ.get("JIUWENSWARM_LOOP_WATCHDOG_SECONDS", "120.0"))
+)
+#: watchdog 触发时的退出码（sysexits EX_SOFTWARE），便于日志侧区分自杀重启。
+_WATCHDOG_EXIT_CODE = 70
 
 #: 进程内只挂载一次的标志
 _installed = False
@@ -68,6 +81,9 @@ _stop_sampler = threading.Event()
 _events: "queue.SimpleQueue[tuple[float, float]]" = queue.SimpleQueue()
 #: 环形缓冲：（monotonic 时刻, 主线程栈签名）
 _ring: deque[tuple[float, str]] = deque(maxlen=_RING_SIZE)
+#: 最近一次心跳的 monotonic 时刻；None 表示尚未起跳或监控已停止。
+#: 心跳协程每拍更新，watchdog 在采样线程里读它判断主循环是否停摆。
+_last_heartbeat: float | None = None
 
 # ---------------------------------------------------------------------------
 # 停摆告警上报回调
@@ -216,6 +232,98 @@ def _mem_stats() -> tuple[float, float]:
         return 0.0, 0.0
 
 
+def _logs_dir() -> Path:
+    """日志目录（延迟导入，避免模块加载期拉起 common.utils 的初始化）。"""
+    from jiuwenswarm.common.utils import get_logs_dir
+
+    return get_logs_dir()
+
+
+def _stall_exceeded(
+    now: float,
+    last_beat: float | None,
+    threshold: float,
+) -> bool:
+    """距上次心跳是否已超过 watchdog 阈值。
+
+    纯判断，方便单测：``threshold <= 0`` 关闭；心跳尚未起跳（None）时
+    不判死，避免启动阶段误杀。
+    """
+    if threshold <= 0 or last_beat is None:
+        return False
+    return now - last_beat >= threshold
+
+
+def _dump_loop_stall(gap: float) -> None:
+    """把停摆现场落盘：结构化 jsonl + 全线程栈。
+
+    只在 watchdog 线程调用。此时主线程可能正持有 logging 锁，因此这里
+    不经过 logging，直接写文件并 fsync，保证退出前现场已落盘。
+    """
+    try:
+        logs_dir = _logs_dir()
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        main_id = threading.main_thread().ident
+        frames = _all_thread_frames()
+        frame = frames.get(main_id) if main_id is not None else None
+        stack = _format_full_stack(frame) if frame is not None else ""
+        rss_mb, _total_mb = _mem_stats()
+        record = {
+            "event": "loop_stall_watchdog",
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "pid": os.getpid(),
+            "gap_s": round(gap, 3),
+            "threshold_s": round(_WATCHDOG_THRESHOLD_S, 3),
+            "rss_mb": round(rss_mb, 1),
+            "main_thread_stack": stack,
+        }
+        with open(logs_dir / "loop_stall.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        with open(logs_dir / "agentserver_fault.log", "a", encoding="utf-8") as fh:
+            fh.write(
+                f"\n===== loop watchdog: gap={gap:.1f}s "
+                f"threshold={_WATCHDOG_THRESHOLD_S:.1f}s pid={os.getpid()} =====\n"
+            )
+            fh.flush()
+            faulthandler.dump_traceback(file=fh, all_threads=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:  # noqa: BLE001  # 取证失败不能阻止退出
+        # 不能走 logging：主线程可能正持有 logging 锁。
+        pass  # noqa: S110
+
+
+def _watchdog_exit(code: int) -> None:
+    os._exit(code)
+
+
+def _watchdog_check(
+    now: float,
+    *,
+    dump_fn: Callable[[float], None] | None = None,
+    exit_fn: Callable[[int], None] | None = None,
+) -> bool:
+    """采样线程每拍调用：心跳超时则落盘并退出进程。
+
+    返回是否触发，便于单测注入 dump/exit；生产路径不会返回 True
+    （exit_fn 默认 os._exit）。
+    """
+    last_beat = _last_heartbeat
+    if last_beat is None or not _stall_exceeded(
+        now, last_beat, _WATCHDOG_THRESHOLD_S
+    ):
+        return False
+    gap = now - last_beat
+    try:
+        (dump_fn or _dump_loop_stall)(gap)
+    except Exception:  # noqa: BLE001  # 落盘失败不能阻止自愈
+        pass  # noqa: S110
+    (exit_fn or _watchdog_exit)(_WATCHDOG_EXIT_CODE)
+    return True
+
+
 async def memory_trend_loop() -> None:
     """内存趋势日志：每 ``_MEM_TREND_INTERVAL_S`` 打一条 RSS 走势。
 
@@ -261,12 +369,19 @@ async def memory_trend_loop() -> None:
 
 
 async def loop_heartbeat_loop() -> None:
-    """事件循环心跳：差分测停摆，阻塞结束后第一拍即告警并通知采样器。"""
+    """事件循环心跳：差分测停摆，阻塞结束后第一拍即告警并通知采样器。
+
+    同时刷新 ``_last_heartbeat`` 供 watchdog 判断主循环是否还在推进；
+    协程第一拍走到这里才置位，因此启动期（心跳尚未起跳）不会被误杀。
+    """
+    global _last_heartbeat
     last = time.monotonic()
+    _last_heartbeat = last
     last_report = 0.0
     while True:
         await asyncio.sleep(_HEARTBEAT_INTERVAL_S)
         now = time.monotonic()
+        _last_heartbeat = now
         gap = now - last
         last = now
         if gap < _STALL_THRESHOLD_S:
@@ -382,6 +497,9 @@ class StackSampler:
                     except queue.Empty:
                         break
                     cls._emit(gap, end_ts)
+                # 独立于事件循环的 watchdog：主循环永久停摆时，心跳协程
+                # 永远等不到下一拍，只有采样线程还能判定并落盘/退出。
+                _watchdog_check(time.monotonic())
             except Exception:
                 # 探针绝不能拖垮主流程
                 logger.exception("[LoopMonitor] 采样器异常（已忽略）")
@@ -395,9 +513,11 @@ async def ensure_event_loop_monitor() -> None:
       重新抛出，由调用方记录日志，**下次调用可重试**，不会永久失效；
     - 事件循环重启/测试场景请先调用 :func:`stop_event_loop_monitor` 重置。
     """
-    global _installed, _heartbeat_task, _mem_trend_task
+    global _installed, _heartbeat_task, _mem_trend_task, _last_heartbeat
     if not _ENABLED or _installed:
         return
+    # 重新挂载时从“未起跳”开始，等心跳协程第一拍再 arm watchdog。
+    _last_heartbeat = None
     try:
         StackSampler.start()
         # GC 治理（freeze + 后台定期 collect），
@@ -433,7 +553,9 @@ def stop_event_loop_monitor() -> None:
     本函数最多阻塞约一个采样周期（0.5s）用于等待线程退出。
     """
     global _installed, _heartbeat_task, _mem_trend_task
-    global _sampler_thread, _events, _ring
+    global _sampler_thread, _events, _ring, _last_heartbeat
+    # 先解除 watchdog 武装，避免停止过程中采样线程把正常退出当成停摆。
+    _last_heartbeat = None
     _stop_sampler.set()
     for task in (_heartbeat_task, _mem_trend_task):
         if task is not None and not task.done():
@@ -447,4 +569,7 @@ def stop_event_loop_monitor() -> None:
     # 清空遗留的停摆事件与历史采样，保证重新挂载时从干净状态开始
     _events = queue.SimpleQueue()
     _ring = deque(maxlen=_RING_SIZE)
+    # 心跳任务 cancel 是异步的，可能在上面置 None 后又跑完一拍；这里再清一次，
+    # 保证停止完成后 watchdog 一定处于未武装状态。
+    _last_heartbeat = None
     _installed = False
