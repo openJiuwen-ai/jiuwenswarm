@@ -152,32 +152,62 @@ def _image_ref_from_item(obj: dict[str, Any], data_url: str) -> dict[str, Any]:
         "bytes": len(payload) * 3 // 4,
     }
     # 保留可用的元数据字段，便于 UI/回放展示与校验。
-    for key in ("width", "height"):
+    for key in ("source", "width", "height"):
         if obj.get(key) is not None:
             ref[key] = obj[key]
-    # 有真实路径时以路径引用（history.jsonl 是回放/UI 数据，图片留在原路径）；
-    # 无路径（用户粘贴/上传、图像生成等仅存于内存的图）则保留原始 data_url，
-    # 避免把图片数据与路径一并丢弃导致历史无法恢复。
+    # history.jsonl 不保存图片字节；无法定位原图时仅保留元数据与降级原因。
     path = obj.get("source_path") or obj.get("path")
     if path:
         ref["path"] = path
     else:
-        ref["data_url"] = data_url
+        ref["unavailable_reason"] = "source_path_unavailable"
     return ref
 
 
-def _replace_image_data_urls(obj: Any) -> Any:
-    """Replace inline ``data:image`` payloads (e.g. read_file multimodal items) with path refs.
+def _image_entries_by_block(metadata: Any) -> dict[int, dict[str, Any]]:
+    if not isinstance(metadata, dict):
+        return {}
+    entries = metadata.get("multimodal_images")
+    if not isinstance(entries, list):
+        return {}
+    return {
+        entry["block_index"]: entry
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("block_index"), int)
+    }
 
-    history.jsonl is replay/UI data; the image itself stays at its original path.
-    仅当该项可解析出真实路径时才改写为 ``image_ref``；无路径的图片保留原始
-    ``data_url``，避免历史数据丢失。
-    """
+
+def _replace_image_data_urls(obj: Any) -> Any:
+    """Replace structured inline image payloads without mutating the model input."""
     if isinstance(obj, dict):
         data_url = obj.get("data_url")
         if isinstance(data_url, str) and data_url.startswith("data:image/"):
             return _image_ref_from_item(obj, data_url)
-        return {key: _replace_image_data_urls(value) for key, value in obj.items()}
+        image_url = obj.get("image_url")
+        url = image_url.get("url") if isinstance(image_url, dict) else image_url
+        if obj.get("type") == "image_url" and isinstance(url, str) and url.startswith("data:image/"):
+            return _image_ref_from_item(obj, url)
+        entries = _image_entries_by_block(obj.get("metadata"))
+        replaced: dict[str, Any] = {}
+        for key, value in obj.items():
+            if key == "content" and isinstance(value, list) and entries:
+                blocks = []
+                for index, block in enumerate(value):
+                    entry = entries.get(index)
+                    block_image_url = block.get("image_url") if isinstance(block, dict) else None
+                    block_url = (
+                        block_image_url.get("url")
+                        if isinstance(block_image_url, dict)
+                        else block_image_url
+                    )
+                    if entry is not None and isinstance(block_url, str) and block_url.startswith("data:image/"):
+                        blocks.append(_image_ref_from_item(entry, block_url))
+                    else:
+                        blocks.append(_replace_image_data_urls(block))
+                replaced[key] = blocks
+            else:
+                replaced[key] = _replace_image_data_urls(value)
+        return replaced
     if isinstance(obj, list):
         return [_replace_image_data_urls(value) for value in obj]
     return obj

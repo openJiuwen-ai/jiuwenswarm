@@ -5,7 +5,7 @@
 覆盖：
 - image_summary_rail._model_credential_from_agent：api_key 为空但 base_url/model_name
   齐全时仍可用（桌面形态令牌经密钥包回退），缺失 base_url/model_name 时返回 None；
-- session_history._replace_image_data_urls：无路径图片保留 data_url，有路径改写为
+- session_history._replace_image_data_urls：无路径图片不保存 data_url，有路径改写为
   image_ref 并保留 width/height；
 - tools.multimodal_config.build_vision_model_config：优先从 config 读取（识别 base_url
   键），不依赖进程级 env 反读、不污染 env。
@@ -74,11 +74,11 @@ def test_credential_requires_base_url_and_model():
 
 
 # ---------------------------------------------------------------------------
-# Fix2: session_history 无路径图片保留 data_url
+# Fix2: session_history 图片脱水、路径关联与无路径降级
 # ---------------------------------------------------------------------------
 
 
-def test_replace_image_data_urls_keeps_pathless_image_payload():
+def test_replace_image_data_urls_drops_pathless_image_payload():
     from jiuwenswarm.server.runtime.session.session_history import (
         _replace_image_data_urls,
     )
@@ -92,7 +92,8 @@ def test_replace_image_data_urls_keeps_pathless_image_payload():
     }
     out = _replace_image_data_urls(item)
     assert out["type"] == "image_ref"
-    assert out["data_url"] == "data:image/png;base64,AAAA"  # 无路径 → 保留原始数据
+    assert "data_url" not in out
+    assert out["unavailable_reason"] == "source_path_unavailable"
     assert out["mime_type"] == "image/png"
     assert out["width"] == 100
     assert out["height"] == 50
@@ -117,6 +118,40 @@ def test_replace_image_data_urls_extracts_path_and_keeps_meta():
     assert out["width"] == 100
     assert out["height"] == 50
     assert out["mime_type"] == "image/png"
+
+
+def test_replace_image_data_urls_links_nested_image_to_metadata_without_mutation():
+    from jiuwenswarm.server.runtime.session.session_history import (
+        _replace_image_data_urls,
+    )
+
+    data_url = "data:image/png;base64,AAAA"
+    message = {
+        "content": [
+            {"type": "text", "text": "Image loaded from read_file: /a/b.png"},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ],
+        "metadata": {
+            "multimodal_images": [{
+                "source_path": "/a/b.png",
+                "block_index": 1,
+                "width": 100,
+                "height": 50,
+            }],
+        },
+    }
+
+    out = _replace_image_data_urls(message)
+
+    assert out["content"][1] == {
+        "type": "image_ref",
+        "mime_type": "image/png",
+        "bytes": 3,
+        "path": "/a/b.png",
+        "width": 100,
+        "height": 50,
+    }
+    assert message["content"][1]["image_url"]["url"] == data_url
 
 
 # ---------------------------------------------------------------------------

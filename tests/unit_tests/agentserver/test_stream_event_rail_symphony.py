@@ -1,9 +1,11 @@
+import copy
 from types import SimpleNamespace
 
 import pytest
 
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolMessage, UserMessage
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.harness.tools.base_tool import ToolOutput
 
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
     JiuSwarmStreamEventRail,
@@ -78,6 +80,149 @@ def _model_ctx(messages):
         session=None,
         extra={},
     )
+
+
+@pytest.mark.asyncio
+async def test_stream_event_rail_dehydrates_tool_output_images_without_mutating_result(tmp_path, monkeypatch):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+        _persist_member_tool_event,
+        _truncate_team_tool_result_event,
+    )
+    from jiuwenswarm.server.runtime.session import session_history
+
+    data_url = "data:image/jpeg;base64," + "A" * 4096
+    original = ToolOutput(success=True, data={
+        "content": "Image file read: D:/images/a.jpg\nformat: jpeg",
+        "multimodal": [
+            {
+                "type": "image",
+                "source_path": "D:/images/a.jpg",
+                "mime_type": "image/jpeg",
+                "data_url": data_url,
+                "width": 799,
+                "height": 457,
+            },
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data_url": "data:image/png;base64,AAAA",
+            },
+        ],
+    })
+    original_before = copy.deepcopy(original.data)
+    session = _StreamSession()
+    ctx = _ctx(session, "read_file", tool_result=original)
+
+    await JiuSwarmStreamEventRail().after_tool_call(ctx)
+
+    payload = session.chunks[-1].payload["tool_result"]
+    assert payload["result"].startswith("success=True data={'content': 'Image file read:")
+    assert "'multimodal': [{'type': 'image_ref'" in payload["result"]
+    assert payload["result"].endswith("error=None")
+    assert "data_url" not in payload["result"]
+    assert data_url not in str(payload)
+    assert payload["raw_output"]["multimodal"][0] == {
+        "type": "image_ref",
+        "path": "D:/images/a.jpg",
+        "mime_type": "image/jpeg",
+        "bytes": 3072,
+        "width": 799,
+        "height": 457,
+    }
+    assert payload["raw_output"]["multimodal"][1]["unavailable_reason"] == "source_path_unavailable"
+    assert original.data == original_before
+
+    parsed = JiuWenSwarmDeepAdapter._parse_stream_chunk(session.chunks[-1])
+    leader_event = _truncate_team_tool_result_event(parsed)
+    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path)
+    session_history.append_history_record(
+        session_id="image-history",
+        request_id="read-image",
+        channel_id="desktop",
+        role="leader",
+        content="",
+        timestamp=1.0,
+        event_type="chat.tool_result",
+        extra=leader_event,
+        mode="team",
+        wait=True,
+    )
+    member_event = {
+        **parsed,
+        "member_name": "visual-director",
+        "result": "Image loaded: " + "x" * 1024,
+    }
+    _persist_member_tool_event("desktop", "member-image-history", member_event)
+    session_history.flush_history_writes()
+    for session_id in ("image-history", "member-image-history"):
+        history_text = (tmp_path / session_id / "history.jsonl").read_text(encoding="utf-8")
+        assert data_url not in history_text
+        assert "base64," not in history_text
+        record = session_history.load_history_records(session_id)[-1]
+        assert record["raw_output"]["multimodal"][0]["path"] == "D:/images/a.jpg"
+    assert session_history.load_history_records("image-history")[-1]["result"].startswith(
+        "success=True data={'content': 'Image file read:"
+    )
+    member_record = session_history.load_history_records("member-image-history")[-1]
+    assert len(member_record["content"]) == 513
+    assert member_record["member_name"] == "visual-director"
+
+
+@pytest.mark.asyncio
+async def test_stream_event_rail_preserves_plain_tool_result_text():
+    for original in (
+        ToolOutput(success=True, data={"output": "plain text"}),
+        {"success": True, "result": "plain dict result"},
+    ):
+        session = _StreamSession()
+        ctx = _ctx(session, "read_file", tool_result=original)
+
+        await JiuSwarmStreamEventRail().after_tool_call(ctx)
+
+        assert session.chunks[-1].payload["tool_result"]["result"] == str(original)
+
+
+@pytest.mark.asyncio
+async def test_stream_event_rail_dehydrates_real_read_file_image_result(tmp_path):
+    import base64
+    from types import SimpleNamespace
+
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.harness.tools.filesystem import ReadFileTool
+
+    image_path = tmp_path / "pixel.png"
+    image_path.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    ))
+    tool = ReadFileTool.__new__(ReadFileTool)
+    tool.enable_image_multimodal = True
+    async def read_image_bytes(*args, **kwargs):
+        return SimpleNamespace(
+            code=StatusCode.SUCCESS.code,
+            data=SimpleNamespace(content=image_path.read_bytes()),
+        )
+
+    tool.operation = SimpleNamespace(fs=lambda: SimpleNamespace(
+        read_file=read_image_bytes,
+    ))
+    original = await tool._read_image(str(image_path), "test-model")
+    original_before = copy.deepcopy(original)
+    session = _StreamSession()
+    ctx = _ctx(session, "read_file", tool_result=ToolOutput(success=True, data=original))
+
+    await JiuSwarmStreamEventRail().after_tool_call(ctx)
+
+    payload = session.chunks[-1].payload["tool_result"]
+    assert payload["result"].startswith("success=True data={'content': 'Image file read:")
+    assert "'type': 'image_ref'" in payload["result"]
+    assert "data_url" not in payload["result"]
+    assert "base64" not in str(payload)
+    assert payload["raw_output"]["multimodal"][0]["path"] == str(image_path)
+    assert payload["raw_output"]["multimodal"][0]["source"] == "read_file"
+    assert original == original_before
 
 
 @pytest.mark.asyncio
