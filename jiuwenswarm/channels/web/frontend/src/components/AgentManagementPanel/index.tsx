@@ -1203,6 +1203,8 @@ export function AgentManagementPanel({
     setSaving(true);
     setCreateError(null);
     setActionNotice(null);
+    const isEdit = Boolean(editingId);
+    let installOutcome: InstallOutcome | undefined;
     try {
       if (editingId) {
         await client.updateAgent({ ...draft, id: editingId });
@@ -1215,12 +1217,18 @@ export function AgentManagementPanel({
         }
         const id = draft.id || deriveAgentId(draft.name);
         await client.createAgent({ ...draft, id });
-        await handleInstall(id);
+        installOutcome = await handleInstall(id);
       }
       await loadCatalog();
       setEditingId(null);
       setMineQuery('');
       setView('mine');
+      // handleInstall 内部捕获安装异常并以 failed/uncertain 返回（不抛出）；
+      // 这两种结果下不弹「已创建」成功提示，避免与错误 toast/内联错误同屏矛盾。
+      // 仅安装成功（installed）或排队挂起（queued）才提示创建成功。
+      if (!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain') {
+        showActionSuccess(t('agentManagement.states.createSuccess', { name: draft.name.trim() }));
+      }
     } catch (error) {
       setCreateError(formatActionError(error, t('agentManagement.form.saveError')));
     } finally {
