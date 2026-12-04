@@ -2265,8 +2265,6 @@ class RuntimeSupervisor:
 
     def _should_persist_worker_error(self, request: AgentRequest, code: str) -> bool:
         """Select Front-observed crashes without treating Worker refusals as crashes."""
-        from jiuwenswarm.common.schema.message import ReqMethod
-
         if code not in {"WORKER_CLOSED", "WORKER_UNSTABLE"}:
             return False
         if any((self._closing, self._stopping, self._terminating)):
@@ -2282,7 +2280,6 @@ class RuntimeSupervisor:
 
     async def wait_for_failure_history(self, request: AgentRequest) -> None:
         """Keep a refresh after live failure delivery behind that session's commit."""
-        from jiuwenswarm.common.schema.message import ReqMethod
         from jiuwenswarm.enterprise.tenant.tenant_identity import extract_tenant_key
 
         if not self._failure_history:
