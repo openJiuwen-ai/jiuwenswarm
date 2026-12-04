@@ -642,16 +642,31 @@ class WebClient {
 
   async reconcileIdleExecution(sessionId: string): Promise<void> {
     const local = useChatStore.getState().getRuntime(sessionId);
-    if (!local?.foregroundIsProcessing || this.isRecoveringExecution(sessionId)) return;
+    if (!local?.foregroundIsProcessing) return;
     const socket = this.ws;
+    const owner = this.resumeOwner;
     const turnRevision = local.turnRevision;
-    const metadata = await this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
+    const isCurrent = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      return this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
+        current?.turnRevision === turnRevision && current.foregroundIsProcessing &&
+        !this.isRecoveringExecution(sessionId);
+    };
+    if (!isCurrent()) return;
+
+    const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
       session_id: sessionId,
     }, { skipExecutionRecovery: true });
-    const current = useChatStore.getState().getRuntime(sessionId);
-    if (this.ws !== socket || this.isRecoveringExecution(sessionId) ||
-        current?.turnRevision !== turnRevision || !current.foregroundIsProcessing ||
-        metadata?.runtime?.recovery_pending === true || metadata?.runtime?.is_processing !== false) return;
+    let metadata: RuntimeRecoveryMetadata;
+    try {
+      metadata = await readMetadata();
+    } catch (error) {
+      if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
+      if (!isCurrent()) return;
+      metadata = await readMetadata();
+    }
+    if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
+        metadata?.runtime?.is_processing !== false) return;
     this.dispatchEvent({
       type: 'event',
       event: 'chat.processing_status',

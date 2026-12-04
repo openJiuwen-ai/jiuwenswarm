@@ -170,6 +170,24 @@ for (const [mode, code] of [
   }));
 }
 
+async function expireCardWhileProcessing(socket) {
+  const cardId = 'old-turn-card';
+  await act(async () => useChatStore.getState().setProcessing(sessionId, true));
+  await deliver(socket, { ...payload([question({ card_id: cardId })]), request_id: cardId });
+  await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+  const answer = socket.requests.at(-1);
+  await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+    session_id: sessionId, request_id: answer.id, code: 'permission_card_expired',
+    error: 'permission_card_expired', output_suppressed: true,
+  } }));
+  const metadata = socket.requests.at(-1);
+  assert.equal(metadata.method, 'session.get_metadata');
+  assert.equal(metadata.params.runtime_resume, undefined);
+  assert.equal(prompt(), null);
+  assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, true);
+  return metadata;
+}
+
 for (const [scenario, snapshot, newTurn, remainsBusy] of [
   ['idle Worker', { is_processing: false }, false, false],
   ['active Worker', { is_processing: true, worker_instance: 'active' }, false, true],
@@ -177,21 +195,7 @@ for (const [scenario, snapshot, newTurn, remainsBusy] of [
   ['newer turn', { is_processing: false }, true, true],
 ]) {
   test(`expired single-agent card reconciles processing for ${scenario}`, async () => mounted(async ({ socket, observed }) => {
-    const cardId = 'old-turn-card';
-    const runtime = () => useChatStore.getState().getRuntime(sessionId);
-    await act(async () => useChatStore.getState().setProcessing(sessionId, true));
-    await deliver(socket, { ...payload([question({ card_id: cardId })]), request_id: cardId });
-    await act(async () => document.querySelector('[data-variant="allow-once"]').click());
-    const answer = socket.requests.at(-1);
-    await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
-      session_id: sessionId, request_id: answer.id, code: 'permission_card_expired',
-      error: 'permission_card_expired', output_suppressed: true,
-    } }));
-    const metadata = socket.requests.at(-1);
-    assert.equal(metadata.method, 'session.get_metadata');
-    assert.equal(metadata.params.runtime_resume, undefined);
-    assert.equal(prompt(), null);
-    assert.equal(runtime().foregroundIsProcessing, true);
+    const metadata = await expireCardWhileProcessing(socket);
     if (newTurn) {
       await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
     }
@@ -199,7 +203,63 @@ for (const [scenario, snapshot, newTurn, remainsBusy] of [
       type: 'res', id: metadata.id, ok: true, payload: { runtime: snapshot },
     }));
     assert.equal(socket.requests.at(-1), metadata);
-    assert.equal(runtime().foregroundIsProcessing, remainsBusy);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, remainsBusy);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+for (const [scenario, snapshot, newTurn, secondError] of [
+  ['idle Worker', { is_processing: false }, false, false],
+  ['active Worker', { is_processing: true }, false, false],
+  ['pending recovery', { is_processing: false, recovery_pending: true }, false, false],
+  ['newer turn', { is_processing: false }, true, false],
+  ['another timeout', undefined, false, true],
+]) {
+  test(`a timed-out expired-card status check retries once for ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const first = await expireCardWhileProcessing(socket);
+    const count = socket.requests.length;
+    await act(async () => socket.receive({
+      type: 'res', id: first.id, ok: false, code: 'REQUEST_TIMEOUT', error: 'Timed out',
+    }));
+    assert.equal(socket.requests.length, count + 1);
+    const retry = socket.requests.at(-1);
+    assert.notEqual(retry.id, first.id);
+    assert.equal(retry.method, first.method);
+    assert.deepEqual(retry.params, first.params);
+
+    // A timed-out response must not settle the turn while the retry is pending.
+    await act(async () => socket.receive({
+      type: 'res', id: first.id, ok: true, payload: { runtime: { is_processing: false } },
+    }));
+    const runtime = () => useChatStore.getState().getRuntime(sessionId);
+    assert.equal(runtime().foregroundIsProcessing, true);
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive(secondError
+      ? { type: 'res', id: retry.id, ok: false, code: 'REQUEST_TIMEOUT', error: 'Timed out' }
+      : { type: 'res', id: retry.id, ok: true, payload: { runtime: snapshot } }));
+    assert.equal(socket.requests.length, count + 1);
+    assert.equal(runtime().foregroundIsProcessing, scenario !== 'idle Worker');
+    assert.equal(prompt(), null);
+    assert.deepEqual(observed.results, [false]);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+for (const [scenario, code, newTurn] of [
+  ['a permanent error', 'PERMISSION_DENIED', false],
+  ['a timeout after the turn changed', 'REQUEST_TIMEOUT', true],
+]) {
+  test(`an expired-card status check does not retry after ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const metadata = await expireCardWhileProcessing(socket);
+    const count = socket.requests.length;
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive({ type: 'res', id: metadata.id, ok: false, code, error: scenario }));
+    assert.equal(socket.requests.length, count);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, true);
     assert.deepEqual(observed.errors, []);
   }));
 }
