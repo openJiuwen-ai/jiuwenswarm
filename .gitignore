@@ -27,6 +27,10 @@ dist/
 build/
 # 构建时下载的 Node 运行时缓存（build-macos.sh / build-exe.ps1 用），不入库
 vendor/node/
+# 麒麟 deb 链路的 vendor 运行时（build-linux-deb.sh 构建输入，见 scripts/linux/README.md），不入库
+vendor/pandoc-linux-*/
+vendor/python-runtime-linux-*/
+vendor/node-runtime-linux-*/
 coverage/
 jiuwenswarm/channels/web/frontend/logs/
 jiuwenswarm/channels/web/frontend/cd

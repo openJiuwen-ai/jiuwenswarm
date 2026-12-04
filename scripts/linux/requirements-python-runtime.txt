@@ -5,9 +5,9 @@
 # 只保留通用包；客户业务包一律不进本清单。
 #
 # 在构建机（aarch64、glibc 与目标机同基线）上重建 venv：
-#   python3.13 -m venv vendor/python-runtime-linux-aarch64
-#   source vendor/python-runtime-linux-aarch64/bin/activate
-#   pip install --no-index --find-links=vendor/python-runtime-linux-aarch64-wheels/ \
+#   python3.13 -m venv vendor/python-runtime-linux-arm64
+#   source vendor/python-runtime-linux-arm64/bin/activate
+#   pip install --no-index --find-links=vendor/python-runtime-linux-arm64-wheels/ \
 #       -r scripts/linux/requirements-python-runtime.txt
 #   deactivate
 # 离线构建时 wheels 目录需提前按本清单在下同基线机器上 `pip download` 备好。

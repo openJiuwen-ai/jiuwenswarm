@@ -98,6 +98,11 @@ cd "$DESKTOP_DIR"
 if [ -z "${ELECTRON_DIR:-}" ] && [ ! -x "node_modules/electron/dist/electron" ]; then
     echo "[desktop] Electron runtime missing, running npm ci..."
     npm ci --prefer-offline --no-audit --no-fund
+    # 新版 electron npm 包不再带 postinstall，npm ci 后 dist 仍缺失，
+    # 与 build-electron-exe.sh（macOS 链路）同款兜底：显式跑 install.js。
+    if [ ! -x "node_modules/electron/dist/electron" ]; then
+        node node_modules/electron/install.js
+    fi
 fi
 cd "$PROJECT_ROOT"
 ELECTRON_DIST="${ELECTRON_DIR:-}"
@@ -121,7 +126,6 @@ echo ""
 echo "[3/5] Running PyInstaller (backend, upstream spec)..."
 BACKEND_DIST="$DIST_DIR/$BUILD_DIST_DIR_NAME"
 rm -rf "$BACKEND_DIST"
-uv run python scripts/write_build_info.py
 uv run pyinstaller scripts/jiuwenswarm.spec --noconfirm
 if [ ! -x "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" ]; then
     echo "ERROR: PyInstaller output not found: $BACKEND_DIST/$BUILD_EXECUTABLE_NAME"
@@ -131,8 +135,11 @@ fi
 # 与 macOS 链路同一组冻结自检；verifier 缺失时跳过（上游新增 verifier 不阻断 Linux 链路）。
 uv run --no-sync python "$PROJECT_ROOT/scripts/verify_memory_bundle.py" \
     --executable "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME"
+# verify_computer_use_bundle.py 不进 Linux 清单：CUA 原生驱动无 Linux 实现，
+# 上游 spec 只为 darwin/win32 收集 computer_use 数据，冻结态 cua_config 对
+# linux 直接返回 unsupported_platform，该 verifier 在 Linux 必失败。
 for verifier in verify_a2ui_bundle.py verify_rsi_bundle.py verify_gateway_extensions_bundle.py \
-    verify_computer_use_bundle.py verify_gitcode_cli_bundle.py; do
+    verify_gitcode_cli_bundle.py; do
     if [ -f "$PROJECT_ROOT/scripts/$verifier" ]; then
         "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/$verifier"
     else
@@ -171,7 +178,10 @@ if [ "$DO_BUNDLE_NODE" = "1" ]; then
     copy_node_runtime "$NODE_SRC" "$RUNTIME_DIR/node-runtime"
     # playwright-cli skill 直接调内置 npx 下的 @playwright/cli；目标机无外网，构建期装好。
     echo "  Installing @playwright/cli into bundled Node..."
-    "$RUNTIME_DIR/node-runtime/bin/npm" install -g @playwright/cli --no-audit --no-fund
+    # npm 全局 prefix 跟随 process.execPath，而 bin/npm 的 shebang 是 env node：
+    # 不前置捆绑 bin 会解析到构建机 Node（如 nvm），把包装进构建机而非包内副本。
+    PATH="$RUNTIME_DIR/node-runtime/bin:$PATH" \
+        "$RUNTIME_DIR/node-runtime/bin/npm" install -g @playwright/cli --no-audit --no-fund
     if [ ! -d "$RUNTIME_DIR/node-runtime/lib/node_modules/@playwright/cli" ]; then
         echo "ERROR: bundled Node has no @playwright/cli after install" >&2
         exit 1
@@ -580,7 +590,9 @@ echo ""
 echo "=== Build complete ==="
 ls -lh "$DEB_PATH"
 dpkg-deb -I "$DEB_PATH"
-dpkg-deb -c "$DEB_PATH" | head -12
+# || true：head 提前关管道会让 dpkg-deb 的 tar 收 SIGPIPE 退出非零，
+# pipefail 下把已成功的构建标成失败（deb 在此之前已完整生成）。
+dpkg-deb -c "$DEB_PATH" | head -12 || true
 echo "Key paths:"
-dpkg-deb -c "$DEB_PATH" | grep -E "\$INSTALL_DIR/(launch.sh|electron/electron|electron/resources/(app/main.cjs|backend/$BUILD_EXECUTABLE_NAME))|usr/bin/$PACKAGE_NAME|usr/share/applications/$PACKAGE_NAME.desktop|pixmaps/$PACKAGE_NAME.png|DEBIAN/(control|preinst|postinst|prerm|postrm)" || true
+dpkg-deb -c "$DEB_PATH" | grep -E "$INSTALL_DIR/(launch.sh|electron/electron|electron/resources/(app/main.cjs|backend/$BUILD_EXECUTABLE_NAME))$|usr/bin/$PACKAGE_NAME$|usr/share/applications/$PACKAGE_NAME.desktop|pixmaps/$PACKAGE_NAME.png" || true
 echo "Acceptance: 目标机双击安装验证（不要只用 dpkg -i，aptdaemon 链路结论不同）。"

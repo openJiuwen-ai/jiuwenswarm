@@ -14,6 +14,9 @@ deb；安装目录 `/opt/jiuwenswarm`。
 - Python 3.13：系统自带 python3 版本过低，用 `install-python313.sh` 装到 /usr/local
   （或自备同基线 3.13，经 `PYTHON_DIR` 指入）。
 - Node / npm：构建前端与 Electron 壳依赖用；版本随仓库 `package.json` 锁。
+  新版 electron npm 包不带 postinstall，二进制由脚本兜底跑 `install.js` 从
+  github.com 下载；下载不通的环境（麒麟构建机实测常见）设
+  `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 走国内镜像。
 
 ## vendor 运行时约定
 
@@ -21,10 +24,10 @@ deb；安装目录 `/opt/jiuwenswarm`。
 `NODE_DIR` / `PYTHON_DIR` / `PANDOC_DIR` 指向别处；Node 另支持构建机在线时由
 `scripts/build-runtimes.sh` 自动从 nodejs.org 下载缓存到 `vendor/node`）：
 
-### 1. `vendor/node-runtime-linux-aarch64/`
+### 1. `vendor/node-runtime-linux-arm64/`
 
 ```
-vendor/node-runtime-linux-aarch64/
+vendor/node-runtime-linux-arm64/
 ├── bin/          # node（≥ v22.13）、npm、npx
 └── lib/node_modules/   # @playwright/cli 由构建脚本安装（见下）
 ```
@@ -34,10 +37,10 @@ vendor/node-runtime-linux-aarch64/
 装入包内副本，构建机需能访问 npm registry；完全离线时可预装好后整目录作为
 `NODE_DIR` 指入（脚本仍会尝试安装一次）。
 
-### 2. `vendor/python-runtime-linux-aarch64/`
+### 2. `vendor/python-runtime-linux-arm64/`
 
 ```
-vendor/python-runtime-linux-aarch64/
+vendor/python-runtime-linux-arm64/
 ├── bin/          # python3、pip3
 ├── lib/python3.13/          # stdlib + site-packages
 └── lib/libpython3.13.so*    # --enable-shared 产物
@@ -48,10 +51,10 @@ vendor/python-runtime-linux-aarch64/
 这是三套里最麻烦的一套：解释器、libpython、stdlib 必须同基线同版本，打包脚本会做
 自包含重建（详见 build-linux-deb.sh 注释）。
 
-### 3. `vendor/pandoc-linux-aarch64/`
+### 3. `vendor/pandoc-linux-arm64/`
 
 ```
-vendor/pandoc-linux-aarch64/
+vendor/pandoc-linux-arm64/
 └── pandoc        # pandoc 3.x aarch64 二进制
 ```
 
