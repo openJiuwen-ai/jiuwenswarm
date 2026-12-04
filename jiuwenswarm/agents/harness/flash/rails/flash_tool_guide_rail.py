@@ -67,6 +67,9 @@ class FlashToolGuideRail(DeepAgentRail):
     def uninit(self, agent: Any) -> None:
         self._system_prompt_builder = None
         self._config_agent = None
+        # 评审 P2-2：释放 builder 引用与剥离快照，避免热重载后旧 builder/正文被强引用钉住。
+        self._stripped_builder_id = None
+        self._original_tools = None
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = (

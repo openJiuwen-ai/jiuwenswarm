@@ -67,6 +67,9 @@ class FlashPersonaRail(DeepAgentRail):
 
     def uninit(self, agent: Any) -> None:
         self._system_prompt_builder = None
+        # 评审 P2-2：释放 builder 引用与拆分快照，避免热重载后旧 builder/正文被强引用钉住。
+        self._split_builder_id = None
+        self._original_identity = None
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = (
