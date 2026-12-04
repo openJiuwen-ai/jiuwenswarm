@@ -762,7 +762,7 @@ def load_team_spec_dict(
 
         if "goal" not in LeaderSpec.model_fields or "member_goal" not in TeamAgentSpec.model_fields:
             raise ValueError("Team Goal requires an updated openjiuwen dependency")
-        if spec_dict["leader"]["goal"] is not None and (team_raw.get("leader") or {}).get("cli_agent"):
+        if spec_dict["leader"]["goal"] is not None and spec_dict["leader"]["cli_agent"]:
             raise ValueError("leader.goal is not supported for a CLI leader")
 
     spec_dict["agents"] = agents
