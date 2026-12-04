@@ -2449,8 +2449,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                         self._write_json(500, {"error": "generate_failed", "detail": str(exc)})
                         return
                 if not full_path.exists():
-                    self._write_json(404, {"error": "file_not_found", "fullPath": str(full_path)})
+                    self._write_json(404, {"error": "file_not_found"})
                     return
+            if not full_path.is_file():
+                # Directories and special files cannot be previewed as text;
+                # gate them like raw-file instead of letting the read raise an
+                # OSError whose str(exc) would echo the server absolute path.
+                self._write_json(404, {"error": "file_not_found"})
+                return
 
             # A length cap keeps int() away from the CPython digit-limit
             # ValueError on absurdly long digit strings; anything longer is
@@ -2459,7 +2465,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             try:
                 file_size = full_path.stat().st_size
             except OSError as exc:
-                self._write_json(500, {"error": str(exc)})
+                self.logger.warning("[file-content] stat failed for %s: %s", full_path, exc)
+                self._write_json(400, {"error": "file_unreadable"})
                 return
             if file_size > MAX_FILE_CONTENT_BYTES and tail_bytes <= 0:
                 self._write_json(413, {
@@ -2510,6 +2517,20 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                 self._write_json(400, {"error": "invalid_encoding", "detail": str(exc)})
                 return
             except OSError as exc:
+                if isinstance(exc, (IsADirectoryError, PermissionError, FileNotFoundError)):
+                    # Path/permission failures embed the server-side absolute
+                    # path in str(exc); answer generically instead of leaking.
+                    self._write_json(400, {"error": "file_unreadable"})
+                    return
+                if getattr(exc, "filename", None) is not None:
+                    # errno-style OSError (e.g. EIO) embeds the absolute path
+                    # in str(exc); keep the detail server-side and answer
+                    # generically, so the response never echoes a path.
+                    self.logger.warning("[file-content] read failed for %s: %s", full_path, exc)
+                    self._write_json(500, {"error": "file_unreadable"})
+                    return
+                # Decode-failure OSError carries no filename (its message is
+                # path-free); keep the diagnostic for clients.
                 self._write_json(500, {"error": str(exc)})
                 return
             body = data.encode("utf-8")
