@@ -423,3 +423,22 @@ async def test_runtime_prepare_failure_preserves_internal_work_mode_marker() -> 
     response = parse_agent_server_wire_unary(ws.sent[0])
     assert response.ok is False
     assert response.payload == {"error": "runtime prepare failed"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["handle_session_create_for_test", "handle_ws_unary_for_test"])
+async def test_model_mode_survives_create_transport_boundary(entry):
+    trace = []
+    runtime = CreateRuntime(trace)
+    server = make_server(runtime)
+    ws = RecordingWebSocket(trace)
+    request = create_request()
+    request.params.update({
+        "model_mode": "auto",
+        "model_selection": {"type": "model", "id": "chosen"},
+    })
+    await getattr(server, entry)(ws, request, asyncio.Lock())
+    response = parse_agent_server_wire_unary(ws.sent[0])
+    assert response.ok
+    assert runtime.inputs[0].model_mode == "auto"
+    assert runtime.inputs[0].model_selection == {"type": "model", "id": "chosen"}

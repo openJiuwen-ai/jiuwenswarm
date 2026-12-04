@@ -730,3 +730,54 @@ async def test_strict_file_store_rejects_corruption(tmp_path):
     assert await store.list_jobs() == []
     with pytest.raises(ValueError):
         await store.list_jobs(strict=True)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_mode", ["auto", "manual"])
+async def test_session_selection_persists_and_returns_model_mode(monkeypatch, model_mode):
+    from jiuwenswarm.common.config_panel import model_resource_handlers
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+
+    saved = []
+    monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda self, selection: selection)
+    monkeypatch.setattr(
+        model_resource_handlers,
+        "set_session_model_selection",
+        lambda session_id, selection, **kwargs: saved.append((session_id, selection, kwargs)),
+    )
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await model_resource_handlers.session_selection_handler(
+        channel, None, "request",
+        {
+            "session_id": "session-a",
+            "model_mode": model_mode,
+            "model_selection": {"type": "model", "id": "model-a"},
+        },
+        None,
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is True
+    assert response["payload"]["model_mode"] == model_mode
+    assert saved[0][0] == "session-a"
+    assert saved[0][1].id == "model-a"
+    assert saved[0][2] == {"model_mode": model_mode}
+
+
+@pytest.mark.asyncio
+async def test_session_selection_rejects_mode_without_single_model(monkeypatch):
+    from jiuwenswarm.common.config_panel import model_resource_handlers
+
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await model_resource_handlers.session_selection_handler(
+        channel, None, "request",
+        {
+            "session_id": "session-a",
+            "model_mode": "auto",
+            "model_selection": {"type": "model_group", "id": "group-a"},
+        },
+        None,
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is False
+    assert response["code"] == "BAD_REQUEST"

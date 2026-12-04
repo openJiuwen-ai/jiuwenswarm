@@ -3559,3 +3559,67 @@ def test_session_equipment_survives_full_metadata_write(sessions_dir):
 
     assert get_session_equipment("sess_expert", cache_bust=True)["agent_template_name"] == "pkg-a"
     assert _read_json(sessions_dir / "sess_expert" / "metadata.json")["title"] == "renamed"
+
+
+
+def test_init_session_metadata_persists_model_policy_atomically(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        init_session_metadata,
+    )
+
+    init_session_metadata(
+        session_id="auto-session",
+        channel_id="web",
+        project_id="default",
+        model_mode="auto",
+        model_selection={"type": "model", "id": "chosen"},
+    )
+    metadata = get_session_metadata("auto-session", cache_bust=True)
+    assert metadata["model_mode"] == "auto"
+    assert metadata["model_selection"]["id"] == "chosen"
+
+
+def test_stale_metadata_write_preserves_model_policy(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        _write_metadata_sync,
+        get_session_metadata,
+        update_session_model_selection,
+    )
+
+    original = {
+        "session_id": "auto-session",
+        "project_id": "default",
+        "title": "before",
+        "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    }
+    _write_metadata_sync("auto-session", original)
+    update_session_model_selection(
+        "auto-session", {"type": "model", "id": "new"}, model_mode="auto",
+    )
+    saved = _write_metadata_sync("auto-session", {**original, "title": "after"})
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"]["id"] == "new"
+    assert saved["title"] == "after"
+
+
+def test_legacy_selection_update_preserves_mode_and_does_not_invent_one(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        _write_metadata_sync,
+        get_session_metadata,
+        update_session_model_selection,
+    )
+
+    _write_metadata_sync("legacy-session", {
+        "session_id": "legacy-session", "project_id": "default",
+        "model_mode": "auto",
+    })
+    update_session_model_selection("legacy-session", {"type": "model", "id": "new"})
+    assert get_session_metadata("legacy-session", cache_bust=True)["model_mode"] == "auto"
+
+    _write_metadata_sync("old-client-session", {
+        "session_id": "old-client-session", "project_id": "default",
+    })
+    update_session_model_selection("old-client-session", {"type": "model", "id": "new"})
+    assert "model_mode" not in get_session_metadata("old-client-session", cache_bust=True)
