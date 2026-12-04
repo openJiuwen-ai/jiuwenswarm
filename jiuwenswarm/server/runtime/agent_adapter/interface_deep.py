@@ -212,7 +212,10 @@ from jiuwenswarm.agents.harness.common.memory.external_memory_config import (
 from jiuwenswarm.agents.harness.common.memory.workspace import configure_workspace_memory  # noqa: E402
 from jiuwenswarm.common.model_config_validation import is_placeholder_api_base
 from jiuwenswarm.common.model_capabilities import ImageCapabilityPolicy, model_identity, resolve_image_support  # noqa: E402
-from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import TOOL_PERMISSION_CHANNEL_ID
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+    TOOL_PERMISSION_CHANNEL_ID,
+    TOOL_PERMISSION_SUPPORTS_INTERACTION,
+)
 from jiuwenswarm.agents.harness.common.channel_runtime_context import (
     CURRENT_CHANNEL_ID,
     CURRENT_SESSION_ID,
@@ -10766,6 +10769,13 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         token_perm_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
         token_cid = CURRENT_CHANNEL_ID.set((request.channel_id or "").strip())
         token_sid = CURRENT_SESSION_ID.set((request.session_id or "").strip())
+        # 无人值守旗标（cron 假成功链路修复）：权限 ASK 回调据此把"挂起等人"换成
+        # "结构化拒绝"（interrupt_helpers），非流式聚合据此把交互中断判为
+        # INTERACTION_REQUIRED 失败而非成功（见收尾段 _interaction_seen）。
+        _unattended = isinstance(inputs, dict) and inputs.get(
+            "supports_user_interaction", True
+        ) is False
+        token_perm_inter = TOOL_PERMISSION_SUPPORTS_INTERACTION.set(not _unattended)
         token_perm = setup_permission_context(request)
         resolved_model = self._resolve_model_for_request(request)
         resolved_model = self._apply_model_to_react_agent(
@@ -10783,6 +10793,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         _run_span: Any = None
         collected_content: list[str] = []
         error_text: str | None = None
+        # 交互中断登记：无人值守回合里权限 ASK/用户交互事件出现过 ⇒ 本轮未完成，
+        # 终态必须 INTERACTION_REQUIRED 失败（收尾段），过程文本只作诊断不冒充结果。
+        _interaction_seen = False
+        _interaction_reason = ""
         interaction_stream = None
         interaction_stream_abort = True
         dynamic_expert_round = None
@@ -10942,6 +10956,11 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                                 err = parsed.get("error") or parsed.get("message") or ""
                                 if err:
                                     error_text = str(err)
+                            if not _interaction_seen:
+                                _ior = self._interaction_event_reason(chunk, parsed)
+                                if _ior:
+                                    _interaction_seen = True
+                                    _interaction_reason = _ior
                 else:
                     parsed = self._parse_stream_chunk(chunk)
                     if parsed is not None:
@@ -10952,6 +10971,11 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                             err = parsed.get("error") or parsed.get("message") or ""
                             if err and not error_text:
                                 error_text = str(err)
+                        if not _interaction_seen:
+                            _ior = self._interaction_event_reason(chunk, parsed)
+                            if _ior:
+                                _interaction_seen = True
+                                _interaction_reason = _ior
                         text = parsed.get("content", "")
                         if text:
                             collected_content.append(text)
@@ -11005,11 +11029,40 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                     await self._close_dynamic_expert_round(session_id, expected=dynamic_expert_round)
             self._unregister_session_agent_task(session_id)
             TOOL_PERMISSION_CHANNEL_ID.reset(token_perm_cid)
+            TOOL_PERMISSION_SUPPORTS_INTERACTION.reset(token_perm_inter)
             CURRENT_CHANNEL_ID.reset(token_cid)
             CURRENT_SESSION_ID.reset(token_sid)
             cleanup_permission_context(token_perm)
             self._reset_runtime_cron_context(cron_context_tokens)
             self._unmark_session_active(session_id)
+
+        if _unattended and _interaction_seen:
+            # 无人值守回合发生过交互/权限等待中断 ⇒ 本轮未完成（问题 6/7 假成功链路的
+            # 终态收口）：过程文本只作诊断随 payload 透传，绝不冒充最终结果；
+            # 空文本与非空文本两种形态在此统一（不再走 empty_final_answer 合法空标记）。
+            _diag = "".join(collected_content) if collected_content else ""
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] unattended round ended with interaction: "
+                "request_id=%s session_id=%s reason=%s content_len=%d",
+                request.request_id,
+                session_id,
+                _interaction_reason or "任务需要用户交互",
+                len(_diag),
+            )
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=False,
+                payload={
+                    "code": "INTERACTION_REQUIRED",
+                    "error": (
+                        "任务因等待用户交互/权限确认被中断，未完成："
+                        + (_interaction_reason or "任务需要用户交互")
+                    ),
+                    "content": _diag,
+                },
+                metadata=request.metadata,
+            )
 
         content = "".join(collected_content) if collected_content else ""
 
@@ -11060,6 +11113,40 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             payload=success_payload,
             metadata=request.metadata,
         )
+
+    @staticmethod
+    def _interaction_event_reason(chunk: Any, parsed: dict[str, Any] | None) -> str:
+        """识别交互/权限等待中断事件，返回原因文本；非交互事件返回空串。
+
+        覆盖两种载体形态：
+        - typed chunk：controller_output 且 payload.type=task_interaction
+          （权限 interrupt / requires interaction 经 OuterLoop 发布的 TASK_INTERACTION）；
+        - dict/parse 后帧：chat.ask_user_question / plan.approval_required /
+          task_interaction（StructuredAskUserRail / 审批类交互）。
+
+        仅用于无人值守回合的非流式聚合（见 _unattended 分支）：交互中断意味着
+        本轮任务未完成，终态必须 INTERACTION_REQUIRED 失败，过程文本不冒充结果。
+        """
+        if hasattr(chunk, "type") and str(chunk.type) == "controller_output":
+            pl = getattr(chunk, "payload", None)
+            inner_t = getattr(pl, "type", None)
+            inner_val = getattr(inner_t, "value", inner_t) if inner_t is not None else None
+            if inner_val == "task_interaction":
+                return str(
+                    getattr(pl, "message", "")
+                    or getattr(pl, "text", "")
+                    or "任务需要用户交互"
+                ).strip() or "任务需要用户交互"
+        if isinstance(parsed, dict):
+            evt = str(parsed.get("event_type") or "").strip()
+            if evt in ("chat.ask_user_question", "plan.approval_required", "task_interaction"):
+                return str(
+                    parsed.get("question")
+                    or parsed.get("message")
+                    or parsed.get("error")
+                    or "任务需要用户交互"
+                ).strip() or "任务需要用户交互"
+        return ""
 
     async def process_message_stream_impl(
         self, request: AgentRequest, inputs: dict[str, Any]
@@ -11448,6 +11535,14 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         token_perm_cid = TOOL_PERMISSION_CHANNEL_ID.set((request.channel_id or "").strip())
         token_cid = CURRENT_CHANNEL_ID.set((request.channel_id or "").strip())
         token_sid = CURRENT_SESSION_ID.set((request.session_id or "").strip())
+        # 无人值守旗标（与非流式路径同规）：team 流式 cron 轮撞 ASK 时同样走
+        # "结构化拒绝"而非挂起等人。
+        token_perm_inter = TOOL_PERMISSION_SUPPORTS_INTERACTION.set(
+            not (
+                isinstance(inputs, dict)
+                and inputs.get("supports_user_interaction", True) is False
+            )
+        )
         token_perm = setup_permission_context(request)
         # 按请求选择模型
         resolved_model = self._resolve_model_for_request(request)
@@ -12320,6 +12415,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                         )
             self._unregister_session_agent_task(session_id)
             TOOL_PERMISSION_CHANNEL_ID.reset(token_perm_cid)
+            TOOL_PERMISSION_SUPPORTS_INTERACTION.reset(token_perm_inter)
             CURRENT_CHANNEL_ID.reset(token_cid)
             CURRENT_SESSION_ID.reset(token_sid)
             cleanup_permission_context(token_perm)
