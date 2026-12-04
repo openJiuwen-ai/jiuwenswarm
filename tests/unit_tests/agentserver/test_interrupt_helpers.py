@@ -539,3 +539,105 @@ def test_build_multi_questions_preserves_tool_metadata_for_permission_cards():
     assert questions[0]["tool_call_id"] == "call-1"
     assert questions[0]["tool_name"] == "bash"
     assert questions[0]["tool_args"] == {"command": "python D:\\小艺claw\\test.py"}
+
+
+# ── 无人值守 ASK 降级（问题 6/7 假成功链路修复②） ────────────────────────────
+
+
+def _unattended_rail():
+    """构建行为安全开启的 rail（无人值守 deny 分支的行为环境）。"""
+    from unittest.mock import patch
+
+    with patch("jiuwenswarm.common.behavior_security.desktop_security_active", return_value=True):
+        rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    return rail
+
+
+def _perm_req(tool_name="bash", reason="删除文件需要用户确认", matched_rule="shell_delete_files"):
+    return SimpleNamespace(
+        tool_call=SimpleNamespace(name=tool_name),
+        result=SimpleNamespace(reason=reason, matched_rule=matched_rule),
+        ctx=None,
+        auto_confirm_key=None,
+    )
+
+
+def test_unattended_permission_ask_denies_instead_of_interrupt():
+    """无人值守回合（supports_user_interaction=False）撞 ASK：结构化拒绝而非 interrupt。
+
+    拒绝理由回给模型（rail 会把 approved=False 的 feedback 作为工具结果返回），
+    模型可改用无需该操作的方式继续——任务不再死于无人应答的挂起。
+    """
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        TOOL_PERMISSION_CHANNEL_ID,
+        TOOL_PERMISSION_SUPPORTS_INTERACTION,
+    )
+
+    rail = _unattended_rail()
+    cb = rail._host.request_permission_confirmation
+    assert cb is not None
+
+    cid = TOOL_PERMISSION_CHANNEL_ID.set("__cron__")
+    inter = TOOL_PERMISSION_SUPPORTS_INTERACTION.set(False)
+    try:
+        outcome = asyncio.run(cb(_perm_req()))
+    finally:
+        TOOL_PERMISSION_CHANNEL_ID.reset(cid)
+        TOOL_PERMISSION_SUPPORTS_INTERACTION.reset(inter)
+
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    assert isinstance(outcome, PermissionConfirmResponse)
+    assert outcome.approved is False
+    assert "PERMISSION_DENIED_UNATTENDED" in (outcome.feedback or "")
+    assert "shell_delete_files" in (outcome.feedback or "")
+    assert "无人值守" in (outcome.feedback or "")
+
+
+@pytest.mark.parametrize("channel", ["web", "tui", "__cron__"])
+def test_attended_permission_ask_still_interrupts(channel):
+    """有人值守回合（旗标缺省 True）维持既有 interrupt 卡片流，零行为变化。"""
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        TOOL_PERMISSION_CHANNEL_ID,
+        TOOL_PERMISSION_SUPPORTS_INTERACTION,
+    )
+
+    rail = _unattended_rail()
+    cb = rail._host.request_permission_confirmation
+
+    cid = TOOL_PERMISSION_CHANNEL_ID.set(channel)
+    inter = TOOL_PERMISSION_SUPPORTS_INTERACTION.set(True)
+    try:
+        outcome = asyncio.run(cb(_perm_req()))
+    finally:
+        TOOL_PERMISSION_CHANNEL_ID.reset(cid)
+        TOOL_PERMISSION_SUPPORTS_INTERACTION.reset(inter)
+
+    assert outcome == "interrupt"
+
+
+def test_unattended_auto_approve_branch_kept_when_guardrail_disabled():
+    """完全访问档（护栏关闭）下无人值守 ASK 仍走既有自动放行，不受新分支影响。"""
+    from unittest.mock import patch
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
+        TOOL_PERMISSION_CHANNEL_ID,
+        TOOL_PERMISSION_SUPPORTS_INTERACTION,
+    )
+
+    with patch("jiuwenswarm.common.behavior_security.desktop_security_active", return_value=False):
+        rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    cb = rail._host.request_permission_confirmation
+
+    cid = TOOL_PERMISSION_CHANNEL_ID.set("__cron__")
+    inter = TOOL_PERMISSION_SUPPORTS_INTERACTION.set(False)
+    try:
+        outcome = asyncio.run(cb(_perm_req()))
+    finally:
+        TOOL_PERMISSION_CHANNEL_ID.reset(cid)
+        TOOL_PERMISSION_SUPPORTS_INTERACTION.reset(inter)
+
+    assert isinstance(outcome, SimpleNamespace) or hasattr(outcome, "approved")
+    assert outcome.approved is True

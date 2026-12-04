@@ -2700,3 +2700,119 @@ class TestUnaryEmptyFinalAnswerClassification:
         assert back.ok is True
         assert back.payload.get("empty_final_answer") is True
         assert back.payload.get("content") == ""
+
+
+class TestUnaryInteractionRequiredClassification:
+    """cron unary 交互中断结构化失败（问题 6/7 假成功链路收口）。
+
+    adapter 侧（interface_deep 非流式聚合）对无人值守回合的交互/权限等待中断
+    返回 ok=False + code=INTERACTION_REQUIRED（过程文本只作诊断）；调度器把
+    它如实映射为 failed，摘要带原因，绝不把过程文本冒充结果。
+    背景：生产工单 task_8f08f1b157d2_123——每日拉取代码任务连续两日被权限
+    中断后包装成 success，过程文本冒充结果。
+    """
+
+    @staticmethod
+    def _make_state(job):
+        return CronRunState(
+            run_id="job-1:1",
+            job_id=job.id,
+            wake_at_iso="2026-11-14T05:19:06+08:00",
+            push_at_iso="2026-11-14T05:19:06+08:00",
+            job_name=job.name,
+            targets=job.targets,
+            session_id=None,
+            chat_type=None,
+            timezone=job.timezone,
+        )
+
+    def _build(self, tmp_path, chat_payload):
+        store = CronJobStore(path=tmp_path / "cron_jobs.json")
+
+        class _Client:
+            async def send_request(self, envelope, *, timeout=None, **kw):
+                return AgentResponse(
+                    request_id=getattr(envelope, "request_id", "") or "",
+                    channel_id=getattr(envelope, "channel", "") or "",
+                    ok=False,
+                    payload=chat_payload,
+                )
+
+            async def send_request_stream(self, envelope):  # pragma: no cover
+                raise RuntimeError("not used")
+
+        return store, _Client()
+
+    @pytest.mark.asyncio
+    async def test_interaction_required_maps_to_failed(self, tmp_path):
+        """INTERACTION_REQUIRED（含过程文本诊断）→ failed，摘要带原因与过程文本。"""
+        store, client = self._build(
+            tmp_path,
+            {
+                "code": "INTERACTION_REQUIRED",
+                "error": "任务因等待用户交互/权限确认被中断，未完成：任务需要用户交互",
+                "content": "我开始执行了。",
+            },
+        )
+        job = await _create_one_job(store, targets="web")
+        svc = _TestableScheduler(store=store, agent_client=client, message_handler=FakeMessageHandler())
+        envelope = SimpleNamespace(request_id="job-1:1", method="chat.send", channel="__cron__")
+
+        text, ok = await svc.run_unary_cron_job(
+            envelope=envelope, timeout_seconds=120.0, state=self._make_state(job)
+        )
+
+        assert ok is False
+        assert text.startswith("[cron] 任务未完成：")
+        assert "权限确认" in text
+        assert "我开始执行了" in text
+
+    @pytest.mark.asyncio
+    async def test_interaction_required_without_content_still_failed(self, tmp_path):
+        """无过程文本的交互中断同样 failed（问题 6 空文本变体统一收口）。"""
+        store, client = self._build(
+            tmp_path,
+            {
+                "code": "INTERACTION_REQUIRED",
+                "error": "任务因等待用户交互/权限确认被中断，未完成：任务需要用户交互",
+            },
+        )
+        job = await _create_one_job(store, targets="web")
+        svc = _TestableScheduler(store=store, agent_client=client, message_handler=FakeMessageHandler())
+        envelope = SimpleNamespace(request_id="job-1:1", method="chat.send", channel="__cron__")
+
+        text, ok = await svc.run_unary_cron_job(
+            envelope=envelope, timeout_seconds=120.0, state=self._make_state(job)
+        )
+
+        assert ok is False
+        assert text.startswith("[cron] 任务未完成：")
+        assert "无文本汇总" not in text
+
+    @pytest.mark.asyncio
+    async def test_interaction_required_code_survives_wire_roundtrip(self, tmp_path):
+        """code=INTERACTION_REQUIRED 必须穿过 E2A unary 编解码（gateway 侧才能看到）。"""
+        from jiuwenswarm.common.e2a.gateway_normalize import (
+            e2a_response_from_agent_response,
+            e2a_response_to_agent_response,
+        )
+
+        resp = AgentResponse(
+            request_id="job-1:1",
+            channel_id="__cron__",
+            ok=False,
+            payload={
+                "code": "INTERACTION_REQUIRED",
+                "error": "任务因等待用户交互/权限确认被中断，未完成",
+                "content": "我开始执行了。",
+            },
+        )
+        e2a = e2a_response_from_agent_response(resp, response_id="r1")
+        wire = e2a.to_dict()
+        back = e2a_response_to_agent_response(
+            type(e2a).from_dict(dict(wire))
+        )
+
+        assert back.ok is False
+        assert back.payload.get("code") == "INTERACTION_REQUIRED"
+        assert back.payload.get("content") == "我开始执行了。"

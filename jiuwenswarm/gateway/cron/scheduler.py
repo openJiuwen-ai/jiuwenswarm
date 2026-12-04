@@ -1436,6 +1436,19 @@ class CronSchedulerService:
             )
             text = _extract_text_from_agent_payload(resp.payload)
             ok = bool(resp.ok)
+            if not ok and isinstance(resp.payload, dict) and str(resp.payload.get("code") or "") == "INTERACTION_REQUIRED":
+                # 无人值守回合因权限/交互等待被中断（adapter 结构化失败）：如实判
+                # failed，过程文本只作诊断附在摘要里，不冒充结果（问题 6/7）。
+                logger.warning(
+                    "[Cron] unattended round interrupted by interaction request_id=%s",
+                    getattr(envelope, "request_id", ""),
+                )
+                diag = str(resp.payload.get("content") or "").strip()
+                reason = text or "任务因权限等待确认被中断"
+                summary = f"[cron] 任务未完成：{reason}"
+                if diag:
+                    summary += f"（中断前过程文本：{diag[:200]}）"
+                return summary, False
             # 成功但 result_text 为空，分两类处理：
             # ① 合法空（adapter 带 empty_final_answer 标记）：子会话执行完成、
             #    工具活动正常，仅模型未产出汇总文本——判成功，并生成非空可见文案

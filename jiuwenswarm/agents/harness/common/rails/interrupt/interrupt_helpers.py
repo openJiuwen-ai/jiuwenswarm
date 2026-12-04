@@ -293,6 +293,7 @@ def build_permission_rail(
 
     from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
         TOOL_PERMISSION_CHANNEL_ID,
+        TOOL_PERMISSION_SUPPORTS_INTERACTION,
     )
     from jiuwenswarm.common.config import get_config
     from jiuwenswarm.common.e2a.acp.acp_tool_updates import build_acp_tool_descriptor
@@ -400,9 +401,9 @@ def build_permission_rail(
             req: PermissionConfirmationRequest,
         ) -> PermissionConfirmResponse | str | None:
             channel = TOOL_PERMISSION_CHANNEL_ID.get() or "web"
+            tool_call = req.tool_call
+            tool_name = getattr(tool_call, "name", "") if tool_call is not None else ""
             if channel not in {"web", "tui", "acp"} and not behavior_enabled:
-                tool_call = req.tool_call
-                tool_name = getattr(tool_call, "name", "") if tool_call is not None else ""
                 logger.info(
                     "[InterruptHelpers] auto approved permission for channel=%s tool=%s",
                     channel,
@@ -412,6 +413,31 @@ def build_permission_rail(
                     approved=True,
                     auto_confirm=False,
                     feedback="",
+                )
+            if channel != "acp" and not TOOL_PERMISSION_SUPPORTS_INTERACTION.get():
+                # 无人值守回合（supports_user_interaction=False）：权限 ASK 不能挂起等
+                # 一张没人会点的确认卡——那会让任务中断且被非流式聚合包装成成功
+                # （问题 6/7 假成功链路）。改为结构化拒绝：拒绝理由回给模型，
+                # 模型可改用无需该敏感操作的方式继续，任务得以完成。
+                result = req.result
+                reason = str(getattr(result, "reason", "") or "该操作需要用户确认")
+                rule = str(getattr(result, "matched_rule", "") or "")
+                feedback = (
+                    f"[PERMISSION_DENIED_UNATTENDED] {reason}"
+                    + (f"（规则：{rule}）" if rule else "")
+                    + "。本任务为无人值守执行，无法向用户请求确认；"
+                    "请改用无需该敏感操作的方式继续完成任务，或跳过该步骤并在最终结果中说明。"
+                )
+                logger.info(
+                    "[InterruptHelpers] unattended deny channel=%s tool=%s rule=%s",
+                    channel,
+                    tool_name,
+                    rule,
+                )
+                return PermissionConfirmResponse(
+                    approved=False,
+                    auto_confirm=False,
+                    feedback=feedback,
                 )
             if channel != "acp":
                 return "interrupt"
