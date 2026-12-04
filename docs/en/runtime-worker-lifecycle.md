@@ -29,6 +29,8 @@ When a HarmonyOS sandbox denies access to global `/proc/stat`, the Worker and Su
 
 Successful shutdown requires a successful acknowledgement and observed PID exit. Forced termination, missing acknowledgements, and negative acknowledgements report failure. Install helpers also require this update attempt's successful shutdown receipt before replacing backend files. Legacy peers without acknowledgement support use verified process exit as their compatibility condition.
 
+Replacing a resident Worker after a fingerprint mismatch requires validated process ownership, observed exit, and release of the IPC lifetime lease. Once these are confirmed, forced termination or a missing or unsuccessful acknowledgement produces a persistence warning and the Supervisor starts a new Worker. Unconfirmed ownership, exit, or lease release still blocks replacement. Final application shutdown and shutdown before an upgrade continue to require complete success, including validation of the shutdown result and installer receipt.
+
 On macOS, both native desktop builds and wheel installations may observe clock drift when retiring an older Worker that reports only a wall-clock creation time. Shutdown may proceed over the existing Unix socket if the kernel reports the same peer PID and the usual deployment, user, executable, and socket checks pass.
 
 Instances sharing a data directory retain distinct endpoint and deployment identities through `JIUWENSWARM_RUNTIME_INSTANCE` (preferred) or `HOSTNAME`. Stop commands must retain that instance's environment. Historical Workers owned by another instance are left running.
