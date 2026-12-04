@@ -1146,6 +1146,7 @@ def test_enrich_team_spec_for_swarm_has_no_deep_agent_param() -> None:
         "agent_group_name",
         "agent_group_package",
         "config_base",
+        "smart_permission_session",
     }
 
 
