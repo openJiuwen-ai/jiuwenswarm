@@ -307,6 +307,30 @@ _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT = {
     ),
 }
 
+_PPT_BATCH_COMPLETED_HINT = {
+    "cn": (
+        "\n\n[SYSTEM] 本次 PPT 任务已结束，文件已成功发送。请基于已有产物摘要与检查记录收尾。"
+        "交付总结由系统发送，无需复述。"
+        "不再读取或扫描 PPT、大纲，不再执行检查或补修脚本，不重新发送文件，"
+        "也不要通过 invoke_tool 等入口重调发送工具。"
+        "已知未完成项如实说明，不在本轮自动补修；"
+        "不得把 partial、密度告警或失败页表述为全部通过。"
+        "不再调用 skill_acceleration_exec / skill_tool。"
+        "若仅剩当前任务的待办标记，按现有规则完成该标记后结束。"
+    ),
+    "en": (
+        "\n\n[SYSTEM] This PPT task has ended and the file has been sent. "
+        "Close out using the existing artifact summary and check records. "
+        "The system sends the delivery summary; do not repeat it. "
+        "Do not reopen or scan the PPT or outline, run checks or repair scripts, or resend the file. "
+        "Do not invoke the sender indirectly through invoke_tool or another entry point. "
+        "Disclose known unfinished items without automatically repairing them this turn; "
+        "do not describe partial quality, density warnings or failed pages as fully passed. "
+        "Do not call skill_acceleration_exec or skill_tool again. "
+        "If only the current task's todo remains, complete that marker under the existing rules, then finish."
+    ),
+}
+
 # 续跑版：外层存在多项 todo 时，PPT 成功交付后引导模型先标记当前项完成再继续下一项，
 # 而非一刀切终止本轮。必须显式"产物已交付"（防 R7 变体），必须含"先标记完成再继续"
 # （对齐串行 todo 语义 _has_earlier_incomplete）。
@@ -1181,6 +1205,8 @@ def _wrap_segment_result(result, holder):
             hint = (_PPT_DELIVERY_SUMMARY_CONTINUE_HINT[lang].format(
                 next_summary=other_todos.get('next_summary') or '见待办列表')
                 if other_todos and other_todos.get('count') else _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT[lang])
+            if result.get('mode') == 'batch' and not (other_todos and other_todos.get('count')):
+                hint = _PPT_BATCH_COMPLETED_HINT[lang]
             display_parts = (
                 _build_artifact_summary({owner: entry}),
                 json.dumps(completed, ensure_ascii=False),

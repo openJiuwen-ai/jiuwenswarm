@@ -80,6 +80,12 @@ ToolResultNormalizeRail(priority82)先于总结rail执行，归一化后的statu
 
 单段/批次仅在原始任务明确task_complete=true、业务ok、真实新增交付已确认且没有当前任务余段时，使用既有display通道给模型简洁的交付摘要、真实质量状态与full同源收尾提示。原始results/facts/provenance/ledger/诊断及恢复字段完整保留，非完成分支不切换展示。delivery_status=partial及降级/错误数量如实披露，不把执行partial改成ok。活跃当前待办仍须更新，其他待办正常继续；不自动修页或重复发送。
 
+已完成交付的batch在没有其他待办时使用专用收尾提示：本次任务结束，基于已有摘要和检查记录收尾，
+不重新读取PPT/大纲，不检查、运行补修脚本或直接/间接重新发送；已知未完成项如实披露。
+系统交付总结仍只发送一次，模型不复述。仅剩当前任务待办时按原规则更新后结束；有其他待办时仍用
+既有继续提示。此变化只调整batch的display文本，不修改full、单段、任务完成或partial交付判定、
+finish_request、工具权限与程序收尾接口；模型仍自行决定后续动作，不保证绝对耗时或必然遵守提示。
+
 内层事件可选turbo_context关联skill/task_key/accelerator/outer_tool_call_id；总结llm_output
 可选turbo_delivery携带完整pending。adapter解析保留这两个字段，不新增事件类型。
 这些字段为后续Relay消费者提供依据，不能单凭success、文件存在或历史marker推断当前交付。
@@ -95,6 +101,7 @@ Flash的finish_request仅修改请求级schema，执行前剥离。段结果必�
 剩余段、already_done、活跃/剩余外层todo，才可在历史追加及steering检查之后force_finish。
 历史和文件去重各自独立；中间结果、暂停、异常、未知投递结果不复用旧pending。
 Flash对简洁display沿用既有“仅当前交付物完成”的提示范围处理，模型ToolMessage不得因此重新展开整个原始回包；finish_request、外层待办及steering门槛不变。
+无其他待办的已完成batch专用提示保留到最终ToolMessage，不替换成通用的继续工作提示；不增加强制结束分支。
 
 ## 消费边界
 

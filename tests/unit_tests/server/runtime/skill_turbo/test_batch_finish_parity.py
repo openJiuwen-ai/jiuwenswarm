@@ -55,8 +55,9 @@ def test_unfinished_or_historical_batch_keeps_existing_result(changes):
 
 
 @pytest.mark.parametrize('quality', ['ok', 'partial'])
+@pytest.mark.parametrize('entry', ['explicit', 'auto'])
 async def test_real_batch_queue_preserves_facts_and_renders_only_finished_delivery(
-        batch_fixture, queued_flash, monkeypatch, quality):
+        batch_fixture, queued_flash, monkeypatch, quality, entry):
     from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
     from jiuwenswarm.server.runtime.session import session_history
     from jiuwenswarm.common import file_transfer_config
@@ -88,6 +89,9 @@ async def test_real_batch_queue_preserves_facts_and_renders_only_finished_delive
         'page_errors': ['DIAGNOSTIC_DETAIL_' * 500] if quality == 'partial' else []}
     batch_fixture.specs[-1]['outputs']['facts'] = list(facts)
     batch_fixture.specs[-1]['outputs']['postconditions'] = [{'kind': 'fact', 'key': key} for key in facts]
+    if entry == 'auto':
+        for index, spec in enumerate(batch_fixture.specs[:-1]):
+            spec['batch'] = {'auto_next': batch_fixture.specs[index + 1]['id']}
     batch_fixture.save()
 
     async def deliver():
@@ -98,8 +102,12 @@ async def test_real_batch_queue_preserves_facts_and_renders_only_finished_delive
         'info': {'send_file_status': 'sent', 'delivery_status': quality}, 'files': [{'path': str(path)}],
         'delivery_summary': summary, 'delivery_evidence': {'status': 'sent', 'new_delivery': True}}}}
     try:
-        result, message = await queued_flash.invoke('skill_acceleration_exec', {'query': 'Make final file',
-            'skill': 'demo-craft', 'accelerators': [{'id': name} for name in ('prep', 'outline', 'generate')]})
+        arguments = {'query': 'Make final file', 'skill': 'demo-craft'}
+        if entry == 'auto':
+            arguments.update(accelerator='prep', auto_batch=True)
+        else:
+            arguments['accelerators'] = [{'id': name} for name in ('prep', 'outline', 'generate')]
+        result, message = await queued_flash.invoke('skill_acceleration_exec', arguments)
         assert result['status'] == 'success' and result['biz_status'] == 'ok'
         assert result['delivery_confirmed'] and result['task_progress']['task_complete']
         assert {key: result['facts'][key] for key in facts} == facts
@@ -107,6 +115,8 @@ async def test_real_batch_queue_preserves_facts_and_renders_only_finished_delive
         assert message.content == result['display']
         assert len(message.content) < 3000 and 'DIAGNOSTIC_DETAIL_' not in message.content
         assert quality in message.content and 'results' not in message.content
+        assert '不再读取或扫描 PPT、大纲' in message.content
+        assert '交付总结由系统发送，无需复述' in message.content
         emitted = [call.args[0] for call in queued_flash.session.write_stream.call_args_list
                    if call.args[0].type == 'llm_output' and call.args[0].payload.get('content') == summary]
         assert len(emitted) == 1
@@ -126,8 +136,9 @@ async def test_real_batch_queue_preserves_facts_and_renders_only_finished_delive
 
 @pytest.mark.parametrize('finish', [False, True])
 @pytest.mark.parametrize('remaining', [False, True])
+@pytest.mark.parametrize('language', ['en', 'cn'])
 async def test_real_model_messages_and_flash_finish_keep_other_work(
-        assemble_flash, monkeypatch, tmp_path, finish, remaining):
+        assemble_flash, monkeypatch, tmp_path, finish, remaining, language):
     raw_results = []
     async def invoke(self, inputs, **kwargs):
         self.calls += 1
@@ -143,7 +154,7 @@ async def test_real_model_messages_and_flash_finish_keep_other_work(
         return wrapped
 
     monkeypatch.setattr(_DeliveryTool, 'invoke', invoke)
-    metadata = tools.set_current_request_metadata({'turbo_tool_call_id': 'outer-ppt', 'language': 'en'})
+    metadata = tools.set_current_request_metadata({'turbo_tool_call_id': 'outer-ppt', 'language': language})
     pending = tools.set_skill_turbo_outer_todo_pending({'count': 1, 'next_summary': 'Other task'} if remaining else None)
     replies = [AssistantMessage(content='', tool_calls=[_ppt_call('outer-ppt', finish)]),
                AssistantMessage(content='Continue other requested work')]
@@ -159,9 +170,32 @@ async def test_real_model_messages_and_flash_finish_keep_other_work(
             message = next(m for m in messages if m.role == 'tool' and m.tool_call_id == 'outer-ppt')
             assert 'PRIVATE_DIAGNOSTIC_' not in message.content and 'INTERMEDIATE_CONTINUE_HINT' not in message.content
             assert 'partial' in message.content and len(message.content) < 3000
+            if remaining:
+                assert 'Other task' in message.content
+                assert 'Do not reopen or scan' not in message.content
+                assert '不再读取或扫描' not in message.content
+            else:
+                expected = 'Do not reopen or scan the PPT or outline' if language == 'en' else '不再读取或扫描 PPT、大纲'
+                assert expected in message.content
+                assert 'invoke_tool' in message.content
             assert raw_results[0]['facts']['page_errors'] == ['PRIVATE_DIAGNOSTIC_' * 500]
             assert sum(m.content == 'Delivered with partial quality' for m in messages) == 1
     finally:
         tools.reset_skill_turbo_outer_todo_pending(pending)
         tools.reset_current_request_metadata(metadata)
+        tools.clear_pending_ppt_delivery_summary()
+
+
+def test_single_segment_keeps_existing_delivery_hint():
+    result = {'mode': 'segment', 'status': 'ok', 'success': True, 'delivery_confirmed': True,
+              'delivery_owner': 'delivery', 'task_progress': {'task_complete': True}, 'facts': {}}
+    holder = {'delivery': {'delivery_summary': 'summary',
+                          'delivery_evidence': {'status': 'sent', 'new_delivery': True}}}
+    language = tools._resolve_stop_hint_language()
+    try:
+        wrapped = tools._wrap_segment_result(result, holder)
+        assert tools._PPT_DELIVERY_SUMMARY_POST_TOOL_HINT[language] in wrapped['display']
+        assert '不再读取或扫描' not in wrapped['display']
+        assert 'Do not reopen or scan' not in wrapped['display']
+    finally:
         tools.clear_pending_ppt_delivery_summary()
