@@ -192,7 +192,7 @@ class FrontLoopbackListener:
                 if self._server is not None:
                     self._server.close()
                 await conn.send({"kind": _READY, "generation": self.generation})
-                conn._start_reader()
+                await conn.start_reading()
                 self._accepted.set_result(conn)
                 adopted = True
                 logger.info("runtime_ipc=front_loopback stage=auth accepted generation=%s", self.generation)
@@ -261,7 +261,7 @@ class FrontConnectSessionSource:
                 ready = await _read_transport_frame(reader)
                 if ready.get("kind") != _READY or ready.get("generation") != self.generation:
                     raise IpcError("Invalid transport authentication acknowledgement")
-                self._conn._start_reader()
+                await self._conn.start_reading()
         except BaseException as exc:
             await self.close()
             if isinstance(exc, (OSError, asyncio.IncompleteReadError, IpcError)):

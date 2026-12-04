@@ -13,6 +13,7 @@ files:
   - jiuwenswarm/server/ipc/stream.py
   - jiuwenswarm/server/ipc/loopback.py
   - jiuwenswarm/server/worker/gateway_bridge.py
+  - jiuwenswarm/server/worker/stub.py
   - jiuwenswarm/server/supervisor/runtime_supervisor.py
 ---
 
@@ -31,6 +32,7 @@ Runtime 执行、事件存储、Gateway WebSocket 转发、readiness 应用及�
 平台选择沿用 `runtime_ipc_mode()`：Windows resident 用命名管道，普通 POSIX resident 用 Unix socket，
 鸿蒙默认 Front-owned `127.0.0.1:0` loopback。鸿蒙一次性凭据认证完成后才能启动持续读取，
 不得让认证读取与业务读取同时消费一个 StreamReader。
+认证方通过公开的 `start_reading()` 在连接所属 I/O 循环启动读取，不跨模块调用私有读启动方法。
 进程出生身份、受限 `/proc` 回退和退出前身份复核遵循
 [S_01_process-identity](../../common/S_01_process-identity.md)。
 
@@ -41,6 +43,8 @@ Runtime 执行、事件存储、Gateway WebSocket 转发、readiness 应用及�
 - **S-IPC-02**：接收业务缓冲仍限制为 256 条、64 MiB；帧仍限制为 32 MiB 正文。
   已协商的发送方必须先取得条数和字节容量，再写入完整业务帧；无容量时异步等待，不能持有 IPC 写锁。
   取消等待不消耗容量，连接关闭和读失败必须唤醒等待者。协议越界仍以 IpcError 拒绝。
+  取得容量并开始原生写入后，写失败、drain 失败、写入超时或取消都退役当前连接；
+  不在结果不确定时本地返还额度，避免对端随后消费同一帧再次授权形成双重返还。新连接重新协商容量。
 - **S-IPC-03**：`heartbeat`、`wire.ack`、`ipc.flow` 不消耗业务接收容量，不进入 Runtime 消费队列。
   管道回应写入不能阻塞原生读线程；原生写互斥仍防止帧字节交错，控制写队列有界。
 - **S-IPC-04**：每个 ACK 仅匹配同一 wire_id、generation；重复、过期和错误代 ACK 不得改变投递结果。
@@ -79,10 +83,15 @@ legacy 模式保留原有 0.5 秒有界积压失败策略，不升级分支既�
 
 I/O 循环记录最近入站时间及业务 beat；控制容量帧和 ACK 不构成业务循环恢复证据。
 I/O 线程产生的完成确认回复在接收快照和 Supervisor 消费入口均不更新业务 beat。
+已收到明确 `loop_beat_age` 后，缓存业务帧、无业务节拍的 ping 都不能覆盖该报告、刷新业务活性或清空停顿归属；
+新的明确节拍报告才能证明恢复。尚未提供明确节拍的旧 Worker 保留业务帧及带 PID 的 legacy pong 活性兼容。
+该规则同时应用于 I/O 快照和 Supervisor 消费入口，并随新连接重置。
 Supervisor 从快照采样状态并保留原 30 秒通信超时与 180 秒持续业务停顿恢复策略。
 容量等待保护独立于这些活性判据，覆盖事件循环仍可调度、具体业务消费者却没有进展的情况。
 Front 的 Gateway 转发队列满载失败和 10 秒转发超时保持不变；容量等待不计入完成回复的 5 秒原生写入上限。
 非关闭、非换代期间的心跳发送错误必须被观察并记录原因，由既有监督策略处理传输失败。
+管道控制写积压错误包含待写数、上限及帧 kind，并由连接诊断暴露计数；原生写入/关闭错误也保留诊断字段。
+这些 I/O 错误路径不调用同步日志处理器；错误由业务循环观察，不能为诊断重新引入 I/O 与业务日志锁依赖。
 I/O 心跳不能使业务执行自动续跑，也不能解决整个进程不能调度 Python 线程、GIL 长期占用或真实链路不通。
 
 鸿蒙 Front EOF 后 attached Worker 仍排水退出；普通 resident Worker 的 Front 重连及同 PID 复用不变。
