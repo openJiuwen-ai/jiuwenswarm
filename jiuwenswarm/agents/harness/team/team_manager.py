@@ -2350,6 +2350,7 @@ class TeamManager:
         swarmflow_config: dict | None = None,
         dispatch_mode: str | None = None,
         bootstrap_mode: str | None = None,
+        enable_hitt: bool | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
         config_base: dict[str, Any] | None = None,
         request: Any = None,
@@ -2384,6 +2385,8 @@ class TeamManager:
                 ``"scheduled"`` and raises ``ValueError`` otherwise — the
                 combination is rejected here, at the request boundary, rather
                 than surfacing as a spec build failure later.
+            enable_hitt: Session-level Human-in-the-Team switch; None keeps the
+                team config's ``enable_hitt`` capability ceiling.
 
         Returns:
             The enriched ``TeamAgentSpec`` ready to build (``build_context`` set;
@@ -2526,6 +2529,8 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
+        if enable_hitt is not None:
+            spec.enable_hitt = enable_hitt
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "

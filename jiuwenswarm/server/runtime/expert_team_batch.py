@@ -38,7 +38,7 @@ async def _prepare_owner(
         return active.agent.team_backend
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config, _resolve_session_team_dispatch_mode,
-        _resolve_session_team_bootstrap_mode,
+        _resolve_session_team_bootstrap_mode, _resolve_session_team_enable_hitt,
     )
     from jiuwenswarm.common.config import get_config
     from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
@@ -53,6 +53,7 @@ async def _prepare_owner(
     params = request.params or {}
     dispatch_mode = _resolve_session_team_dispatch_mode(params, session_id=session_id)
     bootstrap_mode = _resolve_session_team_bootstrap_mode(params, session_id=session_id)
+    enable_hitt = _resolve_session_team_enable_hitt(params, session_id=session_id)
     # Resolve the request-scoped config exactly like chat.send does. Enterprise
     # deployments deliver models through Gateway templates, so the raw
     # AgentServer config leaves ${MODEL_PROVIDER} empty and owner creation fails.
@@ -73,6 +74,7 @@ async def _prepare_owner(
         agent_group_name=owner_group or None,
         dispatch_mode=dispatch_mode,
         bootstrap_mode=bootstrap_mode,
+        enable_hitt=enable_hitt,
         swarmflow_config=swarmflow_config,
         config_base=config_base,
         request=request,
@@ -101,7 +103,7 @@ async def _prepare_owner(
             ]))})
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         persist_session_team_bootstrap_mode, persist_session_team_dispatch_mode,
-        persist_session_swarmflow_config,
+        persist_session_team_enable_hitt, persist_session_swarmflow_config,
     )
 
     await team_manager.prepare_runtime_activation(session_id, spec.team_name)
@@ -134,6 +136,7 @@ async def _prepare_owner(
                 logger.warning("Could not persist owner display identity: team=%s", spec.team_name, exc_info=True)
         persist_session_team_dispatch_mode(session_id, spec.dispatch_mode)
         persist_session_team_bootstrap_mode(session_id, spec.bootstrap_mode)
+        persist_session_team_enable_hitt(session_id, bool(spec.enable_hitt))
         # 落盘用户意图（门禁/封顶之前），企业策略放开后旧会话可自动跟随。
         persist_session_swarmflow_config(session_id, {
             "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
