@@ -1,3 +1,4 @@
+import { useModelConfigSave } from '../../services/useModelConfigSave';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { VendorFetchModelsResult, VendorPreset, VendorPresetMap } from '../../../../types';
@@ -8,7 +9,7 @@ import { useSettingsFormDialogClose } from '../../services/useSettingsFormDialog
 import { useSettingsServices } from '../../services/SettingsServicesProvider';
 import { ModelNameField } from '../models/ModelNameField';
 import { ModelProviderSelect } from '../models/ModelProviderSelect';
-import { ModelConfigSaveCancelled, type ModelConfigDialogExtension } from './modelConfigDialogExtension';
+import { type ModelConfigDialogExtension } from './modelConfigDialogExtension';
 import {
   CUSTOM_VENDOR_SELECTION,
   findVendorPreset,
@@ -160,8 +161,7 @@ export function GenerationModelConfigDialog({
   const [catalog, setCatalog] = useState<VendorPresetMap>(EMPTY_VENDOR_CATALOG);
   const [catalogLoading, setCatalogLoading] = useState(isConnected);
   const [catalogError, setCatalogError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [saveError, setSaveError] = useState('');
+  const { submitting, saveError, setSaveError, persist: persistConfig } = useModelConfigSave(onClose);
   const catalogRequestId = useRef(0);
   const fetchRequestId = useRef(0);
   const [fetchingKey, setFetchingKey] = useState<string | null>(null);
@@ -479,16 +479,7 @@ export function GenerationModelConfigDialog({
     }
     const result = form.validate();
     if (!result.valid || !metadataValid) return;
-    setSubmitting(true);
-    try {
-      await save(buildUpdates(slot, result.values, catalog), titleKey);
-      onClose();
-    } catch (error) {
-      if (error instanceof ModelConfigSaveCancelled) return;
-      setSaveError(error instanceof Error ? error.message : t('settingsPanel.feedback.saveFailed'));
-    } finally {
-      setSubmitting(false);
-    }
+    await persistConfig(() => save(buildUpdates(slot, result.values, catalog), titleKey));
   };
 
   return (

@@ -175,8 +175,7 @@ export function MultimodalModelDialog({
     <>
       {values.purpose === 'realtime' ? (
         <RealtimeModelDialog key="realtime" initialConnection={connection.current as Partial<MultimodalConnection>}
-          metadata={<div className="settings-multimodal-model-metadata">{renderMetadata(false, ['purpose', 'capabilities'])}</div>}
-          displayName={<div className="settings-multimodal-model-display-name">{renderMetadata(false, ['display_name'])}</div>}
+          extension={extension}
           titleKey={model ? 'settingsPanel.multimodal.edit' : 'settingsPanel.multimodal.add'}
           onClose={onClose} onDraftChange={(value) => { connection.current = value; }}
           save={async (nextConnection) => {
