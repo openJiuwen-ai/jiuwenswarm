@@ -1712,7 +1712,7 @@ def init_session_metadata(
     from jiuwenswarm.runtime.app_role import normalize_execution_profile, normalize_npc_team
 
     execution_profile, role_instructions = normalize_execution_profile(
-        execution_profile, role_instructions, channel_id=channel_id,
+        execution_profile, role_instructions,
     )
     if npc_session or execution_profile == APP_ROLE_PROFILE:
         metadata["npc_session"] = True
