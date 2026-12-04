@@ -49,7 +49,7 @@ export AG_UI_ALLOWED_ORIGINS=http://127.0.0.1:19801
 
 The endpoint is disabled by default. Gateway validates the browser Origin by matching the scheme, host and port exactly. Use a comma-separated list in `AG_UI_ALLOWED_ORIGINS` for multiple page origins.
 
-The host selects the model for new AG-UI sessions based on its configuration. Sessions use a fixed, general-purpose host prompt. Applications supply tasks and data through `messages`, `tools`, `state` and `context` on each run.
+The host selects the model for new AG-UI sessions based on its configuration. Sessions use a fixed, general-purpose host prompt. Applications supply tasks and data through `messages`, `tools`, `state` and `context` on each run. AgentServer rejects `session.create` requests with nonempty `role_instructions` under the default execution profile.
 
 The endpoint reuses WebChannel authentication. Application state cannot override server-controlled identity or permissions.
 

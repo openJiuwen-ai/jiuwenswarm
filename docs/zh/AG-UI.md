@@ -49,7 +49,7 @@ export AG_UI_ALLOWED_ORIGINS=http://127.0.0.1:19801
 
 接口默认关闭。Gateway 校验浏览器请求的 Origin，按协议、主机和端口精确匹配。`AG_UI_ALLOWED_ORIGINS` 可用逗号分隔多个页面来源。
 
-新建 AG-UI 会话的模型由宿主配置决定。会话使用宿主固定的通用提示词，应用每轮通过 `messages`、`tools`、`state` 和 `context` 提供任务与数据。
+新建 AG-UI 会话的模型由宿主配置决定。会话使用宿主固定的通用提示词，应用每轮通过 `messages`、`tools`、`state` 和 `context` 提供任务与数据。AgentServer 会拒绝在默认执行配置下携带非空 `role_instructions` 的 `session.create` 请求。
 
 入口复用 WebChannel 的认证。身份与权限由服务端确定，不能通过应用状态覆盖。
 

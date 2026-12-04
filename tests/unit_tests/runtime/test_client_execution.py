@@ -117,7 +117,6 @@ async def collect(host, rid, **params):
 @pytest.mark.asyncio
 async def test_existing_adapter_native_tools_resume_and_context(host):
     adapter, model = host
-    patch_session_metadata("client-session", {"role_instructions": "old-session-role-prompt"})
     model.steps = [[ToolCall(id="call-1", type="function", name="set_counter", arguments='{"value":3}')]]
     events = await collect(host, "run-1", query="set to 3", client_tools=[TOOL],
                            run_context={"state": {"counter": 0}, "metadata": {"secret": "never-in-prompt"}})
@@ -126,7 +125,6 @@ async def test_existing_adapter_native_tools_resume_and_context(host):
     [call] = [event for event in events if event.get("event_type") == "chat.client_tool_request"]
     messages = "\n".join(str(message.content) for message in model.seen[0][0])
     assert "Ask questions in ordinary text." in messages
-    assert "old-session-role-prompt" not in messages
     assert '\"counter\": 0' in messages and "never-in-prompt" not in messages
     events = await collect(host, "run-2", source="client_tool_interrupt", client_tools=[],
                            answers=[{"request_id": "call-1", "interrupt_id": call["interrupt_id"],
