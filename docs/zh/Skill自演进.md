@@ -115,7 +115,7 @@ react:
 - 默认权限或智能审批（`auto_save: false`）：提案通过校验后进入用户审批，确认后才写入经验库。
 - 完全访问权限（`auto_save: true`）：提案通过校验后跳过用户审批并自动保存。
 
-Teammate 使用固定自动保存策略，不按上述 `auto_save` 值展示审批交互。经验保存后，后续调用该 Skill 时会自动加载。
+Teammate 可以查阅经验，并自动保存普通任务产生的被动经验。Team Leader 负责显式演进的准备、评审和提交，沿用目标 Skill 的原有类型。Teammate 收到误派的显式演进请求时，在当轮向 Leader 回报演进目标和用户意图。经验保存后，后续调用该 Skill 时会自动加载。
 
 `auto_save: false` 时，Single Agent 或 Team Leader 会向用户呈现经验审批入口。
 
