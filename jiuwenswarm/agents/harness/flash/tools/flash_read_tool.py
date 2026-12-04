@@ -59,20 +59,28 @@ FLASH_READ_DESCRIPTION: Dict[str, str] = {
     "cn": (
         "增强版文件读取工具，支持文本、图片、PDF、Jupyter Notebook "
         "及 Office 文档（.docx/.xlsx/.pptx）。"
-        "支持通过 file_paths 参数传入多个文件路径并行读取，"
-        "适用于批量查看源码、配置文件等场景（最多 10 个文件）。"
-        f"图片文件单次调用最多附带 {READ_FILE_MAX_IMAGES_PER_CALL} 张作为图像内容，"
-        "更多的图片请分多次调用读取。"
+        "除逐文件读取外，支持两种批量读取：\n"
+        "- file_paths：一次传入多个路径并行读取（最多 10 个），各文件从头读取，"
+        "不应用 offset/limit/pages\n"
+        "- 可在同一条消息中发起多个 read_file 调用。每个调用可指定 file_path 和适用的 "
+        "offset、limit 或 pages，结果按调用分别返回。"
+        "不同文件可并行读取，同一路径的调用按发出顺序执行。\n"
+        f"单次 file_paths 调用最多附带 {READ_FILE_MAX_IMAGES_PER_CALL} 张图片。"
+        "同一次模型请求中的图片共享张数和字节预算。"
         "工具被限制在工作空间沙箱内，无法访问工作区外文件，"
         "属于只读文件操作工具。"
     ),
     "en": (
         "Enhanced file reader for text, images, PDFs, Jupyter notebooks, "
         "and Office documents (.docx/.xlsx/.pptx). "
-        "Supports parallel reading of multiple files via the file_paths parameter "
-        "(up to 10 files per call). "
-        f"At most {READ_FILE_MAX_IMAGES_PER_CALL} images are attached as image content "
-        "per call; read additional images in separate calls. "
+        "Besides one file at a time, two batch forms are supported:\n"
+        "- file_paths: several paths read in parallel in one call (up to 10); every file "
+        "is read from the start, with offset/limit/pages not applied\n"
+        "- You can issue multiple read_file calls in one message. Each call can specify its "
+        "own file_path and the applicable offset, limit, or pages. Results are returned per call. "
+        "Different files can be read concurrently, and calls for the same path run in the order they were issued.\n"
+        f"One file_paths call can attach up to {READ_FILE_MAX_IMAGES_PER_CALL} images. "
+        "Images in the same model request share a count and byte budget. "
         "Restricted to the workspace sandbox; cannot access files outside the workspace. "
         "Read-only file operation."
     ),
@@ -107,10 +115,10 @@ def get_flash_read_input_params(language: str = "cn") -> Dict[str, Any]:
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Multiple file paths to read in parallel (up to 10). "
-                        "Use this instead of file_path for batch reading. "
-                        f"At most {READ_FILE_MAX_IMAGES_PER_CALL} images are attached per call. "
-                        "offset/limit/pages do not apply in multi-file mode."
+                        "Multiple file paths read in parallel (up to 10); every file "
+                        "is read from the start, and offset/limit/pages do not apply "
+                        "in multi-file mode. "
+                        f"At most {READ_FILE_MAX_IMAGES_PER_CALL} images are attached per call."
                     ),
                 },
                 "offset": {
@@ -138,9 +146,9 @@ def get_flash_read_input_params(language: str = "cn") -> Dict[str, Any]:
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "多个文件路径列表，并行读取（最多 10 个）。"
+                    "多个文件路径列表，并行读取（最多 10 个）；"
+                    "各文件都从头读取，传入此参数时 offset/limit/pages 不生效；"
                     f"其中图片单次最多附带 {READ_FILE_MAX_IMAGES_PER_CALL} 张。"
-                    "传入此参数时 offset/limit/pages 不生效"
                 ),
             },
             "offset": {
