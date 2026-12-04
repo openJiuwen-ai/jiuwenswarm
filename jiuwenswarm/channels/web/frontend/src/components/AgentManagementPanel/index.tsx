@@ -1031,6 +1031,10 @@ export function AgentManagementPanel({
     try {
       const fromDetail = view === 'detail' && selectedId === id;
       const result = await client.uninstallDefinition(id);
+      // 卸载成功反馈：右上角浅绿底成功 toast（与安装/创建/删除成功提示同一风格）；
+      // 卸载失败走 catch 的错误提示，不弹成功提示
+      const uninstalledAgent = catalogRef.current.find(item => item.id === id);
+      showActionSuccess(t('agentManagement.states.uninstallSuccess', { name: uninstalledAgent?.displayName ?? id }));
       if (fromDetail) {
         await loadCatalog();
         goBackToCatalog();
