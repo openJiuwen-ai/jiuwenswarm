@@ -2630,6 +2630,18 @@ _ROSTER_MUTATING_TOOLS = frozenset({
 })
 
 
+def _bare_tool_name(tool_name: str) -> str:
+    """Strip the MCP namespace a third-party harness shows a team tool under.
+
+    A leader on Claude Code calls ``spawn_teammate`` as
+    ``mcp__<server>__spawn_teammate`` and one on Codex as
+    ``mcp__<server>.spawn_teammate``; a native leader uses the bare name.
+    """
+    if not tool_name.startswith("mcp__"):
+        return tool_name
+    return tool_name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+
+
 async def _read_team_roster(
     channel_id: str | None,
     session_id: str,
@@ -7056,7 +7068,7 @@ async def _consume_stream_with_query(
                 elif (
                     is_leader
                     and parsed.get("event_type") == "chat.tool_result"
-                    and str(parsed.get("tool_name") or "") in _ROSTER_MUTATING_TOOLS
+                    and _bare_tool_name(str(parsed.get("tool_name") or "")) in _ROSTER_MUTATING_TOOLS
                 ):
                     # The leader just added members. They exist in the database
                     # but stay silent until something starts them, so announce
