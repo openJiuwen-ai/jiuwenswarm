@@ -14,6 +14,7 @@ import { browserClientCapabilities } from '../client/browserClient.ts';
 import { requestPanelOpen } from '../client/panelNavigation.ts';
 import { useClientPreference } from '../client/preferences.ts';
 import type { WebUINormalizedRenderFrame } from '../contracts/normalized.ts';
+import { allowsIframeMessageBridge } from '../iframeMessageBridge.ts';
 
 export interface WebUIInstanceViewProps {
   runtime: WebUIRuntime;
@@ -22,10 +23,12 @@ export interface WebUIInstanceViewProps {
   mountLeaseId?: number;
   styles?: WebUIStyleOverrides;
   selected?: boolean;
+  /** Current chat session, used by application-scope sources to open a session right panel. */
+  hostSessionId?: string | null;
 }
 
 export function WebUIInstanceView({
-  runtime, registry, instanceKey, mountLeaseId, styles, selected,
+  runtime, registry, instanceKey, mountLeaseId, styles, selected, hostSessionId,
 }: WebUIInstanceViewProps) {
   useSyncExternalStore(
     (listener) => runtime.subscribeInstance(instanceKey, listener),
@@ -68,6 +71,7 @@ export function WebUIInstanceView({
           instanceKey,
           sessionId: frame.target.sessionId,
           packageId: frame.target.packageId,
+          messageBridge: allowsIframeMessageBridge(frame.target.packageId, frame.target.slotId),
           renderRevision: frame.revision,
           connected: instance.connected,
           componentState,
@@ -75,7 +79,7 @@ export function WebUIInstanceView({
           selected,
           openPanel: (key) => {
             if (runtime.getInstance(instanceKey)?.lifetimeId === instance.lifetimeId) {
-              requestPanelOpen(runtime, frame.target, key);
+              requestPanelOpen(runtime, frame.target, key, hostSessionId);
             }
           },
         }}
@@ -84,7 +88,7 @@ export function WebUIInstanceView({
       />
     );
   }, [frame, registry, runtime, instanceKey, instance?.connected, instance?.localFrameId, mountLeaseId, componentState, styles,
-    selected, mountKey]);
+    selected, mountKey, hostSessionId]);
   if (!instance || !clientFrameActive) {
     return null;
   }

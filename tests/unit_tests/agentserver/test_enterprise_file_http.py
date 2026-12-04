@@ -16,11 +16,11 @@ from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
 @pytest.fixture
 def app(monkeypatch, tmp_path):
-    from jiuwenswarm.common import utils
+    from jiuwenswarm.common import paths, utils
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(utils, "_workspace_base_dir", tmp_path)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
     services = AppServices()
     services.adapter_registry = AdapterRegistry()
     services.adapter_registry.register(WorkspaceFileAdapter())
@@ -209,7 +209,7 @@ async def test_signed_download_is_bound_to_tenant(app, monkeypatch, tmp_path):
 
     source = tmp_path / "source.txt"
     source.write_bytes(b"verified content")
-    owner = VerifiedDownloadAssetOwner(root=tmp_path / "assets")
+    owner = VerifiedDownloadAssetOwner(root=tmp_path / "assets", start_sweeper=False)
     asset = owner.stage(source, file_name="source.txt", expires_at=time.time() + 600)
     manager = WebFileDownloadManager("local-test-secret" * 3, asset_owner=owner)
     monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
@@ -246,7 +246,7 @@ def test_verified_download_rejects_missing_enterprise_tenant(monkeypatch, tmp_pa
     TenantContext.clear()
     source = tmp_path / "source.txt"
     source.write_bytes(b"verified content")
-    owner = VerifiedDownloadAssetOwner(root=tmp_path / "assets")
+    owner = VerifiedDownloadAssetOwner(root=tmp_path / "assets", start_sweeper=False)
     asset = owner.stage(source, file_name="source.txt", expires_at=time.time() + 600)
     manager = WebFileDownloadManager("local-test-secret" * 3, asset_owner=owner)
     with pytest.raises(ValueError, match="tenant context"):

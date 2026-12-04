@@ -335,6 +335,49 @@ async def test_npc_team_token_retry_conflict_is_rejected(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_application_create_persists_role_instructions(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata, patch_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input(
+        channel_id="ag-ui",
+        role_instructions="  Help with the counter.  ",
+    ))
+    result = prepared.result
+    metadata = get_session_metadata(result.session_id, cache_bust=True)
+    assert "execution_policy" not in metadata
+    assert "capabilities" not in metadata
+    assert metadata["role_instructions"] == "Help with the counter."
+    patch_session_metadata(result.session_id, {"role_instructions": "  Help with the counter.  "})
+    reused = await provisioner.prepare_session_create(_input(
+        channel_id="ag-ui",
+        role_instructions="Help with the counter.",
+    ))
+    assert reused.result.created is False
+    with pytest.raises(SessionProvisionError, match="different role instructions"):
+        await provisioner.prepare_session_create(_input(channel_id="ag-ui"))
+    await provisioner.abort_session_provision(reused)
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_oversized_role_instructions(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.app_role import MAX_ROLE_INSTRUCTIONS_CHARS
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="at most 12000") as error:
+        await provisioner.prepare_session_create(_input(
+            channel_id="ag-ui",
+            role_instructions="x" * (MAX_ROLE_INSTRUCTIONS_CHARS + 1),
+        ))
+    assert error.value.code == "BAD_REQUEST"
+
+
+@pytest.mark.asyncio
 async def test_create_prepares_metadata_and_commits_kvc_after_delivery(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
@@ -366,6 +409,29 @@ async def test_create_prepares_metadata_and_commits_kvc_after_delivery(
     await asyncio.sleep(0)
     assert provisioner._participant_registry.target("created-session") is not None
     assert state.released == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_opt_out", [False, True])
+async def test_new_session_persists_default_memory_selection(monkeypatch, tmp_path, legacy_opt_out):
+    from jiuwenswarm.agents.harness.common.memory import plugin
+    from jiuwenswarm.common import paths
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    monkeypatch.setattr(paths, "_workspace_base_dir", tmp_path)
+    monkeypatch.setattr(plugin, "get_config", lambda: {"memory": {"engine": "none"}} if legacy_opt_out else {})
+    monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
+    plugin.ensure_memory_plugin_installed()
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input())
+    try:
+        expected = [plugin.MEMORY_PLUGIN_ID]
+        assert get_session_equipment(prepared.result.session_id).get("plugin_names") == expected
+        assert (prepared.result.session_equipment or {}).get("plugin_names") == expected
+    finally:
+        await provisioner.abort_session_provision(prepared)
 
 
 @pytest.mark.asyncio
@@ -1038,3 +1104,12 @@ async def test_project_work_mode_mismatch_keeps_exact_legacy_error(
     assert str(captured.value) == (
         f"work_mode mismatch: project is 'code'{' ' * 37}but request specified 'work'"
     )
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_team_before_creation(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="ordinary Work"):
+        await provisioner.prepare_session_create(_input(channel_id="ag-ui", is_swarm=True))

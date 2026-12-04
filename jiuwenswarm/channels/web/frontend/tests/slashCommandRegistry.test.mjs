@@ -101,6 +101,15 @@ test('/compact echoes the same one-decimal statistics as the compression push', 
   }
 });
 
+test('/compact reports success when token statistics are unavailable', async (t) => {
+  t.mock.method(webClient, 'request', async () => ({ result: 'compressed', stats: null }));
+  const state = createContext('existing-session', '/compact');
+
+  await findSlashCommand('compact').execute(state.context, '');
+
+  assert.equal(state.messages[0].commandOutput, '✓ 上下文已压缩');
+});
+
 test('/goal argument parsing matches the TUI command grammar', () => {
   assert.deepEqual(parseGoalSlashArgs(''), { action: 'get' });
   assert.deepEqual(parseGoalSlashArgs(' PAUSE '), { action: 'pause' });

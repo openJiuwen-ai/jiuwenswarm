@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 
 import httpx
 import pytest
@@ -15,14 +16,30 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
+def random_stdio_paths() -> dict[str, str]:
+    """Absolute stdout/stderr paths directly under the server log directory.
+
+    Each call uses a new file pair. The directory must be the server's
+    ``JIUWENBOX_RUNTIME_LOG_DIR`` (default ``/opt/adx/logs/runtime``).
+    """
+    root = os.environ.get("JIUWENBOX_RUNTIME_LOG_DIR", "/opt/adx/logs/runtime").rstrip("/")
+    token = uuid.uuid4().hex
+    return {
+        "stdout": f"{root}/perf-{token}.stdout",
+        "stderr": f"{root}/perf-{token}.stderr",
+    }
+
+
 def process_create_body() -> dict:
     """Create body used by process-runtime performance tests.
 
     Appended onto the server default policy: run as user and group ``app``,
     and bind the two host build directories read-write. The host must already
-    contain ``/app/build`` and ``/app/dist``.
+    contain ``/app/build`` and ``/app/dist``. Each call also sets a fresh
+    stdout/stderr pair so creation exercises redirected warm-pool checkout.
     """
     return {
+        **random_stdio_paths(),
         "policy_mode": "append",
         "policy": {
             "process": {

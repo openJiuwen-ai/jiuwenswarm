@@ -14,6 +14,7 @@ import {
   type EnterpriseContextValue,
 } from './services/enterpriseContext';
 import { parseRuntimeScope, setRuntimeScope } from './services/runtimeScope';
+import { chatRoutePath } from './multi-session/routing/route';
 
 const CLUSTER_KEY = 'jiuwenclaw_active_cluster';
 
@@ -26,16 +27,21 @@ function normalizeContext(raw: Partial<EnterpriseAgentContext> | null | undefine
     bot_id: botId,
     group_id: groupId,
     user_id: userId,
-    jiuwenclaw_id: String(raw?.jiuwenclaw_id || '').trim(),
-    jiuwenclaw_name: String(raw?.jiuwenclaw_name || '').trim(),
+    cluster_id: String(raw?.cluster_id || '').trim(),
+    cluster_name: String(raw?.cluster_name || '').trim(),
     agent_name: String(raw?.agent_name || '').trim(),
+    agent_id: String(raw?.agent_id || '').trim() || undefined,
+    runtime_template_id: String(raw?.runtime_template_id || '').trim() || undefined,
+    agent_template_id: String(raw?.agent_template_id || '').trim() || undefined,
+    allow_local_skill_upload: raw?.allow_local_skill_upload === true,
+    allow_custom_connector: raw?.allow_custom_connector === true,
     group_name: String(raw?.group_name || '').trim(),
   };
 }
 
 function chooseAgentContext(
   contexts: EnterpriseAgentContext[],
-  preferred: { botId?: string; groupId?: string; userId?: string; jiuwenclawId?: string },
+  preferred: { botId?: string; groupId?: string; userId?: string; clusterId?: string },
 ): EnterpriseAgentContext | null {
   if (!contexts.length) return null;
   const exact = contexts.find(
@@ -43,21 +49,21 @@ function chooseAgentContext(
       item.bot_id === preferred.botId &&
       item.group_id === preferred.groupId &&
       item.user_id === preferred.userId &&
-      (!preferred.jiuwenclawId || item.jiuwenclaw_id === preferred.jiuwenclawId),
+      (!preferred.clusterId || item.cluster_id === preferred.clusterId),
   );
   if (exact) return exact;
   return contexts.find((item) => item.bot_id === preferred.botId) ?? contexts[0] ?? null;
 }
 
-function contextUrl(selected: EnterpriseAgentContext, debugContext: boolean): string {
+function contextUrl(selected: EnterpriseAgentContext, debugContext: boolean, pathname = window.location.pathname): string {
   const query = new URLSearchParams({
     user_id: selected.user_id,
     group_id: selected.group_id,
     bot_id: selected.bot_id,
   });
-  if (selected.jiuwenclaw_id) query.set('jiuwenclaw_id', selected.jiuwenclaw_id);
+  if (selected.cluster_id) query.set('cluster_id', selected.cluster_id);
   if (debugContext) query.set('debug_context', '1');
-  return `${window.location.pathname}?${query.toString()}${window.location.hash}`;
+  return `${pathname}?${query.toString()}${window.location.hash}`;
 }
 
 function applyScope(selected: EnterpriseAgentContext): void {
@@ -65,11 +71,15 @@ function applyScope(selected: EnterpriseAgentContext): void {
     userId: selected.user_id,
     groupId: selected.group_id,
     botId: selected.bot_id,
+    agentName: selected.agent_name,
+    agentId: selected.agent_id ?? selected.agent_name,
+    runtimeTemplateId: selected.runtime_template_id,
+    agentTemplateId: selected.agent_template_id,
   });
 }
 
-async function ensureActiveCluster(provider: EnterpriseAuthProvider, jiuwenclawId: string): Promise<void> {
-  const next = jiuwenclawId.trim();
+async function ensureActiveCluster(provider: EnterpriseAuthProvider, clusterId: string): Promise<void> {
+  const next = clusterId.trim();
   if (!next || !provider.setActiveCluster) return;
   await provider.setActiveCluster(next);
   sessionStorage.setItem(CLUSTER_KEY, next);
@@ -90,6 +100,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   const [context, setContext] = useState<EnterpriseContextSnapshot | null>(null);
   const [contextError, setContextError] = useState('');
   const [contextSwitching, setContextSwitching] = useState(false);
+  const [emptyReason, setEmptyReason] = useState<'no_grant' | 'no_agent_template' | null>(null);
 
   const logout = useCallback(() => {
     if (provider) void provider.logout();
@@ -106,7 +117,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
       try {
         const preferred = parseRuntimeScope(window.location.search);
         const preferredCluster =
-          new URLSearchParams(window.location.search).get('jiuwenclaw_id')?.trim() ||
+          new URLSearchParams(window.location.search).get('cluster_id')?.trim() ||
           sessionStorage.getItem(CLUSTER_KEY) ||
           '';
         const debug = new URLSearchParams(window.location.search).get('debug_context') === '1';
@@ -118,7 +129,9 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           return;
         }
         const listed = await provider.listAgentContexts();
-        const contexts = listed
+        const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
+        if (!Array.isArray(listed)) setEmptyReason(listed.emptyReason ?? null);
+        const contexts = rawContexts
           .map((item) => normalizeContext(item))
           .filter((item): item is EnterpriseAgentContext => item !== null);
         if (cancelled) return;
@@ -127,7 +140,7 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
               bot_id: preferred.botId,
               group_id: preferred.groupId,
               user_id: preferred.userId || user.user_id,
-              jiuwenclaw_id: preferredCluster,
+              cluster_id: preferredCluster,
             })
           : null;
         if (!selected) {
@@ -135,14 +148,14 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
             botId: preferred.botId,
             groupId: preferred.groupId,
             userId: preferred.userId,
-            jiuwenclawId: preferredCluster,
+            clusterId: preferredCluster,
           });
         }
         if (!selected) {
           setPhase('empty');
           return;
         }
-        await ensureActiveCluster(provider, selected.jiuwenclaw_id);
+        await ensureActiveCluster(provider, selected.cluster_id);
         if (cancelled) return;
         applyScope(selected);
         window.history.replaceState(
@@ -171,23 +184,21 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   }, [enterprise, provider]);
 
   useEffect(() => {
-    if (!enterprise || simulateLogin || phase !== 'ready') return;
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    void maintainBrowserSession().then((cleanup) => {
-      if (disposed) cleanup();
-      else stop = cleanup;
-    }).catch(() => undefined);
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, [enterprise, simulateLogin, phase]);
+    if (!enterprise || simulateLogin) return;
+    return maintainBrowserSession();
+  }, [enterprise, simulateLogin]);
 
   const contextValue = useMemo<EnterpriseContextValue | null>(() => {
     if (!context || !provider) return null;
+    // Manager uses a reserved group ID for users without an organization.
+    const localizeGroupName = (item: EnterpriseAgentContext) => item.group_id === '__none__'
+      ? { ...item, group_name: t('enterpriseEntry.noOrganization') }
+      : item;
+    const selected = localizeGroupName(context.selected);
     return {
-      ...context,
+      user: context.user,
+      contexts: context.contexts.map((item) => item === context.selected ? selected : localizeGroupName(item)),
+      selected,
       contextError,
       contextSwitching,
       onContextChange: (key) => {
@@ -196,40 +207,9 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
         if (!selected || agentContextKey(selected) === agentContextKey(context.selected)) return;
         setContextSwitching(true);
         setContextError('');
-        void ensureActiveCluster(provider, selected.jiuwenclaw_id)
+        void ensureActiveCluster(provider, selected.cluster_id)
           .then(() => {
-            window.location.replace(contextUrl(selected, false));
-          })
-          .catch((switchError) => {
-            setContextSwitching(false);
-            setContextError(switchError instanceof Error ? switchError.message : t('enterpriseEntry.switchFailed'));
-          });
-      },
-      onCustomContextApply: (input) => {
-        if (contextSwitching) return;
-        const botId = input.botId.trim();
-        const groupId = input.groupId.trim();
-        const userId = input.userId.trim();
-        const jiuwenclawId = input.jiuwenclawId.trim();
-        if (!botId || !groupId || !userId || !jiuwenclawId) {
-          setContextError(t('sessionSidebar.enterpriseContext.customRequired'));
-          return;
-        }
-        const matched = context.contexts.find((item) => item.jiuwenclaw_id === jiuwenclawId);
-        setContextSwitching(true);
-        setContextError('');
-        const selected: EnterpriseAgentContext = {
-          bot_id: botId,
-          group_id: groupId,
-          user_id: userId,
-          jiuwenclaw_id: jiuwenclawId,
-          jiuwenclaw_name: matched?.jiuwenclaw_name || jiuwenclawId,
-          agent_name: botId,
-          group_name: groupId,
-        };
-        void ensureActiveCluster(provider, jiuwenclawId)
-          .then(() => {
-            window.location.replace(contextUrl(selected, true));
+            window.location.replace(contextUrl(selected, false, chatRoutePath({ kind: 'chat-new' })));
           })
           .catch((switchError) => {
             setContextSwitching(false);
@@ -285,9 +265,15 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           </div>
           <div className="enterprise-entry-empty__eyebrow" lang="en">ENTERPRISE WORKSPACE</div>
           <h1 id="enterprise-entry-empty-title" data-testid="enterprise-entry-title">
-            {t('enterpriseEntry.emptyTitle')}
+            {emptyReason === 'no_agent_template'
+              ? t('enterpriseEntry.emptyTitleNoTemplate')
+              : t('enterpriseEntry.emptyTitle')}
           </h1>
-          <p data-testid="enterprise-entry-status">{t('enterpriseEntry.noContext')}</p>
+          <p data-testid="enterprise-entry-status">
+            {emptyReason === 'no_agent_template'
+              ? t('enterpriseEntry.noContextNoTemplate')
+              : t('enterpriseEntry.noContext')}
+          </p>
           <button
             className="enterprise-entry-empty__login"
             type="button"

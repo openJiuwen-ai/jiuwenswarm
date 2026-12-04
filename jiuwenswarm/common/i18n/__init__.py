@@ -2,6 +2,7 @@
 """AgentServer tool / interrupt copy internationalization."""
 
 from jiuwenswarm.common.i18n.translate import (
+    detect_query_language,
     normalize_preferred_language,
     t,
     to_runtime_language,
@@ -9,6 +10,7 @@ from jiuwenswarm.common.i18n.translate import (
 )
 
 __all__ = (
+    "detect_query_language",
     "normalize_preferred_language",
     "t",
     "to_runtime_language",

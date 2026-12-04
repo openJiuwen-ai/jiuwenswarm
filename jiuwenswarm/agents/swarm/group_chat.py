@@ -445,6 +445,45 @@ class CompleteTeamRun(_GroupTool):
         return ToolOutput(success=True, data={"submitted": True})
 
 
+def _sync_child_model_config(child: TeamAgentSpec, backend) -> None:
+    """Sync private expert-team model pool from the live outer group runtime.
+
+    A group's compiled child_spec may be captured before the user picks a model
+    or model group in an empty group (or during live member addition). Aligning
+    with the outer group's active model pool keeps private teams consistent.
+    """
+    outer = getattr(backend, "group_chat_spec", None)
+    outer_pool = getattr(outer, "model_pool", None) if outer is not None else None
+    if not outer_pool:
+        return
+    outer_strategy = getattr(outer, "model_pool_strategy", None)
+    is_group_pool = (
+        (callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool())
+        or outer_strategy == "intelli_router"
+    )
+    if is_group_pool:
+        target_model = "*"
+    elif len(outer_pool) == 1 and getattr(outer_pool[0], "model_name", None):
+        target_model = outer_pool[0].model_name
+    else:
+        return
+    child.model_pool = [
+        entry.model_copy(deep=True) if hasattr(entry, "model_copy") else entry
+        for entry in outer_pool
+    ]
+    if outer_strategy:
+        child.model_pool_strategy = outer_strategy
+    if is_group_pool:
+        child.model_router = None
+        child.model_intelli_router = None
+    if getattr(child, "leader", None) is not None:
+        child.leader.model_name = target_model
+    for member in child.predefined_members or []:
+        role_type = getattr(member, "role_type", None)
+        if role_type != TeamRole.EXTERNAL_CLI and getattr(role_type, "value", role_type) != "external_cli":
+            member.model_name = target_model
+
+
 class RunTeam(_GroupTool):
     def __init__(self, backend, context, child_spec: dict):
         super().__init__(
@@ -943,6 +982,7 @@ class RunTeam(_GroupTool):
 
         if not state.get("result"):
             child = TeamAgentSpec.model_validate(self.child_spec)
+            _sync_child_model_config(child, self.backend)
             team_key = execution.get("private_team_key", key) if execution is not None else key
             child.team_name = f"group-expert-{team_key[:24]}"
             child_session = f"group-run-{team_key[:32]}"
@@ -954,6 +994,24 @@ class RunTeam(_GroupTool):
                     }
                 )
             # Build fresh host context for the private team, not the proxy's workspace.
+            from jiuwenswarm.agents.swarm.config import resolve_team_config
+            from jiuwenswarm.enterprise.config.config_provider import ConfigSource, resolve_config_source
+
+            config_base = getattr(self.context, "config", None)
+            needs_enterprise_snapshot = (
+                resolve_config_source() == ConfigSource.ENTERPRISE
+                and not getattr(self.context, "config_is_enterprise_snapshot", False)
+            )
+            if config_base is None or needs_enterprise_snapshot:
+                config_base = await resolve_team_config(
+                    self.context.session_id,
+                    request_metadata=getattr(self.context, "request_metadata", None),
+                )
+            child_metadata = dict(getattr(self.context, "request_metadata", None) or {})
+            # The roster belongs to the public group, not its private worker.
+            # Keep routing identity without assembling the outer members again.
+            child_metadata.pop("group_members", None)
+            child_metadata["mode"] = self.context.mode
             enrich_team_spec_for_swarm(
                 child,
                 session_id=child_session,
@@ -962,7 +1020,8 @@ class RunTeam(_GroupTool):
                 trusted_dirs=self.context.trusted_dirs,
                 user_id=self.context.user_id,
                 channel_id=self.context.channel_id,
-                request_metadata={"mode": self.context.mode},
+                request_metadata=child_metadata,
+                config_base=config_base,
             )
             child.agents["leader"].tools = [
                 *(child.agents["leader"].tools or []),

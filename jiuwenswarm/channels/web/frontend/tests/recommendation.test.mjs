@@ -469,6 +469,32 @@ test('enterprise skips topic UI, reads, subscriptions and foreground checks', as
   }
 });
 
+test('first-message progress remains visible when a draft already contains a local timeline entry', async () => {
+  const previousEdition = window.__JIUWENSWARM_EDITION__;
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  const panel = await mountWelcome('new');
+  const status = () => document.querySelector('[data-testid="chat-panel-first-message-status"]');
+  try {
+    assert.equal(status(), null);
+    await panel.rerender({ startingFirstConversation: true, isProcessing: true });
+    assert.ok(status().closest('[data-testid="chat-panel-welcome"]'));
+    await react.act(async () => {
+      useChatStore.getState().addMessage('new', {
+        id: 'local-command-feedback', role: 'system', content: 'No goal is running', timestamp: new Date().toISOString(),
+      });
+    });
+    assert.equal(document.querySelector('[data-testid="chat-panel-welcome"]'), null);
+    assert.equal(status().getAttribute('role'), 'status');
+    await panel.rerender({ startingFirstConversation: false, isProcessing: false });
+    assert.equal(status(), null);
+  } finally {
+    await panel.unmount();
+    useChatStore.getState().removeRuntime('new');
+    if (previousEdition === undefined) delete window.__JIUWENSWARM_EDITION__;
+    else window.__JIUWENSWARM_EDITION__ = previousEdition;
+  }
+});
+
 test('downward slash suggestions raise the input container above welcome topics', async () => {
   const panel = await mountWelcome('new', { holdResponses: true });
   try {

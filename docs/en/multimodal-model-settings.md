@@ -2,6 +2,23 @@
 
 In the personal edition, manage models under **Settings > Models > Multimodal models** and select them under **Settings > Agent > Tools**. Chat models, model groups, and decision models keep their existing settings.
 
+## Realtime audio and video models
+
+In **Settings > Models > Multimodal models**, choose **Add model**, select the **Realtime audio and video** purpose, and configure Qwen Omni or Doubao Seed-Realtime with its WebSocket endpoint, model identifier, API key, and voice. Realtime conversation and image understanding are selected by default. Realtime conversation cannot be removed; image understanding can be unchecked and is optional and controls whether images can be sent during realtime sessions. Realtime models appear alongside other multimodal models and support editing and deletion.
+
+In **Settings > Voice**, turn on **Full-duplex realtime conversation** and select a saved realtime model. Turning it off hides model, reply language, and screen-sharing settings while retaining their saved values. **Add model** in the dropdown opens the model dialog directly. Saving selects the new model and also displays it in multimodal model management. Reply language and screen sharing remain separate settings. New connections use edited model settings; reconnect existing sessions to apply changes.
+
+On first startup, saved realtime connections are imported into the catalogue while preserving the selected provider. After deleting the selected model, select a replacement before connecting.
+
+
+## Image attachments in conversations
+
+When the primary chat model supports images and native image input is enabled, uploaded images are sent directly with the current message. You do not need to repeat their paths in the message text. Images and documents such as PDFs can be uploaded together; documents continue to use their file-reading tools. Images remain available when you answer an interruption such as `ask_user` and continue the same task. Uploading new images with an answer replaces the previous images. Starting a new task without images does not reattach images from the previous task.
+
+When native image input is disabled, unsupported, or unconfirmed, the existing image-understanding tools and capability notices still apply. Direct image reading depends on the current model and tool configuration.
+
+Automatic image inheritance requires the original task context to remain available. If a service restart has discarded that image context, restoring an interruption record alone does not restore native image input. Upload the images again to continue reading them.
+
 ## Add and select models
 
 Choose a purpose and one or more capabilities:

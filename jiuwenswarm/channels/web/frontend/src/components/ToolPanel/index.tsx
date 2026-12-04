@@ -4,6 +4,9 @@
  * 工具面板，显示 Todo 列表和状态信息
  */
 
+import { settleUnavailableTeamRuntime } from '../../features/teamRuntimeInterruption';
+import { MemberExecutionStatus } from '../teamArea/MemberExecutionStatus';
+import { shouldPresentTeamMemberIdle } from '../../features/teamConnectionPresentation';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useTranslation } from 'react-i18next';
 import { conversationKey, useChatStore, useSessionStore, useTodoStore } from '../../stores';
@@ -310,6 +313,11 @@ export function ToolPanel({
       />
     );
   };
+  const memberRowStatus = (task: TeamTask) => {
+    const member = teamMembers.find(item => item.member_id === task.assignee);
+    return member ? <MemberExecutionStatus member={member}
+      showIdleStatus={shouldPresentTeamMemberIdle(member.member_id, member.status, teamConnectionPresentation)} /> : null;
+  };
   // 规划/性能模式下复用 TaskPlanningPanel 紧凑态：把 TodoItem 降级为 TeamTask
   const todos = useTodoStore(s => s.runtimes[activeSessionId ?? '']?.todos ?? []);
   const codeProject = project?.work_mode === 'code' && !project.is_default ? project : null;
@@ -414,6 +422,7 @@ export function ToolPanel({
 
     const controller = new AbortController();
     loadingTeamHistorySessionRef.current = sessionId;
+    const historyTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
     void loadTeamHistoryPanelState(sessionId, controller.signal)
       .then(historyState => {
         if (controller.signal.aborted) return;
@@ -475,9 +484,7 @@ export function ToolPanel({
         const executionEventKey = (event: TeamMemberExecutionEvent) =>
           event.tool_call_id ? `${event.member_id}:${event.kind}:${event.tool_call_id}` : event.id;
         const mergedExecutionEvents = mergeById(historyState.executionEvents, current?.teamMemberExecutionEvents ?? [], executionEventKey);
-        if (mergedExecutionEvents.length > 0) {
-          setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
-        }
+        setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
         for (const [teamId, events] of Object.entries(historyState.organizationExecutionEvents ?? {})) {
           const key = conversationKey(sessionId, teamId);
           const store = useSessionStore.getState();
@@ -496,6 +503,9 @@ export function ToolPanel({
         }
 
         setTeamHistoryMessages(sessionId, historyState.messages);
+        if (historyState.runtimeAvailable === false) {
+          settleUnavailableTeamRuntime(sessionId, historyTurnRevision);
+        }
       })
       .catch(error => {
         if (controller.signal.aborted) return;
@@ -532,10 +542,12 @@ export function ToolPanel({
     slotId: 'conversation.panel.right',
     sessionId: resolvedSessionId && resolvedSessionId !== 'new' ? resolvedSessionId : null,
     panels: webUIPanels.panels,
+    hiddenPanels: webUIPanels.hiddenPanels,
     renderPanel: webUIPanels.renderPanel,
     openRequest: webUIPanels.openRequest,
     consumeOpenRequest: webUIPanels.consumeOpenRequest,
     enabled: mode !== 'auto_harness',
+    expanded: panelExpanded,
   });
 
   const handleTabClose = (tab: string) => {
@@ -776,7 +788,9 @@ export function ToolPanel({
                   expanded={teamMembersExpanded}
                   emptyText={t('team.noMemberData')}
                   emptyIllustration={emptyMembersIcon}
-                  renderStatusIcon={memberRowAvatar}
+                  renderTaskIcon={memberRowAvatar}
+                  renderStatusIcon={memberRowStatus}
+                  statusIconAtEnd
                   onTaskClick={memberId => expandTo('team', memberId)}
                 />
               )}
@@ -792,7 +806,9 @@ export function ToolPanel({
                       hideAssignee
                       maxCollapsedCount={4}
                       expanded={teamMembersExpanded}
-                      renderStatusIcon={memberRowAvatar}
+                      renderTaskIcon={memberRowAvatar}
+                      renderStatusIcon={memberRowStatus}
+                      statusIconAtEnd
                       onTaskClick={memberId => expandTo('team', memberId)}
                     />
                     {remaining > 0 && <div className="px-2 py-1 text-xs text-text-muted">{t('team.moreTasks', { count: remaining })}</div>}

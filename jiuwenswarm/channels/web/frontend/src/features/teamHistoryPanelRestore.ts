@@ -15,6 +15,7 @@ import { ownerTeamId } from './teamOrganization/conversation';
 import { useTeamSelectorStore } from '../stores/teamSelectorStore';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
 import { isDepartedTeamMemberStatus } from './teamMemberDeparture';
+import { mergeTeamTaskProgress, normalizeTeamTaskProgress } from '../stores/teamTaskNormalize';
 import {
   mergeTaskTimeline,
   toTaskTimelineEntry,
@@ -62,6 +63,7 @@ interface TeamTaskEvent {
 }
 
 export interface TeamHistoryPanelState {
+  runtimeAvailable?: boolean | null;
   members: TeamMember[];
   /** 回放结束时已离队的成员：不进名册，只供按 member_id 查名字 / 头像。 */
   departedMembers: TeamMember[];
@@ -510,13 +512,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         Number.isFinite(rawTask.content_original_size)
           ? rawTask.content_original_size
           : existing?.content_original_size,
-      progress_frozen:
-        rawTask.progress_frozen === true ? true : existing?.progress_frozen,
-      progress_frozen_at:
-        typeof rawTask.progress_frozen_at === 'number' &&
-        Number.isFinite(rawTask.progress_frozen_at)
-          ? rawTask.progress_frozen_at
-          : existing?.progress_frozen_at,
+      ...mergeTeamTaskProgress(normalizeTeamTaskProgress(rawTask, timestamp), existing),
     });
     addMember(assignee, timestamp);
   };
@@ -629,6 +625,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            tool_arguments: toolCall.arguments,
           });
         } else if (eventType === 'chat.tool_result') {
           const toolResult = isRecord(payload.tool_result) ? payload.tool_result : payload;
@@ -647,6 +644,10 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            tool_success: toolResult.success === true,
+            ...(toolName === 'send_message' ? {
+              tool_output: toolResult.raw_output ?? toolResult.rawOutput ?? toolResult.result,
+            } : {}),
           });
         } else if (eventType === 'chat.file') {
           const files = Array.isArray(payload.files)
@@ -892,6 +893,7 @@ export function parseOrganizationHistoryPanelRecords(records: unknown[], session
 
 interface TeamSnapshotResponse {
   tasks?: unknown;
+  runtime_available?: boolean | null;
 }
 
 function readSnapshotSize(value: unknown): number | undefined {
@@ -935,8 +937,7 @@ export function mergeTeamSnapshotTaskWithHistory(
     ...fromSnap,
     skills: fromSnap.skills || existing?.skills,
     files: fromSnap.files || existing?.files,
-    progress_frozen: existing?.progress_frozen,
-    progress_frozen_at: existing?.progress_frozen_at,
+    ...mergeTeamTaskProgress({}, existing),
     timestamp: Math.max(existing?.timestamp || 0, fromSnap.timestamp || 0),
   };
 }
@@ -968,8 +969,9 @@ async function reconcileTasksFromSnapshot(
       { signal, timeoutMs: 5000 }
     );
     const snapshotTasks = Array.isArray(response?.tasks) ? response.tasks : [];
+    const snapshotState = { ...state, runtimeAvailable: response?.runtime_available };
     if (snapshotTasks.length === 0) {
-      return state;
+      return snapshotState;
     }
 
     const existingById = new Map(state.tasks.map((task) => [task.task_id, task]));
@@ -986,7 +988,7 @@ async function reconcileTasksFromSnapshot(
       const existing = existingById.get(fromSnap.task_id);
       tasks.push(mergeTeamSnapshotTaskWithHistory(fromSnap, existing));
     }
-    return { ...state, tasks };
+    return { ...snapshotState, tasks };
   } catch {
     return state;
   }

@@ -8,7 +8,14 @@ const frontendRoot = fileURLToPath(new URL('..', import.meta.url));
 const outfile = join(frontendRoot, 'node_modules/.cache/history-restore-pagination/restore.mjs');
 await build({
   stdin: {
-    contents: 'export { beginHistoryRestore } from "./src/features/historyRestore.ts"; export { webClient } from "./src/services/webClient.ts";',
+    contents: `
+      export { beginHistoryRestore } from './src/features/historyRestore.ts';
+      export { filterPublishedHistoryBatch } from './src/features/historyPagination.ts';
+      export { webClient } from './src/services/webClient.ts';
+      export { useChatStore } from './src/stores/chatStore.ts';
+      export { makeEventDedupKey } from './src/utils/wsEventDedup.ts';
+      export { getSessionErrorMessage, getSessionIndicator } from './src/multi-session/sidebar/sidebarModel.ts';
+    `,
     resolveDir: frontendRoot,
     loader: 'ts',
   },
@@ -22,6 +29,10 @@ await build({
 
 globalThis.window = globalThis;
 globalThis.window.location = { protocol: 'http:', host: 'localhost:18180' };
+const windowEvents = new EventTarget();
+globalThis.window.addEventListener = windowEvents.addEventListener.bind(windowEvents);
+globalThis.window.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
+globalThis.window.dispatchEvent = windowEvents.dispatchEvent.bind(windowEvents);
 
 class Socket {
   static OPEN = 1;
@@ -61,7 +72,10 @@ class Socket {
 }
 
 globalThis.WebSocket = Socket;
-const { beginHistoryRestore, webClient } = await import(pathToFileURL(outfile).href);
+const {
+  beginHistoryRestore, filterPublishedHistoryBatch, getSessionErrorMessage, getSessionIndicator,
+  makeEventDedupKey, useChatStore, webClient,
+} = await import(pathToFileURL(outfile).href);
 await webClient.connect();
 after(() => webClient.disconnect());
 
@@ -116,6 +130,144 @@ function batch(state, cursor, records, nextCursor, extra = {}) {
   for (const message of records) emit(state.sessionId, 'history.message', { ...meta, message });
   emit(state.sessionId, 'history.message', { ...meta, status: 'done' });
 }
+
+test('a stale Team snapshot preserves the diagram and a later restore acknowledges both replies', () => {
+  const chat = useChatStore.getState();
+  const state = restore({ onReady: (messages) => {
+    chat.replaceHistoryMessages(state.sessionId, messages.map((message) => ({ ...message, historyBatchSeq: 1 })), true);
+  } });
+  const { sessionId } = state;
+  chat.ensureRuntime(sessionId);
+
+  const diagram = '```mermaid\nflowchart TD\nA-->B\n```';
+  const final = (segment, content, timestamp) => ({
+    id: `segment-${segment}`, team_output_segment_id: segment, content, timestamp,
+    role: 'assistant', mode: 'team', event_type: 'chat.final', request_id: 'same-turn',
+  });
+  const first = final('diagram', diagram, 1792979998);
+  const second = final('summary', 'Delivery confirmed', 1792979999);
+  chat.addMessage(sessionId, {
+    id: 'team-leader-segment-diagram', role: 'system', content: diagram,
+    timestamp: new Date(first.timestamp * 1000).toISOString(),
+  });
+
+  const messages = () => useChatStore.getState().getRuntime(sessionId).messages;
+  batch(state, null, [second], null);
+  assert.deepEqual(messages().map((message) => message.id), [
+    'team-leader-segment-diagram', 'team-leader-segment-summary',
+  ]);
+  assert.equal(messages()[0].content, diagram);
+
+  const refreshed = beginHistoryRestore({
+    sessionId,
+    requestNextBatch: () => assert.fail('unexpected extra page'),
+    onReady: (items) => chat.replaceHistoryMessages(sessionId, items.map((item) => ({ ...item, historyBatchSeq: 1 })), true),
+  });
+  batch(state, null, [second, first], null);
+  refreshed.dispose();
+  assert.deepEqual(messages().map((message) => [message.id, message.historyBatchSeq]), [
+    ['team-leader-segment-diagram', 1], ['team-leader-segment-summary', 1],
+  ]);
+  assert.match(messages()[0].content, /flowchart TD/);
+  assert.notEqual(makeEventDedupKey('chat.final', first), makeEventDedupKey('chat.final', second));
+});
+
+test('prefetching an unpublished page keeps an already visible Team reply', () => {
+  const chat = useChatStore.getState();
+  const sessionId = 'prefetch-team-reply';
+  const id = 'team-leader-segment-diagram';
+  const live = {
+    id, role: 'system', content: 'flowchart TD', timestamp: '2026-12-01T00:00:01Z',
+    fileItems: [{ name: 'diagram.svg', size: 128, download_url: '/files/diagram.svg' }],
+  };
+  chat.ensureRuntime(sessionId);
+  chat.addMessage(sessionId, live);
+  const visible = (publishedBatchSeq) =>
+    filterPublishedHistoryBatch(chat.getRuntime(sessionId).messages, publishedBatchSeq);
+  const [original] = visible(1);
+  assert.equal(original.id, id);
+
+  const { fileItems, ...archived } = live;
+  chat.prependMessages(sessionId, [
+    { id: 'older', role: 'user', content: 'Earlier user message', timestamp: '2026-12-01T00:00:00Z', historyBatchSeq: 2 },
+    { ...archived, content: 'flowchart TD\nA-->B', historyBatchSeq: 2 },
+  ]);
+
+  assert.deepEqual(visible(1).map((message) => message.id), [id]);
+  assert.equal(visible(1)[0].renderKey, original.renderKey);
+  assert.equal(visible(1)[0].content, 'flowchart TD\nA-->B');
+  assert.deepEqual(visible(1)[0].fileItems, fileItems);
+  assert.deepEqual(visible(2).map((message) => message.id), ['older', id]);
+});
+
+test('a restored model output-limit error drives the sidebar until a newer turn starts', async () => {
+  const state = restore();
+  const error = '[181001] model call failed, reason: model hit its output limit (finish_reason=length, output_tokens=256) before completing the response';
+  const errorRecord = {
+    id: 'output-limit',
+    role: 'assistant',
+    event_type: 'chat.error',
+    content: error,
+    error,
+    timestamp: 1792980000,
+  };
+
+  batch(state, null, [errorRecord, ...visibleRecords.toReversed()], null);
+  await flush();
+
+  const [restored] = state.calls.ready;
+  const runtime = { messages: restored.messages };
+  const getIndicator = (value, sessionProcessing = false) =>
+    getSessionIndicator(value, false, sessionProcessing, Boolean(getSessionErrorMessage(value, sessionProcessing)));
+  assert.equal(restored.messages.at(-1).content, error);
+  assert.equal(getSessionErrorMessage(runtime), error);
+  assert.equal(getIndicator(runtime), 'error');
+  assert.equal(getIndicator({ ...runtime, isProcessing: true }), 'processing');
+  assert.equal(getIndicator(runtime, true), 'processing');
+  assert.equal(getIndicator({ ...runtime, pendingQuestions: [{}] }), 'waiting');
+
+  const retried = restore();
+  const newInput = { id: 'retry', role: 'user', content: 'Try again', timestamp: 1792980001 };
+  const newReply = { id: 'success', role: 'assistant', event_type: 'chat.final', content: 'Completed', timestamp: 1792980002 };
+  batch(retried, null, [newReply, newInput, errorRecord, ...visibleRecords.toReversed()], null);
+  await flush();
+  const [restoredRetry] = retried.calls.ready;
+  assert.equal(getIndicator({ messages: restoredRetry.messages }), 'time');
+});
+
+test('an unopened session restores the Worker failure marker from session metadata', () => {
+  const session = {
+    last_user_message_at: 1792979998,
+    last_turn_error: { request_id: 'turn', error: 'runtime worker closed', code: 'WORKER_CLOSED', timestamp: 1792980000 },
+  };
+  const error = getSessionErrorMessage(undefined, false, session);
+  assert.equal(error, 'runtime worker closed');
+  assert.equal(getSessionIndicator(undefined, false, false, Boolean(error)), 'error');
+  assert.equal(getSessionErrorMessage({ messages: [] }, false, session), error);
+  assert.equal(getSessionErrorMessage(undefined, false, { ...session, last_user_message_at: 1792980001 }), null);
+  const optimisticInput = { role: 'user', content: 'Try again', timestamp: new Date(1792980001000).toISOString() };
+  assert.equal(getSessionErrorMessage({ messages: [optimisticInput] }, false, session), null);
+  assert.equal(getSessionErrorMessage({ isProcessing: true }, false, session), null);
+});
+
+test('Worker failure text and identity survive switching sessions and a fresh history restore', async () => {
+  const failure = {
+    id: 'turn:worker-error', role: 'assistant', request_id: 'turn', event_type: 'chat.error',
+    content: 'runtime worker closed', error: 'runtime worker closed', code: 'WORKER_CLOSED',
+    supervisor_failure_record: true, is_complete: true, timestamp: 1792980000,
+  };
+  for (let index = 0; index < 2; index += 1) {
+    const state = restore();
+    batch(state, null, [failure, ...visibleRecords.toReversed()], null);
+    await flush();
+    const { messages } = state.calls.ready[0];
+    const restoredFailure = messages.find((message) => message.id === failure.id);
+    assert.equal(restoredFailure.content, failure.content);
+    assert.equal(restoredFailure.turnError, failure.content);
+    assert.equal(getSessionErrorMessage({ messages }), failure.content);
+    state.handle.dispose();
+  }
+});
 
 test('discarding a superseded history recovery releases buffered live output', async () => {
   const live = [];
@@ -172,6 +324,29 @@ test('initial restore skips filtered batches and publishes older messages before
     state.handle.dispose();
     unsubscribe();
   }
+});
+
+test('a record delivered twice by overlapping history requests is applied once', async () => {
+  const state = restore();
+  const meta = {
+    cursor: null,
+    subagent_id: '',
+    next_cursor: null,
+    has_more: false,
+    snapshot_id: 'snapshot',
+    snapshot_end: 100000,
+  };
+  for (const record of [...visibleRecords, ...visibleRecords]) {
+    emit(state.sessionId, 'history.message', { ...meta, message: record });
+  }
+  emit(state.sessionId, 'history.message', { ...meta, status: 'done' });
+  await flush();
+  assert.equal(state.calls.ready.length, 1);
+  assert.deepEqual(
+    state.calls.ready[0].messages.map((message) => message.content),
+    ['Earlier user message', 'Earlier reply'],
+  );
+  state.handle.dispose();
 });
 
 test('a non-empty first batch preserves its next cursor for ordinary pagination', async () => {

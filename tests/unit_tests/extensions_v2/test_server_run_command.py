@@ -26,6 +26,8 @@ async def host(tmp_path, monkeypatch):
     monkeypatch.setattr(assembly, "_ASSEMBLY", None)
     monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "installed")
     monkeypatch.setattr(assembly, "resolve_store_dir", lambda: tmp_path / "store")
+    monkeypatch.setattr(assembly, "resolve_state_dir", lambda: tmp_path / "state")
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "install-report.json")
     instance = await assembly.install_extensions()
     assert instance is not None
     value = SimpleNamespace(instance=instance, bus=instance.bus, tmp=tmp_path,

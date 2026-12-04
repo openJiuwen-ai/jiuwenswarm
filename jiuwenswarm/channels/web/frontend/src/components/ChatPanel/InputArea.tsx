@@ -90,6 +90,7 @@ import {
 } from './slashCommands/registry';
 import {
   createComposerSkillRange,
+  materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
   splitComposerSlashChip,
@@ -234,6 +235,9 @@ import { isImeCompositionKey } from './imeComposition';
 import { useTaskAsr } from '../../features/taskAsr/useTaskAsr';
 import { RecordingWaveform } from '../../features/taskAsr/RecordingWaveform';
 import { useTaskAsrEnabled } from '../../features/taskAsr/featureFlag';
+import { allowsInPlaceModeSwitch } from '../../features/sessionMode/inPlaceModeSwitch';
+import { isPromptSubmitInFlight, promptWaitsForModeSwitch } from '../../features/sessionMode/modeSwitchGate';
+import { getWebTransport } from '../../utils/env';
 import { ApplicationPluginTaskInputActions } from '../../applicationPlugins/ApplicationPluginOutlet';
 
 /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
@@ -340,7 +344,13 @@ function getComposerSuggestionItems(
     return [...commands, ...skills];
   }
   const query = suggestion.query.trim().toLowerCase();
-  return members
+  // @ 候选同时含成员与会话素材（素材可被 @ 引用，见 assetSuggestionItems 注释）；
+  // $ 候选只该是成员（角色路由），排除素材避免前一轮的 AI 产物出现在 $ 候选里。
+  const pool =
+    suggestion.kind === 'role'
+      ? members.filter((item) => item.itemKind !== 'asset')
+      : members;
+  return pool
     .filter((item) => {
       if (!query) return true;
       return `${item.label} ${item.id}`.toLowerCase().includes(query);
@@ -376,8 +386,10 @@ interface InputAreaProps {
   onDiscardMedia?: (sessionId: string, path: string) => Promise<unknown>;
   onInterrupt: (newInput?: string) => void;
   onCancel: () => void;
-  onSwitchMode: (mode: AgentMode) => void;
+  /** Resolves true only when the current Session itself switched to `mode`. */
+  onSwitchMode: (mode: AgentMode) => Promise<boolean>;
   isProcessing: boolean;
+  startingFirstConversation?: boolean;
   autoFocusKey?: string | null;
   /** 跳转到技能管理页 */
   onNavigateToSkills?: () => void;
@@ -588,8 +600,14 @@ interface PersistMediaResponse {
 
 function formatAttachmentSize(size: number): string {
   if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  // 按取整后的数值判断进位：1048575B 按 KB 取一位小数是 1024.0，应显示为 1.0 MB。
+  if (size < 1024 * 1024 && Number((size / 1024).toFixed(1)) < 1024) {
+    return `${(size / 1024).toFixed(1)} KB`;
+  }
+  if (size < 1024 * 1024 * 1024 && Number((size / 1024 / 1024).toFixed(1)) < 1024) {
+    return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  }
+  return `${(size / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
 function makeAttachmentId(file: File): string {
@@ -823,6 +841,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onCancel,
     onSwitchMode,
     isProcessing,
+    startingFirstConversation = false,
     autoFocusKey = null,
     onNavigateToSkills,
     onNavigateToAgents,
@@ -993,21 +1012,21 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // Design mode reuses this composer for the old DesignerLanding page. The first
   // prompt is a one-shot compose: no abort, and no second prompt while it runs.
   const isDesignLanding = workMode === 'design' && activeSessionId === NEW_CONVERSATION_ID;
-  const designLandingSubmitting = isDesignLanding && isProcessing;
+  const landingSubmitting = (isDesignLanding && isProcessing) || startingFirstConversation;
   const composerDisabled =
     agentGroupUnavailable ||
     organizationTeamUnavailable ||
     isCompactRunning ||
     (hasPendingQuestion && !hasRunningAgent) ||
-    designLandingSubmitting;
+    landingSubmitting;
 
   useEffect(() => {
-    if (!designLandingSubmitting) return;
+    if (!landingSubmitting) return;
     setAttachMenuOpen(false);
     setAgentPickerOpen(false);
     setExtensionPanelOpen(false);
     setSkillPanelOpen(false);
-  }, [designLandingSubmitting]);
+  }, [landingSubmitting]);
   const mode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
   const collaborationEnabled = useMultiModelCollaborationEnabled();
   const selectedModelSelection = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.selectedModelSelection);
@@ -1179,6 +1198,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isPaused = conversationIsPaused;
   const ownerOrganizationIsProcessing = conversationId === activeSessionId && organizationIsProcessing;
   const queuePaused = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.queuePaused ?? false);
+  const modeSwitchPending = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.modeSwitchPending ?? false);
   const isLoadingHistory = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.isLoadingHistory ?? false);
   const inputValue = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.inputValue ?? '');
   const evolutionStatus = useChatStore((s) => s.runtimes[activeSessionId ?? '']?.evolutionStatus ?? null);
@@ -1228,7 +1248,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     teamSessionLive,
     NEW_CONVERSATION_ID,
   );
-  const modeLocked = hasHistory || isProcessing;
+  // A conversation with history changes mode in place via mode.set (personal edition over WebSocket).
+  const inPlaceModeSwitchAllowed = allowsInPlaceModeSwitch({
+    enterprise,
+    transport: getWebTransport(),
+  });
+  // Upstream no longer locks enterprise outright: a conversation without history picks its mode
+  // locally. In-place switching stays personal-only, so enterprise locks as soon as history exists.
+  const modeLocked = isProcessing || modeSwitchPending || (hasHistory && !inPlaceModeSwitchAllowed);
   const [teamQuotaHint, setTeamQuotaHint] = useState('');
   const [teamCreateBlocked, setTeamCreateBlocked] = useState(false);
 
@@ -1242,17 +1269,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     void getTeamQuota()
       .then((quota) => {
         if (cancelled) return;
-        const userLimit = quota.teams.limit;
-        const userUsed = quota.teams.used;
-        if (userLimit > 0 && userUsed >= userLimit) {
-          setTeamQuotaHint(t('teams.createUserFull', { limit: userLimit }));
-          setTeamCreateBlocked(true);
-          return;
-        }
         const orgLimit = quota.org?.limit ?? 0;
         const orgUsed = quota.org?.used ?? 0;
         if (orgLimit > 0 && orgUsed >= orgLimit) {
           setTeamQuotaHint(t('teams.createOrgFull', { limit: orgLimit }));
+          setTeamCreateBlocked(true);
+          return;
+        }
+        const userLimit = quota.teams.limit;
+        const userUsed = quota.teams.used;
+        if (userLimit > 0 && userUsed >= userLimit) {
+          setTeamQuotaHint(t('teams.createUserFull', { limit: userLimit }));
           setTeamCreateBlocked(true);
           return;
         }
@@ -1326,21 +1353,29 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   // when swarmflow is toggled off.
   const swarmflowActive = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enableSwarmflow ?? false);
   const swarmflowBudget = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudget ?? null);
+  const swarmflowBudgetCap = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudgetCap ?? null);
+  // 企业门禁：企业禁止时禁用启用入口（后端也会强制关闭，这里只是把入口置灰）。
+  const swarmflowAllowed = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowAllowed ?? true);
   // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
   const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
-  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen;
+  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen || !swarmflowAllowed;
   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
-  const teamDispatchToggleDisabled = swarmflowToggleDisabled;
+  // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
+  // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁（!swarmflowAllowed）
+  // 不外溢到这两个开关，否则禁止 swarmflow 的企业连调度模式也拨不了。
+  const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen;
   // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
   // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
   // 与调度模式的 readonlyHint 同一做法，也与计划开关取 planModeGate 的 reason 对齐。
-  const swarmflowDisabledHint = swarmflowSessionFrozen
-    ? 'swarmflow.readonlyHint'
-    : 'swarmflow.closeTagDisabled';
+  const swarmflowDisabledHint = !swarmflowAllowed
+    ? 'swarmflow.forbiddenHint'
+    : swarmflowSessionFrozen
+      ? 'swarmflow.readonlyHint'
+      : 'swarmflow.closeTagDisabled';
   // 调度模式的子开关「启动即建队」（F_122）：只在调度模式打开时展示，同一把锁。
   const sessionTeamBootstrapMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamBootstrapMode);
   const teamBootstrapFramework = resolveTeamBootstrapMode(sessionTeamBootstrapMode) === 'framework';
@@ -1355,7 +1390,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (!activeSessionId || teamDispatchToggleDisabled) return;
     useSessionStore.getState().setTeamBootstrapMode(activeSessionId, next ? 'framework' : 'leader');
   };
-  const canUsePlanMenu = supportsPlanMode(mode);
+  const canUsePlanMenu = !enterprise && supportsPlanMode(mode);
   const planTagVisible = canUsePlanMenu && planActive;
   // 永续会话标记：只对真实会话展示（/persist 创建或后端会话列表带 persist_session 的会话），
   // 欢迎页在 session.create 之前没有可展示的持久化状态。
@@ -1766,7 +1801,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const taskAsrEnabled = useTaskAsrEnabled();
 
   const imageInputDisabled =
-    designLandingSubmitting ||
+    landingSubmitting ||
     isImageInputDisabled({
       isListening: isListening || isTranscribing,
       isCompactRunning,
@@ -2980,10 +3015,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // composition). Without this, a skill-only send produces an empty
     // `trimmed`, which the team onSubmit / plain-text onInterrupt channels
     // silently drop, and the post-send clear below swallows the selection.
-    const submitContent = selectedSkills.reduce(
-      (content, skill) => (content.includes(`{{skill:${skill}}}`) ? content : `${content}{{skill:${skill}}}`),
-      trimmed,
-    );
+    const submitContent = materializeComposerSkills(trimmed, selectedSkills);
     const hasReadyMedia = readyMediaItems.length > 0;
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
@@ -3009,7 +3041,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
 
     const sid = useChatStore.getState().activeSessionId;
     let sentViaTaskQueue = false;
-    if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
+    if (sid && promptWaitsForModeSwitch(sid, useChatStore.getState().getRuntime(sid)?.modeSwitchPending)) {
+      // The user switched mode before this prompt: it waits in the queue and is
+      // sent in the committed mode. A goal cannot wait there, so its draft stays.
+      if (goalArmed && trimmedBase) return;
+      useChatStore.getState().addToTaskQueue(sid, submitContent, readyMediaItems);
+      sentViaTaskQueue = true;
+    } else if (goalArmed && trimmedBase && sid && onSetGoal && sid !== NEW_CONVERSATION_ID) {
       // command.goal carries a text objective only; silently dropping attachments
       // would make users believe they were sent, so block explicitly with an alert.
       if (readyMediaItems.length > 0) {
@@ -3128,7 +3166,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const hasDraft = hasTextDraft || attachments.length > 0 || isListening || isTranscribing;
   const isImageInterruptBlocked = isInterruptible && !isTeamMode && !isAgentMode && readyMediaItems.length > 0;
   const hasRunningWork = (isProcessing && !isPaused) || ownerOrganizationIsProcessing;
-  const showStop = !designLandingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
+  const showStop = !landingSubmitting && hasRunningWork && (!hasDraft || hasPendingQuestion);
   const hasReadyMedia = readyMediaItems.length > 0;
   const canSubmit =
     showStop ||
@@ -3145,14 +3183,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
       !isPreparingFiles);
 
   const handleSendButtonClick = useCallback(() => {
-    if (designLandingSubmitting) return;
+    if (landingSubmitting) return;
     if (showStop) {
       onCancel();
       return;
     }
 
     handleSubmit();
-  }, [designLandingSubmitting, handleSubmit, showStop, onCancel]);
+  }, [landingSubmitting, handleSubmit, showStop, onCancel]);
 
   const fullDuplexActionEligible =
     !showStop &&
@@ -4061,30 +4099,43 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const handleModeSwitch = useCallback(
     async (targetMode: AgentMode) => {
       if (modeLocked || mode === targetMode) return;
-      // Draft-session in-place mode switch: skills picked for the previous
-      // mode no longer apply, so drop them from the store and remove their
-      // inline chips from the editor. (Switching from a real session enters a
-      // fresh conversation instead, whose rebuilt runtime starts without
-      // skills, so the old session keeps its picks.)
+      // Read the latest state too: a prompt sent or a switch started since the
+      // last render must not lose the selected skills below to a refused switch.
+      const current = activeSessionId ? useChatStore.getState().getRuntime(activeSessionId) : undefined;
+      if (current?.isProcessing || current?.modeSwitchPending || isPromptSubmitInFlight(activeSessionId)) return;
       const sid = activeSessionId;
-      if (sid && sid === NEW_CONVERSATION_ID) {
-        clearSelectedSkills(sid);
-        const el = inputRef.current;
-        if (el) {
-          el.querySelectorAll('[data-skill]').forEach((chip) => {
-            // Also drop the zero-width-space spacer after the chip.
-            const next = chip.nextSibling;
-            if (next && next.nodeType === Node.TEXT_NODE && next.textContent === '\u200B') {
-              next.remove();
-            }
-            chip.remove();
-          });
-          useChatStore.getState().setInputValue(sid, extractPlainText());
-        }
+      // Once this Session has switched in place (a draft, or a saved session
+      // whose mode.set committed), skills picked for the previous mode no
+      // longer apply: drop them from the store and remove their inline chips
+      // from the editor. A refused switch keeps the draft as it was; switching
+      // a real session that cannot change in place enters a fresh conversation,
+      // whose rebuilt runtime starts without skills, so the old session keeps
+      // its picks.
+      if (!sid || !(await onSwitchMode(targetMode))) return;
+      clearSelectedSkills(sid);
+      // mode.set can take a while; the editor may show another Session by now.
+      if (useChatStore.getState().activeSessionId !== sid) return;
+      const el = inputRef.current;
+      if (el) {
+        el.querySelectorAll('[data-skill]').forEach((chip) => {
+          // Also drop the zero-width-space spacer after the chip.
+          const next = chip.nextSibling;
+          if (next && next.nodeType === Node.TEXT_NODE && next.textContent === '\u200B') {
+            next.remove();
+          }
+          chip.remove();
+        });
+        useChatStore.getState().setInputValue(sid, extractPlainText());
       }
-      onSwitchMode(targetMode);
     },
-    [activeSessionId, clearSelectedSkills, extractPlainText, hasHistory, isProcessing, mode, onSwitchMode],
+    [
+      activeSessionId,
+      clearSelectedSkills,
+      extractPlainText,
+      modeLocked,
+      mode,
+      onSwitchMode,
+    ],
   );
 
   const handleModeSelect = useCallback(
@@ -4559,7 +4610,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     ? t('chat.placeholderAwaitingApproval')
                     : isListening
                       ? t('chat.placeholderVoice')
-                      : designLandingSubmitting
+                      : landingSubmitting
                         ? t('chat.placeholder')
                         : suggestionPlaceholder
                           ? suggestionPlaceholder
@@ -5025,7 +5076,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           )}
                         </div>
-                        {!isTeamMode && (
+                        {(!isTeamMode || (workMode !== 'design' && !enterprise)) && (
                           <div className="chat-attach-menu-item-anchor">
                             <button
                               type="button"
@@ -5056,6 +5107,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             </button>
                             {extensionPanelOpen && (
                               <ExtensionPickerPanel
+                                teamMemoryOnly={isTeamMode}
                                 panelRef={extensionPanelRef}
                                 direction={attachMenuDirection}
                                 onClose={() => setExtensionPanelOpen(false)}
@@ -5175,8 +5227,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           </div>
                         )}
-                        {!enterprise &&
-                          isTeamMode &&
+                        {isTeamMode &&
                           (() => {
                             const toggleSwarmflow = (next: boolean) => {
                               if (!activeSessionId || swarmflowToggleDisabled) return;
@@ -5718,6 +5769,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </div>
 
               <div className="chat-input-actions" data-testid="chat-panel-input-actions">
+                {startingFirstConversation && (
+                  <span className="text-xs text-text-muted" role="status" data-testid="chat-panel-first-message-status">
+                    {t('chatUi.turnStarting')}
+                  </span>
+                )}
                 {/* {speechSupported && (
             <button
               type="button"
@@ -5812,12 +5868,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           showStop && 'chat-input-btn--stop',
                           canSubmit ? 'chat-input-btn--send-active' : 'chat-input-btn--disabled',
                         )}
-                        data-tooltip={designLandingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
+                        data-tooltip={landingSubmitting ? undefined : showStop ? t('chat.stop') : t('chat.send')}
                         {...sendTooltipHandlers}
                         data-testid="chat-panel-input-send"
-                        data-variant={designLandingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
+                        data-variant={landingSubmitting ? 'submitting' : showStop ? 'stop' : 'send'}
                       >
-                        {designLandingSubmitting ? (
+                        {landingSubmitting ? (
                           <Loader2
                             className="chat-input-btn-icon chat-input-btn-icon--spin"
                             strokeWidth={1.8}
@@ -6216,6 +6272,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               }}
                             />
                           </div>
+                          {swarmflowBudgetCap != null && (
+                            <div className="chat-swarmflow-config-panel__actual-hint">
+                              {t('swarmflow.budgetCapHint', { cap: swarmflowBudgetCap.toLocaleString() })}
+                            </div>
+                          )}
                           <label className="chat-swarmflow-config-panel__unlimited-row">
                             <input
                               type="checkbox"

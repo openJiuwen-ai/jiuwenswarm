@@ -6,6 +6,7 @@
 
 import { Button as AntButton, type ButtonProps } from 'antd';
 import type { WebUIAdapterProps } from '../../types.ts';
+import { isWebUIInteractionFailed } from '../../../contracts/interaction.ts';
 import { buttonIcon } from './buttonIcon.tsx';
 import { useWebUIForms } from '../webuiForm/WebUIForm.tsx';
 import type { LocalizedText } from '../../../catalog/components/localizedText.ts';
@@ -18,6 +19,10 @@ const SIZE_MAP: Readonly<Record<string, ButtonProps['size']>> = {
   small: 'small',
   medium: 'medium',
   large: 'large',
+};
+
+const TYPE_VARIANT: Readonly<Record<NonNullable<ButtonProps['type']>, NonNullable<ButtonProps['variant']>>> = {
+  primary: 'solid', default: 'outlined', dashed: 'dashed', link: 'link', text: 'text',
 };
 
 export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterProps) {
@@ -50,7 +55,7 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
   const disabled = p.disabled === true || !context.connected;
   const submit = async (data: Record<string, unknown>) => {
     const result = await emit('ui.click', data);
-    if (result.status === 'sent' && result.receipt?.accepted && typeof node.props.openPanel === 'string') {
+    if (!isWebUIInteractionFailed(result) && typeof node.props.openPanel === 'string') {
       context.openPanel?.(node.props.openPanel);
     }
   };
@@ -100,7 +105,7 @@ export function WebUIButton({ node, context, emit, appearance }: WebUIAdapterPro
     <AntButton
       type={p.type}
       color={p.color ?? (p.variant && p.variant !== 'solid' ? 'default' : undefined)}
-      variant={p.variant}
+      variant={p.variant ?? (p.color ? TYPE_VARIANT[p.type ?? 'default'] : undefined)}
       shape={p.shape}
       size={size}
       danger={p.danger}

@@ -8,6 +8,7 @@ export { useChatStore } from '../../src/stores/chatStore';
 export { useSessionStore } from '../../src/stores/sessionStore';
 export {
   createComposerSkillRange,
+  materializeComposerSkills,
   readComposerSkillPositions,
   readComposerText,
 } from '../../src/components/ChatPanel/composerDraftHydrate';

@@ -1138,7 +1138,7 @@ async def _apply_models_change(
         if inspect.isawaitable(callback_result):
             return bool(await callback_result)
         return bool(callback_result)
-    from e2a.gateway_normalize import e2a_from_agent_fields
+    from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
     from jiuwenswarm.common.schema.message import ReqMethod
     import uuid as _uuid
 
@@ -1163,18 +1163,28 @@ def register_models_handlers(
     on_config_saved: Any = None,
     agent_client: Any = None,
     user_id: str = "",
+    agent_request: Any = None,
+    selection_validator: Any = None,
 ) -> None:
     """在 channel 上注册 Web 侧 models/config 域本地 handler。
 
     注意：AgentOS 多用户的 E2A 代理分叉（单用户本地执行 / 多用户代理到目标
     AgentServer）由 gateway 侧 ``_register_config_proxy`` 包装；ConfigAdapter
     直接本地执行。两侧注册入口各自调用本函数，注册语义保持一致。
+
+    The host supplies request-scoped selection validation without importing
+    its edition or effective-configuration implementation into common.
     """
 
     from jiuwenswarm.common.config_panel.model_resource_handlers import register_model_resource_handlers
 
     register_model_resource_handlers(
-        channel, on_config_saved=on_config_saved, agent_client=agent_client, user_id=user_id,
+        channel,
+        on_config_saved=on_config_saved,
+        agent_client=agent_client,
+        user_id=user_id,
+        agent_request=agent_request,
+        selection_validator=selection_validator,
     )
 
     async def _config_validate_model(ws, req_id, params, session_id):

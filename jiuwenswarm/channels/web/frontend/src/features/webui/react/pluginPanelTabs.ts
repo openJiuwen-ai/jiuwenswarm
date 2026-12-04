@@ -9,8 +9,8 @@
  *   `plugin:<panelId>` and activates it.
  * - `plugin:<panelId>` — a tab owned by one discovered plugin; it can be closed like a draft.
  *
- * The state is host memory: conversation switches and panel unmounts keep it through the scoped
- * store, a page reload starts from an empty list because plugins are discovered again.
+ * The conversation store keeps this state through panel unmounts. After a page reload, the
+ * host starts with the remembered active plugin if there is one.
  */
 
 export interface WebUIPluginPanelTabsState {
@@ -135,6 +135,25 @@ export function closeWebUIPluginPanelTab(
 export function selectNativeWebUIPanelTab(state: WebUIPluginPanelTabsState): WebUIPluginPanelTabsState {
   if (state.activeId === null) return state;
   return { ...state, activeId: null };
+}
+
+/**
+ * Hide plugin tabs whose instance-visibility preference is off instead of deleting them.
+ *
+ * The tab ids stay in the list so re-enabling the preference brings the tab back in its original
+ * position without activation; the tab bar itself only renders tabs backed by the visible
+ * discovery result, so a hidden tab does not show. When the hidden tab owns the content area the
+ * native page takes over, matching the documented "hidden → native, re-enabled → not re-selected"
+ * behaviour.
+ */
+export function hideWebUIPluginPanels(
+  state: WebUIPluginPanelTabsState,
+  hiddenPanelIds: readonly string[],
+): WebUIPluginPanelTabsState {
+  const hiddenTabs = new Set(hiddenPanelIds.map(webUIPluginPanelTabId));
+  const activeId = state.activeId !== null && hiddenTabs.has(state.activeId) ? null : state.activeId;
+  if (activeId === state.activeId) return state;
+  return { ...state, activeId };
 }
 
 /**

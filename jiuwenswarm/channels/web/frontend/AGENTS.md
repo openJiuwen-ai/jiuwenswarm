@@ -23,7 +23,10 @@
 
 ## 国际化
 
-- 新增或修改的用户可见文案，包括提示、占位符、错误信息和无障碍名称，须在中文和英文语言资源中完整提供。
+- 终端用户可见文案（label / tip / placeholder / toast / 错误 / a11y 等）走 `react-i18next`：组件内用 `useTranslation` / `t('dotted.key')` 或 `Trans`，不得硬编码字面量。排除项见根 `AGENTS.md`「国际化」。
+- 新 key 必须同时写入 `src/i18n/locales/zh.json` 与 `en.json`；不得重复键。
+- 插件 / 市场双语展示字段用既有 `localizedText`，对象须含 `zh` 与 `en`。
+- 本地可跑 `npm run test:i18n-locales`：仅检查重复键与少数 OWNED 前缀的 zh/en 对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务。
 
 ## 颜色
 

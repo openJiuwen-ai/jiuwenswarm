@@ -15,11 +15,12 @@ try {
     vite.ssrLoadModule('/src/features/workspace/projectRegistryClient.ts'),
     vite.ssrLoadModule('/src/stores/cronStore.ts'),
     vite.ssrLoadModule('/src/stores/sessionStore.ts'),
+    vite.ssrLoadModule('/src/features/workspace/workspaceApi.ts'),
   ]);
 } finally {
   await vite.close();
 }
-const [{ useWorkspaceStore }, { projectRegistryClient }, { useCronStore }, { useSessionStore }] = modules;
+const [{ useWorkspaceStore }, { projectRegistryClient }, { useCronStore }, { useSessionStore }, { formatBytes }] = modules;
 const initialState = useWorkspaceStore.getState();
 const initialSessionState = useSessionStore.getState();
 const initialCronState = useCronStore.getState();
@@ -43,6 +44,16 @@ beforeEach((t) => {
   useCronStore.setState(initialCronState, true);
   t.mock.method(projectRegistryClient, 'pinnedSessions', async () => ({ sessions: [] }));
   t.mock.method(useCronStore.getState(), 'loadJobs', async () => {});
+});
+
+test('formatBytes carries into the next unit after rounding at the boundary', () => {
+  assert.equal(formatBytes(1048575), '1.00 MB');
+  assert.equal(formatBytes(1023 * 1024 + 512), '1.00 MB');
+  assert.equal(formatBytes(1073741823), '1.00 GB');
+  assert.equal(formatBytes(1536), '1.50 KB');
+  assert.equal(formatBytes(1024 * 1024), '1.00 MB');
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(-1), '—');
 });
 
 test('a late pre-creation list cannot clear the newly created project selection', async (t) => {

@@ -42,7 +42,7 @@ export default function ConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="relative w-[420px] rounded-lg bg-card p-6 shadow-xl animate-scale-in"
+        className="relative w-[420px] rounded-lg bg-card/100 p-6 shadow-xl animate-scale-in"
         data-testid="cron-confirm-dialog"
         onClick={(e) => e.stopPropagation()}
       >

@@ -1,5 +1,7 @@
 # Memory
 
+For SDK/HTTP access to the management page, see [Memory Portal](Memory-Portal.md).
+
 Memory gives JiuwenSwarm **persistent, cross-session recall**: important facts are written to files and retrieved with semantic search (plus optional BM25).
 
 **External Memory Providers**, supporting third-party memory services (OpenJiuwen LTM, Mem0, OpenViking) or custom plugins.
@@ -76,6 +78,11 @@ memory:
 | `mem0` | Cloud fact extraction & semantic retrieval | `api_key` (from mem0.ai) |
 | `openviking` | ByteDance context database | `endpoint`, `api_key` |
 | `<plugin-name>` | Custom plugin | ~/.jiuwenswarm/plugins/memory/<name>/ |
+
+**Custom memory plugin contract**: place an entry module `plugin.py` under
+`~/.jiuwenswarm/plugins/memory/<name>/` exposing the factory
+`build_provider(config) -> provider | None`. The loader scans the directory,
+enforces the `allowed_plugins` whitelist, and maps any failure to a warning and None (fail-soft).
 
 #### External Memory Environment Variables
 

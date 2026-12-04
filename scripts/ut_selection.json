@@ -1,0 +1,444 @@
+{
+  "baseline": [
+    "tests/unit_tests/agentserver/test_session_input_adapter.py",
+    "tests/unit_tests/agentserver/test_worker_entrypoint.py",
+    "tests/unit_tests/agentserver/test_worker_runtime_ownership.py",
+    "tests/unit_tests/common/test_config_parse_cache.py",
+    "tests/unit_tests/common/test_model_config_validation.py",
+    "tests/unit_tests/common/test_protocol_ids.py",
+    "tests/unit_tests/gateway/test_session_login_owner.py",
+    "tests/unit_tests/runtime/test_model_catalog.py",
+    "tests/unit_tests/runtime/test_request.py",
+    "tests/unit_tests/runtime/test_session_input.py",
+    "tests/unit_tests/runtime/test_session_lifecycle_participants.py",
+    "tests/unit_tests/runtime/test_session_provision_contract.py",
+    "tests/unit_tests/runtime/test_workspace_sqlite.py",
+    "tests/unit_tests/server/test_gateway_adapter.py",
+    "tests/unit_tests/server/test_session_repository.py",
+    "tests/unit_tests/test_mode_matrix.py"
+  ],
+  "metadata": {
+    "files": [
+      "AGENTS.md",
+      "TESTING.md",
+      "tests/README.md",
+      "CODEREVIEWER",
+      "COMMITTER",
+      ".gitcode/PULL_REQUEST_TEMPLATE.md",
+      ".gitcode/PULL_REQUEST_TEMPLATE.en.md",
+      ".gitcode/PULL_REQUEST_TEMPLATE.zh-CN.md"
+    ],
+    "suffixes_by_prefix": {
+      "jiuwenbox/docs/": [".md"],
+      "jiuwenswarm/docs/": [".md"],
+      "jiuwenswarm/extensions_v2/docs/": [".md"],
+      "jiuwenswarm/server/jiuwenmate/docs/": [".md"],
+      "jiuwenswarm/extensions/video_duplex/docs/": [".md"],
+      "jiuwenswarm/channels/web/frontend/src/features/webui/docs/": [".md"],
+      ".doc_project_maintainer/": [".md"],
+      "docs/": [".png", ".jpg", ".svg", ".mp4"],
+      ".agents/agent-docs/": [".png", ".jpg", ".svg", ".mp4"]
+    }
+  },
+  "worker_groups": {},
+  "full_run": [
+    "jiuwenswarm/__init__.py",
+    "jiuwenswarm/app.py",
+    "jiuwenswarm/common/__init__.py",
+    "jiuwenswarm/common/config.py",
+    "jiuwenswarm/common/schema/",
+    "jiuwenswarm/common/utils.py",
+    "jiuwenswarm/resources/config.yaml",
+    "jiuwenswarm/runtime/service.py",
+    "jiuwenswarm/server/agent_ws_server.py",
+    "jiuwenswarm/server/runtime/agent_adapter/interface.py",
+    "jiuwenswarm/server/runtime/agent_adapter/interface_code.py",
+    "jiuwenswarm/server/runtime/agent_adapter/interface_deep.py"
+  ],
+  "features": {
+    "frozen-package-spec": {
+      "sources": ["scripts/jiuwenswarm.spec"],
+      "tests": [
+        "tests/unit_tests/scripts/",
+        "tests/unit_tests/a2ui/test_module_boundaries.py",
+        "tests/unit_tests/test_build_config.py",
+        "tests/unit_tests/test_computer_use_packaging.py",
+        "tests/unit_tests/test_gateway_adapter_bundle.py",
+        "tests/unit_tests/test_gateway_extensions_bundle.py",
+        "tests/unit_tests/test_root_regressions.py"
+      ]
+    },
+    "memory-portal-packaging": {
+      "sources": ["scripts/memory_bundle.py", "scripts/verify_memory_bundle.py"],
+      "tests": ["tests/unit_tests/scripts/test_memory_bundle.py"]
+    },
+    "gateway-bundle-verifiers": {
+      "sources": [
+        "scripts/verify_gateway_adapter_bundle.py",
+        "scripts/verify_gateway_extensions_bundle.py"
+      ],
+      "tests": [
+        "tests/unit_tests/test_gateway_adapter_bundle.py",
+        "tests/unit_tests/test_gateway_extensions_bundle.py"
+      ]
+    },
+    "swarm-resource-bundle-verifier": {
+      "sources": ["scripts/verify_swarm_resources_bundle.py"],
+      "tests": [
+        "tests/unit_tests/test_desktop_electron_contract.py",
+        "tests/unit_tests/test_swarm_resources_bundle.py"
+      ]
+    },
+    "a2ui-bundle-verifier": {
+      "sources": ["scripts/verify_a2ui_bundle.py"],
+      "tests": ["tests/unit_tests/a2ui/test_module_boundaries.py"]
+    },
+    "gitcode-cli-bundle-verifier": {
+      "sources": ["scripts/verify_gitcode_cli_bundle.py"],
+      "tests": [
+        "tests/unit_tests/scripts/test_gitcode_cli_bundle.py",
+        "tests/unit_tests/test_desktop_electron_contract.py"
+      ]
+    },
+    "rsi-bundle-verifier": {
+      "sources": ["scripts/verify_rsi_bundle.py"],
+      "tests": ["tests/unit_tests/scripts/test_rsi_bundle.py"]
+    },
+    "computer-use-bundle": {
+      "sources": ["scripts/build_computer_use.py", "scripts/verify_computer_use_bundle.py"],
+      "tests": [
+        "tests/unit_tests/test_computer_use_macos_bundle.py",
+        "tests/unit_tests/test_computer_use_packaging.py"
+      ]
+    },
+    "desktop-build-runtimes": {
+      "sources": ["scripts/build-runtimes.sh", "scripts/build-runtimes.psm1"],
+      "tests": [
+        "tests/unit_tests/common/test_windows_cli_paths.py",
+        "tests/unit_tests/test_desktop_electron_contract.py",
+        "tests/unit_tests/test_electron_dmg_runtime.py",
+        "tests/unit_tests/test_electron_windows_packaging.py"
+      ]
+    },
+    "windows-cli-preservation": {
+      "sources": ["scripts/preserve-windows-cli.ps1", "scripts/windows-cli-preservation.iss"],
+      "tests": [
+        "tests/unit_tests/common/test_windows_cli_paths.py",
+        "tests/unit_tests/test_windows_installer_progress.py"
+      ]
+    },
+    "distribution-build": {
+      "sources": [
+        "scripts/build_config.py",
+        "scripts/release_dependencies.py",
+        "scripts/build-macos.sh",
+        "scripts/build-exe.bat",
+        "scripts/build-exe.ps1",
+        "scripts/build-electron-exe.sh",
+        "scripts/build-electron-exe.ps1",
+        "scripts/build-inno-setup.psm1",
+        "scripts/installer.iss",
+        "scripts/installer-electron.iss"
+      ],
+      "tests": [
+        "tests/unit_tests/a2ui/test_module_boundaries.py",
+        "tests/unit_tests/common/test_windows_cli_paths.py",
+        "tests/unit_tests/scripts/test_gitcode_cli_bundle.py",
+        "tests/unit_tests/scripts/test_inno_setup_compiler.py",
+        "tests/unit_tests/scripts/test_memory_bundle.py",
+        "tests/unit_tests/scripts/test_rsi_bundle.py",
+        "tests/unit_tests/scripts/test_scripts_regressions.py",
+        "tests/unit_tests/test_build_config.py",
+        "tests/unit_tests/test_computer_use_macos_bundle.py",
+        "tests/unit_tests/test_desktop_electron_contract.py",
+        "tests/unit_tests/test_desktop_startup_diagnostics.py",
+        "tests/unit_tests/test_electron_dmg_runtime.py",
+        "tests/unit_tests/test_electron_signing_retry.py",
+        "tests/unit_tests/test_electron_windows_packaging.py",
+        "tests/unit_tests/test_gateway_extensions_bundle.py",
+        "tests/unit_tests/test_release_dependencies.py",
+        "tests/unit_tests/test_root_regressions_2.py",
+        "tests/unit_tests/test_windows_installer_progress.py",
+        "tests/unit_tests/test_windows_uninstall_guard.py"
+      ]
+    },
+    "playwright-runtime-update": {
+      "sources": [
+        "scripts/update_playwright_mcp_runtime.py",
+        "jiuwenswarm/resources/runtime/playwright-mcp/"
+      ],
+      "tests": [
+        "tests/unit_tests/common/test_playwright_mcp_runtime.py",
+        "tests/unit_tests/scripts/test_update_playwright_mcp_runtime.py"
+      ]
+    },
+    "deployment-user-config-refresh": {
+      "sources": ["deploy/yuanrong/refresh_user_config.py"],
+      "tests": ["tests/unit_tests/deploy/test_refresh_user_config.py"]
+    },
+    "cli-entrypoint": {
+      "sources": ["jiuwenswarm/channels/cli/main.py"],
+      "tests": [
+        "tests/unit_tests/channels/cli/",
+        "tests/unit_tests/extensions_v2/management/test_local_cli.py",
+        "tests/unit_tests/process_cli/test_process_cli.py"
+      ]
+    },
+    "process-cli-wire-schema": {
+      "sources": [
+        "jiuwenswarm/channels/process_cli/protocol/schema.json",
+        "scripts/generate_process_cli_schema.py"
+      ],
+      "tests": [
+        "tests/unit_tests/process_cli/test_process_cli.py",
+        "tests/unit_tests/process_cli/test_public_contract.py"
+      ]
+    },
+    "electron-macos-update-helper": {
+      "sources": ["jiuwenswarm/channels/desktop/electron/install_macos_update.sh"],
+      "tests": [
+        "tests/unit_tests/test_electron_dmg_runtime.py",
+        "tests/unit_tests/test_electron_macos_install_helper.py",
+        "tests/unit_tests/test_root_regressions.py"
+      ]
+    },
+    "external-cli-runtime-manifest": {
+      "sources": ["jiuwenswarm/resources/external_cli_runtime.json"],
+      "tests": [
+        "tests/unit_tests/agentserver/test_worker_entrypoint.py",
+        "tests/unit_tests/common/test_external_cli_runtime.py",
+        "tests/unit_tests/gateway/test_app_web_handlers.py"
+      ]
+    },
+    "rea-runtime-manifests": {
+      "sources": [
+        "jiuwenswarm/resources/rea/capability-cards.json",
+        "jiuwenswarm/resources/rea/component-manifest.json",
+        "jiuwenswarm/resources/rea/node-runtime-manifest.json"
+      ],
+      "tests": [
+        "tests/unit_tests/common/test_rea_setup.py",
+        "tests/unit_tests/extensions/test_rea_setup_extension.py",
+        "tests/unit_tests/gateway/test_rea_setup_handlers.py"
+      ]
+    },
+    "builtin-skill-catalog": {
+      "sources": [
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/SKILL.md",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/legacy_hashes.json",
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/catalog.md"
+      ],
+      "tests": [
+        "tests/unit_tests/agentserver/test_builtin_catalog_ui_projection.py",
+        "tests/unit_tests/agentserver/test_skill_sync.py",
+        "tests/unit_tests/agentserver/test_skill_toolkits.py",
+        "tests/unit_tests/test_builtin_catalog.py",
+        "tests/unit_tests/test_utils.py"
+      ]
+    },
+    "office-addin-registration": {
+      "sources": [
+        "jiuwenswarm/channels/desktop/office_addins/__init__.py",
+        "packages/jiuwenswarm-office-addin/manifest.excel.xml",
+        "packages/jiuwenswarm-office-addin/manifest.powerpoint.xml",
+        "packages/jiuwenswarm-office-addin/manifest.word.xml"
+      ],
+      "tests": [
+        "tests/unit_tests/channels/web/test_app_web_office_addins.py",
+        "tests/unit_tests/channels/web/test_channels_web_regressions.py",
+        "tests/unit_tests/test_office_addins.py"
+      ]
+    },
+    "office-app-tool-contracts": {
+      "sources": [
+        "jiuwenswarm/office/excel/manifest.json",
+        "jiuwenswarm/office/excel/profile.json",
+        "jiuwenswarm/office/excel/tools.json",
+        "jiuwenswarm/office/powerpoint/manifest.json",
+        "jiuwenswarm/office/powerpoint/profile.json",
+        "jiuwenswarm/office/powerpoint/tools.json",
+        "jiuwenswarm/office/word/manifest.json",
+        "jiuwenswarm/office/word/profile.json",
+        "jiuwenswarm/office/word/tools.json"
+      ],
+      "tests": ["tests/unit_tests/office/"]
+    },
+    "office-fluent-icon-bundle": {
+      "sources": [
+        "jiuwenswarm/office/fluent_icons/aliases.json",
+        "jiuwenswarm/office/fluent_icons/fluent-24.json.gz"
+      ],
+      "tests": ["tests/unit_tests/office/test_icons.py"]
+    },
+    "design": {
+      "sources": [
+        "jiuwenswarm/server/runtime/design/",
+        "jiuwenswarm/server/runtime/designer/",
+        "jiuwenswarm/agents/harness/design/",
+        "jiuwenswarm/channels/web/frontend/src/features/designer/",
+        "jiuwenswarm/resources/agent/workspace/plugins/agent_groups/designer/tools/"
+      ],
+      "tests": [
+        "tests/unit_tests/design/",
+        "tests/unit_tests/channels/web/test_web_designer_upload.py",
+        "tests/unit_tests/agents/swarm/test_design_profile_specs.py",
+        "tests/unit_tests/test_root_regressions_2.py"
+      ]
+    },
+    "session-input-and-messaging": {
+      "sources": [
+        "jiuwenswarm/runtime/session_input.py",
+        "jiuwenswarm/server/runtime/agent_adapter/session_input.py",
+        "jiuwenswarm/agents/harness/common/tools/session_messaging_toolkit.py",
+        "jiuwenswarm/server/runtime/session/session_message_service.py",
+        "jiuwenswarm/server/runtime/session/session_message_store.py",
+        "jiuwenswarm/server/runtime/session/session_message_events.py"
+      ],
+      "tests": [
+        "tests/unit_tests/runtime/test_session_input.py",
+        "tests/unit_tests/runtime/test_session_message_queue_status.py",
+        "tests/unit_tests/runtime/test_workspace_sqlite.py",
+        "tests/unit_tests/agentserver/test_session_input_adapter.py",
+        "tests/unit_tests/agentserver/test_session_messaging.py",
+        "tests/unit_tests/agentserver/test_session_messaging_expected_deny.py",
+        "tests/unit_tests/agentserver/test_session_message_pause.py",
+        "tests/unit_tests/agentserver/test_session_client_app.py",
+        "tests/unit_tests/extensions_v2/test_session_delivery_events.py",
+        "tests/unit_tests/server/test_archive_lifecycle.py",
+        "tests/unit_tests/server/test_gateway_adapter.py"
+      ]
+    },
+    "session-metadata": {
+      "sources": [
+        "jiuwenswarm/server/runtime/session/session_metadata.py",
+        "jiuwenswarm/server/runtime/session/work_mode.py"
+      ],
+      "tests": [
+        "tests/unit_tests/server/test_session_metadata.py",
+        "tests/unit_tests/server/test_session_metadata_write_options.py",
+        "tests/unit_tests/server/test_session_project_binding.py",
+        "tests/unit_tests/server/test_session_scan_contention.py",
+        "tests/unit_tests/test_work_mode.py"
+      ]
+    },
+    "ipc": {
+      "sources": ["jiuwenswarm/server/ipc/"],
+      "tests": [
+        "tests/unit_tests/agentserver/test_ipc_backpressure.py",
+        "tests/unit_tests/agentserver/test_ipc_receive_recovery.py",
+        "tests/unit_tests/agentserver/test_front_loopback_ipc.py",
+        "tests/unit_tests/agentserver/test_supervisor_forwarding.py",
+        "tests/unit_tests/agentserver/test_worker_automatic_recovery.py",
+        "tests/unit_tests/agentserver/test_worker_shutdown_deadline.py",
+        "tests/unit_tests/channels/web/test_app_web_ws_tunnel_backpressure.py"
+      ]
+    },
+    "mcp": {
+      "sources": [
+        "jiuwenswarm/common/mcp_config.py",
+        "jiuwenswarm/common/mcp_package_manifest.py",
+        "jiuwenswarm/server/runtime/mcp/",
+        "jiuwenswarm/channels/web/frontend/src/features/mcpApps/"
+      ],
+      "tests": [
+        "tests/unit_tests/agentserver/mcp/",
+        "tests/unit_tests/agentserver/test_mcp_startup_prewarm.py",
+        "tests/unit_tests/agentserver/test_deep_adapter_mcp_probe.py",
+        "tests/unit_tests/gateway/test_mcp_remote.py",
+        "tests/unit_tests/gateway/test_mcp_oauth_http.py",
+        "tests/unit_tests/common/test_mcp_ssl_verify.py",
+        "tests/unit_tests/runtime/test_mcp_references.py",
+        "tests/unit_tests/symphony/test_skill_retrieval_runtime.py",
+        "tests/unit_tests/test_mcp_apps.py"
+      ]
+    },
+    "cron": {
+      "sources": [
+        "jiuwenswarm/runtime/cron/",
+        "jiuwenswarm/agents/harness/common/tools/cron/",
+        "jiuwenswarm/channels/web/frontend/src/components/CronPanel/",
+        "jiuwenswarm/channels/web/frontend/src/features/cron/"
+      ],
+      "tests": [
+        "tests/unit_tests/runtime/test_cron_expr.py",
+        "tests/unit_tests/runtime/test_cron_store.py",
+        "tests/unit_tests/agentserver/test_cron_runtime.py",
+        "tests/unit_tests/common/test_cron_model_lookup_sources.py",
+        "tests/unit_tests/test_protocol_cron_contract.py"
+      ]
+    },
+    "symphony": {
+      "sources": [
+        "jiuwenswarm/common/symphony_config.py",
+        "jiuwenswarm/runtime/symphony/",
+        "jiuwenswarm/agents/harness/common/rails/symphony/",
+        "jiuwenswarm/channels/web/frontend/src/components/SkillGraphPanel/"
+      ],
+      "tests": [
+        "tests/unit_tests/symphony/",
+        "tests/unit_tests/agentserver/test_symphony_expert_task_dispatch.py",
+        "tests/unit_tests/agentserver/test_symphony_orchestration_interactions.py",
+        "tests/unit_tests/agentserver/test_symphony_web_panel.py",
+        "tests/unit_tests/gateway/test_app_web_handlers.py"
+      ]
+    },
+    "web-frontend-contract": {
+      "sources": [
+        "jiuwenswarm/channels/web/frontend/src/",
+        "jiuwenswarm/channels/web/frontend/tests/"
+      ],
+      "tests": ["tests/unit_tests/gateway/test_app_web_handlers.py"]
+    },
+    "web-package-contract": {
+      "sources": [
+        "jiuwenswarm/channels/web/frontend/package.json",
+        "jiuwenswarm/channels/web/frontend/package-lock.json",
+        "jiuwenswarm/channels/web/frontend/scripts/"
+      ],
+      "tests": [
+        "tests/unit_tests/a2ui/test_module_boundaries.py",
+        "tests/unit_tests/gateway/test_app_web_handlers.py"
+      ]
+    },
+    "asset-transfer": {
+      "sources": [
+        "jiuwenswarm/server/runtime/assets/",
+        "jiuwenswarm/channels/web/frontend/src/components/AssetPublishDrawer/",
+        "jiuwenswarm/channels/web/frontend/src/features/assetTransfer.ts"
+      ],
+      "tests": [
+        "tests/unit_tests/server/assets/",
+        "tests/unit_tests/server/test_gateway_adapter.py",
+        "tests/unit_tests/channels/web/test_app_web_extension_assets.py",
+        "tests/unit_tests/channels/web/test_app_web_extension_transfers.py"
+      ]
+    },
+    "coding-memory-paths": {
+      "sources": ["jiuwenswarm/common/coding_memory_paths.py"],
+      "tests": [
+        "tests/unit_tests/common/test_coding_memory_paths.py",
+        "tests/unit_tests/agentserver/memory/test_memory_rpc.py",
+        "tests/unit_tests/agentserver/memory/test_jiuwen_coding_integration.py",
+        "tests/unit_tests/agentserver/test_code_adapter_acp_chat_tool.py"
+      ]
+    },
+    "enterprise-routing": {
+      "sources": ["jiuwenswarm/extensions/runtime_management_extension/pod_rest_map.py"],
+      "tests": [
+        "tests/unit_tests/gateway/test_pod_rest_map.py",
+        "tests/unit_tests/gateway/test_runtime_extension_register.py",
+        "tests/unit_tests/gateway/test_expert_packages_forward.py",
+        "tests/unit_tests/gateway/test_skills_detail_http_parity.py",
+        "tests/unit_tests/gateway/test_expert_http_edition.py",
+        "tests/unit_tests/server/test_http_server.py",
+        "tests/unit_tests/agentserver/test_team_list_catalog_http.py"
+      ]
+    },
+    "daily-report": {
+      "sources": [
+        "jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin/references/capabilities/advanced-daily-report/"
+      ],
+      "tests": ["tests/unit_tests/resources/test_advanced_daily_report_skill.py"]
+    }
+  }
+}

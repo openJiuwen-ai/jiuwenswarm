@@ -13,6 +13,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import socket
+import sys
 import threading
 import time
 import uuid
@@ -20,7 +22,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.ipc.protocol import (
@@ -33,6 +35,10 @@ from jiuwenswarm.server.ipc.protocol import (
     decode_frame,
     encode_frame,
 )
+
+if TYPE_CHECKING:
+    from jiuwenswarm.common.process_identity import WindowsProcessIdentity
+
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +357,20 @@ class StreamConnection(IpcConnection):
         self._reader_error: Exception | None = None
         self._last_frame_bytes = 0
 
+    async def macos_unix_peer_pid(self) -> int | None:
+        """Read the kernel-supplied PID of the connected macOS Unix peer."""
+        return await on_loop(self._loop, self._macos_unix_peer_pid())
+
+    async def _macos_unix_peer_pid(self) -> int | None:
+        peer = self._writer.get_extra_info("socket")
+        if sys.platform != "darwin" or peer is None or peer.family != socket.AF_UNIX:
+            return None
+        try:
+            # Older bundled Python versions omit these Darwin socket constants.
+            return peer.getsockopt(getattr(socket, "SOL_LOCAL", 0), getattr(socket, "LOCAL_PEERPID", 2))
+        except OSError:
+            return None
+
     async def send(self, message: dict[str, Any]) -> None:
         issued_at = time.monotonic() if message.get("kind") == KIND_REQUEST else None
         await on_loop(self._loop, self._send(message, issued_at))
@@ -496,8 +516,9 @@ class StreamConnection(IpcConnection):
 class PipeConnection(IpcConnection):
     """Named-pipe connection. ``send_bytes`` supplies its own framing."""
 
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, *, server_identity: WindowsProcessIdentity | None = None) -> None:
         super().__init__()
+        self.server_identity = server_identity
         self._conn = conn
         self._write_lock = asyncio.Lock()
         # The reader thread answers heartbeats while the loop is blocked, so

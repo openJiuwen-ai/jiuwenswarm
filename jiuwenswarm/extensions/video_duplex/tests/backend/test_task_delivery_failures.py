@@ -145,7 +145,7 @@ async def test_core_failure_preserves_error_or_uncertainty(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("earlier_lookup_fails", [False, True])
 async def test_files_survive_multiple_clarification_rounds(tmp_path, monkeypatch, earlier_lookup_fails):
-    from e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from jiuwenswarm.server.runtime.session import lifecycle, session_history, session_metadata
 
     records, requests, queries = [], [], []
@@ -225,7 +225,7 @@ def subscribed_manager(tmp_path, metadata):
     channel = SimpleNamespace(send_event=AsyncMock())
     manager = task_adapter.VideoSearchManager(
         channel, SimpleNamespace(send_request=metadata), path=tmp_path / "tasks.sqlite",
-        log_event=lambda _: None, qwen_active=lambda: True, authorize=lambda ws, scope: ("alice", scope),
+        log_event=lambda _: None, authorize=lambda ws, scope: ("alice", scope),
     )
     scope = "task-duplex:saved"
     task = TaskService._new("alice", scope, "Plan a meeting", {})

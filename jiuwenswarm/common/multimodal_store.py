@@ -4,6 +4,7 @@
 from copy import deepcopy
 from io import StringIO
 import os
+import logging
 import re
 from pathlib import Path
 
@@ -20,6 +21,9 @@ from jiuwenswarm.common.multimodal_projection import (
 )
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
 from jiuwenswarm.common.utils import get_config_file
+from jiuwenswarm.common.realtime_model_defaults import REALTIME_FIELD_DEFAULTS
+
+logger = logging.getLogger(__name__)
 
 
 def _credentials(value, *, encrypt: bool, secret: bool = False, environment_references: bool = False):
@@ -104,8 +108,9 @@ class MultimodalStore:
             raise MultimodalError("MM_CONFIG_READ_FAILED") from None
 
     @staticmethod
-    def _commit(path: Path, raw: dict, state: dict) -> dict[str, str | None]:
+    def _commit(path: Path, raw: dict, state: dict, extra_updates: dict | None = None) -> dict[str, str | None]:
         projected, updates = project_catalogue(raw, state)
+        updates.update(extra_updates or {})
         # Protect authoritative and derived credentials with the same provider.
         projected["multimodal"] = _credentials(state, encrypt=True)
         for tool in CAPABILITIES[:3]:
@@ -122,7 +127,52 @@ class MultimodalStore:
         path = get_config_file()
         with config_write_lock(config_path=path):
             raw, state = self._load(path, migrate=True)
-            self._commit(path, raw, state)
+            imported = deepcopy(state)
+            try:
+                updates = self._import_realtime_models(path, imported)
+            except Exception as exc:
+                # Optional legacy data must not prevent the authoritative catalogue from loading.
+                # Retain the marker as unset so a repaired legacy connection can be retried.
+                logger.warning("Legacy realtime model import skipped (%s)", type(exc).__name__)
+                updates = {}
+            else:
+                state = imported
+            self._commit(path, raw, state, updates)
+
+    @staticmethod
+    def _import_realtime_models(path: Path, state: dict) -> dict:
+        """Import saved plugin connections once, retaining their selected identity."""
+        if state.get("realtime_imported"):
+            return {}
+        from uuid import uuid4
+
+        env = {**os.environ, **{key: value for key, value in dotenv_values(path.with_name(".env")).items()
+                               if value is not None}}
+        env = _credentials({key: value for key, value in env.items()
+                            if key.startswith(("VIDEO_REALTIME_", "QWEN_OMNI_", "DOUBAO_REALTIME_"))}, encrypt=False)
+        updates = {}
+        selected = env.get("VIDEO_REALTIME_PROVIDER", "qwen_omni")
+        for provider, prefix, model_key, url_key in (
+            ("qwen_omni", "QWEN_OMNI", "QWEN_OMNI_MODEL_NAME", "QWEN_OMNI_REALTIME_URL"),
+            ("doubao", "DOUBAO_REALTIME", "DOUBAO_REALTIME_MODEL", "DOUBAO_REALTIME_URL"),
+        ):
+            key = env.get(prefix + "_API_KEY", "")
+            if not key:
+                continue
+            field = "doubao" if provider == "doubao" else "qwen_omni"
+            model_id = f"mm_{uuid4()}"
+            connection = {
+                "provider": provider, "protocol": "realtime", "api_key": key,
+                "api_base": env.get(url_key) or REALTIME_FIELD_DEFAULTS[field + "_realtime_url"],
+                "model_name": env.get(model_key) or REALTIME_FIELD_DEFAULTS[field + "_model"],
+                "voice": env.get(prefix + "_VOICE") or REALTIME_FIELD_DEFAULTS[field + "_voice"],
+            }
+            state["models"].append({"model_id": model_id, "display_name": connection["model_name"],
+                                    "purpose": "realtime", "capabilities": [], "connection": connection})
+            if provider == selected and not env.get("VIDEO_REALTIME_MODEL_ID"):
+                updates["VIDEO_REALTIME_MODEL_ID"] = model_id
+        state["realtime_imported"] = True
+        return updates
 
     def read(self, model_id: str | None = None) -> dict:
         path = get_config_file()

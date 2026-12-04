@@ -24,7 +24,7 @@ from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 def _request(method: ReqMethod, **kwargs) -> AgentRequest:
     return AgentRequest(
         request_id="r1",
-        channel_id="web",
+        channel_id=kwargs.pop("channel_id", "web"),
         req_method=method,
         params={},
         **kwargs,
@@ -127,6 +127,57 @@ async def test_router_sends_project_git_status_to_admission() -> None:
     router = MethodRouter(Readiness(), _FakeAdmission())  # type: ignore[arg-type]
     await router.dispatch(object(), _request(ReqMethod.PROJECT_GIT_STATUS), object())
     assert recorded == [ReqMethod.PROJECT_GIT_STATUS]
+
+
+@pytest.mark.asyncio
+async def test_router_sends_tui_config_get_to_admission() -> None:
+    recorded: list[tuple[str | None, ReqMethod | None]] = []
+
+    class _FakeAdmission:
+        async def dispatch(self, ws, request, send_lock) -> None:
+            _ = ws, send_lock
+            recorded.append((request.channel_id, request.req_method))
+
+    router = MethodRouter(Readiness(), _FakeAdmission())  # type: ignore[arg-type]
+    await router.dispatch(object(), _request(ReqMethod.CONFIG_GET, channel_id="tui"), object())
+    assert recorded == [("tui", ReqMethod.CONFIG_GET)]
+
+
+@pytest.mark.parametrize(
+    "channel_id, method",
+    [
+        ("web", ReqMethod.CONFIG_GET),
+        ("tui", ReqMethod.SESSION_LIST),
+        ("tui", ReqMethod.LOCALE_GET_CONF),
+    ],
+)
+@pytest.mark.asyncio
+async def test_router_keeps_other_config_reads_on_control_plane(
+    channel_id: str, method: ReqMethod
+) -> None:
+    assert is_control_method(_request(method, channel_id=channel_id)) is True
+
+
+@pytest.mark.asyncio
+async def test_tui_config_get_response_carries_tui_contract() -> None:
+    """The TUI masks secrets through payload.schema; the Web panel payload has none."""
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
+
+    responses: list[object] = []
+
+    class _ExecutionPlaneAdmission:
+        async def dispatch(self, ws, request, send_lock) -> None:
+            _ = ws, send_lock
+            responses.append(await ConfigAdapter().handle(request))
+
+    router = MethodRouter(Readiness(), _ExecutionPlaneAdmission())  # type: ignore[arg-type]
+    await router.dispatch(object(), _request(ReqMethod.CONFIG_GET, channel_id="tui"), object())
+    assert len(responses) == 1
+    response = responses[0]
+    assert response.ok is True
+    schema = {item["key"]: item for item in response.payload["schema"]}
+    assert schema["api_key"]["sensitive"] is True
+    assert "auto_recap_enabled" in response.payload
 
 
 @pytest.mark.asyncio
@@ -943,11 +994,13 @@ def test_readiness_order_does_not_skip_warming() -> None:
 
 
 def test_runtime_start_defaults_to_no_transport_bind() -> None:
-    from pathlib import Path
+    import inspect
+    from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 
-    root = Path(__file__).resolve().parents[3]
-    text = (root / "jiuwenswarm/server/agent_ws_server.py").read_text(encoding="utf-8")
-    assert "async def start(self, *, bind_transport: bool = False)" in text
+    # Runtime bootstrap constructs this execution owner; the legacy WebSocket
+    # adapter has its own transport override and is not the Worker entrypoint.
+    signature = inspect.signature(WorkerExecutionHost.start)
+    assert signature.parameters["bind_transport"].default is False
 
 
 @pytest.mark.asyncio
@@ -960,8 +1013,8 @@ async def test_runtime_construct_is_off_front_process(
     from unittest.mock import AsyncMock
 
     from agent_gateway.extensions.manager import ExtensionManager
-    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
-    from jiuwenswarm.server.worker import runtime_backend, runtime_bootstrap
+    from agent_gateway.extensions.registry import ExtensionRegistry
+    from jiuwenswarm.server.worker import execution_host, runtime_backend, runtime_bootstrap
     from jiuwenswarm.server.worker.telemetry import StartupTelemetry
 
     root = Path(__file__).resolve().parents[3]
@@ -975,7 +1028,8 @@ async def test_runtime_construct_is_off_front_process(
         calls.append((threading.get_ident(), kwargs))
         return server
 
-    monkeypatch.setattr(AgentWebSocketServer, "get_instance", construct)
+    monkeypatch.setattr(execution_host, "WorkerExecutionHost", construct)
+    monkeypatch.setattr(ExtensionRegistry, "_instance", None)
     monkeypatch.setattr(ExtensionManager, "load_all_extensions", AsyncMock())
     monkeypatch.setattr(runtime_backend, "preload_shared_execution_code", lambda: None)
     owned = AsyncMock()

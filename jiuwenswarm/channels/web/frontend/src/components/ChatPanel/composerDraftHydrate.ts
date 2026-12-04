@@ -46,6 +46,26 @@ export function readComposerText(editor: HTMLElement): string {
   return Array.from(editor.childNodes, composerNodeText).join('').replace(/\u200B/g, '');
 }
 
+/**
+ * Materialize selected Skill chips at the front of the outgoing message.
+ *
+ * Model-facing prompts use a stable ``skill marker + user query`` shape even
+ * when the chip was inserted at the caret or recovered from a selected Skill
+ * that the editor DOM did not render.
+ */
+export function materializeComposerSkills(
+  content: string,
+  selectedSkills: readonly string[],
+): string {
+  const skills = [...new Set(selectedSkills.map((name) => name.trim()).filter(Boolean))];
+  if (skills.length === 0) return content;
+  let remainder = content;
+  for (const skill of skills) {
+    remainder = remainder.split(`{{skill:${skill}}}`).join('');
+  }
+  return `${skills.map((skill) => `{{skill:${skill}}}`).join('')}${remainder}`;
+}
+
 /** Capture skill locations in the same plain-text coordinate system as inputValue. */
 export function readComposerSkillPositions(editor: HTMLElement): { name: string; offset: number }[] {
   const positions: { name: string; offset: number }[] = [];

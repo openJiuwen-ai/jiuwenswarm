@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openjiuwen.harness.security.permission_engine.fileguard.path_extract import (
     extract_accesses_native,
@@ -18,6 +18,31 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities impor
     ToolCapability,
     classify_tool,
 )
+
+from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import current_shell_paths
+
+if TYPE_CHECKING:
+    from openjiuwen.harness.security.permission_engine.fileguard.shell_paths import ShellPathAnalysis
+
+
+@dataclass(frozen=True, slots=True)
+class ActionDisplay:
+    """Host-bound presentation data; never input to a permission decision."""
+
+    category: str
+    risk_tier: str
+    summary: tuple[str, str]
+    manual_reason: tuple[str, str] | None = None
+
+    @classmethod
+    def from_permission_card(cls, metadata: Mapping[str, Any]) -> ActionDisplay | None:
+        """Retain the Host-rendered display when an original card is rejected."""
+        category = metadata.get("tool_category")
+        risk = metadata.get("risk_level")
+        summary = metadata.get("action_summary")
+        if not all(isinstance(value, str) and value for value in (category, risk, summary)):
+            return None
+        return cls(category, risk, (summary, summary))
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +59,8 @@ class ToolDecisionFacts:
     command: str
     workspace_root: str
     platform_trusted_root: str
+    shell_path_analysis: ShellPathAnalysis | None = None
+    action_display: ActionDisplay | None = None
 
     @property
     def tool_name(self) -> str:
@@ -128,6 +155,7 @@ def build_tool_decision_facts(
         platform_trusted_root=(
             platform_root.as_posix() if platform_root is not None else ""
         ),
+        shell_path_analysis=current_shell_paths(capability.tool_name, args),
     )
 
 

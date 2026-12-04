@@ -2,6 +2,10 @@
   "_catalog_files": {
     "SKILL.md": [
       {
+        "digest": "ed3204dd169b9984f504b49ce50550b8e1180bd077ab53a725c00b16ccb548d8",
+        "revision": "f3e7c9ea0f1e3761049f1ae4561992d13b98aa6d"
+      },
+      {
         "digest": "04c46377ccb5d3330127c3249be8d8e77185ce2ff0b32834dd4ff2d5805ce3f3",
         "revision": "4ac45f2c9569bbac401e98401cba3ab286d9c0fa"
       },
@@ -12,6 +16,14 @@
       {
         "digest": "e32a45f2d17854ed0dd8d90774c1bfd99a35d72167eb31a4c0c497076af07fa9",
         "revision": "4b1b4fcff703578308871a5828d338b90797c05d"
+      },
+      {
+        "digest": "193f991cf5a9ef696d29c8c1ce0a68ec24144522e8cc9669845d809231f72ee4",
+        "revision": "f6fbbf8ed5075218798f3c27ade15c10435a24ae"
+      },
+      {
+        "digest": "4b0276a37db211c6e7f75cc0307effefb4f49840eb9bd67b3839be4ab1958e76",
+        "revision": "0693c1bd93b64a86f58dcbcf1889eecfad3929f3"
       }
     ],
     "skill_display.md": [
@@ -35,6 +47,10 @@
       }
     ],
     "references/capabilities/workswarm-app-builder/SKILL.md": [
+      {
+        "digest": "a2013444c1070fad934d51374c39302c22f96578c0c52768e64acba79f0f7eb1",
+        "revision": "f3e7c9ea0f1e3761049f1ae4561992d13b98aa6d"
+      },
       {
         "digest": "51440f4d8f3b5831401d4a1e8ee6e5fe693425323dba3818e971952895dddedc",
         "revision": "eb0da001058a675a5646bbbef4408436d19f8f82"
@@ -65,6 +81,10 @@
     {
       "digest": "7cc4b4bf5263342a9d27095b82ad774f108d93ac256c7797d44ae093264f1e79",
       "revision": "ed48877baf8cfc988b06f8bcbcaa9e978d203ff9"
+    },
+    {
+      "digest": "5e785a1f588781366cb40e6d27fddce6f8fea9430636895c6a4e39e8ad6688f3",
+      "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
     }
   ],
   "huawei-cloud-maas-setup": [
@@ -89,6 +109,10 @@
     {
       "digest": "251910f70c977d457205ba2a7c898b3b9f04172a392660e6bac6e14fa45fb0e8",
       "revision": "07ffd29b928f97ba8dea2e476fc9d5131ecec5d9"
+    },
+    {
+      "digest": "13bb81e8aaa78f4276a1701f94d29b3cb99e666548f1156da02f745040270f85",
+      "revision": "54b1a83736a5bc358417be6b539b785d84d95515"
     }
   ],
   "plugin-creator": [

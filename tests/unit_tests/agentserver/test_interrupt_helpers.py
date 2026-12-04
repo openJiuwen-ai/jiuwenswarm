@@ -162,7 +162,7 @@ def test_explicit_auto_builder_degrades_when_audit_root_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    # 分区后审计根兜底 get_infra_data_dir() 恒可用；显式注入 None 复现降级分支
+    # 分区后审计根兜底 get_user_workspace_dir() 恒可用；显式注入 None 复现降级分支
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.common.rails.permissions.persistent_audit.resolve_persistent_audit_root",
         lambda config: None,
@@ -252,6 +252,18 @@ def test_explicit_auto_builder_with_unrebuildable_model_fails_closed(
 
     assert isinstance(rail, AutoPermissionInterruptRail)
     assert rail.auto_reviewer is None
+
+
+@pytest.mark.parametrize(("options", "expected"), [
+    (None, ["allow_once", "reject"]),
+    ([], []),
+    ([{"value": "reject"}], ["reject"]),
+    ([{"value": "allow_once"}, {"value": "always_allow"}, {"value": "reject"}], ["allow_once", "reject"]),
+])
+def test_single_use_actions_come_from_original_options(options, expected):
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import single_use_permission_options
+
+    assert [option["value"] for option in single_use_permission_options(options)] == expected
 
 
 @pytest.mark.parametrize(

@@ -37,6 +37,7 @@
   width: 64px;
   height: 64px;
   border-radius: 16px;
+  object-fit: contain;
 }
 
 .webui-splash__name {
@@ -57,12 +58,6 @@
 @keyframes webui-splash-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .webui-splash__spinner {
-    animation: none;
   }
 }
 

@@ -20,13 +20,7 @@ from jiuwenswarm.extensions.swarm_connector_hub.constants import (
     OPENJIUWEN_HUB_PROVIDER_TYPE,
     OPENJIUWEN_HUB_SOURCE_ID,
 )
-from jiuwenswarm.server.runtime.connector.manager import (
-    ConnectorSourceManager,
-    bind_connector_source_manager,
-    get_connector_source_manager,
-    reset_connector_source_manager,
-    reset_connector_source_manager_binding,
-)
+from jiuwenswarm.server.runtime.connector.manager import ConnectorSourceManager
 from jiuwenswarm.server.runtime.connector.registry import (
     ConnectorSourceRegistry,
     ConnectorSourceRegistryError,
@@ -124,7 +118,6 @@ def test_bind_extension_rejects_type_mismatch() -> None:
 
 
 def test_apply_connector_sources_absent_vs_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    reset_connector_source_manager()
     manager = ConnectorSourceManager()
     hub_ext = _StubExtension(
         OPENJIUWEN_HUB_PROVIDER_TYPE,
@@ -196,7 +189,6 @@ def test_apply_connector_sources_absent_vs_empty(monkeypatch: pytest.MonkeyPatch
 
 
 def test_non_enterprise_drops_extra_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    reset_connector_source_manager()
     manager = ConnectorSourceManager()
     hub_ext = _StubExtension(
         OPENJIUWEN_HUB_PROVIDER_TYPE,
@@ -244,21 +236,11 @@ def test_non_enterprise_drops_extra_sources(monkeypatch: pytest.MonkeyPatch) -> 
     assert [p["source_id"] for p in manager.list_providers()] == [OPENJIUWEN_HUB_SOURCE_ID]
 
 
-def test_context_manager_overrides_process_singleton() -> None:
-    """Request-bound ConnectorSourceManager must not mutate the process default."""
-    reset_connector_source_manager()
-    process = get_connector_source_manager()
-    process.register_provider(
-        ConnectorSourceConfig(
-            source_id="process-only",
-            provider_type="stub",
-            capabilities=frozenset({"search"}),
-        ),
-        _StubProvider("process-only"),
-    )
-
-    scoped = ConnectorSourceManager()
-    scoped.register_provider(
+def test_facade_managers_are_isolated_instances() -> None:
+    """Each ConnectorSourceManager owns its registry (no process singleton)."""
+    facade_a = ConnectorSourceManager()
+    facade_b = ConnectorSourceManager()
+    facade_a.register_provider(
         ConnectorSourceConfig(
             source_id="tenant-a",
             provider_type="stub",
@@ -266,18 +248,35 @@ def test_context_manager_overrides_process_singleton() -> None:
         ),
         _StubProvider("tenant-a"),
     )
-    token = bind_connector_source_manager(scoped)
-    try:
-        assert get_connector_source_manager() is scoped
-        assert [p["source_id"] for p in get_connector_source_manager().list_providers()] == [
-            "tenant-a"
-        ]
-        assert [p["source_id"] for p in process.list_providers()] == ["process-only"]
-    finally:
-        reset_connector_source_manager_binding(token)
+    facade_b.register_provider(
+        ConnectorSourceConfig(
+            source_id="tenant-b",
+            provider_type="stub",
+            capabilities=frozenset({"search"}),
+        ),
+        _StubProvider("tenant-b"),
+    )
+    assert facade_a is not facade_b
+    assert [p["source_id"] for p in facade_a.list_providers()] == ["tenant-a"]
+    assert [p["source_id"] for p in facade_b.list_providers()] == ["tenant-b"]
 
-    assert get_connector_source_manager() is process
-    assert [p["source_id"] for p in get_connector_source_manager().list_providers()] == [
-        "process-only"
-    ]
-    reset_connector_source_manager()
+
+def test_parse_source_config_allow_insecure_http() -> None:
+    parsed = ConnectorSourceManager._parse_source_config(
+        {
+            "source_id": "hub-a",
+            "provider_type": "stub",
+            "allow_insecure_http": True,
+            "capabilities": ["search"],
+        }
+    )
+    assert parsed.allow_insecure_http is True
+
+    with pytest.raises(ConnectorSourceRegistryError, match="allow_insecure_http"):
+        ConnectorSourceManager._parse_source_config(
+            {
+                "source_id": "hub-a",
+                "provider_type": "stub",
+                "allow_insecure_http": "yes",
+            }
+        )

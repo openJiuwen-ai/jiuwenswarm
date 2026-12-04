@@ -15,6 +15,22 @@ function spawnRecord() {
   };
 }
 
+test('historical send_message retains arguments and confirmed partial multicast recipients', () => {
+  const output = { success: false, data: { type: 'multicast', delivered: ['reader'], failed: [{ to: 'designer' }] } };
+  const common = { mode: 'team', role: 'teammate', session_id: 'session-1', member_name: 'writer' };
+  const args = { targets: ['reader', 'designer'], content: 'Review report' };
+  const state = parseTeamHistoryPanelRecords([
+    { ...common, event_type: 'chat.tool_call', timestamp: 1_700_000_000_000,
+      tool_call: { name: 'send_message', id: 'delivery', arguments: args } },
+    { ...common, event_type: 'chat.tool_result', timestamp: 1_700_000_001_000,
+      tool_result: { tool_name: 'send_message', tool_call_id: 'delivery', success: false, result: 'partial failure', raw_output: output } },
+  ], 'session-1');
+  assert.deepEqual(state.executionEvents.find(event => event.kind === 'tool_call').tool_arguments, args);
+  const result = state.executionEvents.find(event => event.kind === 'tool_result');
+  assert.equal(result.tool_success, false);
+  assert.deepEqual(result.tool_output, output);
+});
+
 function shutdownResultRecord(fields) {
   return {
     mode: 'team',
@@ -269,6 +285,33 @@ test('pause-freeze events without session_id are skipped by restore filter', () 
   assert.equal(state.tasks[0].status, 'in_progress');
   assert.equal(state.tasks[0].progress_frozen, undefined);
 });
+
+for (const transition of [null, 'team.task.started', 'team.task.completed']) {
+  test(`interrupted task history survives snapshots and clears on ${transition}`, () => {
+    const record = (type, timestamp, extra) => ({
+      mode: 'team', session_id: 'session-1', event_type: 'team.task', timestamp,
+      event: { type, task_id: 'old-task', status: 'in_progress', title: 'Old task', ...extra },
+    });
+    const records = [
+      record('team.task.claimed', 1_700_000_000_000),
+      record('team.task.interrupted', 1_700_000_001_000, {
+        progress_frozen: true, progress_frozen_reason: 'runtime_unavailable',
+      }),
+      record('team.task.status_snapshot', 1_700_000_002_000),
+      record('team.task.updated', 1_700_000_002_500, { content: 'Updated historical body' }),
+    ];
+    if (transition) records.push(record(transition, 1_700_000_003_000, {
+      status: transition.endsWith('completed') ? 'completed' : 'in_progress',
+    }));
+    const state = parseTeamHistoryPanelRecords(records, 'session-1');
+    const task = state.tasks[0];
+    assert.equal(task.progress_frozen, transition === null);
+    assert.equal(task.progress_frozen_reason, transition === null ? 'runtime_unavailable' : undefined);
+    const merged = mergeTeamSnapshotTaskWithHistory({ task_id: 'old-task', status: task.status, title: 'Old task', timestamp: 1 }, task);
+    assert.equal(merged.progress_frozen, task.progress_frozen);
+    assert.equal(merged.progress_frozen_reason, task.progress_frozen_reason);
+  });
+}
 
 test('snapshot merge keeps history progress_frozen when snapshot omits it', () => {
   const merged = mergeTeamSnapshotTaskWithHistory(

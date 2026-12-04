@@ -159,7 +159,6 @@ export function TaskFullDuplexSetting({ disabled }: SettingsCustomItemProps) {
       enabled={enabled}
       onEnabledChange={updateTaskFullDuplex}
       disabled={disabled || !isConnected || source.savingKeys.has('task_full_duplex_enabled')}
-      onConfigured={async () => { if (!enabled) await updateTaskFullDuplex(true); }}
     />
   );
 }

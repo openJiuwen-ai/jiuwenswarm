@@ -979,3 +979,15 @@ async def test_deleting_a_published_model_rejects_new_messages_but_keeps_accepte
     restored = await host.send(agent_id, "after model restore", message_id="new-after-restore")
     assert restored.ok
     assert (await host.settled(restored.payload["request"]["request_id"]))["outcome"] == "completed"
+
+
+def test_coalesced_reasoning_preserves_the_first_character_offset():
+    first = {"kind": "reasoning", "execution_id": "exe", "segment_id": "exe:1", "seq": 1,
+             "text": "先分析", "offset": 0, "started_at": 10, "updated_at": 10}
+    second = {**first, "seq": 2, "text": "地图", "offset": 3, "updated_at": 20}
+    merged = _coalesce([first, second])
+    assert len(merged) == 1
+    assert merged[0]["text"] == "先分析地图"
+    assert merged[0]["offset"] == 0
+    assert merged[0]["seq"] == 2
+    assert merged[0]["updated_at"] == 20

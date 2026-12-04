@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests._support.null_session_login_bindings import NullSessionLoginBindings
+
 from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
 from jiuwenswarm.agents.harness.team.team_manager import PauseSessionResult
 from jiuwenswarm.common import host_services
@@ -29,12 +31,17 @@ class _RecordingTeamManager:
     def __init__(self, *, paused: bool = True) -> None:
         self.reporter: Callable[[str, int, bool], None] | None = None
         self.paused = paused
+        self.reseed_calls: list[str] = []
 
     def set_round_state_reporter(
         self,
         reporter: Callable[[str, int, bool], None] | None,
     ) -> None:
         self.reporter = reporter
+
+    async def reseed_member_registry(self, session_id: str) -> bool:
+        self.reseed_calls.append(session_id)
+        return True
 
     def remove_waiter(
         self,
@@ -51,8 +58,9 @@ class _RecordingTeamManager:
         reason: str = "",
         *,
         generation: int | None = None,
+        expected_request_ids: frozenset[str] | None = None,
     ) -> PauseSessionResult:
-        del session_id, reason, generation
+        del session_id, reason, generation, expected_request_ids
         if self.paused:
             return PauseSessionResult(
                 work_stopped=True,
@@ -167,6 +175,26 @@ async def test_pause_session_returns_result_without_publishing(
 
 
 @pytest.mark.asyncio
+async def test_pause_completion_reseeds_parked_leader_before_publishing_states() -> None:
+    """The pause publish must re-baseline the parked leader's roster first.
+
+    Core persists PAUSED member statuses on pause while the parked leader
+    keeps the previous cycle's in-memory registry; the busy judgment behind
+    the runtime snapshot stays wrong until the registry is re-read.
+    """
+    manager = _RecordingTeamManager(paused=True)
+    adapter = TeamSessionLifecycleAdapter(
+        coordinator=_RecordingCoordinator(),
+        team_manager=manager,
+    )
+
+    await adapter.publish_pause_completed("session-a", generation=3, channel_id="web")
+
+    assert manager.reseed_calls == ["session-a"]
+    test_logger.info("Pause completion reseeded the parked leader registry first")
+
+
+@pytest.mark.asyncio
 async def test_pause_completion_pushes_member_and_session_states_when_gateway_cancels_observer(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -184,7 +212,7 @@ async def test_pause_completion_pushes_member_and_session_states_when_gateway_ca
     observer: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     manager.add_waiter("session-a", "observer", observer, generation=2, attach_only=True)
     gateway = object.__new__(MessageHandler)
-    gateway.__init__(AsyncMock())
+    gateway.__init__(AsyncMock(), session_login_bindings=NullSessionLoginBindings())
     sent_messages = AsyncMock()
     monkeypatch.setattr(gateway, "publish_robot_messages", sent_messages)
     gateway_observer = asyncio.get_running_loop().create_future()

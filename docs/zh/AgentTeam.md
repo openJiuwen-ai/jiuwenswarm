@@ -4,6 +4,10 @@
 
 Agent Team 是JiuwenSwarm 平台的核心协作功能，它让多个智能体（Agent）能够围绕同一目标形成协作团队，共同完成复杂任务。与单个 Agent 的能力增强不同，Agent Team 强调的是团队协作、分工执行和持续交付。
 
+团队成员通过发送消息工具向人类成员发送消息后，主对话按人类收件人分别展示内容并标明收件人。单播只展示给被点名的人类成员；多播同时包含人类和 AI 时，仅生成给人类收件人的展示；广播则为各个人类收件人分别展示。同一消息发给两个人类成员时会显示两份，各自标明收件人。
+
+企业版可将消息正文中 `team-workspace/artifacts/` 下的文件路径转换为文件卡片；个人版保留正文中的路径，不额外生成此类卡片。个人版通过正式文件消息发送的已有文件卡片保持不变。
+
 
 ---
 
@@ -348,7 +352,7 @@ Leader Agent 接收目标后，分析任务：
 - 需要角色：行业分析师、竞争分析师、技术分析师、市场分析师、报告撰写专家
 - 执行计划：先调研，再分析，最后撰写
 
-![leader analysis](../assets/images/leader 分析需求.png)
+![leader analysis](../assets/images/leader分析需求.png)
 
 **Leader 组建团队**
 
@@ -359,7 +363,7 @@ Leader Agent 组建团队：
 - 市场分析师：负责市场前景预测
 - 报告撰写专家：负责报告整合与撰写
 
-![leader build teams](../assets/images/leader 组建团队.png)
+![leader build teams](../assets/images/leader组建团队.png)
 
 **Teammate Agent 执行**
 Teammate Agent 接收指派任务后，开始执行
@@ -373,7 +377,7 @@ Leader Agent 整合所有结果：
 - 整合最终报告
 - 向用户交付成果
 
-![Team execute tasks](../assets/images/leader 总结结果.png)
+![Team execute tasks](../assets/images/leader总结结果.png)
 
 ### 3.4 产出结果
 
@@ -383,7 +387,7 @@ Leader Agent 整合所有结果：
 - 技术趋势总结
 - 数据图表展示
 
-![Team execute tasks](../assets/images/team 结果.png)
+![Team execute tasks](../assets/images/team结果.png)
 
 
 ---

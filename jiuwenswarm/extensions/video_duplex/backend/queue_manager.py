@@ -12,8 +12,7 @@ from .cron_control import (
     cron_tools,
     parse_cron_arguments,
 )
-from .joyai_action_helper import select_model
-from .qwen_omni_tools import parse_qwen_omni_tool_call, task_management_tools
+from .realtime_tools import parse_qwen_omni_tool_call, task_management_tools
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +44,6 @@ SYSTEM_PROMPT = (
     "permission requests require manual clicks; execution confirmation cards use the separate voice confirmation flow "
     "or on-screen clicks. Do not submit approval answers through this manager. "
     "Do not create new tasks or undo external effects yourself. Explain unsupported requests. "
-    "If information_answers_allowed=false, direct all information form answers to the on-screen form. "
     "Scheduled jobs are reachable only through jiuwen_cron_query, jiuwen_cron_update and jiuwen_cron_delete. "
     "Query the jobs first and copy job_id from that receipt; a schedule or time change uses cron_expr with the "
     "user's timezone. Jobs with protected=true are driven by a settings switch: explain that instead of changing them. "
@@ -81,6 +79,25 @@ def parse_manager_json(raw: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError("Queue manager returned a non-object")
     return value
+
+
+def select_model(entries, requested):
+    """Choose one configured text connection without mixing its credentials."""
+    usable = [entry for entry in entries if (entry.get("model_client_config") or {}).get("model_name")]
+    if requested:
+        matches = []
+        for entry in usable:
+            identifiers = {
+                entry.get("model_id"), entry.get("alias"), entry["model_client_config"].get("model_name"),
+            }
+            if requested in identifiers:
+                matches.append(entry)
+        if len(matches) != 1:
+            raise ValueError("Select one configured DUPLEX_QUEUE_MANAGER_MODEL")
+        return matches[0]
+    if usable:
+        return usable[0]
+    raise ValueError("Configure a text model for the duplex queue manager")
 
 
 async def request_step(messages):
@@ -138,7 +155,6 @@ async def manage_queue(
     call,
     original_instruction,
     *,
-    allow_answers=True,
     reply_language="match",
     cron=None,
 ):
@@ -148,8 +164,7 @@ async def manage_queue(
     observed_cron = set()
     writes = set()
     write_receipts = {}
-    allowed_tools = [tool for tool in task_management_tools()
-                     if allow_answers or tool["function"]["name"] != "jiuwen_task_answer"]
+    allowed_tools = task_management_tools()
     if cron is not None:
         allowed_tools.extend(cron_tools())
     allowed_names = {tool["function"]["name"] for tool in allowed_tools}
@@ -225,7 +240,6 @@ async def manage_queue(
                 "user_request": original_instruction or call.task,
                 "resolved_request": call.task, "allowed_tools": allowed_tools, "queue": initial,
                 "reply_language": reply_language,
-                "information_answers_allowed": allow_answers,
             }, ensure_ascii=False)},
         ]
         decisions = 0

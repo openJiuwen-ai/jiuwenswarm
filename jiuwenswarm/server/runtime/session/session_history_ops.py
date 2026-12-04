@@ -9,6 +9,7 @@ import copy
 from dataclasses import replace
 import hashlib
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -31,6 +32,7 @@ from jiuwenswarm.server.wire_truncate import is_restorable_history_record
 from jiuwenswarm.server.runtime.session.history_message import message_from_dict, message_text
 
 MAX_APPEND_BYTES = 1024 * 1024
+logger = logging.getLogger(__name__)
 _MESSAGE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 
 
@@ -88,6 +90,7 @@ def read_session_messages(session_id: str, limit: int, cursor: str | None) -> di
     except InvalidHistoryCursor:
         raise SessionHistoryError("INVALID_CURSOR") from None
     except OSError:
+        logger.warning("Session history read failed: session_id=%s", session_id, exc_info=True)
         raise SessionHistoryError("HISTORY_IO_FAILED") from None
     return {
         "messages": [public_history_record(row) for row in page["messages"]],
@@ -179,5 +182,6 @@ def commit_session_message(
     except lifecycle.LifecycleError as error:
         raise SessionHistoryError(error.code) from None
     except OSError:
+        logger.warning("Session history append failed: session_id=%s", prepared.session_id, exc_info=True)
         raise SessionHistoryError("HISTORY_IO_FAILED") from None
     return public_history_record(record), duplicate

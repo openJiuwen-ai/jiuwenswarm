@@ -57,6 +57,15 @@ Each model type supports the following parameters:
 
 ![Model Configuration Tab](../assets/images/current-ui-en/07-Configuration-Model-Tab.png)
 
+#### Non-streaming model responses
+
+For a directly selected model in native single-agent chat, set `provider_streaming: false`
+under the existing `models.defaults[].model_client_config` entry in `config.yaml`.
+This option requires an OpenAI-compatible Chat Completions endpoint that accepts
+non-streaming requests. Each model response arrives in full before the agent emits
+its text. The agent still sends tool progress and completion events through the
+normal chat stream. The default is `true`.
+
 #### Configuration Examples
 
 **OpenAI-compatible API**
@@ -284,7 +293,7 @@ Common self-evolution settings are listed below:
 - The Skill page shows saved experience and its change details.
 - `/evolve <skill_name> [user_intent]` starts an immediate evolution review for the named Skill.
 
-> 💡 **Note**: `react.evolution.auto_save` remains an advanced YAML-only approval setting and is not shown in the frontend. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
+> 💡 **Note**: `react.evolution.auto_save` follows the permission profile: Full Access sets it to true, and Default permissions or Smart Approval sets it to false. With `auto_save=false`, Reviewer Feedback-driven Team Skill updates require approval. Explicit use of the general `skill-creator` or `swarmskill-creator` capability is independent from this automatic self-evolution switch.
 
 > ⚠️ **Upgrade note**: An upgrade synchronizes the configuration structure with the new template, but it does not translate values from legacy `enabled`, `auto_scan`, `skill_create`, or related environment variables into `skill_evolution`. If those capabilities were previously enabled, check this switch again after upgrading.
 
@@ -296,7 +305,7 @@ TTSE is independent of Skill-body evolution and is controlled by `react.ttse` (a
 
 | Setting | Path | Default | Description |
 |---------|------|---------|-------------|
-| **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires `observability.agent` for trajectory capture |
+| **Enable TTSE** | `react.ttse.enabled` | `false` | Mount `TTSERail` (Host skips if agent-core lacks it); also auto-acquires the observability provider for trajectory capture |
 | **Induce** | `react.ttse.evolve_enabled` | `true` | Induce FACT/TIP from trajectories |
 | **Inject** | `react.ttse.inject_enabled` | `true` | Inject system-prompt guidance |
 | **Auto-dream** | `react.ttse.dream_enabled` | `true` | Silent bank hygiene |
@@ -450,6 +459,7 @@ Paths below are relative to `symphony`. Main-template values are explicit settin
 
 | Setting | Default / template | Purpose |
 |---|---|---|
+| `capability.scan.max_depth` | `1` | Capability directory scan depth. Set `null` to leave depth limited only by the scan budget. |
 | `capability.fingerprint.extraction.max_concurrency` / `batch_size` | omitted `1/1`, template `4/2` | Extraction; effective concurrency is capped by graph build concurrency |
 | `orchestration.build.max_concurrency` / `matching.batch_size` | omitted `1/12`, template `4/16` | Relation matching concurrency and batch size |
 | `orchestration.min_edge_confidence` | `0.5` | Shared graph build and planning threshold |
@@ -630,6 +640,29 @@ A: No. Tool Security Guardrails corresponds to `permissions.enabled`, which defa
 A: The system automatically detects and hot-reloads the file after saving (most settings take effect immediately; a few require a process restart). If changes do not apply after a long time, check the YAML format or re-save via the Web configuration panel to trigger a refresh.
 
 ---
+
+## Observability and trajectory configuration
+
+The template enables `observability.enabled` by default. An explicitly configured
+`observability` mapping also defaults to enabled when the field is omitted. An
+absent, null or non-mapping section is disabled at runtime, so a minimal config
+does not start an exporter by itself. UI and evolution capture still work without
+this section; explicit debug force retains its separate export intent.
+
+`observability.enabled` controls export for Agent, Team and Code in the same
+AgentServer process. After editing `config.yaml`, the next request through any
+of these modes refreshes all Swarm export demands, including an idle mode's
+demand. Turning it off preserves capture needed by evolution or plugins.
+Explicit debug force and externally initialized providers retain their own
+export intent.
+
+The SQLite writer is enabled when either `trajectory_ui.enabled` or
+`trajectory_ui.diagnosis_enabled` is true. Disable both to stop new writes on
+the next request, including writes previously enabled by another mode. Existing
+files remain available on disk and queued records may drain during shutdown.
+Re-enabling the switch starts the writer again. Saving the file alone does not
+synchronously stop an idle process's provider or writer. Code shares the Agent
+lifecycle; it does not introduce a separate observability switch.
 
 ## Keeping sessions and SQLite trajectories indefinitely
 

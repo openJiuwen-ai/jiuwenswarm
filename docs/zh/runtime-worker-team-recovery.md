@@ -15,6 +15,18 @@ Worker 就绪只表示新的运行进程可接收请求，不表示旧 Team 已�
 
 DB 中的 busy/running 状态原样保留为历史事实，不改写成 idle，也不当作实时执行证明。实时运行时存在但任务板回退 DB 时，runtime_available 可以为 true，而 members_live 为 false。recovery_required 不证明中断原因或保证可以恢复，更不会自动重放任务。
 
+Team 正在准备、尚未安装 monitor 时，`runtime_available` 保持 null。Web 收到本轮的 `WORKER_CLOSED` / `WORKER_UNSTABLE`，或恢复历史时确认 `runtime_available=false`，会收尾聊天及 Leader 流、冻结运行任务，并停止成员的运行图标；任务数据库中的状态和已完成结果保持原样。旧请求的错误和早于新一轮的快照不能结束新请求。普通暂停仍可续跑，续跑确认后恢复任务和成员的运行展示。
+
+成员对账先处理明确的 `runtime_available=false`，不受 `members_source=db/empty` 或空名册的提前返回影响。本地发送在 `processing_status` 确认前就记录其请求 ID；已有活跃请求时，无 ID 或不同 ID 的 Worker 错误不会收尾该请求，当前请求自身的错误仍会处理。没有跟踪请求的历史展示仍可收尾，快照收尾继续校验发起时的 `turnRevision`。
+
+替换 Worker 没有旧 Agent 时，`chat.interrupt_result` 回显请求的 `intent`，并返回 `has_active_task=false`、`work_stopped=true`、`resumable=false`、`outcome=already_idle`。此确认表示当前没有执行中的旧任务，不表示旧 Team 已恢复。
+
+续跑确认只有在 `has_active_task=true` 时恢复运行展示；没有活跃任务时同样收尾旧流并保持历史任务冻结。
+
+Worker 丢失、不可续跑的冷停止和冷恢复前遗留的运行任务使用 `progress_frozen_reason=runtime_unavailable` 区分普通暂停。发送新请求、恢复其他任务、重发数据库状态快照或仅更新任务内容（即使附带数据库状态）都不会解除这类冻结；只有该任务自己的实时状态转换才恢复其运行展示。冷恢复在新 Leader 开始执行前，将遗留任务的冻结事件写入会话历史，因此后续请求完成、运行时已经存在时再次刷新页面，也不会把旧任务误画成仍在运行。普通暂停的有效续跑保持原有行为。 成员的丢失执行提示同样保留到该成员的真实活动，发送确认不会清空它；成员自己的状态或任务活动到达后按成员解除。 成员名册快照（包括实时 monitor 返回的名册）保留丢失执行的停转提示，由对应成员或任务的真实活动解除。普通断线提示仍可在名册对账后清理。
+
+展开“团队 → 成员 → 成员执行的任务”时，过程记录、底部“Ta 的任务”和展开的任务列表同样读取当前任务的冻结标记，显示静态暂停图标。历史事件中的进行中状态仍原样保留；任务真正续跑后恢复运行图标，已完成计数不因展示冻结而改变。
+
 ## 故障排查
 
 1. 在最后活动至首次缺测的有界时间窗内查看 Supervisor WARNING、worker PID/实例、退出及重启事件。这些行常不含 session_id，不能只按会话过滤。
