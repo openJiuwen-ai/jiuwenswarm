@@ -5554,7 +5554,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (!sessionId) return;
         usePlanStore.getState().setActive(sessionId, false);
       }),
-      webClient.on('chat.processing_status', ({ payload }) => {
+      webClient.on('chat.processing_status', ({ payload, sessionLiveId }) => {
         if (payload.session_usage) {
           useSessionStore.getState().receiveSessionTokenUsage(payload.session_usage);
         }
@@ -5573,9 +5573,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           typeof recoveryRevision === 'number' &&
           (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) !== recoveryRevision
         ) return;
+        const isManagementStop = payload.reason === 'team_stopped';
         const isGoalStreamTerminal =
-          payload.goal_stream_terminal === true && payload.is_processing === false;
-        if (shouldDropDuplicatedEvent('chat.processing_status', payload)) return;
+          !isManagementStop && payload.goal_stream_terminal === true && payload.is_processing === false;
+        if (!isManagementStop && shouldDropDuplicatedEvent('chat.processing_status', payload)) return;
         if (isGoalStreamTerminal) {
           // The matching goal.updated marker normally arrives first. Keep this
           // status frame as an idempotent fallback and never let a rejected old
@@ -5590,6 +5591,26 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // Mode switching still owns its lifecycle. History only owns rendering.
         if (statusRuntime?.switchingMode) return;
         if (isRestoredOutputReplay(statusRuntime?.messages ?? [], payload)) return;
+        if (isManagementStop) {
+          const isLiveTeamStop =
+            sessionLiveId === sessionId && recoveryRevision === undefined && !isReplayedFrame(payload);
+          if (!isLiveTeamStop || payload.is_processing !== false || payload.is_complete !== true) return;
+          const mode = useSessionStore.getState().getRuntime(sessionId)?.mode;
+          if (!isTeamAgentMode(mode) || statusRuntime?.modeSwitchPending) return;
+          // Management Stop settles the session even when a follow-up has not received its start frame.
+          localSendPendingRef.current.delete(sessionId);
+          pendingPlanExecuteRef.current.delete(sessionId);
+          teamCancelLiveSuppressRef.current.add(sessionId);
+          const chat = useChatStore.getState();
+          chat.setQueuePaused(sessionId, true);
+          flushPendingStreamDelta(sessionId);
+          chat.settleLifecycleStoppedSession(sessionId);
+          freezeTeamExecutionPresentation(sessionId);
+          const patch = { is_processing: false, updated_at: new Date().toISOString() };
+          updateSession(sessionId, patch);
+          useWorkspaceStore.getState().patchSession(sessionId, patch);
+          return;
+        }
         if (!processingRoundGuardRef.current.accepts(sessionId, payload, {
           revision: statusRuntime?.turnRevision ?? 0,
           ownerRequestId: processingRequestIdsRef.current.get(sessionId),
@@ -6257,12 +6278,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // has_active_task 为 false 表示没有活跃任务（任务已完成）
         const hasActiveTask = resultPayload.has_active_task !== false;
 
-        // Team pause C1: work_stopped clears chrome; resumable opens 续跑 UI.
-        // Missing fields keep prior pause fallback (always clear+freeze).
+        // Clear processing only when the stop is confirmed. Older servers report only success.
         const pauseWorkStopped =
-          resultPayload.intent === 'pause'
-            ? resultPayload.work_stopped !== false
-            : false;
+          resultPayload.intent === 'pause' &&
+          (resultPayload.work_stopped ?? (resultPayload.success === true));
         const pauseResumable =
           resultPayload.intent === 'pause'
             ? resultPayload.resumable === true ||
@@ -6291,8 +6310,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
 
         if (resultPayload.intent === 'pause') {
-          // work_stopped → 收 processing / 冻板；resumable → 可续跑 UI。
-          // 缺字段时 work_stopped 默认 true，兼容旧后端；resumable 回退 success。
           if (pauseResumable) {
             useChatStore.getState().setPaused(
               sessionId,
@@ -6324,9 +6341,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             closeActiveTeamLeaderMessages(sessionId);
           }
           if (!resultPayload.success) {
-            // pause ack 失败：暂停未生效（失败回执可能缺 work_stopped 字段，
-            // 不能嵌在 pauseWorkStopped 的 else 里），解除暂停窗口标记，
-            // 不阻塞该会话后续正常的 todo 终态收敛。
+            // Let subsequent round events settle the session after a rejected pause.
             pauseSettleGuardRef.current.delete(sessionId);
           }
         } else if (resultPayload.intent === 'resume') {

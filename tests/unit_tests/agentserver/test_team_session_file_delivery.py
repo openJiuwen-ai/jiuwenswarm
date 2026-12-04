@@ -23,7 +23,7 @@ def _download_info(file_path: Path, session_id: str, user_id: str, metadata=None
 def _install_live(session_id: str) -> tuple[asyncio.Queue, asyncio.Task]:
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(asyncio.sleep(30))
-    live._lives[session_id] = live._SessionLive(queue=queue, task=task)
+    live._lives[session_id] = live._SessionLive(team_manager=object(), queue=queue, task=task)
     return queue, task
 
 

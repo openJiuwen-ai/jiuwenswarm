@@ -15,6 +15,7 @@ from agent_gateway.common.mode_matrix import (
     TEAM_PLAN_NORMAL_MODE,
     canonicalize_mode_text,
     is_code_profile_mode,
+    is_team_mode,
     resolve_new_canonical_mode,
     resolve_request_mode,
 )
@@ -605,6 +606,41 @@ async def prepare_chat_turn(
     return mode, sub_mode, agent
 
 
+def request_targets_team(request: AgentRequest) -> bool:
+    """Resolve Team mode from explicit parameters or the saved session."""
+    params = request.params if isinstance(request.params, dict) else {}
+    raw_mode = params.get("mode")
+    work_mode = params.get("work_mode")
+    if not (isinstance(raw_mode, str) and raw_mode.strip()):
+        session_id = str(request.session_id or "").strip()
+        if session_id:
+            from jiuwenswarm.server.runtime.session.session_metadata import (
+                get_session_metadata,
+            )
+
+            try:
+                metadata = get_session_metadata(
+                    session_id,
+                    cache_bust=True,
+                    enable_writeback=False,
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning(
+                    "Runtime admission could not read session %s: %s",
+                    session_id,
+                    exc,
+                )
+                metadata = {}
+            if isinstance(metadata, dict):
+                raw_mode = metadata.get("mode")
+                work_mode = metadata.get("work_mode") or work_mode
+    _mode, _sub_mode, canonical = resolve_agent_request_mode(
+        raw_mode,
+        work_mode=work_mode,
+    )
+    return is_team_mode(canonical)
+
+
 async def cancel_request(
     agent_manager: AgentManager,
     request: AgentRequest,
@@ -645,6 +681,10 @@ async def cancel_request(
 
     if agent is None and not allow_create:
         intent = str(params.get("intent") or "cancel").strip().lower()
+        if intent == "pause" and request_targets_team(request):
+            from jiuwenswarm.runtime.team_session_lifecycle import unconfirmed_team_pause_response
+
+            return unconfirmed_team_pause_response(request)
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

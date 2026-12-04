@@ -1694,6 +1694,133 @@ async def test_single_agent_cancel_still_cancels_coordinator_execution(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runner_available", [True, False])
+async def test_web_team_pause_reports_core_producer_outcome(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner_available: bool
+) -> None:
+    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+    from openjiuwen.agent_teams.runtime.pool import ActiveTeam, RuntimeState
+    from openjiuwen.core.runner import Runner
+
+    from jiuwenswarm.agents.harness.team import TeamManager
+    from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+    from jiuwenswarm.server.context import RequestContext
+    from jiuwenswarm.server.handlers.chat import handle_chat_cancel
+
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path))
+    session_id = "core-only-team-session"
+    generation = 11
+    manager = TeamManager()
+    manager.bind_generation(session_id, generation)
+    core = TeamRuntimeManager()
+    entered = asyncio.Event()
+    producer = asyncio.create_task(asyncio.Event().wait())
+
+    async def pause_coordination() -> None:
+        entered.set()
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+    await core.pool.add(
+        ActiveTeam(
+            team_name="target-team",
+            current_session_id=session_id,
+            state=RuntimeState.RUNNING,
+            agent=SimpleNamespace(pause_coordination=pause_coordination),
+        )
+    )
+    runner_pause = AsyncMock(side_effect=core.pause) if runner_available else AsyncMock(return_value=False)
+    monkeypatch.setattr(Runner, "list_active_teams", core.list_active_teams)
+    monkeypatch.setattr(Runner, "pause_agent_team", runner_pause)
+
+    coordinator = SimpleNamespace(
+        snapshot_session=lambda _: SimpleNamespace(
+            session_id=session_id,
+            generation=generation,
+            state=RuntimeSessionState.READY,
+            executions=(),
+        ),
+        cancel_execution=AsyncMock(),
+    )
+    lifecycle = TeamSessionLifecycleAdapter(coordinator, team_manager=manager)
+    lifecycle.publish_pause_completed = AsyncMock()
+    runtime = AgentRuntime(
+        agent_manager=FakeAgentManager(),
+        initializer=AsyncMock(),
+        session_coordinator=coordinator,
+        session_runtime_lifecycle=lifecycle,
+    )
+    request = AgentRequest(
+        request_id="stop-click",
+        channel_id="web",
+        session_id=session_id,
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": "team", "intent": "pause", "preferred_response_language": "en"},
+    )
+    sink = SimpleNamespace(send_response=AsyncMock())
+    context = RequestContext(
+        request=request,
+        sink=sink,
+        connection_id="team-pause-connection",
+        services=SimpleNamespace(execution_runtime=lambda: runtime),
+    )
+    try:
+        await handle_chat_cancel(context)
+
+        response = sink.send_response.await_args.args[0]
+        runner_pause.assert_awaited_once_with(team_name="target-team", session_id=session_id)
+        assert response.ok is True
+        assert response.payload["success"] is runner_available
+        assert response.payload["work_stopped"] is runner_available
+        assert response.payload["resumable"] is runner_available
+        assert response.payload["outcome"] == ("parked" if runner_available else "pause_unconfirmed")
+        entry = await core.pool.get("target-team")
+        assert entry.state is (RuntimeState.PAUSED if runner_available else RuntimeState.RUNNING)
+        assert entered.is_set() is runner_available
+        assert producer.cancelled() is runner_available
+        if runner_available:
+            lifecycle.publish_pause_completed.assert_awaited_once()
+            assert response.payload["message"] == "The team has been paused."
+        else:
+            lifecycle.publish_pause_completed.assert_not_awaited()
+            coordinator.cancel_execution.assert_not_awaited()
+            assert response.payload["message"] == "Could not confirm that this team was paused. Please try again."
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["en", "zh"])
+async def test_team_pause_without_local_agent_does_not_claim_already_idle(
+    monkeypatch: pytest.MonkeyPatch, language: str,
+) -> None:
+    from jiuwenswarm.common.i18n import t
+
+    manager = SimpleNamespace(get_agent_nowait=MagicMock(return_value=None))
+    runtime = AgentRuntime(
+        agent_manager=manager,
+        initializer=AsyncMock(),
+        session_coordinator=SimpleNamespace(snapshot_session=lambda _: None),
+    )
+    monkeypatch.setattr(runtime, "resolve_manager", AsyncMock(return_value=manager))
+    request = AgentRequest(
+        request_id="stop-on-nonowner",
+        channel_id="web",
+        session_id="unregistered-team",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={"mode": "team", "intent": "pause", "preferred_response_language": language},
+    )
+
+    response = await runtime.cancel_request(request)
+
+    assert response.payload["success"] is False
+    assert response.payload["work_stopped"] is False
+    assert response.payload["outcome"] == "pause_unconfirmed"
+    assert response.payload["message"] == t("team.pause_unconfirmed", language=language)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("registered", "paused", "adapter_success", "timed_out", "expect_push"),
     [
@@ -3739,10 +3866,19 @@ async def test_unary_control_event_is_delivered_before_agent_execution() -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("intent", ["pause", "cancel", "resume"])
-@pytest.mark.parametrize("mode", ["agent", "team"])
-async def test_cold_interrupt_returns_complete_idle_contract(intent, mode) -> None:
-    """A replacement Worker has no old agent or resumable in-memory task."""
+@pytest.mark.parametrize(
+    ("mode", "intent", "outcome"),
+    [
+        ("agent", "pause", "already_idle"),
+        ("agent", "cancel", "already_idle"),
+        ("agent", "resume", "already_idle"),
+        ("team", "pause", "pause_unconfirmed"),
+        ("team", "cancel", "already_idle"),
+        ("team", "resume", "already_idle"),
+    ],
+)
+async def test_cold_interrupt_reports_only_confirmed_idle(mode, intent, outcome) -> None:
+    """A replacement Worker cannot verify Team pause from its empty local state."""
     runtime = AgentRuntime(agent_manager=FakeAgentManager())
     request = AgentRequest(
         request_id="cold-interrupt",
@@ -3754,11 +3890,15 @@ async def test_cold_interrupt_returns_complete_idle_contract(intent, mode) -> No
     response = await runtime.cancel_request(request)
     assert response.ok is True
     assert response.payload["intent"] == intent
-    assert response.payload["success"] is True
-    assert response.payload["has_active_task"] is False
-    assert response.payload["work_stopped"] is True
+    idle = outcome == "already_idle"
+    assert response.payload["success"] is idle
+    assert response.payload["work_stopped"] is idle
     assert response.payload["resumable"] is False
-    assert response.payload["outcome"] == "already_idle"
+    assert response.payload["outcome"] == outcome
+    if idle:
+        assert response.payload["has_active_task"] is False
+    else:
+        assert "has_active_task" not in response.payload
 
 
 @pytest.mark.asyncio

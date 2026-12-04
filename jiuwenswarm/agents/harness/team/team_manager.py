@@ -21,7 +21,7 @@ from openjiuwen.agent_teams.models.pool import materialize_model_group
 from openjiuwen.agent_teams.runtime.background_task_controller import (
     BackgroundTaskController,
 )
-from openjiuwen.agent_teams.runtime.pool import RuntimeState
+from openjiuwen.agent_teams.runtime.pool import ActiveTeamInfo, RuntimeState
 from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
 from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.foundation.llm import CompiledModelSelection
@@ -177,6 +177,7 @@ def merge_pause_session_results(
         outcome = "already_idle"
     else:
         for candidate in (
+            "pause_unconfirmed",
             "cancel_preempted",
             "generation_mismatch",
             "failed",
@@ -453,7 +454,7 @@ def _make_team_rail_mount_context(
     )
 
 
-async def _stop_team_messager(team_agent: Any, *, session_id: str) -> None:
+async def _stop_team_messager(team_agent: Any, *, session_id: str, strict: bool = False) -> None:
     """Stop a team's mailbox transport so per-team ZMQ sockets release their ports."""
     infra = getattr(team_agent, "infra", None)
     messager = getattr(infra, "messager", None) if infra is not None else None
@@ -464,6 +465,8 @@ async def _stop_team_messager(team_agent: Any, *, session_id: str) -> None:
         await stop()
         logger.info("[TeamManager] team messager stopped: session_id=%s", session_id)
     except Exception as exc:
+        if strict:
+            raise
         logger.warning("[TeamManager] team messager stop failed: session_id=%s error=%s", session_id, exc)
 
 
@@ -1383,6 +1386,11 @@ class TeamManager:
     def is_round_active(self, session_id: str) -> bool:
         """Return whether a Team round, rather than its transport, is active."""
         return session_id in self._active_rounds
+
+    def get_active_round_request_id(self, session_id: str) -> str | None:
+        """Return the request that owns the active round for this session."""
+        current = self._active_rounds.get(session_id)
+        return current.request_id if current is not None else None
 
     def round_can_finish_after_flow(self, session_id: str) -> bool:
         """Whether the round saw a flow end without outstanding or subsequent work."""
@@ -3028,6 +3036,8 @@ class TeamManager:
                         session_id,
                     )
 
+            if self.is_request_stop_pending(session_id):
+                return False, "not_active"
             team_name = self.get_active_team_name(session_id)
             if not team_name:
                 logger.warning(
@@ -3645,7 +3655,9 @@ class TeamManager:
             )
             return False
 
-    async def _stop_local_team_runtime(self, session_id: str, team_agent: TeamAgent) -> bool:
+    async def _stop_local_team_runtime(
+        self, session_id: str, team_agent: TeamAgent, *, strict: bool = False,
+    ) -> bool:
         stopped = False
         stop_coordination = getattr(team_agent, "stop_coordination", None) or getattr(
             team_agent,
@@ -3657,6 +3669,8 @@ class TeamManager:
                 await stop_coordination()
                 stopped = True
             except Exception as exc:
+                if strict:
+                    raise
                 logger.warning(
                     "[TeamManager] stop local team coordination failed: session_id=%s error=%s",
                     session_id,
@@ -3671,22 +3685,18 @@ class TeamManager:
                 session_id,
                 exc,
             )
-        try:
-            await _stop_team_messager(team_agent, session_id=session_id)
-        except Exception as exc:
-            logger.warning(
-                "[TeamManager] stop local team messager failed: session_id=%s error=%s",
-                session_id,
-                exc,
-            )
+        await _stop_team_messager(team_agent, session_id=session_id, strict=strict)
         return stopped
 
-    async def _stop_runner_team_agent_transport(self, session_id: str) -> None:
+    async def _stop_runner_team_agent_transport(self, session_id: str, *, strict: bool = False) -> None:
         if not self._is_distributed_mode(get_config()):
             self._runner_team_agents.pop(session_id, None)
             return
 
-        team_agent = self._runner_team_agents.pop(session_id, None)
+        team_agent = (
+            self._runner_team_agents.get(session_id)
+            if strict else self._runner_team_agents.pop(session_id, None)
+        )
         if team_agent is None:
             return
 
@@ -3695,20 +3705,17 @@ class TeamManager:
             try:
                 await stop_coordination()
             except Exception as exc:
+                if strict:
+                    raise
                 logger.warning(
                     "[TeamManager] stop Runner-owned team coordination failed: session_id=%s error=%s",
                     session_id,
                     exc,
                 )
 
-        try:
-            await _stop_team_messager(team_agent, session_id=session_id)
-        except Exception as exc:
-            logger.warning(
-                "[TeamManager] stop Runner-owned team messager failed: session_id=%s error=%s",
-                session_id,
-                exc,
-            )
+        await _stop_team_messager(team_agent, session_id=session_id, strict=strict)
+        if strict and self._runner_team_agents.get(session_id) is team_agent:
+            self._runner_team_agents.pop(session_id, None)
 
     async def _dispatch_swarmflow_controller(
         self,
@@ -4128,6 +4135,31 @@ class TeamManager:
         _persist_session_paused_flag(session_id, is_paused=False)
         return True
 
+    @staticmethod
+    async def _list_runner_teams_for_session(session_id: str) -> set[tuple[str, str]]:
+        # The pool may hold a paused runtime with a name different from metadata.
+        normalized_session_id = session_id.strip()
+        return {
+            (entry.team_name, entry.current_session_id)
+            for entry in await Runner.list_active_teams()
+            if entry.current_session_id.strip() == normalized_session_id
+        }
+
+    async def _stop_runner_teams_for_session(
+        self, session_id: str, previous_targets: set[tuple[str, str]],
+    ) -> bool:
+        targets = previous_targets | await self._list_runner_teams_for_session(session_id)
+        if targets:
+            for team_name, runner_session_id in sorted(targets):
+                # A producer may already have finalized this exact pool entry.
+                await Runner.stop_agent_team(team_name=team_name, session_id=runner_session_id)
+            return True
+
+        runtime_name = self._lookup_session_team_name(session_id)
+        if not runtime_name:
+            return False
+        return await Runner.stop_agent_team(team_name=runtime_name, session_id=session_id)
+
     async def stop_session_runtime(
         self,
         session_id: str,
@@ -4136,12 +4168,16 @@ class TeamManager:
         stop_runner: bool = True,
         generation: int | None = None,
         expected_request_id: str | None = None,
+        strict: bool = False,
     ) -> bool:
         """Stop local runtime resources and, by default, the Runner runtime.
 
         Permanent delete callers leave the Runner runtime alive until
         ``Runner.delete_agent_team(force=True)`` so agent-core can snapshot its
         member bindings before performing the equivalent stop itself.
+        In strict mode, report whether a TeamAgent was stopped, including
+        teams in the Runner pool without local markers, and propagate teardown
+        failures so the owner can retry.
         """
         if not self.generation_matches(session_id, generation):
             return False
@@ -4168,11 +4204,8 @@ class TeamManager:
                     or self.is_runtime_active(session_id)
                     or self.is_runtime_pending(session_id)
                 )
-                if (
-                    not has_stream_task
-                    and not has_team_runtime
-                    and not self.has_swarmflow_runs(session_id)
-                ):
+                has_local_work = has_stream_task or has_team_runtime or self.has_swarmflow_runs(session_id)
+                if not has_local_work and not (strict and stop_runner):
                     await self.release_current_round(session_id)
                     self._clear_terminal_session_markers(session_id)
                     return False
@@ -4182,31 +4215,43 @@ class TeamManager:
                     reason,
                     session_id,
                 )
+                runner_targets: set[tuple[str, str]] = set()
+                if strict and stop_runner and has_stream_task:
+                    runner_targets = await self._list_runner_teams_for_session(session_id)
                 # Drive the swarmflow controller BEFORE the teardown below drops
                 # it: without a controller-driven stop the run dies as a plain
                 # cancel — no abort reason, no seal record (same ordering
                 # rationale as the cancel path).
                 await self._dispatch_swarmflow_controller(session_id, action="stop")
-                team_agent = self._team_agents.pop(session_id, None) if has_local_team_runtime else None
+                team_agent = None
+                if has_local_team_runtime:
+                    team_agent = self._team_agents.get(session_id) if strict else self._team_agents.pop(session_id)
                 await self._cleanup_runtime_locals(session_id)
 
                 stopped = False
-                if has_local_team_runtime and team_agent is not None:
-                    stopped = await self._stop_local_team_runtime(session_id, team_agent)
+                runner_stopped = False
+                if team_agent is not None:
+                    stopped = await self._stop_local_team_runtime(session_id, team_agent, strict=strict)
+                    if strict and self._team_agents.get(session_id) is team_agent:
+                        self._team_agents.pop(session_id, None)
 
-                team_name = self._resolve_session_team_name(session_id)
-
-                if team_name and stop_runner:
-                    try:
-                        runner_stopped = await Runner.stop_agent_team(team_name=team_name, session_id=session_id)
-                        stopped = runner_stopped or stopped
-                    except Exception as exc:
-                        logger.warning(
-                            "[TeamManager] runner stop failed: session_id=%s team_name=%s error=%s",
-                            session_id,
-                            team_name,
-                            exc,
-                        )
+                if strict and stop_runner:
+                    runner_stopped = await self._stop_runner_teams_for_session(session_id, runner_targets)
+                elif stop_runner:
+                    runtime_name = self._resolve_session_team_name(session_id)
+                    if runtime_name:
+                        try:
+                            runner_stopped = await Runner.stop_agent_team(
+                                team_name=runtime_name, session_id=session_id,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "[TeamManager] runner stop failed: session_id=%s team_name=%s error=%s",
+                                session_id,
+                                runtime_name,
+                                exc,
+                            )
+                stopped = runner_stopped or stopped
                 if not has_local_team_runtime:
                     try:
                         team_agent = self._runner_team_agents.get(session_id)
@@ -4217,11 +4262,10 @@ class TeamManager:
                             session_id,
                             exc,
                         )
-                    if stop_runner:
-                        await self._stop_runner_team_agent_transport(session_id)
+                    if stop_runner and not (strict and runner_stopped):
+                        await self._stop_runner_team_agent_transport(session_id, strict=strict)
                     else:
-                        # Runner.delete_agent_team(force=True) still owns the
-                        # actual TeamAgent stop; drop only Jiuwenswarm's mirror.
+                        # Runner owns the TeamAgent stop; drop only our mirror.
                         self._runner_team_agents.pop(session_id, None)
 
                 self.clear_active_runtime(session_id)
@@ -4239,7 +4283,7 @@ class TeamManager:
             session_id,
             stopped,
         )
-        return True
+        return stopped if strict else stopped or has_local_work
 
     async def quiesce_for_delete(
         self,
@@ -4531,6 +4575,22 @@ class TeamManager:
                     result,
                 )
 
+    @staticmethod
+    async def _find_runner_pause_target(session_id: str, team_name: str | None) -> ActiveTeamInfo | None:
+        """Find the foreground Team without selecting an unrelated organization Team."""
+        teams = [entry for entry in await Runner.list_active_teams() if entry.current_session_id == session_id]
+        if not teams:
+            return None
+        if team_name is not None:
+            for entry in teams:
+                if entry.team_name == team_name:
+                    return entry
+        elif len(teams) == 1:
+            entry = teams[0]
+            if not entry.team_name.startswith(("org-expert-", "org-summary-")):
+                return entry
+        raise ValueError("could not identify the foreground Team in the Runner pool")
+
     async def pause_session_runtime(
         self,
         session_id: str,
@@ -4565,6 +4625,7 @@ class TeamManager:
                 resumable=False,
                 outcome="generation_mismatch",
             )
+        unconfirmed = PauseSessionResult(work_stopped=False, resumable=False, outcome="pause_unconfirmed")
         async with self._get_lifecycle_lock(session_id):
             # Round fence: consecutive rounds share one session generation, so
             # the generation check alone cannot tell the paused round from a
@@ -4589,11 +4650,8 @@ class TeamManager:
                     outcome="round_fence_refused",
                 )
 
-            if not self._cancel_requested.get(session_id):
-                from jiuwenswarm.server.runtime.team_recovery import stop as stop_recovery
-
-                await asyncio.to_thread(stop_recovery, session_id, "paused")
-            has_stream_task = session_id in self._stream_tasks
+            stream_task = self.get_stream_task(session_id)
+            has_stream_task = stream_task is not None and not stream_task.done()
             has_local_team_runtime = self._has_local_team_runtime(session_id)
             has_team_runtime = (
                 has_local_team_runtime
@@ -4601,10 +4659,26 @@ class TeamManager:
                 or self.is_runtime_active(session_id)
                 or self.is_runtime_pending(session_id)
             )
-            # Idempotent success when Runtime already paused the pool and the
-            # adapter interrupt runs again with no local stream/markers left.
+            team_name = self._lookup_session_team_name(session_id)
+            try:
+                runner_team = await self._find_runner_pause_target(session_id, team_name)
+            except Exception as exc:
+                logger.warning("[TeamManager] Runner pause target unconfirmed: session_id=%s error=%s", session_id, exc)
+                return unconfirmed
+            if runner_team is not None:
+                team_name = runner_team.team_name
+            runner_paused = runner_team is not None and runner_team.state is RuntimeState.PAUSED
+
+            if has_local_team_runtime and not has_stream_task and runner_team is None:
+                return unconfirmed
+            if not self._cancel_requested.get(session_id):
+                from jiuwenswarm.server.runtime.team_recovery import stop as stop_recovery
+
+                # Fence recovery before starting the confirmed target's teardown.
+                await asyncio.to_thread(stop_recovery, session_id, "paused")
+
             if not has_stream_task and not has_team_runtime:
-                if await self.find_paused_runner_team_name(session_id):
+                if runner_paused:
                     logger.info(
                         "[TeamManager] %s pause no-op success: already paused session_id=%s",
                         reason,
@@ -4616,11 +4690,8 @@ class TeamManager:
                         resumable=True,
                         outcome="already_paused",
                     )
-                return PauseSessionResult(
-                    work_stopped=True,
-                    resumable=False,
-                    outcome="already_idle",
-                )
+                if runner_team is None:
+                    return PauseSessionResult(work_stopped=True, resumable=False, outcome="already_idle")
 
             # 如果 cancel 请求已到达，中止 pause 并让 cancel 执行
             if self._cancel_requested.get(session_id):
@@ -4640,9 +4711,7 @@ class TeamManager:
                 session_id,
             )
 
-            team_name = self._resolve_session_team_name(session_id)
-            runner_paused = False
-            if team_name:
+            if team_name and not runner_paused:
                 try:
                     # 再次检查 cancel 标志，避免在等待 Runner.pause 时 cancel 已到达
                     if self._cancel_requested.get(session_id):
@@ -4665,18 +4734,6 @@ class TeamManager:
                     # pause record, emits WORKFLOW_PAUSED while the workflow
                     # handler is still alive, and parks the relaunch ticket.
                     await self._pause_swarmflow_runs(session_id)
-                    # Freeze board rows before tearing down the monitor so a
-                    # refresh can replay progress_frozen from history.
-                    team_agent = self.get_team_agent(session_id)
-                    freeze_channel = (
-                        str(getattr(team_agent, "channel_id", None) or "").strip()
-                        or None
-                    )
-                    await self._broadcast_running_task_freeze(
-                        session_id,
-                        channel_id=freeze_channel,
-                    )
-
                     # 注册当前 pause 任务，供 cancel 抢占取消
                     self._active_pause_tasks[session_id] = asyncio.current_task()
                     try:
@@ -4689,11 +4746,7 @@ class TeamManager:
                             "[TeamManager] %s pause aborted: cancelled by cancel request, session_id=%s",
                             reason, session_id,
                         )
-                        team_name = self._resolve_session_team_name(session_id)
-                        if team_name:
-                            await self._stop_runner_team_runtime(
-                                session_id, team_name, "pause aborted"
-                            )
+                        await self._stop_runner_team_runtime(session_id, team_name, "pause aborted")
                         await self._finalize_runtime_cleanup(session_id, "pause aborted")
                         return PauseSessionResult(
                             work_stopped=False,
@@ -4703,6 +4756,14 @@ class TeamManager:
                     finally:
                         self._active_pause_tasks.pop(session_id, None)
 
+                    if not runner_paused:
+                        # Core returns False for a missing entry. Verify that the
+                        # target did not remain RUNNING or get replaced in the pool.
+                        remaining = await self._find_runner_pause_target(session_id, team_name)
+                        if remaining is not None and remaining.state is not RuntimeState.PAUSED:
+                            return unconfirmed
+                        runner_paused = remaining is not None
+
                 except Exception as exc:
                     logger.warning(
                         "[TeamManager] runner pause failed: session_id=%s team_name=%s error=%s",
@@ -4710,6 +4771,20 @@ class TeamManager:
                         team_name,
                         exc,
                     )
+                    return unconfirmed
+            elif has_stream_task:
+                await self._pause_swarmflow_runs(session_id)
+
+            local_or_runner_paused = runner_paused or has_stream_task
+            if has_local_team_runtime and not local_or_runner_paused:
+                return unconfirmed
+
+            # Save the frozen view only after pause is confirmed or the local
+            # stream is the only producer left to drain.
+            if local_or_runner_paused:
+                team_agent = self.get_team_agent(session_id)
+                freeze_channel = str(getattr(team_agent, "channel_id", None) or "").strip() or None
+                await self._broadcast_running_task_freeze(session_id, channel_id=freeze_channel)
 
             if runner_paused:
                 await self._wait_for_stream_task_exit(session_id)
@@ -4720,15 +4795,16 @@ class TeamManager:
             self.clear_active_runtime(session_id)
             self.clear_pending_runtime(session_id)
 
+        if not local_or_runner_paused:
+            return PauseSessionResult(work_stopped=True, resumable=False, outcome="already_idle")
+
         logger.info(
             "[TeamManager] %steam session paused: session_id=%s runner_paused=%s",
             reason,
             session_id,
             runner_paused,
         )
-        # Always persist pause on the success path (including when Runner.pause
-        # was a soft no-op but local cleanup still completed). Refresh rebuilds
-        # the board from this durable bit when the pool entry is already gone.
+        # Refresh rebuilds the board from this flag if only local work was paused.
         _persist_session_paused_flag(session_id, is_paused=True)
         return PauseSessionResult(
             work_stopped=True,
@@ -4990,12 +5066,14 @@ async def stop_team_session_runtime_across_managers(
     reason: str = "",
     *,
     stop_runner: bool = True,
+    strict: bool = False,
 ) -> bool:
     """Stop a team session runtime on the singleton manager."""
     return await get_team_manager().stop_session_runtime(
         session_id,
         reason=reason,
         stop_runner=stop_runner,
+        strict=strict,
     )
 
 

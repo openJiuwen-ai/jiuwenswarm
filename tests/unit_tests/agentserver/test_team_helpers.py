@@ -3557,8 +3557,11 @@ async def test_interactive_team_followup_uses_round_only_for_lifecycle(
 
 
 @pytest.mark.anyio
-async def test_enterprise_followup_submits_without_taking_the_session_waiter(monkeypatch):
+@pytest.mark.parametrize("path", ["normal", "unavailable", "runtime_ends", "unavailable_on_fallback", "cold"])
+async def test_enterprise_followup_submits_without_taking_the_session_waiter(monkeypatch, caplog, path):
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.team import control_store
     from jiuwenswarm.enterprise.team.session_live import (
         stop_team_session_live,
     )
@@ -3566,7 +3569,7 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
     class _FakeManager(TeamManager):
         def __init__(self) -> None:
             super().__init__()
-            self.stream_alive = True
+            self.stream_alive = path != "cold"
             self.waiter_ids: list[str] = []
 
         def has_stream_task(self, session_id: str) -> bool:
@@ -3580,6 +3583,11 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
                 request_id
                 for request_id, _queue in self._pending_waiters.get(session_id, ())
             ]
+            if path in {"runtime_ends", "unavailable_on_fallback"}:
+                self.clear_active_runtime(session_id)
+                self.pop_stream_task(session_id)
+                self.stream_alive = False
+                return False, "not_active"
             await self.broadcast_event(
                 session_id,
                 {"event_type": "chat.delta", "content": "四人团队"},
@@ -3588,20 +3596,32 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
             return True, None
 
     manager = _FakeManager()
+    lookup = Mock(return_value=None)
+    if path == "unavailable_on_fallback":
+        lookup.side_effect = [None, None, OSError("control store unavailable")]
+    elif path != "normal":
+        lookup.side_effect = OSError("control store unavailable")
+    monkeypatch.setattr(control_store, "get_team_control_store", lambda: SimpleNamespace(get_entity_by_session=lookup))
     monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: manager)
     monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", lambda *args: None)
     monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    prepare_new_runtime = AsyncMock()
+    monkeypatch.setattr(team_helpers, "_prepare_first_team_request", prepare_new_runtime)
     request = AgentRequest(
         session_id="sess-enterprise-followup",
         request_id="req-user-followup",
         channel_id="web",
         metadata={},
-        params={"mode": "team"},
+        params={"mode": "team", "query": "Please continue", "preferred_response_language": "zh"},
         req_method=ReqMethod.CHAT_SEND,
         user_id="owner",
     )
 
+    producer = asyncio.create_task(asyncio.Event().wait())
     try:
+        if path != "cold":
+            manager.register_stream_task(request.session_id, producer)
+            manager.commit_runtime_ready(request.session_id, "unit-team")
         chunks = [
             chunk
             async for chunk in team_helpers.process_team_message_stream(
@@ -3611,7 +3631,21 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
             )
         ]
     finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
         await stop_team_session_live("sess-enterprise-followup")
+
+    prepare_new_runtime.assert_not_awaited()
+    if path != "normal":
+        assert "failed to read stop state" in caplog.text
+    if path in {"runtime_ends", "unavailable_on_fallback", "cold"}:
+        assert chunks[-1].is_complete
+        assert chunks[-1].payload == {
+            "event_type": "chat.error",
+            "code": "TEAM_STATUS_UNAVAILABLE",
+            "error": t("enterprise.team.status_unavailable", language="zh"),
+        }
+        return
 
     assert manager.waiter_ids == ["team-session-live:sess-enterprise-followup"]
     assert any(

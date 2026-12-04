@@ -700,6 +700,11 @@ class TeamsManagement:
     async def _targeted_expert_response_stream(self, request: AgentRequest) -> Any:
         """Run one selected expert as a normal cancellable AgentServer stream."""
         host = self.host
+        from jiuwenswarm.agents.harness.team.expert_org.launcher import (
+            ExpertTeamSessionError, JiuwenExpertTeamLauncher, directed_expert_startup,
+            ensure_expert_session_admitted,
+        )
+        from jiuwenswarm.server.handlers.organization import targeted_expert_session_error, targeted_expert_turn_result
         from jiuwenswarm.server.runtime.team_organization_history import (
             organization_enabled,
         )
@@ -751,30 +756,36 @@ class TeamsManagement:
         )
 
         availability = team_package_availability(team_id) if has_team_target else {}
-        if not organization_enabled():
+        if has_team_target:
+            try:
+                await ensure_expert_session_admitted(session_id)
+            except ExpertTeamSessionError as exc:
+                error = targeted_expert_session_error(request, exc)
+                error_code = str(exc)
+        if not error and not organization_enabled():
             error = "Team Organization is disabled"
-        elif availability.get("available") is False:
+        elif not error and availability.get("available") is False:
             error = "The expert AgentGroup is uninstalled or unavailable; reinstall it to resume this Team."
             error_code = availability["unavailable_reason"]
-        elif has_team_target and needs_recovery:
+        elif not error and has_team_target and needs_recovery:
             try:
                 persisted = await host._load_persisted_organization(session_id, team_id)
                 if persisted is None:
                     error = "target expert team does not belong to the owner's organization"
                 else:
-                    from jiuwenswarm.agents.harness.team.expert_org.launcher import (
-                        JiuwenExpertTeamLauncher,
-                    )
-
                     db, organization = persisted
                     owner_org_id = organization.organization_id
-                    target_backend = await JiuwenExpertTeamLauncher().restore(
-                        team_id=team_id, session_id=session_id, organization=organization,
-                        db=db, channel_id=channel_id,
-                    )
+                    async with directed_expert_startup(session_id):
+                        target_backend = await JiuwenExpertTeamLauncher().restore(
+                            team_id=team_id, session_id=session_id, organization=organization,
+                            db=db, channel_id=channel_id,
+                        )
                     target_org_id = str(
                         getattr(getattr(target_backend, "org_task_manager", None), "organization_id", None) or ""
                     )
+            except ExpertTeamSessionError as exc:
+                error = targeted_expert_session_error(request, exc)
+                error_code = str(exc)
             except Exception as exc:
                 logger.exception(
                     "[AgentWebSocketServer] expert recovery failed: session=%s team=%s",
@@ -793,9 +804,6 @@ class TeamsManagement:
             from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
                 HOST_USER_ORIGIN_EXTERNAL,
                 HOST_USER_ORIGIN_INTERNAL,
-            )
-            from jiuwenswarm.agents.harness.team.expert_org.launcher import (
-                JiuwenExpertTeamLauncher,
             )
             from jiuwenswarm.server.runtime.agent_adapter.interface import (
                 is_external_user_authored_dispatch,
@@ -817,7 +825,7 @@ class TeamsManagement:
                 channel_metadata=request.metadata,
                 mode="team",
             )
-            succeeded = await JiuwenExpertTeamLauncher().run_organization_turn(
+            turn = JiuwenExpertTeamLauncher().run_organization_turn(
                 team_id,
                 session_id,
                 {
@@ -839,8 +847,7 @@ class TeamsManagement:
                     else HOST_USER_ORIGIN_INTERNAL
                 ),
             )
-            if not succeeded:
-                error = "target expert team is unavailable or busy"
+            succeeded, error, error_code = await targeted_expert_turn_result(request, turn)
         if error:
             if precheck_failed:
                 logger.warning(

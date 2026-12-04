@@ -52,6 +52,100 @@ def backend(org):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["worker", "http"])
+@pytest.mark.parametrize("stopped,code,key,language", [
+    (True, "TEAM_STOPPED", "enterprise.team.stopped", "zh"),
+    (None, "TEAM_STATUS_UNAVAILABLE", "enterprise.team.status_unavailable", "en"),
+])
+async def test_targeted_expert_checks_team_stop_before_recovery_or_input(
+    monkeypatch, transport, stopped, code, key, language,
+):
+    from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.team import control_bridge
+    from jiuwenswarm.server.handlers import organization
+
+    server = object.__new__(AgentWebSocketServer)
+    admission = AsyncMock(return_value=stopped)
+    restore = AsyncMock()
+    run = AsyncMock()
+    persisted = AsyncMock()
+    history = Mock()
+    monkeypatch.setattr(control_bridge, "is_team_session_stopped", admission)
+    monkeypatch.setattr(JiuwenExpertTeamLauncher, "restore", restore)
+    monkeypatch.setattr(JiuwenExpertTeamLauncher, "run_organization_turn", run)
+    monkeypatch.setattr(server, "_load_persisted_organization", persisted)
+    monkeypatch.setattr(server, "_resolve_team_backend", lambda *_: None)
+    monkeypatch.setattr(organization, "_resolve_team_backend", lambda *_: backend("org"))
+    monkeypatch.setattr(organization, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(organization, "append_history_record", history)
+    monkeypatch.setattr(teams_owner, "append_history_record", history)
+    stream = (
+        server._targeted_expert_response_stream
+        if transport == "worker"
+        else organization._targeted_expert_response_stream
+    )
+    req = request()
+    req.params.update(query="Please continue", preferred_response_language=language)
+
+    chunks = [chunk async for chunk in stream(req)]
+
+    admission.assert_awaited_once_with("session")
+    restore.assert_not_awaited()
+    run.assert_not_awaited()
+    persisted.assert_not_awaited()
+    history.assert_not_called()
+    assert chunks[0].payload["event_type"] == "chat.error"
+    assert chunks[0].payload["code"] == code
+    assert chunks[0].payload["error"] == t(key, language=language)
+    assert chunks[-1].is_complete
+    assert chunks[-1].payload["event_type"] == "chat.processing_status"
+    assert chunks[-1].payload["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_worker_expert_rechecks_stop_under_startup_lock_before_cold_recovery(monkeypatch):
+    from jiuwenswarm.agents.harness.team import get_team_manager
+    from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
+    from jiuwenswarm.enterprise import edition
+    from jiuwenswarm.enterprise.team import control_bridge
+
+    server = object.__new__(AgentWebSocketServer)
+    startup = get_team_manager().get_startup_lock("session")
+    stopped = False
+    loaded = asyncio.Event()
+    restore = AsyncMock()
+
+    async def load_persisted(*args):
+        loaded.set()
+        return object(), SimpleNamespace(organization_id="org")
+
+    async def is_stopped(session_id):
+        assert session_id == "session"
+        return stopped
+
+    async def ask_expert():
+        return [chunk async for chunk in server._targeted_expert_response_stream(request())]
+
+    monkeypatch.setattr(edition, "is_enterprise", lambda: True)
+    monkeypatch.setattr(control_bridge, "is_team_session_stopped", is_stopped)
+    monkeypatch.setattr(server, "_resolve_team_backend", lambda *_: None)
+    monkeypatch.setattr(server, "_load_persisted_organization", load_persisted)
+    monkeypatch.setattr(JiuwenExpertTeamLauncher, "restore", restore)
+
+    async with startup:
+        work = asyncio.create_task(ask_expert())
+        await asyncio.wait_for(loaded.wait(), timeout=2)
+        stopped = True
+    chunks = await asyncio.wait_for(work, timeout=2)
+
+    restore.assert_not_awaited()
+    assert chunks[0].payload["code"] == "TEAM_STOPPED"
+    assert chunks[-1].is_complete
+    assert chunks[-1].payload["success"] is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("channel,params,metadata,external", [
     ("web", {}, None, True),
     ("feishu", {}, None, True),

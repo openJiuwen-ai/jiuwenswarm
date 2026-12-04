@@ -615,6 +615,29 @@ for (const code of ['WORKER_CLOSED', 'WORKER_UNSTABLE']) {
   });
 }
 
+test('a failed legacy Team pause leaves active work running', async (context) => {
+  const sid = 'team-pause-failed-without-stop-state';
+  const connection = await mountConnection(context, [sid]);
+  try {
+    runningTeam(connection, sid);
+    act(() => useChatStore.getState().setThinking(sid, true));
+    connection.receive('chat.interrupt_result', {
+      session_id: sid, intent: 'pause', success: false, message: 'Pause was rejected',
+    });
+    const runtime = connection.runtime();
+    assert.equal(runtime.interruptResult?.success, false);
+    assert.equal(runtime.isProcessing, true);
+    assert.equal(runtime.isThinking, true);
+    assert.equal(runtime.isPaused, false);
+    assert.equal(runtime.interruptSettledEpoch, null);
+    assert.ok(runtime.messages.some(message => message.isStreaming));
+    const team = useSessionStore.getState().getRuntime(sid);
+    assert.equal(team.teamConnectionPresentation, null);
+    assert.equal(team.teamTasks.find(task => task.task_id === 'write').status, 'in_progress');
+    assert.ok(!team.teamTasks.find(task => task.task_id === 'write').progress_frozen);
+  } finally { await connection.dispose(); }
+});
+
 for (const intent of ['pause', 'cancel', 'resume']) {
   test(`cold Team ${intent} acknowledgement settles the old execution`, async (context) => {
     const sid = `cold-team-${intent}`;

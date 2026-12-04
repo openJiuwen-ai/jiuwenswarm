@@ -7,7 +7,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from collections.abc import Awaitable
+from typing import TYPE_CHECKING, Any
 
 from agent_gateway.common.mode_matrix import is_team_mode
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
@@ -15,6 +16,9 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.runtime.session.session_history import append_history_record
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+if TYPE_CHECKING:
+    from jiuwenswarm.agents.harness.team.expert_org.launcher import ExpertTeamSessionError
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +157,34 @@ async def targeted_expert_runtime_stream(request: AgentRequest) -> Any:
         await stream.aclose()
 
 
+def targeted_expert_session_error(request: AgentRequest, exc: ExpertTeamSessionError) -> str:
+    """Use the same request language and Team Stop errors as normal chat."""
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language, resolve_turn_language
+
+    language = resolve_turn_language(request, resolve_preferred_language())
+    if exc.stopped:
+        return t("enterprise.team.stopped", language=language)
+    return t("enterprise.team.status_unavailable", language=language)
+
+
+async def targeted_expert_turn_result(request: AgentRequest, turn: Awaitable[bool]) -> tuple[bool, str, str]:
+    """Map an expert turn's admission failure onto the targeted chat response."""
+    from jiuwenswarm.agents.harness.team.expert_org.launcher import ExpertTeamSessionError
+
+    try:
+        succeeded = await turn
+    except ExpertTeamSessionError as exc:
+        return False, targeted_expert_session_error(request, exc), str(exc)
+    return succeeded, "" if succeeded else "target expert team is unavailable or busy", ""
+
+
 async def _targeted_expert_response_stream(request: AgentRequest) -> Any:
     """让选中的专家团像普通一轮对话一样跑，并且可以取消。"""
+    from jiuwenswarm.agents.harness.team.expert_org.launcher import (
+        ExpertTeamSessionError, JiuwenExpertTeamLauncher, ensure_expert_session_admitted,
+    )
+
     params = request.params if isinstance(request.params, dict) else {}
     session_id = str(request.session_id or "").strip()
     team_id = str(params.get("target_team_id") or "").strip()
@@ -169,6 +199,7 @@ async def _targeted_expert_response_stream(request: AgentRequest) -> Any:
         )
 
     error = ""
+    error_code = ""
     owner_team_id = ""
     if session_id:
         owner_team_id = str((get_session_metadata(session_id) or {}).get("team_name") or "").strip()
@@ -182,12 +213,16 @@ async def _targeted_expert_response_stream(request: AgentRequest) -> Any:
         error = "target expert team is not bound to this session"
     elif not owner_org_id or target_org_id != owner_org_id:
         error = "target expert team does not belong to the owner's organization"
+    if session_id:
+        try:
+            await ensure_expert_session_admitted(session_id)
+        except ExpertTeamSessionError as exc:
+            error = targeted_expert_session_error(request, exc)
+            error_code = str(exc)
     precheck_failed = bool(error)
 
     succeeded = False
     if not error:
-        from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
-
         query = request_query_text(request)
         append_history_record(
             session_id=session_id,
@@ -204,7 +239,7 @@ async def _targeted_expert_response_stream(request: AgentRequest) -> Any:
             channel_metadata=request.metadata,
             mode="team",
         )
-        succeeded = await JiuwenExpertTeamLauncher().run_organization_turn(
+        turn = JiuwenExpertTeamLauncher().run_organization_turn(
             team_id,
             session_id,
             {
@@ -215,8 +250,7 @@ async def _targeted_expert_response_stream(request: AgentRequest) -> Any:
             channel_id=channel_id,
             request_id=request.request_id,
         )
-        if not succeeded:
-            error = "target expert team is unavailable or busy"
+        succeeded, error, error_code = await targeted_expert_turn_result(request, turn)
 
     if error:
         if precheck_failed:
@@ -233,6 +267,7 @@ async def _targeted_expert_response_stream(request: AgentRequest) -> Any:
         error_payload = {
             "event_type": "chat.error",
             "error": error,
+            **({"code": error_code} if error_code else {}),
             "team_id": team_id,
             "team_name": team_id,
             "source": "org_expert_direct",

@@ -294,7 +294,7 @@ For the full storage layout, extraction categories (`[decision]` / `[lesson]` / 
 
 When a session has running SwarmFlow workflows (visible in the tree view), their start/stop follows the session/team lifecycle:
 
-- **Pause** — clicking the **Stop** button in the send area pauses background workflows too; they stay resumable, not terminated.
+- **Pause** — select **Stop** in the chat composer to pause the current Team turn and its background workflows. The team remains available in the same session, and its quota is still in use. If the service cannot confirm the pause, the chat keeps the current processing state and shows a failure message. You can select **Stop** again.
 - **Switch / new session** — resumable workflows of that session are cleaned up (progress is kept; switching back can cold-resume them).
 - **Close the browser tab** — nothing changes; the team and its workflows keep running and the live state is there when you reopen the session. TUI `/exit` / double Ctrl+C trigger a fallback pause that keeps the progress ledger.
 
@@ -583,6 +583,10 @@ Local runtime supports multiple concurrent Team sessions in the same channel. Sw
 Distributed runtime keeps single-active-session semantics per channel. Creating or switching to another Team session first stops the existing active or pending session in that channel, so remote member bootstrap, transport connections, and runtime resources are not reused across sessions.
 
 **SwarmFlow background workflows** started by the Leader in a session follow the same team lifecycle: pause → the workflows pause too (resumable); switch / new session → resumable workflows are cleaned up (progress kept, resumable when switching back); close the browser tab → untouched, keeps running; TUI exit → a fallback pause keeps progress. See “2.6 Pausing and resuming SwarmFlow workflows” above for the full behavior.
+
+### Q7. How do I stop a specific team in Enterprise Web?
+
+The team owner can select **Stop** next to the team in **Team Management**. Once its runtime shuts down, the list shows **Stopped** and the chat clears its processing indicator. The session's chat history and artifacts remain available. Sending a new message or adding expert teams to that session shows that the team has stopped. If the service cannot confirm that a bound team has stopped, it keeps the previous status and quota. The panel displays an error and the owner can retry from the same row.
 
 ---
 

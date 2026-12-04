@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from jiuwenswarm.common.host_services import send_runtime_push
 from jiuwenswarm.runtime.session.model import (
@@ -16,7 +16,47 @@ from jiuwenswarm.runtime.session.model import (
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata_async
 
+if TYPE_CHECKING:
+    from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+
 logger = logging.getLogger(__name__)
+
+TEAM_PAUSE_UNCONFIRMED = "pause_unconfirmed"
+
+
+def team_pause_message(request: AgentRequest, outcome: str, *, resumable: bool) -> str:
+    """Return the localized acknowledgement for a Team pause outcome."""
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language, resolve_turn_language
+
+    if outcome == TEAM_PAUSE_UNCONFIRMED:
+        key = "team.pause_unconfirmed"
+    elif resumable:
+        key = "team.paused"
+    else:
+        key = "team.pause_idle"
+    return t(key, language=resolve_turn_language(request, resolve_preferred_language()))
+
+
+def unconfirmed_team_pause_response(request: AgentRequest) -> AgentResponse:
+    """Reject a Team pause without claiming that the active turn has ended."""
+    from jiuwenswarm.common.schema.agent import AgentResponse
+
+    return AgentResponse(
+        request_id=request.request_id,
+        channel_id=request.channel_id,
+        ok=True,
+        payload={
+            "event_type": "chat.interrupt_result",
+            "intent": "pause",
+            "success": False,
+            "message": team_pause_message(request, TEAM_PAUSE_UNCONFIRMED, resumable=False),
+            "work_stopped": False,
+            "resumable": False,
+            "outcome": TEAM_PAUSE_UNCONFIRMED,
+        },
+        metadata=request.metadata,
+    )
 
 
 class _TeamLifecycleManager(Protocol):

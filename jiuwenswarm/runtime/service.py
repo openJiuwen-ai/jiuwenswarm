@@ -102,6 +102,11 @@ from jiuwenswarm.runtime.session_provisioner import (
     SessionSwitchInput,
     SessionSwitchResult,
 )
+from jiuwenswarm.runtime.team_session_lifecycle import (
+    TEAM_PAUSE_UNCONFIRMED,
+    team_pause_message,
+    unconfirmed_team_pause_response,
+)
 from jiuwenswarm.server.middleware.chat import trigger_before_chat_request
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
 
@@ -1631,6 +1636,8 @@ class AgentRuntime:
                     reason=ExecutionCancelCause.USER_CANCEL.value,
                 )
         try:
+            if lifecycle_pause_result is not None and lifecycle_pause_result.outcome == TEAM_PAUSE_UNCONFIRMED:
+                return unconfirmed_team_pause_response(request)
             if intent == "pause" and team_paused:
                 # The generation-aware lifecycle already parked the runtime.
                 # Forwarding the same request would make the adapter pause a
@@ -1639,10 +1646,8 @@ class AgentRuntime:
                 # cleanup ownership here.
                 from jiuwenswarm.common.schema.agent import AgentResponse
 
-                pause_message = (
-                    "团队已暂停"
-                    if lifecycle_pause_result.resumable
-                    else "当前没有可暂停的团队任务"
+                pause_message = team_pause_message(
+                    request, lifecycle_pause_result.outcome, resumable=lifecycle_pause_result.resumable
                 )
                 response = AgentResponse(
                     request_id=request.request_id,
@@ -1686,6 +1691,8 @@ class AgentRuntime:
                     adapter_pause_result = None
                     if response.ok and isinstance(response.payload, dict):
                         payload = response.payload
+                        if payload.get("outcome") == TEAM_PAUSE_UNCONFIRMED:
+                            return response
                         if "outcome" in payload or "work_stopped" in payload:
                             adapter_pause_result = PauseSessionResult(
                                 work_stopped=bool(payload.get("work_stopped")),
@@ -1710,15 +1717,11 @@ class AgentRuntime:
                     )
                     team_paused = merged_pause.work_stopped
                     if isinstance(response.payload, dict):
-                        if merged_pause.resumable:
-                            merged_message = "团队已暂停"
-                        elif merged_pause.outcome == "already_idle":
-                            merged_message = "当前没有可暂停的团队任务"
-                        else:
-                            merged_message = str(
-                                response.payload.get("message")
-                                or "当前没有可暂停的团队任务"
-                            )
+                        merged_message = team_pause_message(
+                            request, merged_pause.outcome, resumable=merged_pause.resumable
+                        )
+                        if not merged_pause.work_stopped:
+                            merged_message = str(response.payload.get("message") or merged_message)
                         response.payload["work_stopped"] = merged_pause.work_stopped
                         response.payload["resumable"] = merged_pause.resumable
                         response.payload["outcome"] = merged_pause.outcome
@@ -4473,39 +4476,9 @@ class AgentRuntime:
     @staticmethod
     def _request_targets_team(request: AgentRequest) -> bool:
         """Resolve Team admission before agent execution begins."""
-        from jiuwenswarm.runtime.request import resolve_agent_request_mode
+        from jiuwenswarm.runtime.request import request_targets_team
 
-        params = request.params if isinstance(request.params, dict) else {}
-        raw_mode = params.get("mode")
-        work_mode = params.get("work_mode")
-        if not (isinstance(raw_mode, str) and raw_mode.strip()):
-            session_id = str(request.session_id or "").strip()
-            if session_id:
-                from jiuwenswarm.server.runtime.session.session_metadata import (
-                    get_session_metadata,
-                )
-
-                try:
-                    metadata = get_session_metadata(
-                        session_id,
-                        cache_bust=True,
-                        enable_writeback=False,
-                    )
-                except (OSError, ValueError) as exc:
-                    logger.warning(
-                        "Runtime admission could not read session %s: %s",
-                        session_id,
-                        exc,
-                    )
-                    metadata = {}
-                if isinstance(metadata, dict):
-                    raw_mode = metadata.get("mode")
-                    work_mode = metadata.get("work_mode") or work_mode
-        _mode, _sub_mode, canonical = resolve_agent_request_mode(
-            raw_mode,
-            work_mode=work_mode,
-        )
-        return is_team_mode(canonical)
+        return request_targets_team(request)
 
     @classmethod
     def _is_passive_chat_attachment(cls, request: AgentRequest) -> bool:

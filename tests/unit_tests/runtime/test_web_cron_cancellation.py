@@ -190,7 +190,8 @@ async def test_followup_waits_for_cron_producer_teardown_before_admission(monkey
         metadata: object = None
         params: dict = field(default_factory=dict)
 
-    async def next_round(request, inputs, deep_agent, *, team_manager, startup, execution_context):
+    async def next_round(request, inputs, deep_agent, *, team_manager, startup, execution_context, live_only):
+        assert live_only is False
         team_manager.begin_round(request.session_id, request.request_id)
         entered.set()
         if False:

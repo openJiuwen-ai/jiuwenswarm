@@ -27,6 +27,67 @@ async def test_reject_invalid_session_before_runtime_initialization(session_id):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("store_available", [True, False])
+async def test_waiting_expert_batch_cannot_reactivate_a_stopped_team(tmp_path, monkeypatch, store_available):
+    from jiuwenswarm.agents.harness import team
+    from jiuwenswarm.agents.harness.team.expert_org import wiring
+    from jiuwenswarm.enterprise import edition
+    from jiuwenswarm.enterprise.team import control_store
+    from jiuwenswarm.server.handlers.expert_team_batch import handle_expert_teams_add
+    from jiuwenswarm.server.runtime import team_organization_history as history
+
+    store = control_store.SqliteTeamControlStore(tmp_path / "team_control.db")
+    entity = store.create_entity(
+        team_name="owner",
+        owner=control_store.OwnerIdentity("owner", "group", "bot"),
+        team_session_id="session",
+        status=control_store.TEAM_STATUS_RUNNING,
+    )
+    monkeypatch.setattr(edition, "is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language", lambda: "en",
+    )
+    monkeypatch.setattr(control_store, "get_team_control_store", lambda: store)
+    if not store_available:
+        lookup = Mock(side_effect=OSError("control store unavailable"))
+        monkeypatch.setattr(store, "get_entity_by_session", lookup)
+    monkeypatch.setattr(history, "organization_enabled", lambda: True)
+    monkeypatch.setattr(batch, "get_session_metadata", lambda *_, **__: {"mode": "team"})
+    startup_lock = asyncio.Lock()
+    startup_requested = asyncio.Event()
+
+    def get_startup_lock(session_id: str) -> asyncio.Lock:
+        assert session_id == "session"
+        startup_requested.set()
+        return startup_lock
+
+    monkeypatch.setattr(team, "get_team_manager", lambda _: SimpleNamespace(get_startup_lock=get_startup_lock))
+    register_runtime = Mock(side_effect=AssertionError("stopped team must not initialize a runtime"))
+    monkeypatch.setattr(wiring, "register_expert_adapter_installer", register_runtime)
+    request = SimpleNamespace(
+        session_id="session", channel_id="web", request_id="r", params={"agent_group_names": ["research"]},
+    )
+    sink = SimpleNamespace(send_response=AsyncMock())
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            async with startup_lock:
+                tasks.create_task(handle_expert_teams_add(SimpleNamespace(request=request, sink=sink)))
+                await asyncio.wait_for(startup_requested.wait(), timeout=1)
+                store.set_status(entity.team_id, control_store.TEAM_STATUS_STOPPED)
+    finally:
+        store.close()
+
+    register_runtime.assert_not_called()
+    response = sink.send_response.await_args.args[0]
+    assert not response.ok
+    expected_error = (
+        "This team has been stopped."
+        if store_available else "Team status is temporarily unavailable. Please try again."
+    )
+    assert response.payload["error"] == expected_error
+
+
+@pytest.mark.asyncio
 async def test_partial_failure_retry_reuses_durable_membership(monkeypatch):
     from jiuwenswarm.server.runtime import team_organization_identity_store as identities
 

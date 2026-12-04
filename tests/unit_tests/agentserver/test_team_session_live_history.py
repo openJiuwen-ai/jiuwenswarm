@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
+from jiuwenswarm.agents.harness.team import TeamManager
 from jiuwenswarm.enterprise.team import session_live as live
 
 
@@ -108,10 +111,11 @@ def test_drop_queued_does_not_publish(monkeypatch):
     async def run() -> None:
         queue = _HoldQueue()
         queue.put_nowait({"event_type": "chat.delta", "content": "晚到"})
+        manager = _TeamManager()
         task = asyncio.create_task(
-            live._forward_session_live(_TeamManager(), "web_1", "web", queue, "rid")
+            live._forward_session_live(manager, "web_1", "web", queue, "rid", seen_stream=True)
         )
-        live._lives["web_1"] = live._SessionLive(queue=queue, task=task)
+        live._lives["web_1"] = live._SessionLive(team_manager=manager, queue=queue, task=task)
         await asyncio.sleep(0)
         await live.stop_team_session_live("web_1", drop_queued=True)
         queue.hold.set()
@@ -123,3 +127,43 @@ def test_drop_queued_does_not_publish(monkeypatch):
         live._lives.pop("web_1", None)
     assert published == []
     assert "web_1" not in live._lives
+
+
+@pytest.mark.parametrize("register_before_waiter", [True, False], ids=["stream-first", "waiter-first"])
+@pytest.mark.asyncio
+async def test_live_waiter_is_removed_when_stream_ends_without_frames(monkeypatch, register_before_waiter):
+    manager = TeamManager()
+    session_id = "web_stream_without_frames"
+    producer = asyncio.create_task(asyncio.Event().wait())
+    stream_checked = asyncio.Event()
+    has_stream_task = manager.has_stream_task
+
+    def observe_stream(session_id: str) -> bool:
+        stream_checked.set()
+        return has_stream_task(session_id)
+
+    monkeypatch.setattr(manager, "has_stream_task", observe_stream)
+    try:
+        if register_before_waiter:
+            manager.register_stream_task(session_id, producer)
+        await live.ensure_team_session_live(manager, session_id, "web")
+        forwarder = live._lives[session_id].task
+        assert manager.has_input_waiters(session_id)
+
+        if not register_before_waiter:
+            stream_checked.clear()
+            await asyncio.wait_for(stream_checked.wait(), timeout=2)
+            assert not forwarder.done()
+            manager.register_stream_task(session_id, producer)
+            stream_checked.clear()
+            await asyncio.wait_for(stream_checked.wait(), timeout=2)
+
+        assert manager.pop_stream_task(session_id) is producer
+        await asyncio.wait_for(asyncio.shield(forwarder), timeout=2)
+        assert not manager.has_input_waiters(session_id)
+        assert session_id not in live._lives
+    finally:
+        await live.stop_team_session_live(session_id, drop_queued=True)
+        manager.pop_stream_task(session_id)
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)

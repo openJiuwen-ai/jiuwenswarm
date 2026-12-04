@@ -31,6 +31,10 @@ tools.cron.proactive_protected_reason: "Maintained by the proactive recommendati
 tools.cron.proactive_cannot_delete: "The proactive recommendation cron job is controlled by Settings → Proactive recommendation and cannot be deleted. Turn the switch off there."
 tools.cron.proactive_cannot_toggle: "The proactive recommendation cron job is controlled by Settings → Proactive recommendation and cannot be toggled manually. Use that setting instead."
 
+team.paused: "The team has been paused."
+team.pause_idle: "This team has no active work to pause."
+team.pause_unconfirmed: "Could not confirm that this team was paused. Please try again."
+
 enterprise.team.create_user_full: "Create failed. A user can have at most {limit} teams"
 enterprise.team.create_org_full: "Create failed. An organization can have at most {limit} teams"
 enterprise.team.teammate_full: "Team is full: at most {limit} members including the Leader; cannot add more teammates"
@@ -41,3 +45,7 @@ enterprise.team.recruit_constraint: "[Team size constraint] This run has {size} 
 enterprise.team.workflow_unavailable: "Workflow control is unavailable. Send a message to wake the team, then try again."
 enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved; remote members are idle again."
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
+enterprise.team.stopped: "This team has been stopped."
+enterprise.team.status_unavailable: "Team status is temporarily unavailable. Please try again."
+enterprise.team.stop_failed: "Failed to stop the team. Please try again."
+enterprise.team.not_found: "Team not found."

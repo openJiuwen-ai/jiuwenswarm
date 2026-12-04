@@ -4,9 +4,8 @@
 
 The runtime (``TeamManager`` / ``team_helpers``) knows *when* a team changes
 lifecycle state but must not depend on the server-side persistence module
-directly. This module is the thin seam: it maps runtime events onto
-``TeamControlStore`` updates and is deliberately best-effort — a control-plane
-write failure never breaks a running team.
+directly. This module maps runtime events onto best-effort control-plane updates
+and reads persisted state for runtime admission.
 
 Session-scoped runtime team names look like ``<team_name>_<session_suffix>``;
 callers may pass either the entity ``team_name`` or the runtime name — both
@@ -46,6 +45,24 @@ def _resolve_entity(*, team_name: str = "", session_id: str = "") -> Any | None:
                 if entity is not None:
                     break
     return entity
+
+
+async def is_team_session_stopped(session_id: str) -> bool | None:
+    """Return the explicit stop state, or None when it cannot be read."""
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if not is_enterprise():
+        return False
+
+    from jiuwenswarm.enterprise.team.control_store import TEAM_STATUS_STOPPED
+    from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
+
+    try:
+        entity = await run_team_store(_store().get_entity_by_session, session_id)
+    except Exception:
+        logger.warning("[TeamControl] failed to read stop state: session_id=%s", session_id, exc_info=True)
+        return None
+    return entity is not None and entity.status == TEAM_STATUS_STOPPED
 
 
 def record_team_status(
@@ -101,4 +118,4 @@ def entity_payload(*, team_name: str = "", session_id: str = "") -> dict[str, An
     return entity.to_dict() if entity is not None else None
 
 
-__all__ = ["entity_payload", "lookup_team_id", "record_team_status"]
+__all__ = ["entity_payload", "is_team_session_stopped", "lookup_team_id", "record_team_status"]

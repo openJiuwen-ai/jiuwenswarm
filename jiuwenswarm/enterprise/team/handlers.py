@@ -13,7 +13,9 @@ has to orchestrate three RPCs.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import AsyncExitStack
 from typing import Any
 
 from jiuwenswarm.common.request_identity import (
@@ -504,40 +506,98 @@ async def handle_team_list(ctx: RequestContext) -> None:
 
 
 async def handle_team_stop(ctx: RequestContext) -> None:
+    from jiuwenswarm.agents.harness.team import (
+        get_team_manager,
+        stop_team_session_runtime_across_managers,
+    )
+    from jiuwenswarm.common.i18n import t
+    from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
+    from jiuwenswarm.enterprise.team.session_live import publish_team_session_stopped, stop_team_session_live
+    from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
+    from jiuwenswarm.runtime.session_delete import session_delete_lock
+    from jiuwenswarm.server.runtime.team_recovery import stop as stop_team_recovery
+
     params = _params(ctx)
     identity = request_identity(ctx.request)
     if not identity.user_id:
         await _fail(ctx, "user identity is required", "FORBIDDEN")
         return
+    language = resolve_preferred_language()
+    team_id = str(params.get("team_id") or "").strip()
+    requested_session_id = str(params.get("session_id") or "").strip()
     try:
-        entity = resolve_entity(
-            team_id=str(params.get("team_id") or ""),
-            session_id=str(params.get("session_id") or ctx.request.session_id or ""),
+        entity = await run_team_store(
+            resolve_entity,
+            team_id=team_id,
+            session_id=requested_session_id or str(ctx.request.session_id or ""),
             team_name=str(params.get("team_name") or ""),
         )
     except TeamMembershipError as exc:
         await _fail(ctx, str(exc), exc.code)
         return
+    team_id_mismatch = bool(team_id) and entity.team_id != team_id
+    session_id_mismatch = bool(requested_session_id) and entity.team_session_id != requested_session_id
+    if team_id_mismatch or session_id_mismatch:
+        await _fail(ctx, t("enterprise.team.not_found", language=language), "NOT_FOUND")
+        return
     if not _is_owner(entity, identity):
         await _fail(ctx, "only the owner can stop the team", "FORBIDDEN")
         return
+    session_id = entity.team_session_id
+    store = get_team_control_store()
     stopped = False
-    if entity.team_session_id:
-        try:
-            from jiuwenswarm.agents.harness.team import stop_team_session_runtime_across_managers
-
-            stopped = bool(
-                await stop_team_session_runtime_across_managers(
-                    session_id=entity.team_session_id, reason="team.stop: ",
+    try:
+        async with AsyncExitStack() as locks:
+            if session_id:
+                await locks.enter_async_context(session_delete_lock(session_id))
+                manager = get_team_manager(ctx.request.channel_id)
+                # Keep cold-start admission closed until the stopped state is durable.
+                await locks.enter_async_context(manager.get_startup_lock(session_id))
+                manager.begin_request_stop(session_id)
+                locks.callback(manager.end_request_stop, session_id)
+            current = await run_team_store(store.get_entity, entity.team_id)
+            if current is None or current.status == TEAM_STATUS_DELETED or current.team_session_id != session_id:
+                await _fail(ctx, t("enterprise.team.not_found", language=language), "NOT_FOUND")
+                return
+            turn_request_id = None
+            if session_id:
+                # Teardown releases the round; keep its identity for the terminal frame.
+                turn_request_id = manager.get_active_round_request_id(session_id)
+                stopped = await stop_team_session_runtime_across_managers(
+                    session_id=session_id,
+                    reason="team.stop: ",
+                    strict=True,
                 )
-            )
-        except Exception:  # noqa: BLE001
-            logger.exception("[TeamControl] team.stop runtime stop failed: team_id=%s", entity.team_id)
-    updated = get_team_control_store().set_status(entity.team_id, TEAM_STATUS_STOPPED) or entity
+                if not stopped and current.status != TEAM_STATUS_STOPPED:
+                    logger.warning("[TeamControl] runtime stop unconfirmed: session_id=%s", session_id)
+                    await _fail(ctx, t("enterprise.team.stop_failed", language=language), "INTERNAL_ERROR")
+                    return
+                await stop_team_session_live(session_id, drop_queued=True)
+            updated = await run_team_store(store.set_status, entity.team_id, TEAM_STATUS_STOPPED)
+            if updated is None:
+                await _fail(ctx, t("enterprise.team.not_found", language=language), "NOT_FOUND")
+                return
+            if session_id:
+                try:
+                    await asyncio.to_thread(stop_team_recovery, session_id, "cancelled")
+                except Exception:
+                    logger.warning(
+                        "[TeamControl] could not cancel team recovery: session_id=%s", session_id, exc_info=True,
+                    )
+                publish_team_session_stopped(
+                    session_id,
+                    str(current.extra.get("channel_id") or ctx.request.channel_id or ""),
+                    ctx.request.request_id,
+                    turn_request_id=turn_request_id,
+                )
+    except Exception:  # noqa: BLE001
+        logger.exception("[TeamControl] team.stop failed: team_id=%s", entity.team_id)
+        await _fail(ctx, t("enterprise.team.stop_failed", language=language), "INTERNAL_ERROR")
+        return
     try:
         from jiuwenswarm.enterprise.team.quota import get_team_quota_service
 
-        get_team_quota_service().release_team(entity.team_id)
+        await run_team_store(get_team_quota_service().release_team, entity.team_id)
     except Exception:  # noqa: BLE001
         logger.exception("[TeamControl] quota release on stop failed: team_id=%s", entity.team_id)
     await _reply(
