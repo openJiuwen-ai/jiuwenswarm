@@ -5119,6 +5119,7 @@
       "tagScrollNext": "向右查看领域标签",
       "removeTag": "移除领域标签 {{name}}",
       "customTagPlaceholder": "输入自定义领域标签",
+      "customTagTooLong": "以下自定义领域标签超过 {{max}} 字符：{{tags}}。历史标签在展示与数据中保留，但再次编辑保存时请缩短或删除超长标签后重试。",
       "addCustomTag": "添加",
       "removeCustomTag": "移除自定义领域标签 {{name}}",
       "tagOptions": {
