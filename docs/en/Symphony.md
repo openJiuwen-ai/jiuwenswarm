@@ -203,6 +203,8 @@ If `storage.artifact_root` is explicitly set to a directory whose name differs f
 | **In-degree** | How many upstream skills can feed into this skill under the current filters |
 | **Out-degree** | How many downstream skills this skill can feed under the current filters |
 
+After uninstalling a SkillPack, refresh the Skill Graph to remove its node and links. Its installed member skills remain in the skill list.
+
 #### Page areas
 
 | Area | Purpose |

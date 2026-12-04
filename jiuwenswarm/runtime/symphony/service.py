@@ -441,12 +441,14 @@ class SwarmSymphonyService:
                 "error": str(exc),
             }
         else:
+            installed_skill_ids = await asyncio.to_thread(_scan_graph_skill_ids, config, skills_root)
             payload = _web_graph_payload(
                 artifact,
                 graph_dir=graph_dir,
                 min_edge_confidence=config.orchestration.min_edge_confidence,
                 disabled_skill_names=load_execution_disabled_skills(skills_dir=skills_root),
                 skills_root=skills_root,
+                installed_skill_ids=installed_skill_ids,
             )
         payload.update(_build_log_payload(graph_dir))
         _prefer_build_failure_detail(payload)
@@ -1626,6 +1628,38 @@ def _graph_needs_build(status: dict[str, Any]) -> bool:
     return False
 
 
+def _scan_graph_skill_ids(config: SymphonyConfig, skills_root: Path) -> set[str] | None:
+    scan = config.capability.scan
+    manifest = scan.manifest
+    limits = scan.limits
+    try:
+        result = core_symphony.SkillFolderScanner(
+            skills_root,
+            parser=core_symphony.SkillManifestParser(
+                max_manifest_bytes=manifest.max_manifest_bytes,
+                max_frontmatter_depth=manifest.max_frontmatter_depth,
+                max_frontmatter_items=manifest.max_frontmatter_items,
+            ),
+            max_depth=scan.max_depth,
+            max_asset_files=limits.max_asset_files,
+            max_asset_file_bytes=limits.max_asset_file_bytes,
+            max_total_asset_bytes=limits.max_total_asset_bytes,
+            max_scan_directories=limits.max_scan_directories,
+            max_directory_entries=limits.max_directory_entries,
+            max_entrypoints=limits.max_entrypoints,
+            max_scan_asset_files=limits.max_scan_asset_files,
+            max_scan_asset_bytes=limits.max_scan_asset_bytes,
+            excluded_paths=(Path(config.storage.artifact_root),),
+        ).scan()
+    except Exception as exc:  # noqa: BLE001 - a failed scan cannot establish absence.
+        logger.warning("Failed to scan installed skills for the web graph: %s", type(exc).__name__)
+        return None
+    if any(item.severity == "error" for item in result.diagnostics):
+        logger.warning("Incomplete skill inventory for the web graph")
+        return None
+    return {skill.capability_id for skill in result.capabilities}
+
+
 def _web_graph_payload(
     artifact: dict[str, Any],
     *,
@@ -1633,6 +1667,7 @@ def _web_graph_payload(
     min_edge_confidence: float,
     disabled_skill_names: set[str] | list[str] | tuple[str, ...],
     skills_root: Path | None = None,
+    installed_skill_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Adapt the public capability graph for the existing Skill Graph panel."""
 
@@ -1677,7 +1712,13 @@ def _web_graph_payload(
             _normalize_capability_ref(capability_id) in disabled_refs
             or _normalize_capability_ref(capability.get("name")) in disabled_refs
         )
-        if capability_type != "expert" and (capability_id in skillpack_ids or is_disabled):
+        is_uninstalled = (
+            installed_skill_ids is not None
+            and capability_type == "skill"
+            and capability_id not in installed_skill_ids
+        )
+        is_hidden = is_uninstalled or is_disabled or capability_id in skillpack_ids
+        if capability_type != "expert" and is_hidden:
             excluded_ids.add(artifact_id)
             continue
         web_type = capability_type if capability_type in {"skill", "expert"} else "capability"

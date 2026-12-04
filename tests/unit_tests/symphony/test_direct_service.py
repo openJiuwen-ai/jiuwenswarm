@@ -289,7 +289,7 @@ async def test_service_graph_adapts_public_artifact_for_skill_graph_panel(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("schema_version", "node_prefix"), [("1.0", "capability:"), ("2.0", "skill:")])
-async def test_service_graph_shows_only_one_node_for_a_skillpack(
+async def test_service_graph_hides_skillpack_after_uninstall_without_rebuilding(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     schema_version: str,
@@ -309,7 +309,15 @@ async def test_service_graph_shows_only_one_node_for_a_skillpack(
         encoding="utf-8",
     )
     similar_skill_id = "weather_driven_ppt_generator"
-    ordinary_skill_ids = ["weather", "dev-planner", "dev-coder", similar_skill_id]
+    ordinary_skill_ids = ["weather", "ppt-generator", "dev-planner", "dev-coder", similar_skill_id]
+    for skill_id in ordinary_skill_ids:
+        folder = "presentation-skill" if skill_id == "ppt-generator" else skill_id
+        skill_dir = skillpack_dir.parent / folder
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {folder}\ncapability_id: {skill_id}\ndescription: Test skill\n---\nInstructions\n",
+            encoding="utf-8",
+        )
     published_ids = [*ordinary_skill_ids, skillpack_id]
     published_edges = [("weather", skillpack_id), (skillpack_id, "dev-coder"), ("dev-planner", "dev-coder")]
     artifact = {
@@ -338,10 +346,20 @@ async def test_service_graph_shows_only_one_node_for_a_skillpack(
         for member in ("weather", "ppt-generator")
     ]
     assert [skill["id"] for skill in result["skills"]] == ordinary_skill_ids
-    assert {node["id"] for node in graph["nodes"]} == {f"skill:{item}" for item in [*ordinary_skill_ids, "ppt-generator"]}
+    assert {node["id"] for node in graph["nodes"]} == {f"skill:{item}" for item in ordinary_skill_ids}
     assert graph["edges"] == [
         {"source": "skill:dev-planner", "target": "skill:dev-coder", "type": "can_feed"}
     ]
+
+    skillpack_dir.rename(tmp_path / "uninstalled-skillpack")
+
+    refreshed = await service.graph()
+
+    assert [skill["id"] for skill in refreshed["skills"]] == ordinary_skill_ids
+    assert {node["id"] for node in refreshed["graph"]["nodes"]} == {f"skill:{item}" for item in ordinary_skill_ids}
+    assert refreshed["graph"]["edges"] == graph["edges"]
+    assert refreshed["graph"]["pack_nodes"] == []
+    assert refreshed["graph"]["pack_edges"] == []
 
 
 @pytest.mark.asyncio
