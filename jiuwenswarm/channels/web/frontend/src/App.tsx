@@ -1111,26 +1111,19 @@ function AppContent({
   // 任务还在跑时要盯（含切走后的后台会话 / 带 cron_id 的统一会话），
   // 否则转圈停不掉、蓝点也标不上。
   // 整趟结束后关掉，人还在这个页面上也关。接着聊天不走这条连接。
-  // 同一会话再次进入 processing 时抬 epoch，重建订阅（终态停订后否则收不到新帧）。
+  // 不要在 isProcessing 从灭到亮时拆掉重订：中间段 chat.final 也会闪灯，
+  // 重订会把还在说的后半段当成回放丢掉。下一趟定时任务是新会话号，
+  // sessionId / lastRunSessionId 变化就会订新的 /live。
   const activeCronId = useSessionStore((state) =>
     state.currentSession?.session_id === sessionId
       ? state.currentSession.cron_id
       : state.sessions.find((session) => session.session_id === sessionId)?.cron_id,
   );
   const cronLastRunSessionId = useCronStore((s) => s.lastRunSessionId);
-  const cronLiveIsProcessing = useChatStore((s) => s.runtimes[sessionId]?.isProcessing ?? false);
-  const [cronLiveEpoch, setCronLiveEpoch] = useState(0);
-  const prevCronLiveProcessingRef = useRef(false);
-  useEffect(() => {
-    if (cronLiveIsProcessing && !prevCronLiveProcessingRef.current) {
-      setCronLiveEpoch((n) => n + 1);
-    }
-    prevCronLiveProcessingRef.current = cronLiveIsProcessing;
-  }, [sessionId, cronLiveIsProcessing]);
   useEffect(() => {
     const ids = [sessionId, ...Object.values(cronLastRunSessionId)];
     return watchCronExecutionSessions(ids, sessionId, Boolean(activeCronId));
-  }, [sessionId, cronLastRunSessionId, activeCronId, cronLiveEpoch]);
+  }, [sessionId, cronLastRunSessionId, activeCronId]);
 
   const {
     setCurrentSession,
@@ -2181,6 +2174,9 @@ function AppContent({
     const batchKey = `${sid}:${cursor}`;
     const existingPromise = historyBatchPromisesRef.current.get(batchKey);
     if (existingPromise) return existingPromise;
+    console.info('[Web] history.request', JSON.stringify({
+      session_id: sid, reason: 'pagination_or_prefetch', cursor, batch_sequence: batchSeq,
+    }));
 
     const promise = new Promise<LoadedHistoryBatch | null>((resolve) => {
       let settled = false;
@@ -2374,6 +2370,12 @@ function AppContent({
         }
       }
       if (!response) return null;
+      console.info('[Web] metadata.received', JSON.stringify({
+        session_id: targetSessionId, incoming_processing: response.is_processing,
+        status: response.status, recovery_pending: response.runtime?.recovery_pending,
+        snapshot_turn_revision: snapshotTurnRevision, snapshot_end_revision: snapshotEndRevision,
+        current_turn_revision: useChatStore.getState().getRuntime(targetSessionId)?.turnRevision,
+      }));
       const { queued_session_messages: queuedMessages, can_continue_queued_session_messages: canContinueQueuedMessages, ...session } = response;
       const currentRuntime = useChatStore.getState().getRuntime(targetSessionId);
       const snapshotMatchesCurrentTurn = (currentRuntime?.turnRevision ?? 0) === snapshotTurnRevision;
@@ -2389,6 +2391,11 @@ function AppContent({
         !recoveringExecution && snapshotMatchesCurrentTurn &&
         currentRuntime.processingEndRevision !== snapshotEndRevision
       ) {
+        console.info('[Web] metadata.ignored_busy', JSON.stringify({
+          session_id: targetSessionId, reason: 'live_idle_supersedes_snapshot',
+          snapshot_turn_revision: snapshotTurnRevision, snapshot_end_revision: snapshotEndRevision,
+          current_end_revision: currentRuntime.processingEndRevision,
+        }));
         session.is_processing = false;
         if (session.status === 'processing') session.status = 'idle';
       }
@@ -2499,6 +2506,12 @@ function AppContent({
           })
         ) {
           setProcessing(targetSessionId, session.is_processing);
+          console.info('[Web] metadata.applied', JSON.stringify({
+            session_id: targetSessionId, incoming_processing: response.is_processing,
+            applied_processing: session.is_processing, before_processing: localProcessing,
+            turn_revision: runtime?.turnRevision, snapshot_turn_revision: snapshotTurnRevision,
+            recovering: recoveringExecution, allow_downgrade: allowDowngrade,
+          }));
           if (!session.is_processing) {
             setThinking(targetSessionId, false);
           }
@@ -2532,6 +2545,10 @@ function AppContent({
           && snapshotMatchesCurrentTurn
           && !keepCronOptimistic
         ) {
+          console.info('[Web] metadata.forced_idle', JSON.stringify({
+            session_id: targetSessionId, before_processing: localProcessing,
+            turn_revision: runtime?.turnRevision, snapshot_turn_revision: snapshotTurnRevision,
+          }));
           setProcessing(targetSessionId, false);
           setThinking(targetSessionId, false);
           useWorkspaceStore.getState().patchSession(targetSessionId, {
@@ -2540,6 +2557,14 @@ function AppContent({
           });
         }
       }
+      console.info('[Web] metadata.settled', JSON.stringify({
+        session_id: targetSessionId, incoming_processing: response.is_processing,
+        projected_processing: session.is_processing,
+        local_processing: useChatStore.getState().getRuntime(targetSessionId)?.isProcessing,
+        recovery_pending: recoveryPending, recovering: recoveringExecution,
+        snapshot_matches_turn: snapshotMatchesCurrentTurn, allow_downgrade: allowDowngrade,
+        stale_pause: stalePause, interrupt_settled: interruptSettled,
+      }));
       if (session.session_equipment && typeof session.session_equipment === 'object') {
         restoreSessionEquipment(targetSessionId, session.session_equipment);
       }
@@ -3336,6 +3361,7 @@ function AppContent({
     const contextEpoch = browserClientCapabilities.getEpoch();
     const forceRefresh = forcedHistoryRefreshRef.current.delete(sessionId);
     const recoveryRefresh = recoveryHistoryRefreshRef.current.delete(sessionId);
+    const historyReason = recoveryRefresh ? 'recovery' : forceRefresh ? 'forced' : 'session_open';
     
     if (!forceRefresh && sessionIdsCreatedInThisPageRef.current.has(sessionId)) {
       releasePendingSessionEvents(sessionId);
@@ -3492,16 +3518,25 @@ function AppContent({
             mergeCronRunUserSeed(messages, sessionId, seed).map((message) => ({ ...message, historyBatchSeq: 1 })),
           ),
         );
-        replaceHistoryMessages(
-          sessionId,
-          retainBubblesArrivedDuringHistory(
-            restored,
-            idsAtHistoryStart,
-            useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
-            isTeamSessionLive(sessionId),
-          ),
-          true,
+        const previousMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
+        const replacement = retainBubblesArrivedDuringHistory(
+          restored,
+          idsAtHistoryStart,
+          previousMessages,
+          isTeamSessionLive(sessionId),
         );
+        const replacementIds = new Set(replacement.map((message) => message.id));
+        const removedIds = previousMessages
+          .filter((message) => !replacementIds.has(message.id))
+          .map((message) => message.id);
+        console.info('[Web] history.replaced', JSON.stringify({
+          session_id: sessionId, reason: historyReason,
+          before_count: previousMessages.length, restored_count: restored.length, after_count: replacement.length,
+          removed_count: removedIds.length, removed_ids: removedIds.slice(0, 32),
+          snapshot_id: cursorMeta.snapshotId, has_more: cursorMeta.hasMore,
+          turn_revision: useChatStore.getState().getRuntime(sessionId)?.turnRevision,
+        }));
+        replaceHistoryMessages(sessionId, replacement, true);
         setHistoryPagerMeta(sessionId, {
           nextCursor: cursorMeta.nextCursor,
           hasMore: cursorMeta.hasMore,
@@ -3750,6 +3785,10 @@ function AppContent({
     releasePendingSessionEvents(sessionId);
 
     // 调用历史会话接口
+    console.info('[Web] history.request', JSON.stringify({
+      session_id: sessionId, reason: historyReason, cursor: null, limit: 50,
+      turn_revision: existingRuntime?.turnRevision, recovery_revision: recoveryTurnRevision,
+    }));
     void (async () => {
       try {
         await requestWithClientContextRetry(request, HISTORY_GET_METHOD, {
@@ -4276,6 +4315,7 @@ function AppContent({
       (pendingRuntime?.enabledPlugins ?? []).forEach((id) => sessionStore.addEnabledPlugin(newSid, id));
       (pendingRuntime?.draftDisabledPlugins ?? []).forEach((id) => sessionStore.removeEnabledPlugin(newSid, id));
       (pendingRuntime?.enabledMcps ?? []).forEach((name) => sessionStore.addEnabledMcp(newSid, name));
+      (pendingRuntime?.appliedPresetMcps ?? []).forEach((name) => sessionStore.markPresetMcpApplied(newSid, name));
       if (pendingRuntime?.metadata) sessionStore.setSessionMetadata(newSid, pendingRuntime.metadata);
       if (pendingRuntime?.teamGroupIdentity) {
         sessionStore.setTeamGroupIdentity(newSid, pendingRuntime.teamGroupIdentity);
@@ -4546,6 +4586,7 @@ function AppContent({
         useSessionStore.getState().clearEnabledPlugins(NEW_CONVERSATION_ID);
         const pendingEnabledMcps = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.enabledMcps ?? [];
         pendingEnabledMcps.forEach((name) => useSessionStore.getState().addEnabledMcp(newSid, name));
+        (newRuntime?.appliedPresetMcps ?? []).forEach((name) => useSessionStore.getState().markPresetMcpApplied(newSid, name));
         useSessionStore.getState().clearEnabledMcps(NEW_CONVERSATION_ID);
         const pendingAgentSelection = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID)?.agentSelectionIntent ?? { kind: 'keep' as const };
         useSessionStore.getState().setAgentSelectionIntent(newSid, pendingAgentSelection);
@@ -5068,7 +5109,12 @@ function AppContent({
       const sourceSession = sourceSessionStore.sessions.find((session) => session.session_id === sourceSessionId);
       const sourceRuntime = sourceSessionStore.getRuntime(sourceSessionId);
       const sourceMode = sourceSession?.mode ?? sourceRuntime?.mode ?? mode;
-      const equipmentOverride: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] } = {};
+      const equipmentOverride: {
+        agent_template_name?: string;
+        plugin_names?: string[];
+        mcp?: string[];
+        preset_mcp_applied?: string[];
+      } = {};
       if (sourceRuntime?.agentSelectionIntent.kind === 'select') {
         equipmentOverride.agent_template_name = sourceRuntime.agentSelectionIntent.id;
       } else if (sourceRuntime?.agentSelectionIntent.kind === 'clear') {
@@ -5077,6 +5123,7 @@ function AppContent({
       if (sourceRuntime?.extensionsHydrated) {
         equipmentOverride.plugin_names = sourceRuntime.enabledPlugins;
         equipmentOverride.mcp = sourceRuntime.enabledMcps;
+        equipmentOverride.preset_mcp_applied = sourceRuntime.appliedPresetMcps ?? [];
       }
       const result = await request<{ session_id?: string }>(
         'session.fork',

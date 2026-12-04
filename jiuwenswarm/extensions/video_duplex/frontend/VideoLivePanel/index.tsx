@@ -420,7 +420,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
     const captureVideo = async (video: HTMLVideoElement, sourceId: string): Promise<CapturedFrame | null> => {
       const canvas = canvasRef.current;
-      if (!canvas) return null;
+      if (!canvas || !imageInputEnabledRef.current) return null;
       const frame = await captureVideoFrame(frameEncoder, video, canvas, sourceId, () => cancelled);
       if (!frame) return null;
       return {
@@ -483,8 +483,13 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
    * Windows desktop WebView rejects getDisplayMedia with "Not supported", #5283).
    * With `allowUnsupported` the caller handles that case instead of an error.
    */
+  const imageInputEnabledRef = useRef(true);
   const screenFallbackNoticeRef = useRef(SCREEN_SHARE_UNSUPPORTED_NOTICE);
   const startScreen = async (allowUnsupported = false): Promise<boolean | 'unsupported'> => {
+    if (!imageInputEnabledRef.current) {
+      setError(t('settingsPanel.realtimeModel.imageNotConfigured'));
+      return false;
+    }
     screenFallbackNoticeRef.current = SCREEN_SHARE_UNSUPPORTED_NOTICE;
     if (duplexRef.current?.supportsImageInput === false) {
       rejectImageSharing(t('videoLive.screenCapture.imagePreviouslyRejected'));
@@ -617,6 +622,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           search_session_id: searchSessionRef.current,
         });
         if (mediaGeneration !== mediaGenerationRef.current) return;
+        imageInputEnabledRef.current = config.image_input_enabled !== false;
         if (config.provider === 'qwen_omni') {
           reportRealtimeEvent('qwen_local_asr_disabled', {
             reason: 'using_qwen_native_input_audio_transcription',

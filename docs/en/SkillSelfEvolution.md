@@ -115,7 +115,7 @@ For both a Single Agent and Team Leader, `react.evolution.auto_save` applies the
 - Default permissions or Smart Approval (`auto_save: false`): Validated proposals require user approval before they are written to the experience store.
 - Full Access (`auto_save: true`): Validated proposals bypass user approval and are saved automatically.
 
-A Teammate uses a fixed automatic-saving policy and does not present an approval interaction based on this `auto_save` value. Saved experience is loaded automatically the next time the Skill is used.
+A Teammate can read experiences and save passive experiences from ordinary work automatically. The Team Leader runs the explicit prepare, review, and submit workflow, preserving the target Skill kind. If a Teammate receives an explicit evolution request, it sends the target and intent to the Leader in the same turn. Saved experiences are loaded the next time the Skill is used.
 
 When `auto_save: false`, a Single Agent or Team Leader presents an experience approval entry to the user.
 

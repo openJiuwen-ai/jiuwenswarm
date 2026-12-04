@@ -265,6 +265,8 @@ class RuntimeSupervisor:
     accepts_warming = True
 
     async def get_runtime_snapshot(self, request: AgentRequest) -> dict[str, Any]:
+        logger.info("[Supervisor] snapshot_requested request_id=%s session_id=%s channel_id=%s",
+                    request.request_id, request.session_id, request.channel_id)
         conn = self._conn
         if conn is None or self._validated_conn is not conn:
             return self._recovery_pending("worker_disconnected")
@@ -272,6 +274,8 @@ class RuntimeSupervisor:
             # Do not queue abandoned observer writes behind a slow native write.
             return self._recovery_pending("snapshot_transport_pending")
         query_id = uuid.uuid4().hex
+        logger.info("[Supervisor] snapshot_sending request_id=%s session_id=%s query_id=%s generation=%s",
+                    request.request_id, request.session_id, query_id, self._peer_generation)
         future = asyncio.get_running_loop().create_future()
         self._queries[query_id] = future
         resume = (request.params or {}).get("runtime_resume")
@@ -335,6 +339,8 @@ class RuntimeSupervisor:
                 logger.warning("[Supervisor] runtime snapshot write failed: %s", type(error).__name__)
 
     def _recovery_pending(self, reason: str) -> dict[str, Any]:
+        logger.info("[Supervisor] snapshot_deferred reason=%s worker_instance=%s generation=%s",
+                    reason, self._worker_instance, self._peer_generation)
         return {"recovery_pending": True, "recovery_reason": reason,
                 "retry_after_ms": int(_SNAPSHOT_WAIT_SECONDS * 1000),
                 "worker_instance": self._worker_instance}
@@ -637,6 +643,12 @@ class RuntimeSupervisor:
             )
             return
         worker_id = self._affinity.worker_for(request.session_id)
+        logger.info(
+            "[Supervisor] request_received source=front request_id=%s session_id=%s channel_id=%s "
+            "method=%s worker_id=%s generation=%s",
+            request.request_id, request.session_id, request.channel_id,
+            request.req_method.value if request.req_method else "", worker_id, self._peer_generation,
+        )
         # connect() publishes the transport before hello validates its identity
         # and registers the Worker. Requests must wait for that whole barrier.
         if self._published_ipc(worker_id) is None and not self._fatal:
@@ -661,6 +673,11 @@ class RuntimeSupervisor:
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         request_id = str(request.request_id or "")
         dispatch_id = uuid.uuid4().hex
+        logger.info(
+            "[Supervisor] request_sending request_id=%s session_id=%s dispatch_id=%s worker_id=%s "
+            "worker_instance=%s generation=%s",
+            request_id, request.session_id, dispatch_id, worker_id, self._worker_instance, self._peer_generation,
+        )
         payload = dump_agent_request(request)
         worker = self._stream_worker_identity()
         stream = None
@@ -683,7 +700,14 @@ class RuntimeSupervisor:
                         "payload": payload,
                     }
                 )
-            except (OSError, RuntimeError):
+                logger.info("[Supervisor] request_sent request_id=%s dispatch_id=%s generation=%s",
+                            request_id, dispatch_id, self._peer_generation)
+            except (OSError, RuntimeError) as exc:
+                logger.warning(
+                    "[Supervisor] request_send_uncertain request_id=%s dispatch_id=%s "
+                    "generation=%s recovery=%s error_type=%s",
+                    request_id, dispatch_id, self._peer_generation, stream is not None, type(exc).__name__,
+                )
                 if stream is None:
                     raise
                 # A failed send cannot establish whether the Worker accepted
@@ -691,8 +715,14 @@ class RuntimeSupervisor:
                 self._begin_stream_recovery(dispatch_id, stream)
                 await self._close_failed_connection(conn)
             if not request_id:
+                logger.warning("[Supervisor] request_wait_skipped reason=empty_request_id dispatch_id=%s session_id=%s",
+                               dispatch_id, request.session_id)
                 return
             result = await future
+        except asyncio.CancelledError:
+            logger.info("[Supervisor] request_wait_cancelled request_id=%s dispatch_id=%s session_id=%s",
+                        request_id, dispatch_id, request.session_id)
+            raise
         except Exception as exc:  # noqa: BLE001
             await self._emit_error(
                 ws, request, send_lock, f"runtime worker closed: {exc}", history_revision=history_revision,
@@ -1140,6 +1170,13 @@ class RuntimeSupervisor:
                             try:
                                 await retire_worker(conn, hello, self._socket_path,
                                     deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT, allow_legacy=True)
+                            except WorkerShutdownIncomplete as exc:
+                                # Exit and lease release were confirmed. Preserve the
+                                # persistence warning while replacing the stale build.
+                                logger.warning(
+                                    "[Supervisor] resident Worker retired without complete persistence; "
+                                    "starting replacement: %s", exc,
+                                )
                             except Exception:
                                 self._fatal = True
                                 self._fatal_reason = "resident Worker replacement failed"
@@ -1381,6 +1418,10 @@ class RuntimeSupervisor:
 
     def _begin_stream_recovery(self, dispatch_id: str, stream: _InflightStream) -> None:
         if stream.recovery is None:
+            logger.info(
+                "[Supervisor] recovery_started dispatch_id=%s worker=%s after=%s timeout=%s",
+                dispatch_id, stream.worker, stream.after, _INFLIGHT_RECOVERY_TIMEOUT,
+            )
             stream.recovery = asyncio.create_task(
                 self._expire_stream_recovery(dispatch_id, stream), name="runtime-stream-recovery",
             )
@@ -1416,6 +1457,10 @@ class RuntimeSupervisor:
                 continue
             query_id = uuid.uuid4().hex
             self._stream_queries[query_id] = dispatch_id
+            logger.info(
+                "[Supervisor] resubscribe dispatch_id=%s query_id=%s worker=%s after=%s",
+                dispatch_id, query_id, stream.worker, stream.after,
+            )
             await conn.send({"kind": KIND_SUBSCRIBE, "generation": self._peer_generation,
                              "query_id": query_id, "dispatch_id": dispatch_id,
                              "payload": stream.payload, "subscribe": True, "after": stream.after,
@@ -1465,6 +1510,12 @@ class RuntimeSupervisor:
             while not self._stopping and self._generation == generation:
                 message = await conn.recv()
                 if generation != self._generation or conn is not self._conn:
+                    logger.info(
+                        "[Supervisor] ipc_filtered reason=connection_replaced "
+                        "kind=%s request_id=%s dispatch_id=%s generation=%s current=%s",
+                        message.get("kind"), message.get("request_id"), message.get("dispatch_id"),
+                        generation, self._generation,
+                    )
                     return
                 received_at = getattr(conn, "last_received_at", 0.0) or time.monotonic()
                 self._last_rx = max(self._last_rx, received_at)
@@ -1504,8 +1555,19 @@ class RuntimeSupervisor:
         finally:
             writer.cancel()
             await asyncio.gather(writer, return_exceptions=True)
+            if not queue.empty():
+                logger.warning(
+                    "[Supervisor] forward_queue_discarded reason=ipc_session_ended "
+                    "generation=%s count=%s bytes=%s",
+                    generation, queue.qsize(), self._forward_bytes,
+                )
             while not queue.empty():
                 message, _route = queue.get_nowait()
+                logger.debug(
+                    "[Supervisor] wire_discarded reason=ipc_session_ended "
+                    "request_id=%s dispatch_id=%s sequence=%s",
+                    message.get("request_id"), message.get("dispatch_id"), message.get("sequence"),
+                )
                 self._forward_bytes -= int(message.get("_queue_bytes") or 0)
                 queue.task_done()
                 await self._ack_delivery(message, False)
@@ -1517,12 +1579,21 @@ class RuntimeSupervisor:
             message, route = await queue.get()
             try:
                 if self._stopping or self._generation != generation:
+                    logger.info(
+                        "[Supervisor] wire_filtered reason=forwarder_stopped "
+                        "request_id=%s dispatch_id=%s generation=%s current=%s",
+                        message.get("request_id"), message.get("dispatch_id"), generation, self._generation,
+                    )
                     return
                 if message.get("kind") == KIND_REQUEST_DONE:
                     self._finish_request(message)
                 elif route is not None and self._route_is_current(message, route):
                     await self._forward_wire(message, route=route)
                 else:
+                    logger.info(
+                        "[Supervisor] wire_filtered reason=route_replaced request_id=%s dispatch_id=%s sequence=%s",
+                        message.get("request_id"), message.get("dispatch_id"), message.get("sequence"),
+                    )
                     await self._ack_delivery(message, False)
             finally:
                 self._forward_bytes -= int(message.get("_queue_bytes") or 0)
@@ -1692,8 +1763,20 @@ class RuntimeSupervisor:
             return
         if kind == KIND_SNAPSHOT:
             if not self._accepts_peer_generation(message):
+                logger.info(
+                    "[Supervisor] snapshot_ignored query_id=%s reason=stale_generation generation=%s current=%s",
+                    message.get("query_id"), message.get("generation"), self._peer_generation,
+                )
                 return
             query_id = str(message.get("query_id") or "")
+            snapshot = message.get("payload") or {}
+            logger.info(
+                "[Supervisor] snapshot_received query_id=%s generation=%s worker_instance=%s "
+                "is_processing=%s cursor=%s history_required=%s recovery_error=%s waiter_present=%s",
+                query_id, message.get("generation"), snapshot.get("worker_instance"),
+                snapshot.get("is_processing"), snapshot.get("cursor"), snapshot.get("history_required"),
+                bool(snapshot.get("recovery_error")), query_id in self._queries or query_id in self._stream_queries,
+            )
             dispatch_id = self._stream_queries.pop(query_id, None)
             if dispatch_id is not None:
                 stream = self._streams.get(dispatch_id)
@@ -1729,10 +1812,14 @@ class RuntimeSupervisor:
     def _wire_route(self, message: dict[str, Any]) -> _GatewayRoute | None:
         payload = message.get("payload")
         if not isinstance(payload, dict):
+            logger.warning("[Supervisor] wire_filtered reason=invalid_payload request_id=%s dispatch_id=%s",
+                           message.get("request_id"), message.get("dispatch_id"))
             return None
         request_id = str(message.get("request_id") or payload.get("request_id") or "")
         route_key = str(message.get("dispatch_id") or request_id)
         if route_key in self._retired_streams:
+            logger.debug("[Supervisor] wire_filtered reason=retired_stream request_id=%s dispatch_id=%s sequence=%s",
+                         request_id, route_key, message.get("sequence"))
             return None
         route = self._routes.get(route_key)
         if route is not None:
@@ -1769,6 +1856,11 @@ class RuntimeSupervisor:
         stream = self._streams.get(route_key)
         sequence = message.get("sequence")
         if stream is not None and type(sequence) is int and sequence <= stream.after:
+            logger.debug(
+                "[Supervisor] wire_filtered reason=duplicate_sequence "
+                "request_id=%s dispatch_id=%s sequence=%s after=%s",
+                request_id, route_key, sequence, stream.after,
+            )
             await self._ack_delivery(message, True)
             return
         self._forward_started = time.monotonic()
@@ -1777,6 +1869,18 @@ class RuntimeSupervisor:
         try:
             async with asyncio.timeout(_FORWARD_TIMEOUT):
                 delivered = await self._forwarder.send(payload, ws=ws, send_lock=send_lock)
+                if delivered is not True:
+                    logger.warning(
+                        "[Supervisor] wire_not_delivered request_id=%s dispatch_id=%s sequence=%s "
+                        "reason=sender_returned_false",
+                        request_id, route_key, sequence,
+                    )
+                elif (
+                    not (payload.get("is_stream") or payload.get("is_complete") is not None)
+                    or payload.get("is_complete") is True
+                ):
+                    logger.info("[Supervisor] wire_delivered request_id=%s dispatch_id=%s sequence=%s generation=%s",
+                                request_id, route_key, sequence, message.get("generation"))
                 if delivered is True and stream is not None and type(sequence) is int:
                     stream.after = max(stream.after, sequence)
         except asyncio.TimeoutError:
@@ -1803,13 +1907,30 @@ class RuntimeSupervisor:
             await self._ack_delivery(message, delivered is True)
 
     async def _ack_delivery(self, message: dict[str, Any], delivered: bool) -> None:
+        if not delivered:
+            logger.warning(
+                "[Supervisor] delivery_rejected request_id=%s dispatch_id=%s wire_id=%s "
+                "generation=%s sequence=%s",
+                message.get("request_id"), message.get("dispatch_id"), message.get("wire_id"),
+                message.get("generation"), message.get("sequence"),
+            )
         if not message.get("wire_id") or self._conn is None:
+            if message.get("wire_id"):
+                logger.warning(
+                    "[Supervisor] delivery_ack_not_sent reason=no_ipc "
+                    "wire_id=%s dispatch_id=%s delivered=%s",
+                    message.get("wire_id"), message.get("dispatch_id"), delivered,
+                )
             return
         try:
             await self._conn.send({"kind": KIND_DELIVERY_ACK, "wire_id": message["wire_id"],
                                    "generation": message.get("generation"), "delivered": delivered})
         except (OSError, RuntimeError):
-            logger.info("[Supervisor] delivery acknowledgement lost on IPC detach")
+            logger.warning(
+                "[Supervisor] delivery_ack_not_sent reason=ipc_detached "
+                "wire_id=%s dispatch_id=%s delivered=%s",
+                message.get("wire_id"), message.get("dispatch_id"), delivered,
+            )
 
     def _accepts_peer_generation(self, message: dict[str, Any]) -> bool:
         raw = message.get("generation")
@@ -1836,6 +1957,12 @@ class RuntimeSupervisor:
 
     def _finish_request(self, message: dict[str, Any]) -> None:
         dispatch_id = str(message.get("dispatch_id") or message.get("request_id") or "")
+        logger.info(
+            "[Supervisor] completed dispatch_id=%s request_id=%s generation=%s "
+            "ok=%s delivered_to_gateway=%s code=%s waiter_present=%s",
+            dispatch_id, message.get("request_id"), message.get("generation"), message.get("ok"),
+            message.get("delivered"), message.get("code"), dispatch_id in self._pending,
+        )
         future = self._pending.get(dispatch_id)
         # Legacy stubs may omit dispatch_id; only an unambiguous pending route
         # may consume their completion.
@@ -1845,6 +1972,9 @@ class RuntimeSupervisor:
             if not message.get("ok", False) and dispatch_id in self._streams:
                 self._retire_stream(dispatch_id)
             future.set_result(message)
+        else:
+            logger.info("[Supervisor] completion_ignored reason=no_pending_waiter dispatch_id=%s request_id=%s",
+                        dispatch_id, message.get("request_id"))
 
     def _notify_models_when_ready(self) -> None:
         """Invalidate model reads once per ready IPC generation and Gateway."""
@@ -2206,6 +2336,8 @@ class RuntimeSupervisor:
         persist_worker_error: bool = True,
         history_revision: int | None = 0,
     ) -> None:
+        logger.warning("[Supervisor] request_rejected request_id=%s session_id=%s channel_id=%s code=%s",
+                       request.request_id, request.session_id, request.channel_id, code)
         failure_task = None
         failure_identity = {}
         if persist_worker_error and history_revision is not None and self._should_persist_worker_error(request, code):
@@ -2235,6 +2367,9 @@ class RuntimeSupervisor:
             if self._forwarder is not None:
                 async with asyncio.timeout(_FORWARD_TIMEOUT):
                     await self._forwarder.send(wire, ws=ws, send_lock=send_lock)
+            else:
+                logger.warning("[Supervisor] rejection_not_sent reason=no_forwarder request_id=%s code=%s",
+                               request.request_id, code)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "[Supervisor] Gateway error delivery failed; request_id=%s error=%s",

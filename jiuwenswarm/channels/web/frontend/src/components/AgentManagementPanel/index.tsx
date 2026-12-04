@@ -57,6 +57,7 @@ import { agentAccessDeniedCopyKey } from '../../features/agentManagement/accessD
 import { clearAgentGroupUnavailable } from '../../features/agentManagement/agentGroupAvailability';
 import { assetIssueKeyForKind, importAssetFromPath } from '../../features/assetTransfer';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
+import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import { findDefaultDefinitionFile } from './DefinitionFilePreview';
 import './agentManagement.css';
 import { equipmentListFilter } from '../../features/equipmentMarketplace';
@@ -959,7 +960,7 @@ export function AgentManagementPanel({
 
   const handleInstall = async (
     id: string,
-    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; onError?: (message: string) => void } = {},
+    options: { includeTeamCompatibility?: boolean; suppressInlineError?: boolean; suppressSuccessToast?: boolean; onError?: (message: string) => void } = {},
   ): Promise<InstallOutcome> => {
     markBusy(id);
     setActionNotice(null);
@@ -977,6 +978,13 @@ export function AgentManagementPanel({
         await loadCatalog({ includeTeamCompatibility: true });
       } else {
         await refreshAfterAction(id);
+      }
+      // 安装成功反馈：右上角浅绿底成功 toast（与创建/删除成功提示同一风格）。
+      // 创建/导入流程传入 suppressSuccessToast，避免与「已创建/已导入」提示重复；
+      // failed/uncertain 走错误反馈，queued 为挂起状态，均不弹成功提示。
+      if (!options.suppressSuccessToast) {
+        const installedAgent = catalogRef.current.find(item => item.id === id);
+        showActionSuccess(t('agentManagement.states.installSuccess', { name: installedAgent?.displayName ?? id }));
       }
       return 'installed';
     } catch (error) {
@@ -1207,6 +1215,17 @@ export function AgentManagementPanel({
     let installOutcome: InstallOutcome | undefined;
     try {
       if (editingId) {
+        // 历史兼容：已创建的超长自定义领域标签在展示与数据中继续保留，
+        // 但再次编辑保存时必须满足长度限制（需缩短或删除超长标签）；
+        // 新建表单的标签已由 AgentTagPicker 输入框 maxLength 限制
+        const overlongTags = draft.customTags.filter(tag => tag.length > AGENT_CUSTOM_TAG_MAX_LENGTH);
+        if (overlongTags.length > 0) {
+          setCreateError(t('agentManagement.form.customTagTooLong', {
+            tags: overlongTags.join('、'),
+            max: AGENT_CUSTOM_TAG_MAX_LENGTH,
+          }));
+          return;
+        }
         await client.updateAgent({ ...draft, id: editingId });
       } else {
         const existingAgents = await client.listCatalog({ filter: 'mine' });
@@ -1217,7 +1236,7 @@ export function AgentManagementPanel({
         }
         const id = draft.id || deriveAgentId(draft.name);
         await client.createAgent({ ...draft, id });
-        installOutcome = await handleInstall(id);
+        installOutcome = await handleInstall(id, { suppressSuccessToast: true });
       }
       await loadCatalog();
       setEditingId(null);
@@ -1344,6 +1363,7 @@ export function AgentManagementPanel({
       } else {
         const outcome = await handleInstall(result.id, {
           suppressInlineError: true,
+          suppressSuccessToast: true,
           onError: (message) => { installErrorMessage = message; },
         });
         installFailed = outcome === 'failed';
@@ -1375,7 +1395,7 @@ export function AgentManagementPanel({
         setUploadError(null);
         setGroupUploadDialogOpen(false);
         setView('mine');
-        showActionNotice(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
+        showActionSuccess(t(kind === 'group' ? 'agentManagement.group.states.uploadSuccess' : 'agentManagement.states.uploadSuccess', { id: result.id }));
       }
     } catch (error) {
       // Import failures carrying an ASSET_* contract code map to precise i18n

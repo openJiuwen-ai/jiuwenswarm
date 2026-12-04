@@ -370,6 +370,31 @@ def validate_file_download_token(
     )
 
 
+# Download responses must not inherit host-specific MIME mappings: on Windows
+# mimetypes.guess_type() reads the registry, where browsers commonly register
+# .zip as the legacy application/x-zip-compressed, while clients whitelist the
+# canonical type. Pin the formats whose wire type must stay stable.
+_CANONICAL_DOWNLOAD_MIME_TYPES = {
+    ".zip": "application/zip",
+}
+
+
+def guess_download_mime_type(file_name: str) -> str:
+    """Return the declared MIME type for a downloaded file name.
+
+    Formats pinned in ``_CANONICAL_DOWNLOAD_MIME_TYPES`` ignore the platform
+    table; everything else falls back to ``mimetypes.guess_type``.
+    """
+    name = str(file_name or "")
+    canonical = _CANONICAL_DOWNLOAD_MIME_TYPES.get(Path(name).suffix.lower())
+    if canonical:
+        return canonical
+
+    import mimetypes
+
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 def build_file_download_info(
     file_path: str,
     file_name: str,
@@ -392,17 +417,12 @@ def build_file_download_info(
     download_url = WebFileDownloadManager.get_instance().generate_download_url(token, user_id)
 
     file_size = 0
-    mime_type = "application/octet-stream"
     try:
         file_size = os.path.getsize(file_path)
     except OSError:
         pass
 
-    import mimetypes
-
-    guessed_type, _ = mimetypes.guess_type(file_name)
-    if guessed_type:
-        mime_type = guessed_type
+    mime_type = guess_download_mime_type(file_name)
 
     return {
         "name": file_name,
@@ -427,13 +447,7 @@ def build_verified_asset_download_info(
         file_name=file_name,
         session_id=session_id,
     )
-    mime_type = "application/octet-stream"
-
-    import mimetypes
-
-    guessed_type, _ = mimetypes.guess_type(file_name)
-    if guessed_type:
-        mime_type = guessed_type
+    mime_type = guess_download_mime_type(file_name)
 
     return {
         "name": Path(file_name).name,

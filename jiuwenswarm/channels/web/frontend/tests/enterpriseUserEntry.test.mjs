@@ -38,7 +38,7 @@ await build({
   outfile: 'node_modules/.cache/enterprise/userEntry.mjs',
 });
 const { EnterpriseEntry, useEnterpriseContext } = await import('../node_modules/.cache/enterprise/userEntry.mjs');
-const context = { user_id: 'u', group_id: 'g', bot_id: 'b', jiuwenclaw_id: 'cluster' };
+const context = { user_id: 'u', group_id: 'g', bot_id: 'b', cluster_id: 'cluster' };
 
 async function render(backend, run, enterprise = true, simulate = false, pathname = '/chat/new') {
   const dom = new JSDOM('<div id="root"></div>', { url: `http://localhost${appBase}${pathname}?user_id=forged` });
@@ -105,7 +105,7 @@ test('raw Identity user and Manager context win over query; initial active clust
     assert.equal(value.selected.user_id, 'u');
     const active = calls.find(([url]) => url.endsWith('/active-cluster'));
     assert.equal(active[1].method, 'POST');
-    assert.deepEqual(JSON.parse(active[1].body), { jiuwenclaw_id: 'cluster' });
+    assert.deepEqual(JSON.parse(active[1].body), { cluster_id: 'cluster' });
     assert.match(window.location.search, /user_id=u/);
   });
 });
@@ -142,7 +142,7 @@ test('only the reserved organization name follows the interface language', async
 
 for (const pathname of ['/chat/existing-session', '/chat/new']) {
   test(`Agent switch from ${pathname} opens a new conversation with the target identity`, async () => {
-    const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', jiuwenclaw_id: 'cluster2' };
+    const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', cluster_id: 'cluster2' };
     await render((url) => url.endsWith('/agent-contexts')
       ? [200, { code: 200, data: { contexts: [context, target] } }]
       : success(url), async (calls, getContext, navigations) => {
@@ -155,16 +155,16 @@ for (const pathname of ['/chat/existing-session', '/chat/new']) {
       for (const [key, value] of Object.entries(target)) assert.equal(destination.searchParams.get(key), value);
       assert.equal(destination.searchParams.get('debug_context'), null);
       const active = calls.filter(([url]) => url.endsWith('/active-cluster')).at(-1);
-      assert.deepEqual(JSON.parse(active[1].body), { jiuwenclaw_id: 'cluster2' });
+      assert.deepEqual(JSON.parse(active[1].body), { cluster_id: 'cluster2' });
     }, true, false, pathname);
   });
 }
 
 test('failed Agent switch preserves the current conversation and exposes the error', async () => {
-  const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', jiuwenclaw_id: 'cluster2' };
+  const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', cluster_id: 'cluster2' };
   await render((url, init) => {
     if (url.endsWith('/agent-contexts')) return [200, { code: 200, data: { contexts: [context, target] } }];
-    if (url.endsWith('/active-cluster') && JSON.parse(init.body).jiuwenclaw_id === 'cluster2') return [503, {}];
+    if (url.endsWith('/active-cluster') && JSON.parse(init.body).cluster_id === 'cluster2') return [503, {}];
     return success(url);
   }, async (_calls, getContext, navigations) => {
     await act(async () => {

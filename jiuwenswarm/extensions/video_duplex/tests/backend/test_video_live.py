@@ -36,6 +36,7 @@ def _isolate_video_mode_environment(monkeypatch) -> None:
     for name in (
         "VIDEO_DUPLEX_ENABLED",
         "VIDEO_REALTIME_PROVIDER",
+        "VIDEO_REALTIME_MODEL_ID",
         "VOICE_PROTOCOL",
         "VOICE_ASR_ENDPOINT",
         "VOICE_TTS_ENDPOINT",
@@ -395,6 +396,7 @@ async def test_video_config_selects_qwen_gateway_without_reference_audio(
         "voice": "Ethan",
         "tools": video_live.qwen_omni_tools(queue_manager=True),
         "reply_language": "match",
+        "image_input_enabled": True,
     }
 
 
@@ -1694,3 +1696,80 @@ def test_pending_result_remains_pending_in_native_receipt():
                                    "error": "Awaiting approval"})
     assert progress["tool_success"] is True
     assert progress["tool_payload"]["status"] == "pending"
+
+
+@pytest.mark.parametrize("provider", ["qwen_omni", "doubao"])
+def test_catalogue_selection_uses_latest_connection_without_copying_secrets(monkeypatch, tmp_path, provider):
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+    model = {"purpose": "realtime", "connection": {
+        "provider": provider, "api_base": "wss://example.com/realtime",
+        "model_name": "model-v1", "api_key": "catalogue-secret", "voice": "voice-v1",
+    }}
+    monkeypatch.setattr(MultimodalStore, "read", lambda self, model_id: {"model": model})
+    env_file = tmp_path / ".env"
+    monkeypatch.setattr(settings, "_active_env_file", lambda: env_file)
+    settings.update_settings({"realtime_model_id": "mm_test"})
+    assert "catalogue-secret" not in env_file.read_text(encoding="utf-8")
+    assert settings.realtime_provider() == provider
+    model["connection"]["model_name"] = "model-v2"
+    payload = settings.settings_payload(enabled=True)
+    prefix = "doubao" if provider == "doubao" else "qwen_omni"
+    assert payload["values"][prefix + "_model"] == "model-v2"
+    assert payload["values"][prefix + "_api_key"] == ""
+
+
+def test_deleted_selection_can_be_replaced_from_settings(monkeypatch, tmp_path):
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+
+    def read(self, model_id):
+        if model_id == "mm_deleted":
+            raise MultimodalError("MM_MODEL_NOT_FOUND")
+        return {"model": {"purpose": "realtime", "connection": {
+            "provider": "qwen_omni", "api_base": "wss://example.com", "model_name": "new", "api_key": "key",
+        }}}
+    monkeypatch.setattr(MultimodalStore, "read", read)
+    monkeypatch.setattr(settings, "_active_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setenv("VIDEO_REALTIME_MODEL_ID", "mm_deleted")
+    assert settings.settings_payload(enabled=False)["values"]["realtime_model_id"] == "mm_deleted"
+    with pytest.raises(MultimodalError):
+        settings.realtime_provider()
+    settings.update_settings({"realtime_model_id": "mm_replacement"})
+    assert settings.realtime_provider() == "qwen_omni"
+
+
+@pytest.mark.parametrize("capabilities,expected", [
+    ([], True), (["realtime"], False), (["realtime", "realtime_vision"], True),
+])
+def test_selected_realtime_image_capability_is_respected(monkeypatch, capabilities, expected):
+    monkeypatch.setenv("VIDEO_REALTIME_MODEL_ID", "mm_test")
+    monkeypatch.setattr(settings, "_selected_model", lambda _: {"capabilities": capabilities})
+    assert settings.image_input_enabled() is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["realtime_provider", "image_input_enabled"])
+@pytest.mark.parametrize("error", [ValueError("invalid realtime model"), KeyError("model_name")])
+async def test_video_config_returns_structured_error_for_invalid_catalogue_connection(monkeypatch, stage, error):
+    channel = _video_channel()
+    monkeypatch.setattr(settings, "realtime_provider", lambda: "qwen_omni")
+
+    def fail():
+        raise error
+    monkeypatch.setattr(settings, stage, fail)
+    await channel.handlers["video.realtime.config"](object(), "bad-config", {}, "web-session")
+    response = channel.responses[-1][1]
+    assert response["ok"] is False
+    assert response["code"] == "VIDEO_CONFIG_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_video_config_returns_structured_error_when_selected_model_is_deleted(monkeypatch):
+    from jiuwenswarm.common.multimodal_models import MultimodalError
+    channel = _video_channel()
+
+    def deleted():
+        raise MultimodalError("MM_MODEL_NOT_FOUND")
+    monkeypatch.setattr(settings, "realtime_provider", deleted)
+    await channel.handlers["video.realtime.config"](object(), "deleted-config", {}, "web-session")
+    assert channel.responses[-1][1]["code"] == "VIDEO_CONFIG_ERROR"

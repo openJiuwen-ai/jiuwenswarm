@@ -919,6 +919,14 @@ export class WebHttpClient {
       if (assembled.jsonBody) {
         headers['Content-Type'] = 'application/json';
       }
+      if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+        console.info('[WebHttpClient] request.sent', JSON.stringify({
+          transport: 'http', session_id: chatSessionId, request_id: requestId, method,
+          cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+          target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+          intent: params?.intent,
+        }));
+      }
       const response = await this.authenticatedFetch(appendQuery(assembled.url, assembled.query), {
         method: assembled.verb,
         headers,

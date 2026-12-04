@@ -106,6 +106,8 @@ async def test_original_team_automatically_continues_after_worker_replacement(
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([
         str(bootstrap), str(Path(__file__).parent / "fixtures"), str(Path(__file__).resolve().parents[3]),
     ]))
+    # This fixture restores a local SQLite checkpoint in both worker processes.
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
     monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(data))
     monkeypatch.setattr(paths, "_workspace_base_dir", data)
     monkeypatch.setattr(paths, "_initialized", False)
@@ -144,7 +146,11 @@ async def test_original_team_automatically_continues_after_worker_replacement(
 
     try:
         await asyncio.wait_for(supervisor.run_until_ipc_ready(), 45)
-        assert await readiness.wait_agent_ready(90)
+        if not await readiness.wait_agent_ready(90):
+            logs = (tmp_path / "worker-logs").glob("*.stderr.log")
+            latest = max(logs, key=lambda path: path.stat().st_mtime_ns, default=None)
+            detail = latest.read_text(encoding="utf-8", errors="replace")[-4000:] if latest else ""
+            pytest.fail(f"Worker failed to become ready: {readiness.snapshot()}\n{detail}", pytrace=False)
         old_pid = supervisor.worker_pid
         assert old_pid is not None
         request = AgentRequest(request_id="only-user-request", channel_id="web", session_id="original",

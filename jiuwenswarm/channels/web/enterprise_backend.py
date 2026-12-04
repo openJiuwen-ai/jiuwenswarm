@@ -28,7 +28,7 @@ from websockets.legacy.client import connect as connect_ws
 
 from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User
 
-_CLUSTER_COOKIE = "jiuwenclaw_id"
+_CLUSTER_COOKIE = "cluster_id"
 _CONTEXT = "/api/v1/user-console"
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _HOP_HEADERS = {
@@ -91,7 +91,7 @@ class Settings:
 
 
 class ActiveCluster(BaseModel):
-    jiuwenclaw_id: str = Field(min_length=1, max_length=64)
+    cluster_id: str = Field(min_length=1, max_length=64)
 
 
 class _ProxyCookiePolicy(DefaultCookiePolicy):
@@ -268,13 +268,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @console.post("/active-cluster")
     async def active_cluster(body: ActiveCluster, request: Request, response: Response):
         user = await current_user(request)
-        jid = body.jiuwenclaw_id.strip()
+        jid = body.cluster_id.strip()
         if not jid:
             raise HTTPException(422, "instance required")
         await resolve(request, user, jid=jid)
-        response.set_cookie(_CLUSTER_COOKIE, jid, httponly=True, samesite="lax",
-                            max_age=30 * 24 * 60 * 60)
-        return {"code": 200, "message": "success", "data": {"jiuwenclaw_id": jid}}
+        cookie_kwargs = dict(
+            httponly=True, samesite="lax", max_age=30 * 24 * 60 * 60
+        )
+        response.set_cookie(_CLUSTER_COOKIE, jid, **cookie_kwargs)
+        return {"code": 200, "message": "success", "data": {"cluster_id": jid}}
 
     @console.delete("/active-cluster")
     async def clear_cluster(response: Response):

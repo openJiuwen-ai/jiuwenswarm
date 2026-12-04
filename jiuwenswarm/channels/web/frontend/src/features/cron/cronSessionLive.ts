@@ -19,8 +19,9 @@
  * 重复上屏会多出一条错误气泡。
  *
  * 前台停订只能认「第一次见到的终态」：回放旧终态若也 abort，同一会话紧接着的
- * 新 run 会彻底收不到帧。后台仍可用回放终态确认收尾。停订后若会话再次进入
- * processing，由 App 重建订阅。
+ * 新 run 会彻底收不到帧。后台仍可用回放终态确认收尾。下一趟定时任务是新
+ * 会话号，由 App 的 sessionId / lastRunSessionId 变化订新的 /live；不要靠
+ * isProcessing 闪灯重建，中间段 chat.final 会误拆还在说的连接。
  */
 import { isEnterprise } from '../../edition';
 import { consumeSseBuffer, sseFrameToWsEvent } from '../../services/webHttpClient';
@@ -296,24 +297,15 @@ export function watchCronExecutionSession(
               }
             }
             const runtime = useChatStore.getState().getRuntime(sessionId);
-            // A restored timeline already contains the initial backlog. New
-            // frames and unseen reconnect frames must still reach the renderer.
+            // 第一次订上时的回放：历史里已有的正文不要再画一遍。
+            // 不要按 request_id 把「已定稿的一小段」当成整轮结束——工具边界的
+            // chat.final 会把气泡标成写完，同一 request 后半段的直播 delta
+            // 还会被丢掉，页面就停在半句话上（刷新才完整）。
+            // 去重靠 live_seq、正文已展示的 final，以及下面的首次回放过滤。
             const replayingInitialBacklog = event.payload.live_replay === true
               && Boolean(runtime?.historyPagerMeta) && !resuming;
-            // Only frames that identify themselves with the completed reply's
-            // request (or output phase) are treated as duplicates; untagged
-            // frames are new output and must pass.
-            const requestKey = event.payload.request_id || event.payload.output_phase_id || "";
-            const hasCompletedReply = Boolean(requestKey) && Boolean(runtime?.historyPagerMeta)
-              && Boolean(runtime?.messages.some((message) =>
-                message.role === 'assistant' && !message.isStreaming && !message.toolCall && !message.toolResult
-                && Boolean(message.content.trim())
-                && (event.payload.request_id
-                  ? message.outputOrder?.requestId === event.payload.request_id
-                  : message.outputPhaseId === event.payload.output_phase_id),
-              ));
-            if (replayingInitialBacklog || hasCompletedReply) {
-              if (event.event === 'chat.final' && replayingInitialBacklog) {
+            if (replayingInitialBacklog) {
+              if (event.event === 'chat.final') {
                 const content = normalizeFinalContent(event.payload).trim();
                 if (content && runtime?.messages.some(message =>
                   message.role === 'assistant' && message.content.trim() === content,

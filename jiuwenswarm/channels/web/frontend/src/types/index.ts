@@ -85,6 +85,7 @@ export interface Session {
     agent_template_name?: string;
     plugin_names?: string[];
     mcp?: string[];
+    preset_mcp_applied?: string[];
   };
 }
 

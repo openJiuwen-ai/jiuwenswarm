@@ -245,6 +245,11 @@ def _decode_bytes_auto(raw_data: bytes, errors: str = "strict") -> tuple[str, st
     both paths get identical encoding behaviour.  ``errors`` is forwarded to
     ``bytes.decode``; tail reads pass ``"replace"`` because the window may
     start mid-character even after line alignment.
+
+    When detection and every CJK fallback fail, this raises ``OSError``;
+    the file-content handler classifies it as HTTP 500 (content
+    undecodable), distinct from explicit ``encoding`` failures which
+    surface as HTTP 400 ``invalid_encoding``.
     """
     import charset_normalizer
 
@@ -261,7 +266,7 @@ def _decode_bytes_auto(raw_data: bytes, errors: str = "strict") -> tuple[str, st
                 return raw_data.decode(try_encoding, errors), try_encoding
             except (UnicodeDecodeError, LookupError):
                 continue
-    raise OSError("Unable to decode file with any known encoding") from decode_exc
+        raise OSError("Unable to decode file with any known encoding") from decode_exc
 
 
 _TEXTUAL_MIME_TYPES = frozenset(
@@ -2691,7 +2696,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             file_name = os.path.basename(str(download_name or "").replace("\\", "/"))
             if not file_name:
                 file_name = os.path.basename(file_path)
-            mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+            from jiuwenswarm.common.file_download_token import (
+                guess_download_mime_type,
+            )
+
+            mime_type = guess_download_mime_type(file_name)
             # Only an inline document can run script in this origin; attachments
             # are downloaded, so they keep ``nosniff`` alone.
             secured_mime = (

@@ -71,7 +71,10 @@ const agentEditorSource = readFileSync(
   new URL('../src/components/AgentManagementPanel/AgentEditor.tsx', import.meta.url),
   'utf8',
 );
-
+const agentTagPickerSource = readFileSync(
+  new URL('../src/components/AgentManagementPanel/AgentTagPicker.tsx', import.meta.url),
+  'utf8',
+);
 const pageCardSource = readFileSync(new URL('../src/components/ui/PageCard/PageCard.tsx', import.meta.url), 'utf8');
 const pickerDrawerSource = readFileSync(
   new URL('../src/components/ui/PickerDrawer/PickerDrawer.tsx', import.meta.url),
@@ -693,7 +696,7 @@ test('group card actions keep uninstall in the detail page and install created g
     panelSource,
     /importAssetFromPath\(path, kind === 'group' \? 'agent_group' : 'agent_template'\)[\s\S]*groupClient\.installGroup\(result\.id\)/,
   );
-  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id\)/);
+  assert.match(panelSource, /client\.createAgent\([\s\S]*handleInstall\(id, \{ suppressSuccessToast: true \}\)/);
   assert.match(
     panelSource,
     /importAssetFromPath\(path, kind === 'group'[\s\S]*handleInstall\(result\.id, \{\s*suppressInlineError: true,/,
@@ -706,6 +709,26 @@ test('group card actions keep uninstall in the detail page and install created g
     panelSource,
     /const issueKey = assetIssueKeyForKind\(error, kind\);[\s\S]*formatActionError\(error, t\(kind === 'group'/,
   );
+});
+
+test('install success surfaces a top-right global toast and create/import do not double-toast (#7788)', () => {
+  // The installed branch surfaces the shared top-right success toast with the
+  // user-facing display name, using the same light-green surface.
+  assert.match(
+    panelSource,
+    /if \(!options\.suppressSuccessToast\) \{\s*const installedAgent = catalogRef\.current\.find\(item => item\.id === id\);\s*showActionSuccess\(t\('agentManagement\.states\.installSuccess', \{ name: installedAgent\?\.displayName \?\? id \}\)\);/,
+  );
+  // Create and import flows suppress the install toast to avoid double feedback.
+  assert.match(panelSource, /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/);
+  assert.match(panelSource, /suppressInlineError: true,\s*suppressSuccessToast: true,/);
+  // Direct install entry points (card onInstall and detail onInstallAgent) do
+  // not suppress, so they surface the toast.
+  assert.match(panelSource, /onInstall=\{handleInstall\}/);
+  assert.match(panelSource, /onInstallAgent=\{\(id\) => \{ void handleInstall\(id, \{ includeTeamCompatibility: true \}\); \}\}/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.installSuccess, /\{\{name\}\}/);
+  }
 });
 
 test('delete expert success surfaces a top-right global toast (#7061)', () => {
@@ -753,7 +776,7 @@ test('manual expert create success surfaces a top-right global toast (#7061)', (
   // instead of a greedy span across the whole try block.
   assert.match(
     panelSource,
-    /installOutcome = await handleInstall\(id\);/,
+    /installOutcome = await handleInstall\(id, \{ suppressSuccessToast: true \}\);/,
   );
   assert.match(
     panelSource,
@@ -764,6 +787,34 @@ test('manual expert create success surfaces a top-right global toast (#7061)', (
     assert.match(messages.agentManagement.states.createSuccess, /\{\{name\}\}/);
   }
 });
+
+test('import success surfaces a top-right global toast instead of the inline banner (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Import success (both single expert and expert team) uses the global toast
+  // rather than the inline actionNotice banner, reusing the existing
+  // uploadSuccess copy for both kinds.
+  assert.match(
+    panelSource,
+    /setGroupUploadDialogOpen\(false\);\s*\n\s*setView\('mine'\);\s*\n\s*showActionSuccess\(t\(kind === 'group' \? 'agentManagement\.group\.states\.uploadSuccess' : 'agentManagement\.states\.uploadSuccess', \{ id: result\.id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.states.uploadSuccess);
+    assert.ok(messages.agentManagement.group.states.uploadSuccess);
+  }
+});
+
 
 test('failed expert upload install rolls back the import and shows the error in the upload dialog', () => {
   assert.match(panelSource, /onError: \(message\) => \{ installErrorMessage = message; \}/);
@@ -1482,4 +1533,39 @@ test('expert catalog appends the next batch when the list is scrolled to the bot
 test('expert selection matches Hub identity or runtime package without clearing a missing catalog entry', () => {
   assert.match(inputAreaSource, /item\.id === selectedId \|\| item\.runtimePackageName === selectedId/);
   assert.match(inputAreaSource, /selectedItem &&\s*\(selectedItem\.enabled === false/);
+});
+test('custom domain tag input enforces a max length (#7061)', () => {
+  assert.match(
+    agentTagPickerSource,
+    /import \{ AGENT_CUSTOM_TAG_MAX_LENGTH \} from '\.\.\/\.\.\/features\/agentManagement\/limits';/,
+  );
+  assert.match(agentTagPickerSource, /maxLength=\{AGENT_CUSTOM_TAG_MAX_LENGTH\}/);
+  // Defense in depth: even a programmatic over-long value is rejected on add.
+  assert.match(
+    agentTagPickerSource,
+    /if \(!value \|\| value\.length > AGENT_CUSTOM_TAG_MAX_LENGTH \|\| customTags\.includes\(value\)\) return;/,
+  );
+});
+
+test('legacy over-long custom tags are preserved on display but rejected on edit save (#7061)', () => {
+  // Existing over-long tags render unchanged in the chips (no truncation).
+  assert.match(
+    agentTagPickerSource,
+    /\{customTags\.map\(\(tag\) => \([\s\S]*<span>\{tag\}<\/span>/,
+  );
+  // Edit-save path validates legacy over-long tags before calling updateAgent;
+  // the create path is untouched (new tags already capped by maxLength).
+  assert.match(
+    panelSource,
+    /const overlongTags = draft\.customTags\.filter\(tag => tag\.length > AGENT_CUSTOM_TAG_MAX_LENGTH\);/,
+  );
+  assert.match(
+    panelSource,
+    /if \(overlongTags\.length > 0\) \{\s*setCreateError\(t\('agentManagement\.form\.customTagTooLong',[\s\S]*return;\s*\}\s*await client\.updateAgent/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{max\}\}/);
+    assert.match(messages.agentManagement.form.customTagTooLong, /\{\{tags\}\}/);
+  }
 });

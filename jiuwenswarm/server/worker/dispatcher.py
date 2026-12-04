@@ -129,6 +129,10 @@ class WorkerDispatcher:
             self._queued = []
         for generation, request, dispatch_id in queued:
             if self._draining:
+                logger.info(
+                    "[Worker] queued_request_retired reason=draining request_id=%s dispatch_id=%s generation=%s",
+                    request.request_id, dispatch_id, generation,
+                )
                 self._release_startup_priority(dispatch_id)
                 self._bridge.events.finish(dispatch_id)
                 continue
@@ -158,10 +162,11 @@ class WorkerDispatcher:
         generation = self._bridge.holder.generation
         if not _frame_matches_session(message, generation):
             logger.warning(
-                "[Worker] dropped stale ipc kind=%s generation=%s current=%s",
+                "[Worker] dropped stale ipc kind=%s generation=%s current=%s request_id=%s dispatch_id=%s",
                 kind,
                 message.get("generation"),
                 generation,
+                message.get("request_id"), message.get("dispatch_id"),
             )
             return True
         if kind == KIND_HEARTBEAT:
@@ -205,6 +210,10 @@ class WorkerDispatcher:
         if kind == KIND_REQUEST:
             payload = message.get("payload")
             if not isinstance(payload, dict):
+                logger.warning(
+                    "[Worker] request_rejected reason=missing_payload request_id=%s dispatch_id=%s generation=%s",
+                    message.get("request_id"), message.get("dispatch_id"), generation,
+                )
                 await self._done(
                     conn,
                     str(message.get("request_id") or ""),
@@ -213,14 +222,33 @@ class WorkerDispatcher:
                     error="missing payload",
                 )
                 return True
-            request = load_agent_request(payload)
+            try:
+                request = load_agent_request(payload)
+            except Exception as exc:
+                logger.warning(
+                    "[Worker] request_rejected reason=invalid_request "
+                    "request_id=%s dispatch_id=%s generation=%s error_type=%s",
+                    message.get("request_id"), message.get("dispatch_id"), generation, type(exc).__name__,
+                )
+                raise
             dispatch_id = str(message.get("dispatch_id") or uuid.uuid4().hex)
+            logger.info(
+                "[Worker] request_received source=supervisor request_id=%s session_id=%s channel_id=%s "
+                "method=%s dispatch_id=%s generation=%s worker_instance=%s pid=%s",
+                request.request_id, request.session_id, request.channel_id,
+                request.req_method.value if request.req_method else "", dispatch_id, generation,
+                self._bridge.events.instance, os.getpid(),
+            )
             self._reconcile_execution_state(request)
             try:
                 record = self._bridge.events.register(request, dispatch_id)
                 if request.is_stream:
                     record.delivery_generation = generation
             except ValueError as exc:
+                logger.warning(
+                    "[Worker] request_rejected reason=registration_failed request_id=%s dispatch_id=%s error_type=%s",
+                    request.request_id, dispatch_id, type(exc).__name__,
+                )
                 await self._done(conn, str(request.request_id or ""), generation=generation,
                                  dispatch_id=dispatch_id, ok=False, error=str(exc))
                 return True
@@ -417,6 +445,16 @@ class WorkerDispatcher:
             else:
                 with beat.activity(request_metadata(request, dispatch_id)):
                     await self._dispatch_request(request, generation, dispatch_id)
+        except asyncio.CancelledError:
+            logger.info("[Worker] request_task_cancelled request_id=%s dispatch_id=%s generation=%s",
+                        request.request_id, dispatch_id, generation)
+            raise
+        except Exception as exc:
+            logger.warning(
+                "[Worker] request_task_failed request_id=%s session_id=%s dispatch_id=%s generation=%s error_type=%s",
+                request.request_id, request.session_id, dispatch_id, generation, type(exc).__name__,
+            )
+            raise
         finally:
             if trace_token is not None:
                 otel_context.detach(trace_token)
@@ -453,10 +491,20 @@ class WorkerDispatcher:
                     overflow = True
                 else:
                     self._queued.append((generation, request, dispatch_id))
+                    logger.info(
+                        "[Worker] request_queued request_id=%s session_id=%s "
+                        "dispatch_id=%s generation=%s queue_depth=%s",
+                        request.request_id, request.session_id, dispatch_id, generation, len(self._queued),
+                    )
                     return
             else:
                 overflow = False
         if overflow:
+            logger.warning(
+                "[Worker] request_rejected request_id=%s dispatch_id=%s generation=%s reason=%s",
+                request.request_id, dispatch_id, generation,
+                "runtime_failed" if self._failure else "queue_full",
+            )
             self._release_startup_priority(dispatch_id)
             await self._finish(
                 generation,
@@ -494,6 +542,8 @@ class WorkerDispatcher:
         if current_task is not None:
             self._request_tasks[dispatch_id] = current_task
         try:
+            logger.info("[Worker] runtime_dispatch_started request_id=%s session_id=%s dispatch_id=%s generation=%s",
+                        request.request_id, request.session_id, dispatch_id, generation)
             await runtime.dispatch_parsed_request(self._bridge, request, self._lock)
         except asyncio.CancelledError:
             cancelled = True
@@ -546,6 +596,11 @@ class WorkerDispatcher:
         params = request.params or {}
         target = str(params.get("target_request_id") or "")
         if not target or params.get("expected_execution_id"):
+            logger.info(
+                "[Worker] cancel_routed request_id=%s target_request_id=%s target=runtime reason=%s",
+                request.request_id, target,
+                "execution_guard" if params.get("expected_execution_id") else "session_cancel",
+            )
             return
         state = self._reconcile_execution_state(request)
         if state is not None and any(
@@ -553,12 +608,20 @@ class WorkerDispatcher:
         ):
             # Once admitted, Runtime must stop the domain producer before the
             # response task exits (particularly for Team streams).
+            logger.info(
+                "[Worker] cancel_routed request_id=%s target_request_id=%s target=runtime reason=execution_admitted",
+                request.request_id, target,
+            )
             return
         scope = request_scope(request)
         matches = [
             record for record in self._bridge.events.records.values()
             if record.scope == scope and record.request.request_id == target and record.active
         ]
+        logger.info(
+            "[Worker] cancel_routed request_id=%s session_id=%s target_request_id=%s target=dispatch matched_count=%s",
+            request.request_id, request.session_id, target, len(matches),
+        )
         for record in matches:
             task = self._request_tasks.get(record.dispatch_id)
             if task is None or task is asyncio.current_task() or task.done():
@@ -578,6 +641,12 @@ class WorkerDispatcher:
         dispatch_id: str = "",
     ) -> None:
         record = self._bridge.events.records.get(dispatch_id)
+        logger.info(
+            "[Worker] request_finished request_id=%s dispatch_id=%s generation=%s session_id=%s "
+            "ok=%s delivered_to_gateway=%s last_sequence=%s",
+            request_id, dispatch_id, generation, record.request.session_id if record else None,
+            ok, delivered, record.last_sequence if record else None,
+        )
         if record is not None and record.request.is_stream:
             async with self._bridge.publication_lock(record.scope):
                 # request.done is not a business event, but its outcome must
@@ -586,12 +655,21 @@ class WorkerDispatcher:
                 current = self._bridge.holder.generation
                 conn = self._bridge.holder.conn
                 if conn is None or record.delivery_generation not in {None, current}:
+                    logger.info(
+                        "[Worker] completion_retained request_id=%s dispatch_id=%s generation=%s current=%s reason=%s",
+                        request_id, dispatch_id, generation, current,
+                        "no_ipc" if conn is None else "delivery_generation_changed",
+                    )
                     return
                 try:
                     await self._done(conn, request_id, generation=current, dispatch_id=dispatch_id,
                                      ok=ok, error=error, delivered=delivered)
                 except (OSError, RuntimeError):
-                    logger.info("[Worker] stream completion retained; supervisor disconnected")
+                    logger.info(
+                        "[Worker] completion_retained reason=ipc_send_failed "
+                        "request_id=%s dispatch_id=%s generation=%s",
+                        request_id, dispatch_id, current,
+                    )
             return
         if generation != self._bridge.holder.generation:
             logger.info(
@@ -603,6 +681,8 @@ class WorkerDispatcher:
             return
         conn = self._bridge.holder.conn
         if conn is None:
+            logger.warning("[Worker] completion_not_sent reason=no_ipc request_id=%s dispatch_id=%s generation=%s",
+                           request_id, dispatch_id, generation)
             return
         try:
             await self._done(
@@ -615,7 +695,10 @@ class WorkerDispatcher:
                 dispatch_id=dispatch_id,
             )
         except (OSError, RuntimeError):
-            logger.info("[Worker] request.done dropped; supervisor disconnected")
+            logger.warning(
+                "[Worker] completion_not_sent reason=ipc_send_failed request_id=%s dispatch_id=%s generation=%s",
+                request_id, dispatch_id, generation,
+            )
 
     async def _done(
         self,
@@ -639,6 +722,8 @@ class WorkerDispatcher:
                 "dispatch_id": dispatch_id,
             }
         )
+        logger.info("[Worker] completion_sent request_id=%s dispatch_id=%s generation=%s ok=%s delivered_to_gateway=%s",
+                    request_id, dispatch_id, generation, ok, delivered)
 
     async def _cancel_response(self, request: AgentRequest, generation: int, dispatch_id: str) -> None:
         from jiuwenswarm.common.schema.agent import AgentResponse
@@ -770,6 +855,7 @@ class WorkerDispatcher:
             return
         after = max(0, int(message.get("after") or 0))
         state = self._reconcile_execution_state(request, across_channels=True)
+        team_running = None
         snapshot = self._bridge.events.snapshot(request, after=after)
         work_records = []
         scope = request_scope(request)
@@ -821,13 +907,14 @@ class WorkerDispatcher:
             runtime_getter = getattr(self._runtime, "_execution_runtime", None)
             runtime = runtime_getter() if callable(runtime_getter) else self._runtime
             team_lifecycle = getattr(runtime, "_session_runtime_lifecycle", None)
-            if team_lifecycle is not None:
-                snapshot["is_processing"] = snapshot["is_processing"] or team_lifecycle.is_running(
+            if team_lifecycle is not None and not snapshot["is_processing"]:
+                team_running = team_lifecycle.is_running(
                     SessionLifecycleContext(
                         session_id=request.params.get("session_id") or request.session_id or "",
                         generation=state.generation,
                     )
                 )
+                snapshot["is_processing"] = team_running
             ongoing = [item for item in state.executions if not item.state.terminal]
             waiting = {control_id for item in ongoing for control_id in item.waiting_control_ids}
             for record in self._bridge.events.records.values():
@@ -844,6 +931,21 @@ class WorkerDispatcher:
         frames = self._bridge.events.replay(request, after=0) if needs_questions else []
         include = self._question_recovery_filter(request, snapshot, frames)
         frames = [frame for frame in frames if frame["sequence"] > after] if message.get("subscribe") else []
+        logger.info(
+            "[Worker] session_snapshot worker_instance=%s pid=%s generation=%s query_id=%s "
+            "session_id=%s request_id=%s channel_id=%s is_processing=%s team_running=%s "
+            "runtime_available=%s after=%s cursor=%s history_required=%s replay_count=%s records=%s",
+            self._bridge.events.instance, os.getpid(), generation, message.get("query_id"),
+            request.session_id, request.request_id, request.channel_id, snapshot["is_processing"],
+            team_running, state is not None, after, snapshot.get("cursor"),
+            snapshot.get("history_required"), len(frames),
+            [{"request_id": record.request.request_id, "dispatch_id": record.dispatch_id,
+              "active": record.active, "is_processing": record.is_processing,
+              "stream_claim": record.stream_processing_claim,
+              "terminal_settles_turn": record.terminal_settles_turn,
+              "execution_count": len(self._record_executions(record, state.executions)) if state else None}
+             for record in work_records[:32]],
+        )
         await conn.send({"kind": KIND_SNAPSHOT, "query_id": message.get("query_id"),
                          "generation": generation, "payload": snapshot})
         await self._bridge.replay(frames, generation, include=include)
@@ -868,6 +970,11 @@ class WorkerDispatcher:
             error = "runtime worker stream replay expired; reload session history"
         snapshot = {"worker_instance": self._bridge.events.instance,
                     "dispatch_id": dispatch_id, "recovery_error": error}
+        log = logger.warning if error else logger.info
+        log("[Worker] stream_resume request_id=%s session_id=%s dispatch_id=%s query_id=%s "
+            "generation=%s worker_instance=%s after=%s result=%s reason=%s",
+            request.request_id, request.session_id, dispatch_id, message.get("query_id"),
+            generation, self._bridge.events.instance, after, "rejected" if error else "accepted", error or "none")
         if not error:
             state = self._bridge.events.snapshot(request, after=after)
             frames = self._bridge.events.replay(request, after=0)
