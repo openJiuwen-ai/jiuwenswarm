@@ -7178,17 +7178,15 @@ class AgentWebSocketServer:
 
     @staticmethod
     def _is_expired_web_permission_answer(request: AgentRequest, error: Exception) -> bool:
-        if (
-            not isinstance(error, NoControlTargetError) or isinstance(error, AnswerInFlightError)
-            or request.channel_id != "web" or not request.is_stream or request.req_method is not ReqMethod.CHAT_SEND
-        ):
+        if not isinstance(error, NoControlTargetError) or isinstance(error, AnswerInFlightError):
+            return False
+        if request.channel_id != "web" or not request.is_stream or request.req_method is not ReqMethod.CHAT_SEND:
             return False
         params = request.params or {}
         answers = params.get("answers")
-        if (
-            params.get("source") != "permission_interrupt"
-            or not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict)
-        ):
+        if params.get("source") != "permission_interrupt":
+            return False
+        if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
             return False
         card_id = answers[0].get("card_id")
         return (
