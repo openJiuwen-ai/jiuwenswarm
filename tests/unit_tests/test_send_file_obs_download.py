@@ -78,7 +78,9 @@ def test_send_file_obs_enterprise_writes_stream(tmp_path, monkeypatch, caplog, r
     new_paths, skipped = _partition_sent_files("sess-obs", [str(file_path)])
     assert new_paths == []
     assert skipped == [str(file_path)]
-    record_delivery.assert_awaited_once_with([str(file_path)], "sess-obs")
+    assert record_delivery.await_count == 1
+    assert record_delivery.await_args.args == ([str(file_path)], "sess-obs")
+    assert record_delivery.await_args.kwargs['receipt'].files[0]['path'] == str(file_path)
     if recording_fails:
         assert "delivery ledger unavailable" in caplog.text
 
@@ -119,7 +121,9 @@ def test_distributed_partial_success_keeps_delivery_and_dedup(tmp_path, monkeypa
     assert "transport unavailable" in result
     assert "跳过重复投递" in repeated
     assert manager.send_file.await_count == 2
-    record_delivery.assert_awaited_once_with([str(sent)], "sess-partial")
+    assert record_delivery.await_count == 2
+    assert all(call.args == ([str(sent)], "sess-partial") for call in record_delivery.await_args_list)
+    assert record_delivery.await_args_list[0].kwargs['receipt'] is record_delivery.await_args_list[1].kwargs['receipt']
     assert _partition_sent_files("sess-partial", [str(sent), str(failed)]) == ([str(failed)], [str(sent)])
     if recording_fails:
         assert "delivery ledger unavailable" in caplog.text

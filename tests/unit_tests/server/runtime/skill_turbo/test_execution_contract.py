@@ -174,6 +174,90 @@ async def test_task_requires_standard_continuation_and_versioned_delivery(batch_
     assert (await contract.task_progress())['task_complete'] is False
 
 
+async def test_receipt_keeps_task_and_file_version_captured_before_send(batch_fixture, policy_host):
+    from jiuwenswarm.agents.harness.common.rails.task_execution_rail import _ACTIVE_TASK_ID
+    token = _ACTIVE_TASK_ID.set('todo:first')
+    try:
+        inputs = copy.deepcopy(batch_fixture.segment.inputs)
+        policy = await contract.prepare_contract(batch_fixture.new()._env, batch_fixture.storage.session(), 'demo-craft', inputs)
+        await contract.finish_call({'status': 'ok', 'accelerator': 'outline'}, policy)
+        path = batch_fixture.segment.workspace / 'final.bin'
+        path.write_bytes(b'sent version')
+        receipt = await contract.capture_delivery([str(path)], policy_host.session.get_session_id())
+        _ACTIVE_TASK_ID.set('todo:other')
+        await contract.record_delivery([str(path)], policy_host.session.get_session_id(), receipt=receipt)
+        assert (await contract.task_progress())['task_complete'] is True
+        assert policy_host.turn.receipts[0]['task_id'] == 'first'
+        path.write_bytes(b'unsent new version')
+        await contract.record_delivery([str(path)], policy_host.session.get_session_id(), receipt=receipt)
+        assert (await contract.task_progress())['task_complete'] is False
+    finally:
+        _ACTIVE_TASK_ID.reset(token)
+
+
+async def test_completion_reads_receipt_written_by_an_independent_tool_view(batch_fixture, policy_host):
+    inputs = copy.deepcopy(batch_fixture.segment.inputs)
+    policy = await contract.prepare_contract(batch_fixture.new()._env, batch_fixture.storage.session(), 'demo-craft', inputs)
+    await contract.finish_call({'status': 'ok', 'accelerator': 'outline'}, policy)
+    contract.remember_request(policy_host.session, policy_host.turn.source, {})
+    path = batch_fixture.segment.workspace / 'final.bin'
+    path.write_bytes(b'delivered through another context')
+    restored = await contract.restore_turn(policy_host.session, inputs['metadata'])
+    token = contract._turn.set(restored)
+    try:
+        await contract.record_delivery([str(path)], policy_host.session.get_session_id())
+    finally:
+        contract._turn.reset(token)
+    assert policy_host.turn.receipts == []
+    assert (await contract.task_progress())['task_complete'] is True
+
+
+async def test_confirmed_send_repairs_missing_ledger_on_dedup_without_resending(
+        batch_fixture, policy_host, monkeypatch):
+    from jiuwenswarm.agents.harness.common.tools import send_file_to_user as sender
+    from jiuwenswarm.server.runtime.session import session_history
+    monkeypatch.setattr(sender.SendFileToolkit, '_should_use_obs_download', classmethod(lambda cls: False))
+    monkeypatch.setattr('jiuwenswarm.common.file_transfer_config.get_file_transfer_config',
+                        lambda: SimpleNamespace(enabled=False))
+    server = SimpleNamespace(send_push=AsyncMock(return_value=1))
+    monkeypatch.setitem(sys.modules, 'jiuwenswarm.server.agent_ws_server', SimpleNamespace(
+        AgentWebSocketServer=SimpleNamespace(get_instance=lambda: server)))
+    monkeypatch.setattr(session_history, 'append_history_record', lambda **kwargs: None)
+    inputs = copy.deepcopy(batch_fixture.segment.inputs)
+    policy = await contract.prepare_contract(batch_fixture.new()._env, batch_fixture.storage.session(), 'demo-craft', inputs)
+    await contract.finish_call({'status': 'ok', 'accelerator': 'outline'}, policy)
+    path = batch_fixture.segment.workspace / 'final.bin'
+    path.write_bytes(b'confirmed file')
+    sid = policy_host.session.get_session_id()
+    contract.remember_request(policy_host.session, policy_host.turn.source, {})
+    toolkit = sender.SendFileToolkit(request_id='send', session_id=sid, channel_id='web')
+    sender.clear_sent_files_for_session(sid)
+    try:
+        with monkeypatch.context() as failed:
+            failed.setattr(contract, 'record_delivery', AsyncMock(side_effect=OSError('ledger unavailable')))
+            first = await toolkit.send_file(str(path))
+        assert '成功发送' in first and '记账' in first
+        restored = await contract.restore_turn(policy_host.session, inputs['metadata'])
+        token = contract._turn.set(restored)
+        try:
+            assert (await contract.task_progress())['task_complete'] is False
+            repeated = await toolkit.send_file(str(path))
+            assert '跳过重复投递' in repeated
+            assert (await contract.task_progress())['task_complete'] is True
+            assert len((await contract.restore_turn(policy_host.session)).receipts) == 1
+            assert server.send_push.await_count == 1
+            path.write_bytes(b'a revised file')
+            assert (await contract.task_progress())['task_complete'] is False
+            revised = await toolkit.send_file(str(path))
+            assert '成功发送' in revised
+            assert server.send_push.await_count == 2
+            assert (await contract.task_progress())['task_complete'] is True
+        finally:
+            contract._turn.reset(token)
+    finally:
+        sender.clear_sent_files_for_session(sid)
+
+
 async def test_separate_root_tasks_cannot_reuse_delivery_evidence(batch_fixture, policy_host):
     from jiuwenswarm.agents.harness.common.rails.task_execution_rail import _ACTIVE_TASK_ID
     token = _ACTIVE_TASK_ID.set('todo:first')

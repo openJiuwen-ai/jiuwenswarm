@@ -3,7 +3,7 @@
 | 项 | 值 |
 |---|---|
 | 类型 / 编号 | spec / S_12 |
-| 修订日期 | 2026-12-01 |
+| 修订日期 | 2026-12-04 |
 | 关联 feature | F_09_model-disclosure-and-delivery.md |
 
 ## 请求级披露
@@ -78,6 +78,14 @@ AbortError和取消透传。
 ToolResultNormalizeRail(priority82)先于总结rail执行，归一化后的status=success仅表示工具调用成功，
 不得替代业务完成判断；partial等业务状态仍不得触发交付总结或自动收尾。
 
+单段/批次仅在原始任务明确task_complete=true、业务ok、真实新增交付已确认且没有当前任务余段时，使用既有display通道给模型简洁的交付摘要、真实质量状态与full同源收尾提示。原始results/facts/provenance/ledger/诊断及恢复字段完整保留，非完成分支不切换展示。delivery_status=partial及降级/错误数量如实披露，不把执行partial改成ok。活跃当前待办仍须更新，其他待办正常继续；不自动修页或重复发送。
+
+已完成交付的batch在没有其他待办时使用专用收尾提示：本次任务结束，基于已有摘要和检查记录收尾，
+不重新读取PPT/大纲，不检查、运行补修脚本或直接/间接重新发送；已知未完成项如实披露。
+系统交付总结仍只发送一次，模型不复述。仅剩当前任务待办时按原规则更新后结束；有其他待办时仍用
+既有继续提示。此变化只调整batch的display文本，不修改full、单段、任务完成或partial交付判定、
+finish_request、工具权限与程序收尾接口；模型仍自行决定后续动作，不保证绝对耗时或必然遵守提示。
+
 内层事件可选turbo_context关联skill/task_key/accelerator/outer_tool_call_id；总结llm_output
 可选turbo_delivery携带完整pending。adapter解析保留这两个字段，不新增事件类型。
 这些字段为后续Relay消费者提供依据，不能单凭success、文件存在或历史marker推断当前交付。
@@ -92,8 +100,16 @@ ToolResultNormalizeRail(priority82)先于总结rail执行，归一化后的statu
 Flash的finish_request仅修改请求级schema，执行前剥离。段结果必须确认本次交付且没有
 剩余段、already_done、活跃/剩余外层todo，才可在历史追加及steering检查之后force_finish。
 历史和文件去重各自独立；中间结果、暂停、异常、未知投递结果不复用旧pending。
+Flash对简洁display沿用既有“仅当前交付物完成”的提示范围处理，模型ToolMessage不得因此重新展开整个原始回包；finish_request、外层待办及steering门槛不变。
+无其他待办的已完成batch专用提示保留到最终ToolMessage，不替换成通用的继续工作提示；不增加强制结束分支。
 
 ## 消费边界
+
+full 节点若因绑定失败或需要标准编辑而终止，可通过现有异常 _partial_artifact 的 info.standard_handoff
+返回 status=blocked 和非空 reason；不得附带交付文件或声称已完成编辑。外层在记录 full
+成功之前检查该显式交接，返回 success=false/status=blocked、原样 standard_handoff，并以失败结果
+交执行契约核对剩余工作。不追加“任务已结束、不要继续交付”的生成流水线收尾提示，
+不排队成功交付摘要，避免阻断主控按已确认目标继续标准工作。机制不识别特定技能名或用户措辞。
 
 Relay packages/api的归属核验和最终替换门槛变更已由用户排除，本阶段不修改该消费者，
 也不将此前候选补丁视作当前待办。不能据上游字段已产生就宣称Relay新消费门槛已集成；

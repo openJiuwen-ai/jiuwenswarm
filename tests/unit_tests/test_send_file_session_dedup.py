@@ -5,6 +5,7 @@ import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openjiuwen.core.runner.callback import AbortError
 
 from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
     SendFileToolkit,
@@ -109,6 +110,23 @@ def test_send_file_force_resends_after_duplicate(tmp_path, monkeypatch):
     assert "跳过重复投递" in second
     assert "成功发送" in third
     assert mock_server.send_push.await_count == 2
+
+
+def test_same_path_with_revised_content_is_sent_again(tmp_path, monkeypatch):
+    file_path = tmp_path / 'revised.bin'
+    file_path.write_bytes(b'first version')
+    server = types.SimpleNamespace(send_push=AsyncMock(return_value=1))
+    monkeypatch.setitem(sys.modules, 'jiuwenswarm.server.agent_ws_server', types.SimpleNamespace(
+        AgentWebSocketServer=types.SimpleNamespace(get_instance=lambda: server)))
+    from jiuwenswarm.common import file_transfer_config
+    monkeypatch.setattr(file_transfer_config, 'get_file_transfer_config', lambda: types.SimpleNamespace(enabled=False))
+    toolkit = SendFileToolkit(request_id='revision', session_id='revision-session', channel_id='web')
+    with patch('jiuwenswarm.server.runtime.session.session_history.append_history_record'):
+        first = asyncio.run(toolkit.send_file(str(file_path)))
+        file_path.write_bytes(b'second version')
+        second = asyncio.run(toolkit.send_file(str(file_path)))
+    assert '成功发送' in first and '成功发送' in second
+    assert server.send_push.await_count == 2
 
 
 def test_duplicate_skip_returns_a_usable_file_reference(tmp_path, monkeypatch):
@@ -261,7 +279,7 @@ def test_send_file_succeeds_when_post_delivery_recording_raises(tmp_path, monkey
 
     assert "成功发送" in result
     assert "提交文件失败" not in result
-    recording.assert_called_once()
+    assert recording.call_count == (2 if failure_target.endswith('record_delivery') else 1)
     assert "跳过重复投递" in repeated
     assert "db timeout" in caplog.text
     # 去重标记已先于历史写入执行：重试同一文件应被跳过而非重复投递
@@ -287,3 +305,25 @@ def test_all_missing_files_return_non_retryable_contract(tmp_path):
     assert payload["retryable"] is False
     assert payload["suggested_tool"] == "read_file"
     assert "ai_chip_report.md" in payload["error"]
+
+
+@pytest.mark.parametrize('signal', [asyncio.CancelledError, AbortError])
+async def test_delivery_recording_cancellation_propagates_without_resending(tmp_path, monkeypatch, signal):
+    file_path = tmp_path / 'cancelled.bin'
+    file_path.write_bytes(b'confirmed transport')
+    server = types.SimpleNamespace(send_push=AsyncMock(return_value=1))
+    monkeypatch.setitem(sys.modules, 'jiuwenswarm.server.agent_ws_server', types.SimpleNamespace(
+        AgentWebSocketServer=types.SimpleNamespace(get_instance=lambda: server)))
+    from jiuwenswarm.common import file_transfer_config
+    from jiuwenswarm.server.runtime.skill_turbo import execution_contract
+    monkeypatch.setattr(file_transfer_config, 'get_file_transfer_config', lambda: types.SimpleNamespace(enabled=False))
+    recording = AsyncMock(side_effect=signal())
+    monkeypatch.setattr(execution_contract, 'record_delivery', recording)
+    toolkit = SendFileToolkit(request_id='cancel', session_id='cancel-session', channel_id='web')
+    with pytest.raises(signal):
+        await toolkit.send_file(str(file_path))
+    recording.side_effect = None
+    repeated = await toolkit.send_file(str(file_path))
+    assert '跳过重复投递' in repeated
+    assert server.send_push.await_count == 1
+    assert recording.await_count == 2

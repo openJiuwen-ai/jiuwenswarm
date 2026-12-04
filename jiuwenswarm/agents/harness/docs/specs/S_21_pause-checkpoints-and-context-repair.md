@@ -7,8 +7,8 @@
 | 类型 | spec |
 | 编号 / slug | S_21 / pause-checkpoints-and-context-repair |
 | 关联模块（agent-core 仓） | `openjiuwen/core/sys_operation/shell_process_registry.py`（`set_shell_session_id` / `kill_shell_processes_for_session_tree` / `reset_shell_session_id`）；`openjiuwen/core/single_agent/interrupt/`（`ToolInterruptException` / `ToolCallInterruptRequest` / `RESUME_USER_INPUT_KEY`） |
-| 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（本 spec 本体：pause/resume/abort 原语 @808-927、早 checkpoint @1026-1080、call_goal 注入 @1082-1132 与提示词 @1134-1176、上下文修复 @1849-2021、占位检测 @641-786、HITL 改写 @1338-1437）；`jiuwenswarm/common/tool_display.py`（`inject_call_goal_schema` / `extract_call_goal`）；`server/runtime/skill_turbo/skill_turbo_tools.py`（`_SKILL_TURBO_HITL_*` 常量族 / TIC get/set）；`server/runtime/agent_adapter/interface_deep.py`（`rail.abort` @15248 / cleanup 调用 @3672）；`server/runtime/skill_turbo/context_binding.py`（skill_turbo 9 个 ContextVar 绑定） |
-| 最近一次修订日期 | 2026-10-28 |
+| 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（本 spec 本体：pause/resume/abort 原语 @808-927、早 checkpoint @1026-1080、call_goal 注入 @1082-1132 与提示词 @1134-1176、上下文修复 @1849-2021、占位检测 @641-786、HITL 改写 @1338-1437）；`jiuwenswarm/common/tool_display.py`（`inject_call_goal_schema` / `extract_call_goal`）；`server/runtime/skill_turbo/skill_turbo_tools.py`（`_SKILL_TURBO_HITL_*` 常量族 / TIC get/set）；`server/runtime/agent_adapter/interface_deep.py`（`rail.abort` @15248 / cleanup 调用 @3672）；`server/runtime/skill_turbo/context_binding.py`（skill_turbo 10 个 ContextVar 绑定） |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -135,6 +135,10 @@ tc.arguments = cleaned_args; ctx.inputs.tool_args = cleaned_args   # 无条件�
 ```
 
 ### skill_turbo ContextVar 复位三处对称
+
+`before_tool_call` 恢复执行契约时，同一 card/session 身份的内层工具继续使用已绑定的父会话作为原请求 owner，
+不从不保存原请求的 Turbo 隔离会话恢复空视图；不同身份不得借用。绑定后仍经原 token 入口复位。
+任务归属、回执及完成判定的完整约束见 `server/runtime/skill_turbo/docs/specs/S_14_task-execution-contract.md`。
 
 - `after_tool_call` 入口（@1315）：`reset_skill_turbo_context(ctx)` —— token 循环复位，幂等
 - `after_invoke`（@986）：同上 + adapter 兜底 `clear_current_skill_turbo_adapter()`

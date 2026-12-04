@@ -523,6 +523,7 @@ class SkillTurboExecutor:
         self._current_trace: ExecutionTrace | None = None
         self._fallback_count = 0
         self._execution_inputs: dict[str, Any] = {}
+        self.batch_runtime_cache: dict | None = None
         self._current_plan_code: str = ""
         # use_tool 计数器：(tool_name, canonical_args) → call_index，用于生成
         # 重放确定性 tool_call_id（Step 8 中真正落实算法，这里先准备容器）。
@@ -3880,6 +3881,7 @@ class SkillTurboExecutor:
             before_subplan_execute=self._before_subplan_execute,
             after_subplan_execute=self._after_subplan_execute,
             should_skip_subplan_execute=self._should_skip_subplan_execute,
+            batch_runtime_cache=self.batch_runtime_cache,
         )
 
     @staticmethod
