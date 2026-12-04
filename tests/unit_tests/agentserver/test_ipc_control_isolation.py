@@ -683,6 +683,12 @@ async def test_capacity_expiry_runs_while_business_loop_is_blocked(transport, tm
         await _negotiate(worker, front)
         await worker.send(_message(0))
         expired = threading.Event()
+        log_release = threading.Event()
+
+        def blocked_warning(*_args, **_kwargs):
+            log_release.wait(2)
+
+        monkeypatch.setattr(stream.logger, "warning", blocked_warning)
         sending = asyncio.run_coroutine_threadsafe(worker.send(_message(1)), worker._loop)
 
         def finished(future):
@@ -695,5 +701,6 @@ async def test_capacity_expiry_runs_while_business_loop_is_blocked(transport, tm
             assert expired.is_set(), "capacity retirement must finish before the business loop resumes"
             assert worker._closed
         finally:
+            log_release.set()
             sending.cancel()
             await asyncio.gather(asyncio.wrap_future(sending), return_exceptions=True)
