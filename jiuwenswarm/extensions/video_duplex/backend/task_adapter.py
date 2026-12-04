@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from typing import Any
+from uuid import uuid4
 
 from e2a.constants import E2A_MODEL_AUTH_PARAM_KEY
 
@@ -90,7 +91,7 @@ async def task_agent_query(client, method, params, session, owner, *, metadata=N
         raise RuntimeError("AgentServer client is unavailable")
     response = await client.send_request(
         e2a_from_agent_fields(
-            request_id="task-query-" + str(time.time_ns()),
+            request_id="task-query-" + uuid4().hex,
             req_method=method, params=params, session_id=session,
             user_id=owner or None, channel_id="video_tool", timestamp=time.time(),
             metadata=metadata,
@@ -445,7 +446,7 @@ class AgentTaskExecutor:
             self.client.get("value") if isinstance(self.client, dict) else self.client
         )
         request = e2a_from_agent_fields(
-            request_id="cancel-" + task["request_id"] + "-" + str(time.time_ns()),
+            request_id="cancel-" + task["request_id"] + "-" + uuid4().hex,
             channel_id="web",
             session_id=task["core_session_id"],
             req_method=ReqMethod.CHAT_CANCEL,

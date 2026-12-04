@@ -38,6 +38,10 @@ def _length(value: str) -> int:
 
 
 def _valid_capabilities(caps: Any, purpose: Any) -> bool:
+    if purpose == "realtime":
+        return caps == [] or (isinstance(caps, list) and "realtime" in caps
+                              and all(cap in ("realtime", "realtime_vision") for cap in caps)
+                              and len(set(caps)) == len(caps))
     if not isinstance(caps, list) or not caps:
         return False
     if any(not isinstance(cap, str) or PURPOSES.get(cap) != purpose for cap in caps):
@@ -65,18 +69,21 @@ def validate_model(model: Any) -> dict[str, Any]:
     else:
         result["display_name"] = name.strip()
     purpose = result.get("purpose")
-    if purpose not in ("understanding", "generation"):
+    if purpose not in ("understanding", "generation", "realtime"):
         invalid("purpose")
     caps = result.get("capabilities")
     if not _valid_capabilities(caps, purpose):
         invalid("capabilities")
     else:
-        result["capabilities"] = [tool for tool in CAPABILITIES if tool in caps]
+        allowed_caps = ("realtime", "realtime_vision") if purpose == "realtime" else CAPABILITIES
+        result["capabilities"] = [tool for tool in allowed_caps if tool in caps]
     connection = result.get("connection")
     if not isinstance(connection, dict):
         invalid("connection")
         connection = {}
     allowed = CONNECTION_FIELDS + (UNDERSTANDING_FIELDS if purpose == "understanding" else ())
+    if purpose == "realtime":
+        allowed += ("voice",)
     if set(connection) - set(allowed):
         invalid("connection")
     protocol = connection.get("protocol")
@@ -92,10 +99,29 @@ def validate_model(model: Any) -> dict[str, Any]:
         optional = optional_credentials and field in ("api_key", "model_name")
         if _length(value) > maximum or (not optional and not value):
             invalid(f"connection.{field}")
-        elif field == "api_base" and not re.match(r"^https?://", value, re.IGNORECASE):
+        elif field == "api_base" and not re.match(
+            r"^wss?://" if purpose == "realtime" else r"^https?://", value, re.IGNORECASE,
+        ):
             invalid("connection.api_base")
         else:
             connection[field] = value
+    if purpose == "realtime":
+        from urllib.parse import urlsplit
+
+        try:
+            endpoint = urlsplit(connection.get("api_base", ""))
+            valid_endpoint = bool(endpoint.hostname) and not endpoint.username and not endpoint.password
+        except (TypeError, ValueError):
+            valid_endpoint = False
+        if not valid_endpoint:
+            invalid("connection.api_base")
+        if connection.get("provider") not in {"qwen_omni", "doubao"}:
+            invalid("connection.provider")
+        if connection.get("protocol") != "realtime":
+            invalid("connection.protocol")
+        voice = connection.get("voice", "")
+        if not isinstance(voice, str) or _length(voice) > 100:
+            invalid("connection.voice")
     if purpose == "understanding":
         if connection.get("protocol") != "openai":
             invalid("connection.protocol")
@@ -131,7 +157,7 @@ def validate_catalogue(state: Any) -> None:
         if not isinstance(model, dict) or not valid_model_id(model.get("model_id")):
             raise MultimodalError("MM_CONFIG_READ_FAILED")
         caps = model.get("capabilities")
-        if (model["model_id"] in ids or model.get("purpose") not in ("understanding", "generation")
+        if (model["model_id"] in ids or model.get("purpose") not in ("understanding", "generation", "realtime")
                 or not _valid_capabilities(caps, model["purpose"])):
             raise MultimodalError("MM_CONFIG_READ_FAILED")
         if (not isinstance(model.get("connection"), dict) or not isinstance(model.get("display_name"), str)
@@ -214,7 +240,10 @@ def transition(state: dict, operation: str, params: dict) -> tuple[dict, dict]:
         if mode == "create" and old is not None and old != model:
             raise MultimodalError("MM_MODEL_ID_CONFLICT", {"model_id": model_id})
         affected = [tool for tool in references(state, model_id) if tool not in model["capabilities"]]
-        added = [tool for tool in model["capabilities"] if old is None or tool not in old["capabilities"]]
+        added = [
+            tool for tool in CAPABILITIES
+            if tool in model["capabilities"] and (old is None or tool not in old["capabilities"])
+        ]
         activation_tools = [tool for tool in added if not tools[tool]["enabled"]]
         _confirm(params, affected, activation_tools)
         if old is None:
