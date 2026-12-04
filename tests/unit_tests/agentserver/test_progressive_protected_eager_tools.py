@@ -595,6 +595,42 @@ def test_build_from_config_explicit_empty_disables_floor():
     assert rail._protected_eager_tools == frozenset()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "eager_tools,disabled,visible",
+    [(None, False, True), (["read_file"], False, False), (None, True, False)],
+)
+async def test_send_file_default_eager_respects_custom_list_and_disabled_tools(
+    eager_tools, disabled, visible
+):
+    """关闭 floor 后，交付工具通过默认 eager 披露，显式配置与禁用仍优先。"""
+    lazy_config = {"enabled": True, "protected_eager_tools": []}
+    if eager_tools is not None:
+        lazy_config["eager_tools"] = eager_tools
+    rail = build_progressive_tool_rail_from_config(
+        {
+            "tool_lazy_load": lazy_config,
+            "disabled_tools": ["send_file_to_user"] if disabled else [],
+        },
+        language="cn",
+        agent_card_id=f"send_file_eager_{uuid4().hex}",
+    )
+    agent = SimpleNamespace(
+        ability_manager=_AbilityManager([_card("read_file"), _card("send_file_to_user")]),
+        system_prompt_builder=SystemPromptBuilder(language="cn"),
+        model_name="",
+    )
+    rail.init(agent)
+
+    try:
+        names = await _run_turn(rail, agent, _WHITELIST_MODEL)
+
+        assert ("send_file_to_user" in names) is visible
+        assert ("send_file_to_user" in rail.eager_tools) is (eager_tools is None)
+    finally:
+        rail.uninit(agent)
+
+
 def test_shipped_config_protected_list_matches_code_default():
     """随仓库发布的 config.yaml 保护名单必须与代码默认名单一致，防止漂移。"""
     repo_root = Path(__file__).resolve().parents[3]
