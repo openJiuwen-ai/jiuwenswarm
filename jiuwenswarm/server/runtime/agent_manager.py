@@ -275,6 +275,7 @@ class AgentManager:
             # Smart grants/add-dir publish D only, without reloading ordinary owners.
             async with self._reload_lock:
                 desired = get_config()
+                self._notify_team_permissions(desired)
                 for agents in self.agents.values():
                     for agent in list(agents.values()):
                         if agent.has_smart_permission_lifecycle(desired):
@@ -289,8 +290,19 @@ class AgentManager:
         ):
             self._permissions_reload_schedule_failure = None
 
+    @staticmethod
+    def _notify_team_permissions(config: dict, session_id: str | None = None) -> None:
+        from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+
+        manager = get_existing_team_manager()
+        if manager is not None:
+            manager.notify_permissions_changed(config.get("permissions", {}), session_id)
+
     def has_smart_permission_lifecycle(self, config: dict[str, Any]) -> bool:
-        return any(
+        from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+
+        manager = get_existing_team_manager()
+        return (manager is not None and manager.has_smart_permission_sessions()) or any(
             agent.has_smart_permission_lifecycle(config)
             for agents in self.agents.values() for agent in agents.values()
         )
@@ -1901,6 +1913,10 @@ class AgentManager:
                     managed_memory_http.schedule_default_model(effective_config or {})
                 except Exception as exc:
                     logger.warning("Memory default model update failed (%s)", type(exc).__name__)
+            if (permission_notification or not scope_set or "permissions" in scope_set) and (
+                effective_config is not None and effective_target_channel in {None, "web"}
+            ):
+                self._notify_team_permissions(effective_config, target_session)
             fingerprint = self._reload_fingerprint(
                 effective_config,
                 self._latest_env_overrides,
