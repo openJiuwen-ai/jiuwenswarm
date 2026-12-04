@@ -54,18 +54,30 @@ gateway_get_template_file() {
     fi
 
     # 诊断信息必须走 stderr：本函数在 $(...) 中调用，stdout 只允许输出路径。
-    path=$(exec_on_host "${host}" \
-        "${py} -c 'import agent_gateway, pathlib, sys; p = pathlib.Path(agent_gateway.__file__).resolve().parent / \"resources\" / \"config.agentos.yaml\"; print(p); sys.exit(0 if p.is_file() else 1)'" \
-        2>/dev/null | tr -d '\r' | tail -n 1) || true
-    # python 只在模板文件存在时输出路径并返回 0；路径可能在目标机上，
-    # 本地不校验存在性，由 gateway_gen_config 统一拉回本地渲染。
+    # python 只在模板文件存在时输出路径；exit 1 表示包未安装或包内没有该模板。
+    # 子 shell 内取 PIPESTATUS[0] 传出 exec_on_host 的退出码，避免管道吞掉
+    # SSH/远程执行失败（同 gateway_check_jiuwenswarm_home 的写法）。
+    path=$(
+        exec_on_host "${host}" \
+            "${py} -c 'import agent_gateway, pathlib, sys; p = pathlib.Path(agent_gateway.__file__).resolve().parent / \"resources\" / \"config.agentos.yaml\"; print(p) if p.is_file() else sys.exit(1)'" \
+            2>/dev/null | tr -d '\r' | tail -n 1
+        exit "${PIPESTATUS[0]}"
+    ) || status=$?
+    case "${status}" in
+        0|1) ;;
+        *)
+            echo "Failed to check agent-gateway package template on ${host} (exit ${status})" >&2
+            return "${status}"
+            ;;
+    esac
+    # 路径可能在目标机上，本地不校验存在性，由 gateway_gen_config 统一拉回本地渲染。
     if [ -n "${path}" ]; then
         echo "${path}"
         return 0
     fi
 
     if [ -f "${GATEWAY_CONFIG_TEMPLATE_FALLBACK}" ]; then
-        warning "agent-gateway package template not found on ${host}; falling back to ${GATEWAY_CONFIG_TEMPLATE_FALLBACK} (keys added in agent-gateway may be missing)"
+        warning "agent-gateway package template not found on ${host} (package missing or no resources/config.agentos.yaml); falling back to ${GATEWAY_CONFIG_TEMPLATE_FALLBACK} (keys added in agent-gateway may be missing)" >&2
         echo "${GATEWAY_CONFIG_TEMPLATE_FALLBACK}"
         return 0
     fi
