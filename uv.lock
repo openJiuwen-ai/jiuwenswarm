@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <3.15"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -7421,7 +7421,7 @@ wheels = [
 
 [[package]]
 name = "workswarm"
-version = "0.2.9b5"
+version = "0.2.10"
 source = { editable = "." }
 dependencies = [
     { name = "a2ui-agent-sdk" },
@@ -7822,7 +7822,7 @@ test = [
 
 [[package]]
 name = "workswarm-tui"
-version = "0.2.9b5"
+version = "0.2.10"
 source = { directory = "packages/jiuwenswarm-tui" }
 
 [[package]]
