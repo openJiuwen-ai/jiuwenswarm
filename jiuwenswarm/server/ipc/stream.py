@@ -401,6 +401,7 @@ class _BufferedConnection(IpcConnection):
         self._pending_ready = asyncio.Event()
         self._pending_space = asyncio.Event()
         self._reader_error: Exception | None = None
+        self._capacity_failure: str | None = None
         self._credits = ReceiveCredits(self.send_direct)
 
     def _receive_limits(self) -> tuple[int, int]:
@@ -416,12 +417,13 @@ class _BufferedConnection(IpcConnection):
         try:
             await self._credits.wait(size, since=since)
         except TimeoutError as exc:
-            logger.warning("[IPC] business send capacity wait expired; transport=%s reason=%s",
-                           "pipe" if isinstance(self, PipeConnection) else "stream", exc)
+            self._capacity_failure = self._capacity_failure or str(exc)
             # Retire only this transport. Replayable Runtime output must follow
             # the normal detach path rather than fail the accepted execution.
+            # Report through recv on the business loop: synchronous logging can
+            # wait on a handler lock held by that same blocked business thread.
             await self._close()
-            raise ConnectionError(str(exc)) from None
+            raise ConnectionError(self._capacity_failure) from None
 
     async def send_with_write_timeout(self, message: dict[str, Any], timeout: float) -> None:
         """Limit native writing after business capacity and the write lock are acquired."""
@@ -485,7 +487,7 @@ class _BufferedConnection(IpcConnection):
             async with self._receive_lock:
                 while True:
                     if self._closed:
-                        raise ConnectionError("ipc connection is closed")
+                        raise ConnectionError(self._capacity_failure or "ipc connection is closed")
                     if self._pending:
                         result, size, received_at = self._pending.popleft()
                         self._pending_bytes -= size
