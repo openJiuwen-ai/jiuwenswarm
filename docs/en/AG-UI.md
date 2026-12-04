@@ -8,19 +8,50 @@ Applications send requests to Gateway's `POST /api/ag-ui/run` and receive text a
 
 Gateway associates a host session with the authenticated identity and `threadId`. Keep the thread ID for subsequent requests and use a new `runId` for each run.
 
+```mermaid
+sequenceDiagram
+    participant A as App
+    participant G as Gateway
+    participant H as JiuwenSwarm
+    A->>G: POST history + one user message
+    G->>G: Check Origin, identity, history and run ID
+    alt Invalid request
+        G-->>A: HTTP error JSON
+    else Request prepared
+        G-->>A: SSE RUN_STARTED
+        G->>H: E2A chat.send
+        H-->>G: execution.status accepted, then output
+        G-->>A: Text events and/or application tool calls
+        alt Host confirms completion or tool wait
+            G-->>A: RUN_FINISHED with pendingToolCallIds
+            opt Pending calls
+                A->>A: Execute the batch and update state
+                A->>G: POST same thread, new run, history + all tool results + state
+                G->>H: Resume execution with tool results
+                Note over A,G: New SSE stream follows the same rules
+            end
+        else Execution fails while streaming
+            G-->>A: RUN_ERROR
+        end
+    end
+```
+
 ## 2. Enable the endpoint
 
 Deploy an agent-gateway version containing the AG-UI route and a JiuwenSwarm version supporting client tools and `execution.status`.
 
-| Gateway environment variable | Purpose |
-| --- | --- |
-| `AG_UI_ENABLED=1` | Enable the endpoint; disabled by default |
-| `AG_UI_ALLOWED_ORIGINS` | Comma-separated browser Origin allowlist |
-| `AG_UI_PROJECT_ID` | Optional host project |
-| `AG_UI_MODEL_NAME` | Optional model selection |
-| `AG_UI_ROLE_INSTRUCTIONS` | Optional application role instructions. Session creation trims surrounding whitespace and allows up to 12,000 characters |
+For browser access, set both variables in the Gateway process and restart Gateway. This example uses the page address of the local rock-paper-scissors demo.
 
-The endpoint reuses WebChannel authentication. Cross-origin browser requests must also pass Origin validation. Application state cannot override server-controlled identity or permissions.
+```bash
+export AG_UI_ENABLED=1
+export AG_UI_ALLOWED_ORIGINS=http://127.0.0.1:19801
+```
+
+The endpoint is disabled by default. Gateway validates the browser Origin by matching the scheme, host and port exactly. Use a comma-separated list in `AG_UI_ALLOWED_ORIGINS` for multiple page origins.
+
+The host selects the model for new AG-UI sessions based on its configuration. Sessions use a fixed, general-purpose host prompt. Applications supply tasks and data through `messages`, `tools`, `state` and `context` on each run.
+
+The endpoint reuses WebChannel authentication. Application state cannot override server-controlled identity or permissions.
 
 ## 3. Start a conversation
 
@@ -45,6 +76,23 @@ Subsequent requests preserve the IDs, roles and order of synchronized messages, 
 
 `state` and `context` supply temporary application data to the model during execution and tool recovery, without becoming persistent conversation messages. `forwardedProps` becomes host metadata; it is not automatically injected into the model and cannot change identity, channel or permissions. State-only runs are unsupported.
 
+### Request properties
+
+| JSON field | Type / requirement | What to check |
+| --- | --- | --- |
+| `threadId` | Required string | Nonblank. Reuse for follow-ups and tool results under the same identity. |
+| `runId` | Required string | Nonblank. Use a fresh value for each submission in that identity and thread. |
+| `messages` | Required message array | Include synchronized history and the new input. Every message has a nonblank string `id`, unique in the array. |
+| `messages[].role`, `content` | String role, content depends on role | A new `user` message requires nonblank text. Keep assembled text and calls in the historical `assistant` message. A tool-only assistant message may omit text. |
+| `messages[].toolCalls` | Call array in assistant history | Use the streamed `parentMessageId` as the message ID. Save each call's `id`, `type: "function"`, `function.name` and JSON **string** `function.arguments`. |
+| `messages[].toolCallId`, `error` | Required call ID on tool messages, optional error string | Give the tool message a fresh `id`. Reference the original call with `toolCallId`. Required `content` accepts a string or text-only parts. Serialize structured results as text. |
+| `tools` | Optional object array | Supply a unique nonblank `name`, string `description` and JSON Schema `parameters` with `"type":"object"`. |
+| `state` | JSON value, optional initially, explicitly required with tool results | Send the updated state, e.g. `{"counter":3}`. |
+| `context` | Optional object array | Each entry has string fields `description` and `value` for this run. |
+| `forwardedProps` | Optional JSON value | Passed into host metadata for this run. |
+| `protocolVersion` | Optional string | Use `"1.0"` or omit. |
+| `parentRunId`, `resume` | May be omitted | The adapter ignores `parentRunId` for session routing and rejects a nonempty `resume` array. |
+
 ## 4. Execute application tools
 
 `tools` declares the application's available tools for this run. Host tools remain available; application tools cannot shadow them and are not copied to child agents. Declare tools on every run: omitting the field or sending an empty array removes this integration's previous declarations.
@@ -66,10 +114,31 @@ Disconnects and timeouts trigger targeted cancellation of the current host execu
 
 When cancelling a run that is waiting for tools, the host confirms cancellation after committing the checkpoint and recording the cancelled state. A write failure leaves cancellation unconfirmed.
 
+### SSE events and response properties
+
+Read the HTTP 200 response as `text/event-stream`. Each frame contains `data: <JSON>` followed by a blank line. Dispatch on the JSON string field `type`.
+
+| Event type | JSON fields besides `type` | Client assertion |
+| --- | --- | --- |
+| `RUN_STARTED` | `threadId`, `runId`, `protocolVersion` | First frame. IDs match the request and version is `1.0`. |
+| `TEXT_MESSAGE_START` | `messageId`, `role` | Opens an assistant text message. |
+| `TEXT_MESSAGE_CONTENT` | `messageId`, `delta` | Append each text delta in arrival order for this message. |
+| `TEXT_MESSAGE_END` | `messageId` | Closes this text message. Tool calls may follow. |
+| `TOOL_CALL_START` | `toolCallId`, `toolCallName`, `parentMessageId` | Save the call ID, declared name and parent assistant ID. The parent identifies the history entry even in a tool-only run. |
+| `TOOL_CALL_ARGS` | `toolCallId`, `delta` | Collect the argument string for this call and parse it as a JSON object. |
+| `TOOL_CALL_END` | `toolCallId` | Closes the arguments for one call. Continue collecting the batch. |
+| `RUN_FINISHED` | `threadId`, `runId`, `outcome`, `usage` | Success terminal. An empty pending list permits a new user turn. Otherwise execute and return the entire batch in the next run. |
+| `RUN_ERROR` | `message`, `code` | Failure terminal. Record the code and the two IDs from the request for diagnosis. |
+
+| Response property | Wire type | Meaning |
+| --- | --- | --- |
+| IDs, names, `role`, `protocolVersion`, `delta` | String | IDs correlate frames. `delta` carries text or serialized arguments according to event type. |
+| `outcome.type`, `outcome.pendingToolCallIds` | String, string array | Gateway sends `"success"` and the ordered list of outstanding call IDs. Compare it with the calls collected before executing them. |
+| `usage` | Optional object array | Host-supplied counts may include integer `inputTokens`, `outputTokens`, `totalTokens` and `cachedInputTokens`. |
+| `message`, `code` | Strings on `RUN_ERROR` | Human-readable reason and machine-readable code. Before streaming, Gateway returns an HTTP error with JSON strings `error` and `code`. |
+
 ## 6. Current scope
 
 The implementation supports AG-UI 1.0 text conversations and application tool execution in ordinary Work root sessions. Host tools, MCP, skills and synchronous child agents remain available according to host configuration.
 
 Code, Team, Plan, Goal, background dispatch, host approval interfaces and AG-UI `resume` input are not exposed. Questions use ordinary text. Tools requiring new human authorization return a rejection result; existing permission rules still apply.
-
-This guide reflects the current source in both repositories. It does not establish end-to-end validation with a real model, browser application and Gateway.
