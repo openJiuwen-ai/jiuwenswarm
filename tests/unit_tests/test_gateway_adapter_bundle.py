@@ -1,4 +1,5 @@
 """Regression checks for the frozen lazy-adapter startup gate."""
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from shutil import copytree
 from types import SimpleNamespace
@@ -75,7 +76,15 @@ def gateway_extensions(tmp_path, monkeypatch):
 
 
 @pytest.mark.filterwarnings("ignore:__package__ != __spec__.parent:ImportWarning")
-def test_verifier_loads_physical_extensions_with_relative_imports(gateway_extensions):
+@pytest.mark.parametrize("distribution_name", ["agent-gateway", "openjiuwen-agent-gateway"])
+def test_verifier_loads_physical_extensions_with_relative_imports(gateway_extensions, monkeypatch, distribution_name):
+    def version(name):
+        if name != distribution_name:
+            raise PackageNotFoundError(name)
+        return "0.1.1"
+
+    monkeypatch.setattr(verifier, "version", version)
+    assert verifier.gateway_distribution_name() == distribution_name
     verifier.verify_gateway_extensions()
     prefix = "agent_gateway.loaded_extension."
     loaded = {
