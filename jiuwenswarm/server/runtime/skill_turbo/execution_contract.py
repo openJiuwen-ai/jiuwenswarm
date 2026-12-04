@@ -34,6 +34,15 @@ class TurnExecution:
     receipts: list = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class DeliveryReceipt:
+    session_id: str
+    source: str
+    task_id: str
+    files: tuple[dict, ...]
+    turn: TurnExecution | None = field(repr=False, compare=False)
+
+
 _turn: ContextVar[TurnExecution | None] = ContextVar('skill_execution_turn', default=None)
 
 
@@ -243,24 +252,39 @@ def auto_selection(inputs, selected, *, explicit=False):
     return actual
 
 
-async def record_delivery(paths, session_id):
+async def capture_delivery(paths, session_id):
     turn = current_turn()
-    if turn is None or turn.session_id != str(session_id):
-        return
-
+    if turn is not None and turn.session_id != str(session_id):
+        turn = None
+    # 先捕获归属，再读取文件；传输等待期间不能重新取当前任务。
+    source = turn.source if turn else ''
+    task_id = _outer_task_id()
     def capture():
         records = []
         for path in paths:
             try:
                 records.append(_file_record(Path(path).resolve()))
             except OSError:
-                # 已发送的事实不能被随后发生的本地文件读取失败改成发送失败。
+                # 无法读取的文件不能作为该版本的交付证据。
                 continue
         return records
     async with _io:
         records = await asyncio.to_thread(capture)
-    for record in records:
-        value = {**record, 'task_id': _outer_task_id()}
+    return DeliveryReceipt(str(session_id), source, task_id, tuple(records), turn)
+
+
+async def record_delivery(paths, session_id, *, receipt=None):
+    receipt = receipt if receipt is not None else await capture_delivery(paths, session_id)
+    if receipt.session_id != str(session_id) or receipt.turn is None:
+        return
+    turn = current_turn()
+    if turn is None or turn.session_id != receipt.session_id or turn.source != receipt.source:
+        turn = receipt.turn
+    selected = {str(Path(path).resolve()) for path in paths}
+    for record in receipt.files:
+        if record['path'] not in selected:
+            continue
+        value = {**record, 'task_id': receipt.task_id}
         if record['size'] > 0 and value not in turn.receipts:
             turn.receipts.append(value)
     actual = next((entry['session'] for entry in turn.contracts.values()), None)
@@ -288,6 +312,13 @@ async def task_progress(session=None, *, skill=None):
     entries = [entry for entry in turn.contracts.values() if skill is None or entry['policy']['skill'] == skill]
     for entry in entries:
         policy = entry['policy']
+        # 批次子执行器与外层可能持有不同视图，回执以已提交账本为准。
+        async with isolated_skill_state(entry['session']) as state:
+            book = _read_book(state)
+        saved = book.get('execution_receipts', {}).get(hashlib.sha256(turn.source.encode()).hexdigest(), [])
+        for record in saved:
+            if record not in turn.receipts:
+                turn.receipts.append(copy.deepcopy(record))
         async with _io:
             def valid_deliveries(policy):
                 matches = []
