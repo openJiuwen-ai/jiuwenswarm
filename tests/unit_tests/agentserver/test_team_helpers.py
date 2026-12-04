@@ -4174,6 +4174,62 @@ async def test_process_team_message_stream_stops_when_team_assembly_fails(
 
 
 @pytest.mark.anyio
+async def test_process_team_message_stream_forwards_team_migration_detail_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Lock chat.error forwarding of TeamMigrationError detail_key/detail_params."""
+    from jiuwenswarm.common.utils import TeamMigrationError
+
+    migration_path = tmp_path / "linked-skill"
+    migration_error = TeamMigrationError(
+        "teams.errors.teamMigrationLinkedPathUnsupported",
+        path=migration_path,
+        message=f"linked Team migration path is not supported: {migration_path}",
+    )
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        get_swarm_enriched_team_spec = AsyncMock(side_effect=migration_error)
+
+    manager = _FakeManager()
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _channel_id: manager)
+
+    request = AgentRequest(
+        session_id="sess-team-migration",
+        request_id="req-team-migration",
+        channel_id="web",
+        metadata=None,
+        params={"mode": "team"},
+        user_id="owner",
+    )
+    chunks = [
+        chunk
+        async for chunk in team_helpers.process_team_message_stream(
+            request,
+            {"query": "start"},
+            object(),
+        )
+    ]
+
+    assert [chunk.payload for chunk in chunks] == [
+        {
+            "event_type": "chat.error",
+            "error": str(migration_error),
+            "detail_key": "teams.errors.teamMigrationLinkedPathUnsupported",
+            "detail_params": {"path": str(migration_path)},
+        },
+        {
+            "event_type": "chat.processing_status",
+            "session_id": "sess-team-migration",
+            "is_processing": False,
+            "is_complete": True,
+        },
+        None,
+    ]
+    assert [chunk.is_complete for chunk in chunks] == [False, False, True]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("skills_params", [{}, {"skills": []}], ids=["omitted", "empty"])
 @pytest.mark.parametrize("state", ["first-request", "followup", "cold-recovery"])
 async def test_process_team_message_stream_keeps_agent_group_skills(
