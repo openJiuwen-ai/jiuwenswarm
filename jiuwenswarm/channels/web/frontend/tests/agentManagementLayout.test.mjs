@@ -755,6 +755,21 @@ test('delete expert success surfaces a top-right global toast (#7061)', () => {
   }
 });
 
+test('group install success surfaces a top-right global toast (#7803)', () => {
+  // The group install success branch surfaces the shared top-right success
+  // toast with the user-facing display name, same light-green surface;
+  // the failure path keeps only the error feedback. Create/import call
+  // groupClient.installGroup directly, so no duplicate success toast.
+  assert.match(
+    panelSource,
+    /const installedGroup = \[\.\.\.groupCatalogRef\.current, \.\.\.groupMineRef\.current\]\.find\(item => item\.id === id\);\s*showActionSuccess\(t\('agentManagement\.group\.states\.installSuccess', \{ name: installedGroup\?\.displayName \?\? id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
 test('manual expert create success surfaces a top-right global toast (#7061)', () => {
   // Success feedback uses the App-level toast stack anchored top-right,
   // instead of the inline banner below the toolbar.

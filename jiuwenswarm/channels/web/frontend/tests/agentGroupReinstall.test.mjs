@@ -33,6 +33,11 @@ test('a successful AgentGroup install announces availability for blocked session
     refreshAfterGroupAction: async id => calls.push(['refresh', id]),
     formatActionError: error => error.message,
     t: key => key,
+    // handleInstallGroup 的安装成功提示依赖这三个标识符，VM 抽取执行时必须补齐，
+    // 否则 ReferenceError 会被 catch 吞掉并中断 announce/refresh 契约
+    showActionSuccess: message => calls.push(['showActionSuccess', message]),
+    groupCatalogRef: { current: [] },
+    groupMineRef: { current: [] },
   };
   for (const name of ['markBusy', 'clearBusy', 'setActionNotice', 'showActionError']) {
     context[name] = value => calls.push([name, value]);
@@ -43,6 +48,7 @@ test('a successful AgentGroup install announces availability for blocked session
   const clearIndex = calls.findIndex(([name]) => name === 'clear');
   const announceIndex = calls.findIndex(([name]) => name === 'dispatch');
   assert.ok(installIndex >= 0);
+  assert.ok(calls.some(([name]) => name === 'showActionSuccess'), 'successful install must surface the success toast');
   assert.ok(clearIndex > installIndex, 'available state must be cleared after the successful install');
   assert.deepEqual(calls[clearIndex], ['clear', 'technology-insight']);
   assert.ok(announceIndex > installIndex, 'announcement must follow the successful install');
@@ -74,6 +80,11 @@ test('a failed install does not announce availability', async () => {
     refreshAfterGroupAction: async id => calls.push(['refresh', id]),
     formatActionError: error => error.message,
     t: key => key,
+    // handleInstallGroup 的安装成功提示依赖这三个标识符，VM 抽取执行时必须补齐，
+    // 否则 ReferenceError 会被 catch 吞掉并中断 announce/refresh 契约
+    showActionSuccess: message => calls.push(['showActionSuccess', message]),
+    groupCatalogRef: { current: [] },
+    groupMineRef: { current: [] },
   };
   for (const name of ['markBusy', 'clearBusy', 'setActionNotice', 'showActionError']) {
     context[name] = value => calls.push([name, value]);
@@ -83,6 +94,7 @@ test('a failed install does not announce availability', async () => {
   assert.equal(calls.some(([name]) => name === 'dispatch'), false);
   assert.equal(calls.some(([name]) => name === 'clear'), false);
   assert.ok(calls.some(([name]) => name === 'showActionError'));
+  assert.equal(calls.some(([name]) => name === 'showActionSuccess'), false, 'failed install must not show the success toast');
 });
 
 test('uninstalled AgentGroup disables the composer inline without a modal', () => {
