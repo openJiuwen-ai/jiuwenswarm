@@ -1732,14 +1732,21 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
         # 过程输出已通过 write_stream 实时推给前端。交付失败时不得返回 success，
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
         release_checkpoint = True
+        from .execution_contract import finish_call
+        full_policy = inputs.get('execution_contract')
+        for entry in (skill_turbo_inst.artifact_holder or {}).values():
+            handoff = entry.get('info', {}).get('standard_handoff') if isinstance(entry, dict) else None
+            if isinstance(handoff, dict) and handoff.get('status') == 'blocked' and handoff.get('reason'):
+                clear_pending_ppt_delivery_summary()
+                return await finish_call({'success': False, 'status': 'blocked',
+                    'error': str(handoff['reason']), 'standard_handoff': copy.deepcopy(handoff),
+                    'display': json.dumps({'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False)}, full_policy)
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
         if ppt_fail:
             return _wrap_skill_turbo_result(
                 {"success": False, "error": ppt_fail},
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
-        from .execution_contract import finish_call
-        full_policy = inputs.get('execution_contract')
         completed = await finish_call({"success": True, "status": "ok",
             "result": "流程执行结束" if full_policy else "任务已完成",
             'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]

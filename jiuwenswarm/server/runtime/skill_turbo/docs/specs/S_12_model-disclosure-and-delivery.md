@@ -98,6 +98,12 @@ Flash对简洁display沿用既有“仅当前交付物完成”的提示范围�
 
 ## 消费边界
 
+full 节点若因绑定失败或需要标准编辑而终止，可通过现有异常 _partial_artifact 的 info.standard_handoff
+返回 status=blocked 和非空 reason；不得附带交付文件或声称已完成编辑。外层在记录 full
+成功之前检查该显式交接，返回 success=false/status=blocked、原样 standard_handoff，并以失败结果
+交执行契约核对剩余工作。不追加“任务已结束、不要继续交付”的生成流水线收尾提示，
+不排队成功交付摘要，避免阻断主控按已确认目标继续标准工作。机制不识别特定技能名或用户措辞。
+
 Relay packages/api的归属核验和最终替换门槛变更已由用户排除，本阶段不修改该消费者，
 也不将此前候选补丁视作当前待办。不能据上游字段已产生就宣称Relay新消费门槛已集成；
 此前补丁及隔离测试仅作为历史参考保留在技能侧turbo目录。
