@@ -116,6 +116,10 @@ class _CacheEntry:
     fetched_at: float
 
 
+# 库里没有这一行时也要记住。不能用 None：现有缓存把 None 当成「还没查过」。
+_ROW_ABSENT = object()
+
+
 class _TtlSingleFlightCache:
     """简单进程级 TTL + 单飞缓存（按 key）。"""
 
@@ -323,6 +327,49 @@ class TemplateEntityCache:
                         result[tid] = row
 
         return [result[tid] for tid in refs if tid in result]
+
+    def _cached_optional_row(self, table: str, row_id: str) -> tuple[bool, Any]:
+        """命中返回 (True, 行或 None)；过期或不存在返回 (False, None)。"""
+        key = (table, row_id)
+        entry = self._entries.get(key)
+        if entry is None:
+            return False, None
+        if time.monotonic() - entry.fetched_at > self._ttl:
+            self._entries.pop(key, None)
+            return False, None
+        if entry.value is _ROW_ABSENT:
+            return True, None
+        if isinstance(entry.value, dict):
+            return True, dict(entry.value)
+        return True, entry.value
+
+    async def get_optional_row(self, table: str, row_id: str, fetcher) -> Any:
+        """按 (表, 行 id) 缓存一行。没有行也记住，刷新时随模板缓存一起清掉。
+
+        和 MCP / 模型 / 技能同一本缓存、同一小时过期时间。调用方拿到的是拷贝，
+        改返回值不会改掉缓存里的那一行。查询抛错不写入，下一轮可以再查。
+        """
+        self._maybe_purge()
+        hit, value = self._cached_optional_row(table, row_id)
+        if hit:
+            return value
+        generation = self._generation
+        lock = await self._lock_for(table)
+        async with lock:
+            hit, value = self._cached_optional_row(table, row_id)
+            if hit:
+                return value
+            loaded = await fetcher()
+            if generation == self._generation:
+                stored: Any = _ROW_ABSENT if loaded is None else loaded
+                if isinstance(stored, dict):
+                    stored = dict(stored)
+                self._entries[(table, row_id)] = _CacheEntry(
+                    value=stored, fetched_at=time.monotonic()
+                )
+            if isinstance(loaded, dict):
+                return dict(loaded)
+            return loaded
 
 
 _template_entity_cache = TemplateEntityCache()
@@ -614,9 +661,26 @@ async def _fetch_a2ui_config_safe(
     *,
     resource_id: str,
 ) -> dict[str, Any] | None:
-    """读取 a2ui_config；查询失败返回 None（后续 apply fail closed）。"""
+    """读取 a2ui_config；查询失败返回 None（后续 apply fail closed）。
+
+    企业版走模板实体缓存（与 MCP / 模型 / 技能相同的一小时 TTL，管理面
+    refresh 时 ``invalidate_template_entity_cache`` 一并清掉）。个人版直查，
+    不写入这本进程缓存。
+    """
+    tid = str(agent_template_id or "").strip()
+    if not tid:
+        return None
+
+    async def _load() -> dict[str, Any] | None:
+        return await db_queries.fetch_a2ui_config(tid)
+
     try:
-        return await db_queries.fetch_a2ui_config(agent_template_id)
+        # 进程级 TTL/单飞缓存只给企业版；个人版每次直查，保持原路径。
+        if is_enterprise():
+            return await _template_entity_cache.get_optional_row(
+                "a2ui_config", tid, _load
+            )
+        return await _load()
     except Exception:
         logger.warning(
             "[enterprise_config] a2ui_config load failed: resource_id=%r "
