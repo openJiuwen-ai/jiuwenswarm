@@ -47,6 +47,20 @@ test('supplemental delivery failure explains that the original task and suppleme
   );
 });
 
+test('detail_key is localized even when the raw message is English', () => {
+  assert.equal(
+    describeChatError(
+      {
+        detail_key: 'teams.errors.teamMigrationLinkedPathUnsupported',
+        error: 'linked Team migration path is not supported: C:/temp/link',
+      },
+      'linked Team migration path is not supported: C:/temp/link',
+      t,
+    ),
+    '<teams.errors.teamMigrationLinkedPathUnsupported>',
+  );
+});
+
 test('errors without a known code are shown as-is', () => {
   assert.equal(describeChatError({}, RAW, t), RAW);
   assert.equal(describeChatError({ code: 'something_else', upstream: true }, RAW, t), RAW);
