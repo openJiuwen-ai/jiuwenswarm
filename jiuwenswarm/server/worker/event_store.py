@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import os
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
@@ -24,6 +26,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
 from jiuwenswarm.server.ipc.protocol import request_scope
 
+logger = logging.getLogger(__name__)
 
 _SESSION_INSPECTION_METHODS = frozenset({
     ReqMethod.HISTORY_GET,
@@ -244,6 +247,8 @@ class WorkerEventStore:
             if expired_record is not None:
                 expired_record.expired_sequence = expired["sequence"]
         if record:
+            previous_state = (record.is_processing, record.stream_processing_claim, len(record.interactions))
+            previous_active = record.active
             body = wire.get("body") or wire.get("payload") or {}
             if isinstance(body, dict):
                 # E2A custom chunks and terminal results wrap the native event.
@@ -289,6 +294,20 @@ class WorkerEventStore:
                     if not record.active:
                         self.finish(dispatch_id)
             record.last_sequence = self._sequence
+            current_state = (record.is_processing, record.stream_processing_claim, len(record.interactions))
+            if isinstance(body, dict) and (current_state != previous_state or "is_processing" in body):
+                logger.info(
+                    "[Worker] session_state_event worker_instance=%s pid=%s session_id=%s request_id=%s "
+                    "dispatch_id=%s sequence=%s event=%s round_id=%s before_active=%s after_active=%s "
+                    "before_processing=%s after_processing=%s before_stream_claim=%s after_stream_claim=%s "
+                    "before_interactions=%s after_interactions=%s terminal_settles_turn=%s passive=%s",
+                    self.instance, os.getpid(), record.request.session_id, record.request.request_id,
+                    dispatch_id, self._sequence, event, body.get("round_id") or body.get("rid"),
+                    previous_active, record.active, previous_state[0], current_state[0],
+                    previous_state[1], current_state[1], previous_state[2], current_state[2],
+                    record.terminal_settles_turn,
+                    record.is_passive_subscription,
+                )
         return frame
 
     def snapshot(self, request: AgentRequest, *, after: int = 0) -> dict[str, Any]:

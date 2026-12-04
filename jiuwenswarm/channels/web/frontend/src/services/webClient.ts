@@ -431,6 +431,14 @@ class WebClient {
       });
       try {
         options.onRequestId?.(id);
+        if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+          console.info('[WebClient] request.sent', JSON.stringify({
+            session_id: params?.session_id, request_id: id, method,
+            cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+            target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+            intent: params?.intent,
+          }));
+        }
         this.ws!.send(JSON.stringify(message));
       } catch (error) {
         window.clearTimeout(timeoutId);
@@ -785,6 +793,13 @@ class WebClient {
         if (!isCurrent()) return;
         const runtime = metadata?.runtime;
         if (!runtime) return metadata;
+        console.info('[WebClient] recovery.snapshot', JSON.stringify({
+          session_id: sessionId, turn_revision: turnRevision,
+          worker_instance: runtime.worker_instance, is_processing: runtime.is_processing,
+          recovery_pending: runtime.recovery_pending, history_required: runtime.history_required,
+          local_processing: useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing,
+          attempt, after: query.runtime_resume.after,
+        }));
         this.dispatchEvent({
           type: 'event',
           event: 'runtime.snapshot',
@@ -861,6 +876,11 @@ class WebClient {
           }
         }
         if (runtime.history_required === true || missingTerminal) {
+          console.info('[WebClient] history.refresh_requested', JSON.stringify({
+            session_id: sessionId, turn_revision: turnRevision,
+            reason: runtime.history_required === true ? 'replay_expired_or_worker_changed' : 'missing_terminal',
+            worker_instance: runtime.worker_instance,
+          }));
           this.dispatchEvent({
             type: 'event',
             event: 'runtime.history_required',
