@@ -1140,6 +1140,13 @@ class RuntimeSupervisor:
                             try:
                                 await retire_worker(conn, hello, self._socket_path,
                                     deadline=time.monotonic() + _FINAL_SHUTDOWN_TIMEOUT, allow_legacy=True)
+                            except WorkerShutdownIncomplete as exc:
+                                # Exit and lease release were confirmed. Preserve the
+                                # persistence warning while replacing the stale build.
+                                logger.warning(
+                                    "[Supervisor] resident Worker retired without complete persistence; "
+                                    "starting replacement: %s", exc,
+                                )
                             except Exception:
                                 self._fatal = True
                                 self._fatal_reason = "resident Worker replacement failed"
