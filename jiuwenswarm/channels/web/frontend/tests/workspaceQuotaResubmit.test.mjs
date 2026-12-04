@@ -62,6 +62,11 @@ for (const { original, edit, expected } of [
       window.__JIUWENSWARM_EDITION__ = 'enterprise';
       window.localStorage.setItem('openjiuwen_access_token', 'test-token');
       const posts = [];
+      const managerResponse = (data) => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ code: 200, data }),
+      });
       const request = {
         order_num: 'request-1',
         cluster_id: 'cluster-1',
@@ -77,14 +82,14 @@ for (const { original, edit, expected } of [
         created_at: '2026-12-04T00:00:00Z',
       };
       t.mock.method(globalThis, 'fetch', async (url, init) => {
-        if (url.endsWith('/approvals/mine')) return Response.json({ code: 200, data: { items: [request] } });
+        if (url.endsWith('/approvals/mine')) return managerResponse({ items: [request] });
         if (url.endsWith('/approvals/candidates')) {
-          return Response.json({ code: 200, data: { items: [{ user_id: 'approver-1', display_name: 'Approver' }] } });
+          return managerResponse({ items: [{ user_id: 'approver-1', display_name: 'Approver' }] });
         }
         assert.ok(url.endsWith('/workspace/expand-requests'));
         assert.equal(init.method, 'POST');
         posts.push(JSON.parse(init.body));
-        return Response.json({ code: 200, data: { order_num: 'request-2', status: 'pending' } });
+        return managerResponse({ order_num: 'request-2', status: 'pending' });
       });
 
       const i18n = createInstance();
@@ -106,6 +111,11 @@ for (const { original, edit, expected } of [
         root.render(createElement(I18nextProvider, { i18n }, createElement(ApprovalsPanel)));
       });
       await click('approvals.resubmit');
+      const approverLoaded = () => container.textContent.includes('Approver (approver-1)');
+      for (let attempt = 0; attempt < 100 && !approverLoaded(); attempt += 1) {
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+      }
+      assert.ok(approverLoaded(), 'Approver must be loaded before submitting');
       await act(async () => {
         input(container.querySelector('textarea'), window.HTMLTextAreaElement.prototype, 'Updated reason');
         if (edit) {
