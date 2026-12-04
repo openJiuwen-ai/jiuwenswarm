@@ -41,6 +41,7 @@ files:
 | Front → Worker | `execution.retention`，当前代次/Worker 实例及 `dispatch_ids` | 重连时声明仍由 Front 持有的流与完成确认 |
 
 - SC-04：Front 在同一转发队列中的前序输出处理完成、完成结果交给原请求等待者之后才发回收确认。
+  请求已经在 Front 终态失败或等待者已退出时，按 SC-10 独立确认回收，不再等待成功投递。
   无 `completion_ack_required` 的已有 `request.done` 保持原行为；单次查询不增加确认流量。
 - SC-05：Worker 校验 IPC 代次和 Worker 实例。尚未产生完成结果时不解除保留。
   记录已经回收时仍确认重复回收请求，确保确认响应丢失后可以幂等重试。
@@ -64,6 +65,13 @@ files:
   这不改变 Front-attached 模式既有的断连关闭策略。
   完成确认回复只能刷新传输活性，不证明业务循环已恢复；I/O 快照和 Supervisor 消费帧时均不能用它更新业务 beat。
 
+- SC-10：转发队列满而无法接纳 `request.done` 时，Front 先将原请求置为转发失败，随后独立登记回收确认。
+  已失败或无等待者的请求收到完成结果时也走同一路径，不将完成结果继续排入 Gateway 转发队列。
+  连接只有一个合并发送任务，不在 IPC 接收循环中等待发送容量或写锁；实际传输仍归连接 I/O 循环。
+  未收到 Worker 确认时每秒补发，健康 IPC 无需重连即可回收；重复通知合并为同一 dispatch_id 的待确认项。
+  接收及确认均校验当前整数代次与 Worker 实例，旧连接发送任务随连接退役清理；同一 Worker 重连继续补发，
+  更换实例丢弃旧确认。不把转发失败改写为成功，不提前回收尚未完成的执行，也不重派 Runtime 请求。
+
 ## 限制与验证入口
 
 本规约只保证已接纳且仍在回放窗口内的原流恢复；不将未知请求自动重新执行，不覆盖 Worker
@@ -74,3 +82,6 @@ files:
 
 `tests/unit_tests/agentserver/test_worker_completion_replies.py` 覆盖真实 TCP 写入背压下的 ACK、取消、关闭消费，
 以及重复确认合并、队列上限、发送超时/失败和代次退役清理。
+
+`test_supervisor_forwarding.py` 覆盖失败后的独立回收、健康连接重试、容量等待不阻塞接收、顺序成功确认及发送任务清理。
+`test_inflight_stream_recovery.py` 以默认 256 转发队列和 2048 条已完成记录验证生产 TCP/本机 IPC 下的回收与继续接纳。

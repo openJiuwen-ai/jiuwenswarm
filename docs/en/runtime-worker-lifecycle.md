@@ -14,6 +14,8 @@ The transport timeout remains 30 seconds, and a continuously stalled Worker busi
 
 An accepted stream that finishes while disconnected remains recoverable in the same resident Worker until the Front consumes its completion and receives reclamation confirmation. Lost confirmations are retried after reconnecting; ordinary queries cannot reclaim the record early. Recovery keeps the original dispatch_id without repeating Runtime, model, or tool execution. Unknown requests, replaced Worker instances, and expired replay windows still fail explicitly.
 
+After the Front ends a request because its forwarding queue is full, forwarding times out, or sending fails, completion receipts use a separate coalesced sender. This sender bypasses the Gateway forwarding queue and retries missing confirmations over a healthy IPC connection, so completed records cannot permanently exhaust Worker admission capacity. Successful requests still wait for preceding output before acknowledging completion, and a later completion cannot change a failed result to success.
+
 The bounded completion-reply queue, sender, and native-write deadline also belong to the independent I/O loop. Waiting for business capacity or a shared business write lock does not count as a native-write timeout, and these replies do not prove business-loop recovery. Normal shutdown still drains replies within its existing budget.
 
 ## Startup and configuration readiness
