@@ -72,7 +72,11 @@ async function mountComposer(t) {
 
 test('the mention toolbar inserts at the caret and replaces a selected range', async (t) => {
   const composer = await mountComposer(t);
-  for (const [draft, start, end] of [['Ask to check', 4, 4], ['Ask placeholder to check', 4, 16]]) {
+  for (const [draft, start, end] of [
+    ['Ask to check', 4, 4],
+    ['Ask placeholder to check', 4, 16],
+    ['Ask @placeholder to check', 5, 17],
+  ]) {
     composer.change(draft, start, end);
     composer.click('mention');
     composer.click('mention-option');
@@ -81,6 +85,16 @@ test('the mention toolbar inserts at the caret and replaces a selected range', a
     assert.equal(composer.input.selectionEnd, composer.input.selectionStart);
     assert.equal(document.activeElement, composer.input);
   }
+});
+
+test('deleting a mention keeps the draft empty when the composer rerenders', async (t) => {
+  const composer = await mountComposer(t);
+  composer.click('mention');
+  composer.click('mention-option');
+  assert.equal(composer.input.value, '@Reviewer ');
+  composer.change('', 0);
+  composer.click('mention');
+  assert.equal(composer.input.value, '');
 });
 
 test('a typed @ opens the menu at the caret and Enter replaces only that trigger', async (t) => {
