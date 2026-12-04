@@ -958,6 +958,7 @@ generated: true
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
 | [B_20261202_1029_team-mcp-round-auth](jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
 | [B_20261203_0854_team-reply-history](jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
+| [B_20261203_2259_resolve-selection-live-config](jiuwenswarm/server/runtime/agent_adapter/B_20261203_2259_resolve-selection-live-config.md) | B | 个人版 resolve_selection 恢复按实时配置解析模型 | yuanyujie1993 | 无独立 D：恢复 `_resolve_stable_model` 已有的“编辑无需重启即生效”契约，企业版模板 catalog 行为不变，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 
