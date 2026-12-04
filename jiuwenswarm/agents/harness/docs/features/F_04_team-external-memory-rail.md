@@ -98,3 +98,14 @@
 | `both` 引擎成员 prompt token 变大 | 观察项 | 画像段+本地记忆段+prefetch 段并存；无预算告警先例 | 联调期观测成员 system prompt 体量 |
 | team 轮"无 thread_id"时 leader sync 静默跳过 | 设计语义（PC provider 既有分支） | 检索/prefetch 不受影响，仅该轮不上报 | 联调确认 relay team chat.send 顶层恒带 thread_id |
 | `test_named_member_skills` 3 个预存在失败 | 非本特性引入（stash 隔离已证明） | 不阻塞本特性合入 | 另行立项修复软链路径断言 |
+
+## 实施演进与修订
+
+### 2026-12-04 N2 修复：平台内部消息驱动的 leader invoke 不应上报
+
+- 原结论与适用范围：N2 原始设计假设"leader after_invoke = 一个用户轮"，即 leader 的每次 invoke 对应一条真实用户消息。
+- 新证据与原因：实机联调发现 team 内部协调消息（成员汇报 `<team-inbound>`、任务板 `<team-event>`、思辨收束提示）也以 user 角色驱动 leader invoke，rail 的 `_resolve_user_text_for_memory` 把它们解析为"用户消息"上报——一个用户轮实际产生了 2-3 条 sync_turn，且内部协调文本被当作用户消息污染记忆云（session `officeclaw_1a240156f30`，16:08:20 成员汇报轮、16:08:37 收束提示轮两笔均为错取）。
+- 最终变化：`TeamScopedProviderFacade` 增加内部前缀过滤（`_TEAM_INTERNAL_QUERY_PREFIXES` 四个前缀，覆盖 cn/en 双语收束提示），**leader 也一律经 facade**（原实现 leader 裸用 provider）——sync 跳过 + prefetch 返回空，双向过滤。真实用户轮不受影响。
+- 旧结论的效力：N2 不变量"每用户轮恰 1 条上报"继续有效；实现路径从"leader 裸 provider + 成员 facade"修正为"全员 facade"。
+- 影响与同步：S_27 N2/Facade 节已修订；测试新增 4+2 用例（内部消息过滤 × 4 前缀参数化 + 成员 facade 过滤确认 + leader 现经 facade 断言更新）。175 例全通过。
+- 验证：单测全绿；待下一次实机联调回归确认（预期每用户轮恰 1 条 `sync_turn ok`，内部轮出现 `[TeamExternalMemory] sync_turn skipped` 日志）。

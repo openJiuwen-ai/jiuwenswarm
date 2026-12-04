@@ -99,17 +99,18 @@ def _build_team_external_memory_rail(
     if provider is None:
         return None
 
-    # Role policy: the leader reports the conversation round by design;
-    # every other combination (teammates, and a leader with sync disabled)
-    # goes through the folding facade.
+    # Role policy: every member goes through the facade. Teammates get
+    # sync=False; the leader gets sync=leader_sync — the facade additionally
+    # filters platform-injected internal messages (member reports / task
+    # board / debate finalization) out of both prefetch queries and sync
+    # reporting (S_27 N2: one report per real user turn only).
     role = str(getattr(ctx, "role", "") or "").strip()
     is_leader = role == "leader"
     allow_sync = is_leader and team_leader_sync_enabled(config)
     allow_prefetch = is_leader or team_member_prefetch_enabled(config)
-    if not allow_sync:
-        provider = TeamScopedProviderFacade(
-            provider, allow_prefetch=allow_prefetch, allow_sync=False
-        )
+    provider = TeamScopedProviderFacade(
+        provider, allow_prefetch=allow_prefetch, allow_sync=allow_sync
+    )
 
     try:
         from openjiuwen.harness.rails import ExternalMemoryRail

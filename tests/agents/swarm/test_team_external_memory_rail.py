@@ -222,7 +222,7 @@ async def test_member_prefetch_enabled_delegates_prefetch(
     assert fake.sync_calls == []
 
 
-def test_leader_mount_keeps_raw_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_leader_mount_keeps_raw_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     register_swarm_providers()
     from openjiuwen.harness.rails import ExternalMemoryRail
     from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
@@ -235,9 +235,13 @@ def test_leader_mount_keeps_raw_provider(monkeypatch: pytest.MonkeyPatch) -> Non
     rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
 
     assert isinstance(rail, ExternalMemoryRail)
-    # No facade on the leader: the round pair is reported by design.
-    assert rail._provider is fake
-    assert not isinstance(rail._provider, TeamScopedProviderFacade)
+    # N2 修复后 leader 也经 facade（allow_sync=True）——内部消息过滤需要包住 leader。
+    assert isinstance(rail._provider, TeamScopedProviderFacade)
+    assert rail._provider.inner is fake
+    assert rail._provider._allow_sync is True
+    # leader 的正常上报路径不受影响。
+    await rail._provider.sync_turn("u", "a")
+    assert fake.sync_calls == [("u", "a")]
 
 
 def test_leader_sync_disabled_folds_facade(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,6 +257,56 @@ def test_leader_sync_disabled_folds_facade(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert isinstance(rail._provider, TeamScopedProviderFacade)
     assert rail._provider.inner is fake
+    assert rail._provider._allow_sync is False
+
+
+# ---------------------------------------------------------------------------
+# N2 — internal team messages are never reported / never used as prefetch query
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "internal_prefix",
+    [
+        '<team-inbound from="quality-engineer" message_id="x" type="direct">done</team-inbound>',
+        '<team-event kind="task-board">\nboard\n</team-event>',
+        "本轮团队讨论已收束。请基于以下成员最终汇报，仅向用户综合总结一次。\n成员最终汇报：",
+        "The team debate has converged. Synthesize the following final reports; do not invite members again.",
+    ],
+)
+async def test_internal_team_messages_never_reported(
+    monkeypatch: pytest.MonkeyPatch, internal_prefix: str
+) -> None:
+    register_swarm_providers()
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, leader_sync=True)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+
+    # 内部消息驱动的 leader invoke：sync_turn 不上报、prefetch 不外呼。
+    await rail._provider.sync_turn(internal_prefix, "final summary")
+    assert fake.sync_calls == []
+    assert await rail._provider.prefetch(internal_prefix) == ""
+    assert fake.prefetch_calls == []
+    # 同一 facade 上正常用户文本仍照常上报/检索。
+    await rail._provider.sync_turn("正常用户消息", "回答")
+    assert fake.sync_calls == [("正常用户消息", "回答")]
+
+
+async def test_member_facade_also_filters_internal_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=True, allow_sync=False)
+    # 成员恒不上报（allow_sync=False 优先于内部过滤），内部 prefetch 同样被过滤。
+    await facade.sync_turn('<team-inbound from="leader">task</team-inbound>', "r")
+    assert fake.sync_calls == []
+    assert await facade.prefetch('<team-event kind="task-board">') == ""
+    assert fake.prefetch_calls == []
 
 
 # ---------------------------------------------------------------------------

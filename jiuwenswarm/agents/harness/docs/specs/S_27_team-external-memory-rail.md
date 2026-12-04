@@ -27,10 +27,15 @@ provider 实现（agent-core 仓）；团队本地记忆 `TeamMemoryManager`/TEA
   `is_external_memory_enabled`（engine ∈ {external, both} 且 provider 非空）、
   team 级 `is_team_external_memory_enabled`、`build_memory_provider` 构造成功
   ——三道门控缺一即 `None`，team 成员装配照常。
-- **N2（sync 仅 leader）**：一个用户↔团队对话轮，记忆云最多收到 **1 条**
+- **N2（sync 仅 leader，且仅真实用户轮）**：一个用户↔团队对话轮，记忆云最多收到 **1 条**
   (user turn, team answer) 上报，由 leader 的 rail `after_invoke` 发出。
-  teammate 与"leader_sync=false 的 leader"的 provider 一律经
-  `TeamScopedProviderFacade`（`allow_sync=False`），`sync_turn` 为 no-op。
+  teammate（`allow_sync=False`）与"leader_sync=false 的 leader"恒不上报。
+  **平台内部消息驱动的 leader invoke 也不上报**——成员汇报（`<team-inbound`）、
+  框架事件（`<team-event`）、思辨收束提示（`本轮团队讨论已收束…` / `The team debate has
+  converged…`）以 user 角色到达 leader，但不是用户的话；facade 按
+  `_TEAM_INTERNAL_QUERY_PREFIXES` 前缀过滤（sync 跳过 + prefetch 返回空）。
+  前缀清单与 agent-core prompt 文案耦合（inbound_render.py / debate.py），上游文案
+  变更时需同步；agent-core 将来若暴露消息 origin 标记，应切换为正向判定。
   禁止任何成员把 leader 派发的任务文本上报记忆云（污染 + N 倍冗余）。
 - **N3（成员默认仅工具）**：teammate 默认不 prefetch（`member_prefetch`
   缺省 false），`external_memory_search` 工具全员恒可用；prefetch 开关
@@ -79,10 +84,12 @@ def _build_team_external_memory_rail(params: dict, ctx: SwarmBuildContext)
 
 ### Facade（`team_provider_facade.TeamScopedProviderFacade`）
 
-`(inner, *, allow_prefetch, allow_sync)`：除 `prefetch`（`allow_prefetch=False`
-→ 返回 `""`，rail 自然跳过注入）与 `sync_turn`（`allow_sync=False` → no-op）
-外，name/is_available/initialize/get_tool_schemas/handle_tool_call/
-system_prompt_block/shutdown/on_session_end 全部委托 inner。
+`(inner, *, allow_prefetch, allow_sync)`：**所有成员（含 leader）一律经 facade**——
+leader 不再裸用 provider，因内部消息过滤需要覆盖 leader 路径（N2 修复）。
+行为折叠：`allow_prefetch=False` → `prefetch` 返回 `""`；`allow_sync=False` →
+`sync_turn` no-op；内部前缀命中 → sync 跳过 + prefetch 返回 `""`（双向过滤）。
+其余（name/is_available/initialize/get_tool_schemas/handle_tool_call/
+system_prompt_block/shutdown/on_session_end）全部委托 inner。
 
 ## 数据结构
 
