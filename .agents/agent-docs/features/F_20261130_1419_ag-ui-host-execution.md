@@ -11,6 +11,9 @@ modules:
   - jiuwenswarm/agents/harness/common/rails
 files:
   - jiuwenswarm/runtime/app_role.py
+  - jiuwenswarm/runtime/session_provisioner.py
+  - jiuwenswarm/server/runtime/session/session_metadata.py
+  - jiuwenswarm/agents/harness/common/rails/runtime_prompt_rail.py
   - jiuwenswarm/runtime/client_tools.py
   - jiuwenswarm/runtime/service.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
@@ -27,7 +30,8 @@ design_note: 本仓按 Gateway 与宿主的执行契约实施，当前分支没�
 
 ## 实现与取舍
 
-- **区分会话配置与单轮输入。** AG-UI 会话可以配置角色指令，创建时清理首尾空白，最多接受 12,000 字符。应用的 `state` 和 `context` 只供当前执行或恢复时使用，避免把可能已过期的应用状态带入后续对话。
+- **区分会话配置与单轮输入。** Gateway 创建 AG-UI 会话时只传入创建令牌，模型由宿主配置选择。宿主向模型提供固定的通用应用提示词。应用的 `state` 和 `context` 只供当前执行或恢复时使用，避免把可能已过期的应用状态带入后续对话。
+- **限定角色指令的执行配置。** `role_instructions` 仅用于 `app_role`。默认配置收到非空值时拒绝创建，避免接受并持久化不参与模型输入的配置。
 - **按批次恢复客户端工具。** 每轮重新声明应用工具，宿主保留后端工具并检查重名。模型发起应用工具调用后，宿主保存等待点并返回 `waiting_client_tools`。应用在同一会话用新的 `runId` 一次回传整批结果，以调用 ID 对齐。宿主可从持久化的等待点恢复，拒绝缺失、重复或未知的结果。应用工具仅对当前主 Agent 可见。
 - **用显式终态结束一轮执行。** 宿主在检查点和历史写入得到确认后才报告成功，Gateway 据此区分 `completed`、`waiting_client_tools` 与失败。这样，应用收到工具调用后可以明确判断何时提交结果。
 - **按目标取消并保留重试能力。** 宿主核对目标请求及执行标识，避免迟到的取消清除下一轮等待点。取消检查点提交失败时返回未确认，调用方可以重试。断连清理排除当前任务和已完成任务，仍有任务未退出时记录告警，保留原调用的取消语义。
@@ -37,3 +41,7 @@ design_note: 本仓按 Gateway 与宿主的执行契约实施，当前分支没�
 2026-11-30 在 `e9c470e87` 加本地工作区修改的候选上，六个相关测试文件合跑通过 299 项，另一次运行时回归使用两个 pytest worker，通过 348 项。两次运行的范围有重叠。
 
 宿主用例覆盖工具等待点冷重开、整批恢复校验、迟到取消保护、取消提交失败后重试，以及从 SQLite 检查点独立检查单轮应用数据的持久化边界。这些结果覆盖本地宿主行为。真实浏览器经 Gateway 的 SSE 联调和完整 CI 结果仍待验证。[宿主执行测试](../../../tests/unit_tests/runtime/test_client_execution.py)
+
+2026-12-04 以锁定的 Gateway `1055ba2991c6aa5be523735e6c5a6f2630456bc6` 和 agent-core `a3153f529f70af16ec3576f2a289a3845f28dce3` 源码运行定向回归。Gateway 的 80 项路由与协议用例通过。创建会话的 E2A 信封只含 `create_token`。按环境变量启动路由时，两个允许来源的预检均返回 204，未列入的来源在会话创建前收到 403。JiuwenSwarm 的客户端执行、会话创建和创建入口测试共 89 项通过。脚本模型收到通用提示词，存量会话中的角色指令未进入模型输入。真实浏览器与模型的端到端联调待验证。
+
+同日收紧创建校验。默认执行配置收到非空 `role_instructions` 时，在领取会话前返回 `BAD_REQUEST`。使用 Gateway `1055ba2991c6aa5be523735e6c5a6f2630456bc6` 和 agent-core `a1d7a76b50db382188110d4f4482ce19783ec2bb` 验证 AgentServer 创建边界、客户端执行、会话创建和 app-role，共 96 项通过。

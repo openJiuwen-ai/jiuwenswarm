@@ -662,7 +662,7 @@ class RuntimeSessionProvisioner:
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
-                    provision_input.execution_profile, provision_input.role_instructions, channel_id=channel_id,
+                    provision_input.execution_profile, provision_input.role_instructions,
                 )
                 npc_team: dict[str, Any] | None = None
                 if provision_input.role_tools:
@@ -943,15 +943,9 @@ class RuntimeSessionProvisioner:
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
-                stored_instructions = stored.get("role_instructions", "")
-                if channel_id == "ag-ui" and isinstance(stored_instructions, str):
-                    stored_instructions = stored_instructions.strip()
-                    stored = {**stored, "role_instructions": stored_instructions}
                 if _stored_profile_conflicts(
                     stored, execution_profile, role_instructions, npc_team, npc_session,
                 ):
-                    if channel_id == "ag-ui" and stored_instructions != role_instructions:
-                        raise SessionProvisionError("create_token has different role instructions", code="CONFLICT")
                     raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
                     channel_id=channel_id,
