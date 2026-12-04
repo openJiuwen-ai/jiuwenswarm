@@ -25,7 +25,7 @@ overrides = [
     { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=96e1f2823460c8e2e74342f5f61c67b58e5c0dab" },
     { name = "openjiuwen", extras = ["postgres", "zmq"], marker = "extra == 'distribute'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=96e1f2823460c8e2e74342f5f61c67b58e5c0dab" },
     { name = "openjiuwen-e2a", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=openjiuwen-e2a&rev=10ad4a2eeff11e0600c06a8235a797c5dd9f0a38" },
-    { name = "openjiuwen-runtime-foundation", specifier = "==0.1.2b1" },
+    { name = "openjiuwen-runtime-foundation", specifier = "==0.1.2b3" },
 ]
 
 [[package]]
@@ -4223,7 +4223,7 @@ source = { git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory
 
 [[package]]
 name = "openjiuwen-runtime-foundation"
-version = "0.1.2b1"
+version = "0.1.2b3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -4242,9 +4242,9 @@ dependencies = [
     { name = "redis" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0f/ac/beb54a748a81a1d4788c066db5b86b6939dcbfec63b5b31414ebb15cae00/openjiuwen_runtime_foundation-0.1.2b1.tar.gz", hash = "sha256:f03659aa48effbfa5fa1aada8a7c038b9f16bf271f4988af0272a8658fc94d93", size = 81534, upload-time = "2026-11-19T12:11:49.109Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/97/30/d0901e31b1fb62dbf0bfdcc4d2b5360a284783c0fa5e7e54d718b8297333/openjiuwen_runtime_foundation-0.1.2b3.tar.gz", hash = "sha256:f9212777f26835cfcdc2010b2a22e24aadc6c8ec2751b03649406fee911a9c32", size = 113581, upload-time = "2026-12-04T06:29:02.154Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/80/51/8d3c09373a5e2f65daaef260029647c95dfeb4e1294a0b33e2fc4a5e6180/openjiuwen_runtime_foundation-0.1.2b1-py3-none-any.whl", hash = "sha256:773240be07e19afd358000c7913e0de93f0e5ed4fd4457683cd4d4add8a568ce", size = 112262, upload-time = "2026-11-19T12:11:47.455Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/3c/30944e95cecdf05cd34afdcea801ca5cfb781cef9c84f05264dde5dc6567/openjiuwen_runtime_foundation-0.1.2b3-py3-none-any.whl", hash = "sha256:3ddb2ee1e421b7c8d45ebc745506935b0058f1443d37a53fa36f44652e779d21", size = 149847, upload-time = "2026-12-04T06:29:00.783Z" },
 ]
 
 [[package]]
@@ -7702,7 +7702,7 @@ requires-dist = [
     { name = "openjiuwen-computeruse", git = "https://gitcode.com/openJiuwen/computer-use.git?rev=c0e29a0fa0e1026934589b68564ac67c38a4c4e3" },
     { name = "openjiuwen-e2a", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=openjiuwen-e2a&rev=10ad4a2eeff11e0600c06a8235a797c5dd9f0a38" },
     { name = "openjiuwen-e2a", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=openjiuwen-e2a&rev=10ad4a2eeff11e0600c06a8235a797c5dd9f0a38" },
-    { name = "openjiuwen-runtime-foundation", specifier = "==0.1.2b1" },
+    { name = "openjiuwen-runtime-foundation", specifier = "==0.1.2b3" },
     { name = "openjiuwen-security", specifier = "==0.0.1b2" },
     { name = "opentelemetry-api", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-api", marker = "extra == 'harmony'", specifier = ">=1.28.0" },
