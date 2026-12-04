@@ -40,6 +40,8 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_READINESS,
     KIND_REQUEST,
     KIND_REQUEST_DONE,
+    KIND_REQUEST_DONE_ACK,
+    KIND_STREAM_RETENTION,
     KIND_SHUTDOWN,
     KIND_SHUTDOWN_DONE,
     KIND_SUBSCRIBE,
@@ -220,6 +222,7 @@ class RuntimeSupervisor:
         self._streams: dict[str, _InflightStream] = {}
         self._stream_queries: dict[str, str] = {}
         self._retired_streams: OrderedDict[str, None] = OrderedDict()
+        self._completion_acks: dict[str, str] = {}
         self._routes: dict[str, tuple[Any, asyncio.Lock]] = {}
         self._queries: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._snapshot_send_task: asyncio.Task[None] | None = None
@@ -1349,9 +1352,16 @@ class RuntimeSupervisor:
                 attributes=self._worker_attrs(),
             )
         self._start_side_tasks()
+        retained = {dispatch_id for dispatch_id, stream in self._streams.items()
+                    if stream.worker is not None and stream.worker[0] == self._worker_instance
+                    and dispatch_id in self._pending and not self._pending[dispatch_id].done()}
+        retained.update(dispatch_id for dispatch_id, instance in self._completion_acks.items()
+                        if instance == self._worker_instance)
+        await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
+                         "worker_instance": self._worker_instance, "dispatch_ids": sorted(retained)})
         if self._gateway_ws is not None:
             await conn.send({"kind": KIND_GATEWAY_ATTACH})
-        if self._streams:
+        if self._streams or self._completion_acks:
             # Start consuming before subscription writes/replay can fill the
             # bounded receive queue. This sender belongs to this connection.
             self._side_tasks.append(asyncio.create_task(
@@ -1404,6 +1414,11 @@ class RuntimeSupervisor:
         # IPC serializes writes. Any failed subscription retires the transport
         # so every preserved stream is retried, including uncertain writes.
         self._stream_queries.clear()
+        for dispatch_id, instance in list(self._completion_acks.items()):
+            if instance != self._worker_instance:
+                self._completion_acks.pop(dispatch_id, None)
+            else:
+                await self._ack_completion(conn, dispatch_id, instance)
         worker = self._stream_worker_identity()
         for dispatch_id, stream in list(self._streams.items()):
             pending = self._pending.get(dispatch_id)
@@ -1519,7 +1534,7 @@ class RuntimeSupervisor:
                 if self._stopping or self._generation != generation:
                     return
                 if message.get("kind") == KIND_REQUEST_DONE:
-                    self._finish_request(message)
+                    await self._complete_request(message)
                 elif route is not None and self._route_is_current(message, route):
                     await self._forward_wire(message, route=route)
                 else:
@@ -1685,10 +1700,17 @@ class RuntimeSupervisor:
                 )
                 return
             if self._forward_queue is None:
-                self._finish_request(message)
+                await self._complete_request(message)
             else:
                 route_key = str(message.get("dispatch_id") or message.get("request_id") or "")
                 self._queue_forward(message, self._routes.get(route_key))
+            return
+        if kind == KIND_REQUEST_DONE_ACK:
+            dispatch_id = str(message.get("dispatch_id") or "")
+            if (self._accepts_peer_generation(message) and message.get("acknowledged") is True
+                    and message.get("worker_instance") == self._worker_instance
+                    and self._completion_acks.get(dispatch_id) == self._worker_instance):
+                self._completion_acks.pop(dispatch_id, None)
             return
         if kind == KIND_SNAPSHOT:
             if not self._accepts_peer_generation(message):
@@ -1810,6 +1832,26 @@ class RuntimeSupervisor:
                                    "generation": message.get("generation"), "delivered": delivered})
         except (OSError, RuntimeError):
             logger.info("[Supervisor] delivery acknowledgement lost on IPC detach")
+
+    async def _complete_request(self, message: dict[str, Any]) -> None:
+        self._finish_request(message)
+        dispatch_id = str(message.get("dispatch_id") or "")
+        instance = message.get("worker_instance")
+        if (not message.get("completion_ack_required") or not dispatch_id
+                or not instance or instance != self._worker_instance):
+            return
+        # A receipt permits journal reclamation only after preceding wire frames
+        # and request.done have been consumed. Lost receipts survive a detach.
+        self._completion_acks[dispatch_id] = instance
+        if self._conn is not None:
+            await self._ack_completion(self._conn, dispatch_id, instance)
+
+    async def _ack_completion(self, conn: IpcConnection, dispatch_id: str, instance: str) -> None:
+        try:
+            await conn.send({"kind": KIND_REQUEST_DONE_ACK, "dispatch_id": dispatch_id,
+                             "generation": self._peer_generation, "worker_instance": instance})
+        except (OSError, RuntimeError):
+            logger.info("[Supervisor] stream completion receipt retained after IPC detach")
 
     def _accepts_peer_generation(self, message: dict[str, Any]) -> bool:
         raw = message.get("generation")

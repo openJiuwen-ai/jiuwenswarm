@@ -1,0 +1,58 @@
+---
+id: S_02_stream-completion-retention
+title: 驻留 Worker 流完成确认与恢复记录回收
+type: S
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - jiuwenswarm/server/ipc
+  - jiuwenswarm/server/supervisor
+  - jiuwenswarm/server/worker
+files:
+  - jiuwenswarm/server/ipc/protocol.py
+  - jiuwenswarm/server/supervisor/runtime_supervisor.py
+  - jiuwenswarm/server/worker/dispatcher.py
+  - jiuwenswarm/server/worker/event_store.py
+---
+
+# 驻留 Worker 流完成确认与恢复记录回收
+
+最近修订：2026-12-04。适用于当前 Front 与 Worker 的内部 IPC；对外 E2A 形态不变。
+修复背景见 [#7768 修复记录](../../../../bugfix/jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md)。
+
+## 记录生命周期
+
+- SC-01：通过 WorkerDispatcher 接纳的流请求设置 `awaiting_completion_ack`。处理函数返回、
+  业务终态和 IPC 写入完成都不能单独解除该保留标记；内部事件记录和普通单次查询不设置此标记。
+- SC-02：`WorkerEventStore.finish()` 只回收未活跃、未处理中、无待答交互且无需完成确认的记录。
+  记录回收目标 512、接纳上限 2048 以及现有事件/字节回放上限继续生效；资源不足时明确拒绝接纳。
+- SC-03：重连按原 `dispatch_id`、请求作用域、Worker 实例和回放游标恢复输出与完成结果。
+  不重复调用 Runtime、模型或工具。不匹配、未知请求和回放过期继续使用原失败路径。
+
+## 完成确认协议
+
+| 方向 | kind 与必要字段 | 语义 |
+| --- | --- | --- |
+| Worker → Front | `request.done`，附 `completion_ack_required=true`、`worker_instance` | 该流的完成结果需要回收确认 |
+| Front → Worker | `request.done.ack`，携带 `dispatch_id`、当前 `generation`、`worker_instance` | Front 已消费该完成结果，Worker 可解除记录保留 |
+| Worker → Front | `request.done.ack`，相同身份字段，附 `acknowledged=true` | 回收确认已处理，Front 可删除确认重试项 |
+| Front → Worker | `execution.retention`，当前代次/Worker 实例及 `dispatch_ids` | 重连时声明仍由 Front 持有的流与完成确认 |
+
+- SC-04：Front 在同一转发队列中的前序输出处理完成、完成结果交给原请求等待者之后才发回收确认。
+  无 `completion_ack_required` 的已有 `request.done` 保持原行为；单次查询不增加确认流量。
+- SC-05：Worker 校验 IPC 代次和 Worker 实例。尚未产生完成结果时不解除保留。
+  记录已经回收时仍确认重复回收请求，确保确认响应丢失后可以幂等重试。
+- SC-06：Front 收到当前代次、当前 Worker 实例的 `acknowledged=true` 才删除重试项。
+  本地 `send()` 成功不足以证明对端已消费。重连相同 Worker 时补发尚未确认的回收请求；
+  没有在途业务流时也执行补发；Worker 实例更换时丢弃旧实例的回收请求。
+- SC-07：每次建立连接时，Front 声明仍待恢复的流和待确认的完成结果。Worker 解除旧代次中
+  不再被持有记录的保留标记，支持 Front 重启和放弃请求后的回收；不停止仍在执行的业务，
+  不解除本代次新接纳请求的保留标记，避免连接建立与新请求并发造成提前清理。
+
+## 限制与验证入口
+
+本规约只保证已接纳且仍在回放窗口内的原流恢复；不将未知请求自动重新执行，不覆盖 Worker
+进程更换、持久化恢复、IPC 消费延迟或换代失败自愈。
+
+回归入口为 `tests/unit_tests/agentserver/test_inflight_stream_recovery.py`：记录回收压力、
+完成确认丢失、代次/实例隔离、幂等回收及真实 Worker 同进程续流；相邻测试覆盖转发与既有回放边界。

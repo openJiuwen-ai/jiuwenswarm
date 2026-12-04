@@ -34,6 +34,8 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_HEARTBEAT,
     KIND_REQUEST,
     KIND_REQUEST_DONE,
+    KIND_REQUEST_DONE_ACK,
+    KIND_STREAM_RETENTION,
     KIND_SHUTDOWN,
     KIND_SUBSCRIBE,
     KIND_SNAPSHOT,
@@ -173,6 +175,34 @@ class WorkerDispatcher:
         if kind == KIND_DELIVERY_ACK:
             self._bridge.acknowledge(message)
             return True
+        if kind == KIND_REQUEST_DONE_ACK:
+            record = self._bridge.events.records.get(str(message.get("dispatch_id") or ""))
+            if (type(message.get("generation")) is int
+                    and message.get("worker_instance") == self._bridge.events.instance
+                    and (record is None or record.completion is not None)):
+                if record is not None:
+                    record.awaiting_completion_ack = False
+                    self._bridge.events.finish(record.dispatch_id)
+                # Repeated receipts remain valid after the journal was pruned.
+                # Front can forget its retry only once this response arrives.
+                await conn.send({"kind": KIND_REQUEST_DONE_ACK, "dispatch_id": message.get("dispatch_id"),
+                                 "generation": generation, "worker_instance": self._bridge.events.instance,
+                                 "acknowledged": True})
+            return True
+        if kind == KIND_STREAM_RETENTION:
+            retained = message.get("dispatch_ids")
+            if (type(message.get("generation")) is not int
+                    or message.get("worker_instance") != self._bridge.events.instance
+                    or not isinstance(retained, list) or not all(isinstance(item, str) for item in retained)):
+                return True
+            retained = set(retained)
+            for record in list(self._bridge.events.records.values()):
+                if (record.awaiting_completion_ack and record.admitted_generation is not None
+                        and record.admitted_generation < generation and record.dispatch_id not in retained):
+                    record.awaiting_completion_ack = False
+                    if not record.active:
+                        self._bridge.events.finish(record.dispatch_id)
+            return True
         if kind == KIND_SUBSCRIBE:
             self._spawn(self._subscribe(message, conn, generation), generation)
             return True
@@ -220,6 +250,8 @@ class WorkerDispatcher:
                 record = self._bridge.events.register(request, dispatch_id)
                 if request.is_stream:
                     record.delivery_generation = generation
+                    record.awaiting_completion_ack = True
+                    record.admitted_generation = generation
             except ValueError as exc:
                 await self._done(conn, str(request.request_id or ""), generation=generation,
                                  dispatch_id=dispatch_id, ok=False, error=str(exc))
@@ -427,6 +459,8 @@ class WorkerDispatcher:
             record = self._bridge.events.register(request, dispatch_id)
             if request.is_stream:
                 record.delivery_generation = generation
+                record.awaiting_completion_ack = True
+                record.admitted_generation = generation
         if request.req_method == ReqMethod.CHAT_CANCEL:
             # A session interrupt ends the round it targets. Its pending
             # interactions (an ask_user popup waiting for input, a permission
@@ -589,7 +623,8 @@ class WorkerDispatcher:
                     return
                 try:
                     await self._done(conn, request_id, generation=current, dispatch_id=dispatch_id,
-                                     ok=ok, error=error, delivered=delivered)
+                                     ok=ok, error=error, delivered=delivered,
+                                     completion_ack_required=record.awaiting_completion_ack)
                 except (OSError, RuntimeError):
                     logger.info("[Worker] stream completion retained; supervisor disconnected")
             return
@@ -627,6 +662,7 @@ class WorkerDispatcher:
         error: str = "",
         delivered: bool = False,
         dispatch_id: str = "",
+        completion_ack_required: bool = False,
     ) -> None:
         await conn.send(
             {
@@ -637,6 +673,8 @@ class WorkerDispatcher:
                 "error": error,
                 "delivered": delivered,
                 "dispatch_id": dispatch_id,
+                **({"completion_ack_required": True, "worker_instance": self._bridge.events.instance}
+                   if completion_ack_required else {}),
             }
         )
 
@@ -886,7 +924,8 @@ class WorkerDispatcher:
             result = record.completion
             await self._done(conn, str(record.request.request_id or ""), generation=generation,
                              dispatch_id=dispatch_id, ok=result["ok"], error=result["error"],
-                             delivered=result["delivered"])
+                              delivered=result["delivered"],
+                              completion_ack_required=record.awaiting_completion_ack)
 
 
 def _is_session_work_request(request: AgentRequest) -> bool:
