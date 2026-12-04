@@ -29,6 +29,7 @@ generated: true
 | [docs](#module-docs) |
 | [gateway](#module-gateway) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
+| [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -264,6 +265,14 @@ generated: true
 | [F_20261031_1139_gateway-session-e2a](features/F_20261031_1139_gateway-session-e2a.md) | F | Web 会话管理统一经 E2A 交由 Server 执行 | ruiqiang2 | 无独立 D：用户确认的 Gateway 解耦任务 4.1，沿用 develop 个人版现有链路，无独立设计编号。 |
 | [B_20261102_1644_cron-web-default-project-id](bugfix/gateway/channel_manager/B_20261102_1644_cron-web-default-project-id.md) | B | 前端未选项目创建定时任务落库 project_id 回退为空串 | kdgmpw | 无独立 D：恢复 4b00671f6（#5713）已实现的行为，属于对该修复在企业版合入后被回退的局部回归修复，无独立设计。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
+
+<a id="module-jiuwenbox-src-jiuwenbox-proxy"></a>
+
+## jiuwenbox/src/jiuwenbox/proxy
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261204_0538_proxy-route-lifecycle](bugfix/jiuwenbox/proxy/B_20261204_0538_proxy-route-lifecycle.md) | B | 修复推理隐私代理路由生命周期（删除、删除最后路由、更新、停止与监听关停） | yuanyujie1993 | 无独立 D：针对 InferencePrivacyProxyManager 路由增删改停与 InferencePrivacyProxy 监听关停的一组缺陷修复，不修改 REST 接口与路由状态语义，未配置代理时仍返回 503。 |
 
 <a id="module-jiuwenbox-src-jiuwenbox-server"></a>
 
