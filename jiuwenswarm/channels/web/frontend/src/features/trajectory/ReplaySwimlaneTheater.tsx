@@ -218,17 +218,21 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
   // Active viewport window `[viewWindow.start, viewWindow.end]` in milliseconds (`null` = full `[0, total]`).
   const [viewWindow, setViewWindow] = useState<{ start: number; end: number } | null>(null);
   const [hoverState, setHoverState] = useState<{ pct: number; ms: number } | null>(null);
+  const prevOriginMsRef = useRef(timeline.originMs);
 
-  // Clamp viewport cleanly when timeline total changes (e.g. switching sessions or live updates).
+  // Shift and clamp viewport cleanly when timeline origin or total changes (live retention / growth).
   useEffect(() => {
+    const prevOrigin = prevOriginMsRef.current;
+    prevOriginMsRef.current = timeline.originMs;
+    const originDelta = prevOrigin > 0 && timeline.originMs > 0 ? prevOrigin - timeline.originMs : 0;
     setViewWindow(prev => {
       if (prev === null) return null;
       const span = Math.max(total / MAX_ZOOM, Math.min(total, prev.end - prev.start));
       if (span >= total * 0.995) return null;
-      const start = Math.max(0, Math.min(total - span, prev.start));
+      const start = Math.max(0, Math.min(total - span, prev.start + originDelta));
       return { start, end: start + span };
     });
-  }, [total]);
+  }, [timeline.originMs, total]);
 
   const winStart = viewWindow === null ? 0 : Math.max(0, Math.min(total, viewWindow.start));
   const winEnd = viewWindow === null ? total : Math.max(winStart + 1, Math.min(total, viewWindow.end));
@@ -483,6 +487,7 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
 
   const handleTrackLostCapture = useCallback(() => {
     draggingRef.current = false;
+    setHoverState(null);
   }, []);
 
   const handleTrackPointerLeave = useCallback(() => {
@@ -606,7 +611,7 @@ export const ReplaySwimlaneTheater = memo(function ReplaySwimlaneTheater({
             <div key={lane.subjectId} className={css.minimapRow}>
               {lane.activities.map(act => {
                 if (act.kind === 'message') return null;
-                const end = act.endMs ?? total;
+                const end = act.endMs === null ? (act.instant ? act.startMs : total) : act.endMs;
                 const left = (act.startMs / total) * 100;
                 const width = Math.max(0.35, ((end - act.startMs) / total) * 100);
                 return (

@@ -1927,8 +1927,9 @@
   line-height: 1.45;
 }
 
-/* Synchronized Bottom Scrubber Dock for Graph View */
-.graphTheater .hoverPreviewDock {
+/* Synchronized Bottom Scrubber Dock for Graph & Sequence Views */
+.graphTheater .hoverPreviewDock,
+.sequenceTheater .hoverPreviewDock {
   bottom: 72px;
 }
 

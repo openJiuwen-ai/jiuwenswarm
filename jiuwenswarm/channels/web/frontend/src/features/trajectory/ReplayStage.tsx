@@ -101,6 +101,8 @@ export interface ReplayStageProps {
 
 const MAX_FRAME_DELTA_MS = 100;
 const STEP_MS = 5000;
+// Absorb late closing OTLP spans pulled by TrajectoryPanel's 300ms post-terminal catch-up timer.
+const LIVE_SETTLE_CATCHUP_MS = 2500;
 
 function formatClock(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -169,6 +171,15 @@ function isSpaceInteractiveElement(target: HTMLElement | null): boolean {
   return role === 'button' || role === 'tab' || role === 'checkbox' || role === 'switch';
 }
 
+function isArrowInteractiveElement(target: HTMLElement | null): boolean {
+  if (target === null) return false;
+  if (target.tagName === 'INPUT') {
+    const type = (target as HTMLInputElement).type;
+    if (type === 'radio' || type === 'range') return true;
+  }
+  return target.closest('[role="radiogroup"], [role="slider"]') !== null;
+}
+
 function activityLabel(t: ReplayTranslate, kind: ReplayActivityKind, toolName: string | undefined): string {
   if (kind === 'tool') {
     return toolName === undefined
@@ -227,6 +238,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
     live ? enableLiveFollow(INITIAL_REPLAY_CLOCK, timeline.totalMs) : INITIAL_REPLAY_CLOCK
   ));
   const [viewMode, setViewMode] = useState<ReplayViewMode>('graph');
+  const effectiveViewMode: ReplayViewMode = viewMode === 'sequence' && timeline.lanes.length < 2 ? 'graph' : viewMode;
   const [showDetails, setShowDetails] = useState(false);
   const [ioOpen, setIoOpen] = useState(false);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
@@ -245,6 +257,14 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
 
   const dialogRef = useRef<HTMLElement | null>(null);
   const backdropMouseDownRef = useRef(false);
+  const mountedRef = useRef(true);
+  const exportInFlightRef = useRef(false);
+  const exportTimerRef = useRef<number | null>(null);
+  const liveSettleUntilRef = useRef(0);
+  const prevLiveRef = useRef(live);
+  const prevOriginMsRef = useRef(timeline.originMs);
+  const followLiveRef = useRef(Boolean(clock.followLive));
+  followLiveRef.current = Boolean(clock.followLive);
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
   const playheadRef = useRef(clock.playheadMs);
@@ -256,9 +276,15 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
 
   // Move focus into the modal dialog on open and restore prior focus on close.
   useEffect(() => {
+    mountedRef.current = true;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogRef.current?.focus({ preventScroll: true });
     return () => {
+      mountedRef.current = false;
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+        exportTimerRef.current = null;
+      }
       previous?.focus({ preventScroll: true });
     };
   }, []);
@@ -378,12 +404,45 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
     }
   }, [inspectedEdge, selectedSubjectId, timeline.lanes]);
 
-  // Keep playhead pinned to the live tail when following, or clamped if live window shrinks.
+  // Keep playhead pinned to the live tail when following, absorb late terminal catch-up spans,
+  // auto-resume across brief multi-round live pulses, and keep paused playhead anchored across
+  // live retention originMs shifts.
   useEffect(() => {
-    setClock(current => syncLivePlayhead(current, timeline.totalMs, live));
-  }, [live, timeline.totalMs]);
+    const prevOrigin = prevOriginMsRef.current;
+    prevOriginMsRef.current = timeline.originMs;
+    const originDelta = prevOrigin > 0 && timeline.originMs > 0 ? prevOrigin - timeline.originMs : 0;
+
+    const wasLive = prevLiveRef.current;
+    prevLiveRef.current = live;
+    const now = performance.now();
+    if (wasLive && !live && followLiveRef.current) {
+      liveSettleUntilRef.current = now + LIVE_SETTLE_CATCHUP_MS;
+    }
+    const rearmFromPulse = !wasLive && live && liveSettleUntilRef.current > 0 && now <= liveSettleUntilRef.current;
+    if (live) {
+      liveSettleUntilRef.current = 0;
+    }
+    const absorbTerminalTail = !live && liveSettleUntilRef.current > 0 && now <= liveSettleUntilRef.current;
+
+    setClock(current => {
+      if (rearmFromPulse && !current.playing) {
+        return enableLiveFollow(current, timeline.totalMs);
+      }
+      const shifted = originDelta !== 0 && !current.followLive
+        ? { ...current, playheadMs: clampPlayhead(current.playheadMs + originDelta, timeline.totalMs) }
+        : current;
+      if (absorbTerminalTail && !shifted.playing && !shifted.followLive) {
+        const safeTotal = Math.max(0, Number.isFinite(timeline.totalMs) ? timeline.totalMs : 0);
+        if (safeTotal > shifted.playheadMs) {
+          return { ...shifted, playheadMs: safeTotal };
+        }
+      }
+      return syncLivePlayhead(shifted, timeline.totalMs, live);
+    });
+  }, [live, timeline.originMs, timeline.totalMs]);
 
   const toggleLiveFollow = useCallback(() => {
+    liveSettleUntilRef.current = 0;
     setFocusedRecordId(null);
     setFocusedInteractionId(null);
     setClock(current => (
@@ -412,6 +471,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
     recordId?: string,
     interactionId?: string,
   ) => {
+    liveSettleUntilRef.current = 0;
     setSelectedSubjectId(fromSubjectId);
     setClock(current => pauseReplay(seekPlayhead(current, timeMs, timelineRef.current.totalMs)));
     setFocusedRecordId(recordId ?? null);
@@ -447,6 +507,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
       next.add(itemId);
       const settleTarget = itemEndMs !== null && itemEndMs > itemTimeMs ? itemEndMs : itemTimeMs;
       if (settleTarget > playheadRef.current) {
+        liveSettleUntilRef.current = 0;
         setClock(current => pauseReplay(seekPlayhead(current, settleTarget, timelineRef.current.totalMs)));
       }
     }
@@ -476,12 +537,14 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
   }, []);
 
   const seekTo = useCallback((targetMs: number) => {
+    liveSettleUntilRef.current = 0;
     setFocusedRecordId(null);
     setFocusedInteractionId(null);
     setClock(current => seekPlayhead(current, targetMs, timelineRef.current.totalMs));
   }, []);
 
   const jumpMilestone = useCallback((direction: 'prev' | 'next') => {
+    liveSettleUntilRef.current = 0;
     setFocusedRecordId(null);
     setFocusedInteractionId(null);
     setClock(current => {
@@ -492,6 +555,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
   }, [milestones]);
 
   const togglePlay = useCallback(() => {
+    liveSettleUntilRef.current = 0;
     setFocusedRecordId(null);
     setFocusedInteractionId(null);
     setClock(current => (current.playing ? pauseReplay(current) : playReplay(current, timelineRef.current.totalMs)));
@@ -499,7 +563,12 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
 
   const handleExportPng = useCallback(() => {
     const target = dialogRef.current;
-    if (target === null || exportState === 'saving') return;
+    if (target === null || exportInFlightRef.current) return;
+    exportInFlightRef.current = true;
+    if (exportTimerRef.current !== null) {
+      window.clearTimeout(exportTimerRef.current);
+      exportTimerRef.current = null;
+    }
     setExportState('saving');
     const run = async () => {
       // Inline computed SVG presentation styles temporarily because html-to-image deep-clones <svg>
@@ -518,6 +587,8 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
         'color',
       ] as const;
       try {
+        const { toPng } = await import('html-to-image');
+        if (!mountedRef.current || !target.isConnected) return;
         const svgNodes = target.querySelectorAll<SVGElement>('svg, svg *');
         svgNodes.forEach(node => {
           const prev = node.getAttribute('style');
@@ -525,34 +596,42 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
           const cs = window.getComputedStyle(node);
           for (const prop of svgProps) {
             const val = cs.getPropertyValue(prop);
-            if (val) node.style.setProperty(prop, val);
+            // Skip url(...) values because getComputedStyle resolves relative #id refs to absolute URLs
+            // that SVG data-URI snapshots reject, which would black out sparkline gradient fills.
+            if (!val || ((prop === 'fill' || prop === 'stroke') && val.startsWith('url('))) continue;
+            node.style.setProperty(prop, val);
           }
         });
-        const { toPng } = await import('html-to-image');
         const bg = window.getComputedStyle(target).backgroundColor;
         const dataUrl = await toPng(target, {
           pixelRatio: 2,
           cacheBust: true,
           backgroundColor: bg && bg !== 'rgba(0, 0, 0, 0)' ? bg : undefined,
         });
+        if (!mountedRef.current) return;
         const link = document.createElement('a');
         const clockSlug = formatClock(playheadRef.current).replace(':', '-');
-        link.download = `swarm-replay-${viewMode}-${clockSlug}.png`;
+        link.download = `swarm-replay-${effectiveViewMode}-${clockSlug}.png`;
         link.href = dataUrl;
         link.click();
         setExportState('done');
-        window.setTimeout(() => setExportState('idle'), 1800);
+        exportTimerRef.current = window.setTimeout(() => {
+          exportTimerRef.current = null;
+          if (mountedRef.current) setExportState('idle');
+        }, 1800);
       } catch {
-        setExportState('idle');
+        if (mountedRef.current) setExportState('idle');
       } finally {
+        exportInFlightRef.current = false;
         for (const { el, prev } of svgRestores) {
+          if (!el.isConnected) continue;
           if (prev === null) el.removeAttribute('style');
           else el.setAttribute('style', prev);
         }
       }
     };
     void run();
-  }, [exportState, viewMode]);
+  }, [effectiveViewMode]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -575,8 +654,10 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
         event.stopPropagation();
         togglePlay();
       } else if (event.key === 'ArrowLeft') {
+        if (isArrowInteractiveElement(target)) return;
         event.preventDefault();
         event.stopPropagation();
+        liveSettleUntilRef.current = 0;
         setFocusedRecordId(null);
         setFocusedInteractionId(null);
         setClock(current => {
@@ -584,8 +665,10 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
           return seekPlayhead(current, clamped - STEP_MS, timelineRef.current.totalMs);
         });
       } else if (event.key === 'ArrowRight') {
+        if (isArrowInteractiveElement(target)) return;
         event.preventDefault();
         event.stopPropagation();
+        liveSettleUntilRef.current = 0;
         setFocusedRecordId(null);
         setFocusedInteractionId(null);
         setClock(current => {
@@ -694,7 +777,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
 
           {/* Center segmented view switcher powered by Ant Design */}
           <Segmented<ReplayViewMode>
-            value={viewMode}
+            value={effectiveViewMode}
             onChange={value => setViewMode(value)}
             aria-label={t('trajectory.replay.viewSwitch')}
             options={[
@@ -814,9 +897,9 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
 
         {/* Main workspace: Graph, Swimlane, or Sequence stage + rich editorial right inspector */}
         <div className={css.workspace}>
-          {viewMode === 'graph' ? (
+          {effectiveViewMode === 'graph' ? (
             <ReplayGraphTheater {...rendererProps} />
-          ) : viewMode === 'swimlanes' ? (
+          ) : effectiveViewMode === 'swimlanes' ? (
             <ReplaySwimlaneTheater {...rendererProps} />
           ) : (
             <ReplaySequenceTheater {...rendererProps} />
@@ -902,6 +985,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
                                 prev === null ? null : { ...prev, ceilingAbsMs: Math.max(prev.ceilingAbsMs, nowAbs) }
                               ));
                               setSelectedSubjectId(item.fromSubjectId);
+                              liveSettleUntilRef.current = 0;
                               setClock(current => pauseReplay(seekPlayhead(current, item.timeMs, timelineRef.current.totalMs)));
                               setFocusedRecordId(item.recordId ?? null);
                               setFocusedInteractionId(stableKey);
@@ -1221,6 +1305,7 @@ function ReplayTheaterDialog({ timeline, snapshots, live, onClose }: ReplayTheat
                         onClick={() => {
                           clearEdgeThread();
                           setSelectedSubjectId(item.subjectId);
+                          liveSettleUntilRef.current = 0;
                           setClock(current => pauseReplay(seekPlayhead(current, item.startMs, timelineRef.current.totalMs)));
                           setFocusedRecordId(item.recordId);
                         }}

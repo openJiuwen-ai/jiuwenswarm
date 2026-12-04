@@ -272,7 +272,7 @@ export function replayDetailText(
   if (cell === undefined) return null;
   const text = cell.kind === 'message'
     ? (settled ? firstNonEmpty(cell.thinkingDetail, cell.outputDetail, cell.text, cell.result) : firstNonEmpty(cell.thinkingDetail))
-    : firstNonEmpty(cell.text, cell.result);
+    : (settled ? firstNonEmpty(cell.text, cell.result) : firstNonEmpty(cell.text));
   const excerpt = clipSingleLine(text ?? '');
   return excerpt.length === 0 ? null : excerpt;
 }

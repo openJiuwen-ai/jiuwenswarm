@@ -1838,3 +1838,36 @@ test('Live Follow: pins playhead to growing live tail, releases on manual seek/p
   assert.equal(settled.playing, false);
   assert.equal(settled.playheadMs, 25_000);
 });
+
+test('Audit regressions: unsettled tool result withheld, OTLP task assignee normalized, main_agent collaboration window', () => {
+  // 1. replayDetailText must not expose cell.result for unsettled running tool calls
+  const toolSnap = snapshot(
+    [request('r1', 0, 5000, 10)],
+    [{ index: 1, recordId: 'tool-pending', kind: 'tool', text: '', result: 'SECRET_FUTURE_OUTPUT', startedAt: BASE, timeSeconds: 4 }],
+  );
+  assert.equal(replayDetailText(toolSnap, 'tool-pending', false), null);
+  assert.equal(replayDetailText(toolSnap, 'tool-pending', true), 'SECRET_FUTURE_OUTPUT');
+
+  // 2. OTLP task assignee display label / @-prefix is normalized to lane.memberKey
+  const groups = [
+    group('main', 'Main', 'main_agent'),
+    group('team-member:s:t:architect', '架构师', 'team_member'),
+  ];
+  const snapshots = new Map([
+    ['main', snapshot([request('m1', 0, 100_000, 50)], [toolCell(1, 0, 2, 'plan')])],
+    ['team-member:s:t:architect', snapshot([request('a1', 60_000, 100_000, 50)], [toolCell(2, 60_000, 5, 'design')])],
+  ]);
+  const eventRecords = [
+    otlpEvent('agentteam.task.created', 60_000, {
+      'agentteam.task.id': 't-norm',
+      'agentteam.task.assignee': '@架构师',
+    }),
+  ];
+  const tl = buildReplayTimeline(groups, snapshots, { eventRecords });
+  assert.equal(tl.tasks[0]?.transitions[0]?.assignee, 'architect');
+
+  // 3. computeCollaborationWindow skips main_agent just like team_leader
+  const collab = computeCollaborationWindow(tl);
+  assert.equal(collab.isWorthFocusing, true);
+  assert.ok(collab.startMs >= 50_000 && collab.startMs <= 60_000);
+});

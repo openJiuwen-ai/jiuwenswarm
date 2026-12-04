@@ -86,12 +86,22 @@ export const ReplaySequenceTheater = memo(function ReplaySequenceTheater({
     };
   }, [renderIdBase, sequence.code]);
 
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
   const handleCopySource = useCallback(() => {
     if (sequence.code === null) return;
     void writeClipboard(sequence.code).then(ok => {
       if (!ok) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     });
   }, [sequence.code]);
 

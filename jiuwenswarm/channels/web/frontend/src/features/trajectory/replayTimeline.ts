@@ -346,7 +346,11 @@ const TASK_STATUS_RANK: Record<ReplayTaskStatus, number> = {
   failed: 2,
 };
 
-function buildTaskTracks(events: readonly RawTaskEvent[], origin: number): ReplayTaskTrack[] {
+function buildTaskTracks(
+  events: readonly RawTaskEvent[],
+  origin: number,
+  normalizeAssignee?: (raw: string | undefined) => string | undefined,
+): ReplayTaskTrack[] {
   const byId = new Map<string, RawTaskEvent[]>();
   for (const event of events) {
     let list = byId.get(event.taskId);
@@ -362,11 +366,14 @@ function buildTaskTracks(events: readonly RawTaskEvent[], origin: number): Repla
       if (left.timeAbs !== right.timeAbs) return left.timeAbs - right.timeAbs;
       return TASK_STATUS_RANK[left.status] - TASK_STATUS_RANK[right.status];
     });
-    const transitions: ReplayTaskTransition[] = rawList.map(event => ({
-      timeMs: Math.max(0, event.timeAbs - origin),
-      status: event.status,
-      ...(event.assignee === undefined ? {} : { assignee: event.assignee }),
-    }));
+    const transitions: ReplayTaskTransition[] = rawList.map(event => {
+      const normalized = normalizeAssignee === undefined ? event.assignee : normalizeAssignee(event.assignee);
+      return {
+        timeMs: Math.max(0, event.timeAbs - origin),
+        status: event.status,
+        ...(normalized === undefined ? {} : { assignee: normalized }),
+      };
+    });
     // Preserve lifecycle ordering even when multiple pre-origin events clamp to timeMs = 0.
     transitions.sort((left, right) => {
       if (left.timeMs !== right.timeMs) return left.timeMs - right.timeMs;
@@ -1564,7 +1571,14 @@ export function buildReplayTimeline(
   const reviewPolicy = collectReviewPolicy(lanes, snapshots);
   const toolTaskEvents = collectToolTaskEvents(lanes, snapshots, taskEvents, reviewPolicy);
   const mergedTaskEvents = toolTaskEvents.length === 0 ? taskEvents : [...taskEvents, ...toolTaskEvents];
-  const tasks = buildTaskTracks(mergedTaskEvents, origin);
+  const resolveMemberSubject = createMemberResolver(lanes);
+  const memberKeyBySubject = new Map(lanes.map(lane => [lane.subjectId, lane.memberKey]));
+  const normalizeAssignee = (raw: string | undefined): string | undefined => {
+    if (raw === undefined) return undefined;
+    const subjectId = resolveMemberSubject(raw);
+    return subjectId === null ? raw : (memberKeyBySubject.get(subjectId) ?? raw);
+  };
+  const tasks = buildTaskTracks(mergedTaskEvents, origin, normalizeAssignee);
   const { interactions, hasPeerInteractions } = extractInteractions(lanes, snapshots, tasks, origin, totalMs);
   return {
     totalMs,

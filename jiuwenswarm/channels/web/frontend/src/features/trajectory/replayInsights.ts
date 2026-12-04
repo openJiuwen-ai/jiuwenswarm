@@ -497,7 +497,7 @@ export function computeCollaborationWindow(timeline: ReplayTimeline): ReplayColl
 
   let earliestSpecialist = Number.POSITIVE_INFINITY;
   for (const lane of timeline.lanes) {
-    if (lane.kind === 'team_leader') continue;
+    if (lane.kind === 'team_leader' || lane.kind === 'main_agent') continue;
     if (lane.spawnedMs !== undefined && lane.spawnedMs > 0 && lane.spawnedMs < earliestSpecialist) {
       earliestSpecialist = lane.spawnedMs;
     }
