@@ -253,7 +253,12 @@ class ManagementRequests:
                     # turn of every open session.
                     await self._host._refresh_skill_rails_after_change()
                 await self._host._reload_team_skill_rails(request.session_id)
-            elif handler_name == "handle_skills_uninstall" and payload.get("success"):
+            elif (
+                handler_name == "handle_skills_uninstall" and payload.get("success")
+            ) or (
+                handler_name == "handle_skills_uninstall_batch"
+                and int(payload.get("succeeded_count") or 0) > 0
+            ):
                 # 卸载只需轻量刷新 skill rail，不需要全量重建 agent 实例。
                 # SkillUseRail 会通过文件系统签名检测到目录删除并自动刷新，
                 # 这里主动调用 reload_skills() 确保立即生效，避免延迟到下一次模型调用。

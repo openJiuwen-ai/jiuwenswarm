@@ -4789,6 +4789,33 @@
     "installPrompt": "请输入插件规格 (plugin@marketplace)",
     "importPrompt": "请输入服务端本地 skill 路径（SKILL.md 或目录）",
     "uninstallConfirm": "确认卸载 {{pluginName}} ?",
+    "batchUninstall": {
+      "enter": "批量卸载",
+      "cancel": "取消",
+      "selectAll": "全选",
+      "delete": "卸载",
+      "selected": "已选 {{count}} 个",
+      "confirmTitle": "批量卸载",
+      "confirmMessage": "确认卸载 {{count}} 个技能：{{preview}}",
+      "previewMore": "{{names}} 等 {{count}} 个",
+      "nameSeparator": "、",
+      "limitHint": "单次最多卸载 50 个技能",
+      "protectedHint": "内置或预置技能不能卸载",
+      "emptySelectable": "当前没有可卸载的技能",
+      "deleting": "正在卸载…",
+      "success": "已卸载 {{count}} 个技能",
+      "partial": "已卸载 {{succeeded}} 个，{{failed}} 个未卸载",
+      "unknown": "卸载结果未确认，请查看当前列表",
+      "errors": {
+        "prebuiltNotRemovable": "内置或预置技能不能卸载",
+        "referenced": "该技能仍被技能包引用",
+        "removeFailed": "技能文件未删除，请解除占用后重试",
+        "notFound": "未找到该技能",
+        "failed": "卸载失败",
+        "invalid": "批量卸载请求无效",
+        "tooMany": "单次最多卸载 50 个技能"
+      }
+    },
     "overwriteConfirm": "是否覆盖保存？",
     "messages": {
       "installing": "安装中：{{name}}...",

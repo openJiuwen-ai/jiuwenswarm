@@ -26,6 +26,7 @@
     "test:skill-search-races": "node scripts/test-skill-search-races.mjs",
     "test:skillpack-install": "esbuild src/components/SkillPanel/skillPackInstall.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skillpack-install/skillPackInstall.mjs && node --test tests/skillPackInstall.test.mjs",
     "test:skill-upload-errors": "esbuild src/components/SkillPanel/skillUploadErrors.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-upload-errors/skillUploadErrors.mjs && node --test tests/skillUploadErrors.test.mjs",
+    "test:skill-batch-uninstall": "esbuild src/components/SkillPanel/skillBatchUninstall.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/skill-batch-uninstall/skillBatchUninstall.mjs && node --test tests/skillBatchUninstall.test.mjs",
     "test:skill-panel-races": "esbuild src/components/SkillPanel/skillPanelGuards.ts src/components/SkillPanel/skillRebuildWait.ts --bundle --packages=external --platform=node --format=esm --out-extension:.js=.mjs --outdir=node_modules/.cache/skill-panel-races && node --test tests/skillPanelGuards.test.mjs tests/skillRebuildWait.test.mjs",
     "test:agent-definition-detail": "node scripts/test-agent-definition-detail.mjs",
     "test:plugin-uninstall-confirm": "node scripts/test-plugin-uninstall-confirm.mjs",

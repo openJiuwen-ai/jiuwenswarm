@@ -4792,6 +4792,33 @@
     "installPrompt": "Enter plugin spec (plugin@marketplace)",
     "importPrompt": "Enter a local skill path on the server (SKILL.md or directory)",
     "uninstallConfirm": "Uninstall {{pluginName}}?",
+    "batchUninstall": {
+      "enter": "Batch uninstall",
+      "cancel": "Cancel",
+      "selectAll": "Select all",
+      "delete": "Uninstall",
+      "selected": "{{count}} selected",
+      "confirmTitle": "Batch uninstall",
+      "confirmMessage": "Uninstall {{count}} skills: {{preview}}",
+      "previewMore": "{{names}} and {{count}} total",
+      "nameSeparator": ", ",
+      "limitHint": "You can uninstall up to 50 skills at a time",
+      "protectedHint": "Built-in and prebuilt skills cannot be uninstalled",
+      "emptySelectable": "No skills can be uninstalled in the current list",
+      "deleting": "Uninstalling…",
+      "success": "Uninstalled {{count}} skills",
+      "partial": "Uninstalled {{succeeded}}, {{failed}} could not be uninstalled",
+      "unknown": "The uninstall result is unknown. Check the current list",
+      "errors": {
+        "prebuiltNotRemovable": "Built-in and prebuilt skills cannot be uninstalled",
+        "referenced": "This skill is still referenced by a skill pack",
+        "removeFailed": "The skill files could not be removed. Close the program using them and retry",
+        "notFound": "The skill was not found",
+        "failed": "Uninstall failed",
+        "invalid": "The batch uninstall request is invalid",
+        "tooMany": "You can uninstall up to 50 skills at a time"
+      }
+    },
     "overwriteConfirm": "Overwrite existing?",
     "messages": {
       "installing": "Installing: {{name}}...",

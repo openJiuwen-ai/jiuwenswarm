@@ -152,6 +152,7 @@ ERROR_SKILL_BUILTIN_READ_ONLY = "SKILL_BUILTIN_READ_ONLY"
 ERROR_SKILL_ALREADY_EXISTS = "SKILL_ALREADY_EXISTS"
 ERROR_SKILL_NAME_CONFLICT = "SKILL_NAME_CONFLICT"
 ERROR_SKILL_REMOVE_FAILED = "SKILL_REMOVE_FAILED"
+BATCH_UNINSTALL_LIMIT = 50
 ERROR_SKILL_UNSAFE_PATH = "SKILL_UNSAFE_PATH"
 ERROR_SKILL_FILE_TOO_LARGE = "SKILL_FILE_TOO_LARGE"
 ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT = "SKILL_KNOWLEDGE_INPUT_CONFLICT"
@@ -1537,6 +1538,159 @@ def _state_transactional(method: Callable[..., Any]) -> Callable[..., Any]:
     return sync_wrapper
 
 
+_LIST_PAGE_DEFAULT_PAGE = 1
+_LIST_PAGE_DEFAULT_SIZE = 20
+_LIST_PAGE_MAX_SIZE = 100
+_LIST_PAGE_QUERY_MAX = 200
+_LIST_PAGE_INT_MAX_DIGITS = 18
+_LIST_PAGE_INT_TEXT = re.compile(r"[0-9]+")
+_LIST_PAGE_SKILL_TYPES = frozenset({"skill", "swarm_skill", "multimodal_skill", "skillpack"})
+_LIST_PAGE_SOURCES = frozenset({"builtin", "prebuilt", "local", "user"})
+
+
+def _reject_list_page(field: str) -> None:
+    raise SkillRpcError("invalid_params", f"参数不合法: {field}")
+
+
+def _parse_list_page_int(
+    params: dict[str, Any],
+    key: str,
+    *,
+    default: int,
+    minimum: int,
+    maximum: int | None,
+) -> int:
+    if key not in params:
+        return default
+    value = params[key]
+    if type(value) is int:
+        number = value
+    elif isinstance(value, str) and _LIST_PAGE_INT_TEXT.fullmatch(value.strip()):
+        digits = value.strip()
+        if len(digits) > _LIST_PAGE_INT_MAX_DIGITS:
+            _reject_list_page(key)
+        number = int(digits)
+    else:
+        _reject_list_page(key)
+        return default
+    if number < minimum or (maximum is not None and number > maximum):
+        _reject_list_page(key)
+    return number
+
+
+def _parse_list_page_enum(params: dict[str, Any], key: str, allowed: frozenset[str]) -> str | None:
+    if key not in params:
+        return None
+    value = params[key]
+    if not isinstance(value, str) or value.strip() not in allowed:
+        _reject_list_page(key)
+    return value.strip()
+
+
+def _parse_list_page_query(params: dict[str, Any]) -> str | None:
+    if "query" not in params:
+        return None
+    value = params["query"]
+    if not isinstance(value, str):
+        _reject_list_page("query")
+    text = value.strip()
+    if len(text) > _LIST_PAGE_QUERY_MAX:
+        _reject_list_page("query")
+    return text or None
+
+
+def _parse_skills_list_page(params: dict[str, Any]) -> dict[str, Any]:
+    """校验分页参数。失败时抛出 SkillRpcError，调用方不得继续扫描。"""
+    order = _parse_list_page_enum(params, "order", frozenset({"asc", "desc"})) or "asc"
+    _parse_list_page_enum(params, "sort", frozenset({"name"}))
+    return {
+        "page": _parse_list_page_int(
+            params,
+            "page",
+            default=_LIST_PAGE_DEFAULT_PAGE,
+            minimum=1,
+            maximum=None,
+        ),
+        "page_size": _parse_list_page_int(
+            params,
+            "page_size",
+            default=_LIST_PAGE_DEFAULT_SIZE,
+            minimum=1,
+            maximum=_LIST_PAGE_MAX_SIZE,
+        ),
+        "query": _parse_list_page_query(params),
+        "skill_type": _parse_list_page_enum(params, "skill_type", _LIST_PAGE_SKILL_TYPES),
+        "source": _parse_list_page_enum(params, "source", _LIST_PAGE_SOURCES),
+        "order": order,
+    }
+
+
+def _list_page_field(skill: dict, key: str) -> str:
+    return str(skill.get(key) or "").strip()
+
+
+def _is_local_list_source(skill: dict) -> bool:
+    source = _list_page_field(skill, "source")
+    origin = _list_page_field(skill, "origin")
+    return source == "local" or origin == "local" or origin.startswith("local:")
+
+
+def _matches_list_page_source(skill: dict, source: str) -> bool:
+    source_type = _list_page_field(skill, "source_type")
+    raw_source = _list_page_field(skill, "source")
+    if source == "builtin":
+        if source_type == "builtin":
+            return True
+        return raw_source == "builtin" and source_type not in {"user", "prebuilt"}
+    if source == "prebuilt":
+        return source_type == "prebuilt"
+    if source == "local":
+        return _is_local_list_source(skill)
+    if source == "user":
+        return source_type == "user" and not _is_local_list_source(skill)
+    return False
+
+
+def _matches_list_page_skill_type(skill: dict, skill_type: str) -> bool:
+    raw = _list_page_field(skill, "skill_type")
+    if skill_type == "skill":
+        return raw in {"", "skill"}
+    return raw == skill_type
+
+
+def _matches_list_page_query(skill: dict, query: str) -> bool:
+    needle = query.casefold()
+    for key in ("name", "display_name", "description"):
+        if needle in str(skill.get(key) or "").casefold():
+            return True
+    return False
+
+
+def _skill_matches_list_page(skill: dict, parsed: dict[str, Any]) -> bool:
+    source = parsed.get("source")
+    if source and not _matches_list_page_source(skill, source):
+        return False
+    skill_type = parsed.get("skill_type")
+    if skill_type and not _matches_list_page_skill_type(skill, skill_type):
+        return False
+    query = parsed.get("query")
+    if query and not _matches_list_page_query(skill, query):
+        return False
+    return True
+
+
+def _list_page_sort_key(skill: dict) -> tuple[str, str, str, str]:
+    display_name = _list_page_field(skill, "display_name")
+    name = str(skill.get("name") or "")
+    primary = display_name if display_name else name
+    return (
+        primary.casefold(),
+        name.casefold(),
+        str(skill.get("origin") or "").casefold(),
+        str(skill.get("path") or "").casefold(),
+    )
+
+
 class SkillManager:
     """Skill 管理器，对应 skills.* 请求方法."""
 
@@ -1627,6 +1781,36 @@ class SkillManager:
                 避免网关串行处理两次 RPC 导致列表刷新超时或排队过久。
         """
         refresh_marketplaces = bool(params.get("refresh_marketplaces", False))
+        out: dict[str, Any] = {
+            "skills": await self._collect_listed_skills(refresh_marketplaces=refresh_marketplaces),
+        }
+        if bool(params.get("with_installed", False)):
+            installed = await self.handle_skills_installed(params)
+            out["plugins"] = installed.get("plugins") or []
+        return out
+
+    async def handle_skills_list_page(self, params: dict) -> dict:
+        """按页返回与 skills.list 相同的候选集。
+
+        不刷新市场仓库，也不附带 plugins。参数不合法时在扫描前失败。
+        """
+        if not isinstance(params, dict):
+            raise SkillRpcError("invalid_params", "参数不合法: params")
+        parsed = _parse_skills_list_page(params)
+        skills = await self._collect_listed_skills(refresh_marketplaces=False)
+        filtered = [skill for skill in skills if _skill_matches_list_page(skill, parsed)]
+        filtered.sort(key=_list_page_sort_key, reverse=parsed["order"] == "desc")
+        total = len(filtered)
+        start = (parsed["page"] - 1) * parsed["page_size"]
+        return {
+            "skills": filtered[start:start + parsed["page_size"]],
+            "total": total,
+            "page": parsed["page"],
+            "page_size": parsed["page_size"],
+        }
+
+    async def _collect_listed_skills(self, *, refresh_marketplaces: bool) -> list[dict]:
+        """扫描 skills.list 使用的候选集。分页查询固定传入 refresh_marketplaces=False。"""
         # 企业版不消费 marketplace，跳过 git clone/pull，避免列表被同步拖住。
         if refresh_marketplaces and not is_enterprise():
             await self._sync_marketplace_repos()
@@ -1654,11 +1838,7 @@ class SkillManager:
         # 不再把未安装的包内目录技能直接挂到列表（与可执行集一致）。
         builtin = [] if is_enterprise() else self._scan_builtin_skills(language=language)
         marketplace = [] if is_enterprise() else self._scan_marketplace_skills(language=language)
-        out: dict[str, Any] = {"skills": local + builtin + marketplace}
-        if bool(params.get("with_installed", False)):
-            installed = await self.handle_skills_installed(params)
-            out["plugins"] = installed.get("plugins") or []
-        return out
+        return local + builtin + marketplace
 
     async def handle_skills_installed(self, params: dict) -> dict:
         """返回已安装的 marketplace 插件列表.
@@ -5610,6 +5790,216 @@ class SkillManager:
             return await asyncio.to_thread(self._handle_enterprise_skills_uninstall, params)
         except InventoryLockTimeout:
             return _inventory_busy_result()
+
+    async def handle_skills_uninstall_batch(self, params: dict) -> dict:
+        """Uninstall several skills, reusing the single-skill uninstall for each item.
+
+        The request is rejected before any delete when its shape or size is invalid.
+        Skill packs run before other items. A member that disappears with a pack
+        removed in this same request is reported as success.
+        """
+        prepared, rejected = self._prepare_uninstall_batch(params.get("items"))
+        if rejected is not None:
+            return rejected
+        classified = [self._classify_uninstall_batch_item(item) for item in prepared]
+        order = [index for index, info in enumerate(classified) if info["is_pack"]]
+        order.extend(index for index, info in enumerate(classified) if not info["is_pack"])
+        results: list[dict | None] = [None] * len(prepared)
+        removed_packs: set[str] = set()
+        for index in order:
+            item = prepared[index]
+            info = classified[index]
+            result = await self._run_uninstall_batch_item(item)
+            if info["is_pack"] and result.get("success") and info["pack_name"]:
+                removed_packs.add(info["pack_name"])
+            covered = info["covered_packs"]
+            if (
+                not result.get("success")
+                and result.get("error_code") == "not_found"
+                and any(pack_name in removed_packs for pack_name in covered)
+            ):
+                result = {
+                    "name": item["name"],
+                    "origin": item["origin"],
+                    "success": True,
+                    "removed_with_pack": True,
+                }
+            results[index] = result
+        finished = [item for item in results if item is not None]
+        succeeded = sum(1 for item in finished if item.get("success"))
+        return {
+            "success": succeeded == len(finished),
+            "total": len(finished),
+            "succeeded_count": succeeded,
+            "failed_count": len(finished) - succeeded,
+            "results": finished,
+        }
+
+    def _prepare_uninstall_batch(
+        self,
+        items: object,
+    ) -> tuple[list[dict[str, str]], dict | None]:
+        """Validate and dedupe a batch. A returned error means nothing was deleted."""
+        if not isinstance(items, list):
+            return [], self._reject_uninstall_batch("invalid_params", "items must be a list")
+        prepared: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                return [], self._reject_uninstall_batch("invalid_params", "each item must be an object")
+            name_raw = item.get("name")
+            if not isinstance(name_raw, str) or not name_raw.strip():
+                return [], self._reject_uninstall_batch(
+                    "invalid_params",
+                    "name must be a non-empty string",
+                )
+            if "origin" in item and item.get("origin") is not None and not isinstance(item.get("origin"), str):
+                return [], self._reject_uninstall_batch("invalid_params", "origin must be a string")
+            origin_raw = item.get("origin")
+            origin = origin_raw.strip() if isinstance(origin_raw, str) else ""
+            name = name_raw.strip()
+            identity = (name, origin)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            prepared.append({"name": name, "origin": origin})
+        if not prepared:
+            return [], self._reject_uninstall_batch("invalid_params", "items must not be empty")
+        if len(prepared) > BATCH_UNINSTALL_LIMIT:
+            return [], self._reject_uninstall_batch(
+                "batch_too_large",
+                f"at most {BATCH_UNINSTALL_LIMIT} skills can be uninstalled at once",
+            )
+        return prepared, None
+
+    @staticmethod
+    def _reject_uninstall_batch(error_code: str, message: str) -> dict:
+        return {
+            "success": False,
+            "total": 0,
+            "succeeded_count": 0,
+            "failed_count": 0,
+            "error_code": error_code,
+            "error_message": message,
+            "results": [],
+        }
+
+    def _batch_resolve_directory(self, name: str, origin: str) -> tuple[str, Path | None]:
+        """Locate one batch item without changing the installation."""
+        resolved_name = name
+        if origin:
+            installation = self._find_web_uninstall_installation(name=name, origin=origin)
+            if installation is None:
+                return name, None
+            resolved_name = str(installation.get("name") or name).strip() or name
+            entity = str(installation.get("entity_dir") or "").strip()
+            if entity:
+                try:
+                    entity_name = _safe_path_name(entity, "skill")
+                    dest = _safe_child_path(self._skills_dir, entity_name, "skill")
+                except ValueError:
+                    dest = None
+                else:
+                    if _is_dir_long(dest):
+                        return resolved_name, dest
+            return resolved_name, self._resolve_local_skill_dir(resolved_name)
+        return name, self._resolve_local_skill_dir(name)
+
+    @staticmethod
+    def _batch_directory_inside(child: Path, parent: Path) -> bool:
+        try:
+            child.resolve().relative_to(parent.resolve())
+        except (OSError, ValueError):
+            return False
+        return child.resolve() != parent.resolve()
+
+    def _classify_uninstall_batch_item(self, item: dict[str, str]) -> dict:
+        """Read whether the item is a pack and which packs physically contain it."""
+        name = item["name"]
+        resolved_name, dest = self._batch_resolve_directory(name, item.get("origin") or "")
+        is_pack = bool(
+            dest is not None
+            and _is_dir_long(dest)
+            and (is_skillpack(dest) or is_container_skillpack(dest))
+        )
+        referencing = list(referencing_skillpacks(self._skills_dir, resolved_name))
+        if resolved_name != name:
+            for pack_name in referencing_skillpacks(self._skills_dir, name):
+                if pack_name not in referencing:
+                    referencing.append(pack_name)
+        covered: list[str] = []
+        if dest is not None:
+            for pack_name in referencing:
+                pack_dir = self._skills_dir / pack_name
+                if self._batch_directory_inside(dest, pack_dir):
+                    covered.append(pack_name)
+        return {
+            "is_pack": is_pack,
+            "pack_name": dest.name if is_pack and dest is not None else "",
+            "covered_packs": covered,
+        }
+
+    async def _run_uninstall_batch_item(self, item: dict[str, str]) -> dict:
+        name = item["name"]
+        origin = item.get("origin") or ""
+        if origin:
+            installation = self._find_web_uninstall_installation(name=name, origin=origin)
+            if installation is None:
+                return self._normalize_uninstall_batch_result(
+                    name,
+                    origin,
+                    {
+                        "success": False,
+                        "error_code": "not_found",
+                        "error_message": f"skill `{name}` is not installed",
+                    },
+                )
+            call = {
+                "name": str(installation.get("name") or name).strip() or name,
+                "origin": str(installation.get("origin") or origin).strip() or origin,
+            }
+        else:
+            call = {"name": name}
+        raw = await self.handle_skills_uninstall(call)
+        if not isinstance(raw, dict):
+            raw = {"success": False, "detail": "uninstall failed"}
+        return self._normalize_uninstall_batch_result(name, origin, raw)
+
+    def _normalize_uninstall_batch_result(self, name: str, origin: str, raw: dict) -> dict:
+        """Map one existing uninstall payload onto the batch item contract."""
+        if raw.get("success"):
+            return {
+                "name": name,
+                "origin": origin,
+                "success": True,
+                "removed_with_pack": False,
+            }
+        known = {
+            "prebuilt_not_removable",
+            "SKILL_REFERENCED_BY_PACK",
+            "SKILL_REMOVE_FAILED",
+            "SKILL_INVENTORY_BUSY",
+            "not_found",
+        }
+        code = str(raw.get("error_code") or raw.get("code") or "").strip()
+        detail = str(raw.get("detail") or raw.get("error_message") or "")
+        if code not in known:
+            code = "not_found" if detail.startswith("未找到 skill:") else "uninstall_failed"
+        result: dict[str, Any] = {
+            "name": name,
+            "origin": origin,
+            "success": False,
+            "error_code": code,
+            "error_message": str(raw.get("error_message") or raw.get("detail") or ""),
+            "removed_with_pack": False,
+        }
+        detail_key = str(raw.get("detail_key") or "").strip()
+        if detail_key:
+            result["detail_key"] = detail_key
+        packs = raw.get("referencing_skillpacks")
+        if isinstance(packs, list) and packs:
+            result["referencing_skillpacks"] = packs
+        return result
 
     @inventory_mutation
     @_state_transactional
