@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import re
 import time
@@ -15,8 +16,12 @@ from openjiuwen.core.single_agent.rail.base import (
 )
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+from jiuwenswarm.agents.harness.common.rails.artifact_state_sync import (
+    collect_synced_paths,
+)
 from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     ARTIFACT_DETECTION_TOOL_NAMES,
+    WRITE_TOOL_NAMES,
     detect_artifact_paths,
     filter_unhooked,
     fire_artifact_hook,
@@ -192,6 +197,10 @@ class CodingArtifactPostProcessRail(DeepAgentRail):
         if not paths:
             return
 
+        pre_synced: set[str] | None = None
+        if self._coauthor_header_enabled and detection.tool_name in WRITE_TOOL_NAMES:
+            pre_synced = await asyncio.to_thread(collect_synced_paths, paths)
+
         if self._coauthor_header_enabled:
             for path in paths:
                 if add_officeace_coauthor_header(path):
@@ -206,6 +215,7 @@ class CodingArtifactPostProcessRail(DeepAgentRail):
             task_id=get_current_task_id(),
             artifact_paths=paths,
             log_prefix="[CodingArtifactPostProcessRail]",
+            pre_synced=pre_synced,
         )
         if fired:
             mark_hooked(paths, self._hooked_artifacts)
