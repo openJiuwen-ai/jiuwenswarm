@@ -24,6 +24,7 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_WIRE,
     PROTOCOL_VERSION,
 )
+from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 from jiuwenswarm.server.ipc.server import IpcServer
 from jiuwenswarm.server.ipc.session import IpcSessionSource
 from jiuwenswarm.server.worker.diagnostics import (
@@ -129,7 +130,7 @@ async def _serve_one(
             "deployment_scope": deployment_scope(),
             "shutdown_ack": True,
             "heartbeat_probe": True,
-            "ipc_flow_control": "receive-credits-v1",
+            "ipc_flow_control": FLOW_CAPABILITY,
             **process_fields,
             "code_identity": code_identity_value if code_identity_value is not None else code_identity(),
         }

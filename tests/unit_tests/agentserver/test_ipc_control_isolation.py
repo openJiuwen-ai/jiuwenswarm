@@ -729,3 +729,219 @@ async def test_capacity_expiry_runs_while_business_loop_is_blocked(transport, tm
             log_release.set()
             sending.cancel()
             await asyncio.gather(asyncio.wrap_future(sending), return_exceptions=True)
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+@pytest.mark.parametrize("kind", ["wire", "request.done", "heartbeat"])
+async def test_reported_business_beat_survives_unattributed_frames(transport, kind, tmp_path):
+    from jiuwenswarm.server.lifecycle import Readiness
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        report = {"kind": KIND_HEARTBEAT, "loop_beat_age": 181.,
+                  "loop_stall": {"operation": "request", "request_id": "blocked"}}
+        await worker.send(report)
+        await _until(lambda: front.liveness_snapshot()[1][0].get("loop_beat_age") == 181.)
+        before = front.liveness_snapshot()[1]
+        supervisor = RuntimeSupervisor(Readiness())
+        supervisor._conn = front
+        supervisor._note_worker_beat(before[0], received_at=before[1])
+        last_beat = supervisor._worker_last_beat
+        observed = threading.Event()
+        front._probe_observer = lambda frame, *_args: (
+            observed.set() if frame.get("request_id") == "buffered-before-stall" else None
+        )
+        message = {"kind": kind, "request_id": "buffered-before-stall", "generation": 1}
+        await worker.send(message)
+        await _until(observed.is_set)
+        assert front.liveness_snapshot()[1] == before
+        supervisor._note_worker_beat(message, received_at=front.liveness_snapshot()[0])
+        assert supervisor._worker_last_beat == last_beat
+        assert supervisor._worker_stall_context["request_id"] == "blocked"
+        assert time.monotonic() - last_beat >= 180
+        await worker.send({"kind": KIND_HEARTBEAT, "loop_beat_age": 0.})
+        await _until(lambda: front.liveness_snapshot()[1][0].get("loop_beat_age") == 0.)
+        beat, received_at = front.liveness_snapshot()[1]
+        supervisor._note_worker_beat(beat, received_at=received_at)
+        assert time.monotonic() - supervisor._worker_last_beat < 1
+        assert not supervisor._worker_stall_context
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_legacy_frames_still_report_business_progress(transport, tmp_path):
+    from jiuwenswarm.server.lifecycle import Readiness
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        supervisor = RuntimeSupervisor(Readiness())
+        for kind in ("wire", KIND_HEARTBEAT):
+            message = {"kind": kind, "request_id": "legacy"}
+            receiving = asyncio.create_task(front.recv())
+            await worker.send(message)
+            assert await asyncio.wait_for(receiving, 1) == message
+            supervisor._worker_last_beat = time.monotonic() - 200
+            supervisor._note_worker_beat(message, received_at=front.last_received_at)
+            assert time.monotonic() - supervisor._worker_last_beat < 1
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_credit_capable_legacy_pong_keeps_business_liveness(transport, tmp_path):
+    from jiuwenswarm.server.lifecycle import Readiness
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        await worker.send({"kind": KIND_HEARTBEAT, "pid": os.getpid()})
+        await _until(lambda: front.liveness_snapshot()[1][0].get("kind") == KIND_HEARTBEAT)
+        beat, received_at = front.liveness_snapshot()[1]
+        supervisor = RuntimeSupervisor(Readiness())
+        supervisor._worker_last_beat = time.monotonic() - 200
+        supervisor._note_worker_beat(beat, received_at=received_at)
+        assert time.monotonic() - supervisor._worker_last_beat < 1
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_cancelled_heartbeat_releases_owner_task_without_closing_ipc(transport, tmp_path):
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        _reply(worker)
+        heartbeat = asyncio.create_task(front.send_heartbeats(.02))
+
+        async def owner_tasks():
+            return [task for task in asyncio.all_tasks()
+                    if task.get_coro().__name__ == "_send_heartbeats"]
+
+        try:
+            await _until(lambda: front.liveness_snapshot()[1][0].get("loop_beat_age") == 1.)
+            tasks = await on_loop(front.io_loop, owner_tasks())
+            assert len(tasks) == 1
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+            await _until(lambda: all(task.done() for task in tasks))
+            assert not front._closed
+            assert (await front.probe_heartbeat(1, correlated=True)).state == "received"
+        finally:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+@pytest.mark.parametrize("failure", ["write", "drain", "cancelled", "timeout"])
+async def test_failed_native_write_retires_credit_session(transport, failure, tmp_path, monkeypatch):
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        await _until(lambda: worker._credits._tx_messages > 0)
+        started, release = threading.Event(), threading.Event()
+        initial = worker._credits._tx_messages
+        if isinstance(worker, stream.StreamConnection):
+            original_write = worker._writer.write
+
+            def fail_write(_frame):
+                raise OSError("injected native write failure")
+
+            async def drain():
+                started.set()
+                if failure == "drain":
+                    raise OSError("injected drain failure after write")
+                await asyncio.Event().wait()
+
+            if failure == "write":
+                monkeypatch.setattr(worker._writer, "write", fail_write)
+            else:
+                monkeypatch.setattr(worker._writer, "drain", drain)
+        else:
+            original_write = worker._send_bytes_locked
+
+            def native_write(frame, message=None, issued_at=None):
+                if failure == "write":
+                    raise OSError("injected native write failure")
+                original_write(frame, message, issued_at)
+                started.set()
+                if failure == "drain":
+                    raise OSError("injected drain failure after write")
+                release.wait(3)
+
+            monkeypatch.setattr(worker, "_send_bytes_locked", native_write)
+        sending = asyncio.create_task(worker.send_with_write_timeout(_message(0), .05)
+                                      if failure == "timeout" else worker.send(_message(0)))
+        try:
+            if failure == "cancelled":
+                await _until(started.is_set)
+                sending.cancel()
+            expected = asyncio.CancelledError if failure == "cancelled" else (
+                TimeoutError if failure == "timeout" else OSError)
+            with pytest.raises(expected):
+                await asyncio.wait_for(sending, 2)
+            # Cross-loop cancellation reaches its submitted task asynchronously.
+            async with asyncio.timeout(1):
+                while not worker._closed:
+                    await asyncio.sleep(.005)
+            assert worker._closed and worker._credits._closed
+            # No local refund: the peer may already have received the frame.
+            assert worker._credits._tx_messages == initial - 1
+            with pytest.raises(ConnectionError):
+                await asyncio.wait_for(worker.send(_message(1)), 1)
+            for _ in range(2):
+                try:
+                    await asyncio.wait_for(front.recv(), 1)
+                except (EOFError, OSError):
+                    break
+            else:
+                pytest.fail("peer did not observe the retired transport")
+        finally:
+            release.set()
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+
+
+async def test_control_backlog_error_retains_diagnostics_without_io_logging(tmp_path, monkeypatch):
+    monkeypatch.setattr(stream, "_PIPE_PENDING_MESSAGES", 1)
+    async with _pair("resident", tmp_path) as (_worker, front):
+        def unexpected_log(*_args, **_kwargs):
+            raise AssertionError("I/O failure diagnostics cannot wait on a synchronous logger")
+
+        monkeypatch.setattr(stream.logger, "warning", unexpected_log)
+
+        async def fill_control_queue():
+            futures = {front.io_loop.create_future() for _ in range(10)}
+            front._control_writes.update(futures)
+            try:
+                with pytest.raises(IpcError, match="pending=10 limit=10 kind=heartbeat"):
+                    front.send_direct({"kind": KIND_HEARTBEAT})
+                assert front.diagnostics()["control_writes_pending"] == 10
+            finally:
+                front._control_writes.difference_update(futures)
+                for future in futures:
+                    future.cancel()
+
+        await on_loop(front.io_loop, fill_control_queue())
+
+
+@pytest.mark.parametrize("instance", [None, "worker-instance"])
+async def test_retention_sync_requires_a_worker_instance(instance, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from jiuwenswarm.server.lifecycle import Readiness
+    from jiuwenswarm.server.supervisor.runtime_supervisor import RuntimeSupervisor
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", "resident")
+    supervisor = RuntimeSupervisor(Readiness())
+    conn = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
+
+    async def connect():
+        supervisor._conn = conn
+        return {"instance": instance, "generation": 1}, SimpleNamespace(pid=os.getpid()), None
+
+    monkeypatch.setattr(supervisor, "_connect_resident", connect)
+    monkeypatch.setattr(supervisor, "_start_side_tasks", Mock())
+    try:
+        await supervisor._bring_up()
+        if instance is None:
+            conn.send.assert_not_awaited()
+        else:
+            conn.send.assert_awaited_once_with({"kind": "execution.retention", "generation": 1,
+                "worker_instance": instance, "dispatch_ids": []})
+    finally:
+        supervisor._conn = supervisor._validated_conn = None
+        await supervisor.stop()

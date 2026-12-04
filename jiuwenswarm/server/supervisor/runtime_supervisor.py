@@ -257,6 +257,7 @@ class RuntimeSupervisor:
         self._worker_last_beat = 0.0
         self._worker_beat_received_at = 0.0
         self._worker_stall_context: dict[str, Any] = {}
+        self._worker_reports_beat = False
         self._stall_warned_at = 0.0
         self._forward_queue: _ForwardQueue | None = None
         self._forward_started = 0.0
@@ -1361,6 +1362,7 @@ class RuntimeSupervisor:
         self._worker_last_beat = self._last_rx
         self._worker_beat_received_at = self._last_rx
         self._worker_stall_context = {}
+        self._worker_reports_beat = False
         self._stall_warned_at = 0.0
         self._worker_pid = validated_process.pid
         self._worker_create_time = validated_created
@@ -1411,8 +1413,9 @@ class RuntimeSupervisor:
                     and dispatch_id in self._pending and not self._pending[dispatch_id].done()}
         retained.update(dispatch_id for dispatch_id, instance in self._completion_acks.items()
                         if instance == self._worker_instance)
-        await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
-                         "worker_instance": self._worker_instance, "dispatch_ids": sorted(retained)})
+        if self._worker_instance is not None:
+            await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
+                             "worker_instance": self._worker_instance, "dispatch_ids": sorted(retained)})
         if self._gateway_ws is not None:
             await conn.send({"kind": KIND_GATEWAY_ATTACH})
         if self._streams or self._completion_acks:
@@ -2057,17 +2060,22 @@ class RuntimeSupervisor:
 
         Completion receipts come from the I/O loop and prove only transport
         liveness. Heartbeat pongs report the business loop's own stall age.
-        A missing field (legacy Worker)
-        counts as a fresh beat, keeping old Workers outside stall detection.
+        Missing fields count as a fresh legacy beat only until this connection
+        reports its business loop explicitly. Buffered output cannot clear that
+        report or its diagnostic context.
         """
         if message.get("kind") == KIND_REQUEST_DONE_ACK:
+            return
+        age = message.get("loop_beat_age")
+        reported = isinstance(age, (int, float)) and age >= 0
+        if self._worker_reports_beat and not reported:
             return
         observed_at = time.monotonic() if received_at is None else received_at
         if observed_at < self._worker_beat_received_at:
             return
         self._worker_beat_received_at = observed_at
-        age = message.get("loop_beat_age")
-        if isinstance(age, (int, float)) and age >= 0:
+        if reported:
+            self._worker_reports_beat = True
             self._worker_last_beat = observed_at - float(age)
             self._worker_stall_context = _bounded_stall_context(message.get("loop_stall"))
         else:

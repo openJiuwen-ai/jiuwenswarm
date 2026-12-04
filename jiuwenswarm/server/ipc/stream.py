@@ -30,6 +30,7 @@ from jiuwenswarm.server.ipc.protocol import (
     HEADER,
     IpcError,
     KIND_HEARTBEAT,
+    KIND_HELLO,
     KIND_DELIVERY_ACK,
     KIND_REQUEST,
     KIND_REQUEST_DONE,
@@ -151,7 +152,18 @@ class IpcConnection:
         received_at = time.monotonic()
         with self._stats_lock:
             self._last_rx = received_at
-            if message.get("kind") not in (KIND_FLOW, KIND_DELIVERY_ACK, KIND_REQUEST_DONE_ACK):
+            kind = message.get("kind")
+            age = message.get("loop_beat_age")
+            reported = isinstance(age, (int, float)) and age >= 0
+            previous = self._peer_beat[0] if self._peer_beat is not None else {}
+            previous_age = previous.get("loop_beat_age")
+            had_report = isinstance(previous_age, (int, float)) and previous_age >= 0
+            legacy_pong = type(message.get("pid")) is int and message["pid"] > 0
+            # Queued business output and I/O-generated pings cannot overwrite
+            # an authoritative business-loop report. Legacy output still counts
+            # until the peer has provided an explicit loop beat.
+            if (kind not in (KIND_FLOW, KIND_DELIVERY_ACK, KIND_REQUEST_DONE_ACK)
+                    and (reported or ((kind != KIND_HEARTBEAT or legacy_pong) and not had_report))):
                 self._peer_beat = ({key: message[key] for key in
                                    ("kind", "loop_beat_age", "loop_stall") if key in message}, received_at)
         issued_at = None
@@ -386,6 +398,10 @@ class IpcConnection:
     async def close(self) -> None:
         raise NotImplementedError
 
+    async def start_reading(self) -> None:
+        """Start persistent receiving after transport authentication completes."""
+        raise NotImplementedError
+
 
 class _BufferedConnection(IpcConnection):
     """Separate transport/control consumption from the bounded business handoff."""
@@ -402,6 +418,8 @@ class _BufferedConnection(IpcConnection):
         self._pending_space = asyncio.Event()
         self._reader_error: Exception | None = None
         self._capacity_failure: str | None = None
+        self._write_failure: str | None = None
+        self._close_failure: str | None = None
         self._credits = ReceiveCredits(self.send_direct)
 
     def _receive_limits(self) -> tuple[int, int]:
@@ -409,6 +427,13 @@ class _BufferedConnection(IpcConnection):
 
     def _start_reader(self) -> None:
         raise NotImplementedError
+
+    async def start_reading(self) -> None:
+        """Start authenticated receiving on the transport's owner loop."""
+        async def start() -> None:
+            self._start_reader()
+
+        await on_loop(self._loop, start())
 
     async def _send_control(self, message: dict[str, Any]) -> None:
         raise NotImplementedError
@@ -424,6 +449,12 @@ class _BufferedConnection(IpcConnection):
             # wait on a handler lock held by that same blocked business thread.
             await self._close()
             raise ConnectionError(self._capacity_failure) from None
+
+    async def _retire_failed_write(self, error: BaseException) -> None:
+        # A failed/cancelled write may already have reached the peer. Refunding
+        # locally could double its later credit grant; retire this credit epoch.
+        self._write_failure = self._write_failure or f"ipc native write failed: {type(error).__name__}"
+        await self._close()
 
     async def send_with_write_timeout(self, message: dict[str, Any], timeout: float) -> None:
         """Limit native writing after business capacity and the write lock are acquired."""
@@ -446,7 +477,7 @@ class _BufferedConnection(IpcConnection):
         received_at = self._record_frame(message)
         kind = message.get("kind")
         self._credits.observe_peer(message)
-        if kind == "hello" and message.get("ipc_flow_control") == FLOW_CAPABILITY:
+        if kind == KIND_HELLO and message.get("ipc_flow_control") == FLOW_CAPABILITY:
             # Capacity negotiation grants no execution authority. Start it
             # before handing HELLO to the Front, whose loop may be stalled.
             self._credits.offer(*self._receive_limits())
@@ -487,7 +518,7 @@ class _BufferedConnection(IpcConnection):
             async with self._receive_lock:
                 while True:
                     if self._closed:
-                        raise ConnectionError(self._capacity_failure or "ipc connection is closed")
+                        raise ConnectionError(self._capacity_failure or self._write_failure or "ipc connection is closed")
                     if self._pending:
                         result, size, received_at = self._pending.popleft()
                         self._pending_bytes -= size
@@ -542,6 +573,8 @@ class _BufferedConnection(IpcConnection):
         snapshot["receive_pending"] = len(self._pending)
         snapshot["receive_pending_bytes"] = self._pending_bytes
         snapshot["receive_credit_control"] = self._credits.enabled
+        snapshot["native_write_failure"] = self._write_failure
+        snapshot["native_close_failure"] = self._close_failure
         return snapshot
 
 
@@ -588,7 +621,7 @@ class StreamConnection(_BufferedConnection):
     async def _send(self, message: dict[str, Any], issued_at: float | None,
                     *, write_timeout: float | None = None) -> None:
         initial_hello = False
-        if message.get("kind") == "hello":
+        if message.get("kind") == KIND_HELLO:
             self._start_reader()
             if message.get("ipc_flow_control") == FLOW_CAPABILITY:
                 initial_hello = self._credits.advertise()
@@ -601,10 +634,14 @@ class StreamConnection(_BufferedConnection):
             async with self._locked_write():
                 if not control and not self._credits.reserve(len(frame)):
                     continue
-                async with asyncio.timeout(write_timeout):
-                    self._writer.write(frame)
-                    self._remember_request(message, issued_at)
-                    await self._writer.drain()
+                try:
+                    async with asyncio.timeout(write_timeout):
+                        self._writer.write(frame)
+                        self._remember_request(message, issued_at)
+                        await self._writer.drain()
+                except BaseException as exc:
+                    await self._retire_failed_write(exc)
+                    raise
                 self._last_tx = time.monotonic()
                 return
 
@@ -672,8 +709,8 @@ class StreamConnection(_BufferedConnection):
             await asyncio.gather(task, return_exceptions=True)
         try:
             await self._writer.wait_closed()
-        except Exception:  # noqa: BLE001
-            logger.debug("[IPC] writer close failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - closing cannot wait on a synchronous log handler
+            self._close_failure = type(exc).__name__
 
 
 class PipeConnection(_BufferedConnection):
@@ -708,7 +745,7 @@ class PipeConnection(_BufferedConnection):
     async def _send(self, message: dict[str, Any], issued_at: float | None,
                     probe: asyncio.Task | None = None, *, write_timeout: float | None = None) -> None:
         initial_hello = False
-        if message.get("kind") == "hello":
+        if message.get("kind") == KIND_HELLO:
             self._start_reader()
             if message.get("ipc_flow_control") == FLOW_CAPABILITY:
                 initial_hello = self._credits.advertise()
@@ -730,8 +767,8 @@ class PipeConnection(_BufferedConnection):
                         )
                     self._last_tx = time.monotonic()
                     return
-                except (asyncio.CancelledError, TimeoutError):
-                    await self._close()
+                except BaseException as exc:
+                    await self._retire_failed_write(exc)
                     raise
                 finally:
                     if self._native_probe_write is probe:
@@ -756,8 +793,11 @@ class PipeConnection(_BufferedConnection):
             raise RuntimeError("direct pipe writes require the owner I/O loop")
         if self._closed:
             raise ConnectionError("ipc connection is closed")
-        if len(self._control_writes) >= 2 * _PIPE_PENDING_MESSAGES + 8:
-            raise IpcError("ipc control write backlog exceeded")
+        limit = 2 * _PIPE_PENDING_MESSAGES + 8
+        if len(self._control_writes) >= limit:
+            kind = str(message.get("kind") or "")[:48]
+            raise IpcError(f"ipc control write backlog exceeded; pending={len(self._control_writes)} "
+                           f"limit={limit} kind={kind}")
         future = self._loop.run_in_executor(self._writer_pool, self._send_bytes_locked, encode_frame(message))
         self._control_writes.add(future)
         future.add_done_callback(self._control_written)
@@ -767,6 +807,12 @@ class PipeConnection(_BufferedConnection):
         # At most one native timer write is pending. Cancellation of the
         # timer must not abort a healthy pipe while the Front detaches.
         await asyncio.shield(self._queue_control_write(message))
+
+    def diagnostics(self) -> dict[str, Any]:
+        snapshot = super().diagnostics()
+        snapshot["control_writes_pending"] = len(self._control_writes)
+        snapshot["control_write_limit"] = 2 * _PIPE_PENDING_MESSAGES + 8
+        return snapshot
 
     def _control_written(self, future: asyncio.Future) -> None:
         self._control_writes.discard(future)
