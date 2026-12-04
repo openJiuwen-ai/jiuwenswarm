@@ -115,7 +115,9 @@ async def test_upgrade_publishes_legacy_skill_graph_before_web_reads(monkeypatch
 
     current = {**prior_graph, "source_snapshot": {"runtime_schema": "symphony.runtime.v1"}, "edges": []}
     store.publish(current, version="new-build")
-    assert (await service.graph())["graph"]["edges"] == []
+    refreshed = await service.graph()
+    assert refreshed["graph"]["nodes"] == []
+    assert refreshed["graph"]["edges"] == []
     assert store.current_artifact().version == "new-build"
 
 
