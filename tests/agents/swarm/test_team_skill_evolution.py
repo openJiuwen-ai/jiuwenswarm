@@ -5,6 +5,8 @@ from openjiuwen.agent_evolving.trajectory.processor import TrajectorySpanProcess
 from openjiuwen.harness.rails import TeamMemberSkillEvolutionRail
 
 from jiuwenswarm.agents.harness.team import team_runtime_inheritance
+from jiuwenswarm.agents.swarm import registry
+from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 from jiuwenswarm.agents.swarm.providers import evolution_rails
 
@@ -23,7 +25,10 @@ def test_member_evolution_mount_uses_core_member_rail(tmp_path, monkeypatch, rel
         )
     else:
         monkeypatch.setattr(evolution_rails, "_build_evolution_llm_from", build_model)
-        rail, = evolution_rails.build_member_skill_evolution_rail({}, SwarmBuildContext(
+        registry.register_swarm_providers()
+        specs, _ = build_member_capability_specs(config, "team", "teammate")
+        member_spec, = (spec for spec in specs if spec.type == registry.MEMBER_SKILL_EVOLUTION)
+        rail, = member_spec.build(language="en", context=SwarmBuildContext(
             config=config, role="teammate", language="en", team_id="test-team",
             session_id="test-session", global_skills_dir=str(tmp_path),
             trajectory_span_processor=processor,
