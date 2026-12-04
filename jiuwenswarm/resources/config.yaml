@@ -272,6 +272,8 @@ memory:
     # 数据隔离标识（所有 provider 共用）
     user_id: ${MEMORY_USER_ID:-__default__}
     scope_id: ${MEMORY_SCOPE_ID:-__default__}
+    # 记忆预取：空=默认（后台预取，模型调用前最多等 0.3s）；数字=最多等待秒数；blocking=等满超时（旧行为）
+    prefetch_wait_seconds: ${MEMORY_PREFETCH_WAIT:-}
 
     # -- OpenJiuwen LTM（本地长期记忆：KV + 向量 + DB）--
     # 生效条件：provider='openjiuwen'
@@ -339,6 +341,9 @@ memory:
     fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 后台周期拉取间隔（分钟）
     max_chars: ${OFFICE_ACE_USER_PROFILE_MAX_CHARS:-8000}                    # 注入 prompt 的最大字符数
     timeout_seconds: ${OFFICE_ACE_USER_PROFILE_TIMEOUT:-15}                 # 单次拉取超时（秒）
+    # true：后台拉取，模型调用前不等网络；false：缓存失效时同步拉取（旧行为）
+    background_refresh: ${OFFICE_ACE_USER_PROFILE_BACKGROUND_REFRESH:-true}
+    first_wait_seconds: ${OFFICE_ACE_USER_PROFILE_FIRST_WAIT:-0.2}          # 本地无画像时首次最多等待（秒）
 
 
 proactive_recommendation:

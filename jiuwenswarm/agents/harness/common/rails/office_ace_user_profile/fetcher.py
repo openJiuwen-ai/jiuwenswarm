@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 # 设计文档约束：画像大小硬上限 256KB
 _MAX_CONTENT_BYTES = 256 * 1024
 
+# 拉取失败（网络错误 / 5xx / 超时）后的重试间隔：首次 30s，逐次翻倍，
+# 上限为 fetch_interval。避免离线时每轮都等到超时。
+_FAILURE_RETRY_BASE_SECONDS = 30.0
+
 
 @dataclass
 class UserProfileConfig:
@@ -48,6 +52,8 @@ class UserProfileConfig:
     max_chars: int = 8000
     timeout_seconds: float = 15.0
     space_id: str = ""
+    background_refresh: bool = True
+    first_wait_seconds: float = 0.2
 
 
 def _default_cache_dir(user_id: str) -> Path:
@@ -88,6 +94,8 @@ class UserProfileFetcher:
     ) -> None:
         self.config = config
         self._cache_dir = cache_dir or _default_cache_dir(config.user_id)
+        self._next_attempt_at: Optional[float] = None
+        self._consecutive_failures = 0
 
     # ------------------------------------------------------------------
     # Paths
@@ -118,6 +126,7 @@ class UserProfileFetcher:
             （chat-service-app-api-memory.yaml，X-Chat-User-Id 头鉴权）
         """
         if not self._is_configured():
+            self.note_no_content()
             return None
 
         headers = {
@@ -133,39 +142,61 @@ class UserProfileFetcher:
         last_err: Optional[str] = None
         # 指数退避：1s, 2s, 4s（仅对网络/5xx 类错误重试）
         backoff = 1.0
-        for attempt in range(3):
-            try:
-                async with httpx.AsyncClient(
-                    trust_env=False,
-                    verify=False,
-                    timeout=self.config.timeout_seconds,
-                ) as client:
+        async with httpx.AsyncClient(
+            trust_env=False,
+            verify=False,
+            timeout=self.config.timeout_seconds,
+        ) as client:
+            for attempt in range(3):
+                try:
                     resp = await client.get(url, headers=headers)
-                return self._handle_response(resp)
-            except httpx.HTTPError as exc:
-                last_err = f"network: {exc}"
-                logger.debug(
-                    "[UserProfileFetcher] fetch attempt %d failed: %s",
-                    attempt + 1,
-                    exc,
-                )
-            except Exception as exc:  # noqa: BLE001
-                last_err = f"unexpected: {exc}"
-                logger.debug(
-                    "[UserProfileFetcher] fetch attempt %d error: %s",
-                    attempt + 1,
-                    exc,
-                )
-            if attempt < 2:
-                await asyncio.sleep(backoff)
-                backoff *= 2
+                    return self._handle_response(resp)
+                except httpx.HTTPError as exc:
+                    last_err = f"network: {exc}"
+                    logger.debug(
+                        "[UserProfileFetcher] fetch attempt %d failed: %s",
+                        attempt + 1,
+                        exc,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    last_err = f"unexpected: {exc}"
+                    logger.debug(
+                        "[UserProfileFetcher] fetch attempt %d error: %s",
+                        attempt + 1,
+                        exc,
+                    )
+                if attempt < 2:
+                    await asyncio.sleep(backoff)
+                    backoff *= 2
 
         logger.info(
             "[UserProfileFetcher] fetch failed after retries (user=%s): %s",
             self.config.user_id,
             last_err,
         )
+        self.note_failure()
         return None
+
+    def refresh_due(self) -> bool:
+        if self.is_cache_fresh():
+            return False
+        return self._next_attempt_at is None or time.monotonic() >= self._next_attempt_at
+
+    def note_no_content(self) -> None:
+        self._consecutive_failures = 0
+        self._next_attempt_at = time.monotonic() + self._interval_seconds()
+
+    def note_failure(self) -> None:
+        self._consecutive_failures += 1
+        delay = _FAILURE_RETRY_BASE_SECONDS * (2 ** (self._consecutive_failures - 1))
+        self._next_attempt_at = time.monotonic() + min(delay, self._interval_seconds())
+
+    def _note_success(self) -> None:
+        self._consecutive_failures = 0
+        self._next_attempt_at = None
+
+    def _interval_seconds(self) -> float:
+        return max(float(self.config.fetch_interval_minutes) * 60.0, 1.0)
 
     def read_cache(self) -> Optional[str]:
         """同步读缓存文件。不存在/读失败返回 None。"""
@@ -248,6 +279,7 @@ class UserProfileFetcher:
                 self.config.user_id,
                 self._safe_body_snippet(resp),
             )
+            self.note_no_content()
             return None
 
         if resp.status_code != 200:
@@ -256,11 +288,13 @@ class UserProfileFetcher:
                 resp.status_code,
                 self.config.user_id,
             )
+            self.note_failure()
             return None
 
         # 200：解析响应体
         body = self._parse_overview_body(resp)
         if body is None:
+            self.note_no_content()
             return None
 
         # 大小硬校验（256KB）
@@ -272,8 +306,10 @@ class UserProfileFetcher:
                 _MAX_CONTENT_BYTES,
                 self.config.user_id,
             )
+            self.note_no_content()
             return None
 
+        self._note_success()
         self._write_cache_atomic(body)
         logger.info(
             "[UserProfileFetcher] fetched ok (user=%s, %d chars)",

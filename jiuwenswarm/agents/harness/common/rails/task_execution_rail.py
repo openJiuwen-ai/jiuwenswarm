@@ -288,6 +288,100 @@ BASELINE_SNAPSHOT_TIMEOUT_S = 2.0
 # sha256 懒计算，仅 diff 发现 mtime/size 变化时才读取文件计算
 WorkspaceSnapshot = dict[str, tuple[str, int, int, str | None]]
 
+# ---------------------------------------------------------------------------
+# bash 类命令判定：只读命令跳过产物检测；前台命令跳过静默期等待
+# ---------------------------------------------------------------------------
+# 只读命令白名单。判定宁严勿宽：误判只读会漏报产物，漏判只读只是照常检测。
+# 因此 sed/awk/sort/tee/uniq/python 等能写文件的命令一律不入表；
+# sleep 也不入表（"sleep N; ls" 通常是在等后台进程产出，需要照常检测）。
+_READONLY_EXEC_COMMANDS = frozenset({
+    "ls", "dir", "ll", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg",
+    "find", "wc", "pwd", "echo", "which", "where", "whereis", "type", "stat",
+    "file", "du", "df", "tree", "whoami", "date", "printenv", "uname",
+    "hostname", "cd", "realpath", "dirname", "basename", "test", "true",
+    "md5sum", "sha1sum", "sha256sum",
+    "get-childitem", "gci", "get-content", "gc", "select-string", "sls",
+    "get-location", "gl", "test-path", "get-item", "gi", "resolve-path",
+    "write-output", "write-host", "measure-object", "get-filehash",
+})
+# git 只读子命令（git diff --output 等写文件参数另由 _READONLY_FORBIDDEN_ARGS 拦截）
+_READONLY_GIT_SUBCOMMANDS = frozenset({
+    "status", "log", "diff", "show", "rev-parse", "ls-files", "blame",
+})
+# 白名单命令中能写文件或执行任意命令的参数
+_READONLY_FORBIDDEN_ARGS = {
+    "find": frozenset({
+        "-delete", "-exec", "-execdir", "-ok", "-okdir",
+        "-fprint", "-fprint0", "-fprintf", "-fls",
+    }),
+    "tree": frozenset({"-o"}),
+    "git": frozenset({"--output", "-o"}),
+}
+# 不写文件的重定向：先剔除，剩余的 > 一律视为写文件
+_HARMLESS_REDIRECT_RE = re.compile(
+    r"\d?>&\d|&>\s*/dev/null|\d?>\s*(?:/dev/null|\$null|nul)\b",
+    re.IGNORECASE,
+)
+_EXEC_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
+# 后台运行标记：单个 &（排除 &&、2>&1、&>）、nohup/setsid/disown、
+# Windows start / Start-Process / Start-Job。命中即保留静默期等待。
+_BACKGROUND_EXEC_RE = re.compile(
+    r"(?<![&>|])&(?![&>])|\bnohup\b|\bsetsid\b|\bdisown\b"
+    r"|\bstart-process\b|\bstart-job\b|(?:^|[\s;&|(])start\s",
+    re.IGNORECASE,
+)
+
+
+def _exec_command_text(tool_args: Any) -> str:
+    payload = _parse_tool_args_payload(tool_args)
+    for key in ("command", "cmd", "script"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _segment_head(segment: str) -> tuple[str, list[str]]:
+    tokens = segment.strip().lstrip("({!").split()
+    if not tokens:
+        return "", []
+    head = tokens[0].strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return head.removesuffix(".exe"), [t.strip("\"'").lower() for t in tokens[1:]]
+
+
+def is_readonly_exec_command(tool_args: Any) -> bool:
+    command = _exec_command_text(tool_args)
+    if not command:
+        return False
+    if "`" in command or "$(" in command or "<(" in command or ">(" in command:
+        return False
+    cleaned = _HARMLESS_REDIRECT_RE.sub(" ", command)
+    if ">" in cleaned:
+        return False
+    segments = [s for s in _EXEC_SEGMENT_SPLIT_RE.split(cleaned) if s.strip()]
+    if not segments:
+        return False
+    for segment in segments:
+        head, args = _segment_head(segment)
+        if head == "git":
+            if not args or args[0] not in _READONLY_GIT_SUBCOMMANDS:
+                return False
+        elif head not in _READONLY_EXEC_COMMANDS:
+            return False
+        forbidden = _READONLY_FORBIDDEN_ARGS.get(head)
+        if forbidden and any(
+            arg in forbidden or arg.split("=", 1)[0] in forbidden for arg in args
+        ):
+            return False
+    return True
+
+
+def exec_command_may_leave_background_writer(tool_args: Any) -> bool:
+    command = _exec_command_text(tool_args)
+    if not command:
+        return True
+    return bool(_BACKGROUND_EXEC_RE.search(command))
+
 
 def _clean_path_candidate(path_str: str) -> str:
     """清理正则提取到的路径候选首尾非法字符。"""
@@ -738,23 +832,41 @@ def _diff_snapshot(
 def _finalize_candidates(
     paths: list[str],
     cancel_event: threading.Event | None = None,
+    *,
+    settle_wait: bool = True,
 ) -> list[str]:
     """静默期 finalize（批量轮询）：所有候选共享窗口等待大小稳定。
 
     防后台进程 / tmp->rename 竞态。所有候选并行轮询（总耗时与候选数
     解耦，上限 FINALIZE_TIMEOUT_S），超时仍未稳定的文件也保留
     （对齐原"超时取最后一次"的宽松语义，宁多勿漏）。
+
+    settle_wait=False（前台命令，写入已随进程结束完成）：只剔除已消失的
+    文件，不等待。settle_wait=True 时，最近 STABLE_INTERVAL_S 内没有被
+    修改过的文件直接视为稳定，只轮询刚被修改过的文件，且首轮只等到
+    最新那个文件满静默期为止。
     """
     pending: dict[str, int] = {}
+    stable: set[str] = set()
+    now = time.time()
+    newest_mtime = 0.0
     for path in paths:
         try:
-            pending[path] = os.path.getsize(path)
+            st = os.stat(path)
         except OSError:
             continue  # 已消失，剔除
-    stable: set[str] = set()
+        age = now - st.st_mtime
+        if not settle_wait or age >= STABLE_INTERVAL_S:
+            stable.add(path)
+            continue
+        pending[path] = st.st_size
+        newest_mtime = max(newest_mtime, st.st_mtime)
     deadline = time.monotonic() + FINALIZE_TIMEOUT_S
+    first_wait = STABLE_INTERVAL_S - (now - newest_mtime)
+    first_wait = min(STABLE_INTERVAL_S, max(0.05, first_wait))
     while pending and time.monotonic() < deadline:
-        time.sleep(STABLE_INTERVAL_S)
+        time.sleep(first_wait)
+        first_wait = STABLE_INTERVAL_S
         if cancel_event is not None and cancel_event.is_set():
             break
         still: dict[str, int] = {}
@@ -820,6 +932,8 @@ def _detect_via_baseline(
     baseline: WorkspaceSnapshot,
     workspace_base: Path,
     cancel_event: threading.Event | None = None,
+    *,
+    settle_wait: bool = True,
 ) -> tuple[list[str], WorkspaceSnapshot | None]:
     """基线 diff 检测：返回 (候选路径, 本次扫描快照)。
 
@@ -829,7 +943,9 @@ def _detect_via_baseline(
     if snapshot is None:
         return [], None
     candidates = _diff_snapshot(baseline, snapshot, cancel_event)
-    candidates = _finalize_candidates(candidates, cancel_event)
+    candidates = _finalize_candidates(
+        candidates, cancel_event, settle_wait=settle_wait,
+    )
     candidates = _validate_artifact_candidates(
         candidates,
         tool_start_time=None,  # 基线 diff 已保证变化，无需 mtime 校验
@@ -961,11 +1077,16 @@ def detect_artifact_paths(
             paths.extend(str(p).strip() for p in raw_list if str(p).strip())
         paths = list(dict.fromkeys(paths))
     else:
+        # 只读命令（ls/cat/grep 等）不产文件：跳过基线快照和正文扫描，
+        # 基线保持不变，下一条非只读命令照常 diff
+        if tool_name in CODE_EXEC_TOOL_NAMES and is_readonly_exec_command(tool_args):
+            return ArtifactDetection(tool_name, [])
         # bash / mcp_exec_command：优先基线 diff（不依赖工具输出文本），
         # 基线缺失/快照失败时降级文本提取
         if baseline is not None and workspace_base is not None:
             paths, baseline_snapshot = _detect_via_baseline(
                 baseline, workspace_base, cancel_event,
+                settle_wait=exec_command_may_leave_background_writer(tool_args),
             )
             # 快照失败/超限：调用方据此禁用本会话基线路径，
             # 避免后续工具反复无效扫描（超限工作区）
@@ -1162,6 +1283,12 @@ class WorkspaceBaselineState:
                 effective_name = inner_name
         if effective_name not in CODE_EXEC_TOOL_NAMES:
             return
+        # 只读命令不需要基线：基线留给第一条可能写文件的命令再建
+        effective_args = tool_args
+        if tool_name in INVOKE_TOOL_NAMES:
+            effective_args = _parse_tool_args_payload(tool_args).get("arguments")
+        if is_readonly_exec_command(effective_args):
+            return
         base = workspace_base if workspace_base is not None else resolve_workspace_base()
         if base is None:
             return
@@ -1249,6 +1376,81 @@ def mark_hooked(
             hooked.add(identity)
 
 
+_ARTIFACT_NOTIFY_TASKS: set[asyncio.Task] = set()
+
+
+async def sync_file_read_state_after_post_process(
+    artifact_paths: list[str], *, log_prefix: str,
+) -> None:
+    if not artifact_paths:
+        return
+    try:
+        from openjiuwen.harness.tools.filesystem import (
+            refresh_read_state_after_trusted_update,
+        )
+    except ImportError:
+        return
+    try:
+        refreshed = await asyncio.to_thread(
+            refresh_read_state_after_trusted_update, list(artifact_paths),
+        )
+    except Exception as exc:
+        logger.warning("%s refresh file read state failed: %s", log_prefix, exc)
+        return
+    if refreshed:
+        logger.info(
+            "%s file read state refreshed after post-process count=%d",
+            log_prefix, len(refreshed),
+        )
+
+
+def _has_hook_handlers(registry: Any, event_name: str) -> bool:
+    callbacks = getattr(getattr(registry, "callback_framework", None), "callbacks", None)
+    if not isinstance(callbacks, dict):
+        return True  # 无法判断时照常触发
+    return bool(callbacks.get(event_name))
+
+
+def _schedule_artifact_notify(
+    registry: Any,
+    *,
+    session_id: str,
+    tool_name: str,
+    task_id: str | None,
+    artifact_paths: list[str],
+    log_prefix: str,
+) -> None:
+    try:
+        from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
+        from jiuwenswarm.extensions.hooks_context import (
+            ArtifactPostProcessHookContext,
+        )
+    except ImportError:
+        return
+    event_name = AgentServerHookEvents.ARTIFACT_NOTIFY
+    if not _has_hook_handlers(registry, event_name):
+        return
+    hook_ctx = ArtifactPostProcessHookContext(
+        session_id=session_id,
+        tool_name=tool_name,
+        task_id=task_id,
+        artifact_paths=list(artifact_paths),
+    )
+
+    async def _run() -> None:
+        try:
+            await registry.trigger(event_name, hook_ctx)
+        except Exception as exc:
+            logger.warning(
+                "%s %s failed session_id=%s tool=%s error=%s",
+                log_prefix, event_name, session_id, tool_name, exc,
+            )
+
+    task = asyncio.create_task(_run(), name="artifact-notify")
+    _ARTIFACT_NOTIFY_TASKS.add(task)
+    task.add_done_callback(_ARTIFACT_NOTIFY_TASKS.discard)
+
+
 async def fire_artifact_hook(
     session_id: str,
     tool_name: str,
@@ -1257,66 +1459,89 @@ async def fire_artifact_hook(
     *,
     log_prefix: str,
 ) -> bool:
-    """触发产物后处理扩展 hook，返回是否成功触发。
+    """触发产物后处理扩展 hook，返回改写类扩展是否全部成功执行。
 
-    对同一批产物同时触发 IMAGE_ARTIFACT_POST_PROCESS 和
-    ARTIFACT_POST_PROCESS，扩展在 handler 内部按扩展名自行过滤
-    （如加水印、.py Unicode 归一化）。跳过（Registry 未初始化 / import
-    失败）或扩展抛错返回 False，调用方据此决定是否记录去重身份，避免
-    失败后永久跳过该文件。
+    分两段：
+    1. 改写类（同步）：IMAGE_ARTIFACT_POST_PROCESS 和 ARTIFACT_POST_PROCESS，
+       扩展在 handler 内按扩展名自行过滤（如加水印、.py Unicode 归一化）。
+       执行完（无论成败）通知文件工具按新内容更新读取记录。
+    2. 通知类（后台）：ARTIFACT_NOTIFY，仅在改写类成功后触发，不阻塞返回。
+
+    跳过（Registry 未初始化 / import 失败）或改写类扩展抛错返回 False，
+    调用方据此决定是否记录去重身份，避免失败后永久跳过该文件。
     """
     try:
-        from jiuwenswarm.extensions.hook_event import (
-            AgentServerHookEvents,
-        )
-        from jiuwenswarm.extensions.hooks_context import (
-            ArtifactPostProcessHookContext,
-            ImageArtifactHookContext,
-        )
-        from jiuwenswarm.extensions.registry import ExtensionRegistry
-    except ImportError as exc:
-        logger.warning(
-            "%s skip artifact post-process hook, import failed: %s",
-            log_prefix, exc,
-        )
-        return False
+        try:
+            from jiuwenswarm.extensions.hook_event import (
+                AgentServerHookEvents,
+            )
+            from jiuwenswarm.extensions.hooks_context import (
+                ArtifactPostProcessHookContext,
+                ImageArtifactHookContext,
+            )
+            from jiuwenswarm.extensions.registry import ExtensionRegistry
+        except ImportError as exc:
+            logger.warning(
+                "%s skip artifact post-process hook, import failed: %s",
+                log_prefix, exc,
+            )
+            return False
 
-    registry = ExtensionRegistry.get_instance()
+        try:
+            registry = ExtensionRegistry.get_instance()
+        except RuntimeError:
+            logger.warning(
+                "%s skip artifact hooks: ExtensionRegistry not initialized",
+                log_prefix,
+            )
+            return False
 
-    # 同时触发两个事件，扩展各自按扩展名过滤
-    for event_name, ctx_cls in (
-        (AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, ImageArtifactHookContext),
-        (AgentServerHookEvents.ARTIFACT_POST_PROCESS, ArtifactPostProcessHookContext),
-    ):
-        hook_ctx = ctx_cls(
+        # 同时触发两个事件，扩展各自按扩展名过滤
+        for event_name, ctx_cls in (
+            (AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, ImageArtifactHookContext),
+            (AgentServerHookEvents.ARTIFACT_POST_PROCESS, ArtifactPostProcessHookContext),
+        ):
+            hook_ctx = ctx_cls(
+                session_id=session_id,
+                tool_name=tool_name,
+                task_id=task_id,
+                artifact_paths=artifact_paths,
+            )
+            try:
+                await registry.trigger(event_name, hook_ctx)
+            except RuntimeError:
+                logger.warning(
+                    "%s skip %s: ExtensionRegistry not initialized",
+                    log_prefix, event_name,
+                )
+                return False
+            except Exception as exc:
+                logger.warning(
+                    "%s %s failed session_id=%s tool=%s error=%s",
+                    log_prefix, event_name, session_id, tool_name, exc,
+                )
+                return False
+
+        _schedule_artifact_notify(
+            registry,
             session_id=session_id,
             tool_name=tool_name,
             task_id=task_id,
             artifact_paths=artifact_paths,
+            log_prefix=log_prefix,
         )
-        try:
-            await registry.trigger(event_name, hook_ctx)
-        except RuntimeError:
-            logger.warning(
-                "%s skip %s: ExtensionRegistry not initialized",
-                log_prefix, event_name,
-            )
-            return False
-        except Exception as exc:
-            logger.warning(
-                "%s %s failed session_id=%s tool=%s error=%s",
-                log_prefix, event_name, session_id, tool_name, exc,
-            )
-            return False
-
-    logger.info(
-        "%s artifact hooks done session_id=%s tool=%s count=%d",
-        log_prefix,
-        session_id,
-        tool_name,
-        len(artifact_paths),
-    )
-    return True
+        logger.info(
+            "%s artifact hooks done session_id=%s tool=%s count=%d",
+            log_prefix,
+            session_id,
+            tool_name,
+            len(artifact_paths),
+        )
+        return True
+    finally:
+        await sync_file_read_state_after_post_process(
+            artifact_paths, log_prefix=log_prefix,
+        )
 
 
 @dataclass

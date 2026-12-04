@@ -7335,9 +7335,11 @@ class JiuWenSwarmDeepAdapter:
         """Build SkillUseRail."""
         try:
             from jiuwenswarm.server.runtime.skill.skill_manager import (
+                apply_skill_refresh_env_defaults,
                 enabled_skills_from_environ,
             )
 
+            apply_skill_refresh_env_defaults()
             skill_mode = self._resolve_skill_mode(config)
             logger.info("[JiuWenSwarmDeepAdapter] current skill_mode: %s", skill_mode)
             skills_dirs = self._resolve_skill_dirs(extra_skill_dir)

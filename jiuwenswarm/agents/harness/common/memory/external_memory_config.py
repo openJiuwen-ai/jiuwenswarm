@@ -84,6 +84,7 @@ def get_external_memory_config(
         "openviking": ext.get("openviking") or {},
         "lakebase": ext.get("lakebase") or {},
         "officeace_cloud": ext.get("officeace_cloud") or {},
+        "prefetch_wait_seconds": ext.get("prefetch_wait_seconds"),
     }
 
 
@@ -189,7 +190,16 @@ def get_office_ace_user_profile_config(
         "max_chars": int(up.get("max_chars", 8000)),
         "timeout_seconds": float(up.get("timeout_seconds", 15.0)),
         "space_id": space_id,
+        "background_refresh": _as_bool(up.get("background_refresh", True)),
+        "first_wait_seconds": float(up.get("first_wait_seconds", 0.2)),
     }
+
+
+def _as_bool(value: Any) -> bool:
+    """yaml 里 ``${ENV:-true}`` 展开后可能是字符串，统一转成 bool。"""
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "0", "false", "no", "off"}
+    return bool(value)
 
 
 def is_office_ace_user_profile_enabled(

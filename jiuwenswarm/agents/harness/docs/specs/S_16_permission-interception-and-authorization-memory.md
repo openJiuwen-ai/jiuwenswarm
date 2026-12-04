@@ -67,7 +67,7 @@
 | `parse_confirm_payload(user_input)` | N11 四分支，返回 `PermissionConfirmResponse \| None` |
 | `parse_tool_args(tool_call)` | str-JSON / dict / 其它 → dict（解析失败 `{}`） |
 | `set_trusted_dirs(trusted_dirs)` | N13 请求级热更新；None/空清空 |
-| `update_config(config, tool_names=None)` | 热更新 `_static_config` + engine；可选更新展示标签集合 |
+| `update_config(config, tool_names=None)` | 热更新 `_static_config` + engine；可选更新展示标签集合。合并后的配置与上次发布相同、标签集合未变、且 manager 中仍是本 rail 上次发布的内容时直接返回，不重建 engine（每次请求的 trusted_dirs / workspace_root 热补多数属于这种情况）；rail 已释放或 manager 中的配置被其它方替换时照常发布 |
 
 ### 模块级函数
 
