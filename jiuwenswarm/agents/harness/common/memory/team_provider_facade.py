@@ -40,6 +40,21 @@ _TEAM_INTERNAL_QUERY_PREFIXES = (
     "The team debate has converged. Synthesize the following final reports",
 )
 
+# 收束提示专属前缀（is_team_internal_query 的子集）——匹配时不是跳过而是
+# 替换 user_msg 后上报。收束 invoke 的 assistant_msg 是 leader 的最终汇总
+# （本轮对话的真正回答），丢弃会丢失最有价值的记忆内容。
+_DEBATE_FINALIZATION_PREFIXES = (
+    "本轮团队讨论已收束。请基于以下成员最终汇报",
+    "The team debate has converged. Synthesize the following final reports",
+)
+
+
+def is_debate_finalization(text: str | None) -> bool:
+    """True when the text is the debate finalization prompt (收束提示)."""
+    if not text:
+        return False
+    return text.startswith(_DEBATE_FINALIZATION_PREFIXES)
+
 
 def is_team_internal_query(text: str | None) -> bool:
     """True when the text is a platform-injected team coordination message."""
@@ -55,6 +70,13 @@ class TeamScopedProviderFacade:
         self._inner = inner
         self._allow_prefetch = bool(allow_prefetch)
         self._allow_sync = bool(allow_sync)
+        # 当前用户轮的真实用户文本——prefetch/sync 首次见到非内部文本时更新；
+        # 收束轮 sync 时用它替换收束提示文本作为 user_msg。
+        # 串扰防范：每次真实用户轮的 prefetch/sync 都会覆盖此值，
+        # 收束到达时取到的永远是本轮用户消息（不会取到上一轮的）。
+        # Facade 生命周期 = rail 实例生命周期 = 成员 agent 生命周期，
+        # 重建时缓存自动重置为空（无跨会话残留）。
+        self._last_human_query = ""
 
     @property
     def inner(self) -> Any:
@@ -105,11 +127,13 @@ class TeamScopedProviderFacade:
     async def prefetch(self, query: str, **kwargs: Any) -> str:
         if is_team_internal_query(query):
             # 内部协调消息（成员汇报/任务板/收束提示）不作检索 query——省一次外呼，
-            # 也避免平台提示词污染召回文本。
+            # 也避免平台提示词污染召回文本。不更新 _last_human_query（非用户消息）。
             logger.info("[TEMP-DBG] prefetch skipped: internal team message (%d chars)", len(query))
             return ""
         if not self._allow_prefetch:
             return ""
+        # 真实用户文本经过 prefetch：更新缓存（每轮覆盖，防串扰的关键）。
+        self._last_human_query = query
         return await self._inner.prefetch(query, **kwargs)
 
     async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> None:
@@ -121,9 +145,30 @@ class TeamScopedProviderFacade:
                 len(user_msg or ""),
             )
             return
+        if is_debate_finalization(user_msg):
+            # 收束轮：assistant_msg 是 leader 最终汇总（本轮对话的真正回答，
+            # 最有价值的记忆内容）。不丢弃——用缓存的本轮用户文本替换
+            # 收束提示文本后上报，得到 (用户消息, 最终汇总) 完整配对。
+            real_query = self._last_human_query
+            if not real_query:
+                # 防御：辩论一定由用户消息发起，缓存为空说明异常——跳过
+                # 而非用空串上报（宁缺勿错）。
+                logger.warning(
+                    "[TeamExternalMemory] finalization sync skipped: "
+                    "no cached human query (unexpected state)"
+                )
+                return
+            logger.info(
+                "[TeamExternalMemory] finalization sync: replacing user_msg "
+                "with cached human query (%d chars) for final answer (%d chars)",
+                len(real_query), len(assistant_msg),
+            )
+            await self._inner.sync_turn(real_query, assistant_msg, **kwargs)
+            return
         if is_team_internal_query(user_msg):
-            # 平台内部消息驱动的 leader invoke（成员汇报/收束提示）不是用户轮，
-            # 上报会把协调文本写成"用户消息"（S_27 N2）——跳过。
+            # 其他内部消息（team-inbound / team-event）：不上报。
+            # 成员汇报的 assistant 侧也没有高价值信息（leader 的
+            # "收到/已了解"类反应），整体跳过。
             logger.info(
                 "[TeamExternalMemory] sync_turn skipped: internal team message as user turn "
                 "(%d chars, inner=%s)",
@@ -131,6 +176,8 @@ class TeamScopedProviderFacade:
                 type(self._inner).__name__,
             )
             return
+        # 真实用户文本的 sync：更新缓存 + 正常上报。
+        self._last_human_query = user_msg
         await self._inner.sync_turn(user_msg, assistant_msg, **kwargs)
 
 

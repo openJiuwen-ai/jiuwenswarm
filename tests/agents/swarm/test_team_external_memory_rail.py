@@ -310,6 +310,84 @@ async def test_member_facade_also_filters_internal_messages(
 
 
 # ---------------------------------------------------------------------------
+# 收束轮上报（N2 增强）：finalization → 替换 user_msg 为缓存的真实用户文本
+# ---------------------------------------------------------------------------
+
+
+async def test_finalization_sync_replaces_user_msg_with_cached_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """收束轮 assistant_msg（最终汇总）不丢弃——用缓存的用户文本替换收束提示后上报。"""
+    register_swarm_providers()
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, leader_sync=True)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+
+    # 1. 用户轮 prefetch → 缓存真实用户文本
+    await rail._provider.prefetch("我的名字叫奥特曼")
+    assert rail._provider._last_human_query == "我的名字叫奥特曼"
+
+    # 2. 用户轮 sync → 正常上报 + 缓存更新
+    await rail._provider.sync_turn("我的名字叫奥特曼", "知道了")
+    assert fake.sync_calls == [("我的名字叫奥特曼", "知道了")]
+
+    # 3. 收束轮 → user_msg 替换为缓存的用户文本，assistant_msg 保留最终汇总
+    final_prompt = "本轮团队讨论已收束。请基于以下成员最终汇报，仅向用户综合总结一次。\n成员最终汇报："
+    final_summary = "5位成员全部收回。汇总：名字是奥特曼，爱好打王者荣耀。"
+    await rail._provider.sync_turn(final_prompt, final_summary)
+    # 收束轮报的是 (缓存用户文本, 最终汇总)，不是 (收束提示, 最终汇总)
+    assert fake.sync_calls[-1] == ("我的名字叫奥特曼", final_summary)
+    # 收束提示文本绝不出现在 sync 调用中
+    assert all(prompt not in [c[0] for c in fake.sync_calls] for prompt in [final_prompt])
+
+
+async def test_finalization_no_cached_query_skips_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """防御：缓存为空时收束轮跳过而非用空串上报（宁缺勿错）。"""
+    from jiuwenswarm.agents.harness.common.memory.team_provider_facade import (
+        TeamScopedProviderFacade,
+    )
+
+    fake = _FakeProvider()
+    facade = TeamScopedProviderFacade(fake, allow_prefetch=False, allow_sync=True)
+    # allow_sync=True 但 prefetch=False → 缓存从未被填充
+    assert facade._last_human_query == ""
+    await facade.sync_turn("本轮团队讨论已收束。请基于以下成员最终汇报", "最终汇总")
+    assert fake.sync_calls == []  # 防御性跳过
+
+
+async def test_no_cross_turn_query_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """串扰防范：轮 2 的用户文本覆盖轮 1 的缓存，收束时取本轮而非上一轮。"""
+    register_swarm_providers()
+    fake = _FakeProvider()
+    _patch_gates(monkeypatch, leader_sync=True)
+    _patch_builder(monkeypatch, fake)
+    rail = external_memory._build_team_external_memory_rail({}, _ctx(role="leader"))
+
+    # 轮 1：用户消息 A
+    await rail._provider.prefetch("第一轮的用户消息A")
+    await rail._provider.sync_turn("第一轮的用户消息A", "第一轮回复A")
+    assert rail._provider._last_human_query == "第一轮的用户消息A"
+
+    # 轮 2：用户消息 B（覆盖缓存）
+    await rail._provider.prefetch("第二轮的用户消息B")
+    assert rail._provider._last_human_query == "第二轮的用户消息B"
+
+    # 轮 2 收束：应该用 B 而非 A
+    await rail._provider.sync_turn(
+        "本轮团队讨论已收束。请基于以下成员最终汇报", "第二轮最终汇总"
+    )
+    assert fake.sync_calls[-1] == ("第二轮的用户消息B", "第二轮最终汇总")
+    # 收束轮的上报绝不包含轮 1 的消息（检查最后一条，而非全部——轮 1 的
+    # 正常上报里出现轮 1 消息是正确行为）
+    assert fake.sync_calls[-1][0] != "第一轮的用户消息A"
+
+
+# ---------------------------------------------------------------------------
 # Identity keys — mirror the single-agent builder policy
 # ---------------------------------------------------------------------------
 
