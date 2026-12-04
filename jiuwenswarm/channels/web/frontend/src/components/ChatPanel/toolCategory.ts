@@ -1,5 +1,6 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import type { AutoReviewerMetadata } from '../../types';
 import {
   getSymphonyCommandLabel,
   isSymphonyCommandTool,
@@ -224,9 +225,12 @@ export function getToolIconKey(name: string): ToolIconKey {
  * 忽略旧事件里的 display_name；call_goal 由调用方单独作副标题展示。
  */
 export function describeToolCall(
-  toolCall: { name: string; arguments?: Record<string, unknown> },
+  toolCall: { name: string; arguments?: Record<string, unknown>; reviewer?: AutoReviewerMetadata },
   t: (key: string, options?: Record<string, unknown>) => string
 ): string {
+  if (toolCall.reviewer?.tool_category === 'team_coordination' && toolCall.reviewer.action_summary) {
+    return toolCall.reviewer.action_summary;
+  }
   if (isSymphonyCommandTool(toolCall.name)) {
     const action = parseSymphonyCommandAction(toolCall.arguments);
     if (action) {

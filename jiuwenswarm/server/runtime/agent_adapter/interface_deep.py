@@ -195,7 +195,7 @@ from jiuwenswarm.runtime.client_tools import client_tool_request_event
 from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
     ROOT_PERMISSION_ANSWER_KEY as _ROOT_PERMISSION_ANSWER_KEY,
     ROOT_PERMISSION_HANDOFF_KEY as _ROOT_PERMISSION_HANDOFF_KEY,
-    RootPermissionDispatch, RootPermissionDispatchHandoff,
+    RootPermissionDispatch, RootPermissionDispatchHandoff, validate_permission_answer_items,
 )
 from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import (
     SessionPermissionState,
@@ -294,6 +294,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls imp
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.artifact_path_provenance import (  # noqa: E402
     SessionArtifactPaths,
+    artifact_workspace_host_visible,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (  # noqa: E402
     is_auto_permission_enabled,
@@ -13862,10 +13863,7 @@ class JiuWenSwarmDeepAdapter:
             )
             return
         from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
-            compose_host_effective_permissions,
-        )
-        from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
-            permission_storage_lock, read_permission_layers_locked,
+            compose_installed_permissions,
         )
 
         permission_config = config_base.get("permissions", {}) if config_base else {}
@@ -13886,17 +13884,10 @@ class JiuWenSwarmDeepAdapter:
                 AutoPermissionInterruptRail,
             )
             try:
-                with permission_storage_lock(session_id):
-                    _, user, session = read_permission_layers_locked(
-                        session_id, global_permissions=permission_config,
-                    )
-                    effective = compose_host_effective_permissions(
-                        global_permissions=permission_config,
-                        user_permissions=user,
-                        session_permissions=session,
-                        session_id=session_id,
-                        auto_mode=isinstance(self._permission_rail, AutoPermissionInterruptRail),
-                    )
+                effective = compose_installed_permissions(
+                    permission_config, session_id=session_id,
+                    auto_mode=isinstance(self._permission_rail, AutoPermissionInterruptRail),
+                )
                 self._permission_rail.update_config(effective)
             except BaseException:
                 if callable(replacer):
@@ -14013,44 +14004,10 @@ class JiuWenSwarmDeepAdapter:
                 artifact_paths.configure(None, host_visible=False)
 
     def _artifact_workspace_host_visible(self, workspace_root: Any) -> bool:
-        """Accept only local files or an existing identity directory bind."""
         card = getattr(self, "_sys_operation_card", None)
-        mode = getattr(card, "mode", None)
-        if mode == OperationMode.LOCAL:
-            return True
-        if mode != OperationMode.SANDBOX or workspace_root is None:
-            return False
-        launcher = getattr(getattr(card, "gateway_config", None), "launcher_config", None)
-        # A remote server's host_path does not establish visibility on this Host.
-        try:
-            endpoint = urlparse(getattr(launcher, "base_url", ""))
-            if endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}:
-                return False
-        except (TypeError, ValueError):
-            return False
-        extra = getattr(launcher, "extra_params", None)
-        if not isinstance(extra, dict):
-            return False
-        policy = extra.get("policy", {})
-        if not isinstance(policy, dict):
-            return False
-        policy = policy.get("conch", policy)
-        fs_policy = policy.get("filesystem_policy", {}) if isinstance(policy, dict) else {}
-        mounts = fs_policy.get("bind_mounts", ()) if isinstance(fs_policy, dict) else ()
-        try:
-            root = Path(workspace_root).resolve(strict=False)
-            for mount in mounts:
-                if not isinstance(mount, dict):
-                    continue
-                host, sandbox = mount.get("host_path"), mount.get("sandbox_path")
-                if not isinstance(host, str) or host != sandbox:
-                    continue
-                source = Path(host)
-                if source.is_absolute() and source.is_dir() and root.is_relative_to(source.resolve()):
-                    return True
-        except (OSError, RuntimeError, TypeError, ValueError):
-            return False
-        return False
+        return artifact_workspace_host_visible(
+            getattr(card, "mode", None), getattr(card, "gateway_config", None), workspace_root,
+        )
 
     def _permission_group_bindings(self, group: PermissionRailGroup) -> dict[str, Any]:
         """Translate a rail recipe using the adapter's existing binding names."""
@@ -18933,9 +18890,7 @@ class JiuWenSwarmDeepAdapter:
             validate_client_tool_answers(self._loop_session_of_instance(), inputs.get("query"))
         if (self._enable_auto_permission
                 and str(request.params.get("source") or "").strip() == "permission_interrupt"):
-            answers = request.params.get("answers")
-            if not isinstance(answers, list) or len(answers) != 1:
-                raise RootPermissionQueueError("permission_queue_one_answer_required")
+            validate_permission_answer_items(request.params.get("answers"))
         # An interrupt resume must preserve the pending assistant/tool ordering.
         if not isinstance(inputs.get("query"), InteractiveInput):
             await sync_conversation_context(self._instance, request.session_id)

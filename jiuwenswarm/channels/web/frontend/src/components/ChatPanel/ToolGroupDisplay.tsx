@@ -113,7 +113,8 @@ function getExecutionLabel(
     return execution.toolCall.formatted_args || sessionCompletedLabel;
   }
 
-  return describeToolCall(execution.toolCall, t);
+  const reviewer = execution.result?.reviewer ?? execution.toolCall.reviewer;
+  return describeToolCall({ ...execution.toolCall, reviewer }, t);
 }
 
 function isSkillToolName(name: string): boolean {

@@ -23,6 +23,26 @@ test('normalizes trusted reviewer metadata on a tool result', () => {
   assert.equal(result.reviewer?.decision_source, 'auto_reviewer');
 });
 
+test('only native Team reviewer metadata supplies the action title', () => {
+  const payload = { tool_call: { name: 'view_task', tool_call_id: 'team-view', arguments: {} } };
+  const metadata = { reviewer_status: 'deterministic_allow', risk_level: 'low', action_summary: 'View task A' };
+  const native = normalizeToolCallPayload({
+    ...payload, reviewer_metadata: { ...metadata, tool_category: 'team_coordination' },
+  });
+  assert.equal(native.reviewer?.action_summary, 'View task A');
+  assert.equal(native.reviewer?.risk_level, 'low');
+  assert.equal(normalizeToolCallPayload({ ...payload, reviewer_metadata: metadata }).reviewer?.action_summary, undefined);
+
+  // Team history stores the completed decision on the flat result row.
+  const history = parseHistoryJsonFileToTimelinePreview([
+    { role: 'assistant', event_type: 'chat.tool_call', timestamp: '2026-10-23T00:00:01Z', ...payload },
+    { role: 'assistant', event_type: 'chat.tool_result', timestamp: '2026-10-23T00:00:02Z',
+      tool_name: 'view_task', tool_call_id: 'team-view', result: 'done', success: true,
+      reviewer_metadata: { ...metadata, tool_category: 'team_coordination' } },
+  ], 'team-session');
+  assert.deepEqual(history.executions[0].result.reviewer, native.reviewer);
+});
+
 test('reviewer denial cannot be rendered as a successful tool result', () => {
   const result = normalizeToolResultPayload({
     tool_result: {
