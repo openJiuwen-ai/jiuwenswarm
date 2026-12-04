@@ -155,23 +155,36 @@ def validate_a2ui_config_update(
     return True, {config_key: _to_bool(value)}, ""
 
 
-def refresh_a2ui_config_source(config: dict[str, Any] | None) -> None:
-    """Host-facing re-export：刷新请求级 A2UI 读源（无绑定时回退进程 yaml）。"""
+def refresh_a2ui_config_source(config: dict[str, Any] | None):
+    """Host-facing re-export：刷新请求级 A2UI 读源，返回须在请求结束时 reset 的 Token。"""
+    from contextvars import Token
+
     from jiuwenswarm.server.runtime.a2ui.config import (
         refresh_a2ui_config_source as _refresh_a2ui_config_source,
     )
 
-    _refresh_a2ui_config_source(config)
+    token: Token = _refresh_a2ui_config_source(config)
+    return token
 
 
-def publish_runtime_a2ui_config(adapter: Any) -> None:
+def reset_a2ui_config_tokens(tokens: list) -> None:
+    """后进先出还原本请求内的 A2UI 读源 Token。"""
+    from jiuwenswarm.server.runtime.a2ui.config import (
+        reset_a2ui_config_tokens as _reset_a2ui_config_tokens,
+    )
+
+    _reset_a2ui_config_tokens(tokens)
+
+
+def publish_runtime_a2ui_config(adapter: Any):
     """把 adapter 已 resolve 的 ``_config_base_cache`` 挂到 A2UI 请求级读源。
 
+    返回 Token；调用方在请求 ``finally`` 里交给 ``reset_a2ui_config_tokens``。
     Agent adapter 只应经本 helper / ``integration`` 触达，避免直接 import
     ``a2ui.config``（见 ``test_core_agent_adapter_uses_a2ui_integration_boundary``）。
     """
     cache = getattr(adapter, "_config_base_cache", None)
-    refresh_a2ui_config_source(cache if isinstance(cache, dict) else None)
+    return refresh_a2ui_config_source(cache if isinstance(cache, dict) else None)
 
 
 __all__ = [
@@ -183,6 +196,7 @@ __all__ = [
     "is_a2ui_channel",
     "publish_runtime_a2ui_config",
     "refresh_a2ui_config_source",
+    "reset_a2ui_config_tokens",
     "TeamA2UIBlockBuffer",
     "validate_a2ui_config_update",
 ]

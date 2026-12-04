@@ -341,6 +341,7 @@ class StreamExecutionService:
         is_team_mode = team_flag or is_team_runtime_mode(mode)
         from jiuwenswarm.server.runtime.agent_adapter.request_completion import RequestCompletion
         completion = RequestCompletion(request, session_id, is_team_mode=is_team_mode, ports=ports)
+        _a2ui_tokens: list = []
         try:
             # proactive_recommendation 是系统触发的推荐指令（不是用户说的话），不写 user
             # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
@@ -408,7 +409,7 @@ class StreamExecutionService:
             # 单测 facade 可能是 SimpleNamespace，缺方法时跳过（个人版/mock 无影响）。
             _publish = getattr(facade, "_publish_runtime_a2ui_config", None)
             if callable(_publish):
-                _publish(adapter)
+                _a2ui_tokens.append(_publish(adapter))
             try:
                 inputs, memory_mode, user_turn = await facade._build_inputs_async(request)
             except ports.team_plan_approval_payload_error as exc:
@@ -461,7 +462,7 @@ class StreamExecutionService:
             )
             # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
             if callable(_publish):
-                _publish(adapter)
+                _a2ui_tokens.append(_publish(adapter))
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
             # 与单 Agent 使用同一落盘格式，按原问题的 params.request_id 配对。
             await ports.persist_ask_user_answer_history(request, session_id, params)
@@ -531,4 +532,7 @@ class StreamExecutionService:
             completion.complete("error")
             raise
         finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import reset_a2ui_config_tokens
+
+            reset_a2ui_config_tokens(_a2ui_tokens)
             completion.complete()

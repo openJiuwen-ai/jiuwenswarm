@@ -1977,16 +1977,17 @@ class JiuWenSwarm:
         return self._adapter
 
     @staticmethod
-    def _publish_runtime_a2ui_config(adapter: Any) -> None:
+    def _publish_runtime_a2ui_config(adapter: Any):
         """把当前 adapter 已 resolve 的 config 挂到 A2UI 请求级读源.
 
         rail / finalizer / client_event 经 ``get_current_a2ui_config`` 优先读其中
         的 a2ui（与企业 ``resolve_agent_config`` 一致）；无读源时回退进程 yaml。
+        返回 Token，请求结束须 reset，避免快照留在当前 Task 上。
         经 ``a2ui.integration`` 触达，保持 agent_adapter 不直接 import ``a2ui.config``。
         """
         from jiuwenswarm.server.runtime.a2ui.integration import publish_runtime_a2ui_config
 
-        publish_runtime_a2ui_config(adapter)
+        return publish_runtime_a2ui_config(adapter)
 
     def set_personal_context_runtime_enabled(self, enabled: bool) -> None:
         """Store and forward the PersonalContext Host runtime switch."""
@@ -3613,6 +3614,7 @@ class JiuWenSwarm:
         # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
         # 配额身份由 bind_request_tenant 信封覆盖整轮请求，此处只刷新策略缓存。
         await _reload_workspace_quota_policies_if_enabled()
+        _a2ui_tokens: list = []
         try:
             if _should_record_user_history(request.params):
                 try:
@@ -3640,7 +3642,7 @@ class JiuWenSwarm:
                 request.request_id, request.channel_id, session_id, self._sdk_name,
             )
 
-            self._publish_runtime_a2ui_config(adapter)
+            _a2ui_tokens.append(self._publish_runtime_a2ui_config(adapter))
             try:
                 inputs, memory_mode, user_turn = await self._build_inputs_async(request)
             except asyncio.CancelledError:
@@ -3704,7 +3706,7 @@ class JiuWenSwarm:
                 _schedule_feedback_once("error")
                 raise
             # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
-            self._publish_runtime_a2ui_config(adapter)
+            _a2ui_tokens.append(self._publish_runtime_a2ui_config(adapter))
 
             # cloud memory: before chat hook
             plugin_owns_memory = supported_memory_session(request.params or {})
@@ -3832,6 +3834,10 @@ class JiuWenSwarm:
                     metadata=request.metadata,
                 )
             raise
+        finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import reset_a2ui_config_tokens
+
+            reset_a2ui_config_tokens(_a2ui_tokens)
 
     async def deliver_session_input(
         self, request: AgentRequest

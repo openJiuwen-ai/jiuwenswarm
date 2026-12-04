@@ -4425,6 +4425,7 @@ async def _process_team_message_stream(
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
     npc_team = (getattr(request, "trusted_runtime_binding", None) or {}).get("app_role_team") is True
+    _a2ui_tokens: list = []
     try:
         if npc_team:
             if not isinstance(query, str) or not query.strip():
@@ -4977,7 +4978,8 @@ async def _process_team_message_stream(
         # Leader/Teammate 共享这份快照里的 a2ui；刷新 A2UI 请求级读源，
         # 让 rail/finalizer/client_event 读到与 resolve_agent_config 一致的开关。
         # 无绑定时 get_current_a2ui_config 仍回退进程 yaml（个人版不受影响）。
-        refresh_a2ui_config_source(team_runtime_config)
+        # Token 在本函数 finally 里 reset，避免常驻 team stream 任务带着上一轮快照。
+        _a2ui_tokens.append(refresh_a2ui_config_source(team_runtime_config))
         mcp_turn = team_mcp_turn_from_config(
             resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
         )
@@ -6012,6 +6014,9 @@ async def _process_team_message_stream(
         _schedule_unstarted_organization_close(session_id, recorded_organization_plan_id)
         raise
     finally:
+        from jiuwenswarm.server.runtime.a2ui.integration import reset_a2ui_config_tokens
+
+        reset_a2ui_config_tokens(_a2ui_tokens)
         if not stream_kept_lease:
             await _release_team_create_off_loop(enterprise_create_lease)
         if request_queue is not None:

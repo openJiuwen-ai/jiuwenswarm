@@ -29,6 +29,7 @@ __all__ = [
     "is_a2ui_enabled",
     "refresh_a2ui_config_source",
     "reset_a2ui_config_source",
+    "reset_a2ui_config_tokens",
     "a2ui_config_source",
     "set_a2ui_config_source",
 ]
@@ -53,12 +54,20 @@ def reset_a2ui_config_source(token: Token) -> None:
     _A2UI_CONFIG_SOURCE.reset(token)
 
 
-def refresh_a2ui_config_source(config: dict[str, Any] | None) -> None:
+def refresh_a2ui_config_source(config: dict[str, Any] | None) -> Token:
     """Replace the A2UI read source mid-request (e.g. Team 重新 resolve 后).
 
     未绑定时也会写入，便于 Team 路径在外层尚未 bind 时仍能生效。
+    返回的 Token 必须在本请求结束时交给 :func:`reset_a2ui_config_tokens`
+    （后进先出），否则快照会留在当前 Task 及其后续子任务上。
     """
-    _A2UI_CONFIG_SOURCE.set(config if isinstance(config, dict) else None)
+    return set_a2ui_config_source(config)
+
+
+def reset_a2ui_config_tokens(tokens: list[Token]) -> None:
+    """按后进先出还原本请求内多次 refresh，回到请求开始前的读源。"""
+    while tokens:
+        reset_a2ui_config_source(tokens.pop())
 
 
 @contextmanager

@@ -58,6 +58,7 @@ class ControlInputExecutionService:
         self._running = True
         request, ports, facade = self.request, self._ports, self._facade
         application_terminal = None
+        _a2ui_tokens: list = []
         try:
             if not ports.is_interrupt_resume_payload(request.params):
                 raise ValueError("control input must answer an active interaction")
@@ -68,7 +69,7 @@ class ControlInputExecutionService:
             # 单测 facade 可能是 SimpleNamespace，缺方法时跳过（个人版/mock 无影响）。
             _publish = getattr(facade, "_publish_runtime_a2ui_config", None)
             if callable(_publish):
-                _publish(adapter)
+                _a2ui_tokens.append(_publish(adapter))
             inputs, _memory_mode, _user_turn = await facade._build_inputs_async(request)
             await facade.reconcile_session_mcp(
                 request.session_id, ports.compute_mcp_needed(params),
@@ -80,7 +81,7 @@ class ControlInputExecutionService:
             )
             # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
             if callable(_publish):
-                _publish(adapter)
+                _a2ui_tokens.append(_publish(adapter))
             # The answered question keeps its original request id. Continuation
             # output belongs to the new envelope id and excludes resume source.
             await ports.persist_answer(request, self.session_id, params)
@@ -140,6 +141,9 @@ class ControlInputExecutionService:
                 self.completion.status = "error"
             raise
         finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import reset_a2ui_config_tokens
+
+            reset_a2ui_config_tokens(_a2ui_tokens)
             try:
                 await self.aclose()
             finally:
