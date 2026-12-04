@@ -302,7 +302,12 @@ export interface ChatRuntime {
    * send clears it.
    */
   interruptSettledEpoch: number | null;
+  /** Successful input stops are retained across later sends for draft restoration guards. */
+  sendStopRevision: number;
 }
+
+// Runtime recreation must also invalidate callbacks captured before a stop.
+let sendStopSequence = 0;
 
 function createEmptyRuntime(): ChatRuntime {
   return {
@@ -323,6 +328,7 @@ function createEmptyRuntime(): ChatRuntime {
     pausedTask: null,
     interruptResult: null,
     interruptSettledEpoch: null,
+    sendStopRevision: ++sendStopSequence,
     switchingMode: false,
     modeSwitchPending: false,
     isNewSession: false,
@@ -386,6 +392,22 @@ function assignMessageRenderKeys(
   };
 }
 
+function requestOutputContext(messages: readonly Message[], requestId: string) {
+  const isIndependent = (message: Message) => Boolean(message.automation || message.crossSession);
+  const inputIndex = messages.findIndex((message) => message.role === 'user' && !isIndependent(message) &&
+    (message.inputRequestId === requestId || message.outputOrder?.requestId === requestId));
+  const nextInput = messages.findIndex((message, index) =>
+    index > inputIndex && message.role === 'user' && !message.supplementalInput && !isIndependent(message));
+  const end = nextInput < 0 ? messages.length : nextInput;
+  const ownsOutput = (message: Message, index: number) => {
+    if (isIndependent(message)) return false;
+    if (message.role !== 'assistant' && !message.id.startsWith('team-leader-')) return false;
+    const owner = message.outputOrder?.requestId || message.teamStream?.requestId;
+    return owner ? owner === requestId : inputIndex >= 0 && index > inputIndex && index < end;
+  };
+  return { inputIndex, end, ownsOutput };
+}
+
 interface ChatState {
   runtimes: Record<string, ChatRuntime>;
   activeSessionId: string | null;
@@ -433,6 +455,28 @@ interface ChatState {
   stopStreaming: (sessionId: string, streamKey?: string) => void;
   finalizeStreamSegment: (sessionId: string, streamKey?: string) => void;
   finalizeTeamLeaderSegment: (sessionId: string, requestId?: string) => void;
+  getRequestOutputMessages: (sessionId: string, requestId: string) => Message[];
+  appendRequestOutputDelta: (
+    sessionId: string,
+    requestId: string,
+    delta: Pick<Message, 'id' | 'content' | 'timestamp' | 'outputOrder' | 'agentTemplateName'>,
+    streamId?: string,
+  ) => string | undefined;
+  finalizeRequestOutput: (
+    sessionId: string,
+    requestId: string,
+    options?: {
+      content?: string;
+      finalId?: string;
+      timestampIso?: string;
+      outputOrder?: OutputOrder;
+      kind?: 'agent' | 'team';
+      segmentId?: string;
+      append?: boolean;
+      replaceTurn?: boolean;
+      error?: string;
+    },
+  ) => void;
   clearStreamSplit: (sessionId: string) => void;
   collapseTurnFinal: (
     sessionId: string,
@@ -471,6 +515,7 @@ interface ChatState {
   ) => void;
   setInterruptResult: (sessionId: string, result: InterruptResultPayload | null) => void;
   markInterruptSettled: (sessionId: string) => void;
+  advanceSendStopRevision: (sessionId: string) => void;
   clearInterruptSettled: (sessionId: string) => void;
   /**
    * 会话生命周期动作（归档/删除）已停掉本轮：后端不会补发终态线帧，
@@ -1023,6 +1068,116 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
+  getRequestOutputMessages: (sessionId, requestId) => {
+    const messages = get().runtimes[sessionId]?.messages ?? [];
+    return messages.filter(requestOutputContext(messages, requestId).ownsOutput);
+  },
+
+  appendRequestOutputDelta: (sessionId, requestId, delta, streamId) => {
+    if (!delta.content) return;
+    let targetId: string | undefined;
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const { inputIndex, end, ownsOutput } = requestOutputContext(runtime.messages, requestId);
+      const target = runtime.messages.find((message, index) =>
+        message.id === streamId && message.role === 'assistant' && ownsOutput(message, index));
+      if (!target && inputIndex < 0) return state;
+      if (target) {
+        targetId = target.id;
+        return {
+          runtimes: {
+            ...state.runtimes,
+            [sessionId]: {
+              ...runtime,
+              messages: runtime.messages.map((message) => message.id === target.id
+                ? { ...message, content: message.content + delta.content }
+                : message),
+            },
+          },
+        };
+      }
+      targetId = delta.id;
+      const assigned = assignMessageRenderKeys(runtime, [{ ...delta, role: 'assistant', isStreaming: false }]);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            messages: [...runtime.messages.slice(0, end), ...assigned.messages, ...runtime.messages.slice(end)],
+            messageRenderKeySeq: assigned.messageRenderKeySeq,
+          },
+        },
+      };
+    });
+    return targetId;
+  },
+
+  finalizeRequestOutput: (sessionId, requestId, options = {}) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      const { inputIndex, end, ownsOutput } = requestOutputContext(runtime.messages, requestId);
+      const owned = runtime.messages.filter(ownsOutput);
+      const target = options.append
+        ? undefined
+        : options.segmentId ? owned.find((message) => message.id === options.segmentId) : owned[owned.length - 1];
+      const hasContent = Boolean(options.content?.trim());
+      const displayContent = options.kind === 'team'
+        ? `team.leader:${JSON.stringify({ content: options.content, timestamp: Date.parse(options.timestampIso || '') || Date.now() })}`
+        : options.content;
+      let messages = runtime.messages.map((message, index) => {
+        if (index === inputIndex && options.error) return { ...message, turnError: options.error };
+        if (!ownsOutput(message, index)) return message;
+        return {
+          ...message,
+          isStreaming: false,
+          teamStream: undefined,
+          ...(options.timestampIso ? { completedAt: options.timestampIso } : {}),
+          ...(hasContent && message.id === target?.id ? { content: displayContent! } : {}),
+        };
+      });
+      if (options.replaceTurn && hasContent && target) {
+        const removed = new Set(owned.filter((message) => message.id !== target.id).map((message) => message.id));
+        messages = messages.filter((message) => !removed.has(message.id)).map((message) => {
+          const streamId = message.supplementalInput?.streamMessageId;
+          return streamId && removed.has(streamId)
+            ? { ...message, supplementalInput: { ...message.supplementalInput!, streamMessageId: target.id } }
+            : message;
+        });
+      }
+      let messageRenderKeySeq = runtime.messageRenderKeySeq;
+      if (hasContent && !target && (inputIndex >= 0 || owned.length)) {
+        const finalId = options.finalId || `request-final-${requestId}`;
+        if (!messages.some((message) => message.id === finalId)) {
+          const assigned = assignMessageRenderKeys(runtime, [{
+            id: finalId, role: options.kind === 'team' ? 'system' : 'assistant', content: displayContent!,
+            timestamp: options.timestampIso || new Date().toISOString(), completedAt: options.timestampIso,
+            outputOrder: options.outputOrder, isStreaming: false,
+          }]);
+          const insertAt = inputIndex >= 0
+            ? end : messages.findIndex((message) => message.id === owned[owned.length - 1].id) + 1;
+          messages.splice(insertAt, 0, ...assigned.messages);
+          messageRenderKeySeq = assigned.messageRenderKeySeq;
+        }
+      }
+      const ownsCursor = owned.some((message) => message.id === runtime.currentStreamId);
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime, messages, messageRenderKeySeq,
+            ...(ownsCursor ? {
+              currentStreamId: null,
+              currentStreamContent: '',
+              streamBuffers: new Map(runtime.streamBuffers).set('default', ''),
+            } : {}),
+          },
+        },
+      };
+    });
+  },
+
   clearStreamSplit: (sessionId) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -1473,6 +1628,19 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...runtime, interruptSettledEpoch: Math.max(Date.now(), (runtime.interruptSettledEpoch ?? 0) + 1) },
+        },
+      };
+    });
+  },
+
+  advanceSendStopRevision: (sessionId) => {
+    set((state) => {
+      const runtime = state.runtimes[sessionId];
+      if (!runtime) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, sendStopRevision: ++sendStopSequence },
         },
       };
     });

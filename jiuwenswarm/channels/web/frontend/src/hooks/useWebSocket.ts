@@ -783,6 +783,22 @@ interface UseWebSocketOptions {
   onCronResultArrived?: (sessionId: string, jobId: string) => void;
 }
 
+interface OrdinarySendAttempt {
+  sessionId: string;
+  userMessageId?: string;
+  requestId?: string;
+  stopped?: boolean;
+  stopPreparation?: () => void;
+  ownerRevision: number | undefined;
+  status: 'pending' | 'admitted' | 'failed';
+  previousRequestId?: string;
+  previousProcessing: boolean;
+  previousThinking: boolean;
+  previousWasSuperseded: boolean;
+  previousStream?: { id: string; content: string };
+  previousAttempt?: OrdinarySendAttempt;
+}
+
 interface UseWebSocketReturn {
   isConnected: boolean;
   connectionState: WebConnectionState;
@@ -1110,6 +1126,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const roundFailureRef = useRef(new Set<string>());
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const processingRequestIdsRef = useRef(new Map<string, string>());
+  const supersededChatRequestIdsRef = useRef(new Set<string>());
+  const supersededChatStreamIdsRef = useRef(new Map<string, string>());
+  const ordinarySendAttemptsRef = useRef(new Map<string, OrdinarySendAttempt>());
+  const ordinarySendsInFlightRef = useRef(new Set<OrdinarySendAttempt>());
+  const ordinarySendPreparationsRef = useRef(new Map<string, {
+    ready: Promise<void>;
+    attempt: OrdinarySendAttempt;
+  }>());
   const processingRoundGuardRef = useRef(new ProcessingRoundGuard());
   // command.goal has no Gateway-generated processing=true frame. Remember its
   // request id at send time so segment finals and terminal status frames can be
@@ -1358,6 +1382,74 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (!streamId) return;
     streamDeltaBatcherRef.current?.flush(streamDeltaBatchKey(sessionId, streamId));
   }, []);
+
+  const flushPendingRequestStreamDelta = useCallback((sessionId: string, requestId: string) => {
+    for (const message of useChatStore.getState().getRequestOutputMessages(sessionId, requestId)) {
+      streamDeltaBatcherRef.current?.flush(streamDeltaBatchKey(sessionId, message.id));
+    }
+  }, []);
+
+  const rememberSupersededChatRequest = useCallback((requestId: string) => {
+    const superseded = supersededChatRequestIdsRef.current;
+    superseded.add(requestId);
+    if (superseded.size > 256) {
+      const oldest = superseded.values().next().value;
+      if (oldest) {
+        superseded.delete(oldest);
+        supersededChatStreamIdsRef.current.delete(oldest);
+      }
+    }
+  }, []);
+
+  const pruneOrdinarySendAttempts = useCallback(() => {
+    for (const [requestId, attempt] of ordinarySendAttemptsRef.current) {
+      if (attempt.status === 'failed' &&
+        (processingRequestIdsRef.current.get(attempt.sessionId) !== requestId ||
+          !useChatStore.getState().getRuntime(attempt.sessionId))) {
+        ordinarySendAttemptsRef.current.delete(requestId);
+      }
+    }
+  }, []);
+
+  const admitOrdinarySend = useCallback((sessionId: string, requestId: string | undefined) => {
+    if (!requestId) return;
+    const attempt = ordinarySendAttemptsRef.current.get(requestId);
+    if (!attempt || attempt.sessionId !== sessionId) return;
+    attempt.status = 'admitted';
+    attempt.previousAttempt = undefined;
+    ordinarySendAttemptsRef.current.delete(requestId);
+    pruneOrdinarySendAttempts();
+  }, [pruneOrdinarySendAttempts]);
+
+  const stopOrdinarySends = useCallback((sessionId: string, retainPausedOwner = false) => {
+    useChatStore.getState().advanceSendStopRevision(sessionId);
+    const pending = localSendPendingRef.current.get(sessionId);
+    let clearPending = false;
+    for (const attempt of ordinarySendsInFlightRef.current) {
+      if (attempt.sessionId !== sessionId) continue;
+      attempt.stopped = true;
+      attempt.previousAttempt = undefined;
+      if (attempt.userMessageId) {
+        useChatStore.getState().updateMessage(sessionId, attempt.userMessageId, {
+          inputOutcome: 'stopped', isAcceptedPending: false, isTimestampPending: false,
+        });
+      }
+      if (attempt.requestId) {
+        if (!retainPausedOwner || processingRequestIdsRef.current.get(sessionId) !== attempt.requestId) {
+          rememberSupersededChatRequest(attempt.requestId);
+        }
+        ordinarySendAttemptsRef.current.delete(attempt.requestId);
+        optimisticUserBubblesRef.current.delete(attempt.requestId);
+        if (pending === attempt.requestId) clearPending = true;
+      } else if (attempt.stopPreparation && pending === undefined &&
+        !goalSteerPendingRef.current.has(sessionId)) {
+        clearPending = true;
+      }
+      attempt.stopPreparation?.();
+      ordinarySendsInFlightRef.current.delete(attempt);
+    }
+    if (clearPending) localSendPendingRef.current.delete(sessionId);
+  }, [rememberSupersededChatRequest]);
 
   // Confirm the optimistic user bubble against the server's input boundary for stable ordering.
   // runtime.accepted.timestamp and chat.output_phase.input_timestamp confirm the server input boundary.
@@ -2517,6 +2609,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // turn that supersedes the Goal.
       const activeGoal = useGoalStore.getState().getRuntime(sessionId)?.goal;
       const inputMode = activeGoal?.status === 'active' ? 'steer' : undefined;
+      const previousRuntime = useChatStore.getState().getRuntime(sessionId);
+      const previousProcessing = previousRuntime?.foregroundIsProcessing ?? false;
+      const previousThinking = previousRuntime?.isThinking ?? false;
+      let previousProcessingRequestId = processingRequestIdsRef.current.get(sessionId);
+      let chatRequestId: string | undefined;
+      let previousWasSuperseded = false;
+      let previousStream: { id: string; content: string } | undefined;
       teamCancelLiveSuppressRef.current.delete(sessionId);
       if (inputMode === 'steer') {
         goalSteerPendingRef.current.add(sessionId);
@@ -2524,6 +2623,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         goalSteerPendingRef.current.delete(sessionId);
       }
       useChatStore.getState().setProcessing(sessionId, true, { newTurn: true });
+      const sendTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+      const ordinaryAttempt: OrdinarySendAttempt | undefined = inputMode === 'steer' ? undefined : {
+        sessionId, userMessageId, ownerRevision: sendTurnRevision, status: 'pending',
+        previousRequestId: previousProcessingRequestId, previousProcessing, previousThinking,
+        previousWasSuperseded: false,
+        previousAttempt: previousProcessingRequestId
+          ? ordinarySendAttemptsRef.current.get(previousProcessingRequestId) : undefined,
+      };
+      if (ordinaryAttempt) ordinarySendsInFlightRef.current.add(ordinaryAttempt);
       useChatStore.getState().setThinking(sessionId, true);
       // A fresh user send starts a new turn: the previous interrupt settle
       // window no longer applies.
@@ -2544,7 +2652,57 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         closeActiveTeamLeaderMessages(sessionId);
         useChatStore.getState().closeReasoning(sessionId);
       }
+      // Preserve submission order across attachment/asset RPCs, without waiting
+      // for chat.send acknowledgement. Goal steering has its own input lifecycle.
+      const previousPreparation = ordinaryAttempt ? ordinarySendPreparationsRef.current.get(sessionId) : undefined;
+      let releasePreparation: (() => void) | undefined;
+      const preparation = ordinaryAttempt ? {
+        ready: new Promise<void>((resolve) => { releasePreparation = resolve; }),
+        attempt: ordinaryAttempt,
+      } : undefined;
+      if (preparation) ordinarySendPreparationsRef.current.set(sessionId, preparation);
+      const finishPreparation = () => {
+        releasePreparation?.();
+        releasePreparation = undefined;
+        if (ordinaryAttempt) ordinaryAttempt.stopPreparation = undefined;
+        if (ordinarySendPreparationsRef.current.get(sessionId) === preparation) {
+          ordinarySendPreparationsRef.current.delete(sessionId);
+        }
+      };
+      if (ordinaryAttempt) ordinaryAttempt.stopPreparation = finishPreparation;
       try {
+        if (previousPreparation && ordinaryAttempt) {
+          await previousPreparation.ready;
+          if (ordinaryAttempt.stopped) return false;
+          const predecessor = previousPreparation.attempt;
+          if (!predecessor.requestId && predecessor.status === 'failed' &&
+            processingRequestIdsRef.current.get(sessionId) === predecessor.previousRequestId) {
+            // A failed preparation never replaced its own predecessor. Carry
+            // that snapshot forward instead of restoring its optimistic busy flag.
+            ordinaryAttempt.previousRequestId = predecessor.previousRequestId;
+            ordinaryAttempt.previousProcessing = predecessor.previousProcessing;
+            ordinaryAttempt.previousThinking = predecessor.previousThinking;
+            ordinaryAttempt.previousWasSuperseded = predecessor.previousWasSuperseded;
+            ordinaryAttempt.previousStream = predecessor.previousStream;
+            ordinaryAttempt.previousAttempt = predecessor.previousAttempt;
+          } else {
+            const owner = processingRequestIdsRef.current.get(sessionId);
+            const runtime = useChatStore.getState().getRuntime(sessionId);
+            ordinaryAttempt.previousRequestId = owner;
+            ordinaryAttempt.previousProcessing = owner
+              ? !finalizedRequestIdsRef.current.has(owner) : predecessor.previousProcessing;
+            ordinaryAttempt.previousThinking = runtime?.isThinking ?? false;
+            ordinaryAttempt.previousWasSuperseded = Boolean(owner && supersededChatRequestIdsRef.current.has(owner));
+            ordinaryAttempt.previousStream = runtime?.currentStreamId
+              ? { id: runtime.currentStreamId, content: runtime.currentStreamContent } : undefined;
+            ordinaryAttempt.previousAttempt = owner
+              ? ordinarySendAttemptsRef.current.get(owner) || (predecessor.requestId === owner ? predecessor : undefined)
+              : undefined;
+          }
+          // The earlier dispatch temporarily set this marker to its request id.
+          // Reserve the preparation window again before yielding to another RPC.
+          localSendPendingRef.current.set(sessionId, undefined);
+        }
         let outgoingContent = content.replace(/\{\{skill:([^}]+)\}\}/g, '$1');
         let outgoingMediaItems: Record<string, unknown>[] | undefined;
         let outgoingFiles: Record<string, unknown> | undefined;
@@ -2560,6 +2718,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             const item = toChatUploadItem(mediaItem);
             const persist = item.type === 'document' ? persistDocuments : persistMedia;
             const persisted = await persist('', sessionId, [item]);
+            if (ordinaryAttempt?.stopped) return false;
             const stored = persisted.media_items?.[0];
             if (persisted.media_items?.length !== 1 || typeof stored?.path !== 'string' || !stored.path.trim()) {
               throw new Error(`${item.filename}: ${t('chat.inputAttachment.uploadFailed')}`);
@@ -2663,6 +2822,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           : undefined;
         const sessionRt = useSessionStore.getState().getRuntime(sessionId);
+        if (ordinaryAttempt?.stopped) return false;
         await request('chat.send', {
           session_id: sessionId,
           content: outgoingContent,
@@ -2704,7 +2864,37 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
+            // Connection/context readiness can yield after the last check.
+            if (ordinaryAttempt?.stopped) throw new Error('Ordinary send stopped before dispatch');
+            chatRequestId = requestId;
             localSendPendingRef.current.set(sessionId, requestId);
+            if (inputMode !== 'steer') {
+              const previous = processingRequestIdsRef.current.get(sessionId);
+              previousProcessingRequestId = previous;
+              const superseded = supersededChatRequestIdsRef.current;
+              previousWasSuperseded = Boolean(previous && superseded.has(previous));
+              flushPendingStreamDelta(sessionId);
+              const runtime = useChatStore.getState().getRuntime(sessionId);
+              if (runtime?.currentStreamId) {
+                previousStream = { id: runtime.currentStreamId, content: runtime.currentStreamContent };
+                if (previous) supersededChatStreamIdsRef.current.set(previous, runtime.currentStreamId);
+                useChatStore.getState().stopStreaming(sessionId);
+              }
+              if (ordinaryAttempt) {
+                ordinaryAttempt.requestId = requestId;
+                ordinaryAttempt.previousRequestId = previous;
+                ordinaryAttempt.previousWasSuperseded = previousWasSuperseded;
+                ordinaryAttempt.previousStream = previousStream;
+                ordinaryAttempt.previousAttempt = previous
+                  ? ordinarySendAttemptsRef.current.get(previous) ||
+                    (ordinaryAttempt.previousAttempt?.requestId === previous ? ordinaryAttempt.previousAttempt : undefined)
+                  : undefined;
+                ordinarySendAttemptsRef.current.set(requestId, ordinaryAttempt);
+              }
+              if (previous && previous !== requestId) rememberSupersededChatRequest(previous);
+              processingRequestIdsRef.current.set(sessionId, requestId);
+              pruneOrdinarySendAttempts();
+            }
             useChatStore.getState().updateMessage(sessionId, userMessageId, { inputRequestId: requestId });
             const registry = optimisticUserBubblesRef.current;
             // 兜底清理：accepted 丢失（发送失败/断连）时登记项不会被消费，限制驻留规模
@@ -2713,8 +2903,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               if (oldest !== undefined) registry.delete(oldest);
             }
             registry.set(requestId, { sessionId, messageId: userMessageId });
+            finishPreparation();
           },
         });
+        if (ordinaryAttempt?.stopped) return false;
+        if (ordinaryAttempt) {
+          ordinaryAttempt.status = 'admitted';
+          ordinaryAttempt.previousAttempt = undefined;
+          if (chatRequestId) ordinarySendAttemptsRef.current.delete(chatRequestId);
+          pruneOrdinarySendAttempts();
+        }
         clearConnectionPresentationForUserAction(sessionId);
         setOrganizationOwnerStopped(sessionId, false);
         if (sessionMetadata) {
@@ -2727,14 +2925,78 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().clearAgentSelectionIntent(sessionId, agentSelectionIntent);
         return true;
       } catch (error) {
+        if (ordinaryAttempt?.stopped) return false;
         const webError = error as WebError;
-        localSendPendingRef.current.delete(sessionId);
-        goalSteerPendingRef.current.delete(sessionId);
-        if (agentGroupSelectionPayload.agent_group_name) {
-          clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
+        const current = useChatStore.getState().getRuntime(sessionId);
+        let drainRecoveredQueue = false;
+        if (ordinaryAttempt?.status === 'pending') {
+          if (chatRequestId && finalizedRequestIdsRef.current.has(chatRequestId)) {
+            ordinaryAttempt.status = 'admitted';
+            ordinaryAttempt.previousAttempt = undefined;
+            ordinarySendAttemptsRef.current.delete(chatRequestId);
+          } else ordinaryAttempt.status = 'failed';
         }
-        useChatStore.getState().setProcessing(sessionId, false);
-        useChatStore.getState().setThinking(sessionId, false);
+        if (ordinaryAttempt?.status === 'failed' && chatRequestId) rememberSupersededChatRequest(chatRequestId);
+        const ownsTurn = ordinaryAttempt?.status !== 'admitted' &&
+          current?.turnRevision === (ordinaryAttempt?.ownerRevision ?? sendTurnRevision) &&
+          (inputMode === 'steer' || !chatRequestId || processingRequestIdsRef.current.get(sessionId) === chatRequestId);
+        if (ownsTurn) {
+          let recovery: OrdinarySendAttempt = ordinaryAttempt || {
+            sessionId, requestId: chatRequestId, ownerRevision: sendTurnRevision, status: 'failed',
+            previousRequestId: previousProcessingRequestId, previousProcessing, previousThinking,
+            previousWasSuperseded, previousStream,
+          };
+          const reverted = [recovery];
+          while (recovery.previousAttempt?.status === 'failed' &&
+            recovery.previousAttempt.sessionId === sessionId &&
+            recovery.previousAttempt.requestId === recovery.previousRequestId) {
+            recovery = recovery.previousAttempt;
+            reverted.push(recovery);
+          }
+          const predecessorId = recovery.previousRequestId;
+          const predecessorStreamId = predecessorId
+            ? supersededChatStreamIdsRef.current.get(predecessorId) : recovery.previousStream?.id;
+          if (inputMode !== 'steer') {
+            if (predecessorId) processingRequestIdsRef.current.set(sessionId, predecessorId);
+            else processingRequestIdsRef.current.delete(sessionId);
+            for (const attempt of reverted) {
+              if (attempt.requestId) {
+                ordinarySendAttemptsRef.current.delete(attempt.requestId);
+                if (attempt.previousRequestId && !attempt.previousWasSuperseded && attempt.previousAttempt?.status !== 'failed') {
+                  supersededChatRequestIdsRef.current.delete(attempt.previousRequestId);
+                  supersededChatStreamIdsRef.current.delete(attempt.previousRequestId);
+                }
+              }
+            }
+          }
+          localSendPendingRef.current.delete(sessionId);
+          goalSteerPendingRef.current.delete(sessionId);
+          if (agentGroupSelectionPayload.agent_group_name) {
+            clearFailedAgentGroupBinding(sessionId, agentGroupSelectionPayload.agent_group_name);
+          }
+          const predecessorCompleted = Boolean(predecessorId && finalizedRequestIdsRef.current.has(predecessorId));
+          const restoreProcessing = recovery.previousProcessing && !predecessorCompleted;
+          useChatStore.getState().setProcessing(sessionId, restoreProcessing);
+          useChatStore.getState().setThinking(sessionId, restoreProcessing && recovery.previousThinking);
+          if (recovery.previousAttempt?.status === 'pending' && recovery.previousAttempt.requestId === predecessorId) {
+            recovery.previousAttempt.ownerRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision;
+          }
+          if (restoreProcessing && !current?.currentStreamId) {
+            const latest = current?.messages.find((message) => message.id === predecessorStreamId);
+            const stream = latest
+              ? { id: latest.id, content: latest.content }
+              : predecessorId ? undefined : recovery.previousStream;
+            if (stream) {
+              useChatStore.getState().startStreaming(sessionId, stream.id);
+              useChatStore.getState().appendStreamContent(sessionId, stream.content);
+              useChatStore.getState().updateMessage(sessionId, stream.id, { isStreaming: true });
+            }
+          }
+          if (inputMode !== 'steer' && recovery.previousProcessing && predecessorCompleted) {
+            drainRecoveredQueue = true;
+          }
+        }
+        pruneOrdinarySendAttempts();
         const errorMsg = webError.message || t('network.sendMessageFailed');
         useChatStore.getState().updateMessage(sessionId, userMessageId, { inputOutcome: 'failed' });
         onErrorRef.current?.(errorMsg);
@@ -2744,7 +3006,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
         });
+        if (drainRecoveredQueue) drainTaskQueueIfIdle(sessionId);
         return false;
+      } finally {
+        if (ordinaryAttempt) ordinarySendsInFlightRef.current.delete(ordinaryAttempt);
+        finishPreparation();
       }
     },
     [
@@ -2754,8 +3020,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       markPendingAgentGroupBinding,
       persistDocuments,
       persistMedia,
+      pruneOrdinarySendAttempts,
+      rememberSupersededChatRequest,
       reconcileAgentGroupBinding,
       request,
+      flushPendingStreamDelta,
       resetContextCompressionTurn,
       clearFailedAgentGroupBinding,
       t,
@@ -3559,6 +3828,28 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   );
 
   useEffect(() => {
+    const rememberFinalizedRequest = (requestId: string) => {
+      const finalized = finalizedRequestIdsRef.current;
+      finalized.add(requestId);
+      if (finalized.size > 256) {
+        const oldest = finalized.values().next().value;
+        if (oldest) finalized.delete(oldest);
+      }
+    };
+
+    const isStaleForegroundTerminal = (sessionId: string, payload: Record<string, unknown>): boolean => {
+      const pending = localSendPendingRef.current.has(sessionId);
+      const owner = pending
+        ? localSendPendingRef.current.get(sessionId)
+        : processingRequestIdsRef.current.get(sessionId);
+      const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+      // A local send owns the turn before its first processing_status(true).
+      // The previous request's final/idle must not release the next queued item.
+      // Recovery and backend-admitted inputs may have independent request IDs.
+      // Reject only requests that a newer ordinary local send actually replaced.
+      return (pending && !owner) || Boolean(requestId && supersededChatRequestIdsRef.current.has(requestId));
+    };
+
     const applyTeamMemberShutdown = (memberId: string, sessionId?: string) => {
       const normalizedMemberId = memberId.trim();
       if (!normalizedMemberId) {
@@ -3949,18 +4240,34 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.delta', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
-          const sessionId = resolveEventSessionId(payload, 'chat.delta');
-          if (!sessionId) return;
-          if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
+        const sourceSessionId = getPayloadSessionId(payload);
+        const deltaRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+        const agentTemplateName = readAgentTemplateName(payload);
+        const content = unescapeLiteralNewlines(
+          typeof payload.content === 'string' ? payload.content : ''
+        );
+        if (sourceSessionId && deltaRequestId && supersededChatRequestIdsRef.current.has(deltaRequestId) &&
+          !knownGoalStreamRequestIdsRef.current.has(deltaRequestId) &&
+          useSessionStore.getState().getRuntime(sourceSessionId)?.mode !== 'team' &&
+          !extractCrossSessionMessage(payload) && !extractAutomation(payload)) {
+          if (isOrganizationOwnerStopped(sourceSessionId) || expertTeamId(payload, sourceSessionId) ||
+            teamCancelLiveSuppressRef.current.has(sourceSessionId)) return;
+          const streamId = useChatStore.getState().appendRequestOutputDelta(sourceSessionId, deltaRequestId, {
+            id: prefixedMessageId('assistant-'), content,
+            timestamp: normalizeEventTimestampIso(payload.timestamp), outputOrder: readOutputOrder(payload),
+            ...(agentTemplateName ? { agentTemplateName } : {}),
+          }, supersededChatStreamIdsRef.current.get(deltaRequestId));
+          if (streamId) supersededChatStreamIdsRef.current.set(deltaRequestId, streamId);
+          return;
+        }
+        const sessionId = resolveEventSessionId(payload, 'chat.delta');
+        if (!sessionId) return;
+        if (teamCancelLiveSuppressRef.current.has(sessionId)) return;
 
         // 页面刷新后收到活跃事件时恢复执行状态；已暂停会话的迟到事件不得重新拉起 processing
         restoreForegroundProcessing(sessionId, payload);
 
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
-        const agentTemplateName = readAgentTemplateName(payload);
-        const content = unescapeLiteralNewlines(
-          typeof payload.content === 'string' ? payload.content : ''
-        );
 
         // 跨会话后台轮使用 request_id 固定到自己的 assistant 气泡，不复用当前
         // session 的 currentStreamId；否则会把新回复追加/覆盖到上一轮回复。
@@ -4239,7 +4546,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
 
-        let sessionId = resolveEventSessionId(payload);
+        // Route old ordinary finals without replacing the new turn's execution target.
+        const staleForegroundFinal = !knownGoalStreamFinal && !crossSession && !extractAutomation(payload) &&
+          payload.source !== 'session_task_summary' &&
+          isStaleForegroundTerminal(getPayloadSessionId(payload) || '', payload);
+        let sessionId = resolveEventSessionId(staleForegroundFinal ? { ...payload, execution_id: undefined } : payload);
         // cron 广播 session_id 为空（后端对 web 通道置空），
         // 优先使用 cronMeta.exec_session_id 路由到定时任务专属会话。
         // 若后端未提供 exec_session_id，用 job_id 查 lastRunSessionId（"立即执行"时存入）。
@@ -4378,7 +4689,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const content = normalizeFinalContent(payload);
         const goalStreamFinal = knownGoalStreamFinal;
-        finishContextCompressionTurn(sessionId);
+        if (goalStreamFinal || !isStaleForegroundTerminal(sessionId, payload)) {
+          finishContextCompressionTurn(sessionId);
+        }
 
         // 与 delta 使用同一稳定 ID，只收尾本次跨会话后台请求。这里不能执行普通
         // final 的 turn collapse/segment rewrite，否则可能重写目标会话已有回复。
@@ -4484,6 +4797,23 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
         // Frontend no longer surfaces scheduled proactive recommendation cards.
         if (isProactiveRecommendationPayload(payload)) return;
+
+        if (!goalStreamFinal && isStaleForegroundTerminal(sessionId, payload)) {
+          const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+          if (requestId) {
+            const action = interpretChatFinalAction(payload);
+            if (action.type !== 'append') rememberFinalizedRequest(requestId);
+            supersededChatStreamIdsRef.current.delete(requestId);
+            useChatStore.getState().finalizeRequestOutput(sessionId, requestId, {
+              content, kind: currentMode === 'team' ? 'team' : 'agent',
+              finalId: stableEventId('request-final', sessionId, requestId, payload.output_phase_id, readOutputOrder(payload)?.sequence, content),
+              timestampIso: normalizeEventTimestampIso(payload.timestamp), outputOrder: readOutputOrder(payload),
+              segmentId: action.type === 'patch_segment' ? action.segmentId : undefined, append: action.type === 'append',
+              replaceTurn: action.type === 'replace_turn',
+            });
+          }
+          return;
+        }
 
         if (currentMode !== 'team' && (!goalStreamFinal || Boolean(content))) {
           useChatStore.getState().setLastFinalReply(sessionId, content, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
@@ -5357,6 +5687,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // backfillOptimisticBubbleTimestamp 注释）。仅命中 sendMessage 登记的乐观气泡。
         const acceptedSessionId = getPayloadSessionId(payload);
         if (acceptedSessionId) {
+          if (payload.accepted === true) {
+            admitOrdinarySend(acceptedSessionId, getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId);
+          }
           backfillOptimisticBubbleTimestamp(acceptedSessionId, payload);
         }
         // Goal 的 loading 正常路径下统一以 goal.snapshot 为准（文档 §4 中 set/resume 均先于
@@ -5376,6 +5709,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }),
       webClient.on('execution.error', ({ payload }) => {
         const failedSessionId = getPayloadSessionId(payload);
+        if (failedSessionId && (payload.goal === undefined || payload.goal === null) &&
+          !extractAutomation(payload) && isStaleForegroundTerminal(failedSessionId, payload)) {
+          const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+          if (requestId) {
+            rememberFinalizedRequest(requestId);
+            supersededChatStreamIdsRef.current.delete(requestId);
+            flushPendingRequestStreamDelta(failedSessionId, requestId);
+            useChatStore.getState().finalizeRequestOutput(failedSessionId, requestId, {
+              error: typeof payload.message === 'string' ? payload.message : undefined,
+            });
+          }
+          return;
+        }
         if (failedSessionId && !expertTeamId(payload, failedSessionId)) {
           const runtime = useChatStore.getState().getRuntime(failedSessionId);
           if (!payload.execution_id || !runtime?.activeExecutionId || payload.execution_id === runtime.activeExecutionId) {
@@ -5589,6 +5935,28 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const statusRuntime = useChatStore.getState().getRuntime(sessionId);
         // Mode switching still owns its lifecycle. History only owns rendering.
         if (statusRuntime?.switchingMode) return;
+        const isProcessingNow = Boolean(payload.is_processing);
+        const statusRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+        if (isProcessingNow && statusRequestId && supersededChatRequestIdsRef.current.has(statusRequestId) &&
+          !knownGoalStreamRequestIdsRef.current.has(statusRequestId) &&
+          !extractAutomation(payload) && !extractCrossSessionMessage(payload)) return;
+        if (!isProcessingNow && isStaleForegroundTerminal(sessionId, payload)) {
+          const requestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+          if (requestId) {
+            rememberFinalizedRequest(requestId);
+            supersededChatStreamIdsRef.current.delete(requestId);
+            flushPendingRequestStreamDelta(sessionId, requestId);
+            useChatStore.getState().finalizeRequestOutput(sessionId, requestId);
+          }
+          return;
+        }
+        if (!isProcessingNow && statusRequestId &&
+          localSendPendingRef.current.get(sessionId) === statusRequestId) {
+          // A matching idle can arrive without its start frame. It completes
+          // this send rather than signalling the previous request's interrupt.
+          rememberFinalizedRequest(statusRequestId);
+          localSendPendingRef.current.delete(sessionId);
+        }
         if (isRestoredOutputReplay(statusRuntime?.messages ?? [], payload)) return;
         if (!processingRoundGuardRef.current.accepts(sessionId, payload, {
           revision: statusRuntime?.turnRevision ?? 0,
@@ -5606,7 +5974,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // and synthetic recovery event must not reopen this settled round.
           useChatStore.getState().markInterruptSettled(sessionId);
         }
-        const isProcessingNow = Boolean(payload.is_processing);
         if (statusRuntime?.isLoadingHistory && !isProcessingNow && !completedLiveRound) return;
         // Delayed foreground status must not relight an explicitly stopped Owner.
         if (isProcessingNow && isOrganizationOwnerStopped(sessionId)) return;
@@ -5682,7 +6049,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const localSendPending = isProcessingNow && localSendPendingRef.current.has(sessionId);
         // 后端确认 processing=true 时清除本地发送标记——新任务已由后端接管
         if (isProcessingNow) {
-          localSendPendingRef.current.delete(sessionId);
+          if (!ordinarySendPreparationsRef.current.has(sessionId) ||
+            localSendPendingRef.current.get(sessionId) !== undefined) {
+            localSendPendingRef.current.delete(sessionId);
+          }
           // 新的执行帧到达即脱离暂停窗口：此后终态帧按正常口径结算 todo。
           pauseSettleGuardRef.current.delete(sessionId);
           useChatStore.getState().clearInterruptSettled(sessionId);
@@ -5717,8 +6087,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 状态，失败轮由收尾点保留），这里重置本轮失败旗标。
           roundFailureRef.current.delete(sessionId);
         }
+        if (isProcessingNow) {
+          admitOrdinarySend(sessionId, processingRequestId || readOutputOrder(payload)?.requestId);
+        }
         if (isProcessingNow && processingRequestId) {
           processingRequestIdsRef.current.set(sessionId, processingRequestId);
+          pruneOrdinarySendAttempts();
         }
         processingRoundGuardRef.current.observe(
           sessionId, payload, useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
@@ -5954,14 +6328,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const currentRequestId = processingRequestIdsRef.current.get(getPayloadSessionId(payload) || '');
           if (currentRequestId && getPayloadRequestId(payload) !== currentRequestId) return;
         }
-        const sessionId = resolveEventSessionId(payload);
+        const errorRequestId = getPayloadRequestId(payload) || readOutputOrder(payload)?.requestId;
+        const staleForegroundError = !extractAutomation(payload) &&
+          !(errorRequestId && knownGoalStreamRequestIdsRef.current.has(errorRequestId)) &&
+          isStaleForegroundTerminal(getPayloadSessionId(payload) || '', payload);
+        const sessionId = resolveEventSessionId(staleForegroundError ? { ...payload, execution_id: undefined } : payload);
         if (!sessionId) return;
         const workerUnavailable = payload.code === 'WORKER_CLOSED' || payload.code === 'WORKER_UNSTABLE';
         const localSendPending = localSendPendingRef.current.has(sessionId);
         const currentRequestId = localSendPending
           ? localSendPendingRef.current.get(sessionId)
           : processingRequestIdsRef.current.get(sessionId);
-        const errorRequestId = getPayloadRequestId(payload);
         // An unattributed or older Worker error cannot own a newer Team turn.
         // A local send has already advanced the turn before processing_status arrives.
         if (
@@ -5973,6 +6350,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           void reconcileAgentGroupBinding(sessionId);
         }
         if (shouldDropDuplicatedEvent('chat.error', payload)) return;
+        const rawErrorMsg =
+          typeof payload.error === 'string' ? payload.error : t('network.unknownError');
+        const errorMsg = describeChatError(payload, rawErrorMsg, t);
+        if (staleForegroundError) {
+          if (errorRequestId) {
+            rememberFinalizedRequest(errorRequestId);
+            supersededChatStreamIdsRef.current.delete(errorRequestId);
+            flushPendingRequestStreamDelta(sessionId, errorRequestId);
+            useChatStore.getState().finalizeRequestOutput(sessionId, errorRequestId, { error: errorMsg });
+          }
+          return;
+        }
         useChatStore.getState().clearMoaStatus(sessionId);
         useChatStore.getState().setThinking(sessionId, false);
         // 错误是本轮终态，思考段必须在此封口：MessageList 以 !closed 判定
@@ -5987,9 +6376,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 而非结束帧，若不清 isLoadingHistory 会永久吞掉后续
         // chat.processing_status(is_processing=false)，表现为「一直加载中」。
         useChatStore.getState().setLoadingHistory(sessionId, false);
-        const rawErrorMsg =
-          typeof payload.error === 'string' ? payload.error : t('network.unknownError');
-        const errorMsg = describeChatError(payload, rawErrorMsg, t);
         if (terminalForwardError) {
           // A failed forwarding stream may never deliver processing=false.
           flushPendingStreamDelta(sessionId);
@@ -6251,6 +6637,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (shouldDropDuplicatedEvent('chat.interrupt_result', payload)) return;
         // 切换模式时忽略中断结果
         if (useChatStore.getState().getRuntime(sessionId)?.switchingMode) return;
+        // Historical stop records must not cancel input submitted on this connection.
+        if (isReplayedFrame(payload) && [...ordinarySendsInFlightRef.current].some(
+          (attempt) => attempt.sessionId === sessionId,
+        )) return;
         flushPendingStreamDelta(sessionId);
         const resultPayload = payload as unknown as InterruptResultPayload;
         useChatStore.getState().setInterruptResult(sessionId, resultPayload);
@@ -6268,6 +6658,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? resultPayload.resumable === true ||
               (resultPayload.resumable === undefined && resultPayload.success === true)
             : false;
+
+        if (resultPayload.success &&
+          (resultPayload.intent === 'cancel' || (resultPayload.intent === 'pause' && pauseWorkStopped))) {
+          stopOrdinarySends(sessionId, resultPayload.intent === 'pause' && pauseResumable && hasActiveTask &&
+            useSessionStore.getState().getRuntime(sessionId)?.mode === 'agent');
+        }
 
         // 压缩提示兜底：后端已确认暂停/取消，若压缩行仍处于 running（SDK 的
         // cancelled/paused 终态事件未到或丢失），先收掉运行行，避免界面停在
@@ -7062,6 +7458,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       unsubs.forEach((fn) => fn());
     };
   }, [
+    admitOrdinarySend,
+    stopOrdinarySends,
+    pruneOrdinarySendAttempts,
     appendTeamMemberOutputDelta,
     closeHeartbeatSessionState,
     drainTaskQueueIfIdle,
@@ -7073,6 +7472,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     markTeamConnectionStateChanged,
     findExistingTeamMemberId,
     finishContextCompressionTurn,
+    flushPendingRequestStreamDelta,
     flushPendingStreamDelta,
     handleConnectionAck,
     handleContextCompressionState,
