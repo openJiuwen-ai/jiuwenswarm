@@ -46,6 +46,8 @@ Runtime 执行、事件存储、Gateway WebSocket 转发、readiness 应用及�
 - **S-IPC-04**：每个 ACK 仅匹配同一 wire_id、generation；重复、过期和错误代 ACK 不得改变投递结果。
   ACK 注册表受线程锁保护，投递标记为有界线程安全事件；只有 critical Future 的完成回到其所属循环。
   非 critical 流 ACK 在 I/O 循环消费，不为每条 ACK 排队一个业务循环回调。
+  开启投递诊断时，异常/critical ACK 日志通过最多 128 条记录和一个待执行通知合并交给业务循环；
+  溢出仅累计诊断丢弃数，不改变投递结果。不得在 I/O 线程或持有 ACK 锁时调用同步日志处理器。
 - **S-IPC-05**：接收容量释放仅证明 IPC 业务帧离开缓冲，不证明 Gateway 投递成功；
   `wire.ack.delivered`、critical 回复失败和 `request.done.delivered` 保留原语义。
 - **S-IPC-06**：关闭连接令其定时器退出，并唤醒读取和容量等待；旧连接的协商、ACK 和控制写状态不得带入下一代。

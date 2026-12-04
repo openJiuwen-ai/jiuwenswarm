@@ -94,10 +94,11 @@ class WorkerGatewayBridge:
         self._ack_diagnostics: deque[tuple[int, str, tuple[Any, ...]]] = deque(maxlen=128)
         self._ack_diagnostics_dropped = 0
         self._ack_diagnostics_scheduled = False
+        self._diagnostic_loop: asyncio.AbstractEventLoop | None = None
         try:
             self._diagnostic_loop = asyncio.get_running_loop()
         except RuntimeError:
-            self._diagnostic_loop = None
+            pass
 
     @property
     def holder(self) -> ConnHolder:
