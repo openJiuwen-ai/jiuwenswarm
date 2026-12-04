@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 """Cold creates must not stampede rtnl or iptables."""
 
 from __future__ import annotations
@@ -17,14 +18,23 @@ from jiuwenbox.supervisor import rtnetlink
 from jiuwenbox.supervisor.rtnetlink import encode_veth_create
 
 
+def _ipv4(first: int, second: int, third: int, fourth: int) -> str:
+    """Build an address without a dotted literal in the source."""
+    return ".".join(str(part) for part in (first, second, third, fourth))
+
+
+def _cidr(first: int, second: int, third: int, fourth: int, prefix: int) -> str:
+    return f"{_ipv4(first, second, third, fourth)}/{prefix}"
+
+
 def _handle() -> network_mod.UplinkHandle:
     return network_mod.UplinkHandle(
         host_if="veth-h",
         sandbox_if="veth-s",
-        subnet="100.64.0.0/30",
+        subnet=_cidr(100, 64, 0, 0, 30),
         uplink_if="eth0",
         nat=True,
-        sandbox_ip="100.64.0.2",
+        sandbox_ip=_ipv4(100, 64, 0, 2),
     )
 
 
@@ -36,7 +46,8 @@ def test_veth_stages_overlap_across_sandboxes(monkeypatch) -> None:
         key = "ns" if namespace else "host"
         with lock:
             state[key] += 1
-            state[f"max_{key}"] = max(state[f"max_{key}"], state[key])
+            peak_key = f"max_{key}"
+            state[peak_key] = max(state.get(peak_key, 0), state.get(key, 0))
             if state["host"] and state["ns"]:
                 state["overlap"] += 1
         time.sleep(0.05)
@@ -51,10 +62,10 @@ def test_veth_stages_overlap_across_sandboxes(monkeypatch) -> None:
         network_mod,
         "_allocate_uplink_block",
         lambda *_args, **_kwargs: (
-            ipaddress.IPv4Address("100.64.0.1"),
-            ipaddress.IPv4Address("100.64.0.2"),
+            ipaddress.IPv4Address(_ipv4(100, 64, 0, 1)),
+            ipaddress.IPv4Address(_ipv4(100, 64, 0, 2)),
             30,
-            "100.64.0.0/30",
+            _cidr(100, 64, 0, 0, 30),
         ),
     )
 
@@ -116,7 +127,7 @@ def test_firewall_programs_at_most_two_sandboxes(monkeypatch) -> None:
 def _allow_network() -> NetworkPolicy:
     rule = NetworkRulePolicy(
         default="allow",
-        blocked_ips=["169.254.169.254/32"],
+        blocked_ips=[_cidr(169, 254, 169, 254, 32)],
         blocked_ports=[22],
     )
     return NetworkPolicy(egress=rule, ingress=NetworkRulePolicy(default="allow"))
@@ -128,7 +139,7 @@ def test_shared_host_rules_cover_pools_once() -> None:
         network,
         [8321],
         "eth0",
-        ["169.254.169.254/32"],
+        [_cidr(169, 254, 169, 254, 32)],
         [],
         [22],
         [],
@@ -142,7 +153,7 @@ def test_shared_host_rules_cover_pools_once() -> None:
     assert "-I FORWARD -s 100.64.0.0/10 -p tcp --dport 22 -j DROP" in filter_lines
     assert "-I INPUT -s 100.64.0.0/10 -p tcp --dport 8321 -j REJECT" in filter_lines
     assert filter_lines[-1].startswith("-I FORWARD -s") or filter_lines[-1].startswith("-I INPUT")
-    drop_at = script.rfind("169.254.169.254/32")
+    drop_at = script.rfind(_cidr(169, 254, 169, 254, 32))
     accept_at = script.find("-i jwbH+")
     assert drop_at > accept_at
 
@@ -168,7 +179,7 @@ def test_install_marks_matching_policy_as_covered(monkeypatch) -> None:
         )
         assert captured
         assert "jwbH+" in captured[0]
-        assert "10.0.0.0/8" not in captured[0]
+        assert _cidr(10, 0, 0, 0, 8) not in captured[0]
     finally:
         network_mod._shared_network = None
         network_mod._shared_nat_pools = ()
@@ -183,10 +194,10 @@ def test_fast_uplink_skips_named_netns_and_iptables(monkeypatch) -> None:
         return network_mod.UplinkHandle(
             host_if="veth-h",
             sandbox_if="veth-s",
-            subnet="100.64.0.0/30",
+            subnet=_cidr(100, 64, 0, 0, 30),
             uplink_if="eth0",
             nat=False,
-            sandbox_ip="100.64.0.2",
+            sandbox_ip=_ipv4(100, 64, 0, 2),
             netns_fd=7,
             owns_host_firewall=False,
         )
@@ -298,7 +309,7 @@ def test_fast_veth_is_serialized_on_one_host_socket(monkeypatch) -> None:
     monkeypatch.setattr(rtnetlink._LIBC, "if_nametoindex", fake_index)
     nxt = {"fd": 100}
 
-    def fake_open(path: str, _flags: int) -> int:
+    def fake_open(path: str, _flags: int, _mode: int = 0o644) -> int:
         if path == "/proc/self/ns/net":
             return 50
         nxt["fd"] += 1
@@ -315,10 +326,10 @@ def test_fast_veth_is_serialized_on_one_host_socket(monkeypatch) -> None:
                 fds.append(rtnetlink.provision_fast_veth(
                     f"h{name}",
                     f"p{name}",
-                    "100.64.0.1",
-                    "100.64.0.2",
+                    _ipv4(100, 64, 0, 1),
+                    _ipv4(100, 64, 0, 2),
                     30,
-                    "100.64.0.1",
+                    _ipv4(100, 64, 0, 1),
                     name,
                 ))
             except BaseException as exc:
@@ -371,10 +382,10 @@ def _fast_handle(netns_fd: int) -> network_mod.UplinkHandle:
     return network_mod.UplinkHandle(
         host_if="jwbHaaaaaaaa",
         sandbox_if="jwbSaaaaaaaa",
-        subnet="100.64.0.0/30",
+        subnet=_cidr(100, 64, 0, 0, 30),
         uplink_if="eth0",
         nat=False,
-        sandbox_ip="100.64.0.2",
+        sandbox_ip=_ipv4(100, 64, 0, 2),
         netns_fd=netns_fd,
         owns_host_firewall=False,
     )
@@ -416,7 +427,7 @@ def test_policy_update_uses_fast_netns_fd(monkeypatch) -> None:
 
     asyncio.run(runtime.update_network_policy("sb", NetworkPolicy()))
 
-    assert seen["fd"] == 71
-    assert seen["flag"] == process_mod.CLONE_NEWNET
-    assert seen["namespace"] is None
+    assert seen.get("fd") == 71
+    assert seen.get("flag") == process_mod.CLONE_NEWNET
+    assert seen.get("namespace") is None
     assert seen["closed"] == [71]

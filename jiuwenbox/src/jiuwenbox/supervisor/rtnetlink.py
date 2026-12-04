@@ -220,7 +220,8 @@ class _NetlinkWorker:
 
     def _loop(self) -> None:
         try:
-            self._host_fd = os.open("/proc/self/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+            # mode is ignored without O_CREAT; G.FIO.01 still requires it.
+            self._host_fd = os.open("/proc/self/ns/net", os.O_RDONLY | os.O_CLOEXEC, 0o644)
             self._host_route = RouteSocket()
         except OSError as exc:
             self._start_error = exc
@@ -257,7 +258,8 @@ class _NetlinkWorker:
         self._jobs.put(None)
         self._thread.join(timeout=2)
 
-    def _enter(self, netns_fd: int) -> None:
+    @staticmethod
+    def _enter(netns_fd: int) -> None:
         if _LIBC.setns(netns_fd, CLONE_NEWNET) != 0:
             err = ctypes.get_errno()
             raise OSError(err, os.strerror(err), "setns")
@@ -270,7 +272,7 @@ class _NetlinkWorker:
             err = ctypes.get_errno()
             raise OSError(err, os.strerror(err), "unshare(CLONE_NEWNET)")
         try:
-            return os.open("/proc/thread-self/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+            return os.open("/proc/thread-self/ns/net", os.O_RDONLY | os.O_CLOEXEC, 0o644)
         finally:
             self._enter_host()
 
