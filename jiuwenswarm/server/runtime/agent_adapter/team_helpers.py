@@ -3295,8 +3295,20 @@ async def _process_team_message_stream(
     turn = _resolve_user_turn(inputs, channel_id=channel_id, language=language)
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
+    request_params = getattr(request, "params", None) or {}
+    private_meeting_input = request_params.get("meeting_private_leader") is True
+    meeting_interruption_id = request_params.get("meeting_interruption_id")
+    meeting_leader_payload = None
     try:
-        group_input = None if private_group_heartbeat else _group_chat_input(request, query)
+        if private_meeting_input:
+            from jiuwenswarm.extensions.meeting.meeting_manager import private_group_leader_input
+
+            agent = team_manager.get_team_agent(session_id)
+            meeting_leader_payload = private_group_leader_input(
+                session_id, getattr(agent, "team_backend", None), query,
+            )
+        private_group_input = private_group_heartbeat or private_meeting_input
+        group_input = None if private_group_input else _group_chat_input(request, query)
     except ValueError as exc:
         yield AgentResponseChunk(
             request_id=rid, channel_id=channel_id,
@@ -3542,12 +3554,12 @@ async def _process_team_message_stream(
         if preparation.recovered_runtime:
             is_first_request = False
             await startup.aclose()
-        elif private_group_heartbeat:
+        elif private_group_input:
             # A cold start would build the runtime from a team-mode input and
             # lose the group conversation mode; the next group message starts
             # it properly, so this heartbeat round is skipped.
             logger.warning(
-                "[TeamHelpers] group heartbeat skipped without a live runtime: "
+                "[TeamHelpers] private group input skipped without a live runtime: "
                 "channel_id=%s session_id=%s request_id=%s",
                 _resolve_channel_id(channel_id),
                 session_id,
@@ -3556,7 +3568,8 @@ async def _process_team_message_stream(
             yield AgentResponseChunk(
                 request_id=rid,
                 channel_id=channel_id,
-                payload=None,
+                payload={"event_type": "chat.error", "error": "The group meeting runtime is no longer active"}
+                if private_meeting_input else None,
                 is_complete=True,
             )
             return
@@ -4054,8 +4067,8 @@ async def _process_team_message_stream(
                         controller=get_background_task_controller(session_id),
                     )
                     query = turn.text if isinstance(turn.text, str) else query
-                followup_payload = _deliverable(turn, query)
-                if private_group_heartbeat:
+                followup_payload = meeting_leader_payload or _deliverable(turn, query)
+                if private_group_heartbeat and meeting_leader_payload is None:
                     from openjiuwen.agent_teams.interaction.payload import GodViewMessage
 
                     # Private leader wake: bypasses the group mode lock and
@@ -4077,7 +4090,7 @@ async def _process_team_message_stream(
                         _safe_query_preview(query),
                     )
                     first_request_ready = False
-                    if _is_followup_delivery_boundary_reason(reason):
+                    if not private_meeting_input and _is_followup_delivery_boundary_reason(reason):
                         if run_context is None:
                             boundary_result = await _deliver_followup_interact_across_boundary(
                                 team_manager,
@@ -4158,7 +4171,7 @@ async def _process_team_message_stream(
                         await _finish_round_submission(accepted=False)
                         final_reason = reason or ""
                         # gate_closed 是 shutdown race（leader stream 正在收尾），静默结束流
-                        if final_reason == "gate_closed":
+                        if final_reason == "gate_closed" and not private_meeting_input and not meeting_interruption_id:
                             yield AgentResponseChunk(
                                 request_id=rid,
                                 channel_id=channel_id,
@@ -4195,6 +4208,13 @@ async def _process_team_message_stream(
 
                 if success:
                     await _finish_round_submission(accepted=True)
+                    if group_input is None and (private_meeting_input or meeting_interruption_id):
+                        yield AgentResponseChunk(
+                            request_id=rid,
+                            channel_id=channel_id,
+                            payload={"event_type": "team.input.accepted", "session_id": session_id},
+                            is_complete=False,
+                        )
 
             if not is_first_request:
                 await startup.aclose()

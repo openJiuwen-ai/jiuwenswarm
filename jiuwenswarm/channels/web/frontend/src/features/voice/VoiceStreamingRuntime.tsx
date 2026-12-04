@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { webClient } from '../../services/webClient';
 import { useChatStore, useSessionStore } from '../../stores';
-import { defaultGroupChatInput } from '../groupChatInput';
+import { defaultGroupChatInput, isRememberedGroupChat } from '../groupChatInput';
 import { isTeamAgentMode } from '../planMode/wireMode';
+import { hasMeetingAudioOwner } from '../teamMeeting/playbackOwnership';
 import type { ChatSendOptions } from '../../types';
 import { VoiceStreamingSession } from './streamingSession';
 import { publishVoiceStreaming, registerVoiceStreaming } from './streamingStore';
@@ -36,6 +37,10 @@ export function VoiceStreamingRuntime({
       if (webClient.getState() !== 'ready') throw new Error('disconnected');
       const input = new AbortController();
       const routingMode = getVoiceInputRoutingMode();
+      const runtime = useSessionStore.getState().getRuntime(id);
+      const inGroup = isTeamAgentMode(runtime?.mode) && isRememberedGroupChat(id);
+      const privateLeader = inGroup && routingMode === 'leader';
+      if (privateLeader && !hasMeetingAudioOwner(id)) throw new Error('privateLeaderUnavailable');
       const stream = new VoiceStreamingSession(webClient, id, {
         state: (state) => {
           if (current.current?.stream === stream) publishVoiceStreaming({ state });
@@ -48,14 +53,9 @@ export function VoiceStreamingRuntime({
           )
             return;
           publishVoiceStreaming({ transcript: text });
-          const runtime = useSessionStore.getState().getRuntime(id);
-          const groupChat = isTeamAgentMode(runtime?.mode)
-            ? defaultGroupChatInput(id, runtime?.teamLeaderMemberIds[0] || 'team_leader')
-            : undefined;
           const sent = await sender.current(text, {
-            groupChat: groupChat
-              ? { ...groupChat, mentions: routingMode === 'leader' ? groupChat.mentions : [] }
-              : null,
+            groupChat: inGroup && !privateLeader ? defaultGroupChatInput(id) : null,
+            ...(privateLeader ? { meetingLeaderSessionId: id } : {}),
             onRequestId: (requestId) => {
               const active = current.current;
               if (active?.stream !== stream) return;
@@ -79,7 +79,7 @@ export function VoiceStreamingRuntime({
         },
       });
       current.current = { stream, input, failed: false, requests: new Set() };
-      publishVoiceStreaming({ sessionId: id, state: 'starting', transcript: '', error: undefined });
+      publishVoiceStreaming({ sessionId: id, state: 'starting', transcript: '', error: undefined, privateLeader });
       try {
         await stream.start();
       } catch (error) {

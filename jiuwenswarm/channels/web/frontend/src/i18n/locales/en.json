@@ -79,7 +79,8 @@
       "playbackFailed": "Could not play the agent reply. The full text is still available.",
       "playbackSkipped": "Audio failed. Skipping this speech and continuing the queue; the full text is still available.",
       "playbackOverloaded": "Too much speech is queued. Read the full reply in the transcript.",
-      "inputBarrierFailed": "Your message was accepted, but meeting playback could not resume. End the meeting and start it again."
+      "inputBarrierFailed": "Your message was accepted, but meeting playback could not resume. End the meeting and start it again.",
+      "inputCleanupFailed": "Meeting playback could not recover from the failed send. End the meeting and start it again."
     }
   },
   "pluginReplacement": {
@@ -1380,7 +1381,7 @@
       },
       "voice_input_routing": {
         "title": "Voice input routing",
-        "description": "Choose Leader or no recipient for group-chat voice input. Applies to the next voice stream. Ordinary Team input uses normal chat routing."
+        "description": "In a group meeting, send microphone input privately to the Leader or post it publicly without mentioning anyone. Applies to the next voice stream."
       },
       "cua_agent_enabled": {
         "title": "Enable computer control",
@@ -6942,10 +6943,11 @@
   "voiceStreaming": {
     "routing": {
       "title": "Voice input routing",
-      "description": "Choose Leader or no recipient for group-chat voice input. Applies to the next voice stream. Ordinary Team input uses normal chat routing.",
-      "leader": "Leader",
-      "none": "None"
+      "description": "In a group meeting, send microphone input privately to the Leader or post it publicly without mentioning anyone. Applies to the next voice stream.",
+      "leader": "Leader (private)",
+      "none": "Public group chat"
     },
+    "privateLeader": "Microphone input goes privately to the Leader",
     "start": "Start voice streaming",
     "stop": "Stop voice streaming",
     "pause": "Pause microphone and finish the current utterance",
@@ -6961,6 +6963,7 @@
       "microphoneEnded": "The microphone was disconnected.",
       "disconnected": "Voice input stopped because the connection was lost.",
       "inputStreamFailed": "Voice input could not keep up with the connection. Start it again.",
+      "privateLeaderUnavailable": "Start a group meeting to speak privately to the Leader.",
       "recordingFailed": "Could not capture microphone audio.",
       "transcriptionFailed": "Could not transcribe this utterance.",
       "deliveryFailed": "Could not submit the transcript. Check the chat for details.",

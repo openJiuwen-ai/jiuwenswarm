@@ -336,6 +336,33 @@ test('HTTP awaitRuntimeAccepted stays pending until runtime.accepted on steer SS
   );
 });
 
+test('HTTP meeting input waits for the matching Team receipt', async () => {
+  let boundId;
+  let releaseReceipt;
+  const receiptGate = new Promise(resolve => { releaseReceipt = resolve; });
+  await withMockedChatSse(
+    () => new ReadableStream({
+      async start(controller) {
+        await receiptGate;
+        const encode = value => new TextEncoder().encode(value);
+        controller.enqueue(encode(frame('team.input.accepted', { request_id: 'other-input' }, 'other-input')));
+        controller.enqueue(encode(frame('runtime.accepted', { request_id: boundId }, boundId)));
+        controller.enqueue(encode(frame('team.input.accepted', { request_id: boundId }, boundId)));
+        controller.close();
+      },
+    }),
+    async client => {
+      const pending = client.request('chat.send', { session_id: 's1', meeting_private_leader: true }, {
+        awaitTeamInputAccepted: true,
+        timeoutMs: 2000,
+        onRequestId: id => { boundId = id; },
+      });
+      releaseReceipt();
+      assert.equal((await pending).request_id, boundId);
+    },
+  );
+});
+
 test('HTTP chat.send without awaitRuntimeAccepted resolves on SSE headers', async () => {
   let boundId;
   let releaseAck;

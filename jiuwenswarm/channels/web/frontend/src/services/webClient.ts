@@ -28,6 +28,7 @@ interface PendingRequest {
   reject: (reason?: unknown) => void;
   timeoutId: number | undefined;
   awaitRuntimeAccepted: boolean;
+  awaitTeamInputAccepted: boolean;
 }
 
 const MAX_RECONNECT_ATTEMPTS = 5;
@@ -327,6 +328,7 @@ class WebClient {
         reject,
         timeoutId,
         awaitRuntimeAccepted: options.awaitRuntimeAccepted === true,
+        awaitTeamInputAccepted: options.awaitTeamInputAccepted === true,
       };
       this.pending.set(id, pending);
 
@@ -608,7 +610,7 @@ class WebClient {
     if (!pending) {
       return;
     }
-    if (message.ok && pending.awaitRuntimeAccepted) {
+    if (message.ok && (pending.awaitRuntimeAccepted || pending.awaitTeamInputAccepted)) {
       return;
     }
     window.clearTimeout(pending.timeoutId);
@@ -631,7 +633,10 @@ class WebClient {
   }
 
   private resolveRuntimeAcceptedPending(message: WsEvent): void {
-    if (message.event !== 'runtime.accepted' && message.event !== 'chat.error') {
+    const eventType = message.payload.event_type ?? message.event;
+    const teamAccepted = eventType === 'team.input.accepted' || eventType === 'team.group_message.accepted';
+    const runtimeAccepted = eventType === 'runtime.accepted';
+    if (!teamAccepted && !runtimeAccepted && message.event !== 'chat.error') {
       return;
     }
     const requestId = message.payload.request_id;
@@ -639,12 +644,17 @@ class WebClient {
       return;
     }
     const pending = this.pending.get(requestId);
-    if (!pending?.awaitRuntimeAccepted) {
+    if (
+      !pending ||
+      (teamAccepted && !pending.awaitTeamInputAccepted) ||
+      (runtimeAccepted && !pending.awaitRuntimeAccepted) ||
+      (!pending.awaitRuntimeAccepted && !pending.awaitTeamInputAccepted)
+    ) {
       return;
     }
     window.clearTimeout(pending.timeoutId);
     this.pending.delete(requestId);
-    if (message.event === 'runtime.accepted') {
+    if (teamAccepted || runtimeAccepted) {
       pending.resolve(message.payload);
       return;
     }

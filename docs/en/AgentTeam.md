@@ -315,7 +315,7 @@ A few things to know:
 3. Create a Team or open an existing Team conversation. Select **Enable meeting** in the composer, then open **Meeting controls** to see who is speaking. Use the microphone control to talk or continue typing in the composer.
 4. Select **Disable meeting** when you finish. The conversation keeps the text messages that were published during the meeting.
 
-Agent speech plays one speaker at a time. The Leader and members addressed in the current exchange get priority for the next turn. **Meeting input routing** controls whether your speech goes to the Leader or has no designated recipient.
+Agent speech plays one speaker at a time. The Leader and members addressed in the current exchange get priority for the next turn. In a group meeting, **Meeting input routing** controls where microphone input goes. **Leader (private)** sends it to the Leader outside the public group history. **Public group chat** posts it with no mentions. Typed group messages use the usual public composer.
 
 ---
 

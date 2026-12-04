@@ -2107,7 +2107,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         assistance_origin: 'none',
       },
     ): Promise<boolean> => {
-      if (!options?.queuedTaskId && !options?.groupChat && selectedExpertTeamId(sessionId)) {
+      const privateMeetingLeader = options?.meetingLeaderSessionId === sessionId;
+      if (options?.meetingLeaderSessionId && !privateMeetingLeader) return false;
+      if (!options?.queuedTaskId && !options?.groupChat && !privateMeetingLeader && selectedExpertTeamId(sessionId)) {
         if (!content.trim() && !mediaItems.length) return false;
         try {
           const attachments: Record<string, unknown> = {};
@@ -2185,10 +2187,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       if (!stripUploadDocumentBlocks(content).trim() && !hasMedia) return false;
 
       const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
-      const groupChat = options?.groupChat === null
+      const groupChat = privateMeetingLeader || options?.groupChat === null
         ? undefined
         : (options?.groupChat ?? (isTeamAgentMode(currentMode)
-          ? defaultGroupChatInput(sessionId, useSessionStore.getState().getRuntime(sessionId)?.teamLeaderMemberIds[0] || 'team_leader')
+          ? defaultGroupChatInput(sessionId)
           : undefined));
       const unsupportedEvolutionMode = unsupportedEvolutionModeMessage(content, currentMode ?? 'agent');
       if (unsupportedEvolutionMode) {
@@ -2259,6 +2261,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // 名字发给后端；被摘掉的项同步从 sessionStore 里移除，让"+"扩展面板的开关同步变回关闭。
       const extensionPayload = buildExtensionSendPayload(sessionId);
       const userMessageId = groupChat ? `user-group-${groupChat.clientMessageId}` : prefixedMessageId('user-');
+      let meetingInput: Awaited<ReturnType<typeof prepareMeetingInput>> = undefined;
       const displayedContent =
         stripUploadDocumentBlocks(content) || content.replace(/\n*【上传文档[\s\S]*$/, '').trim() || content;
       if (!groupChat || !useChatStore.getState().getRuntime(sessionId)?.messages.some((item) => item.id === userMessageId)) {
@@ -2418,10 +2421,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
           : undefined;
         const sessionRt = useSessionStore.getState().getRuntime(sessionId);
-        const meetingInput = await prepareMeetingInput(sessionId, outgoingContent);
+        meetingInput = await prepareMeetingInput(sessionId, outgoingContent);
         await request('chat.send', {
           session_id: sessionId,
           content: outgoingContent,
+          ...(privateMeetingLeader ? { meeting_private_leader: true } : {}),
+          ...(meetingInput ? { meeting_interruption_id: meetingInput.interruptionId } : {}),
           ...(groupChat ? {
             type: 'group_chat', body: outgoingContent,
             client_message_id: groupChat.clientMessageId, mentions: groupChat.mentions,
@@ -2458,7 +2463,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
         }, {
-          awaitRuntimeAccepted: !!meetingInput,
+          awaitTeamInputAccepted: privateMeetingLeader || !!meetingInput,
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
           onRequestId: (requestId) => {
@@ -2474,9 +2479,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           },
         });
         // Text is already accepted. A failed barrier acknowledgement must not invite resending it.
-        if (meetingInput) {
+        const admittedMeetingInput = meetingInput;
+        meetingInput = undefined;
+        if (admittedMeetingInput) {
           try {
-            await meetingInput.admitted();
+            await admittedMeetingInput.admitted();
           } catch {
             onErrorRef.current?.(t('meeting.errors.inputBarrierFailed'));
           }
@@ -2493,6 +2500,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         useSessionStore.getState().clearAgentSelectionIntent(sessionId, agentSelectionIntent);
         return true;
       } catch (error) {
+        if (meetingInput) {
+          void meetingInput.rejected().catch(() => onErrorRef.current?.(t('meeting.errors.inputCleanupFailed')));
+        }
         const webError = error as WebError;
         localSendPendingRef.current.delete(sessionId);
         if (agentGroupSelectionPayload.agent_group_name) {

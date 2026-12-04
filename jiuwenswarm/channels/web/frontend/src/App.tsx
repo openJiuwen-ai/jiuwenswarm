@@ -3548,6 +3548,12 @@ function AppContent({
   ) => {
     const currentSessionId = sessionIdRef.current;
     if (!currentSessionId) return;
+    if (options && 'meetingLeaderSessionId' in options && options.meetingLeaderSessionId) {
+      if (options.meetingLeaderSessionId !== currentSessionId) return;
+      return (await sendMessage(content, currentSessionId, mediaItems, options)) === true
+        ? currentSessionId
+        : undefined;
+    }
     if (options && 'groupChat' in options && options.groupChat) {
       if (options.groupChat && options.groupChat.sessionId !== currentSessionId) return;
       const sent = await sendMessage(content, currentSessionId, mediaItems, options);

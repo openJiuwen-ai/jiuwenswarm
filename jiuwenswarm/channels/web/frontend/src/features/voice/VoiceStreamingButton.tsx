@@ -93,6 +93,11 @@ export function VoiceStreamingButton({
           {t(`voiceStreaming.states.${state}`)}
         </span>
       )}
+      {active && owns && snapshot.privateLeader && (
+        <span className="text-xs text-text-secondary" data-testid="chat-panel-voice-streaming-private">
+          {t('voiceStreaming.privateLeader')}
+        </span>
+      )}
       {(state === 'listening' || state === 'paused') && (
         <button
           type="button"

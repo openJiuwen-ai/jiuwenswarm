@@ -3606,6 +3606,7 @@ class AgentWebSocketServer:
                 ReqMethod.MEETING_PLAYBACK_READY, ReqMethod.MEETING_SPEECH_GET,
                 ReqMethod.MEETING_PLAYBACK_RESULT, ReqMethod.MEETING_PLAYBACK_STOPPED,
                 ReqMethod.MEETING_INPUT_PREPARE, ReqMethod.MEETING_INPUT_ADMITTED,
+                ReqMethod.MEETING_INPUT_REJECTED,
             }:
                 await self._handle_meeting_lifecycle(ws, request, send_lock)
                 return
@@ -6566,8 +6567,8 @@ class AgentWebSocketServer:
                 playback_payload = await manager.prepare_human_input(
                     session_id, str(params.get("meeting_id") or ""), owner_id, params.get("transcript"),
                 )
-            elif request.req_method == ReqMethod.MEETING_INPUT_ADMITTED:
-                playback_payload = await manager.human_input_admitted(
+            elif request.req_method in {ReqMethod.MEETING_INPUT_ADMITTED, ReqMethod.MEETING_INPUT_REJECTED}:
+                playback_payload = await manager.resolve_human_input(
                     session_id, str(params.get("meeting_id") or ""), owner_id,
                     str(params.get("interruption_id") or ""),
                 )

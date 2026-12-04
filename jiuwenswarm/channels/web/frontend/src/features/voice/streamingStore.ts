@@ -1,7 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import type { VoiceStreamingState } from './streamingSession';
 
-type Snapshot = { sessionId: string | null; state: VoiceStreamingState; error?: string; transcript: string };
+type Snapshot = {
+  sessionId: string | null;
+  state: VoiceStreamingState;
+  error?: string;
+  transcript: string;
+  privateLeader?: boolean;
+};
 let snapshot: Snapshot = { sessionId: null, state: 'idle', transcript: '' };
 let controller: { start: (id: string) => Promise<void>; stop: () => void; pause: (paused: boolean) => void } | null =
   null;

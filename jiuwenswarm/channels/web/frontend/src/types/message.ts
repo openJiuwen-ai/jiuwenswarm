@@ -208,6 +208,7 @@ export interface Message {
 export interface ChatSendOptions {
   queuedTaskId?: string;
   onRequestId?: (id: string) => void;
+  meetingLeaderSessionId?: string;
   groupChat?: {
     sessionId: string;
     clientMessageId: string;

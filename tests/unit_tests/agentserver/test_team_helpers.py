@@ -161,6 +161,69 @@ async def test_group_request_routes_without_prompt_and_finishes_public_ack(monke
                    and chunk.payload["is_complete"] for chunk in chunks)
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("active_meeting,delivery_ok", [(True, True), (True, False), (False, False)])
+async def test_private_meeting_followup_uses_leader_inbox(monkeypatch, active_meeting, delivery_ok):
+    from openjiuwen.agent_teams.interaction.payload import GodViewMessage
+    from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager
+
+    from jiuwenswarm.extensions.meeting import meeting_manager
+
+    class Manager(_InactiveTeamRuntimeManagerMixin):
+        def has_stream_task(self, session_id, *, generation=None):
+            return True
+
+        def is_runtime_active(self, session_id):
+            return True
+
+    manager = Manager()
+    backend = SimpleNamespace(
+        conversation_mode="group_chat", team_name="unit-team", append_group_message=AsyncMock(),
+    )
+    agent = SimpleNamespace(team_backend=backend, deliver_input=AsyncMock())
+    manager.get_team_agent = Mock(return_value=agent)
+    manager.get_swarm_enriched_team_spec = AsyncMock(
+        return_value=SimpleNamespace(team_name="unit-team", enable_swarmflow=False),
+    )
+
+    async def interact(session_id, payload, *, run_context=None):
+        if not delivery_ok:
+            return False, "gate_closed"
+        result = await TeamRuntimeManager._dispatch_payload(agent, payload, run_context=run_context)
+        return result.ok, result.reason
+
+    manager.interact = AsyncMock(side_effect=interact)
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda _: manager)
+    monkeypatch.setattr(team_helpers, "get_session_metadata", _group_session_metadata("group"))
+    monkeypatch.setattr(team_helpers, "update_session_metadata", Mock())
+    monkeypatch.setattr(team_helpers, "_persist_team_file_monitor_roots", Mock())
+    monkeypatch.setattr(team_helpers, "_handle_team_slash_command", AsyncMock(return_value=None))
+    monkeypatch.setattr(meeting_manager, "get_active_publication", Mock(return_value=object() if active_meeting else None))
+
+    request = _runtime_followup_request(
+        "group", "private-followup",
+        {"type": "group_chat", "meeting_private_leader": True, "meeting_interruption_id": "interruption"},
+    )
+    text = "Please clarify the last point."
+    chunks = [chunk async for chunk in team_helpers.process_team_message_stream(request, {"query": text}, object())]
+    events = [chunk.payload["event_type"] for chunk in chunks if chunk.payload and "event_type" in chunk.payload]
+    assert "team.group_message.accepted" not in events
+    backend.append_group_message.assert_not_awaited()
+    if active_meeting:
+        manager.interact.assert_awaited_once()
+        assert manager.interact.await_args.args[1] == GodViewMessage(body=text)
+    else:
+        manager.interact.assert_not_awaited()
+    if delivery_ok:
+        agent.deliver_input.assert_awaited_once()
+        assert agent.deliver_input.await_args.args == (text,)
+        assert events.count("team.input.accepted") == 1
+    else:
+        agent.deliver_input.assert_not_awaited()
+        assert "team.input.accepted" not in events
+        assert "chat.error" in events
+
+
 def test_agent_group_selection_inherits_session_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

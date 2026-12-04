@@ -40,6 +40,7 @@ type StateHandler = (state: WebConnectionState) => void;
 interface RuntimeAckPending {
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
+  teamInput: boolean;
 }
 
 const MAX_RECONNECT_ATTEMPTS = 5;
@@ -709,8 +710,9 @@ export class WebHttpClient {
     const controller = new AbortController();
     this.inflight.set(requestId, controller);
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const teamInput = options.awaitTeamInputAccepted === true;
     const awaitRuntimeAccepted =
-      options.awaitRuntimeAccepted === true && assembled.kind === 'sse';
+      (options.awaitRuntimeAccepted === true || teamInput) && assembled.kind === 'sse';
     const timeoutId = window.setTimeout(() => {
       if (awaitRuntimeAccepted) {
         this.rejectRuntimeAckPending(
@@ -793,7 +795,7 @@ export class WebHttpClient {
           };
           // Register before pump so the first frames cannot race past the waiter.
           const runtimeAck = awaitRuntimeAccepted
-            ? this.createRuntimeAckPromise<T>(requestId, timeoutId)
+            ? this.createRuntimeAckPromise<T>(requestId, timeoutId, teamInput)
             : null;
           void this.pumpSse(
             response,
@@ -1225,9 +1227,10 @@ export class WebHttpClient {
     }
   }
 
-  private createRuntimeAckPromise<T>(requestId: string, timeoutId: number): Promise<T> {
+  private createRuntimeAckPromise<T>(requestId: string, timeoutId: number, teamInput: boolean): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       this.runtimeAckPending.set(requestId, {
+        teamInput,
         resolve: (value) => {
           window.clearTimeout(timeoutId);
           this.runtimeAckPending.delete(requestId);
@@ -1252,7 +1255,10 @@ export class WebHttpClient {
 
   /** Resolve awaitRuntimeAccepted after handlers have seen the admission event. */
   private resolveRuntimeAckPending(event: WsEvent, pumpRequestId: string): void {
-    if (event.event !== 'runtime.accepted' && event.event !== 'chat.error') {
+    const eventType = event.payload.event_type ?? event.event;
+    const teamAccepted = eventType === 'team.input.accepted' || eventType === 'team.group_message.accepted';
+    const runtimeAccepted = eventType === 'runtime.accepted';
+    if (!teamAccepted && !runtimeAccepted && event.event !== 'chat.error') {
       return;
     }
     const eventId = this.eventRequestId(event);
@@ -1265,10 +1271,15 @@ export class WebHttpClient {
       return;
     }
     const pending = this.runtimeAckPending.get(pendingId);
-    if (!pending) {
+    if (
+      !pending ||
+      (pending.teamInput && eventId !== undefined && eventId !== pendingId) ||
+      (teamAccepted && !pending.teamInput) ||
+      (runtimeAccepted && pending.teamInput)
+    ) {
       return;
     }
-    if (event.event === 'runtime.accepted') {
+    if (teamAccepted || runtimeAccepted) {
       pending.resolve(event.payload);
       return;
     }

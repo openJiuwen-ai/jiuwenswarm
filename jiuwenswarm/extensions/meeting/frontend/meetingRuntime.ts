@@ -190,15 +190,18 @@ export class MeetingSession {
         transcript: text,
       });
       if (!prepared.interruption_id) return;
+      const acknowledge = async (outcome: 'admitted' | 'rejected') => {
+        const result = await this.transport.request<{ accepted?: boolean }>(`meeting.input.${outcome}`, {
+          session_id: this.sessionId,
+          meeting_id: meetingId,
+          interruption_id: prepared.interruption_id,
+        });
+        if (!result.accepted) throw new Error('deliveryFailed');
+      };
       return {
-        admitted: async () => {
-          const result = await this.transport.request<{ accepted?: boolean }>('meeting.input.admitted', {
-            session_id: this.sessionId,
-            meeting_id: meetingId,
-            interruption_id: prepared.interruption_id,
-          });
-          if (!result.accepted) throw new Error('deliveryFailed');
-        },
+        interruptionId: prepared.interruption_id,
+        admitted: () => acknowledge('admitted'),
+        rejected: () => acknowledge('rejected'),
       };
     });
   }

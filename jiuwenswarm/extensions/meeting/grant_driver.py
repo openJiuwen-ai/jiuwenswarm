@@ -78,7 +78,7 @@ class MeetingGrantDriver:
         self._state = GrantDriverState()
         self._interruption: SpeechInterruption | None = None
         self._audio_stopped = False
-        self._input_admitted = False
+        self._input_resolved = False
         self._finished_interruptions: set[str] = set()
         self._audio_enabled = True
         self._detaching = False
@@ -152,7 +152,7 @@ class MeetingGrantDriver:
                     raise RuntimeError("Abandoned speech ownership changed during recovery")
         self._interruption = None
         self._audio_stopped = False
-        self._input_admitted = False
+        self._input_resolved = False
         self._state = GrantDriverState()
         self._recovering = False
 
@@ -344,7 +344,7 @@ class MeetingGrantDriver:
                 return None
             self._interruption = interruption
             self._audio_stopped = False
-            self._input_admitted = not human
+            self._input_resolved = not human
             self._state = GrantDriverState("interrupting", request)
         # Stop acknowledgements are handled independently of the driver lock.
         # The SDK's durable interruption barrier blocks all new grants meanwhile.
@@ -366,7 +366,8 @@ class MeetingGrantDriver:
             await self._resume_interruption()
         return interruption
 
-    async def input_admitted(self, interruption_id: str) -> bool:
+    async def resolve_input(self, interruption_id: str) -> bool:
+        """Allow the next grant after the matching input succeeds or fails."""
         if not await self._is_current():
             return False
         async with self._lock:
@@ -376,12 +377,12 @@ class MeetingGrantDriver:
                 return True
             if self._interruption is None or self._interruption.interruption_id != interruption_id:
                 return False
-            self._input_admitted = True
+            self._input_resolved = True
             await self._resume_interruption()
             return True
 
     async def _resume_interruption(self) -> None:
-        if self._closed or self._transport_lost or self._interruption is None or not self._audio_stopped or not self._input_admitted:
+        if self._closed or self._transport_lost or self._interruption is None or not self._audio_stopped or not self._input_resolved:
             return
         interruption_id = self._interruption.interruption_id
         if not await self.coordinator.resume_after_interruption(interruption_id):

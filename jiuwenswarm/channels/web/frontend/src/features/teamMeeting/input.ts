@@ -1,4 +1,8 @@
-type InputPreparation = { admitted: () => Promise<void> };
+type InputPreparation = {
+  interruptionId: string;
+  admitted: () => Promise<void>;
+  rejected: () => Promise<void>;
+};
 type Handler = (text: string) => Promise<InputPreparation | undefined>;
 
 const handlers = new Map<string, Handler>();

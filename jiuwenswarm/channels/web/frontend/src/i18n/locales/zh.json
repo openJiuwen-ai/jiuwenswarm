@@ -79,7 +79,8 @@
       "playbackFailed": "无法播放智能体回复，完整文字仍然可用。",
       "playbackSkipped": "语音播放失败。已跳过本段语音并继续处理队列，完整文字仍然可用。",
       "playbackOverloaded": "待播放语音过多，请在会议记录中阅读完整回复。",
-      "inputBarrierFailed": "消息已接收，但会议播放无法恢复。请结束会议后重新开启。"
+      "inputBarrierFailed": "消息已接收，但会议播放无法恢复。请结束会议后重新开启。",
+      "inputCleanupFailed": "发送失败后会议播放无法恢复。请结束会议后重新开启。"
     }
   },
   "pluginReplacement": {
@@ -1380,7 +1381,7 @@
       },
       "voice_input_routing": {
         "title": "语音输入路由",
-        "description": "为群聊语音输入选择 Leader 或不指定接收者，下次语音流生效。普通团队输入沿用正常聊天路由。"
+        "description": "群聊会议中，麦克风输入可私下发送给团队负责人，也可发布到群聊且不点名任何成员。下次开启语音流时生效。"
       },
       "cua_agent_enabled": {
         "title": "启用电脑操控",
@@ -6939,10 +6940,11 @@
   "voiceStreaming": {
     "routing": {
       "title": "语音输入路由",
-      "description": "为群聊语音输入选择 Leader 或不指定接收者，下次语音流生效。普通团队输入沿用正常聊天路由。",
-      "leader": "Leader",
-      "none": "None"
+      "description": "群聊会议中，麦克风输入可私下发送给团队负责人，也可发布到群聊且不点名任何成员。下次开启语音流时生效。",
+      "leader": "团队负责人（私密）",
+      "none": "公开群聊"
     },
+    "privateLeader": "麦克风输入将私下发送给团队负责人",
     "start": "开始语音流式输入",
     "stop": "停止语音流式输入",
     "pause": "暂停麦克风并发送当前语句",
@@ -6958,6 +6960,7 @@
       "microphoneEnded": "麦克风已断开。",
       "disconnected": "连接已断开，语音输入已停止。",
       "inputStreamFailed": "连接无法继续处理语音流，请重新开始。",
+      "privateLeaderUnavailable": "请先开启群聊会议，再私下向团队负责人发言。",
       "recordingFailed": "无法采集麦克风音频。",
       "transcriptionFailed": "无法转写当前语句。",
       "deliveryFailed": "无法提交语音转写内容，请查看聊天中的错误信息。",

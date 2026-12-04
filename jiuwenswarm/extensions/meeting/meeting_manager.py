@@ -26,6 +26,9 @@ from .participants import MeetingPublicationSession
 from .playback import BrowserPlaybackConsumer
 
 if TYPE_CHECKING:
+    from openjiuwen.agent_teams.interaction.payload import GodViewMessage
+    from openjiuwen.agent_teams.tools.team import TeamBackend
+
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 
 logger = logging.getLogger(__name__)
@@ -282,9 +285,9 @@ class MeetingManager:
             interruption = driver.pending_interruption
         return {"interruption_id": interruption.interruption_id} if interruption is not None else {}
 
-    async def human_input_admitted(self, session_id: str, meeting_id: str, owner_id: str, interruption_id: str) -> dict:
+    async def resolve_human_input(self, session_id: str, meeting_id: str, owner_id: str, interruption_id: str) -> dict:
         consumer = await self.browser_playback(session_id, meeting_id, owner_id)
-        if not await consumer.driver.input_admitted(interruption_id):
+        if not await consumer.driver.resolve_input(interruption_id):
             raise ValueError("Human input interruption is no longer current")
         return {"accepted": True}
 
@@ -999,6 +1002,23 @@ def get_active_publication(session_id: str, team_name: str) -> MeetingPublicatio
         _server_manager.publication_for_session(session_id, team_name)
         if _server_manager is not None else None
     )
+
+
+def private_group_leader_input(
+    session_id: str, backend: TeamBackend | None, text: str,
+) -> GodViewMessage:
+    """Create a private Team interaction only for the current group meeting."""
+    from openjiuwen.agent_teams.interaction.payload import GodViewMessage
+
+    if (
+        backend is None
+        or backend.conversation_mode != "group_chat"
+        or get_active_publication(session_id, backend.team_name) is None
+    ):
+        raise ValueError("Private Leader input requires an active group meeting")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Private Leader input requires text")
+    return GodViewMessage(body=text)
 
 
 def get_server_meeting_manager(

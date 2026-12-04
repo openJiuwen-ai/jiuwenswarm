@@ -110,6 +110,38 @@ test('runtime-ack request stays pending after gateway response and resolves exac
   assert.deepEqual(await result, { request_id: requestId, accepted: true });
 });
 
+test('meeting request waits for its Team delivery receipt', async () => {
+  let settled = false;
+  const result = webClient
+    .request('chat.send', { meeting_private_leader: true }, { awaitTeamInputAccepted: true, timeoutMs: 1000 })
+    .finally(() => {
+      settled = true;
+    });
+  await Promise.resolve();
+  const requestId = FakeWebSocket.instance.lastRequest.id;
+  gatewayResponse(requestId);
+  runtimeEvent('runtime.accepted', requestId);
+  runtimeEvent('team.input.accepted', 'other-request');
+  await Promise.resolve();
+  assert.equal(settled, false);
+  runtimeEvent('team.input.accepted', requestId, { session_id: 'meeting' });
+  assert.deepEqual(await result, { request_id: requestId, session_id: 'meeting' });
+});
+
+test('meeting request surfaces Team rejection or timeout before admission', async () => {
+  const rejected = webClient.request('chat.send', {}, { awaitTeamInputAccepted: true, timeoutMs: 1000 });
+  await Promise.resolve();
+  const requestId = FakeWebSocket.instance.lastRequest.id;
+  gatewayResponse(requestId);
+  runtimeEvent('chat.error', requestId, { error: 'Team is unavailable' });
+  await assert.rejects(rejected, /Team is unavailable/);
+
+  const timedOut = webClient.request('chat.send', {}, { awaitTeamInputAccepted: true, timeoutMs: 5 });
+  await Promise.resolve();
+  gatewayResponse(FakeWebSocket.instance.lastRequest.id);
+  await assert.rejects(timedOut, error => error.code === 'REQUEST_TIMEOUT');
+});
+
 test('runtime-ack request rejects exact Host error while ordinary request keeps gateway semantics', async () => {
   const permission = webClient.request(
     'chat.send',

@@ -36,6 +36,7 @@ class MeetingGatewayBinding:
         for method in (
             ReqMethod.MEETING_START, ReqMethod.MEETING_STATUS, ReqMethod.MEETING_END,
             ReqMethod.MEETING_RELEASE, ReqMethod.MEETING_INPUT_PREPARE, ReqMethod.MEETING_INPUT_ADMITTED,
+            ReqMethod.MEETING_INPUT_REJECTED,
         ):
             self.channel.register_method(method.value, partial(self.control, method), local_only=True)
         self.channel.register_method("meeting.playback.ready", self.playback_ready, local_only=True)

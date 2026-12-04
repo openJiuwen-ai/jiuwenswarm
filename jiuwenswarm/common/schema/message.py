@@ -67,6 +67,7 @@ for _meeting_method, _meeting_value in (
     ("MEETING_PLAYBACK_STOPPED", "meeting.playback.stopped"),
     ("MEETING_INPUT_PREPARE", "meeting.input.prepare"),
     ("MEETING_INPUT_ADMITTED", "meeting.input.admitted"),
+    ("MEETING_INPUT_REJECTED", "meeting.input.rejected"),
 ):
     _ensure_req_method(_meeting_method, _meeting_value)
 
