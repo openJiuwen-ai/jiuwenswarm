@@ -247,13 +247,25 @@ async def _tcp_pair():
     try:
         yield worker, front, worker_writer, front_writer
     finally:
-        # Abort queued writes before waiting for close with Front still paused.
-        front_writer.transport.resume_reading()
-        worker_writer.transport.abort()
-        front_writer.transport.abort()
-        await asyncio.wait_for(asyncio.gather(worker.close(), front.close()), 3)
-        server.close()
-        await server.wait_closed()
+        try:
+            # Older Selector transports cannot abort again after connection_lost.
+            # Open peers still need an abort to discard the paused output backlog.
+            for writer in (worker_writer, front_writer):
+                if not writer.is_closing():
+                    writer.transport.abort()
+            await asyncio.wait_for(asyncio.gather(worker.close(), front.close()), 3)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+
+def test_tcp_pair_cleanup_accepts_already_closed_selector_transports():
+    async def close_peers():
+        async with _tcp_pair() as (worker, front, _worker_writer, _front_writer):
+            await asyncio.gather(worker.close(), front.close())
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(close_peers())
 
 
 @pytest.mark.asyncio

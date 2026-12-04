@@ -17,10 +17,12 @@ files:
   - jiuwenswarm/server/worker/service.py
   - jiuwenswarm/server/worker/stub.py
   - jiuwenswarm/server/supervisor/runtime_supervisor.py
+  - jiuwenswarm/server/supervisor/resident_lifecycle.py
   - jiuwenswarm/server/ipc/protocol.py
   - jiuwenswarm/server/worker/dispatcher.py
   - jiuwenswarm/server/worker/event_store.py
   - tests/unit_tests/agentserver/test_worker_completion_replies.py
+  - tests/unit_tests/agentserver/test_worker_identity_replacement.py
   - tests/unit_tests/agentserver/test_inflight_stream_recovery.py
   - tests/unit_tests/agentserver/test_worker_process_identity.py
   - tests/unit_tests/agentserver/test_ipc_control_isolation.py
@@ -463,3 +465,32 @@ Worker PID 为依据，两项原始关闭/持久化场景均通过。两分支�
 本轮将前节仅本地的发送预算/取消预留修复与上述 CodeCheck、UT 适配成套提交到两个已有 PR；
 实际提交和推送后头 SHA 记录在 codecheck-ut-20261204/validation-summary.json。远端全量 UT 与
 CodeCheck 按新提交核对，不能沿用旧头的 ci-successful 标签或旧下载地址中的测试报告。
+
+
+## 2026-12-04 第二轮全量 UT 的清理与退役竞态
+
+附件 e97c14ee-c21e-4e4d-9d4f-d80f9e92b325.zip 内 j_Kug0SGOE.txt 的 pytest metadata
+GIT_COMMIT 为 bee48b4f122f12340bb4436bf21e8ab93150b4d8；Linux/Python 3.11.5 全量结果为
+32953 passed、2 failed、293 skipped，耗时 46 分 40 秒。附件只作为日志证据，未执行其中的命令。
+
+- TCP 完成确认背压用例已执行 ACK、取消和关闭断言，失败发生在上下文清理：对已经关闭的
+  Selector transport 再次调用 abort，进入已经清空 loop 的旧版 asyncio 清理路径。
+  现在仅中止尚未关闭的 writer，并在 finally 中关闭 listener；保留真实 TCP 背压、257 个投递 ACK、
+  取消执行和完成确认收到的断言。另用真实 SelectorEventLoop 验证两端已经关闭时的清理。
+- changed-build/blocked 用例观察旧进程退出后，立即检查生命周期锁失败。受控复现用真实 FileLock
+  让退出观测先返回、锁随后释放：旧实现的正常结果、保存失败、ACK 缺失三种情况均被错误拒绝。
+  retire_worker 现在在原退役 deadline 内异步等待锁释放；仍被持有则拒绝替换，不删除锁文件，
+  不延长预算，不放宽进程出生身份、作用域、旧进程退出或持锁拒绝检查。
+  日志不能唯一确定现场锁释放延迟的底层原因；本修复覆盖已复现的退出观测与锁释放时序窗口。
+
+修复前的定向对照为 3 failed、1 passed；本机 Python 3.11.15 的 TCP 清理对照通过，原始异常由
+附件 Python 3.11.5 的退出栈证实。修复后两个分支的完整完成确认/身份替换模块各 36 passed，
+包含五种真实 Worker 退役替换和生命周期锁保持到截止时间时的拒绝用例。
+验证产物位于 D:/work_space/ipc-control-isolation-20261204/ut-followup-20261204。
+Windows 原生管道、Selector TCP 和 loopback 证据不代替新提交的 Linux/鸿蒙原生 CI 验收。
+
+本轮扩大相关回归：develop **758 passed、60 skipped**；0.2.10 **840 passed、60 skipped**。
+两分支另外各有八种真实 Worker 原流恢复场景通过，executions.jsonl 均仅一条执行记录；
+IPC 线程归属、ACK、容量背压、取消、关闭及完成回收压力由上述相关测试覆盖。
+develop 还同步此前本地的冲突处理和最新 core 依赖；0.2.10 仅同步本轮修复，保留其旧协议及身份兼容路径。
+新头的远端全量 UT/CodeCheck 状态须在推送后单独核对，不沿用附件或旧 CI 标签。

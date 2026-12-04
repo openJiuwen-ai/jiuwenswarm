@@ -20,7 +20,7 @@ files:
 
 # 受限系统进程身份与 PID 重用校验
 
-最近修订日期：2026-11-27。
+最近修订日期：2026-12-04。
 
 ## 范围与事实源
 
@@ -64,6 +64,9 @@ runtime owner 保留已有 `started_at`、`start_ticks` 与旧记录的读取行
    校验已记录的 ticks 而 stat 不可读时，显式检查 PID 是否仍存在：已退出抛 `NoSuchProcess`，
    存在但身份不可读抛 `AccessDenied`；存在性本身不能授权信号或证明身份匹配。服务树目标在身份检查期间退出时按已无进程处理。
 6. **S-PID-06**：解析进程名时使用最后一个右括号定位字段起点，不能直接按空格切整行。
+8. **S-PID-08**：常驻 Worker 退役须先验证进程身份并观察退出，再确认 `.owner.lock` 生命周期锁已释放。
+   退出观测先返回而锁稍后释放时，在同一个退役截止时间内异步等待；截止时仍被持有则拒绝替换。
+   不删除锁文件、不扩大退役预算，也不以退出快照或关闭 ACK 单独授权新 Worker 启动。
 
 macOS 常驻 Worker 退出时，如果旧 HELLO 只上报墙钟创建时间且时间不符，
 退役流程可以用已连接 Unix socket 的内核对端 PID 复核归属。对端 PID 必须与 HELLO 匹配，
@@ -79,6 +82,7 @@ macOS 常驻 Worker 退出时，如果旧 HELLO 只上报墙钟创建时间且�
 ## 验证入口与依据
 
 - `tests/unit_tests/agentserver/test_worker_process_identity.py`：权限拒绝、不同端权限、PID 重用、HELLO 和清理。
+- `tests/unit_tests/agentserver/test_worker_identity_replacement.py`：退出后的生命周期锁延迟释放、截止拒绝和真实 Worker 替换。
 - `tests/unit_tests/server/test_runtime_owner_identity.py`：旧 owner 记录及保守失败。
 - [本次故障与验证](../../../bugfix/jiuwenswarm/server/B_20261123_1757_harmony-process-identity.md)。
 - [macOS Worker 时间戳漂移的修复与验证](../../../bugfix/jiuwenswarm/server/supervisor/B_20261127_1636_macos-resident-worker-clock-drift.md)。

@@ -61,6 +61,53 @@ async def test_incomplete_shutdown_requires_released_lifetime_lease(monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("completion", ["ok", "incomplete", "missing_ack"])
+async def test_retirement_waits_for_lifetime_lease_after_observed_exit(monkeypatch, tmp_path, completion):
+    path = str(tmp_path / "worker")
+    process = SimpleNamespace(pid=123, kill=Mock(), children=Mock(return_value=[]))
+    monkeypatch.setattr(lifecycle, "worker_process", lambda *_args, **_kwargs: (process, 1.0))
+    monkeypatch.setattr(lifecycle, "_alive", lambda *_args: False)
+    exited = asyncio.Event()
+
+    async def observe_exit(*_args):
+        exited.set()
+
+    monkeypatch.setattr(lifecycle, "_wait_exit", AsyncMock(side_effect=observe_exit))
+    peer = SimpleNamespace(send=AsyncMock(), recv=AsyncMock())
+    if completion == "missing_ack":
+        peer.recv.side_effect = asyncio.IncompleteReadError(b"", 1)
+    else:
+        peer.recv.return_value = {"kind": "shutdown.done", "ok": completion == "ok", "error": "save failed"}
+    lease = FileLock(path + ".owner.lock", timeout=0, thread_local=False)
+    lease.acquire()
+
+    async def release_after_exit():
+        await exited.wait()
+        await asyncio.sleep(.05)
+        lease.release()
+
+    release = asyncio.create_task(release_after_exit())
+    try:
+        if completion == "ok":
+            result = await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION},
+                                                   path, deadline=time.monotonic() + 1)
+            assert result["ok"] is True
+        else:
+            message = "save failed" if completion == "incomplete" else "without a shutdown acknowledgement"
+            with pytest.raises(lifecycle.WorkerShutdownIncomplete, match=message):
+                await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION},
+                                              path, deadline=time.monotonic() + 1)
+        assert release.done() and not lease.is_locked
+        process.kill.assert_not_called()
+        with FileLock(path + ".owner.lock", timeout=0):
+            pass
+    finally:
+        release.cancel()
+        await asyncio.gather(release, return_exceptions=True)
+        lease.release()
+
+
+@pytest.mark.asyncio
 async def test_unobserved_forced_exit_is_not_reported_as_completed_retirement(monkeypatch, tmp_path):
     process = SimpleNamespace(pid=123, kill=Mock(), children=Mock(return_value=[]))
     monkeypatch.setattr(lifecycle, "worker_process", lambda *_args, **_kwargs: (process, 1.0))
