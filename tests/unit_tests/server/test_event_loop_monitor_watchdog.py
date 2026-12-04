@@ -27,6 +27,8 @@ def _reset_watchdog_state(monkeypatch):
     monkeypatch.setattr(m, "_WATCHDOG_THRESHOLD_S", 120.0)
     monkeypatch.setattr(m, "_stop_sampler", threading.Event())
     monkeypatch.setattr(m, "_sampler_thread", None)
+    monkeypatch.setattr(m, "_watchdog_logs_dir", None)
+    monkeypatch.setattr(m, "_watchdog_fault_fh", None)
     yield
 
 
@@ -105,8 +107,13 @@ def test_watchdog_exits_even_if_dump_fails(monkeypatch):
 
 
 def test_dump_loop_stall_writes_jsonl_and_fault_log(tmp_path, monkeypatch):
-    monkeypatch.setattr(m, "_logs_dir", lambda: tmp_path)
+    monkeypatch.setattr(m, "_watchdog_logs_dir", tmp_path)
     monkeypatch.setattr(m, "_mem_stats", lambda: (321.0, 1000.0))
+
+    def _provider_should_not_run():
+        raise RuntimeError("path provider must not run at stall time")
+
+    monkeypatch.setattr(m, "_logs_dir", _provider_should_not_run)
 
     m._dump_loop_stall(121.5)
 
@@ -161,3 +168,99 @@ def test_stop_monitor_disarms_watchdog():
         is False
     )
     assert exited == []
+
+
+def test_resolve_watchdog_threshold_disables_on_non_positive():
+    assert m._resolve_watchdog_threshold(0.0, 1.0) == 0.0
+    assert m._resolve_watchdog_threshold(-5.0, 1.0) == 0.0
+
+
+def test_resolve_watchdog_threshold_clamps_to_two_heartbeat_intervals():
+    assert m._resolve_watchdog_threshold(0.5, 1.0) == 2.0
+    assert m._resolve_watchdog_threshold(1.5, 1.0) == 2.0
+    assert m._resolve_watchdog_threshold(120.0, 1.0) == 120.0
+
+
+def test_sampler_thread_invokes_watchdog(monkeypatch):
+    """_run 的 watchdog 接线必须有护栏：删掉接线行时本用例会失败。"""
+    calls: list[float] = []
+    monkeypatch.setattr(m, "_SAMPLE_INTERVAL_S", 0.01)
+    monkeypatch.setattr(
+        m, "_watchdog_check", lambda now: calls.append(now) or False
+    )
+
+    m.StackSampler.start()
+    try:
+        time.sleep(0.1)
+    finally:
+        m._stop_sampler.set()
+        if m._sampler_thread is not None:
+            m._sampler_thread.join(timeout=2)
+            m._sampler_thread = None
+
+    assert calls
+
+
+def test_arm_faulthandler_watchdog_uses_margin(monkeypatch):
+    armed: list[tuple[float, dict]] = []
+    monkeypatch.setattr(m, "_WATCHDOG_THRESHOLD_S", 120.0)
+    monkeypatch.setattr(m, "_WATCHDOG_FAULTHANDLER_MARGIN_S", 30.0)
+    monkeypatch.setattr(m, "_watchdog_fault_fh", object())
+    monkeypatch.setattr(m.faulthandler, "cancel_dump_traceback_later", lambda: None)
+    monkeypatch.setattr(
+        m.faulthandler,
+        "dump_traceback_later",
+        lambda timeout, **kwargs: armed.append((timeout, kwargs)),
+    )
+
+    m._arm_faulthandler_watchdog()
+
+    assert len(armed) == 1
+    timeout, kwargs = armed[0]
+    assert timeout == pytest.approx(150.0)
+    assert kwargs.get("exit") is True
+
+
+def test_arm_faulthandler_watchdog_skips_without_file(monkeypatch):
+    armed: list[float] = []
+    monkeypatch.setattr(m, "_watchdog_fault_fh", None)
+    monkeypatch.setattr(
+        m.faulthandler,
+        "dump_traceback_later",
+        lambda timeout, **kwargs: armed.append(timeout),
+    )
+
+    m._arm_faulthandler_watchdog()
+
+    assert armed == []
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_rearms_faulthandler_and_disarms_on_cancel(monkeypatch):
+    armed: list[float] = []
+    cancelled: list[bool] = []
+    monkeypatch.setattr(m, "_HEARTBEAT_INTERVAL_S", 0.01)
+    monkeypatch.setattr(m, "_watchdog_fault_fh", object())
+    monkeypatch.setattr(
+        m.faulthandler,
+        "cancel_dump_traceback_later",
+        lambda: cancelled.append(True),
+    )
+    monkeypatch.setattr(
+        m.faulthandler,
+        "dump_traceback_later",
+        lambda timeout, **kwargs: armed.append(timeout),
+    )
+
+    task = asyncio.create_task(m.loop_heartbeat_loop())
+    try:
+        await asyncio.sleep(0.05)
+        assert len(armed) >= 2  # 起跳 + 至少一拍
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert m._last_heartbeat is None
+    assert cancelled  # finally 里也 cancel 了 C 级定时器
+
