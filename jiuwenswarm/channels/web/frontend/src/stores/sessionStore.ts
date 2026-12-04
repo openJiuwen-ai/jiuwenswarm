@@ -598,7 +598,7 @@ export interface TeamTask {
 // The store then preserves the task's existing status instead of resetting it.
 export type TeamTaskUpsert = Omit<TeamTask, 'status'> & { status?: TeamTaskStatus };
 
-interface TeamMember {
+export interface TeamMember {
   id: string;
   member_id: string;
   status: string;

@@ -225,6 +225,10 @@ Prompting is similar to normal chat, but for smoother runs:
 3. **Add constraints** — format, length, tone, e.g. “include charts; at least 5,000 words.”  
 4. **Prefer one complete message** — put the full request in one prompt when possible to avoid repeated replanning.  
 
+**Reopening a team conversation**
+
+After you reopen a conversation or resume a stopped team, expand **Team** in the right sidebar to see its current members. They appear even when **Progress** shows “No tasks currently.” Members who leave reappear when they rejoin.
+
 ### 2.4 Team Skills
 
 In Agent Team mode you can still use and develop **Skills**. Each agent can configure and use skills.

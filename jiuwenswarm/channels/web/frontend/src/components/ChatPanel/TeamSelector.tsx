@@ -91,17 +91,22 @@ export function TeamSelector({ sessionId, isProcessing = false, groups = [] }: T
   // 首次拿到 team 列表后，把默认项也真正"选中"一次：store 里 fetchTeams 已经根据
   // 列表把 selectedTeamId 定下来了，但那只影响事件过滤，视图数据还得靠 team.snapshot
   // 灌一次，否则进历史会话（成员/任务事件早就不推了）只会看到空面板。
-  const autoSelectedRef = useRef<string | null>(null);
+  const autoSelectedRef = useRef<{ sessionId: string; teamId: string } | null>(null);
 
   useEffect(() => {
-    if (!isRealSession || !sessionId) return;
-    if (runtime?.loaded !== true) return;
-    const teamId = runtime.selectedTeamId;
-    if (!teamId) return;
-    if (autoSelectedRef.current === `${sessionId}:${teamId}`) return;
-    autoSelectedRef.current = `${sessionId}:${teamId}`;
+    const teamId = runtime?.selectedTeamId;
+    if (!isRealSession || !sessionId || !runtime?.loaded || !teamId) {
+      autoSelectedRef.current = null;
+      return;
+    }
+    const previous = autoSelectedRef.current;
+    if (previous?.sessionId === sessionId && previous.teamId === teamId) return;
+    autoSelectedRef.current = { sessionId, teamId };
+    // The organization card also selects Teams. Its explicit switch already loads
+    // the new projection. A fresh visit or a list-selected default still needs a read.
+    if (previous?.sessionId === sessionId && runtime.selectionRequest) return;
     void selectTeam(sessionId, teamId);
-  }, [isRealSession, runtime?.loaded, runtime?.selectedTeamId, sessionId, selectTeam]);
+  }, [isRealSession, runtime?.loaded, runtime?.selectedTeamId, runtime?.selectionRequest, sessionId, selectTeam]);
 
   useEffect(() => {
     if (!isRealSession || !sessionId) return;
@@ -312,7 +317,7 @@ export function TeamSelector({ sessionId, isProcessing = false, groups = [] }: T
                   onClick={() => {
                     if (sessionId) {
                       // 标记为已选，避免 selectedTeamId 更新后自动选择 effect 再请求一次快照。
-                      autoSelectedRef.current = `${sessionId}:${team.team_id}`;
+                      autoSelectedRef.current = { sessionId, teamId: team.team_id };
                       void selectTeam(sessionId, team.team_id);
                     }
                     setOpen(false);
