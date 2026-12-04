@@ -156,30 +156,31 @@ def validate_a2ui_config_update(
 
 
 def refresh_a2ui_config_source(config: dict[str, Any] | None):
-    """Host-facing re-export：刷新请求级 A2UI 读源，返回须在请求结束时 reset 的 Token。"""
-    from contextvars import Token
+    """Host-facing re-export：刷新请求级 A2UI 读源。
 
+    返回共享绑定。请求结束时交给 ``reset_a2ui_config_tokens`` 作废；
+    即使 finally 跑在另一个 Task 里也不会 Token.reset 报错。
+    """
     from jiuwenswarm.server.runtime.a2ui.config import (
         refresh_a2ui_config_source as _refresh_a2ui_config_source,
     )
 
-    token: Token = _refresh_a2ui_config_source(config)
-    return token
+    return _refresh_a2ui_config_source(config)
 
 
-def reset_a2ui_config_tokens(tokens: list) -> None:
-    """后进先出还原本请求内的 A2UI 读源 Token。"""
+def reset_a2ui_config_tokens(bindings: list) -> None:
+    """后进先出作废本请求的 A2UI 绑定。跨 Task 调用安全。"""
     from jiuwenswarm.server.runtime.a2ui.config import (
         reset_a2ui_config_tokens as _reset_a2ui_config_tokens,
     )
 
-    _reset_a2ui_config_tokens(tokens)
+    _reset_a2ui_config_tokens(bindings)
 
 
 def publish_runtime_a2ui_config(adapter: Any):
     """把 adapter 已 resolve 的 ``_config_base_cache`` 挂到 A2UI 请求级读源。
 
-    返回 Token；调用方在请求 ``finally`` 里交给 ``reset_a2ui_config_tokens``。
+    返回共享绑定；调用方在请求 ``finally`` 里交给 ``reset_a2ui_config_tokens``。
     Agent adapter 只应经本 helper / ``integration`` 触达，避免直接 import
     ``a2ui.config``（见 ``test_core_agent_adapter_uses_a2ui_integration_boundary``）。
     """

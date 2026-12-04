@@ -48,6 +48,38 @@ def test_get_current_a2ui_config_prefers_request_snapshot(monkeypatch) -> None:
     assert get_current_a2ui_config().enabled is False
 
 
+def test_close_from_other_context_drops_snapshot_for_original_context(monkeypatch) -> None:
+    """别的 Task 关掉 async generator 时，原 Context 也不能再读到这份快照。"""
+    import contextvars
+
+    from jiuwenswarm.server.runtime.a2ui.config import (
+        refresh_a2ui_config_source,
+        reset_a2ui_config_tokens,
+    )
+
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"a2ui": {"enabled": False}},
+    )
+    holder: dict[str, object] = {}
+
+    def _bind() -> None:
+        holder["binding"] = refresh_a2ui_config_source(
+            {"a2ui": {"enabled": True, "protocol_version": "0.8"}}
+        )
+        assert get_current_a2ui_config().enabled is True
+
+    origin = contextvars.copy_context()
+    origin.run(_bind)
+    # 模拟 followup/close 发生在另一个 Context。
+    reset_a2ui_config_tokens([holder["binding"]])
+
+    def _read() -> None:
+        assert get_current_a2ui_config().enabled is False
+
+    origin.run(_read)
+
+
 def test_get_current_a2ui_config_falls_back_to_process_config(monkeypatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.common.config.get_config",
