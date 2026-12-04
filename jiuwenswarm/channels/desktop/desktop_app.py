@@ -276,6 +276,13 @@ DATA_URL_EXPORT_SPECS = {
         allowed_parameters=frozenset(),
         file_types=("ZIP Archive (*.zip)",),
     ),
+    # Windows registry often maps .zip to this legacy alias, and the download
+    # response may carry it; treat it as the same archive format.
+    "application/x-zip-compressed": _DataUrlExportSpec(
+        allowed_suffixes=frozenset({".zip"}),
+        allowed_parameters=frozenset(),
+        file_types=("ZIP Archive (*.zip)",),
+    ),
     "application/jsonl": _DataUrlExportSpec(
         allowed_suffixes=frozenset({".jsonl"}),
         allowed_parameters=frozenset({"charset=utf-8"}),

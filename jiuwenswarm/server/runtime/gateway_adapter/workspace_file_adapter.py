@@ -805,7 +805,9 @@ class WorkspaceFileAdapter(GatewayAdapter):
                 os.close(file_descriptor)
 
         name = Path(str(payload.get("name") or "download")).name or "download"
-        mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        from jiuwenswarm.common.file_download_token import guess_download_mime_type
+
+        mime_type = guess_download_mime_type(name)
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,

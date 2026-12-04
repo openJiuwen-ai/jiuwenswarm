@@ -2691,7 +2691,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             file_name = os.path.basename(str(download_name or "").replace("\\", "/"))
             if not file_name:
                 file_name = os.path.basename(file_path)
-            mime_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+            from jiuwenswarm.common.file_download_token import (
+                guess_download_mime_type,
+            )
+
+            mime_type = guess_download_mime_type(file_name)
             # Only an inline document can run script in this origin; attachments
             # are downloaded, so they keep ``nosniff`` alone.
             secured_mime = (
