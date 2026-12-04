@@ -14,6 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
 from typing import Any
+from urllib.parse import urlparse
+
+from openjiuwen.core.sys_operation import OperationMode
 
 from openjiuwen.harness.tools.base_tool import ToolOutput
 
@@ -55,6 +58,46 @@ class _PendingPaths:
     lease: object
     task: asyncio.Task[Any] | None
     task_cleanup: Callable[[asyncio.Task[Any]], None] | None
+    writer: object | None
+
+
+def artifact_workspace_host_visible(mode: Any, gateway_config: Any, workspace_root: Any) -> bool:
+    """Accept only local files or an existing identity directory bind."""
+    if mode == OperationMode.LOCAL:
+        return True
+    if mode != OperationMode.SANDBOX or workspace_root is None:
+        return False
+    launcher = getattr(gateway_config, "launcher_config", None)
+    # A remote server's host_path does not establish visibility on this Host.
+    try:
+        endpoint = urlparse(getattr(launcher, "base_url", ""))
+        if endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            return False
+    except (TypeError, ValueError):
+        return False
+    extra = getattr(launcher, "extra_params", None)
+    if not isinstance(extra, dict):
+        return False
+    policy = extra.get("policy", {})
+    if not isinstance(policy, dict):
+        return False
+    policy = policy.get("conch", policy)
+    fs_policy = policy.get("filesystem_policy", {}) if isinstance(policy, dict) else {}
+    mounts = fs_policy.get("bind_mounts", ()) if isinstance(fs_policy, dict) else ()
+    try:
+        root = Path(workspace_root).resolve(strict=False)
+        for mount in mounts:
+            if not isinstance(mount, dict):
+                continue
+            host, sandbox = mount.get("host_path"), mount.get("sandbox_path")
+            if not isinstance(host, str) or host != sandbox:
+                continue
+            source = Path(host)
+            if source.is_absolute() and source.is_dir() and root.is_relative_to(source.resolve()):
+                return True
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+    return False
 
 
 class SessionArtifactPaths:
@@ -101,11 +144,12 @@ class SessionArtifactPaths:
             self._root = root
             self._protected_paths = tuple(protected_paths)
 
-    def clear_pending(self, key: ToolInvocationKeyV1 | None = None) -> None:
+    def clear_pending(self, key: ToolInvocationKeyV1 | None = None, *, writer: object | None = None) -> None:
         with self._lock:
             if key is None:
-                for pending_key in tuple(self._pending):
-                    self._discard_pending(pending_key)
+                for pending_key, pending in tuple(self._pending.items()):
+                    if writer is None or pending.writer is writer:
+                        self._discard_pending(pending_key)
             else:
                 self._discard_pending(key)
 
@@ -122,9 +166,11 @@ class SessionArtifactPaths:
         tool_name: str,
         tool_args: Mapping[str, Any],
         facts: ToolDecisionFacts,
+        *,
+        writer: object | None = None,
     ) -> int:
         try:
-            return self._stage(key, tool_name, tool_args, facts)
+            return self._stage(key, tool_name, tool_args, facts, writer)
         except Exception:
             return 0
 
@@ -134,6 +180,7 @@ class SessionArtifactPaths:
         tool_name: str,
         tool_args: Mapping[str, Any],
         facts: ToolDecisionFacts,
+        writer: object | None,
     ) -> int:
         """Stage only after final allow; retain hashes and paths, never raw bodies."""
         with self._lock:
@@ -151,7 +198,7 @@ class SessionArtifactPaths:
                 self._discard_pending(next(iter(self._pending)))
             lease = object()
             task, cleanup = self._watch_task(key, lease)
-            self._pending[key] = _PendingPaths(tool_name, digest, path, lease, task, cleanup)
+            self._pending[key] = _PendingPaths(tool_name, digest, path, lease, task, cleanup, writer)
             return 1
 
     def complete(

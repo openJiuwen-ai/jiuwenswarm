@@ -516,13 +516,17 @@ def test_interface_deep_parse_stream_chunk_preserves_tool_result_status():
     }
 
 
-def test_interface_deep_preserves_only_trusted_tool_result_reviewer_fields():
-    parse_chunk = getattr(
-        interface_deep_module.JiuWenSwarmDeepAdapter, "_parse_stream_chunk"
-    )
+@pytest.mark.parametrize("parse_chunk", [
+    interface_deep_module.JiuWenSwarmDeepAdapter._parse_stream_chunk,
+    team_helpers_module.parse_stream_chunk,
+], ids=["single", "team"])
+def test_tool_result_parsers_preserve_only_trusted_reviewer_fields(parse_chunk):
     trusted_reviewer = {
-        "decision_source": "auto_reviewer",
-        "reviewer_status": "approved",
+        "decision_source": "deterministic_policy",
+        "reviewer_status": "deterministic_allow",
+        "tool_category": "team_coordination",
+        "action_summary": "View team task",
+        "risk_level": "low",
     }
     trusted_key = {
         "version": 1,
@@ -542,7 +546,7 @@ def test_interface_deep_preserves_only_trusted_tool_result_reviewer_fields():
             payload={
                 "tool_result": {
                     "tool_call_id": "call-1",
-                    "tool_name": "bash",
+                    "tool_name": "view_task",
                     "result": "done",
                     "reviewer_metadata": trusted_reviewer,
                     "tool_invocation_key": trusted_key,
