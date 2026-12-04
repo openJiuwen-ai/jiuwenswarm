@@ -159,6 +159,7 @@ interface RawConnectorDetail extends RawConnectorSummary {
   timeout_s?: number;
   dynamic_token_url?: string;
   ssl_verify?: boolean;
+  server_tls_verify?: boolean;
 }
 
 function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
@@ -179,6 +180,7 @@ function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
     timeoutS: raw.timeout_s,
     dynamicTokenUrl: raw.dynamic_token_url,
     sslVerify: raw.ssl_verify,
+    serverTlsVerify: raw.server_tls_verify,
   };
 }
 
@@ -368,6 +370,7 @@ export const connectorApi = {
     dynamicTokenUrl?: string | null;
     /** When set (incl. null), backend updates/clears ssl_verify. Omit on standalone. */
     sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => {
     const body: Record<string, unknown> = {
       name: params.name,
@@ -382,6 +385,7 @@ export const connectorApi = {
     if ('timeoutS' in params) body.timeout_s = params.timeoutS;
     if ('dynamicTokenUrl' in params) body.dynamic_token_url = params.dynamicTokenUrl;
     if ('sslVerify' in params) body.ssl_verify = params.sslVerify;
+    if ('serverTlsVerify' in params) body.server_tls_verify = params.serverTlsVerify;
     const payload = await webRequest<RawConnectResponse>(
       'mcp.register_custom',
       body,

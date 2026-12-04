@@ -308,7 +308,7 @@ def upsert_mcp_record(
         # dynamic_token_url instead of leaving the previous value behind.
         for k in (
             "transport", "url", "headers", "command", "args", "env",
-            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
         ):
             if k not in entry:
                 continue
@@ -408,7 +408,7 @@ def record_to_mcp_entry(name: str, record: dict[str, Any]) -> dict[str, Any] | N
     entry["transport"] = transport
     for k in (
         "url", "headers", "command", "args", "env",
-        "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+        "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
     ):
         if k in record and record[k] is not None:
             entry[k] = record[k]

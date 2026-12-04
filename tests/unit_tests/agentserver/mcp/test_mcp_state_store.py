@@ -49,6 +49,16 @@ def test_upsert_then_read_roundtrip(tmp_path: Path) -> None:
         assert got["state"] == "connected"
 
 
+def test_server_tls_exception_survives_edits_and_can_be_cleared(tmp_path: Path) -> None:
+    with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        entry = _mk_entry()
+        ss.upsert_mcp_record("baidu", {**entry, "server_tls_verify": False})
+        edited = ss.upsert_mcp_record("baidu", entry)
+        assert ss.record_to_mcp_entry("baidu", edited)["server_tls_verify"] is False
+        cleared = ss.upsert_mcp_record("baidu", {**entry, "server_tls_verify": None})
+        assert "server_tls_verify" not in ss.record_to_mcp_entry("baidu", cleared)
+
+
 def test_upsert_preserves_placeholders(tmp_path: Path) -> None:
     """${VAR} must stay literal — state.json never resolves env vars.
     Token resolution happens later at McpServerConfig build via CredentialStore."""
