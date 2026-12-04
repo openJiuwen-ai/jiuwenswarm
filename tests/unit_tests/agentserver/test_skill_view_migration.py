@@ -239,8 +239,9 @@ def test_migration_never_traverses_linked_team_paths(openjiuwen_home, tmp_path, 
     sentinel.write_text("outside user content", encoding="utf-8")
     _make_directory_link(links[level], outside)
 
-    with pytest.raises(ValueError, match="linked Team migration path"):
+    with pytest.raises(ValueError, match="linked Team migration path") as exc_info:
         migrate_team_skill_views(library_dir=library, strict=True)
+    assert exc_info.value.detail_key == "teams.errors.teamMigrationLinkedPathUnsupported"
     assert migrate_team_skill_views(library_dir=library) == 0
 
     assert sentinel.read_text(encoding="utf-8") == "outside user content"
@@ -276,8 +277,9 @@ def test_migration_rejects_a_workspace_link_that_leaves_then_returns_home(openji
     _make_directory_link(workspace, outside)
     assert (workspace / "skills").resolve().is_relative_to(teams_home.resolve())
 
-    with pytest.raises(ValueError, match="linked Team migration path"):
+    with pytest.raises(ValueError, match="linked Team migration path") as exc_info:
         migrate_team_skill_views(library_dir=library, strict=True)
+    assert exc_info.value.detail_key == "teams.errors.teamMigrationLinkedPathUnsupported"
     assert migrate_team_skill_views(library_dir=library) == 0
 
     assert (physical_view / "skill-a" / "SKILL.md").is_file()
@@ -316,8 +318,9 @@ def test_migration_rejects_visibility_paths_outside_team_home(
     )
     monkeypatch.setattr(paths, "member_skill_visibility_path", lambda *_args: target)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as exc_info:
         migrate_team_skill_views(library_dir=library, strict=True)
+    assert exc_info.value.detail_key == "teams.errors.teamMigrationPathLeavesHome"
 
     assert (view / "skill-a" / "SKILL.md").is_file()
     assert outside.read_text(encoding="utf-8") == '{"authority": 100}'
@@ -355,8 +358,13 @@ def test_strict_preparation_retries_unreadable_or_corrupt_visibility_without_del
     monkeypatch.setattr(utils, "get_agent_skills_dir", lambda: library)
     preparation = bootstrap.TeamStoragePreparation()
 
-    with pytest.raises((OSError, ValueError)):
-        preparation.prepare()
+    if failure == "non-object":
+        with pytest.raises(ValueError) as exc_info:
+            preparation.prepare()
+        assert exc_info.value.detail_key == "teams.errors.teamMigrationVisibilityNotObject"
+    else:
+        with pytest.raises((OSError, ValueError)):
+            preparation.prepare()
     seed.assert_not_called()
     assert metadata.read_bytes() == damaged_bytes
     assert (view / "skill-a" / "SKILL.md").is_file()

@@ -2143,7 +2143,10 @@
       "loadTeams": "Failed to load teams",
       "partialLoad": "Some team data failed to load. Showing available data",
       "deleteTeam": "Failed to delete team: {{team}}",
-      "stopTeam": "Failed to stop team"
+      "stopTeam": "Failed to stop team",
+      "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
+      "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
+      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid."
     }
   },
   "team": {
