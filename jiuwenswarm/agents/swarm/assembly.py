@@ -62,6 +62,7 @@ from agent_gateway.common.mode_matrix import (
 )
 
 from jiuwenswarm.agents.swarm.config_specs import (
+    TEAM_APPROVAL_RAIL_TYPES,
     build_member_capability_specs,
     build_member_deep_agent_spec,
     build_reviewer_deep_agent_spec,
@@ -72,6 +73,7 @@ from jiuwenswarm.agents.swarm.context import (
 )
 from jiuwenswarm.agents.swarm.registry import register_swarm_providers
 from jiuwenswarm.common.config import get_config, get_team_code_todo_reminder_disabled
+from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
 from jiuwenswarm.common.mcp_config import (
     build_enabled_mcp_server_configs,
     preflight_mcp_server_reachable,
@@ -538,6 +540,19 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
     )
 
 
+def require_native_smart_team(spec: Any) -> None:
+    """Require native in-process members, including the final enriched roster."""
+    from openjiuwen.agent_teams.schema.team import TeamMemberSpec, TeamRole
+
+    if (
+        getattr(spec.leader, "cli_agent", None) or spec.dispatch_mode != "autonomous"
+        or spec.spawn_mode != "inprocess" or (spec.transport and spec.transport.type != "inprocess")
+        or any(type(member) is not TeamMemberSpec or member.role_type != TeamRole.TEAMMATE
+               for member in spec.predefined_members)
+    ):
+        raise ValueError("team_smart_permission_execution_shape_unsupported")
+
+
 def enrich_team_spec_for_swarm(
     spec: Any,
     *,
@@ -551,6 +566,7 @@ def enrich_team_spec_for_swarm(
     request_metadata: dict[str, Any] | None = None,
     agent_group_name: str | None = None,
     agent_group_package: LoadedAgentGroupPackage | None = None,
+    smart_permission_session: Any | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -668,6 +684,8 @@ def enrich_team_spec_for_swarm(
     if "extension_bus" in getattr(SwarmBuildContext, "__dataclass_fields__", {}):
         context_kwargs["extension_bus"] = extension_bus
     base = SwarmBuildContext(**context_kwargs)
+    if smart_permission_session is not None:
+        base.extras["swarm.team_smart_permission_session"] = smart_permission_session
     from jiuwenswarm.common.team_memory_binding import team_memory_key, uses_jiuwen_team_memory
     if uses_jiuwen_team_memory(config, mode):
         from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
@@ -701,9 +719,17 @@ def enrich_team_spec_for_swarm(
                 enable_permissions=spec.enable_permissions,
                 mcp_configs=mcp_configs,
                 disable_code_todo_reminder=disable_code_todo_reminder,
+                team_smart=smart_permission_session is not None,
             )
             member_spec = _with_project_cwd(member_spec, project_dir)
             spec.agents[role] = member_spec
+    if smart_permission_session is None and not is_auto_permission_enabled(config.get("permissions", {})):
+        # Core recovers persisted member RailSpecs but reinjects this live context.
+        # A previously Smart member must build the current ordinary approval rails.
+        base.extras["swarm.team_ordinary_approval_specs"] = {
+            role: tuple(rail for rail in member.rails if rail.type in TEAM_APPROVAL_RAIL_TYPES)
+            for role, member in spec.agents.items() if role in _MEMBER_ROLES
+        }
     if "teammate" in spec.agents:
         spec.reviewer_agent = build_reviewer_deep_agent_spec(mode, spec.agents["teammate"])
 
