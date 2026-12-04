@@ -155,6 +155,25 @@ def validate_a2ui_config_update(
     return True, {config_key: _to_bool(value)}, ""
 
 
+def refresh_a2ui_config_source(config: dict[str, Any] | None) -> None:
+    """Host-facing re-export：刷新请求级 A2UI 读源（无绑定时回退进程 yaml）。"""
+    from jiuwenswarm.server.runtime.a2ui.config import (
+        refresh_a2ui_config_source as _refresh_a2ui_config_source,
+    )
+
+    _refresh_a2ui_config_source(config)
+
+
+def publish_runtime_a2ui_config(adapter: Any) -> None:
+    """把 adapter 已 resolve 的 ``_config_base_cache`` 挂到 A2UI 请求级读源。
+
+    Agent adapter 只应经本 helper / ``integration`` 触达，避免直接 import
+    ``a2ui.config``（见 ``test_core_agent_adapter_uses_a2ui_integration_boundary``）。
+    """
+    cache = getattr(adapter, "_config_base_cache", None)
+    refresh_a2ui_config_source(cache if isinstance(cache, dict) else None)
+
+
 __all__ = [
     "apply_non_web_text_fallback_to_payload",
     "build_user_prompt_if_a2ui_event",
@@ -162,6 +181,8 @@ __all__ = [
     "get_a2ui_config_payload",
     "get_default_a2ui_config_payload",
     "is_a2ui_channel",
+    "publish_runtime_a2ui_config",
+    "refresh_a2ui_config_source",
     "TeamA2UIBlockBuffer",
     "validate_a2ui_config_update",
 ]

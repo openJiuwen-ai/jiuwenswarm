@@ -65,7 +65,10 @@ class ControlInputExecutionService:
             self.session_id = facade._session_manager.get_session_id(request.session_id)
             params = request.params if isinstance(request.params, dict) else {}
             await ports.restore_equipment(self.session_id, params)
-            facade._publish_runtime_a2ui_config(adapter)
+            # 单测 facade 可能是 SimpleNamespace，缺方法时跳过（个人版/mock 无影响）。
+            _publish = getattr(facade, "_publish_runtime_a2ui_config", None)
+            if callable(_publish):
+                _publish(adapter)
             inputs, _memory_mode, _user_turn = await facade._build_inputs_async(request)
             await facade.reconcile_session_mcp(
                 request.session_id, ports.compute_mcp_needed(params),
@@ -76,7 +79,8 @@ class ControlInputExecutionService:
                 **(adapter.moa_access_kwargs(request) if callable(getattr(adapter, "moa_access_kwargs", None)) else {}),
             )
             # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
-            facade._publish_runtime_a2ui_config(adapter)
+            if callable(_publish):
+                _publish(adapter)
             # The answered question keeps its original request id. Continuation
             # output belongs to the new envelope id and excludes resume source.
             await ports.persist_answer(request, self.session_id, params)

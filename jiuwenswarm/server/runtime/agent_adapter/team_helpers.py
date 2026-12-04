@@ -4970,7 +4970,7 @@ async def _process_team_message_stream(
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
         from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
-        from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_config_source
+        from jiuwenswarm.server.runtime.a2ui.integration import refresh_a2ui_config_source
 
         resolved_config = await resolve_agent_config(get_config(), request=request)
         team_runtime_config = resolved_config.config

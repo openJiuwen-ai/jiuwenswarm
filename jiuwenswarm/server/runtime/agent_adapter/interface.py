@@ -1982,11 +1982,11 @@ class JiuWenSwarm:
 
         rail / finalizer / client_event 经 ``get_current_a2ui_config`` 优先读其中
         的 a2ui（与企业 ``resolve_agent_config`` 一致）；无读源时回退进程 yaml。
+        经 ``a2ui.integration`` 触达，保持 agent_adapter 不直接 import ``a2ui.config``。
         """
-        from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_config_source
+        from jiuwenswarm.server.runtime.a2ui.integration import publish_runtime_a2ui_config
 
-        cache = getattr(adapter, "_config_base_cache", None)
-        refresh_a2ui_config_source(cache if isinstance(cache, dict) else None)
+        publish_runtime_a2ui_config(adapter)
 
     def set_personal_context_runtime_enabled(self, enabled: bool) -> None:
         """Store and forward the PersonalContext Host runtime switch."""

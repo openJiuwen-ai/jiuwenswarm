@@ -405,7 +405,10 @@ class StreamExecutionService:
             rid = request.request_id
             cid = request.channel_id
 
-            facade._publish_runtime_a2ui_config(adapter)
+            # 单测 facade 可能是 SimpleNamespace，缺方法时跳过（个人版/mock 无影响）。
+            _publish = getattr(facade, "_publish_runtime_a2ui_config", None)
+            if callable(_publish):
+                _publish(adapter)
             try:
                 inputs, memory_mode, user_turn = await facade._build_inputs_async(request)
             except ports.team_plan_approval_payload_error as exc:
@@ -457,7 +460,8 @@ class StreamExecutionService:
                 **reconcile_kwargs,
             )
             # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
-            facade._publish_runtime_a2ui_config(adapter)
+            if callable(_publish):
+                _publish(adapter)
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
             # 与单 Agent 使用同一落盘格式，按原问题的 params.request_id 配对。
             await ports.persist_ask_user_answer_history(request, session_id, params)
