@@ -30,6 +30,8 @@ _MAX_CONNECTIONS = 32
 _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
+_WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
 
 
 def _memory_root() -> Path:
@@ -46,6 +48,86 @@ def _collective_owner(org: str, user: str) -> tuple[str, str, str]:
     return org, "", user
 
 
+@dataclass(eq=False)
+class _WriteTicket:
+    scope: tuple[str, ...]
+    path: str
+    token: str = field(default_factory=lambda: token_urlsafe(24), repr=False)
+    completed: Future[None] = field(default_factory=Future, repr=False)
+    claimed: bool = False
+
+
+class _ScopedWrites:
+    """Coordinate admission across plugin instances and HTTP handler threads."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._active: dict[tuple[str, ...], _WriteTicket] = {}
+        self._tickets: dict[str, _WriteTicket] = {}
+
+    async def reserve(self, scope: tuple[str, ...], path: str) -> _WriteTicket:
+        while True:
+            with self._lock:
+                active = self._active.get(scope)
+                if active is None:
+                    ticket = _WriteTicket(scope, path)
+                    self._active[scope] = ticket
+                    self._tickets[ticket.token] = ticket
+                    return ticket
+            await asyncio.shield(asyncio.wrap_future(active.completed))
+
+    def claim(self, token: str, path: str) -> _WriteTicket | None:
+        with self._lock:
+            ticket = self._tickets.get(token)
+            if ticket is None or ticket.claimed or path != ticket.path:
+                return None
+            ticket.claimed = True
+            return ticket
+
+    def finish(self, ticket: _WriteTicket, *, server: bool = False) -> None:
+        with self._lock:
+            if self._active.get(ticket.scope) is not ticket or (ticket.claimed and not server):
+                return
+            del self._active[ticket.scope]
+            del self._tickets[ticket.token]
+        ticket.completed.set_result(None)
+
+
+class _ScopedWriteClient:
+    def __init__(self, client: httpx.AsyncClient, writes: _ScopedWrites) -> None:
+        self._client = client
+        self._writes = writes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def coordinates_with(self, writes: _ScopedWrites) -> bool:
+        return self._writes is writes
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        base = self._client.base_url
+        target = base.join(url)
+        if (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port):
+            return await self._client.post(url, **kwargs)
+        payload = kwargs.get("json")
+        if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
+            return await self._client.post(url, **kwargs)
+        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
+        if not isinstance(scope, dict):
+            return await self._client.post(url, **kwargs)
+        identity = tuple(str(scope.get(field) or "") for field in ("org", "space", "user", "agent", "session"))
+        ticket = await self._writes.reserve(identity, target.path)
+        try:
+            headers = httpx.Headers(kwargs.get("headers"))
+            headers[_WRITE_TICKET_HEADER] = ticket.token
+            kwargs["headers"] = headers
+            return await self._client.post(url, **kwargs)
+        finally:
+            # If the listener claimed the request, only its handler can release the write.
+            self._writes.finish(ticket)
+
+
 class _MemoryHTTPServer(ThreadingHTTPServer):
     """Bound connection handling and track workers independently of server_close."""
 
@@ -53,6 +135,7 @@ class _MemoryHTTPServer(ThreadingHTTPServer):
     block_on_close = False
 
     def __init__(self, address: tuple[str, int], handler: Any) -> None:
+        self.writes = _ScopedWrites()
         self._idle = Condition()
         self._connections: set[socket] = set()
         self._management_calls = 0
@@ -125,18 +208,33 @@ def _memory_security(key: str, org: str, user: str) -> Any:
 
 def _listener_handler(server: Any, org: str, user: str) -> Any:
     handler = server.handler_cls()
-    if server.authenticator.mode() != "trusted":
-        return handler
+    trusted = server.authenticator.mode() == "trusted"
 
     class LocalMemoryHandler(handler):
+        def do_post(self) -> None:
+            token = self.headers.get(_WRITE_TICKET_HEADER)
+            if token is None:
+                super().do_POST()
+                return
+            ticket = self.server.writes.claim(token, urlsplit(self.path).path)
+            if ticket is None:
+                self.send_error(409, "Memory write is no longer admitted")
+                return
+            try:
+                super().do_POST()
+            finally:
+                self.server.writes.finish(ticket, server=True)
+
         def parse_request(self) -> bool:
             parsed = super().parse_request()
-            if parsed and self.command == "POST":
+            if trusted and parsed and self.command == "POST":
                 for name, value in (("X-Org-Id", org), ("X-Principal-Type", "user"), ("X-Principal-Id", user)):
                     del self.headers[name]
                     self.headers[name] = value
             return parsed
 
+    # BaseHTTPRequestHandler dispatches POST to this exact attribute name.
+    setattr(LocalMemoryHandler, "do_POST", LocalMemoryHandler.do_post)
     return LocalMemoryHandler
 
 
@@ -298,6 +396,16 @@ class ManagedMemoryHttp:
 
     def owns_url(self, url: str) -> bool:
         return self.status().get("base_url") == url
+
+    def coordinate_writes(self, base_url: str, client: httpx.AsyncClient | _ScopedWriteClient) -> _ScopedWriteClient:
+        listener = self._listener
+        if listener is None or listener.url != base_url or not listener.thread.is_alive():
+            raise RuntimeError("Built-in memory HTTP listener changed during provider initialization")
+        if isinstance(client, _ScopedWriteClient):
+            if not client.coordinates_with(listener.httpd.writes):
+                raise RuntimeError("Built-in memory HTTP listener was replaced")
+            return client
+        return _ScopedWriteClient(client, listener.httpd.writes)
 
     def connection_options(self) -> dict[str, str]:
         listener = self._listener
