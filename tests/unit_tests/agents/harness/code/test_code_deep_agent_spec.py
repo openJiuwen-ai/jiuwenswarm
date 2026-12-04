@@ -96,6 +96,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
         "react": {
             "enable_task_loop": True,
             "max_iterations": 23,
+            "tool_call_timeouts": {"tools": {"free_search": 60}},
             "subagents": {"code_agent": {"enabled": True}},
         },
         "modes": {
@@ -152,6 +153,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert spec.progressive_tool.enabled is True
     assert spec.max_iterations == 23
     assert spec.completion_timeout is None
+    assert spec.tool_call_timeouts.tools == {"free_search": 60}
     assert spec.workspace.root_path == str(tmp_path)
     assert spec.sys_operation.id == sysop_card.id
     assert context.session_id == "session-1"
