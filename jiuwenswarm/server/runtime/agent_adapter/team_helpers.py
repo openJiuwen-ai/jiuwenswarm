@@ -4452,13 +4452,49 @@ def _extract_tool_record_paths(args_raw: Any, result_text: str) -> list[str]:
     return paths
 
 
+def _slim_member_tool_raw_output(value: Any) -> Any:
+    """裁剪成员工具事件落盘的 raw_output，防止大结构化 payload 撑爆 history.jsonl。
+
+    raw_output 落盘的唯一目的是让成员视图跨刷新恢复已脱敏的图片引用
+    （``image_ref`` 的 path/mime_type/bytes 等）。其余内容（read_file 正文、
+    web/MCP 长结构化结果、skill_tree 等）在 result 文本里已有 512 截断版本，
+    不需要也不应整条进 history.jsonl：
+      - image_ref 节点：完整保留（已脱敏、体积小、回放必需）；
+      - 字符串：超过 _TEAM_TOOL_RESULT_TEXT_LIMIT 的替换为 None（由 result
+        字段承载截断文本，raw_output 不再重复存大文本）；
+      - dict/list：递归裁剪；空 dict/空 list 视为无信息，折叠为 None；
+      - 其它标量（int/float/bool/None）：原样保留。
+    顶层裁剪后为 None 时调用方应省略 raw_output 字段。
+    """
+    if isinstance(value, dict):
+        if value.get("type") == "image_ref":
+            return dict(value)
+        slimmed: dict[str, Any] = {}
+        for key, item in value.items():
+            slim_item = _slim_member_tool_raw_output(item)
+            if slim_item is not None:
+                slimmed[key] = slim_item
+        return slimmed or None
+    if isinstance(value, list):
+        slimmed_items = []
+        for item in value:
+            slim_item = _slim_member_tool_raw_output(item)
+            if slim_item is not None:
+                slimmed_items.append(slim_item)
+        return slimmed_items or None
+    if isinstance(value, str):
+        return value if len(value) <= _TEAM_TOOL_RESULT_TEXT_LIMIT else None
+    return value
+
+
 def _persist_member_tool_event(
         channel_id: str | None,
         session_id: str,
         parsed: dict[str, Any],
 ) -> None:
     """成员工具事件归因落盘：teammate chat.tool_call/tool_result 按 member_name 写入
-    session 历史，供成员视图的工具活动跨刷新恢复。工具结果内容截断防膨胀。"""
+    session 历史，供成员视图的工具活动跨刷新恢复。工具结果内容截断防膨胀；
+    raw_output 仅保留已脱敏的精简结构（image_ref/短标量），大字段一律剥离。"""
     event_type = parsed.get("event_type")
     if event_type not in ("chat.tool_call", "chat.tool_result"):
         return
@@ -4501,6 +4537,13 @@ def _persist_member_tool_event(
     )
     if len(result_text) > 512:
         result_text = result_text[:512] + "…"
+    raw_output_value: Any = None
+    if event_type == "chat.tool_result" and (
+        "raw_output" in tool_payload or "raw_output" in parsed
+    ):
+        raw_output_value = _slim_member_tool_raw_output(
+            tool_payload.get("raw_output", parsed.get("raw_output"))
+        )
     timestamp = time.time()
     append_history_record(
         session_id=session_id,
@@ -4514,6 +4557,7 @@ def _persist_member_tool_event(
             "member_name": member_name,
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
+            **({"raw_output": raw_output_value} if raw_output_value is not None else {}),
             **({"tool_paths": tool_paths} if tool_paths else {}),
         },
         mode="team",

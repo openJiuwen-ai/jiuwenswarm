@@ -73,6 +73,9 @@ def _structured_tool_result_payload(result: Any) -> Any | None:
         return detailed_output
     if isinstance(result, (dict, list)):
         return result
+    data = getattr(result, "data", None)
+    if isinstance(data, (dict, list)):
+        return data
     return None
 
 
@@ -1247,17 +1250,37 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     ) -> bool:
         try:
             raw_output = _structured_tool_result_payload(result)
+            detailed_output = getattr(result, "detailed_output", None)
+            # 保持原有 success=True data={...} error=None 文本契约，仅脱敏事件副本。
+            # 原始 ToolOutput.data 仍供当轮模型读图，不能在原地替换 data_url。
+            from jiuwenswarm.server.runtime.session.session_history import (
+                _replace_image_data_urls,
+            )
+
+            model_copy = getattr(result, "model_copy", None)
+            event_result = model_copy(deep=True) if callable(model_copy) else result
+            event_raw_output = _replace_image_data_urls(raw_output)
+            if detailed_output is not None:
+                # detailed_output 只供 raw_output 补充明细，不改变既有主结果文本。
+                event_result = result
+            elif raw_output is not None and event_result is not result:
+                if isinstance(result, (dict, list)):
+                    event_result = event_raw_output
+                else:
+                    event_result.data = event_raw_output
+            elif raw_output is not None:
+                event_result = event_raw_output
             tool_result_payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
-                "result": str(result)[:60000] if result is not None else "",
+                "result": str(event_result)[:60000] if event_result is not None else "",
             }
             if raw_output is not None:
-                tool_result_payload["raw_output"] = raw_output
+                tool_result_payload["raw_output"] = event_raw_output
                 self._symphony_stream_handler.enrich_result_payload(
                     tool_call,
                     tool_result_payload,
-                    raw_output,
+                    event_raw_output,
                 )
             error_state = _infer_tool_result_error(raw_output if raw_output is not None else result)
             if error_state is not None:

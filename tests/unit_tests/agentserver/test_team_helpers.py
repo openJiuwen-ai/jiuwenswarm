@@ -7186,6 +7186,38 @@ def test_persist_member_tool_event_extracts_tool_paths(
     assert "tool_paths" not in persisted[3]["extra"]
 
 
+def test_persist_member_tool_event_preserves_dehydrated_raw_output(
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    persisted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        team_helpers, "append_history_record", lambda **kw: persisted.append(kw)
+    )
+    raw_output = {
+        "content": "Image file read: D:/images/a.jpg",
+        "multimodal": [{
+            "type": "image_ref",
+            "path": "D:/images/a.jpg",
+            "mime_type": "image/jpeg",
+        }],
+    }
+
+    team_helpers._persist_member_tool_event(
+        "web", "s1",
+        {
+            "event_type": "chat.tool_result",
+            "member_name": "member1",
+            "tool_name": "read_file",
+            "tool_call_id": "call-image",
+            "result": raw_output["content"],
+            "raw_output": raw_output,
+        },
+    )
+
+    assert persisted[0]["content"] == raw_output["content"]
+    assert persisted[0]["extra"]["raw_output"] == raw_output
+
+
 class _RecordingTeamManager(_InactiveTeamRuntimeManagerMixin):
     """记录 broadcast_event 的测试管理器（finally 段需要的 runtime 清理方法置空）。"""
 
