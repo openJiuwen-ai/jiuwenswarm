@@ -2461,7 +2461,7 @@ async def _broadcast_cold_recovered_task_freeze(
 # so the persisted value is idle by construction; anything else (members still
 # running, failure rows) must not be replayed — failure statuses are consumed
 # by the group execution layer and would misreport an active execution.
-_EXECUTION_BACKSTOP_STATUSES = frozenset({ExecutionStatus.IDLE})
+_EXECUTION_BACKSTOP_STATUSES = frozenset({ExecutionStatus.IDLE.value})
 
 
 async def _broadcast_member_execution_snapshot(
@@ -2482,15 +2482,12 @@ async def _broadcast_member_execution_snapshot(
     Only the converged idle value is replayed; anything else (members still
     running, failure rows) is not, so a stale failure value can never be
     mistaken for a fresh transition.
-    Best-effort; a failure here must not block the surrounding snapshot.
+    Best-effort; a failure here must not block the surrounding snapshot,
+    and one member's failed frame must not drop the rest of the roster.
     """
     if not team_id:
         return
     try:
-        from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
-            TeamMonitorHandler,
-        )
-
         members = await TeamMonitorHandler.get_member_list_from_db(team_id)
         if not members:
             return
@@ -2509,8 +2506,31 @@ async def _broadcast_member_execution_snapshot(
                     "new_status": execution,
                 },
             )
-            await run_history_io(_persist_team_history_event, channel_id, session_id, event)
-            await _broadcast_event(channel_id, session_id, event)
+            # The two delivery channels fail independently: a history write
+            # failure must not skip the live broadcast (the wire frame is what
+            # consumers track for convergence), and neither may drop the rest
+            # of the roster. The paused-member companion in
+            # team_session_lifecycle follows the same split.
+            try:
+                await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            except Exception:
+                logger.warning(
+                    "[TeamHelpers] member execution snapshot record failed: "
+                    "session_id=%s member_id=%s",
+                    session_id,
+                    member_id,
+                    exc_info=True,
+                )
+            try:
+                await _broadcast_event(channel_id, session_id, event)
+            except Exception:
+                logger.warning(
+                    "[TeamHelpers] member execution snapshot broadcast failed: "
+                    "session_id=%s member_id=%s",
+                    session_id,
+                    member_id,
+                    exc_info=True,
+                )
     except Exception:
         logger.warning(
             "[TeamHelpers] member execution snapshot failed: session_id=%s team_id=%s",

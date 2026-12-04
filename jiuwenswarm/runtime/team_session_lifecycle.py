@@ -325,7 +325,22 @@ class TeamSessionLifecycleAdapter:
                     member["member_id"],
                     exc_info=True,
                 )
-            await self._push_pause_event(session_id, execution_event, channel_id=channel_id)
+            # Same delivery ladder as the terminal frame below: a pause close-up
+            # can run with no host push handler (in-process consumers without a
+            # connected Gateway), and the execution companion must not be lost
+            # there — the terminal frame would then reach consumers alone and
+            # leave the member on a stale running state (issue #7297).
+            delivered = await self._push_pause_event(session_id, execution_event, channel_id=channel_id)
+            if not delivered and self._team_manager.has_waiters(session_id):
+                delivered = await self._team_manager.broadcast_event(
+                    session_id, execution_event, channel_id=channel_id,
+                )
+            if not delivered:
+                logger.warning(
+                    "Team paused member execution push not delivered: session_id=%s member_id=%s",
+                    session_id,
+                    member["member_id"],
+                )
 
     @staticmethod
     async def _push_pause_event(
