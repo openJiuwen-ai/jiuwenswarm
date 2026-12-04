@@ -14,6 +14,9 @@ import time
 import pytest
 
 from jiuwenswarm.server.ipc import stream
+from jiuwenswarm.server.ipc import flow_control
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.server.worker.diagnostics import LoopBeat, heartbeat_reply
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY, KIND_FLOW
 from jiuwenswarm.server.ipc.io_loop import on_loop
 from jiuwenswarm.server.ipc.protocol import KIND_DELIVERY_ACK, KIND_HEARTBEAT, IpcError, encode_frame
@@ -556,3 +559,141 @@ async def test_control_write_failure_is_observed_and_logged(transport, tmp_path,
         finally:
             supervisor._conn = None
             await supervisor.stop()
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_capacity_stall_retires_only_ipc_and_releases_publishers(transport, tmp_path, monkeypatch):
+    monkeypatch.setattr(flow_control, "_CREDIT_STALL_TIMEOUT", 0.25, raising=False)
+    monkeypatch.setattr(flow_control, "_CREDIT_WAIT_TIMEOUT", 2.0, raising=False)
+    monkeypatch.setattr(stream, "_PIPE_PENDING_MESSAGES", 3)
+    monkeypatch.setattr(stream, "_STREAM_PENDING_MESSAGES", 3)
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        holder = ConnHolder()
+        holder.open_session(worker)
+        bridge = WorkerGatewayBridge(holder)
+        record = bridge.events.register(AgentRequest(request_id="stream", session_id="session", is_stream=True),
+                                        "accepted")
+        record.awaiting_completion_ack = True
+        payload = {"request_id": "stream", "session_id": "session", "is_stream": True}
+        scope = bridge.events.publication_scope(payload, "accepted")
+        beat = LoopBeat()
+        front.set_heartbeat_responder(lambda frame: front.send_direct(
+            heartbeat_reply(beat.age, probe_id=frame.get("probe_id"))))
+
+        async def keep_alive():
+            while True:
+                beat.beat()
+                # Empty grants and transport traffic do not prove consumption.
+                await front.send({"kind": KIND_FLOW, "phase": "credit", "messages": 0, "bytes": 0})
+                await asyncio.sleep(0.02)
+
+        token = begin_request_dispatch("accepted")
+        tasks = []
+        try:
+            for index in range(3):
+                await bridge.send(json.dumps({**payload, "index": index}))
+            publishing = asyncio.create_task(bridge.send(json.dumps({**payload, "index": 3})))
+            waiter = asyncio.create_task(worker.send(_message(99)))
+            noise = asyncio.create_task(keep_alive())
+            tasks.extend([publishing, waiter, noise])
+            await asyncio.sleep(0.04)
+            assert bridge.publication_lock(scope).locked() and not worker._write_lock.locked()
+            pong = await worker.probe_heartbeat(0.3, correlated=True)
+            assert pong.state == "received" and pong.frame["loop_beat_age"] < 0.1
+            await asyncio.wait_for(publishing, 1.5)
+            result = await asyncio.gather(waiter, return_exceptions=True)
+            assert isinstance(result[0], ConnectionError)
+            assert worker._closed and not bridge.publication_lock(scope).locked()
+            assert record.active and record.awaiting_completion_ack
+            assert len(bridge.events._frames) == 4
+        finally:
+            end_request_dispatch(token)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            bridge.detach(holder.close_session())
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_capacity_wait_resets_on_real_consumer_progress(transport, tmp_path, monkeypatch):
+    monkeypatch.setattr(flow_control, "_CREDIT_STALL_TIMEOUT", 0.25, raising=False)
+    monkeypatch.setattr(flow_control, "_CREDIT_WAIT_TIMEOUT", 2.0, raising=False)
+    monkeypatch.setattr(stream, "_PIPE_PENDING_MESSAGES", 1)
+    monkeypatch.setattr(stream, "_STREAM_PENDING_MESSAGES", 1)
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+
+        async def publish():
+            for index in range(7):
+                await worker.send(_message(index))
+
+        sending = asyncio.create_task(publish())
+        try:
+            received = []
+            for _ in range(7):
+                await asyncio.sleep(0.07)
+                received.append((await asyncio.wait_for(front.recv(), 1))["sequence"])
+            await asyncio.wait_for(sending, 1)
+            assert received == [f"{index:06d}" for index in range(7)]
+            assert not worker._closed and front._reader_error is None
+        finally:
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_capacity_send_budget_bounds_a_starved_large_frame(transport, tmp_path, monkeypatch):
+    monkeypatch.setattr(flow_control, "_CREDIT_STALL_TIMEOUT", 0.25, raising=False)
+    monkeypatch.setattr(flow_control, "_CREDIT_WAIT_TIMEOUT", 0.45, raising=False)
+    for prefix in ("_PIPE", "_STREAM"):
+        monkeypatch.setattr(stream, prefix + "_PENDING_MESSAGES", 3)
+        monkeypatch.setattr(stream, prefix + "_PENDING_BYTES", 256)
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        for index in range(3):
+            await worker.send(_message(index))
+        large = {"kind": "wire", "body": "x" * 210}
+        assert 256 - 2 * len(encode_frame(_message(0))) < len(encode_frame(large)) <= 256
+        sending = asyncio.create_task(worker.send(large))
+
+        async def consume_small_frames():
+            while True:
+                await asyncio.sleep(0.04)
+                await front.recv()
+                await worker.send(_message(9))
+
+        consuming = asyncio.create_task(consume_small_frames())
+        try:
+            with pytest.raises(ConnectionError, match="send budget"):
+                await asyncio.wait_for(sending, 1.5)
+            assert worker._closed
+        finally:
+            sending.cancel()
+            consuming.cancel()
+            await asyncio.gather(sending, consuming, return_exceptions=True)
+
+
+@pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
+async def test_capacity_expiry_runs_while_business_loop_is_blocked(transport, tmp_path, monkeypatch):
+    monkeypatch.setattr(flow_control, "_CREDIT_STALL_TIMEOUT", 0.15, raising=False)
+    monkeypatch.setattr(stream, "_PIPE_PENDING_MESSAGES", 1)
+    monkeypatch.setattr(stream, "_STREAM_PENDING_MESSAGES", 1)
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        await worker.send(_message(0))
+        expired = threading.Event()
+        sending = asyncio.run_coroutine_threadsafe(worker.send(_message(1)), worker._loop)
+
+        def finished(future):
+            if not future.cancelled() and isinstance(future.exception(), ConnectionError):
+                expired.set()
+
+        sending.add_done_callback(finished)
+        try:
+            time.sleep(0.6)
+            assert expired.is_set(), "capacity retirement must finish before the business loop resumes"
+            assert worker._closed
+        finally:
+            sending.cancel()
+            await asyncio.gather(asyncio.wrap_future(sending), return_exceptions=True)

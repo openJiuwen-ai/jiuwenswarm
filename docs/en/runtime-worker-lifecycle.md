@@ -6,6 +6,8 @@ A resident Worker keeps Runtime loaded across Front restarts for desktop and ord
 
 Front and Worker schedule IPC heartbeats, receive credits, and delivery acknowledgements on an independent I/O loop. When both peers support receive credits, a full business handoff makes the sender wait for capacity; it does not stop the reader or its heartbeat responder. The handoff retains its 256-message / 64-MiB bounds and preserves message order. Receipt credits do not replace confirmation that a reply reached the Gateway.
 
+A capacity wait closes its current IPC connection after 180 seconds without consumer progress or after a single send reaches its 600-second capacity-wait budget. Positive credits prove consumption; heartbeats and zero-credit grants cannot extend the wait. Timing and retirement remain on the independent I/O loop. Resident Workers retain accepted replayable output for reconnection; HarmonyOS Front-attached mode keeps its existing exit-on-disconnect behavior. Gateway forwarding still fails on queue overflow and retains its 10-second forwarding timeout.
+
 Windows named pipes, ordinary POSIX Unix sockets, and HarmonyOS loopback share this isolation. Loopback starts its persistent reader after the one-use authentication exchange. Process identity checks, Worker log routing, and each platform's reconnect or exit behavior retain their existing rules. Older peers without the optional capability retain their bounded receive-overload behavior.
 
 The transport timeout remains 30 seconds, and a continuously stalled Worker business loop can still be recovered after 180 seconds. Independent Python threads cannot answer when the whole process cannot schedule them or the transport is unavailable.
