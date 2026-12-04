@@ -67,7 +67,9 @@ def build_notification(task: BackgroundTask) -> str:
         lines.append(f"<output-stderr-file>{escape(task.stderr_path)}</output-stderr-file>")
     lines.append("</task-notification>")
     read_hint = (
-        f'Use bash_output(task_id="{task.task_id}") to read the output if you need it.'
+        f'Use bash_output(task_id="{task.task_id}") to read the output if you '
+        "need it; if you no longer need it, bash_kill(task_id) to stop these "
+        "reminders."
     )
     if output_bytes is not None and output_bytes > LARGE_OUTPUT_BYTES:
         read_hint += (
