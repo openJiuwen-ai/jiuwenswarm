@@ -1484,7 +1484,8 @@ class TestCreateInstallUninstall:
         )
         pkg = extension_workspace / "plugins" / AGENT_TEMPLATES / "local" / "mine"
         manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
-        assert manifest["name"] == "N"
+        # name 是包标识（与目录名一致），显示名只写 display_name
+        assert manifest["name"] == "mine"
         assert manifest["display_name"] == {"zh": "N", "en": "N"}
         assert manifest["tags"] == [
             {"zh": "产品研发", "en": "Product Development"},
@@ -1900,6 +1901,288 @@ class TestImportLocal:
         assert entry["installed"] is False
         assert entry["source"] == "local"
 
+    def test_import_dir_uses_package_id_over_legacy_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # 旧版本把显示名写进 manifest.name；包根目录仍是原包 ID。导入按
+        # 目录名落库，避免标识漂移到显示名（显示名可能含非法路径字符）。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-legacy-2f9a")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "示例: 专家"
+        manifest["display_name"] = {"zh": "示例: 专家", "en": "Demo Expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-legacy-2f9a"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-legacy-2f9a"
+        )
+        installed_manifest = json.loads(
+            (dest / "manifest.json").read_text(encoding="utf-8")
+        )
+        # 落库后 manifest.name 与目录、市场 id 一致；显示名保持原值
+        assert installed_manifest["name"] == "expert-legacy-2f9a"
+        assert installed_manifest["display_name"] == {
+            "zh": "示例: 专家",
+            "en": "Demo Expert",
+        }
+        entry = next(
+            e
+            for e in marketplace_entries(AGENT_TEMPLATES)
+            if e["id"] == "expert-legacy-2f9a"
+        )
+        assert entry["installed"] is False
+        assert entry["source"] == "local"
+
+    def test_import_zip_uses_archive_root_id_over_legacy_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-zip-1a2b")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "示例: 专家"
+        manifest["display_name"] = {"zh": "示例: 专家", "en": "Demo Expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+        zip_path = tmp_path / "export.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            for path in src.rglob("*"):
+                if path.is_file():
+                    zf.write(path, Path(src.name) / path.relative_to(src))
+
+        result = catalog.import_agent_template({"path": str(zip_path)})
+
+        assert result == {"id": "expert-zip-1a2b"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-zip-1a2b"
+        )
+        installed_manifest = json.loads(
+            (dest / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert installed_manifest["name"] == "expert-zip-1a2b"
+        assert installed_manifest["display_name"] == {
+            "zh": "示例: 专家",
+            "en": "Demo Expert",
+        }
+
+    @pytest.mark.parametrize(
+        "display_name",
+        [
+            None,
+            "",
+            {},
+            {"zh": "", "en": ""},
+            {"zh": None},
+            {"zh": "   "},
+            {"en": " "},
+        ],
+        ids=[
+            "missing",
+            "empty-string",
+            "empty-dict",
+            "blank-both",
+            "null-zh",
+            "blank-zh",
+            "blank-en",
+        ],
+    )
+    def test_import_preserves_legacy_name_as_display_name_when_unusable(
+        self, extension_workspace: Path, tmp_path: Path, display_name: object
+    ) -> None:
+        # 旧包没有可用 display_name 时，manifest.name 是唯一可读标签；
+        # 同步包 ID 后把它保留为显示名，避免界面退化为内部目录名。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-label-3c4d")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "旧显示名"
+        if display_name is None:
+            manifest.pop("display_name", None)
+        else:
+            manifest["display_name"] = display_name
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-label-3c4d"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-label-3c4d"
+            / "manifest.json"
+        )
+        installed_manifest = json.loads(dest.read_text(encoding="utf-8"))
+        assert installed_manifest["name"] == "expert-label-3c4d"
+        assert installed_manifest["display_name"] == {
+            "zh": "旧显示名",
+            "en": "旧显示名",
+        }
+
+    def test_import_keeps_partially_usable_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # 任一语言有可用文本时保持原显示名，不被旧 name 覆盖。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-label-5e6f")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "旧显示名"
+        manifest["display_name"] = {"zh": "", "en": "Demo Expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-label-5e6f"}
+        dest = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-label-5e6f"
+            / "manifest.json"
+        )
+        installed_manifest = json.loads(dest.read_text(encoding="utf-8"))
+        assert installed_manifest["name"] == "expert-label-5e6f"
+        assert installed_manifest["display_name"] == {
+            "zh": "",
+            "en": "Demo Expert",
+        }
+
+    @pytest.mark.parametrize("manifest_name", ["", None, 3], ids=["empty", "null", "number"])
+    def test_import_rejects_unusable_manifest_name_even_with_directory_id(
+        self, extension_workspace: Path, tmp_path: Path, manifest_name: object
+    ) -> None:
+        # 目录名可作为落库 ID 时，manifest.name 仍须是非空字符串；
+        # 其余路径形态由后续改写消除，不再作为拒绝条件。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-safe")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = manifest_name
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        with pytest.raises(ValueError):
+            catalog.import_agent_template({"path": str(src)})
+
+        local_root = extension_workspace / "plugins" / AGENT_TEMPLATES / "local"
+        assert not (local_root / "expert-safe").exists()
+        assert marketplace_entries(AGENT_TEMPLATES) == []
+
+    @pytest.mark.parametrize(
+        "legacy_name", ["前端/后端 专家", ".NET 专家", ".."]
+    )
+    def test_import_accepts_legacy_display_name_with_path_characters(
+        self, extension_workspace: Path, tmp_path: Path, legacy_name: str
+    ) -> None:
+        # 旧包 name 存的是显示名，斜杠、点开头等字符合法但不可作目录名；
+        # 有合法包根目录时按目录名落库并改写 name，不应被旧标签卡住。
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "expert-legacy-7a8b")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = legacy_name
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "expert-legacy-7a8b"}
+        installed_manifest = json.loads(
+            (
+                extension_workspace
+                / "plugins"
+                / AGENT_TEMPLATES
+                / "local"
+                / "expert-legacy-7a8b"
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert installed_manifest["name"] == "expert-legacy-7a8b"
+        assert installed_manifest["display_name"] == {
+            "zh": legacy_name,
+            "en": legacy_name,
+        }
+
+    def test_import_flat_zip_falls_back_to_manifest_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # 无包根目录的扁平压缩包没有可用目录名，仍按 manifest.name 落库。
+        zip_path = tmp_path / "flat.zip"
+        manifest = {
+            "package_type": "agent_template",
+            "name": "flat-expert",
+            "description": "Imported expert package.",
+            "persona": {"dir": "./persona"},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("README.md", "Flat package.")
+            zf.writestr("persona/flat-expert.md", "# Persona")
+
+        result = catalog.import_agent_template({"path": str(zip_path)})
+
+        assert result == {"id": "flat-expert"}
+        dest = (
+            extension_workspace / "plugins" / AGENT_TEMPLATES / "local" / "flat-expert"
+        )
+        assert (dest / "manifest.json").is_file()
+
+    def test_create_export_import_roundtrip_keeps_package_id(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        catalog.create_agent_template(
+            {
+                "id": "expert-7c31",
+                "name": "示例专家",
+                "description": "D",
+                "persona": "P",
+                "skills": [],
+            }
+        )
+        pkg = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-7c31"
+        )
+        manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["name"] == "expert-7c31"
+        assert manifest["display_name"] == {"zh": "示例专家", "en": "示例专家"}
+
+        # 模拟导出：zip 根目录为包 ID，导入时不得退化为显示名
+        exported = tmp_path / "expert-7c31"
+        shutil.copytree(pkg, exported)
+        (exported / "README.md").write_text("# 示例专家\n", encoding="utf-8")
+        catalog.delete_agent_template({"id": "expert-7c31"})
+
+        result = catalog.import_agent_template({"path": str(exported)})
+
+        assert result == {"id": "expert-7c31"}
+        imported = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "expert-7c31"
+        )
+        assert (imported / "manifest.json").is_file()
+        card = catalog.show_agent_template("expert-7c31")
+        assert card is not None
+        assert card["displayName"] == {"zh": "示例专家", "en": "示例专家"}
+
     @pytest.mark.parametrize("kind", _KINDS)
     def test_import_rejects_existing_id(
         self, extension_workspace: Path, tmp_path: Path, kind: str
@@ -2180,9 +2463,10 @@ class TestAgentTemplateNameUniqueness:
     def test_import_rejects_exported_copy_of_created_package(
         self, extension_workspace: Path, tmp_path: Path
     ) -> None:
-        # Created packages live under a uuid-suffixed directory id while the
-        # exported copy imports under its clean manifest name, so only the
-        # display-name check can catch the duplicate.
+        # Created packages live under a uuid-suffixed directory id. A copy
+        # exported by an older version carries the display name in ``name``
+        # and a different root directory, so only the display-name check can
+        # catch the duplicate.
         seed_package(
             extension_workspace,
             AGENT_TEMPLATES,
@@ -2193,13 +2477,19 @@ class TestAgentTemplateNameUniqueness:
                 "persona": {"dir": "./persona"},
             },
         )
-        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "demo-expert")
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "demo-expert-copy")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["name"] = "demo-expert"
+        manifest["display_name"] = {"zh": "demo-expert", "en": "demo-expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
 
         with pytest.raises(ValueError, match="already exists in local: demo-expert"):
             catalog.import_agent_template({"path": str(src)})
 
         local_root = extension_workspace / "plugins" / AGENT_TEMPLATES / "local"
-        assert not (local_root / "demo-expert").exists()
+        assert not (local_root / "demo-expert-copy").exists()
         assert (local_root / "demo-expert-9f1c2ab4" / "manifest.json").is_file()
         assert marketplace_entries(AGENT_TEMPLATES) == []
 
@@ -2334,7 +2624,8 @@ class TestAgentTemplateNameUniqueness:
                 / "manifest.json"
             ).read_text(encoding="utf-8")
         )
-        assert manifest["name"] == "Demo-Expert"
+        assert manifest["name"] == "demo-expert"
+        assert manifest["display_name"] == {"zh": "Demo-Expert", "en": "Demo-Expert"}
         assert manifest["description"] == "D2"
 
     def test_update_allows_unchanged_name_despite_legacy_duplicate(
@@ -2709,7 +3000,8 @@ class TestUpdateAndDeleteAgentTemplate:
             }
         )
         manifest = self._manifest(extension_workspace, "mine")
-        assert manifest["name"] == "New Name"
+        # 包标识保持目录名不变，改名只更新显示名
+        assert manifest["name"] == "mine"
         assert manifest["description"] == "New description"
         assert manifest["display_name"] == {"zh": "New Name", "en": "New Name"}
         persona = (
