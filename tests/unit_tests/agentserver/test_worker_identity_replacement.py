@@ -54,6 +54,10 @@ async def test_incomplete_shutdown_requires_released_lifetime_lease(monkeypatch,
                                           deadline=time.monotonic() + 1)
         if lease_held:
             assert not isinstance(caught.value, lifecycle.WorkerShutdownIncomplete)
+            # The held lease must not hide why the Worker shutdown was incomplete.
+            assert {
+                "forced": "forced to exit", "incomplete": "save failed", "missing_ack": "without a shutdown acknowledgement",
+            }[failure] in str(caught.value)
         assert wait_exit.await_count == (2 if failure == "forced" else 1)
         assert process.kill.call_count == (1 if failure == "forced" else 0)
     finally:
