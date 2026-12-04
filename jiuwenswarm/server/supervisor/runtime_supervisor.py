@@ -32,6 +32,7 @@ from jiuwenswarm.server.ipc.client import (
     try_connect,
 )
 from jiuwenswarm.server.ipc.protocol import (
+    IpcError,
     KIND_GATEWAY_ATTACH,
     KIND_DELIVERY_ACK,
     KIND_GATEWAY_DETACH,
@@ -40,6 +41,8 @@ from jiuwenswarm.server.ipc.protocol import (
     KIND_READINESS,
     KIND_REQUEST,
     KIND_REQUEST_DONE,
+    KIND_REQUEST_DONE_ACK,
+    KIND_STREAM_RETENTION,
     KIND_SHUTDOWN,
     KIND_SHUTDOWN_DONE,
     KIND_SUBSCRIBE,
@@ -220,6 +223,7 @@ class RuntimeSupervisor:
         self._streams: dict[str, _InflightStream] = {}
         self._stream_queries: dict[str, str] = {}
         self._retired_streams: OrderedDict[str, None] = OrderedDict()
+        self._completion_acks: dict[str, str] = {}
         self._routes: dict[str, tuple[Any, asyncio.Lock]] = {}
         self._queries: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._snapshot_send_task: asyncio.Task[None] | None = None
@@ -1359,6 +1363,19 @@ class RuntimeSupervisor:
         self._worker_create_time = validated_created
         instance = hello.get("instance")
         self._worker_instance = instance if isinstance(instance, str) and instance else None
+        from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
+
+        try:
+            if hello.get("ipc_flow_control") == FLOW_CAPABILITY:
+                await asyncio.wait_for(conn.enable_flow_control(), timeout=10.0)
+        except BaseException:
+            # A rejected handshake must release its transport before retrying.
+            # Keep the validated process identity for attached-worker retirement.
+            if self._conn is conn:
+                self._conn = None
+                self._validated_conn = None
+            await self._close_failed_connection(conn)
+            raise
         self._validated_conn = conn
         self._registry.upsert(
             WorkerSlot(
@@ -1386,9 +1403,16 @@ class RuntimeSupervisor:
                 attributes=self._worker_attrs(),
             )
         self._start_side_tasks()
+        retained = {dispatch_id for dispatch_id, stream in self._streams.items()
+                    if stream.worker is not None and stream.worker[0] == self._worker_instance
+                    and dispatch_id in self._pending and not self._pending[dispatch_id].done()}
+        retained.update(dispatch_id for dispatch_id, instance in self._completion_acks.items()
+                        if instance == self._worker_instance)
+        await conn.send({"kind": KIND_STREAM_RETENTION, "generation": self._peer_generation,
+                         "worker_instance": self._worker_instance, "dispatch_ids": sorted(retained)})
         if self._gateway_ws is not None:
             await conn.send({"kind": KIND_GATEWAY_ATTACH})
-        if self._streams:
+        if self._streams or self._completion_acks:
             # Start consuming before subscription writes/replay can fill the
             # bounded receive queue. This sender belongs to this connection.
             self._side_tasks.append(asyncio.create_task(
@@ -1445,6 +1469,11 @@ class RuntimeSupervisor:
         # IPC serializes writes. Any failed subscription retires the transport
         # so every preserved stream is retried, including uncertain writes.
         self._stream_queries.clear()
+        for dispatch_id, instance in list(self._completion_acks.items()):
+            if instance != self._worker_instance:
+                self._completion_acks.pop(dispatch_id, None)
+            else:
+                await self._ack_completion(conn, dispatch_id, instance)
         worker = self._stream_worker_identity()
         for dispatch_id, stream in list(self._streams.items()):
             pending = self._pending.get(dispatch_id)
@@ -1586,7 +1615,7 @@ class RuntimeSupervisor:
                     )
                     return
                 if message.get("kind") == KIND_REQUEST_DONE:
-                    self._finish_request(message)
+                    await self._complete_request(message)
                 elif route is not None and self._route_is_current(message, route):
                     await self._forward_wire(message, route=route)
                 else:
@@ -1756,10 +1785,17 @@ class RuntimeSupervisor:
                 )
                 return
             if self._forward_queue is None:
-                self._finish_request(message)
+                await self._complete_request(message)
             else:
                 route_key = str(message.get("dispatch_id") or message.get("request_id") or "")
                 self._queue_forward(message, self._routes.get(route_key))
+            return
+        if kind == KIND_REQUEST_DONE_ACK:
+            dispatch_id = str(message.get("dispatch_id") or "")
+            if (self._accepts_peer_generation(message) and message.get("acknowledged") is True
+                    and message.get("worker_instance") == self._worker_instance
+                    and self._completion_acks.get(dispatch_id) == self._worker_instance):
+                self._completion_acks.pop(dispatch_id, None)
             return
         if kind == KIND_SNAPSHOT:
             if not self._accepts_peer_generation(message):
@@ -1932,6 +1968,26 @@ class RuntimeSupervisor:
                 message.get("wire_id"), message.get("dispatch_id"), delivered,
             )
 
+    async def _complete_request(self, message: dict[str, Any]) -> None:
+        self._finish_request(message)
+        dispatch_id = str(message.get("dispatch_id") or "")
+        instance = message.get("worker_instance")
+        if (not message.get("completion_ack_required") or not dispatch_id
+                or not instance or instance != self._worker_instance):
+            return
+        # A receipt permits journal reclamation only after preceding wire frames
+        # and request.done have been consumed. Lost receipts survive a detach.
+        self._completion_acks[dispatch_id] = instance
+        if self._conn is not None:
+            await self._ack_completion(self._conn, dispatch_id, instance)
+
+    async def _ack_completion(self, conn: IpcConnection, dispatch_id: str, instance: str) -> None:
+        try:
+            await conn.send({"kind": KIND_REQUEST_DONE_ACK, "dispatch_id": dispatch_id,
+                             "generation": self._peer_generation, "worker_instance": instance})
+        except (OSError, RuntimeError):
+            logger.info("[Supervisor] stream completion receipt retained after IPC detach")
+
     def _accepts_peer_generation(self, message: dict[str, Any]) -> bool:
         raw = message.get("generation")
         return isinstance(raw, int) and raw == self._peer_generation
@@ -1939,10 +1995,13 @@ class RuntimeSupervisor:
     def _note_worker_beat(self, message: dict[str, Any], *, received_at: float | None = None) -> None:
         """Track when the Worker's event loop last provably ran.
 
-        Every frame is loop-produced except the off-loop heartbeat pong, which
-        reports its own stall age instead. A missing field (legacy Worker)
+        Completion receipts come from the I/O loop and prove only transport
+        liveness. Heartbeat pongs report the business loop's own stall age.
+        A missing field (legacy Worker)
         counts as a fresh beat, keeping old Workers outside stall detection.
         """
+        if message.get("kind") == KIND_REQUEST_DONE_ACK:
+            return
         observed_at = time.monotonic() if received_at is None else received_at
         if observed_at < self._worker_beat_received_at:
             return
@@ -2419,6 +2478,15 @@ class RuntimeSupervisor:
             )
 
     async def _heartbeat(self, generation: int) -> None:
+        connection = self._conn
+        if connection is not None and hasattr(connection, "send_heartbeats"):
+            try:
+                await connection.send_heartbeats(_HEARTBEAT_INTERVAL)
+            except (OSError, RuntimeError, IpcError) as exc:
+                if (not self._stopping and not self._closing and not self._terminating
+                        and generation == self._generation):
+                    logger.warning("[Supervisor] IPC heartbeat sender stopped: %s: %s", type(exc).__name__, exc)
+            return
         while not self._stopping and generation == self._generation:
             await asyncio.sleep(_HEARTBEAT_INTERVAL)
             conn = self._conn
@@ -2439,6 +2507,12 @@ class RuntimeSupervisor:
             if generation != self._generation:
                 return
             now = time.monotonic()
+            conn = self._conn
+            if conn is not None and hasattr(conn, "liveness_snapshot"):
+                received_at, beat = conn.liveness_snapshot()
+                self._last_rx = max(self._last_rx, received_at)
+                if beat is not None:
+                    self._note_worker_beat(beat[0], received_at=beat[1])
             if self._event_loop_lag >= _WATCHDOG_INTERVAL:
                 last_local_stall = now
                 # Dispatch may run immediately after resume, ahead of this timer.

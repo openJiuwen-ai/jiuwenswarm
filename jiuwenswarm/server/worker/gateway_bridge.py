@@ -7,8 +7,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
+from collections import deque
 from contextvars import ContextVar
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -22,7 +24,21 @@ from jiuwenswarm.server.worker.event_store import WorkerEventStore
 
 logger = logging.getLogger(__name__)
 
-_DELIVERED: ContextVar[list[bool] | None] = ContextVar("runtime_ipc_delivered", default=None)
+
+class DeliveryFlag:
+    """One bounded, thread-safe receipt shared with the business request."""
+
+    def __init__(self) -> None:
+        self._received = threading.Event()
+
+    def mark(self) -> None:
+        self._received.set()
+
+    def __bool__(self) -> bool:
+        return self._received.is_set()
+
+
+_DELIVERED: ContextVar[DeliveryFlag | None] = ContextVar("runtime_ipc_delivered", default=None)
 _REQUEST_GENERATION: ContextVar[int | None] = ContextVar("runtime_ipc_generation", default=None)
 _DISPATCH_ID: ContextVar[str] = ContextVar("runtime_dispatch_id", default="")
 # The Front allows ten seconds for Gateway forwarding. Leave time for its
@@ -73,7 +89,15 @@ class WorkerGatewayBridge:
         self.remote_address = ("runtime-worker", 0)
         self.events = WorkerEventStore()
         self._publication_locks: WeakValueDictionary[tuple[str, ...], asyncio.Lock] = WeakValueDictionary()
-        self._acks: dict[str, tuple[asyncio.Future[bool] | None, list[bool] | None, int]] = {}
+        self._acks: dict[str, tuple[asyncio.Future[bool] | None, DeliveryFlag | None, int]] = {}
+        self._ack_lock = threading.Lock()
+        self._ack_diagnostics: deque[tuple[int, str, tuple[Any, ...]]] = deque(maxlen=128)
+        self._ack_diagnostics_dropped = 0
+        self._ack_diagnostics_scheduled = False
+        try:
+            self._diagnostic_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._diagnostic_loop = None
 
     @property
     def holder(self) -> ConnHolder:
@@ -88,6 +112,8 @@ class WorkerGatewayBridge:
         return lock
 
     async def send(self, message: str | bytes) -> None:
+        if self._diagnostic_loop is None or self._diagnostic_loop.is_closed():
+            self._diagnostic_loop = asyncio.get_running_loop()
         if isinstance(message, bytes):
             message = message.decode("utf-8")
         payload = json.loads(message)
@@ -134,14 +160,21 @@ class WorkerGatewayBridge:
                     log("[Worker] wire_retained reason=no_ipc request_id=%s dispatch_id=%s sequence=%s generation=%s",
                         request_id, dispatch_id, frame.get("sequence"), generation)
                     return
-                self._acks[wire_id] = (future, _DELIVERED.get(), generation)
-                while len(self._acks) > 4096:
-                    discard = next((key for key, value in self._acks.items() if value[0] is None), None)
-                    if discard is None:
-                        break
+                set_handler = getattr(conn, "set_delivery_ack_handler", None)
+                if set_handler is not None:
+                    set_handler(self.acknowledge)
+                evicted = []
+                with self._ack_lock:
+                    self._acks[wire_id] = (future, _DELIVERED.get(), generation)
+                    while len(self._acks) > 4096:
+                        discard = next((key for key, value in self._acks.items() if value[0] is None), None)
+                        if discard is None:
+                            break
+                        evicted.append((discard, self._acks[discard][2], len(self._acks)))
+                        del self._acks[discard]
+                for discarded, owner, pending_count in evicted:
                     logger.warning("[Worker] delivery_ack_tracking_evicted wire_id=%s generation=%s pending_count=%s",
-                                   discard, self._acks[discard][2], len(self._acks))
-                    del self._acks[discard]
+                                   discarded, owner, pending_count)
                 await conn.send({**frame, "kind": KIND_WIRE, "wire_id": wire_id,
                                  "generation": generation, "requires_ack": critical})
                 if critical or payload.get("is_complete") is True:
@@ -160,38 +193,90 @@ class WorkerGatewayBridge:
             logger.info("[Worker] stream retained for Gateway reattachment")
         finally:
             if critical:
-                self._acks.pop(wire_id, None)
+                with self._ack_lock:
+                    self._acks.pop(wire_id, None)
 
     def acknowledge(self, message: dict[str, Any]) -> None:
-        wire_id = str(message.get("wire_id") or "")
-        pending = self._acks.get(wire_id)
-        if pending is None or message.get("generation") != pending[2]:
-            logger.debug("[Worker] delivery_ack_ignored wire_id=%s generation=%s reason=%s",
-                         wire_id, message.get("generation"), "unknown_wire" if pending is None else "stale_generation")
+        wire_id = message.get("wire_id")
+        if not isinstance(wire_id, str) or len(wire_id) > 128 or type(message.get("generation")) is not int:
             return
-        self._acks.pop(wire_id, None)
-        future, flag, _ = pending
-        delivered = message.get("delivered") is True
+        with self._ack_lock:
+            pending = self._acks.get(wire_id)
+            if pending is None or message.get("generation") != pending[2]:
+                reason = "unknown_wire" if pending is None else "stale_generation"
+                pending = None
+            else:
+                self._acks.pop(wire_id, None)
+                future, flag, _ = pending
+                delivered = message.get("delivered") is True
+                if delivered and flag is not None:
+                    flag.mark()
+        if pending is None:
+            self._queue_ack_diagnostic(logging.DEBUG,
+                "[Worker] delivery_ack_ignored wire_id=%s generation=%s reason=%s",
+                (wire_id, message.get("generation"), reason))
+            return
         if future is not None or not delivered:
-            log = logger.info if delivered else logger.warning
-            log("[Worker] delivery_ack_received wire_id=%s generation=%s delivered=%s requires_ack=%s",
-                wire_id, message.get("generation"), delivered, future is not None)
-        if delivered and flag is not None:
-            flag.append(True)
-        if future is not None and not future.done():
-            future.set_result(delivered)
+            self._queue_ack_diagnostic(logging.INFO if delivered else logging.WARNING,
+                "[Worker] delivery_ack_received wire_id=%s generation=%s delivered=%s requires_ack=%s",
+                (wire_id, message.get("generation"), delivered, future is not None))
+        self._complete_ack(future, delivered)
+
+    def _queue_ack_diagnostic(self, level: int, message: str, args: tuple[Any, ...]) -> None:
+        loop = self._diagnostic_loop
+        if loop is None or loop.is_closed():
+            return
+        with self._ack_lock:
+            if len(self._ack_diagnostics) == self._ack_diagnostics.maxlen:
+                self._ack_diagnostics_dropped += 1
+            self._ack_diagnostics.append((level, message, args))
+            if self._ack_diagnostics_scheduled:
+                return
+            self._ack_diagnostics_scheduled = True
+        try:
+            loop.call_soon_threadsafe(self._flush_ack_diagnostics)
+        except RuntimeError:
+            with self._ack_lock:
+                self._ack_diagnostics.clear()
+                self._ack_diagnostics_scheduled = False
+
+    def _flush_ack_diagnostics(self) -> None:
+        # Never invoke logging handlers on the I/O thread or under the ACK lock.
+        with self._ack_lock:
+            notes = list(self._ack_diagnostics)
+            self._ack_diagnostics.clear()
+            dropped = self._ack_diagnostics_dropped
+            self._ack_diagnostics_dropped = 0
+            self._ack_diagnostics_scheduled = False
+        for level, message, args in notes:
+            logger.log(level, message, *args)
+        if dropped:
+            logger.warning("[Worker] delivery_ack_diagnostics_dropped count=%s", dropped)
+
+    @staticmethod
+    def _complete_ack(future: asyncio.Future[bool] | None, delivered: bool) -> None:
+        if future is None:
+            return
+
+        def complete() -> None:
+            if not future.done():
+                future.set_result(delivered)
+
+        # Noncritical streaming receipts are fully consumed on the I/O thread.
+        # Only a critical reply schedules completion on its Future's owner loop.
+        try:
+            future.get_loop().call_soon_threadsafe(complete)
+        except RuntimeError:
+            return
 
     def detach(self, generation: int) -> None:
-        detached = 0
-        for wire_id, (future, _flag, owner) in list(self._acks.items()):
-            if owner != generation:
-                continue
-            self._acks.pop(wire_id, None)
-            detached += 1
-            if future is not None and not future.done():
-                future.set_result(False)
-        if detached:
-            logger.info("[Worker] delivery_waiters_detached generation=%s count=%s", generation, detached)
+        with self._ack_lock:
+            pending = [wire_id for wire_id, (_future, _flag, owner) in self._acks.items() if owner == generation]
+            futures = [self._acks.pop(wire_id)[0] for wire_id in pending]
+        for future in futures:
+            self._complete_ack(future, False)
+        if pending:
+            logger.info("[Worker] delivery_waiters_detached generation=%s count=%s", generation, len(pending))
 
     async def replay(self, frames: list[dict[str, Any]], generation: int,
                      include: Callable[[dict[str, Any]], bool] | None = None) -> None:
@@ -262,7 +347,7 @@ class WorkerGatewayBridge:
 
 
 def begin_delivery_tracking() -> Any:
-    box: list[bool] = []
+    box = DeliveryFlag()
     return _DELIVERED.set(box), box
 
 

@@ -62,6 +62,9 @@ class DispatchRecord:
     terminal: dict[str, Any] | None = None
     delivery_generation: int | None = None
     completion: dict[str, Any] | None = None
+    # A returned stream can still have a Front waiting for its terminal frame.
+    awaiting_completion_ack: bool = False
+    admitted_generation: int | None = None
     expired_sequence: int = 0
 
     @property
@@ -149,7 +152,8 @@ class WorkerEventStore:
             del self._active[key]
         while len(self.records) > 512:
             removable = next((key for key, value in self.records.items()
-                              if not value.active and not value.is_processing and not value.interactions), None)
+                              if not value.active and not value.is_processing and not value.interactions
+                              and not value.awaiting_completion_ack), None)
             if removable is None:
                 break
             del self.records[removable]
