@@ -280,6 +280,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 ).strip(),
                 model_name=str(params.get("model_name") or "").strip(),
                 model_selection=params.get("model_selection"),
+                model_mode=params.get("model_mode"),
                 moa_enabled=params.get("moa_enabled"),
                 cron_id=str(params.get("cron_id") or "").strip(),
                 client_app=str(params.get("client_app") or "").strip(),
