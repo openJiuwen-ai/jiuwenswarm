@@ -93,6 +93,7 @@ _FORWARD_QUEUE_SIZE = 256
 _FORWARD_TIMEOUT = 10.0
 _MODELS_READY_RETRY_INITIAL = 1.0
 _FORWARD_DRAIN_TIMEOUT = 1.0
+_COMPLETION_ACK_RETRY_INTERVAL = 1.0
 # Transport stays alive (pongs flow) but the Worker's business loop has not
 # run: warn once it outlasts a heartbeat window, replace the Worker only when
 # the stall is sustained.
@@ -225,6 +226,8 @@ class RuntimeSupervisor:
         self._stream_queries: dict[str, str] = {}
         self._retired_streams: OrderedDict[str, None] = OrderedDict()
         self._completion_acks: dict[str, str] = {}
+        self._completion_ack_task: asyncio.Task[None] | None = None
+        self._completion_ack_wakeup = asyncio.Event()
         self._routes: dict[str, tuple[Any, asyncio.Lock]] = {}
         self._queries: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._snapshot_send_task: asyncio.Task[None] | None = None
@@ -1708,11 +1711,21 @@ class RuntimeSupervisor:
                     self._peer_generation,
                 )
                 return
-            if self._forward_queue is None:
+            dispatch_id = str(message.get("dispatch_id") or "")
+            pending = self._pending.get(dispatch_id)
+            if (message.get("completion_ack_required") is True and dispatch_id
+                    and (pending is None or pending.done())):
+                # This request has already terminated at the Front. Its journal
+                # release must not wait behind unrelated Gateway output.
+                self._queue_completion_release(message)
+            elif self._forward_queue is None:
                 await self._complete_request(message)
             else:
                 route_key = str(message.get("dispatch_id") or message.get("request_id") or "")
-                self._queue_forward(message, self._routes.get(route_key))
+                if not self._queue_forward(message, self._routes.get(route_key)):
+                    # Queue overflow has terminally failed the request. Sending
+                    # here would couple the receive pump to IPC send capacity.
+                    self._queue_completion_release(message)
             return
         if kind == KIND_REQUEST_DONE_ACK:
             dispatch_id = str(message.get("dispatch_id") or "")
@@ -1844,16 +1857,63 @@ class RuntimeSupervisor:
 
     async def _complete_request(self, message: dict[str, Any]) -> None:
         self._finish_request(message)
-        dispatch_id = str(message.get("dispatch_id") or "")
-        instance = message.get("worker_instance")
-        if (not message.get("completion_ack_required") or not dispatch_id
-                or not instance or instance != self._worker_instance):
+        if not self._remember_completion_ack(message):
             return
-        # A receipt permits journal reclamation only after preceding wire frames
-        # and request.done have been consumed. Lost receipts survive a detach.
-        self._completion_acks[dispatch_id] = instance
+        dispatch_id = message["dispatch_id"]
+        instance = message["worker_instance"]
         if self._conn is not None:
             await self._ack_completion(self._conn, dispatch_id, instance)
+
+    def _remember_completion_ack(self, message: dict[str, Any]) -> bool:
+        dispatch_id = message.get("dispatch_id")
+        instance = message.get("worker_instance")
+        if (message.get("completion_ack_required") is not True
+                or not isinstance(dispatch_id, str) or not dispatch_id
+                or not isinstance(instance, str) or not instance or instance != self._worker_instance
+                or not self._accepts_peer_generation(message)):
+            return False
+        # A receipt permits journal reclamation only after preceding wire frames
+        # have been consumed or their request has terminally failed at the Front.
+        self._completion_acks[dispatch_id] = instance
+        self._completion_ack_wakeup.set()
+        return True
+
+    def _queue_completion_release(self, message: dict[str, Any]) -> None:
+        if self._remember_completion_ack(message):
+            self._start_completion_ack_sender()
+
+    def _start_completion_ack_sender(self) -> None:
+        conn = self._conn
+        if conn is None or self._stopping or self._closing:
+            return
+        if self._completion_ack_task is None or self._completion_ack_task.done():
+            self._completion_ack_task = asyncio.create_task(
+                self._send_completion_acks(conn, self._generation), name="runtime-completion-acks",
+            )
+            self._side_tasks.append(self._completion_ack_task)
+
+    async def _send_completion_acks(self, conn: IpcConnection, generation: int) -> None:
+        # One coalesced sender per connection, independent of both the Gateway
+        # writer and receive pump. Duplicate receipts are idempotent at the Worker.
+        while not self._stopping and self._conn is conn and self._generation == generation:
+            self._completion_ack_wakeup.clear()
+            for dispatch_id, instance in list(self._completion_acks.items()):
+                if self._conn is not conn or self._generation != generation:
+                    return
+                if self._completion_acks.get(dispatch_id) != instance:
+                    continue
+                if instance != self._worker_instance:
+                    self._completion_acks.pop(dispatch_id, None)
+                    continue
+                await self._ack_completion(conn, dispatch_id, instance)
+            if self._completion_acks:
+                try:
+                    await asyncio.wait_for(self._completion_ack_wakeup.wait(),
+                                           timeout=_COMPLETION_ACK_RETRY_INTERVAL)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await self._completion_ack_wakeup.wait()
 
     async def _ack_completion(self, conn: IpcConnection, dispatch_id: str, instance: str) -> None:
         try:
@@ -1864,7 +1924,7 @@ class RuntimeSupervisor:
 
     def _accepts_peer_generation(self, message: dict[str, Any]) -> bool:
         raw = message.get("generation")
-        return isinstance(raw, int) and raw == self._peer_generation
+        return type(raw) is int and raw == self._peer_generation
 
     def _note_worker_beat(self, message: dict[str, Any], *, received_at: float | None = None) -> None:
         """Track when the Worker's event loop last provably ran.
@@ -2318,10 +2378,13 @@ class RuntimeSupervisor:
                 asyncio.create_task(self._watch_process(generation), name="runtime-process-watch"),
             ]
         )
+        if self._completion_acks:
+            self._start_completion_ack_sender()
 
     async def _cancel_side_tasks(self, *, timeout: float | None = None) -> None:
         tasks = self._side_tasks
         self._side_tasks = []
+        self._completion_ack_task = None
         for task in tasks:
             task.cancel()
         if not tasks:

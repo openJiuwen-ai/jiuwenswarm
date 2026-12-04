@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -71,6 +72,115 @@ def _front(conn):
     supervisor._peer_generation = supervisor._generation = 1
     supervisor._registry.upsert(WorkerSlot(worker_id="primary", pid=os.getpid(), socket_path="test", ready=True))
     return supervisor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["tcp", "resident"])
+async def test_failed_completions_release_retention_without_ipc_reconnect(transport, tmp_path, monkeypatch):
+    """Production IPC/dispatch with a controlled Runtime and default queue limits."""
+    from tests.unit_tests.agentserver.test_ipc_control_isolation import _negotiate, _reply
+    from tests.unit_tests.agentserver.test_stream_heartbeat import _pair
+    from jiuwenswarm.server.worker.service import _read_session
+
+    monkeypatch.setattr(supervisor_module, "_FORWARD_TIMEOUT", 120.)
+    assert supervisor_module._FORWARD_QUEUE_SIZE == 256
+    executed = []
+    blocked, release = asyncio.Event(), asyncio.Event()
+
+    class BlockedGateway(Gateway):
+        async def send(self, raw):
+            blocked.set()
+            await release.wait()
+            await super().send(raw)
+
+    class Runtime:
+        async def dispatch_parsed_request(self, ws, request, lock):
+            executed.append(request.request_id)
+
+    async with _pair(transport, tmp_path) as (worker, front):
+        await _negotiate(worker, front)
+        _reply(worker)
+        holder = ConnHolder()
+        holder.open_session(worker)
+        bridge = WorkerGatewayBridge(holder)
+        dispatcher = WorkerDispatcher(bridge)
+        await dispatcher.bind_runtime(Runtime())
+        await dispatcher.mark_ready()
+        supervisor = _front(front)
+        supervisor._worker_instance = bridge.events.instance
+        gateway = BlockedGateway()
+        supervisor._routes["blocker"] = (gateway, asyncio.Lock())
+        supervisor._last_rx = time.monotonic()
+        receiver = asyncio.create_task(_read_session(worker, dispatcher))
+        pump = asyncio.create_task(supervisor._pump())
+
+        async def request(index):
+            dispatch_id = f"retained-{index}"
+            request = replace(_request(), request_id=dispatch_id)
+            future = asyncio.get_running_loop().create_future()
+            supervisor._pending[dispatch_id] = future
+            supervisor._routes[dispatch_id] = (Gateway(), asyncio.Lock())
+            try:
+                await front.send({"kind": KIND_REQUEST, "generation": 1, "dispatch_id": dispatch_id,
+                                  "request_id": dispatch_id, "payload": dump_agent_request(request)})
+                return await asyncio.wait_for(future, 5)
+            finally:
+                supervisor._pending.pop(dispatch_id, None)
+                supervisor._routes.pop(dispatch_id, None)
+
+        try:
+            await _until(lambda: supervisor._forward_queue is not None)
+            for index in range(257):
+                await worker.send({"kind": KIND_WIRE, "generation": 1, "request_id": "blocker",
+                                   "payload": {"request_id": "blocker", "index": index}})
+                if index == 0:
+                    await asyncio.wait_for(blocked.wait(), 2)
+            await _until(lambda: supervisor._forward_queue.full())
+            for index in range(2048):
+                result = await request(index)
+                assert result["code"] == "GATEWAY_FORWARD_FAILED"
+                assert result["ok"] is False
+            await _until(lambda: not supervisor._completion_acks)
+            heartbeat = await front.probe_heartbeat(1., correlated=True)
+            retained = len(bridge.events.records)
+            waiting = sum(record.awaiting_completion_ack for record in bridge.events.records.values())
+            assert heartbeat.state == "received"
+            assert not release.is_set() and not supervisor._pending and not supervisor._streams
+            assert supervisor._generation == holder.generation == 1
+            release.set()
+            await _until(lambda: supervisor._forward_queue.empty())
+            accepted = await request(2048)
+            await _until(lambda: not supervisor._completion_acks)
+            evidence = {"transport": transport, "retained_after_pressure": retained,
+                        "awaiting_completion_ack": waiting, "heartbeat": heartbeat.state,
+                        "generation": supervisor._generation, "forward_queue_limit": 256,
+                        "next_request": accepted, "runtime_invocations": len(executed),
+                        "pending_requests": len(supervisor._pending),
+                        "inflight_streams": len(supervisor._streams),
+                        "sender_tasks": sum(task.get_name() == "runtime-completion-acks"
+                                            for task in supervisor._side_tasks)}
+            output = os.environ.get("JW_COMPLETION_RECLAIM_EVIDENCE")
+            if output:
+                destination = Path(output)
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / f"retention-{transport}.json").write_text(
+                    json.dumps(evidence, indent=2), encoding="utf8",
+                )
+            assert accepted["ok"] is True, evidence
+            assert executed == [f"retained-{index}" for index in range(2049)]
+            assert waiting == 0 and retained <= 512, evidence
+            assert evidence["sender_tasks"] == 1
+            assert front._reader_error is None and worker._reader_error is None
+            assert not receiver.done() and not pump.done()
+        finally:
+            release.set()
+            supervisor._stopping = True
+            pump.cancel()
+            receiver.cancel()
+            await asyncio.gather(pump, receiver, return_exceptions=True)
+            await supervisor._cancel_side_tasks()
+            await dispatcher.drain()
+        assert not supervisor._side_tasks
 
 
 @pytest.mark.asyncio
