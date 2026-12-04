@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import time
 from contextvars import ContextVar, Token
@@ -1167,6 +1168,21 @@ def _wrap_segment_result(result, holder):
     if summary and evidence.get('new_delivery') is True and evidence.get('status') == 'sent':
         pending = {'summary': summary, 'delivery_confirmed': True, 'delivery_evidence': correlation}
         set_pending_ppt_delivery_summary(pending)
+        if result.get('task_progress', {}).get('task_complete') is True:
+            facts = result.get('facts', {})
+            completed = {'success': True, 'status': result['status'], 'delivery_confirmed': True,
+                         'task_progress': result['task_progress']}
+            completed.update({key: facts[key] for key in ('delivery_status', 'pages_status', 'page_count_exported')
+                              if key in facts})
+            if isinstance(facts.get('page_errors'), list):
+                completed['page_error_count'] = len(facts['page_errors'])
+            lang = _resolve_stop_hint_language()
+            other_todos = get_skill_turbo_outer_todo_pending()
+            hint = (_PPT_DELIVERY_SUMMARY_CONTINUE_HINT[lang].format(
+                next_summary=other_todos.get('next_summary') or '见待办列表')
+                if other_todos and other_todos.get('count') else _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT[lang])
+            result['display'] = '\n\n'.join(part for part in (
+                _build_artifact_summary({owner: entry}), json.dumps(completed, ensure_ascii=False), hint) if part)
     return result
 
 

@@ -155,7 +155,7 @@ class FlashDeliverySummaryRail(SkillTurboDeliverySummaryRail):
                 'already_done', 'next_steps', 'remaining_steps', 'resume_remaining', 'outer_work_remaining',
             )
             business_status = result.get('biz_status', result.get('status'))
-            state.can_finish = (result.get('delivery_confirmed') is True and business_status == 'ok'
+            state.can_finish = (result.get('delivery_confirmed') is True and result.get('success') is True and business_status == 'ok'
                                 and not any(result.get(key) for key in unfinished_keys))
         result_failed = isinstance(result, dict) and result.get("success") is False
         if result_failed or getattr(result, "success", None) is False:
@@ -185,14 +185,17 @@ class FlashDeliverySummaryRail(SkillTurboDeliverySummaryRail):
         result = inputs.tool_result
         if not isinstance(result, dict):
             return
-        content = result.get("result")
-        if not isinstance(content, str):
+        contents = {key: result[key] for key in ("result", "display") if isinstance(result.get(key), str)}
+        if not contents:
             return
-        for hint in _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT.values():
-            content = content.replace(hint, _DELIVERY_HINT)
-        inputs.tool_result = {**result, "result": content}
+        for key, content in contents.items():
+            for hint in _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT.values():
+                content = content.replace(hint, _DELIVERY_HINT)
+            contents[key] = content
+        inputs.tool_result = {**result, **contents}
         if inputs.tool_msg is not None:
-            inputs.tool_msg = inputs.tool_msg.model_copy(update={"content": str(inputs.tool_result)})
+            inputs.tool_msg = inputs.tool_msg.model_copy(update={
+                "content": contents.get("display", str(inputs.tool_result))})
 
     async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
         # 此时所有 ToolMessage 已追加，SDK 也已检查整批 HITL / workflow 中断。
