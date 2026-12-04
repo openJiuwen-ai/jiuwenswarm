@@ -1517,6 +1517,7 @@ class JiuWenSwarm:
             return
 
         from jiuwenswarm.server.runtime.enterprise_attachment_materializer import (
+            enterprise_files_known_bytes,
             enterprise_files_need_download,
             materialize_url_attachments,
         )
@@ -1529,12 +1530,29 @@ class JiuWenSwarm:
         if isinstance(param_project_dir, str) and param_project_dir.strip():
             workspace_dir = param_project_dir.strip()
 
-        from jiuwenswarm.agents.harness.common.rails.workspace_quota_rail import (
-            check_workspace_command_tool,
+        from jiuwenswarm.common.request_identity import web_routing_identity
+        from jiuwenswarm.server.runtime.workspace.usage_gate import (
+            check_workspace_materialize_quota,
+            tenant_root_from_workspace_dir,
         )
 
-        # 下载体积未知：已 block 则直接拒绝；否则放行后由后续写文件门禁兜底。
-        check_workspace_command_tool()
+        # 满额检查在下载前完成：用量读库内记录值（网关在前端用量查询时
+        # 写入）与本进程缓存取较大者，附件自带大小字段时把待下载字节数
+        # 一并计入；全程不做目录统计。租户根从实际物化目标目录推导
+        # （project_dir 覆盖时也随之对准写入的根），不依赖请求上下文绑定
+        # （流式入口调用本函数时尚未绑定）。
+        identity = web_routing_identity(
+            request.metadata if isinstance(request.metadata, dict) else None
+        )
+        await check_workspace_materialize_quota(
+            additional_bytes=enterprise_files_known_bytes(
+                files if isinstance(files, (list, dict)) else None
+            ),
+            tenant_root=tenant_root_from_workspace_dir(workspace_dir),
+            user_id=identity.get("user_id", ""),
+            group_id=identity.get("group_id", ""),
+            bot_id=identity.get("bot_id", ""),
+        )
 
         materialized = await materialize_url_attachments(
             files if isinstance(files, (list, dict)) else [],
@@ -3566,7 +3584,35 @@ class JiuWenSwarm:
 
         rid = request.request_id
         cid = request.channel_id
-        await self._materialize_enterprise_attachments(request, session_id)
+        try:
+            await self._materialize_enterprise_attachments(request, session_id)
+        except Exception as exc:
+            from jiuwenswarm.common.workspace.quota import (
+                WorkspaceQuotaExceeded,
+            )
+
+            if not isinstance(exc, WorkspaceQuotaExceeded):
+                raise
+            # 与非流式入口一致：满额转换为结构化错误，而非让异常冒出
+            # 异步生成器（流式客户端会拿到连接级错误，无法区分原因）。
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=cid,
+                payload={
+                    "event_type": "chat.error",
+                    "error": "WORKSPACE_QUOTA_EXCEEDED",
+                    "code": "WORKSPACE_QUOTA_EXCEEDED",
+                    "detail": "WORKSPACE_QUOTA_EXCEEDED",
+                },
+                is_complete=False,
+            )
+            yield AgentResponseChunk(
+                request_id=rid,
+                channel_id=cid,
+                payload=None,
+                is_complete=True,
+            )
+            return
         try:
             # 中断恢复 prepare hook 链
             stream_permission_key = _permission_response_key(request)
