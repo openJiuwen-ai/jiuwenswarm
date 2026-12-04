@@ -74,7 +74,7 @@ async def test_hello_negotiation_does_not_wait_for_front_business_resume(transpo
             await asyncio.sleep(0.15)
             assert (await front.probe_heartbeat(0.4, correlated=True)).state == "received"
             assert front._reader_error is None
-            assert front.diagnostics()["receive_pending"] == 3
+            assert front.diagnostics()["receive_pending"] == 2
             confirmed.set()
 
         publishing = asyncio.run_coroutine_threadsafe(publish(), worker._loop)
@@ -145,7 +145,7 @@ async def test_full_business_handoff_keeps_control_live_during_main_loop_stall(
             for _ in range(3):
                 result = await sender.probe_heartbeat(0.2, correlated=True)
                 assert result.state == "received"
-                assert receiver.diagnostics()["receive_pending"] == 3
+                assert receiver.diagnostics()["receive_pending"] == 2
                 assert receiver._reader_error is None
                 await asyncio.sleep(0.05)
             confirmed.set()
@@ -153,7 +153,7 @@ async def test_full_business_handoff_keeps_control_live_during_main_loop_stall(
         publishing = asyncio.run_coroutine_threadsafe(publish(), sender._loop)
         control = asyncio.run_coroutine_threadsafe(check_control(), sender._loop)
         try:
-            await _until(lambda: receiver.diagnostics()["receive_pending"] == 3)
+            await _until(lambda: receiver.diagnostics()["receive_pending"] == 2)
             time.sleep(0.8)  # Exceeds the legacy 0.5-second receive-overload timeout.
             assert confirmed.is_set(), "control must finish before the business loop resumes"
             assert not publishing.done(), "the sender must wait for capacity instead of dropping frames"
@@ -291,10 +291,10 @@ async def test_credit_waiter_releases_on_cancel_or_peer_close(transport, action,
     monkeypatch.setattr(stream, "_PIPE_PENDING_MESSAGES", 3)
     async with _pair(transport, tmp_path) as (worker, front):
         await _negotiate(worker, front)
-        for index in range(3):
+        for index in range(2):
             await front.send(_message(index))
-        waiting = asyncio.create_task(front.send(_message(3)))
-        await _until(lambda: worker.diagnostics()["receive_pending"] == 3)
+        waiting = asyncio.create_task(front.send(_message(2)))
+        await _until(lambda: worker.diagnostics()["receive_pending"] == 2)
         await asyncio.sleep(0.03)
         assert not waiting.done()
         if action == "close":
@@ -307,7 +307,7 @@ async def test_credit_waiter_releases_on_cancel_or_peer_close(transport, action,
                 await waiting
             assert await worker.recv() == _message(0)
             await asyncio.wait_for(front.send(_message(4)), 1)
-            assert [await worker.recv() for _ in range(3)] == [_message(1), _message(2), _message(4)]
+            assert [await worker.recv() for _ in range(2)] == [_message(1), _message(4)]
 
 
 @pytest.mark.parametrize("transport", ["tcp", "resident", "unix"])
@@ -324,7 +324,7 @@ async def test_both_business_directions_can_be_full_without_deadlocking_control(
 
         publishers = [asyncio.create_task(publish(sender)) for sender in (worker, front)]
         try:
-            await _until(lambda: all(conn.diagnostics()["receive_pending"] == 3 for conn in (worker, front)))
+            await _until(lambda: all(conn.diagnostics()["receive_pending"] == 2 for conn in (worker, front)))
             assert (await front.probe_heartbeat(0.5, correlated=True)).state == "received"
 
             async def consume(receiver):
@@ -616,9 +616,9 @@ async def test_capacity_stall_retires_only_ipc_and_releases_publishers(transport
         token = begin_request_dispatch("accepted")
         tasks = []
         try:
-            for index in range(3):
+            for index in range(2):
                 await bridge.send(json.dumps({**payload, "index": index}))
-            publishing = asyncio.create_task(bridge.send(json.dumps({**payload, "index": 3})))
+            publishing = asyncio.create_task(bridge.send(json.dumps({**payload, "index": 2})))
             waiter = asyncio.create_task(worker.send(_message(99)))
             noise = asyncio.create_task(keep_alive())
             tasks.extend([publishing, waiter, noise])
@@ -631,7 +631,7 @@ async def test_capacity_stall_retires_only_ipc_and_releases_publishers(transport
             assert isinstance(result[0], ConnectionError)
             assert worker._closed and not bridge.publication_lock(scope).locked()
             assert record.active and record.awaiting_completion_ack
-            assert len(bridge.events._frames) == 4
+            assert len(bridge.events._frames) == 3
         finally:
             end_request_dispatch(token)
             for task in tasks:
@@ -676,10 +676,10 @@ async def test_capacity_send_budget_bounds_a_starved_large_frame(transport, tmp_
         monkeypatch.setattr(stream, prefix + "_PENDING_BYTES", 256)
     async with _pair(transport, tmp_path) as (worker, front):
         await _negotiate(worker, front)
-        for index in range(3):
+        for index in range(2):
             await worker.send(_message(index))
-        large = {"kind": "wire", "body": "x" * 210}
-        assert 256 - 2 * len(encode_frame(_message(0))) < len(encode_frame(large)) <= 256
+        large = {"kind": "wire", "body": "x" * 140}
+        assert 256 - 64 - len(encode_frame(_message(0))) < len(encode_frame(large)) <= 256 - 64
         sending = asyncio.create_task(worker.send(large))
 
         async def consume_small_frames():
@@ -897,7 +897,9 @@ async def test_failed_native_write_retires_credit_session(transport, failure, tm
 
 async def test_control_backlog_error_retains_diagnostics_without_io_logging(tmp_path, monkeypatch):
     monkeypatch.setattr(stream, "_PIPE_PENDING_MESSAGES", 1)
-    async with _pair("resident", tmp_path) as (_worker, front):
+    # Resident POSIX selects a socket; exercise the native pipe class explicitly
+    # so this pipe-only queue assertion has the same transport on every OS.
+    async with _pair("native_pipe", tmp_path) as (_worker, front):
         def unexpected_log(*_args, **_kwargs):
             raise AssertionError("I/O failure diagnostics cannot wait on a synchronous logger")
 

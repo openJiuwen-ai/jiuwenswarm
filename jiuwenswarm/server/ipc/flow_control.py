@@ -20,6 +20,8 @@ _CONTROL_KINDS = frozenset({KIND_FLOW, KIND_HEARTBEAT, KIND_DELIVERY_ACK})
 # Match the existing grace for a stalled business loop; brief overload is not EOF.
 _CREDIT_STALL_TIMEOUT = 180.0
 _CREDIT_WAIT_TIMEOUT = 600.0
+_PRIORITY_RESERVE_MESSAGES = 8
+_PRIORITY_RESERVE_BYTES = 1024 * 1024
 
 
 class ReceiveCredits:
@@ -130,16 +132,23 @@ class ReceiveCredits:
         if self._closed:
             raise ConnectionError("ipc connection is closed")
 
-    async def wait(self, size: int, *, since: float) -> None:
+    def _available(self, size: int, priority: bool) -> bool:
+        reserve_messages = 0 if priority else min(_PRIORITY_RESERVE_MESSAGES, self._tx_limit_messages // 2)
+        reserve_bytes = 0 if priority else min(_PRIORITY_RESERVE_BYTES, self._tx_limit_bytes // 4)
+        return (self._tx_messages > reserve_messages
+                and self._tx_bytes >= size + reserve_bytes)
+
+    async def wait(self, size: int, *, since: float, priority: bool = False) -> None:
         loop = asyncio.get_running_loop()
         blocked_at = loop.time()
         while True:
             self._check_open()
             if self._state == "legacy":
                 return
-            if self._state == "active" and size > self._tx_limit_bytes:
+            reserve_bytes = 0 if priority else min(_PRIORITY_RESERVE_BYTES, self._tx_limit_bytes // 4)
+            if self._state == "active" and size + reserve_bytes > self._tx_limit_bytes:
                 raise IpcError("ipc frame exceeds peer receive window")
-            if self._tx_messages > 0 and self._tx_bytes >= size:
+            if self._available(size, priority):
                 return
             now = loop.time()
             progress_deadline = max(blocked_at, self._last_progress) + _CREDIT_STALL_TIMEOUT
@@ -156,12 +165,12 @@ class ReceiveCredits:
                 # Recheck close, capacity and progress before committing a timeout.
                 continue
 
-    def reserve(self, size: int) -> bool:
+    def reserve(self, size: int, *, priority: bool = False) -> bool:
         """Recheck under the writer lock, including a concurrent negotiation."""
         self._check_open()
         if self._state == "legacy":
             return True
-        if self._tx_messages <= 0 or self._tx_bytes < size:
+        if not self._available(size, priority):
             return False
         self._tx_messages -= 1
         self._tx_bytes -= size

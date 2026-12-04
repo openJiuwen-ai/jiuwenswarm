@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from multiprocessing import Pipe
 import os
 import threading
 import time
@@ -31,7 +32,11 @@ pytestmark = pytest.mark.asyncio
 
 @asynccontextmanager
 async def _pair(transport, tmp_path):
-    if transport in {"unix", "resident"}:
+    if transport == "native_pipe":
+        worker_native, peer_native = Pipe()
+        worker, peer = stream.PipeConnection(worker_native), stream.PipeConnection(peer_native)
+        server = source = None
+    elif transport in {"unix", "resident"}:
         if transport == "unix" and os.name == "nt":
             pytest.skip("asyncio Unix domain sockets require POSIX")
         server = IpcServer(f"/tmp/jw-hb-{os.getpid()}-{time.time_ns()}.sock")
@@ -57,7 +62,8 @@ async def _pair(transport, tmp_path):
         await peer.close()
         if source is not None:
             await source.close()
-        await server.close()
+        if server is not None:
+            await server.close()
         if isinstance(worker, stream.StreamConnection):
             assert worker._reader_task is None or worker._reader_task.done()
 

@@ -10,6 +10,7 @@ modules:
   - jiuwenswarm/server/supervisor
 files:
   - jiuwenswarm/server/ipc/flow_control.py
+  - jiuwenswarm/server/ipc/send_budget.py
   - jiuwenswarm/server/ipc/stream.py
   - jiuwenswarm/server/ipc/loopback.py
   - jiuwenswarm/server/worker/gateway_bridge.py
@@ -64,6 +65,25 @@ Runtime 执行、事件存储、Gateway WebSocket 转发、readiness 应用及�
   超时唤醒所有容量等待者并沿正常断连路径释放调用方可能持有的业务发布锁；
   不将驻留 Worker 的可回放输出改写为 Runtime 执行失败。Front-attached 仍遵循断连退出语义。
   I/O 退役路径不得等待同步日志处理器；失败原因由业务循环的接收异常报告。
+- **S-IPC-08**：每条物理连接的普通待发限制为 256 个发送者、64 MiB 编码帧权重；
+  取消/关闭另有 8 个发送者、1 MiB 的受限预算。先取得数量和字节准入再编码、等待容量及写锁，
+  不建立无限等待本地预算的队列。大小测量逐段处理 JSON，不保留另一份完整 JSON 字符串或字节帧。
+  本地预算不足抛出 `IpcSendBusy`，表示该帧没有写入；取消、编码异常、发送失败和连接关闭均释放预算。
+  这些是待发数据的权重与数量限制，不是整个进程 RSS 或上游任意任务创建的内存保证。
+- **S-IPC-09**：在既有接收窗口中为 `cancel`、`request(chat.cancel)`、`shutdown` 和 `shutdown.done`
+  预留容量。普通发送保留 `min(8, messages//2)` 条及 `min(1 MiB, bytes//4)` 字节，
+  默认普通帧最多占用 248 条、63 MiB；小窗口按比例缩减，单条窗口无条数预留。
+  取消/关闭仍消费同一有界窗口，不能无限绕过容量；发送者持有写锁时仍须复核剩余容量。
+  不增加线协议字段、不改变 v1 容量协商，旧发送方的兼容接收上限仍为 256 条、64 MiB。
+  接收保持 FIFO，避免取消越过尚未登记的原请求。取消实际由 Worker 业务循环执行，
+  不承诺业务循环自身卡住时取消立即生效；普通查询/快照不占用取消预留。
+- **S-IPC-10**：Front 在历史读取、IPC 等待和恢复状态登记前，限制普通请求为 256 个、
+  64 MiB JSON payload 权重，直到调用结束或取消；`chat.cancel` 独立限制为 8 个、1 MiB。
+  Front 入口或请求传输的本地准入拒绝使用 `RUNTIME_QUEUE_FULL`，不创建 Worker 崩溃历史、
+  不关闭健康 IPC，不将已知未写入误判为不确定投递或启动原流恢复。
+  Worker 已入 journal 的可回放输出若被本地发送准入拒绝，须退役该连接并沿原流回放恢复，
+  不能在健康连接上静默丢帧；换代、回放过期等既有恢复边界仍然有效。
+  Worker 为取消额外保留 8 个活跃调度和 8 个记录名额，普通 256/2048 限制及原身份校验不放宽。
 
 ## 容量协商与兼容
 
@@ -104,3 +124,6 @@ I/O 心跳不能使业务执行自动续跑，也不能解决整个进程不能�
 同时验证业务状态处理仍归业务线程。与 Worker 替换交叉的回归入口为
 `test_worker_identity_replacement.py` 与 `test_worker_runtime_ownership.py`，覆盖旧连接关闭、
 新连接协商、进程身份及 lifetime lease 的接管边界。
+
+`test_ipc_send_admission.py` 覆盖待发数量/字节、本地拒绝与不确定投递区分、预算释放、
+双重满载下的取消名额、条数/字节窗口预留与 FIFO，以及真实 Worker 发送预算拒绝后的原流单次恢复。

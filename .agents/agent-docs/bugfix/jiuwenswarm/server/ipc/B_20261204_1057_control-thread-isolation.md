@@ -10,6 +10,7 @@ modules:
   - jiuwenswarm/server/supervisor
 files:
   - jiuwenswarm/server/ipc/flow_control.py
+  - jiuwenswarm/server/ipc/send_budget.py
   - jiuwenswarm/server/ipc/stream.py
   - jiuwenswarm/server/ipc/loopback.py
   - jiuwenswarm/server/worker/gateway_bridge.py
@@ -23,6 +24,10 @@ files:
   - tests/unit_tests/agentserver/test_inflight_stream_recovery.py
   - tests/unit_tests/agentserver/test_worker_process_identity.py
   - tests/unit_tests/agentserver/test_ipc_control_isolation.py
+  - tests/unit_tests/agentserver/test_ipc_send_admission.py
+  - tests/unit_tests/agentserver/test_exception_logging_worker.py
+  - tests/unit_tests/agentserver/test_debug_worker_shutdown_budget.py
+  - tests/unit_tests/test_agentos_file_api_iam.py
   - tests/unit_tests/agentserver/fixtures/diagnostic_worker.py
   - tests/unit_tests/agentserver/fixtures/ipc_thread_probe.py
 designs: []
@@ -374,3 +379,91 @@ WHL 非 editable 安装后 **65 个场景通过**。覆盖正常/失败完成、
 旧代次保留集合、活动/交互/未确认记录保护、2048 条压力下回到 512 条、原流恢复只执行一次，
 以及明确节拍/legacy pong、发送失败退役、独立 I/O 与平台关闭。11 个成品产品文件与最终源码一致；
 依赖锁未改动。远端 CodeCheck/CI 结果在推送后按新提交独立核对，鸿蒙真机及真实模型长稳未验证。
+
+## 发送侧预算与取消预留的本地修复
+
+用户补充的两项问题均成立。反例基于 develop `ed634762ce6395e2630285aa0d4bc4fc86e15bbc`
+及 0.2.10 `11406466517d953496ae0557ed168b3d6728b69a`，两分支均为 **13 failed、5 skipped**：
+真实 TCP/Windows 管道在接收窗口满载时，72 个 1 MiB 发送者保留约 72 MiB 额外编码帧；
+取消（含真实入口的 `request(chat.cancel)`）和关闭一直等待普通容量，Front 也未限制已接纳请求。
+另确认 Worker 的 256 个普通活跃调度或 2048 条保留记录可以继续阻止取消接纳。
+这证明了代码路径，不是生产 OOM 或原事故新根因的证明。
+
+修复沿用现有协议和业务所有权，落实三层准入：
+
+- 连接先检查数量、逐段计算字节权重并取得预算，再创建编码帧。普通上限 256 个/64 MiB，
+  取消/关闭独立为 8 个/1 MiB；预算覆盖等待容量、写锁、原生写入，异常和取消均归还。
+  不在本地预算外再挂等待者，避免转移到持有原始消息的无界等待队列。
+- Front 在历史读取和 IPC 等待前限制 256 个/64 MiB 普通请求 payload 权重，直到调用清理；
+  取消独立为 8 个/1 MiB。本地拒绝明确返回 `RUNTIME_QUEUE_FULL`，不写 Worker 崩溃历史，
+  不关闭健康连接，不将已知未写入请求误判为不确定投递。已入 journal 的 Worker 输出若被拒绝，
+  则结束该物理连接并按原 dispatch_id 回放，不能静默丢帧或重执行业务。
+- 默认普通发送保留接收窗口中的 8 条/1 MiB，仍使用同一容量账本，接收总上限保持 256 条/64 MiB。
+  小窗口按 S-IPC-09 缩减。取消/关闭有自己的待发预算，不能无限绕过容量；
+  FIFO 保持原请求先登记，再处理后来的取消，实际取消仍归 Worker 业务循环。
+  Worker 对取消允许额外 8 个活跃调度和 8 个记录名额，普通上限及原代次/实例/作用域校验不放宽。
+
+新增测试先在原候选证明反例，再验证字节/数量上限、释放、取消预留、FIFO、双重注册满载、
+已知未投递与不确定投递的区分。发送预算拒绝后的真实 Worker 回归另核对完整输出、同 PID/出生身份/
+实例、单次 Runtime 副作用和真实进程退出。初轮专项两分支均 **19 passed、7 skipped**；
+完整相关回归和成品安装验证另在本段收尾记录。证据目录为
+`D:\work_space\ipc-control-isolation-20261204\send-admission-20261204`。
+
+按用户本次只保留本地、不推送的要求，当前保留未提交改动，不推送、不更新远端 PR。依赖与平台选择未调整；
+鸿蒙真机、原生 Linux/macOS 及真实模型长稳仍未验证。上述数据权重预算不等于整个进程 RSS 上限。
+
+本地修复收尾：develop 主回归 **737 passed、60 skipped、28 deselected**；0.2.10 主回归
+**819 passed、60 skipped、28 deselected**。两分支分别补跑原有真实 Worker 续流 **7 passed**、
+默认 30/180 秒判据下的 60 秒业务停顿 **2 passed**（resident 与 loopback）；发送满载触发的
+真实原流恢复包含在新增专项 **19 passed、7 skipped** 中。未宣称其余 deselected 慢场景已全部执行。
+
+WHL 非 editable 安装后每分支 **84 个场景通过**，包含 12 个真实 Worker、67 个真实 IPC 场景和
+5 个准入/活性断言；Runtime 为确定性夹具。12 个产品文件（含新增 send_budget.py）与本地源码核对一致，
+普通和鸿蒙 Gateway 依赖 pin 未变。安装验证后恢复原 frozen 源码环境。本地线程归属、原流单次执行、
+2048 条失败完成回收、字节/数量拒绝与取消预留均复验；未推送，不能把旧 PR 的 CI 当作本地补丁 CI。
+
+文档同步工具已执行；本次只续写原规约和故障记录，标题与 modules 不变，没有新增索引条目。
+重生成带出的无关历史索引差异已去除。最终候选是未提交工作区，精确产品摘要、完整补丁和结果索引见
+send-admission-20261204/validation-summary.json、local-develop.patch 与 local-0210.patch。
+
+## 附件 CodeCheck 与 UT 闭环及推送授权
+
+用户本轮要求解决 CodeCheck/UT 并同步推送 !11767、!11768，替代前轮仅保留本地的交付限制。
+截图指出 stream.py:526 的 122/120 字符超长行，现按原表达式换行，不改变异常原因优先级。
+本地继续遵守禁止格式化/静态检查工具的约束，规则复检由新提交的远端流水线负责。
+
+附件 ce0c3a32-a315-4eba-af11-afcc6e7c98ea.zip 的 j_hmBcUS4x 日志对应 develop ed634762ce，
+47 分 39 秒全量 UT 为 32912 passed、17 failed、293 skipped。日志只作证据，未执行附件中的命令。
+本地在修复前复现 13 failed、8 passed；其余 Linux 失败依据真实栈和平台路径核对：
+
+- Windows 管道控制队列测试原先在 POSIX 取到 Unix socket，访问不存在的 _control_writes。
+  测试改为显式 multiprocessing.Pipe 的真实 PipeConnection，两平台检验同一管道实现，不跳过该测试。
+- 阻塞日志和异常日志测试读取五秒 watchdog 采样的镜像字段，短期限内不保证该镜像更新。
+  改以相关主动 pong 和独立 I/O 快照取证，仍核对真实业务节拍、零误重启、响应及 Worker 实际退出。
+- TCP 背压恢复前还原内核接收窗口，避免 Linux 的 4 KiB 窗口限制排水速度；测试等待覆盖真实五秒
+  完成回复关闭预算。保留真实写背压、257 个 ACK、取消执行、关闭消费及完成确认实际收到的断言。
+- IAM 测试原先构造后替换私有 _auth_client，新版 Gateway 已在构造时创建 gate，导致测试仍在无鉴权模式。
+  现经公开构造参数注入 Fake IAM；保持拒绝、身份对账及文件 token 不作 IAM token 的原断言。
+  两依赖版本共用 router backend 的 SandboxInfo，0.2.10 不再导入已移除的 yuanrong_frontend_client。
+  Gateway 鉴权产品代码未修改。
+- 短关闭预算仍须报告 persistence/shutdown incomplete，不要求固定的 forced-to-exit 分支文案。
+  保存标记、退出码、debug 状态及进程实际退出继续验证。0.2.10 额外适配 Windows venv 启动器与真实
+  Python 子进程 PID 不同的情况，验证祖先链、私有数据根和 Worker 命令后才跟踪/清理；不移植 develop 启动协议。
+
+失败相关定向：develop 38 passed；0.2.10 首轮 36 passed，两个 Windows PID 断言修复后另测 2 passed。
+扩大相关回归使用两个 pytest xdist worker：develop 754 passed、60 skipped；0.2.10 836 passed、60 skipped。
+平台跳过、历史默认 60 秒停顿及原流恢复验证独立记录，不将 Windows 证据当成原生 Linux/鸿蒙验收。
+当前机器无可用 WSL 发行版；Linux 的最终验证以本轮推送后新 SHA 的远端 UT 为准。
+
+本轮成品及远端核验收尾记录追加于本段；原始附件、拆分失败栈、运行命令及结果位于
+D:\work_space\ipc-control-isolation-20261204\codecheck-ut-20261204。
+
+成品收尾：两分支非 editable WHL 各 **101 个场景通过**，含 16 个真实 Worker、67 个真实 IPC
+场景及 18 个活性/准入/IAM 断言；新增四种异常日志与十三种 HTTP/IAM 情况均从锁定依赖及成品模块运行。
+子进程 utils_origin 与父进程实际模块来源一致；12 个产品文件与当前源码一致，Gateway/Core/E2A/foundation
+pin 未变，安装后已恢复 frozen 源码环境。旧版 0.2.10 的 venv launcher 清理探针以身份验证后的实际
+Worker PID 为依据，两项原始关闭/持久化场景均通过。两分支保留受影响主回归与原流副作用证据。
+
+本轮将前节仅本地的发送预算/取消预留修复与上述 CodeCheck、UT 适配成套提交到两个已有 PR；
+实际提交和推送后头 SHA 记录在 codecheck-ut-20261204/validation-summary.json。远端全量 UT 与
+CodeCheck 按新提交核对，不能沿用旧头的 ci-successful 标签或旧下载地址中的测试报告。
