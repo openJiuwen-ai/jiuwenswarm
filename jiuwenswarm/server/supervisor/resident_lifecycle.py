@@ -400,7 +400,12 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
         lease.acquire()
         lease.release()
     except Timeout as exc:
-        raise RuntimeError("Worker IPC lifetime lease is still held") from exc
+        # Keep the generic RuntimeError so callers still refuse replacement, but
+        # retain the shutdown failure (for example a forced exit) for operators.
+        reason = "Worker IPC lifetime lease is still held"
+        if incomplete is not None:
+            reason = f"{reason}; {incomplete}"
+        raise RuntimeError(reason) from exc
     if incomplete is not None:
         raise WorkerShutdownIncomplete(incomplete) from error
     return outcome or {"kind": "shutdown.done", "ok": True, "legacy": True}
