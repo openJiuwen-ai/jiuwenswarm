@@ -765,6 +765,34 @@ test('manual expert create success surfaces a top-right global toast (#7061)', (
   }
 });
 
+test('import success surfaces a top-right global toast instead of the inline banner (#7061)', () => {
+  // Success feedback uses the App-level toast stack anchored top-right,
+  // instead of the inline banner below the toolbar.
+  assert.match(
+    panelSource,
+    /const showActionSuccess = useCallback\(\(message: string\) => \{\s*toast\.open\(\{[\s\S]*variant: 'success',[\s\S]*position: 'right',[\s\S]*testId: 'agent-management-action-notice',/,
+  );
+  // The success surface uses the same light-green semantic background as the
+  // established resource-action toasts (skill install/uninstall, settings).
+  assert.match(
+    panelSource,
+    /style: \{ backgroundColor: 'var\(--color-feedback-success-toast\)' \},/,
+  );
+  // Import success (both single expert and expert team) uses the global toast
+  // rather than the inline actionNotice banner, reusing the existing
+  // uploadSuccess copy for both kinds.
+  assert.match(
+    panelSource,
+    /setGroupUploadDialogOpen\(false\);\s*\n\s*setView\('mine'\);\s*\n\s*showActionSuccess\(t\(kind === 'group' \? 'agentManagement\.group\.states\.uploadSuccess' : 'agentManagement\.states\.uploadSuccess', \{ id: result\.id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.ok(messages.agentManagement.states.uploadSuccess);
+    assert.ok(messages.agentManagement.group.states.uploadSuccess);
+  }
+});
+
+
 test('failed expert upload install rolls back the import and shows the error in the upload dialog', () => {
   assert.match(panelSource, /onError: \(message\) => \{ installErrorMessage = message; \}/);
   // Only a definite backend rejection rolls the import back; uncertain
