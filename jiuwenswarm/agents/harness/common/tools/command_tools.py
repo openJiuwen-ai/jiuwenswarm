@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import locale
+import logging
 import os
 import re
 import shlex
@@ -28,6 +29,8 @@ from openjiuwen.core.sys_operation.shell_process_registry import (
 )
 
 from jiuwenswarm.common.utils import get_agent_workspace_dir
+
+logger = logging.getLogger(__name__)
 
 
 class CommandCancelled(Exception):
@@ -134,6 +137,56 @@ def _enforce_tui_spawn_budget(command: str, session_id: str) -> str | None:
 _DANGEROUS_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Generic command-risk policy is owned by agent-core PermissionEngine.
     # Keep only host-integrity guards that prevent killing Swarm itself.
+    #
+    # Windows name-based termination：
+    # ``taskkill //F //IM python.exe``，按镜像名杀掉宿主 AgentServer/Gateway。
+    # 这里默认拒绝一切按镜像名/过滤条件结束进程的写法；按 PID 结束不在本层
+    # 拦截（本地层无法判断该 PID 是否受管，见分析文档遗留项）。
+    (
+        re.compile(
+            r"\btaskkill(?:\.exe)?\b[^\n\r;|&]*"
+            r"(?:/{1,2}im\b|/{1,2}fi\b|\bimagename\b)",
+            re.IGNORECASE,
+        ),
+        "blocked pattern: taskkill by image name/filter (kills every process "
+        "with that image name, including the host AgentServer/Gateway); "
+        "stop only a process you started via its PID",
+    ),
+    (
+        # 只拦按名称/管道（会批量命中宿主）的 Stop-Process；按 PID 的
+        # ``Stop-Process -Id <pid>`` 与 taskkill /PID 同口径放行。
+        # 不能无条件匹配 ``\bstop-process\b``——那会连 grep 文本和
+        # 按 PID 精确终止也一并拒绝，且与本层 taskkill /PID 放行矛盾。
+        re.compile(
+            r"\bstop-process(?:\.exe)?\b[^\n\r;|&]*\s-{1,2}name\b"
+            r"|\|\s*stop-process(?:\.exe)?\b"
+            r"|\bstop-process(?:\.exe)?\b[^\n\r;|&]*\bget-process\b",
+            re.IGNORECASE,
+        ),
+        "blocked pattern: Stop-Process by name/pipeline (kills every process "
+        "matching the name, including the host AgentServer/Gateway); stop only "
+        "a process you started via its PID (Stop-Process -Id <pid> or "
+        "taskkill /F /PID <pid>)",
+    ),
+    (
+        re.compile(
+            r"\bwmic\b[^\n\r;|&]*\bprocess\b[^\n\r;|&]*"
+            r"\b(?:delete|terminate)\b",
+            re.IGNORECASE,
+        ),
+        "blocked pattern: wmic process delete/terminate (name-based kill)",
+    ),
+    (
+        # CIM/WMI termination is usually piped (Get-CimInstance | Invoke-CimMethod),
+        # so this rule intentionally spans the pipe.
+        re.compile(
+            r"\b(?:get-ciminstance|get-wmiobject)\b[^\n\r]*"
+            r"\bwin32_process\b[^\n\r]*"
+            r"\b(?:terminate|invoke-cimmethod)\b",
+            re.IGNORECASE,
+        ),
+        "blocked pattern: CIM/WMI process termination (name-based kill)",
+    ),
     (
         re.compile(r"\bpkill\b[^\n\r;|&]*jiuwenswarm", re.IGNORECASE),
         "blocked pattern: pkill targeting jiuwenswarm (includes user TUI)",
@@ -160,6 +213,17 @@ _DANGEROUS_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
             re.IGNORECASE,
         ),
         "blocked pattern: xargs kill pipeline targeting jiuwenswarm",
+    ),
+    # Generic name-based termination of the Python runtime (last: the specific
+    # jiuwenswarm/jiuwenclaw patterns above must win for their messages).
+    (
+        re.compile(
+            r"\b(?:pkill|killall)\b[^\n\r;|&]*"
+            r"(?:python|pythonw|openjiuwen|jiuwenswarm|jiuwenclaw)",
+            re.IGNORECASE,
+        ),
+        "blocked pattern: pkill/killall targeting the Python runtime or "
+        "jiuwen processes",
     ),
 ]
 
@@ -280,6 +344,18 @@ def _check_command_safety(command: str) -> str | None:
         if pattern.search(command):
             return message
     return None
+
+
+def _blocked_kind(message: str) -> str:
+    """Return the short interception type from a blocked-pattern message.
+
+    Logs only need the type (e.g. ``taskkill by image name/filter``), not the
+    remediation guidance or the command itself.
+    """
+    text = message.removeprefix("blocked pattern: ")
+    for separator in (" (", ";"):
+        text = text.split(separator, 1)[0]
+    return text.strip()
 
 
 # Options of `git worktree add` that consume the following token as a value.
@@ -507,7 +583,7 @@ def _is_wsl_bash_path(path: str) -> bool:
     normalized = os.path.normcase(os.path.normpath(path))
     system_root = os.path.normcase(os.path.normpath(os.environ.get("SystemRoot") or r"C:\Windows"))
     return normalized == os.path.join(system_root, "system32", "bash.exe") or (
-        "\\microsoft\\windowsapps\\bash.exe" in normalized
+            "\\microsoft\\windowsapps\\bash.exe" in normalized
     )
 
 
@@ -518,9 +594,9 @@ def _git_bash_candidates() -> list[Path]:
         candidates.append(Path(env_path))
 
     for root in (
-        os.environ.get("ProgramFiles"),
-        os.environ.get("ProgramFiles(x86)"),
-        os.environ.get("LocalAppData") and str(Path(os.environ["LocalAppData"]) / "Programs"),
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("LocalAppData") and str(Path(os.environ["LocalAppData"]) / "Programs"),
     ):
         if root:
             candidates.append(Path(root) / "Git" / "bin" / "bash.exe")
@@ -724,11 +800,11 @@ def _resolve_encoding(resolved_shell: str) -> str:
 
 
 def _run_command_sync(
-    command: str,
-    timeout_seconds: int,
-    workdir: Path,
-    shell_type: str,
-    session_id: str | None = None,
+        command: str,
+        timeout_seconds: int,
+        workdir: Path,
+        shell_type: str,
+        session_id: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     plan, use_shell, resolved_shell = _resolve_execution_plan(command, shell_type)
     encoding = _resolve_encoding(resolved_shell)
@@ -803,10 +879,10 @@ def _run_command_sync(
 
 
 def _run_command_background(
-    command: str,
-    workdir: Path,
-    shell_type: str,
-    grace_seconds: float = 5.0,
+        command: str,
+        workdir: Path,
+        shell_type: str,
+        grace_seconds: float = 5.0,
 ) -> tuple[int, str, str | None]:
     """Start command in background. Returns (pid, resolved_shell, error_msg).
     error_msg is None on success.
@@ -839,24 +915,24 @@ def _run_command_background(
 @tool(
     name="mcp_exec_command",
     description=(
-        "Execute simple cross-platform command-line command in project workspace. "
-        "Supports Windows cmd/PowerShell and macOS/Linux bash/sh. "
-        "Prefer the dedicated bash tool for ordinary POSIX commands; use this tool "
-        "for explicit parameterization or Shell fallback. "
-        "shell_type is required and must be one of cmd|powershell|bash|sh; "
-        "do not use auto. "
-        "Set max_output_chars=0 to disable output clipping. "
-        "Use a larger timeout_seconds only for finite jobs (build/test/download). "
-        "Returns JSON with exit_code, stdout, and stderr."
+            "Execute simple cross-platform command-line command in project workspace. "
+            "Supports Windows cmd/PowerShell and macOS/Linux bash/sh. "
+            "Prefer the dedicated bash tool for ordinary POSIX commands; use this tool "
+            "for explicit parameterization or Shell fallback. "
+            "shell_type is required and must be one of cmd|powershell|bash|sh; "
+            "do not use auto. "
+            "Set max_output_chars=0 to disable output clipping. "
+            "Use a larger timeout_seconds only for finite jobs (build/test/download). "
+            "Returns JSON with exit_code, stdout, and stderr."
     ),
 )
 async def mcp_exec_command(
-    command: str,
-    shell_type: Literal["cmd", "powershell", "bash", "sh"],
-    timeout_seconds: int = 300,
-    workdir: str = ".",
-    max_output_chars: int = 0,
-    background: bool = False,
+        command: str,
+        shell_type: Literal["cmd", "powershell", "bash", "sh"],
+        timeout_seconds: int = 300,
+        workdir: str = ".",
+        max_output_chars: int = 0,
+        background: bool = False,
 ) -> str:
     return await _execute_command(
         command, shell_type, timeout_seconds, workdir, max_output_chars, background,
@@ -865,14 +941,14 @@ async def mcp_exec_command(
 
 
 async def _execute_command(
-    command: str,
-    shell_type: str,
-    timeout_seconds: int = 300,
-    workdir: str = ".",
-    max_output_chars: int = 0,
-    background: bool = False,
-    *,
-    operation: SysOperation | None,
+        command: str,
+        shell_type: str,
+        timeout_seconds: int = 300,
+        workdir: str = ".",
+        max_output_chars: int = 0,
+        background: bool = False,
+        *,
+        operation: SysOperation | None,
 ) -> str:
     command = (command or "").strip()
     if not command:
@@ -905,6 +981,10 @@ async def _execute_command(
 
     blocked_reason = _check_command_safety(command)
     if blocked_reason:
+        logger.warning(
+            "[CommandGuard] blocked tool=mcp_exec_command reason=%s",
+            _blocked_kind(blocked_reason),
+        )
         return f"[ERROR]: command rejected for safety ({blocked_reason})."
 
     # Guardrail: rate-limit jiuwenswarm-tui spawn loops. Returns a friendly
@@ -1010,12 +1090,12 @@ def create_command_tool(operation: SysOperation, *, agent_id: str) -> LocalFunct
         raise ValueError("agent_id is required for a bound command tool")
 
     async def execute(
-        command: str,
-        shell_type: str,
-        timeout_seconds: int = 300,
-        workdir: str = ".",
-        max_output_chars: int = 0,
-        background: bool = False,
+            command: str,
+            shell_type: str,
+            timeout_seconds: int = 300,
+            workdir: str = ".",
+            max_output_chars: int = 0,
+            background: bool = False,
     ) -> str:
         return await _execute_command(
             command, shell_type, timeout_seconds, workdir, max_output_chars, background,

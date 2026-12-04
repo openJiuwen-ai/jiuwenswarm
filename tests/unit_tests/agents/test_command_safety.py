@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from jiuwenswarm.agents.harness.common.tools.command_tools import (
@@ -50,6 +52,71 @@ def test_blocks_pgrep_xargs_kill_pipeline() -> None:
 def test_blocks_pkill_on_jiuwenclaw_backend() -> None:
     reason = _check_command_safety('pkill -f "jiuwenclaw" 2>/dev/null')
     assert reason is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "taskkill //F //IM python.exe",
+        "taskkill /F /IM python.exe",
+        "TASKKILL /IM pythonw.exe /F",
+        'taskkill /F /FI "IMAGENAME eq python.exe"',
+        "taskkill.exe /F /IM python.exe",
+        "cd /d/x && (taskkill //F //IM python.exe 2>/dev/null || true)",
+        "Stop-Process -Name python -Force",
+        "Get-Process python* | Stop-Process -Force",
+        'wmic process where "name=\'python.exe\'" delete',
+        "Get-CimInstance Win32_Process -Filter \"name='python.exe'\" | Invoke-CimMethod -MethodName Terminate",
+        "pkill -f python",
+        "killall python3",
+    ],
+)
+def test_blocks_windows_name_based_process_kill(command: str) -> None:
+    reason = _check_command_safety(command)
+    assert reason is not None
+    assert "blocked pattern" in reason
+
+
+def test_allows_taskkill_by_pid() -> None:
+    """按 PID 结束不在本层拦截（是否受管由模型自己负责，见分析文档遗留项）。"""
+    assert _check_command_safety("taskkill /F /PID 12345") is None
+
+
+def test_allows_stop_process_by_pid() -> None:
+    """Stop-Process -Id 与 taskkill /PID 同口径放行，说明卡片的 PID 指引可用。"""
+    assert _check_command_safety("Stop-Process -Id 12345 -Force") is None
+    assert _check_command_safety("stop-process -id 12345") is None
+
+
+def test_allows_stop_process_text_lookup() -> None:
+    """只读文本查找（grep 文档里的 Stop-Process）不应被误拦。"""
+    assert _check_command_safety('grep -rn "Stop-Process" docs/') is None
+
+
+def test_command_guard_logs_type_without_command() -> None:
+    """拦截时只记录拦截类型，不打印命令内容。"""
+    from jiuwenswarm.agents.harness.common.tools import bash_tool_safety
+
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Capture()
+    bash_tool_safety.logger.addHandler(handler)
+    try:
+        err = bash_tool_safety._pre_execute_shell_command(
+            "taskkill //F //IM python.exe", "bash",
+        )
+    finally:
+        bash_tool_safety.logger.removeHandler(handler)
+
+    assert err is not None
+    messages = "\n".join(r.getMessage() for r in records)
+    assert "[CommandGuard] blocked tool=bash" in messages
+    assert "taskkill by image name/filter" in messages
+    assert "taskkill //F //IM python.exe" not in messages  # 不打印命令内容
 
 
 @pytest.mark.parametrize(
@@ -197,17 +264,17 @@ def test_worktree_add_inside_dot_worktrees_allowed(_project_root) -> None:
 
     # Target under the project's .worktrees/ → inside project → allow.
     assert (
-        _check_worktree_path_safety(
-            "git worktree add -b feature-x .worktrees/feature-x HEAD"
-        )
-        is None
+            _check_worktree_path_safety(
+                "git worktree add -b feature-x .worktrees/feature-x HEAD"
+            )
+            is None
     )
     # Absolute path inside the project → allow.
     assert (
-        _check_worktree_path_safety(
-            f"git worktree add {_project_root / '.worktrees' / 'foo'}"
-        )
-        is None
+            _check_worktree_path_safety(
+                f"git worktree add {_project_root / '.worktrees' / 'foo'}"
+            )
+            is None
     )
 
 
@@ -220,10 +287,10 @@ def test_worktree_add_with_branch_value_correctly_skips_target(_project_root) ->
     # `-b ../escape` would wrongly look like a path if -b didn't eat its value;
     # here the real target is .worktrees/x (inside) so it must be allowed.
     assert (
-        _check_worktree_path_safety(
-            "git worktree add -b ../escape .worktrees/x HEAD"
-        )
-        is None
+            _check_worktree_path_safety(
+                "git worktree add -b ../escape .worktrees/x HEAD"
+            )
+            is None
     )
     # And the inverse: -b <name> then a sibling path → blocked.
     msg = _check_worktree_path_safety("git worktree add -b feature ../sibling")
@@ -239,4 +306,3 @@ def test_worktree_check_ignores_non_worktree_commands(_project_root) -> None:
     assert _check_worktree_path_safety("git worktree list") is None
     assert _check_worktree_path_safety("ls -la ../somewhere") is None
     assert _check_worktree_path_safety("git branch feature-x") is None
-
