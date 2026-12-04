@@ -199,6 +199,7 @@ import {
   resetHostPanelSignals,
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
+import { isTeamRosterToolName } from './teamRosterTools';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -741,26 +742,7 @@ const HEARTBEAT_MUTATION_TOOL_NAMES = new Set([
   'heartbeat_cancel_run',
 ]);
 
-/** 这些 Tool 成功后名册会新增成员（成员此时还没被启动）。后端会补发
- * `team.member.registered`，但那一帧一旦丢掉，右侧团队栏会一直空着，直到
- * 有人 @ 起某个成员或整页刷新。所以成功后主动对齐一次名册。 */
-const TEAM_ROSTER_TOOL_NAMES = new Set([
-  'build_team',
-  'spawn_teammate',
-  'spawn_human_agent',
-  'spawn_bridge_agent',
-  'spawn_expert',
-]);
-
 type PendingMemberActivity = { status?: string; execution_status?: string; timestamp: number };
-
-/** A leader on a third-party harness shows a team tool under its MCP namespace:
- * Claude Code `mcp__<server>__spawn_teammate`, Codex `mcp__<server>.spawn_teammate`. */
-function bareToolName(toolName: string): string {
-  if (!toolName.startsWith('mcp__')) return toolName;
-  const afterServer = toolName.slice(toolName.lastIndexOf('__') + 2);
-  return afterServer.slice(afterServer.lastIndexOf('.') + 1);
-}
 
 // The task card's title/content are now sourced solely from the backend
 // `team.task` events (which carry the DB task_id + body) and the `team.snapshot`
@@ -5239,7 +5221,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 名册类 Tool 成功后成员已落库但还没启动，后端补发的
         // team.member.registered 一旦丢掉，右侧团队栏会一直是空的。
         // 这里主动对齐一次名册；请求期间到达的成员事件优先。
-        if (toolResult.success && TEAM_ROSTER_TOOL_NAMES.has(bareToolName(toolResult.toolName))) {
+        if (toolResult.success && isTeamRosterToolName(toolResult.toolName)) {
           void reconcileTeamMembersFromSnapshot(sessionId);
         }
         if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
