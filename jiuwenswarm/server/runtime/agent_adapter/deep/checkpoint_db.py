@@ -10,17 +10,214 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
-from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointerProvider
 
+from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.utils import get_checkpoint_dir
 from jiuwenswarm.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
+
+
+DEFAULT_CHECKPOINT_TYPE = "persistence"
+
+
+def _safe_get_config() -> dict[str, Any]:
+    """Return merged runtime config as a dict (never mutates caller/cache)."""
+    try:
+        cfg = get_config()
+    except Exception:
+        logger.debug(
+            "[JiuWenSwarmDeepAdapter] get_config() failed during checkpointer resolution",
+            exc_info=True,
+        )
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _parse_positive_int_env(env_name: str) -> int | None:
+    """Parse an optional positive integer environment variable."""
+    raw = os.getenv(env_name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{env_name} must be a positive integer, got {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{env_name} must be a positive integer, got {value}")
+    return value
+
+
+def get_configured_checkpoint_type(config: dict[str, Any] | None = None) -> str:
+    """Resolve the configured checkpointer backend type.
+
+    Priority:
+        1. ``CHECKPOINT_TYPE`` environment variable
+        2. ``config.yaml`` ``checkpointer.type``
+        3. Default ``"persistence"``
+
+    Orthogonality with ``CHECKPOINT_DB_TYPE``:
+        - ``CHECKPOINT_TYPE`` / ``checkpointer.type`` selects the top-level
+          checkpointer backend family (``persistence`` | ``jsonl`` | ``redis`` |
+          ``in_memory``).
+        - ``CHECKPOINT_DB_TYPE`` selects the SQL engine *inside*
+          ``type="persistence"`` (``sqlite`` | ``mysql`` | ``postgresql``) and is
+          strictly ignored when ``type="jsonl"`` (or any non-persistence type).
+    """
+    env_type = os.getenv("CHECKPOINT_TYPE", "").strip().lower()
+    if env_type:
+        return env_type
+    cfg = config if config is not None else _safe_get_config()
+    cp_section = cfg.get("checkpointer") if isinstance(cfg, dict) else None
+    yaml_type = (
+        str(cp_section.get("type", "") or "").strip().lower()
+        if isinstance(cp_section, dict)
+        else ""
+    )
+    return yaml_type or DEFAULT_CHECKPOINT_TYPE
+
+
+def build_checkpointer_conf(
+    checkpoint_type: str,
+    default_checkpoint_dir: Path,
+    *,
+    tenant_scope: tuple[str, str] | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build backend-specific ``CheckpointerConfig.conf`` without leaking foreign keys.
+
+    For ``type="jsonl"``:
+        - ``default_checkpoint_dir`` is already the target ``.checkpoint`` directory
+          (never appends another ``.checkpoint`` segment).
+        - When ``CHECKPOINT_JSONL_ROOT`` or ``checkpointer.conf.root`` overrides the
+          root directory:
+            * shared entry (``tenant_scope is None``) writes directly to ``<override_root>``;
+            * tenant-scoped entry (``tenant_scope = (service_id, agent_id)``) writes to
+              ``<override_root>/<service_id>/<agent_id>`` to avoid cross-tenant
+              ``.jsonl`` / ``.lock`` collisions on identical ``session_id`` values.
+        - ``CHECKPOINT_JSONL_MAX_SEGMENT_BYTES`` and
+          ``CHECKPOINT_JSONL_MAX_SEGMENT_EVENTS`` override the corresponding YAML keys.
+        - Persistence-specific keys (``db_type``, ``db_path``, ``db_client``) are never
+          injected so ``JsonlCheckpointerOptions.from_conf()`` strict validation holds.
+    """
+    cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
+    base_dir = Path(default_checkpoint_dir)
+    cfg = config if config is not None else _safe_get_config()
+    cp_section = cfg.get("checkpointer") if isinstance(cfg, dict) else None
+    raw_conf = cp_section.get("conf") if isinstance(cp_section, dict) else None
+    yaml_conf: dict[str, Any] = dict(raw_conf) if isinstance(raw_conf, dict) else {}
+
+    if cp_type == "jsonl":
+        yaml_root_raw = yaml_conf.pop("root", None)
+        yaml_root = str(yaml_root_raw).strip() if yaml_root_raw is not None else ""
+        override_root = os.getenv("CHECKPOINT_JSONL_ROOT", "").strip() or yaml_root
+        if override_root:
+            if tenant_scope is not None:
+                service_id, agent_id = tenant_scope
+                svc = str(service_id).strip()
+                aid = str(agent_id).strip()
+                if not svc or not aid or "/" in svc or "\\" in svc or "/" in aid or "\\" in aid or svc in (".", "..") or aid in (".", ".."):
+                    raise ValueError(
+                        f"Invalid tenant_scope for jsonl checkpointer: {tenant_scope!r}"
+                    )
+                root = Path(override_root) / svc / aid
+            else:
+                root = Path(override_root)
+        else:
+            root = base_dir
+
+        env_max_bytes = _parse_positive_int_env("CHECKPOINT_JSONL_MAX_SEGMENT_BYTES")
+        if env_max_bytes is not None:
+            yaml_conf["max_segment_bytes"] = env_max_bytes
+        env_max_events = _parse_positive_int_env("CHECKPOINT_JSONL_MAX_SEGMENT_EVENTS")
+        if env_max_events is not None:
+            yaml_conf["max_segment_events"] = env_max_events
+
+        root.mkdir(parents=True, exist_ok=True)
+        return {"root": str(root), **yaml_conf}
+
+    if cp_type == "persistence":
+        base_dir.mkdir(parents=True, exist_ok=True)
+        return {
+            "db_type": "sqlite",
+            "db_path": f"{base_dir}/checkpoint",
+        }
+
+    # redis / in_memory / future registered backends: pass through YAML conf as-is.
+    return yaml_conf
+
+
+async def attach_enterprise_db_client_if_needed(
+    checkpoint_type: str,
+    conf: dict[str, Any],
+    *,
+    is_enterprise_fn: Callable[[], bool] | None = None,
+    build_mysql_engine: Callable[[], Awaitable[Any]] | None = None,
+    build_postgresql_engine: Callable[[], Awaitable[Any]] | None = None,
+) -> dict[str, Any]:
+    """Attach enterprise MySQL/PostgreSQL ``db_client`` only when ``type == 'persistence'``.
+
+    ``CHECKPOINT_DB_TYPE`` is orthogonal to ``CHECKPOINT_TYPE`` and is ignored
+    whenever ``checkpoint_type != "persistence"`` (e.g. ``"jsonl"``).
+    """
+    cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
+    if cp_type != "persistence":
+        return conf
+
+    enterprise_check = is_enterprise_fn if is_enterprise_fn is not None else is_enterprise
+    if not enterprise_check():
+        return conf
+
+    checkpoint_db_type = os.getenv("CHECKPOINT_DB_TYPE", "").strip().lower()
+    if not checkpoint_db_type:
+        return conf
+
+    from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
+
+    if is_mysql(checkpoint_db_type):
+        mysql_builder = (
+            build_mysql_engine
+            if build_mysql_engine is not None
+            else _build_mysql_async_engine
+        )
+        mysql_engine = await mysql_builder()
+        if mysql_engine is not None:
+            conf["db_client"] = mysql_engine
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] use mysql db_client for checkpointer"
+            )
+    elif is_postgresql(checkpoint_db_type):
+        pg_builder = (
+            build_postgresql_engine
+            if build_postgresql_engine is not None
+            else _build_postgresql_async_engine
+        )
+        postgresql_engine = await pg_builder()
+        if postgresql_engine is not None:
+            conf["db_client"] = postgresql_engine
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] use postgresql db_client for checkpointer"
+            )
+    return conf
+
+
+def format_checkpointer_log_target(checkpoint_type: str, conf: dict[str, Any]) -> str:
+    """Format a concise log target string describing the active checkpointer backend."""
+    cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
+    if cp_type == "jsonl":
+        return f"root={conf.get('root', '')}"
+    if cp_type == "persistence":
+        if "db_client" in conf:
+            return f"db_client={type(conf['db_client']).__name__} path={conf.get('db_path', '')}"
+        return f"path={conf.get('db_path', '')}"
+    return f"conf_keys={sorted(conf.keys())}"
 
 
 _PERSISTENT_CHECKPOINTER_LOCK: asyncio.Lock | None = None
@@ -351,7 +548,10 @@ async def _build_postgresql_async_engine():
 
 
 async def ensure_persistent_checkpointer() -> Any:
-    """Ensure the process-wide default checkpointer uses sqlite / MySQL / PostgreSQL persistence.
+    """Ensure the process-wide default checkpointer is initialized per configuration.
+
+    Supports ``persistence`` (sqlite / MySQL / PostgreSQL, default), ``jsonl``,
+    ``redis``, and ``in_memory`` via ``CHECKPOINT_TYPE`` / ``config.yaml``.
 
     Returns:
         The process-wide shared checkpointer instance (may be ``None`` only if
@@ -387,34 +587,20 @@ async def ensure_persistent_checkpointer() -> Any:
             return _shared_checkpoint_checkpointer
 
         try:
-            PersistenceCheckpointerProvider()
-            checkpoint_path = get_checkpoint_dir()
-            conf: dict[str, Any] = {
-                "db_type": "sqlite",
-                "db_path": f"{checkpoint_path}/checkpoint",
-            }
-
-            # 企业版：CHECKPOINT_DB_TYPE=mysql|postgresql 时改用对应库（复用 GATEWAY_DB_*）
-            checkpoint_db_type = os.getenv("CHECKPOINT_DB_TYPE", "").strip().lower()
-            if is_enterprise():
-                from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
-                if is_mysql(checkpoint_db_type):
-                    mysql_engine = await _build_mysql_async_engine()
-                    if mysql_engine is not None:
-                        conf["db_client"] = mysql_engine
-                        logger.info(
-                            "[JiuWenSwarmDeepAdapter] use mysql db_client for checkpointer"
-                        )
-                elif is_postgresql(checkpoint_db_type):
-                    postgresql_engine = await _build_postgresql_async_engine()
-                    if postgresql_engine is not None:
-                        conf["db_client"] = postgresql_engine
-                        logger.info(
-                            "[JiuWenSwarmDeepAdapter] use postgresql db_client for checkpointer"
-                        )
+            checkpoint_type = get_configured_checkpoint_type()
+            checkpoint_path = Path(get_checkpoint_dir())
+            conf = build_checkpointer_conf(
+                checkpoint_type,
+                checkpoint_path,
+                tenant_scope=None,
+            )
+            await attach_enterprise_db_client_if_needed(
+                checkpoint_type,
+                conf,
+            )
 
             checkpointer = await CheckpointerFactory.create(
-                CheckpointerConfig(type="persistence", conf=conf),
+                CheckpointerConfig(type=checkpoint_type, conf=conf),
             )
             # [PERF] 打点:包一层计时,定位每轮 checkpoint restore/save 的真实耗时
             import functools as _perf_ft
@@ -457,8 +643,9 @@ async def ensure_persistent_checkpointer() -> Any:
             CheckpointerFactory.set_default_checkpointer(checkpointer)
             _PERSISTENT_CHECKPOINTER_READY = True
             logger.info(
-                "[JiuWenSwarmDeepAdapter] persistent checkpointer ready: %s elapsed_ms=%.1f",
-                checkpoint_path / "checkpoint",
+                "[JiuWenSwarmDeepAdapter] checkpointer ready: type=%s %s elapsed_ms=%.1f",
+                checkpoint_type,
+                format_checkpointer_log_target(checkpoint_type, conf),
                 (time.perf_counter() - t_cp_start) * 1000,
             )
         except Exception as exc:
