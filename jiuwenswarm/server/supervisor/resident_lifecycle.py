@@ -141,6 +141,21 @@ async def _wait_exit(process: psutil.Process, created: ProcessIdentity, deadline
         await asyncio.sleep(min(.025, max(.001, deadline - time.monotonic())))
 
 
+async def _wait_lifetime_lease_release(socket_path: str, deadline: float) -> None:
+    lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
+    while True:
+        try:
+            lease.acquire()
+        except Timeout as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Worker IPC lifetime lease is still held") from exc
+            await asyncio.sleep(min(.025, remaining))
+        else:
+            lease.release()
+            return
+
+
 # Windows process access rights.
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -395,12 +410,9 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
             incomplete = "Worker exited without a shutdown acknowledgement"
     # The Worker releases this lifetime lease before exit. Hold the startup
     # lock in the caller until the replacement has also passed HELLO validation.
-    lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
-    try:
-        lease.acquire()
-        lease.release()
-    except Timeout as exc:
-        raise RuntimeError("Worker IPC lifetime lease is still held") from exc
+    # Exit observation can precede the final lease release. Keep the original
+    # retirement deadline and refuse replacement if the lease remains held.
+    await _wait_lifetime_lease_release(socket_path, deadline)
     if incomplete is not None:
         raise WorkerShutdownIncomplete(incomplete) from error
     return outcome or {"kind": "shutdown.done", "ok": True, "legacy": True}
