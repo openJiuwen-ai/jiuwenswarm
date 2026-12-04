@@ -13,6 +13,7 @@ files:
   - jiuwenswarm/server/supervisor/runtime_supervisor.py
   - jiuwenswarm/server/worker/dispatcher.py
   - jiuwenswarm/server/worker/event_store.py
+  - jiuwenswarm/server/worker/service.py
 ---
 
 # 驻留 Worker 流完成确认与恢复记录回收
@@ -49,6 +50,15 @@ files:
   不再被持有记录的保留标记，支持 Front 重启和放弃请求后的回收；不停止仍在执行的业务，
   不解除本代次新接纳请求的保留标记，避免连接建立与新请求并发造成提前清理。
 
+- SC-08：Worker 的完成确认回复由当前 IPC 连接及代次拥有的单一后台发送任务处理，接收循环只登记回复，
+  不等待写锁或传输 drain。同一 dispatch_id 的待发及正在发送回复合并，最多保留 2048 个不同回复，
+  与现有记录接纳上限一致；每次发送最多等待 5 秒，不为每个确认另建任务。
+- SC-09：回复发送超时、失败或队列溢出均结束当前 IPC 会话，沿用现有断连处理；驻留模式保留已接纳业务，
+  Front 在重连后按 SC-06 重试。会话退出、代次退役和 Worker drain 均清理旧发送任务与待发回复，
+  不把旧代次回复发送到新连接。正常关闭先限时排空回复，避免取消本机管道写入导致 `shutdown.done`
+  之前管道关闭；等待计入 drain 的既有超时预算，外部取消也必须完成任务清理。
+  这不改变 Front-attached 模式既有的断连关闭策略。
+
 ## 限制与验证入口
 
 本规约只保证已接纳且仍在回放窗口内的原流恢复；不将未知请求自动重新执行，不覆盖 Worker
@@ -56,3 +66,6 @@ files:
 
 回归入口为 `tests/unit_tests/agentserver/test_inflight_stream_recovery.py`：记录回收压力、
 完成确认丢失、代次/实例隔离、幂等回收及真实 Worker 同进程续流；相邻测试覆盖转发与既有回放边界。
+
+`tests/unit_tests/agentserver/test_worker_completion_replies.py` 覆盖真实 TCP 写入背压下的 ACK、取消、关闭消费，
+以及重复确认合并、队列上限、发送超时/失败和代次退役清理。

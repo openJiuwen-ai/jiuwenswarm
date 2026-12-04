@@ -455,6 +455,7 @@ async def test_stream_record_reclamation_requires_completion_receipt(ack):
         assert len(bridge.events.records) == 512
         if ack == "current":
             await dispatcher.handle(message, conn)
+            await _until(lambda: any(frame["kind"] == "request.done.ack" for frame in conn.frames))
             assert conn.frames[-1]["acknowledged"] is True
         else:
             assert not any(frame["kind"] == "request.done.ack" for frame in conn.frames)
