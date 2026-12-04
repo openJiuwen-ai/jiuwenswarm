@@ -53,8 +53,8 @@ def test_close_from_other_context_drops_snapshot_for_original_context(monkeypatc
     import contextvars
 
     from jiuwenswarm.server.runtime.a2ui.config import (
-        refresh_a2ui_config_source,
-        reset_a2ui_config_tokens,
+        begin_a2ui_snapshot,
+        end_a2ui_snapshot,
     )
 
     monkeypatch.setattr(
@@ -64,7 +64,7 @@ def test_close_from_other_context_drops_snapshot_for_original_context(monkeypatc
     holder: dict[str, object] = {}
 
     def _bind() -> None:
-        holder["binding"] = refresh_a2ui_config_source(
+        holder["snapshot"] = begin_a2ui_snapshot(
             {"a2ui": {"enabled": True, "protocol_version": "0.8"}}
         )
         assert get_current_a2ui_config().enabled is True
@@ -72,7 +72,7 @@ def test_close_from_other_context_drops_snapshot_for_original_context(monkeypatc
     origin = contextvars.copy_context()
     origin.run(_bind)
     # 模拟 followup/close 发生在另一个 Context。
-    reset_a2ui_config_tokens([holder["binding"]])
+    end_a2ui_snapshot(holder["snapshot"])
 
     def _read() -> None:
         assert get_current_a2ui_config().enabled is False

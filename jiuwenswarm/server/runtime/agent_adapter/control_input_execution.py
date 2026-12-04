@@ -58,7 +58,7 @@ class ControlInputExecutionService:
         self._running = True
         request, ports, facade = self.request, self._ports, self._facade
         application_terminal = None
-        _a2ui_tokens: list = []
+        _a2ui_turn = None
         try:
             if not ports.is_interrupt_resume_payload(request.params):
                 raise ValueError("control input must answer an active interaction")
@@ -66,10 +66,12 @@ class ControlInputExecutionService:
             self.session_id = facade._session_manager.get_session_id(request.session_id)
             params = request.params if isinstance(request.params, dict) else {}
             await ports.restore_equipment(self.session_id, params)
-            # 单测 facade 可能是 SimpleNamespace，缺方法时跳过（个人版/mock 无影响）。
-            _publish = getattr(facade, "_publish_runtime_a2ui_config", None)
-            if callable(_publish):
-                _a2ui_tokens.append(_publish(adapter))
+            from jiuwenswarm.server.runtime.a2ui.integration import (
+                begin_enterprise_a2ui,
+                refresh_enterprise_a2ui,
+            )
+
+            _a2ui_turn = begin_enterprise_a2ui(adapter)
             inputs, _memory_mode, _user_turn = await facade._build_inputs_async(request)
             await facade.reconcile_session_mcp(
                 request.session_id, ports.compute_mcp_needed(params),
@@ -79,9 +81,7 @@ class ControlInputExecutionService:
                 **({"moa_enabled": params["moa_enabled"]} if "moa_enabled" in params else {}),
                 **(adapter.moa_access_kwargs(request) if callable(getattr(adapter, "moa_access_kwargs", None)) else {}),
             )
-            # reconcile 可能刷新企业快照；再发一次供 rail/finalizer 使用。
-            if callable(_publish):
-                _a2ui_tokens.append(_publish(adapter))
+            refresh_enterprise_a2ui(adapter)
             # The answered question keeps its original request id. Continuation
             # output belongs to the new envelope id and excludes resume source.
             await ports.persist_answer(request, self.session_id, params)
@@ -141,9 +141,9 @@ class ControlInputExecutionService:
                 self.completion.status = "error"
             raise
         finally:
-            from jiuwenswarm.server.runtime.a2ui.integration import reset_a2ui_config_tokens
+            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
 
-            reset_a2ui_config_tokens(_a2ui_tokens)
+            end_enterprise_a2ui(_a2ui_turn)
             try:
                 await self.aclose()
             finally:

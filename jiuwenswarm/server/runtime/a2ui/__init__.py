@@ -13,7 +13,6 @@ from jiuwenswarm.server.runtime.a2ui.config import (
     get_a2ui_config,
     get_current_a2ui_config,
     is_a2ui_enabled,
-    refresh_a2ui_config_source,
 )
 
 __all__ = [
@@ -22,5 +21,4 @@ __all__ = [
     "get_a2ui_config",
     "get_current_a2ui_config",
     "is_a2ui_enabled",
-    "refresh_a2ui_config_source",
 ]

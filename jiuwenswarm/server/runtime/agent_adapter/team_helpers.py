@@ -4425,7 +4425,7 @@ async def _process_team_message_stream(
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
     npc_team = (getattr(request, "trusted_runtime_binding", None) or {}).get("app_role_team") is True
-    _a2ui_tokens: list = []
+    _a2ui_turn = None
     try:
         if npc_team:
             if not isinstance(query, str) or not query.strip():
@@ -4971,15 +4971,13 @@ async def _process_team_message_stream(
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
         from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
-        from jiuwenswarm.server.runtime.a2ui.integration import refresh_a2ui_config_source
+        from jiuwenswarm.server.runtime.a2ui.integration import use_enterprise_a2ui_config
 
         resolved_config = await resolve_agent_config(get_config(), request=request)
         team_runtime_config = resolved_config.config
-        # Leader/Teammate 共享这份快照里的 a2ui；刷新 A2UI 请求级读源，
-        # 让 rail/finalizer/client_event 读到与 resolve_agent_config 一致的开关。
-        # 无绑定时 get_current_a2ui_config 仍回退进程 yaml（个人版不受影响）。
-        # Token 在本函数 finally 里 reset，避免常驻 team stream 任务带着上一轮快照。
-        _a2ui_tokens.append(refresh_a2ui_config_source(team_runtime_config))
+        # 企业版：Leader/Teammate 共用这份 Agent 快照。外层流式已经 begin 时只就地更新；
+        # 个人版 use 返回 None，继续读进程 yaml。
+        _a2ui_turn = use_enterprise_a2ui_config(team_runtime_config)
         mcp_turn = team_mcp_turn_from_config(
             resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
         )
@@ -6014,9 +6012,9 @@ async def _process_team_message_stream(
         _schedule_unstarted_organization_close(session_id, recorded_organization_plan_id)
         raise
     finally:
-        from jiuwenswarm.server.runtime.a2ui.integration import reset_a2ui_config_tokens
+        from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
 
-        reset_a2ui_config_tokens(_a2ui_tokens)
+        end_enterprise_a2ui(_a2ui_turn)
         if not stream_kept_lease:
             await _release_team_create_off_loop(enterprise_create_lease)
         if request_queue is not None:

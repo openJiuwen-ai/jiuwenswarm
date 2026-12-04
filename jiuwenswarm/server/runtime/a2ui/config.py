@@ -27,103 +27,88 @@ __all__ = [
     "get_a2ui_config",
     "get_current_a2ui_config",
     "is_a2ui_enabled",
-    "refresh_a2ui_config_source",
-    "reset_a2ui_config_source",
-    "reset_a2ui_config_tokens",
+    "begin_a2ui_snapshot",
+    "refresh_a2ui_snapshot",
+    "end_a2ui_snapshot",
     "a2ui_config_source",
-    "set_a2ui_config_source",
 ]
 
 
-class _A2UIBinding:
-    """一份请求级读源。对象本身可被多个 Context 共享。
+class _A2UISnapshot:
+    """一轮请求里的一份 Agent 级 A2UI 快照。
 
-    async generator 常在别的 Task 里被 close。ContextVar Token 不能跨 Context
-    reset，所以结束时只把这份绑定标作废并放开配置字典：原 Task、拷贝出去的
-    子 Task 再读都会跳过它。
+    对象可被多个 Task 共享。结束时只标作废并放开配置字典，不调用
+    ContextVar Token.reset，因此别的 Task 关掉 async generator 也安全。
+    作废后任何 Task 再读都会回退进程 yaml。
     """
 
-    __slots__ = ("config", "parent", "closed")
+    __slots__ = ("config", "closed")
 
-    def __init__(
-        self,
-        config: dict[str, Any] | None,
-        parent: "_A2UIBinding | None",
-    ) -> None:
-        self.config = config
-        self.parent = parent
+    def __init__(self, config: dict[str, Any] | None) -> None:
+        self.config = config if isinstance(config, dict) else None
         self.closed = False
+
+    def update(self, config: dict[str, Any] | None) -> None:
+        if not self.closed:
+            self.config = config if isinstance(config, dict) else None
 
     def close(self) -> None:
         self.closed = True
         self.config = None
 
 
-# 仅服务 A2UI。无活绑定时 get_current_a2ui_config 回退进程 get_config()（个人版 yaml）。
-_A2UI_CONFIG_SOURCE: ContextVar[_A2UIBinding | None] = ContextVar(
+# 没有未作废快照时，get_current_a2ui_config 读进程 config.yaml（个人版始终走这里）。
+_CURRENT: ContextVar[_A2UISnapshot | None] = ContextVar(
     "a2ui_config_source",
     default=None,
 )
 
 
-def _live_binding(binding: _A2UIBinding | None) -> _A2UIBinding | None:
-    while binding is not None and binding.closed:
-        binding = binding.parent
-    return binding
+def begin_a2ui_snapshot(config: dict[str, Any] | None) -> _A2UISnapshot:
+    """为本轮挂上一份快照。调用方必须在轮次结束时 :func:`end_a2ui_snapshot`。"""
+    snapshot = _A2UISnapshot(config)
+    _CURRENT.set(snapshot)
+    return snapshot
 
 
-def set_a2ui_config_source(config: dict[str, Any] | None) -> _A2UIBinding:
-    """Bind a config dict that ``get_current_a2ui_config`` can read for this task."""
-    parent = _live_binding(_A2UI_CONFIG_SOURCE.get())
-    binding = _A2UIBinding(config if isinstance(config, dict) else None, parent)
-    _A2UI_CONFIG_SOURCE.set(binding)
-    return binding
+def refresh_a2ui_snapshot(config: dict[str, Any] | None) -> _A2UISnapshot | None:
+    """本轮已有快照则就地更新，返回 None（关闭仍由 begin 的一方负责）。
 
-
-def reset_a2ui_config_source(binding: _A2UIBinding | None) -> None:
-    """作废一份绑定。换 Task 调用也安全，不使用 ContextVar Token.reset。"""
-    if binding is None or binding.closed:
-        return
-    binding.close()
-    if _A2UI_CONFIG_SOURCE.get() is binding:
-        _A2UI_CONFIG_SOURCE.set(binding.parent)
-
-
-def refresh_a2ui_config_source(config: dict[str, Any] | None) -> _A2UIBinding:
-    """Replace the A2UI read source mid-request (e.g. Team 重新 resolve 后).
-
-    未绑定时也会写入。返回的绑定必须在请求结束时交给
-    :func:`reset_a2ui_config_tokens`（后进先出）。
+    还没有快照时新开一份并返回它，调用方负责结束。
     """
-    return set_a2ui_config_source(config)
+    current = _CURRENT.get()
+    if current is not None and not current.closed:
+        current.update(config)
+        return None
+    return begin_a2ui_snapshot(config)
 
 
-def reset_a2ui_config_tokens(bindings: list[_A2UIBinding | None]) -> None:
-    """后进先出作废本请求的绑定，并放开其中的配置字典。"""
-    while bindings:
-        reset_a2ui_config_source(bindings.pop())
+def end_a2ui_snapshot(snapshot: _A2UISnapshot | None) -> None:
+    """作废 begin 返回的那一份。传入 None 则什么都不做。"""
+    if snapshot is None or snapshot.closed:
+        return
+    snapshot.close()
 
 
 @contextmanager
 def a2ui_config_source(config: dict[str, Any] | None) -> Iterator[None]:
     """Request-scope：让 ``get_current_a2ui_config`` 优先读这份快照里的 a2ui。"""
-    binding = set_a2ui_config_source(config)
+    snapshot = begin_a2ui_snapshot(config)
     try:
         yield
     finally:
-        reset_a2ui_config_source(binding)
+        end_a2ui_snapshot(snapshot)
 
 
 def get_current_a2ui_config() -> A2UIConfig:
-    """Read A2UI config from the request source, else process config.
+    """Read A2UI config from the live request snapshot, else process config.
 
-    企业路径：会话 / 请求上 ``resolve_agent_config`` 的结果已写入
-    ``config.a2ui``（含无行 fail closed）。活绑定优先；已作废的绑定会顺着
-    parent 回到更外层，最外层没有时回落进程 yaml。
+    企业路径：本轮 ``resolve_agent_config`` 的结果在快照里（含无行 fail closed）。
+    快照未挂上或已作废时回落进程 yaml，个人版不会挂快照，因此只读 yaml。
     """
-    binding = _live_binding(_A2UI_CONFIG_SOURCE.get())
-    if binding is not None and isinstance(binding.config, dict):
-        return get_a2ui_config(binding.config)
+    snapshot = _CURRENT.get()
+    if snapshot is not None and not snapshot.closed and isinstance(snapshot.config, dict):
+        return get_a2ui_config(snapshot.config)
 
     from jiuwenswarm.common.config import get_config
 
