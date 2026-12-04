@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 """Worker ids and the HTTP router in front of them."""
 
 from __future__ import annotations
@@ -73,7 +74,13 @@ class _Upstream:
         path = request.url.path
         if path == "/health":
             index = 0 if request.url.port == 8330 else 1
-            body = {"status": "ok", "version": "t", "runtime": "process", "landlock_supported": True, "sandboxes_active": index + 1}
+            body = {
+                "status": "ok",
+                "version": "t",
+                "runtime": "process",
+                "landlock_supported": True,
+                "sandboxes_active": index + 1,
+            }
             return httpx.Response(200, json=body)
         if path == "/api/v1/sandboxes" and request.method == "GET":
             owner = "w0" if request.url.port == 8330 else "w1"

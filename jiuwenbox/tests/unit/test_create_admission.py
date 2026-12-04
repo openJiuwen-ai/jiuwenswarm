@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 """Create admission stays on the event loop and off the policy file."""
 
 from __future__ import annotations
@@ -113,7 +114,12 @@ def test_create_blocking_skips_policy_file_when_given_object(monkeypatch) -> Non
 
 def test_persist_does_not_rewrite_a_sandbox_that_already_stopped(tmp_path) -> None:
     manager = SandboxManager(runtime=SimpleNamespace(), audit_logger=Mock(), state_dir=tmp_path)
-    manager.policy_engine.write_sandbox_policy = lambda *_args, **_kwargs: tmp_path / "policy"
+
+    def _policy_path(*_args, **_kwargs):
+        del _args, _kwargs
+        return tmp_path / "policy"
+
+    manager.policy_engine.write_sandbox_policy = _policy_path
     ref = SandboxRef(id="stopped-1", phase=SandboxPhase.STOPPED)
     manager._sandboxes[ref.id] = ref
     manager._persist_created_sandbox(ref.id, SecurityPolicy())

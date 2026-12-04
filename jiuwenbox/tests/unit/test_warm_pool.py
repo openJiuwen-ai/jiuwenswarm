@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 """Warm pool matching, numeric run-as ids, and the launcher park protocol."""
 
 from __future__ import annotations
