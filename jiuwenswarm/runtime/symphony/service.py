@@ -20,6 +20,7 @@ from typing import Any, Callable, TypeAlias
 
 import openjiuwen.symphony as core_symphony  # type: ignore[import-untyped]
 
+from jiuwenswarm.common.legacy_graph_migration import is_legacy_skill_graph
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
 from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
@@ -388,7 +389,10 @@ class SwarmSymphonyService:
                 "error": str(exc),
             }
         else:
-            installed_skills = await asyncio.to_thread(_scan_graph_skills, config, skills_root)
+            # Imported graphs preserve the last display until a Core build replaces them.
+            installed_skills = None
+            if not is_legacy_skill_graph(artifact):
+                installed_skills = await asyncio.to_thread(_scan_graph_skills, config, skills_root)
             payload = _web_graph_payload(
                 artifact,
                 graph_dir=graph_dir,
