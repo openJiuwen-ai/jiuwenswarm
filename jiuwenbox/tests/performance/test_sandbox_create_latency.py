@@ -28,7 +28,11 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.performance.conftest import process_create_body, random_stdio_paths
+from tests.performance.conftest import (
+    open_dedicated_perf_client,
+    process_create_body,
+    random_stdio_paths,
+)
 
 pytestmark = [pytest.mark.performance, pytest.mark.slow, pytest.mark.asyncio]
 
@@ -171,23 +175,36 @@ async def test_sandbox_create_latency_sequential(perf_client, perf_loop):
     )
 
 
-async def test_sandbox_create_latency_concurrent(perf_client, perf_concurrency):
-    """Create several sandboxes together and record each create-to-ready latency."""
+async def test_sandbox_create_latency_concurrent(server_endpoint, perf_concurrency):
+    """Create several sandboxes together and record each create-to-ready latency.
+
+    Each create already has its own connection before the timer starts, so the
+    POST is not waiting to dial and is not held behind another response.
+    Sandboxes are deleted only after every sample has been recorded.
+    """
     payload = _create_payload()
     runtime = _runtime_label(payload)
-    started = time.perf_counter()
+    clients = [open_dedicated_perf_client(server_endpoint) for _ in range(perf_concurrency)]
     try:
+        # One request per connection, answered by the router, so the POST reuses
+        # an idle socket. Done before the timer, and not in parallel, so the
+        # router is idle when the creates start.
+        for client in clients:
+            primed = await client.get("/openapi.json")
+            assert primed.status_code == 200, primed.text
+        started = time.perf_counter()
         samples = list(
             await asyncio.gather(
                 *(
-                    _create_ready_sandbox(perf_client, payload, index)
+                    _create_ready_sandbox(clients[index], payload, index)
                     for index in range(perf_concurrency)
                 ),
             ),
         )
         elapsed_s = time.perf_counter() - started
     finally:
-        await perf_client.cleanup_sandboxes()
+        await asyncio.gather(*(client.cleanup_sandboxes() for client in clients))
+        await asyncio.gather(*(client.aclose() for client in clients))
 
     assert len(samples) == perf_concurrency
     _log_summary(

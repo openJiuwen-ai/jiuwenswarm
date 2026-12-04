@@ -4,6 +4,7 @@ set -euo pipefail
 
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$TEST_DIR/.." && pwd)"
+CALLER_CWD="$(pwd)"
 cd "$PROJECT_DIR"
 
 JIUWENBOX_DIR="$(realpath "$PROJECT_DIR/src")"
@@ -17,6 +18,8 @@ PERF_SANDBOX_COUNT="${JIUWENBOX_PERF_SANDBOX_COUNT:-1}"
 PERF_CONCURRENCY="${JIUWENBOX_PERF_CONCURRENCY:-4}"
 PERF_LOOP="${JIUWENBOX_PERF_LOOP:-8}"
 PERF_EXEC_TIMEOUT_SECONDS="${JIUWENBOX_PERF_EXEC_TIMEOUT_SECONDS:-180}"
+# run_perf_server.sh 把 socket 放在启动时的当前目录。从同一目录跑本脚本时对上。
+PERF_UDS_ENDPOINT="unix://${CALLER_CWD}/jiuwenbox.sock"
 
 usage() {
     cat <<'EOF'
@@ -30,7 +33,9 @@ Targets:
                           needed; safe to run without a live jiuwenbox)
   inference-privacy-proxy Run test_inference_privacy_proxy.py
   performance             Run performance suite (accepts --sandbox-count /
-                          --concurrency / --loop)
+                          --concurrency / --loop). Defaults to the Unix
+                          socket created by scripts/run_perf_server.sh in
+                          the current directory (./jiuwenbox.sock)
   (omitted)               Run the whole tests/integration/ directory
 
 Server endpoint:
@@ -48,6 +53,8 @@ Examples:
   tests/test.sh default
   tests/test.sh default --server-endpoint=http://127.0.0.1:18321
   tests/test.sh default --server-endpoint=unix:///tmp/jiuwenbox.sock
+  tests/test.sh performance
+  tests/test.sh performance --server-endpoint=unix:///tmp/jiuwenbox.sock
 EOF
 }
 
@@ -162,6 +169,11 @@ if (( ${#PYTEST_ARGS[@]} > 0 )); then
                 ;;
         esac
     done
+fi
+
+if [[ "$TEST_KIND" == "performance" && -z "$user_endpoint" ]]; then
+    user_endpoint="$PERF_UDS_ENDPOINT"
+    PYTEST_ARGS+=("--server-endpoint=${PERF_UDS_ENDPOINT}")
 fi
 
 if [[ "$TEST_KIND" == "unit" ]]; then
