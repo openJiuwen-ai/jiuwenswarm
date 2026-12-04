@@ -407,6 +407,8 @@ generated: true
 | [B_20261126_0210_enterprise-team-file-live-delivery](bugfix/jiuwenswarm/agents/harness/common/tools/B_20261126_0210_enterprise-team-file-live-delivery.md) | B | 企业版团队会话文件卡片丢失：投递优先级反转与网关补发 | hanxinyang | 无独立 D：针对 Issue |
 | [B_20261126_0956_spreadsheet-out-of-range-paging](bugfix/jiuwenswarm/agents/harness/common/tools/B_20261126_0956_spreadsheet-out-of-range-paging.md) | B | read_spreadsheet 越界分页与仅表头文件的矛盾提示 | openjiuwen_ai | 无独立 D：内置工具只读分页提示的缺陷修复，无独立设计方案，按 Issue |
 | [B_20261201_1112_user-todos-atomic-write](bugfix/jiuwenswarm/agents/harness/common/tools/B_20261201_1112_user-todos-atomic-write.md) | B | 用户待办文件直接截断写导致写入失败时整份清单丢失 | openjiuwen_ai | 无独立 D：单函数原子写改造，无契约变化，无独立设计文档。 |
+| [B_20261203_2355_user-todos-separator-data-loss](bugfix/jiuwenswarm/agents/harness/common/tools/B_20261203_2355_user-todos-separator-data-loss.md) | B | 用户待办描述含 '---' 行或标题含换行时被截断并在下次写入时永久丢失 | yuanyujie1993 | 无独立 D：待办文件格式的向后兼容转义，旧文件读法不变，无契约变化。 |
+| [B_20261203_2354_diff-ignore-blank-line-numbers](bugfix/jiuwenswarm/agents/harness/common/tools/B_20261203_2354_diff-ignore-blank-line-numbers.md) | B | diff_files 在 ignore_blank_lines=true 时输出的行号不是文件真实行号 | yuanyujie1993 | 无独立 D：内置工具输出行号的缺陷修复，不改变工具参数、描述与提示词，无独立设计方案。 |
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
@@ -465,6 +467,7 @@ generated: true
 | [B_20261126_1625_enterprise-cron-permission-rail-a4p-decouple](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261126_1625_enterprise-cron-permission-rail-a4p-decouple.md) | B | 企业版 Cron 权限护栏与 A4P 解耦，ask 无人值守 fail-closed | zhangxiangyu52 | 无独立 D：无独立 D：依据企业版安全护栏与定时任务无人值守契约的既有产品要求及 PR |
 | [B_20261130_1717_group-turn-member-mentions](bugfix/jiuwenswarm/agents/swarm/B_20261130_1717_group-turn-member-mentions.md) | B | 群聊轮次校验放行合法群成员显式 @ 走 direct 路由 | weichenhao | 无独立 D：无独立 D：日常明确缺陷修复，对齐 S_02_colleague-swarmchat.md 与 group_role.md 允许群成员通过结构化 mentions 互相唤醒协作的既有契约，同时保持“仅用户消息可触发 Team Organization”的不变量。 |
 | [B_20261202_1029_team-mcp-round-auth](bugfix/jiuwenswarm/common/B_20261202_1029_team-mcp-round-auth.md) | B | 企业专家团调用 MCP 时传递本轮用户和 Agent 身份 | Haoqiang Wang | 无独立 D：沿用单 Agent 的 MCP 双令牌协议。 |
+| [B_20261203_2247_policy-flags-per-message](bugfix/jiuwenswarm/agents/swarm/B_20261203_2247_policy-flags-per-message.md) | B | 群聊策略 Rail 的委派与组织决策标志按群消息重置 | yuanyujie1993 | 无独立 D：局部缺陷修复。_deliver_pending_owner_answer 的 docstring 与委派拒绝语义本就按“当前消息”定义，修复只让标志的作用域与之一致，不改变契约。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_02_colleague-swarmchat](specs/jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
@@ -569,6 +572,7 @@ generated: true
 | [F_20261202_1429_private-web-reasoning-and-tool-activity](features/F_20261202_1429_private-web-reasoning-and-tool-activity.md) | F | Web 私聊原生思考、工具活动与审批等待展示 | cycong_1 | 无独立 D：基于既有 Web 私聊与权限契约补录已实现的展示能力；本次展示旁路没有独立 D 文档，本文不作为事前设计批准记录。 |
 | [F_20261203_1441_federation-session-expiry](features/F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
 | [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261204_1022_session-hitt-toggle](features/F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 | [B_20261030_1250_org-snapshot-removes-mirrored-workers](bugfix/jiuwenswarm/channels/web/frontend/B_20261030_1250_org-snapshot-removes-mirrored-workers.md) | B | 组织 UI 快照投影整表覆盖导致镜像 workflow worker 从成员面板消失 | xiajing | 无独立 D：对既有"快照完整替换"契约（跨 Team 切换不串数据）的成员级例外修复，属 F_20261027_1026 特性线的验证期 bugfix，无独立设计文档。 |
 | [B_20261103_1112_raw-file-range-seek](bugfix/jiuwenswarm/channels/web/B_20261103_1112_raw-file-range-seek.md) | B | /file-api/raw-file 不支持 Range 请求导致 design 模式视频预览进度条不可快进 | openjiuwen_ai | 无独立 D：根因与修法均为标准 HTTP 单区间 Range 语义（对齐 gateway 既有 serve_file_chunks 实现），无独立设计。 |
 | [B_20261105_0941_app-stop-graceful-and-page-close](bugfix/jiuwenswarm/extensions/app_market/app-stop-graceful-and-page-close.md) | B | 应用市场停止强杀跳过应用清理与页面关闭无感知 | kdgmpw | 无独立 D：修复依据既有契约（app-builder SKILL.md 的"应用负责优雅退出和会话清理、市场只终止进程"与扩展 README 的运行描述），无独立 D；新增契约已固化为 specs/jiuwenswarm/extensions/app_market/S_02_app-market-stop-and-page-lifecycle.md。 |
@@ -1043,6 +1047,7 @@ generated: true
 | [B_20261127_1021_rea-offline-cancel-recovery](bugfix/jiuwenswarm/channels/web/B_20261127_1021_rea-offline-cancel-recovery.md) | B | REA 断网取消后卡死且重装不可恢复 | zhongxiaotian | 无独立 D：修复现有 REA 安装作业的前端恢复语义，不改变后端安装协议或状态机。 |
 | [B_20261127_1718_rea-live-mcp-availability](bugfix/jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1528_rea-macos-clean-install-and-empty-ask](bugfix/jiuwenswarm/channels/web/B_20261130_1528_rea-macos-clean-install-and-empty-ask.md) | B | macOS REA 干净安装失败与 ask_user 空选择挂起 | xiaotian077 | 无独立 D：修复现有 REA 安装、状态投影和 ask_user 协议，不新增独立设计；固定 REA 6.8.0 与既有平台支持边界不变。 |
+| [B_20261203_2355_rea-install-single-runner](bugfix/jiuwenswarm/gateway/channel_manager/web/B_20261203_2355_rea-install-single-runner.md) | B | 并发 REA 安装请求为同一安装任务启动两个 runner | yuanyujie1993 | 无独立 D：安装任务去重的局部并发缺陷修复，不改变任务协议与前端交互。 |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 
@@ -1183,6 +1188,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_1147_skillpack-candidate-storage](bugfix/jiuwenswarm/runtime/B_20261202_1147_skillpack-candidate-storage.md) | B | 修复个人版 SkillPack 候选重复落盘 | lin-xiaoyu | 无独立 D：本次根据已确认的 SkillPack 修复计划调整宿主侧候选存储与确认回放。 |
+| [B_20261203_2355_symphony-snapshot-off-loop](bugfix/jiuwenswarm/runtime/B_20261203_2355_symphony-snapshot-off-loop.md) | B | 修复 SkillPack 证据快照在事件循环上哈希成员技能 | yuanyujie1993 | 无独立 D：对既有 SkillPack 经验沉淀流程的小范围修复，仅把只读的成员哈希移出事件循环，不改变契约。 |
 
 <a id="module-jiuwenswarm-server"></a>
 
@@ -1313,6 +1319,7 @@ generated: true
 | [B_20261128_1329_group-reinstall-team-memory](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261128_1329_group-reinstall-team-memory.md) | B | 专家团重装后恢复团队记忆访问 | zhengpeng | 无独立 D：沿用稳定团队身份和显式成员管理契约。 |
 | [B_20261130_1426_agent-group-uninstall-session-recovery](bugfix/jiuwenswarm/server/runtime/B_20261130_1426_agent-group-uninstall-session-recovery.md) | B | 专家团卸载后旧会话永久执行中，重装后仍不可对话 | weixin_44262710 | 无独立 D：依据 issue |
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](bugfix/jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
+| [B_20261203_2358_expert-batch-metadata-off-loop](bugfix/jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
 | [S_01_plugin-marketplace](specs/jiuwenswarm/server/runtime/S_01_plugin-marketplace.md) | S | 插件市场列表归属与操作契约 | lizhiyuan | — |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_02_colleague-swarmchat](specs/jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
@@ -1342,6 +1349,7 @@ generated: true
 | [F_20261130_1419_ag-ui-host-execution](features/F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
 | [F_20261201_1200_todo-write-consumer-migration](features/F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 | [F_20261202_1533_managed-chat-chrome](features/F_20261202_1533_managed-chat-chrome.md) | F | 外部 Chrome 按单 Agent 会话并行 | ShowHsiang | 无独立 D：用户明确选择每个会话独立进程和登录态，复用已有 SDK 实例机制，无独立设计文档。 |
+| [F_20261204_1022_session-hitt-toggle](features/F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 | [B_20261031_0946_ttse-codecheck-boundaries](bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md) | B | TTSE 相关 CodeCheck 受保护访问与关闭条件复杂度修复 | xinyang_bali | 无独立 D：按用户提供的 20 项 CodeCheck 清单修复实现边界，沿用当前 TTSE 通用运行契约，无独立 D。 |
 | [B_20261031_1042_pr9317-review](bugfix/jiuwenswarm/server/B_20261031_1042_pr9317-review.md) | B | PR 9317 插件模式校验与 Front 遗留启动链清理 | xinyang_bali | 无独立 D：根据 openJiuwen-bot 检视意见清理现有实现，不引入新接口或架构方案，无独立 D。 |
 | [B_20261031_1053_atomgit-review](bugfix/jiuwenswarm/server/B_20261031_1053_atomgit-review.md) | B | PR 9317 AtomGit 取消、补丁兼容与注销恢复修复 | xinyang_bali | 无独立 D：根据机器人检视修复现有资源生命周期和可选补丁边界，不引入独立方案。 |
@@ -1368,6 +1376,7 @@ generated: true
 | [B_20261202_1208_todo-progress-stuck](bugfix/jiuwenswarm/channels/web/frontend/B_20261202_1208_todo-progress-stuck.md) | B | 对话结束后右侧「最近任务」进度条永久旋转：todo 终态无收敛写入点 | ZHANgPP_ | 无独立 D：依据会话轨迹（history.jsonl）、gateway 日志与前端源码定位；修复范围限定前端 todo 终态收敛与渲染门控。 |
 | [B_20261128_1245_minimal-workspace-binding](bugfix/jiuwenswarm/B_20261128_1245_minimal-workspace-binding.md) | B | minimal 首次请求的工作目录绑定与实际输入不一致 | MengHan18 | 无独立 D：修正 minimal 首次目录绑定实现；不改变运行后禁止切换会话根目录的契约，不恢复旧 E2A 导入入口，无独立设计。 |
 | [B_20261203_0854_team-reply-history](bugfix/jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
+| [B_20261203_2259_resolve-selection-live-config](bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261203_2259_resolve-selection-live-config.md) | B | 个人版 resolve_selection 恢复按实时配置解析模型 | yuanyujie1993 | 无独立 D：恢复 `_resolve_stable_model` 已有的“编辑无需重启即生效”契约，企业版模板 catalog 行为不变，无独立设计。 |
 | [S_01_app-agent-interaction](specs/mcpApps/S_01_app-agent-interaction.md) | S | MCP App 到 Agent 交互规约 | LI Jinyang | — |
 | [S_01_team-goal-config](specs/jiuwenswarm/agents/harness/team/S_01_team-goal-config.md) | S | Swarm 团队 Goal 配置契约 | alan_cheng | — |
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
@@ -1590,6 +1599,7 @@ generated: true
 | [B_20261116_1701_my-plugin-installed-only](bugfix/jiuwenswarm/server/runtime/B_20261116_1701_my-plugin-installed-only.md) | B | 未安装插件草稿混入我的扩展并显示安装按钮 | lizhiyuan | 无独立 D：用户在本次对话明确确认插件列表归属及按钮策略，属于现有市场行为的小范围修复，无独立设计文档。 |
 | [B_20261117_1050_adapter-ut-fixtures](bugfix/tests/unit_tests/agentserver/B_20261117_1050_adapter-ut-fixtures.md) | B | 图片降级提示与付费搜索 UT 的测试替身和断言漂移 | TwZhang | 无独立 D：根据用户提供的 UT 报告修正测试替身及副作用断言，无独立设计。 |
 | [B_20261124_2055_tui-config-get-contract](bugfix/jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
+| [B_20261203_2358_expert-batch-metadata-off-loop](bugfix/jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
 
 <a id="module-tests-unit_tests-common"></a>
 

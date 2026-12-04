@@ -165,8 +165,7 @@ import {
   withUploadDocumentBlock,
 } from '../utils/documentMessage';
 import { useSubagentStore } from '../stores/subagentStore';
-import { useTeamSelectorStore } from '../stores/teamSelectorStore';
-import { expertTeamId, organizationOwnerStopTarget, selectedExpertTeamId, sendExpertMessage } from '../features/teamOrganization/conversation';
+import { expertTeamId, organizationOwnerStopTarget, ownerTeamSnapshotId, selectedExpertTeamId, sendExpertMessage } from '../features/teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from '../features/teamOrganization/featureConfig';
 import { useOrganizationEvents } from '../features/teamOrganization/useOrganizationEvents';
 import { isOrganizationOwnerStopped, setOrganizationOwnerStopped } from '../features/teamOrganization/processing';
@@ -184,9 +183,9 @@ import {
 } from '../features/agentManagement/port';
 import { useAgentCatalogStore } from '../stores/agentCatalogStore';
 import { readAgentTemplateName } from '../features/agentIdentity';
-import { normalizeTeamLeaderIdentity } from '../features/teamLeaderIdentity';
+import { isTeamPanelTeammate, normalizeTeamLeaderIdentity } from '../features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from '../features/teamGroupIdentity';
-import { isDepartedTeamMemberStatus, reconcileSnapshotRoster } from '../features/teamMemberDeparture';
+import { readSnapshotRoster, reconcileSnapshotRoster, type TeamRosterSnapshot } from '../features/teamMemberDeparture';
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
 import { toTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import { getMcpAppContexts } from '../features/mcpApps/mcpAppContext';
@@ -753,6 +752,8 @@ const TEAM_ROSTER_TOOL_NAMES = new Set([
   'spawn_expert',
 ]);
 
+type PendingMemberActivity = { status?: string; execution_status?: string; timestamp: number };
+
 // The task card's title/content are now sourced solely from the backend
 // `team.task` events (which carry the DB task_id + body) and the `team.snapshot`
 // fallback — never from tool_call arguments. Building an optimistic card from
@@ -1194,7 +1195,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const lastTeamConnectionSessionRef = useRef(activeSessionId);
   const lastTeamConnectionModeRef = useRef(activeSessionMode);
   const teamMemberSnapshotRequestRef = useRef(
-    new Map<string, { revision: number; changedMemberIds: Set<string> }>()
+    new Map<string, {
+      revision: number;
+      changedMemberIds: Set<string>;
+      activityBeforeRoster: Map<string, PendingMemberActivity>;
+      afterRuntimeReady: boolean;
+    }>()
   );
   const teamConnectionGraceTimerRef = useRef<{
     timerId: number | null;
@@ -1465,133 +1471,64 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     []
   );
 
-  const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string) => {
+  const reconcileTeamMembersFromSnapshot = useCallback(async (sessionId: string, afterRuntimeReady = false) => {
     if (webClient.getState() !== 'ready') return;
-    if (teamMemberSnapshotRequestRef.current.has(sessionId)) return;
+    const pending = teamMemberSnapshotRequestRef.current.get(sessionId);
+    // A request sent before activation can still report the old, stopped runtime.
+    if (pending && (!afterRuntimeReady || pending.afterRuntimeReady)) return;
     const requestState = {
+      afterRuntimeReady,
       revision: 0,
       changedMemberIds: new Set<string>(),
+      activityBeforeRoster: new Map<string, PendingMemberActivity>(),
       turnRevision: useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0,
     };
     teamMemberSnapshotRequestRef.current.set(sessionId, requestState);
     try {
-      const sessionStore = useSessionStore.getState();
-      const session =
-        sessionStore.currentSession?.session_id === sessionId
-          ? sessionStore.currentSession
-          : sessionStore.sessions.find((item) => item.session_id === sessionId);
-      // 这个对账写的是主团队投影（裸 sessionId），所以 team_name 也要取主团队：
-      // 多团队会话里 selectedTeamId 可能是专家团，用它会把别队的库名册并进来。
-      // team.list 的 owner 项比可能过期的会话元数据更可靠。
-      const selectorRuntime = useTeamSelectorStore.getState().getRuntime(sessionId);
-      const ownerTeamName = selectorRuntime?.teams.find((team) => team.is_owner)?.team_id ?? '';
-      const teamName = (ownerTeamName || session?.team_name || '').trim();
-      const response = await request<{
-        members?: unknown;
-        departed_members?: unknown;
-        members_source?: string;
-        members_live?: boolean;
-        runtime_available?: boolean | null;
-      }>(
-        'team.snapshot',
-        { session_id: sessionId, ...(teamName ? { team_name: teamName } : {}) },
-        { timeoutMs: 5000 },
-      );
-      if (
-        teamMemberSnapshotRequestRef.current.get(sessionId) !== requestState ||
-        requestState.revision !== 0
-      ) return;
+      const readRoster = (teamName: string | undefined) =>
+        request<TeamRosterSnapshot & { runtime_available?: boolean | null }>(
+          'team.snapshot',
+          { session_id: sessionId, ...(teamName ? { team_name: teamName } : {}) },
+          { timeoutMs: 5000 },
+        );
+      const isCurrent = () => teamMemberSnapshotRequestRef.current.get(sessionId) === requestState
+        && requestState.revision === 0;
+      let owner = ownerTeamSnapshotId(sessionId);
+      let response = await readRoster(owner);
+      if (!isCurrent()) return;
+      const confirmedOwner = ownerTeamSnapshotId(sessionId);
+      if (confirmedOwner !== owner) {
+        if (!confirmedOwner) return;
+        // The team list may identify the owner after the request used stale session metadata.
+        owner = confirmedOwner;
+        response = await readRoster(owner);
+        if (!isCurrent() || ownerTeamSnapshotId(sessionId) !== owner) return;
+      }
       if (response?.runtime_available === false) {
         settleUnavailableTeamRuntime(sessionId, requestState.turnRevision);
         return;
       }
-      // live / live-scoped / db / live+db 都是同一份名册，db 只是 monitor 不在时的直查。
-      // 空结果没有可用信息，保留现有成员。
-      const membersSource = response?.members_source ?? '';
-      if (!membersSource || membersSource === 'empty') return;
-      if (!Array.isArray(response?.members)) return;
-      // 后端标记名册是否来自实时运行态；老后端没有该字段时按 live 兼容。
-      const membersLive =
-        typeof response?.members_live === 'boolean' ? response.members_live : membersSource === 'live';
-      // 旧后端不带 departed_members；新后端在队友全部离队时 members 为空，靠它收敛。
-      const rawDepartedMembers = Array.isArray(response.departed_members) ? response.departed_members : [];
-      if (response.members.length === 0 && rawDepartedMembers.length === 0) return;
       const runtime = useSessionStore.getState().getRuntime(sessionId);
-      if (runtime?.mode !== 'team') return;
-
-      const timestamp = Date.now();
-      const knownMembers = [...runtime.teamMembers, ...(runtime.teamDepartedMembers ?? [])];
-      const toSnapshotMembers = (items: unknown[]) => items.flatMap((item) => {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
-        const snapshotMember = item as Record<string, unknown>;
-        const memberId = typeof snapshotMember.member_id === 'string'
-          ? snapshotMember.member_id.trim()
-          : '';
-        const status = typeof snapshotMember.status === 'string' ? snapshotMember.status : '';
-        if (!memberId || !status) return [];
-        const existing = knownMembers.find((member) => member.member_id === memberId);
-        // 非实时来源（db / live+db）的 status 可能是库里陈旧的行，不能覆盖本地
-        // 已经由实时事件收敛的运行态：只补身份，状态沿用本地值等实时事件纠正。
-        const useLocalState =
-          !membersLive && existing != null && !isDepartedTeamMemberStatus(status);
-        return [{
-          id: existing?.id ?? `team-snapshot-${memberId}`,
-          member_id: memberId,
-          status: useLocalState && existing ? existing.status : status,
-          timestamp,
-          name: typeof snapshotMember.name === 'string' ? snapshotMember.name : existing?.name,
-          execution_status: useLocalState && existing
-            ? existing.execution_status
-            : (snapshotMember.execution_status === null || typeof snapshotMember.execution_status === 'string'
-                ? snapshotMember.execution_status
-                : existing?.execution_status),
-          mode: typeof snapshotMember.mode === 'string' ? snapshotMember.mode : existing?.mode,
-          role: typeof snapshotMember.role === 'string' ? snapshotMember.role : existing?.role,
-          cli_agent:
-            snapshotMember.cli_agent === null || typeof snapshotMember.cli_agent === 'string'
-              ? snapshotMember.cli_agent
-              : existing?.cli_agent,
-          workflow_run_id:
-            typeof snapshotMember.workflow_run_id === 'string'
-              ? snapshotMember.workflow_run_id
-              : existing?.workflow_run_id,
-          agent_template:
-            typeof snapshotMember.agent_template === 'string'
-              ? snapshotMember.agent_template
-              : existing?.agent_template,
-          display_name:
-            typeof snapshotMember.display_name === 'string'
-              ? snapshotMember.display_name
-              : existing?.display_name,
-        }];
-      });
-      const snapshotMembers = toSnapshotMembers(response.members);
-      if (snapshotMembers.length !== response.members.length) return;
-      // 旧后端把离队成员混在 members 里，这里与 departed_members 合成同一份离队目录。
-      const departedMembers = [
-        ...toSnapshotMembers(rawDepartedMembers),
-        ...snapshotMembers.filter((member) => isDepartedTeamMemberStatus(member.status)),
-      ];
-
+      if (!response || runtime?.mode !== 'team') return;
+      const roster = readSnapshotRoster(response, runtime.teamMembers, runtime.teamDepartedMembers ?? []);
+      if (!roster) return;
       const changedMemberIds = requestState.changedMemberIds;
       const reconciled = reconcileSnapshotRoster(
-        snapshotMembers,
-        new Set(departedMembers.map((member) => member.member_id)),
+        roster.members.map(member => ({ ...member, ...requestState.activityBeforeRoster.get(member.member_id) })),
+        new Set(roster.departedMembers.map(member => member.member_id)),
         runtime.teamMembers,
         changedMemberIds,
-        // members_live（live / live-scoped）是权威名册，可以据此剔除已离队成员；
-        // db / live+db 只补不删。
-        { authoritative: membersLive },
+        { authoritative: roster.source === 'live' },
       );
       if (!reconciled) return;
       const { members, reconciledMemberIds } = reconciled;
-
-      const currentRuntime = useSessionStore.getState().getRuntime(sessionId);
-      if (currentRuntime?.mode !== 'team') return;
-      useSessionStore.getState().setTeamMembers(sessionId, members);
-      for (const member of departedMembers) {
-        useSessionStore.getState().rememberDepartedTeamMember(sessionId, member);
-      }
+      const observedIds = new Set(reconciledMemberIds);
+      const store = useSessionStore.getState();
+      store.setTeamMembers(sessionId, members);
+      store.setTeamDepartedMembers(sessionId, [
+        ...(runtime.teamDepartedMembers ?? []).filter(member => !observedIds.has(member.member_id)),
+        ...roster.departedMembers.filter(member => observedIds.has(member.member_id)),
+      ]);
       if (changedMemberIds.size === 0) {
         // A roster observation does not prove that a lost member execution resumed.
         useSessionStore.getState().clearTeamConnectionPresentation(sessionId, undefined, true);
@@ -2700,6 +2637,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(sessionRt?.teamBootstrapMode !== undefined
             ? { team_bootstrap_mode: sessionRt.teamBootstrapMode }
             : {}),
+          // 人类成员（HITT）开关：同样只在显式值存在时下发。
+          ...(sessionRt?.teamEnableHitt !== undefined
+            ? { team_enable_hitt: sessionRt.teamEnableHitt }
+            : {}),
         }, {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
@@ -3584,26 +3525,28 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   );
 
   useEffect(() => {
-    const applyTeamMemberShutdown = (memberId: string, sessionId?: string) => {
+    const applyTeamMemberShutdown = (memberId: string, sessionId: string, timestamp: number) => {
       const normalizedMemberId = memberId.trim();
       if (!normalizedMemberId) {
-        return;
-      }
-      if (!sessionId) {
         return;
       }
       const sessionStore = useSessionStore.getState();
       const runtime = sessionStore.getRuntime(sessionId);
       const currentMembers = runtime?.teamMembers ?? [];
-      const departed = currentMembers.find((member) => member.member_id === normalizedMemberId);
-      if (!departed) {
-        return;
-      }
+      const departed = currentMembers.find((member) => member.member_id === normalizedMemberId)
+        ?? runtime?.teamDepartedMembers.find((member) => member.member_id === normalizedMemberId);
+      markTeamConnectionStateChanged(sessionId, normalizedMemberId);
       const nextMembers = currentMembers.filter(
         (member) => member.member_id !== normalizedMemberId
       );
       // 离开名册但保留身份：它做过的任务卡片还要按 member_id 显示名字 / 头像。
-      sessionStore.rememberDepartedTeamMember(sessionId, { ...departed, status: 'shut_down' });
+      sessionStore.rememberDepartedTeamMember(sessionId, {
+        id: `member-${normalizedMemberId}`,
+        member_id: normalizedMemberId,
+        ...departed,
+        status: 'shut_down',
+        timestamp,
+      });
       clearPendingTeamMemberContextCompressionStart(sessionId, normalizedMemberId);
       clearTeamMemberContextCompressionStatus(sessionId, normalizedMemberId);
       sessionStore.setTeamMembers(sessionId, nextMembers);
@@ -3911,16 +3854,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       webClient.on('team.runtime_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
-        const identity = normalizeTeamLeaderIdentity(payload.team_leader_identity);
-        if (!identity) return;
-
-        // The backend only emits this optional field for a bound AgentGroup.
-        // Keep the mode guard here so a malformed event cannot affect a
-        // single-Agent runtime; the binding read-back may arrive just after
-        // runtime_ready on the first live request.
         const runtime = useSessionStore.getState().getRuntime(sessionId);
         if (runtime?.mode !== 'team') return;
-        useSessionStore.getState().setTeamLeaderIdentity(sessionId, identity);
+        if (
+          payload.activation_kind === 'cold_recover' ||
+          (payload.activation_kind === 'resume' &&
+            !runtime.teamMembers.some(member => isTeamPanelTeammate(member, runtime.teamLeaderMemberIds)))
+        ) {
+          void reconcileTeamMembersFromSnapshot(sessionId, true);
+        }
+        const identity = normalizeTeamLeaderIdentity(payload.team_leader_identity);
+        if (identity) useSessionStore.getState().setTeamLeaderIdentity(sessionId, identity);
       }),
       webClient.on('session.message.updated', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
@@ -5269,7 +5213,6 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             pendingSubagentAssignmentRef.current.delete(update.subagent_id);
           }
         }
-        const activeSessionId = getPayloadSessionId(payload) || undefined;
         // Only trust the result text — "Member shutdown: member_name=X"
         // means success.  Error messages (e.g. "still holds active task")
         // do NOT match the regex, so a failed shutdown will NOT remove the
@@ -5318,7 +5261,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             }
             applyTeamMemberShutdown(
               shutdownMemberId,
-              activeSessionId
+              sessionId,
+              eventTimestampMs(payload),
             );
           }
           return;
@@ -5329,7 +5273,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
           applyTeamMemberShutdown(
             shutdownMemberId,
-            activeSessionId
+            sessionId,
+            eventTimestampMs(payload),
           );
         }
         useChatStore.getState().addToolResult(
@@ -6866,37 +6811,52 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             display_name?: string | null;
             target_status?: string;
           };
-          if (e.member_id) markTeamConnectionStateChanged(sessionId, e.member_id);
+          const timestamp = eventTimestampMs({ timestamp: e.timestamp ?? payload.timestamp });
+          const existingMember = e.member_id && useSessionStore.getState().getRuntime(sessionId)?.teamMembers.some(
+            member => member.member_id === e.member_id
+          );
+          if (e.member_id && !existingMember &&
+              (e.type === 'team.member.status_changed' || e.type === 'team.member.execution_changed')) {
+            // A delta may precede its identity. Apply it only if the snapshot confirms membership.
+            const pending = teamMemberSnapshotRequestRef.current.get(sessionId)?.activityBeforeRoster;
+            if (pending) {
+              const update = { ...pending.get(e.member_id), timestamp };
+              const status = e.type === 'team.member.status_changed' ? e.new_status : e.status;
+              if (status) update.status = status;
+              if (e.type === 'team.member.execution_changed' && (e.execution_status || e.new_status)) {
+                update.execution_status = e.execution_status || e.new_status;
+              }
+              pending.set(e.member_id, update);
+            }
+          } else if (e.member_id) {
+            markTeamConnectionStateChanged(sessionId, e.member_id);
+          }
           if (e.member_id && (e.status || e.new_status || e.execution_status)) {
             clearPendingTeamConnectionMember(sessionId, e.member_id);
             useSessionStore.getState().clearTeamConnectionPresentation(sessionId, e.member_id);
           }
-          const activeSessionId = getPayloadSessionId(payload) || undefined;
           upsertHumanShareCommandFromEvent(payload, e);
           if (e.type === 'team.member.shutdown' && e.member_id) {
             // 休眠退场同样发 shutdown 事件，但成员仍在名册上、被点名即可唤醒；
             // 只有终态为 shut_down（或旧后端不带 target_status）时才移出名册，
             // 休眠成员随后由 status_changed → dormant 更新状态。
             if (e.target_status !== 'dormant') {
-              applyTeamMemberShutdown(e.member_id, activeSessionId);
+              applyTeamMemberShutdown(e.member_id, sessionId, timestamp);
             }
           } else if (e.type === 'team.member.status_changed' && e.member_id && e.new_status) {
             useSessionStore.getState().updateTeamMemberStatus(
               sessionId,
               e.member_id,
               e.new_status,
-              e.timestamp
+              timestamp,
             );
           } else if (e.type === 'team.member.execution_changed' && e.member_id) {
-            const existingMember = useSessionStore.getState().getRuntime(sessionId)?.teamMembers.some(
-              (member) => member.member_id === e.member_id
-            );
             if (existingMember) {
               useSessionStore.getState().addTeamMember(sessionId, {
                 id: `member-${Date.now()}`,
                 member_id: e.member_id,
                 status: e.status || '',
-                timestamp: e.timestamp || Date.now(),
+                timestamp,
                 name: e.name,
                 execution_status: e.execution_status || e.new_status,
                 mode: e.mode,
@@ -6916,7 +6876,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               id: `member-${Date.now()}`,
               member_id: e.member_id || '',
               status: e.status || '',
-              timestamp: e.timestamp || Date.now(),
+              timestamp,
               name: e.name,
               execution_status: e.execution_status,
               mode: e.mode,

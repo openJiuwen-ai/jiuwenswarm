@@ -17,7 +17,7 @@ from urllib.request import Request as CookieRequest
 
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from sqlalchemy import URL, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -29,7 +29,6 @@ from websockets.legacy.client import connect as connect_ws
 from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User
 
 _CLUSTER_COOKIE = "cluster_id"
-_LEGACY_CLUSTER_COOKIE = "jiuwenclaw_id"
 _CONTEXT = "/api/v1/user-console"
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _HOP_HEADERS = {
@@ -92,13 +91,7 @@ class Settings:
 
 
 class ActiveCluster(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    cluster_id: str = Field(
-        min_length=1,
-        max_length=64,
-        validation_alias=AliasChoices("cluster_id", "jiuwenclaw_id"),
-    )
+    cluster_id: str = Field(min_length=1, max_length=64)
 
 
 class _ProxyCookiePolicy(DefaultCookiePolicy):
@@ -244,9 +237,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return User(user_id, orgs)
 
     async def resolve(request: Request | WebSocket, user: User, bot="", group="", jid=""):
-        selected = jid or request.cookies.get(_CLUSTER_COOKIE, "") or request.cookies.get(
-            _LEGACY_CLUSTER_COOKIE, ""
-        )
+        selected = jid or request.cookies.get(_CLUSTER_COOKIE, "")
         try:
             async with asyncio.timeout(5), db.connect() as connection:
                 row = await catalog.resolve(connection, user, selected, bot, group)
@@ -285,14 +276,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             httponly=True, samesite="lax", max_age=30 * 24 * 60 * 60
         )
         response.set_cookie(_CLUSTER_COOKIE, jid, **cookie_kwargs)
-        # 过渡期双写，兼容尚未切换的 Gateway / 浏览器会话
-        response.set_cookie(_LEGACY_CLUSTER_COOKIE, jid, **cookie_kwargs)
         return {"code": 200, "message": "success", "data": {"cluster_id": jid}}
 
     @console.delete("/active-cluster")
     async def clear_cluster(response: Response):
-        for key in (_CLUSTER_COOKIE, _LEGACY_CLUSTER_COOKIE):
-            response.delete_cookie(key, httponly=True, samesite="lax")
+        response.delete_cookie(_CLUSTER_COOKIE, httponly=True, samesite="lax")
         return {"code": 200, "message": "success", "data": {"cleared": True}}
 
     async def proxy(request: Request, origin: str, path: str, *, surface=False, user=None,

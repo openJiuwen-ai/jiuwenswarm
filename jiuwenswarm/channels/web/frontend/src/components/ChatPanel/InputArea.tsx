@@ -23,7 +23,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { AtSign, ChevronRight, CircleX, Infinity as InfinityIcon, ListChecks, Loader2, Lock, Mic, Pencil, Plus, Rocket, Settings, Square, SquarePlay, Workflow, X } from 'lucide-react';
+import { AtSign, ChevronRight, CircleX, Infinity as InfinityIcon, ListChecks, Loader2, Lock, Mic, Pencil, Plus, Rocket, Settings, Square, SquarePlay, UserRound, Workflow, X } from 'lucide-react';
 
 // import { stopAllTts } from '../../utils';
 import {
@@ -185,6 +185,7 @@ import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import {
   resolveTeamBootstrapMode,
   resolveTeamDispatchMode,
+  resolveTeamEnableHitt,
   useTeamScheduledDispatchEnabled,
 } from '../../features/teamDispatch/featureConfig';
 
@@ -1389,6 +1390,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const setTeamBootstrapFramework = (next: boolean) => {
     if (!activeSessionId || teamDispatchToggleDisabled) return;
     useSessionStore.getState().setTeamBootstrapMode(activeSessionId, next ? 'framework' : 'leader');
+  };
+  // 人类成员（HITT）开关：团队按首条消息建好后不可再改，与调度模式同一把锁。
+  const sessionTeamEnableHitt = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamEnableHitt);
+  const teamEnableHitt = resolveTeamEnableHitt(sessionTeamEnableHitt);
+  const setTeamEnableHitt = (next: boolean) => {
+    if (!activeSessionId || teamDispatchToggleDisabled) return;
+    useSessionStore.getState().setTeamEnableHitt(activeSessionId, next);
   };
   const canUsePlanMenu = !enterprise && supportsPlanMode(mode);
   const planTagVisible = canUsePlanMenu && planActive;
@@ -5224,6 +5232,30 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               checked={teamBootstrapFramework}
                               disabled={teamDispatchToggleDisabled}
                               onChange={setTeamBootstrapFramework}
+                            />
+                          </div>
+                        )}
+                        {isTeamMode && (
+                          <div
+                            className={cx(
+                              'chat-mode-select__option',
+                              teamDispatchToggleDisabled && 'chat-mode-select__option--disabled',
+                            )}
+                            role="menuitem"
+                            data-testid="chat-panel-input-attach-menu-team-hitt"
+                            title={t(teamDispatchToggleDisabled ? 'teamHitt.readonlyHint' : 'teamHitt.toggleHint')}
+                            onClick={() => setTeamEnableHitt(!teamEnableHitt)}
+                          >
+                            <span className="chat-mode-select__option-main">
+                              <span className="chat-mode-select__icon" aria-hidden="true">
+                                <UserRound className="w-4 h-4" />
+                              </span>
+                              <span className="chat-mode-select__label">{t('teamHitt.toggleLabel')}</span>
+                            </span>
+                            <Switch
+                              checked={teamEnableHitt}
+                              disabled={teamDispatchToggleDisabled}
+                              onChange={setTeamEnableHitt}
                             />
                           </div>
                         )}

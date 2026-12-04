@@ -157,6 +157,21 @@ def _candidate_question(
     }
 
 
+def _trace_member_snapshot(
+    skills_root: Path,
+    session_id: str,
+    members: list[str],
+) -> tuple[dict[str, str], str]:
+    """Hash a trace's member skills and resolve its owner (blocking read-only I/O)."""
+
+    snapshot = member_snapshot(
+        skills_root,
+        members,
+        load_execution_disabled_skills(skills_dir=skills_root),
+    )
+    return snapshot, trusted_session_user(session_id)
+
+
 def _candidate_payload(candidate: CombinationCandidateType) -> dict[str, Any]:
     return {
         "recipe_id": candidate.recipe_id,
@@ -752,8 +767,8 @@ class SwarmSymphonyService:
             return
         runtime = self._runtime_for(config)
         if isinstance(execution_graph.get("graph"), dict):
-            execution_graph = annotate_member_types(
-                execution_graph, require_graph_skill_root(config),
+            execution_graph = await asyncio.to_thread(
+                annotate_member_types, execution_graph, require_graph_skill_root(config),
             )
         await runtime.submit_evolution(
             planned_graph,
@@ -765,17 +780,19 @@ class SwarmSymphonyService:
         trace_id = str(execution_graph.get("trace_id") or "")
         evidence = flow.store.find_evidence(trace_id) if flow is not None and trace_id else None
         trace_recorded = False
+        trace_user = ""
         if evidence is not None and session_id:
             try:
-                skills_root = require_graph_skill_root(config)
-                snapshot = member_snapshot(
-                    skills_root,
+                # Hashing reads every member file; keep it off the event loop.
+                # The small ownership write stays on the loop so in-process
+                # writers remain serialized against the fail-fast file lock.
+                snapshot, trace_user = await asyncio.to_thread(
+                    _trace_member_snapshot,
+                    require_graph_skill_root(config),
+                    session_id,
                     list(evidence.graph.get("nodes", {})),
-                    load_execution_disabled_skills(skills_dir=skills_root),
                 )
-                CandidateScopeStore(flow.store.root).record_trace(
-                    trace_id, session_id, snapshot, trusted_session_user(session_id),
-                )
+                CandidateScopeStore(flow.store.root).record_trace(trace_id, session_id, snapshot, trace_user)
                 trace_recorded = True
             except (OSError, ValueError):
                 logger.info("SkillPack evidence has no eligible local member snapshot")
@@ -804,8 +821,9 @@ class SwarmSymphonyService:
                 # Automatic discovery and the conversation Tool share the same
                 # owner-scoped review and server-owned confirmation receipts.
                 async with self._skillpack_candidate_lock:
+                    # Offer under the owner the trace was recorded for, read once above.
                     identity = CandidateEvidenceScope.resolve(
-                        session_id, trusted_session_user(session_id), "current_user", None,
+                        session_id, trace_user, "current_user", None,
                         flow_root=flow.store.root,
                     )
                     prepared = await self._prepare_skillpack_candidates(session_id=session_id, automatic=True)

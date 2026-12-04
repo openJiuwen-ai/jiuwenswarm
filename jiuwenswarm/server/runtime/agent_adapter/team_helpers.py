@@ -148,6 +148,7 @@ _SESSION_TEAM_DISPATCH_MODE_KEY = "session_team_dispatch_mode"
 _TEAM_DISPATCH_MODES = frozenset({"autonomous", "scheduled"})
 _SESSION_TEAM_BOOTSTRAP_MODE_KEY = "session_team_bootstrap_mode"
 _TEAM_BOOTSTRAP_MODES = frozenset({"leader", "framework"})
+_SESSION_TEAM_ENABLE_HITT_KEY = "session_team_enable_hitt"
 
 _TEAM_CREATE_KINDS = {
     RunActionKind.CREATE.value,
@@ -1472,6 +1473,58 @@ def _resolve_session_team_bootstrap_mode(
     from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata
     metadata = _read_metadata(session_id, cache_bust=True)
     return _coerce_team_bootstrap_mode(metadata.get(_SESSION_TEAM_BOOTSTRAP_MODE_KEY))
+
+
+def _coerce_team_enable_hitt(value: Any) -> bool | None:
+    """Return ``value`` when it is a real boolean, else None.
+
+    Truthy strings are not accepted: the switch must be an explicit choice.
+    """
+    return value if isinstance(value, bool) else None
+
+
+def persist_session_team_enable_hitt(session_id: str, enable_hitt: bool) -> None:
+    """Persist the session-level Human-in-the-Team switch to session metadata.
+
+    Same shape as ``persist_session_team_bootstrap_mode``: synchronous
+    single-field merge, no-op on read failure, so a refreshed page and a
+    recovered team see the value the team was built with.
+    """
+    from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata, _enqueue_write
+    metadata = _read_metadata(session_id, cache_bust=True)
+    if not metadata.get("session_id"):
+        logger.warning(
+            "[TeamHelpers] skipping session_team_enable_hitt persist: "
+            "failed to read session metadata (session_id=%s)",
+            session_id,
+        )
+        return
+    metadata[_SESSION_TEAM_ENABLE_HITT_KEY] = enable_hitt
+    _enqueue_write(
+        session_id,
+        metadata,
+        sync_write=True,
+        merge_fields=frozenset({_SESSION_TEAM_ENABLE_HITT_KEY}),
+    )
+
+
+def _resolve_session_team_enable_hitt(
+    params: dict | None,
+    *,
+    session_id: str,
+) -> bool | None:
+    """Resolve the session-level Human-in-the-Team switch: params > persisted > unset.
+
+    ``None`` means "not specified" and the team config's ``enable_hitt``
+    stands, exactly like ``_resolve_session_team_bootstrap_mode``.
+    """
+    if params is not None:
+        requested = _coerce_team_enable_hitt(params.get("team_enable_hitt"))
+        if requested is not None:
+            return requested
+    from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata
+    metadata = _read_metadata(session_id, cache_bust=True)
+    return _coerce_team_enable_hitt(metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY))
 
 
 def _framework_bootstrap_will_build(session_id: str) -> bool:
@@ -3902,6 +3955,7 @@ async def _start_team_stream_round(
             "agent_group_name": metadata.get("agent_group_name"),
             "dispatch_mode": metadata.get("session_team_dispatch_mode"),
             "bootstrap_mode": metadata.get("session_team_bootstrap_mode"),
+            "enable_hitt": metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY),
             "hide_dm": hide_dm,
         }
         recovery_token = await asyncio.to_thread(
@@ -3983,6 +4037,7 @@ async def recover_interrupted_team(
             agent_group_name=recipe.get("agent_group_name"),
             dispatch_mode=recipe.get("dispatch_mode"),
             bootstrap_mode=recipe.get("bootstrap_mode"),
+            enable_hitt=_coerce_team_enable_hitt(recipe.get("enable_hitt")),
             swarmflow_config=_resolve_session_swarmflow_config(
                 None, get_config(), session_id=session_id, project_dir=recipe.get("project_dir"),
             ),
@@ -4990,6 +5045,10 @@ async def _process_team_message_stream(
             params_obj if isinstance(params_obj, dict) else None,
             session_id=session_id,
         )
+        team_enable_hitt = _resolve_session_team_enable_hitt(
+            params_obj if isinstance(params_obj, dict) else None,
+            session_id=session_id,
+        )
         team_spec = await team_manager.get_swarm_enriched_team_spec(
             session_id=session_id,
             mode=resolved_mode,
@@ -5007,6 +5066,7 @@ async def _process_team_message_stream(
             swarmflow_config=swarmflow_config,
             dispatch_mode=team_dispatch_mode,
             bootstrap_mode=team_bootstrap_mode,
+            enable_hitt=team_enable_hitt,
             model_selection=runtime_model_selection,
             config_base=team_runtime_config,
             request=request,
@@ -5156,6 +5216,11 @@ async def _process_team_message_stream(
             and _coerce_team_bootstrap_mode(params_obj.get("team_bootstrap_mode")) is not None
         ):
             persist_session_team_bootstrap_mode(session_id, team_spec.bootstrap_mode)
+        if (
+            isinstance(params_obj, dict)
+            and _coerce_team_enable_hitt(params_obj.get("team_enable_hitt")) is not None
+        ):
+            persist_session_team_enable_hitt(session_id, bool(team_spec.enable_hitt))
         if team_skill_names is not None:
             await _apply_team_skill_selection(
                 team_manager=team_manager,
