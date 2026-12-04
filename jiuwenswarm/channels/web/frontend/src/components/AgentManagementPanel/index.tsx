@@ -1020,17 +1020,22 @@ export function AgentManagementPanel({
 
   const confirmUninstallAgent = async () => {
     if (!pendingUninstallAgent) return;
-    const { id } = pendingUninstallAgent;
-    await handleUninstall(id);
+    const { id, name } = pendingUninstallAgent;
+    await handleUninstall(id, name);
     setPendingUninstallAgent(current => (current?.id === id ? null : current));
   };
 
-  const handleUninstall = async (id: string) => {
+  const handleUninstall = async (id: string, name: string) => {
     markBusy(id);
     setActionNotice(null);
     try {
       const fromDetail = view === 'detail' && selectedId === id;
       const result = await client.uninstallDefinition(id);
+      // 卸载成功反馈：右上角浅绿底成功 toast（与安装/创建/删除成功提示同一风格）；
+      // 卸载失败走 catch 的错误提示，不弹成功提示。
+      // 名称直接取 pendingUninstallAgent.name（requestUninstallAgent 已含 detail 兜底），
+      // 不再从 catalogRef 查找——详情页卸载不在 catalog 列表中的专家时不会退化为内部 id
+      showActionSuccess(t('agentManagement.states.uninstallSuccess', { name }));
       if (fromDetail) {
         await loadCatalog();
         goBackToCatalog();
