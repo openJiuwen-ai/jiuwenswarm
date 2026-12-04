@@ -107,16 +107,18 @@ async def test_owner_bound_to_another_session_is_rejected():
 async def test_new_owner_is_created_and_paused_without_starting_a_chat(monkeypatch):
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
 
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "scheduled")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {"enable_swarmflow": False})
     monkeypatch.setattr(batch, "update_session_metadata", Mock())
     backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
     agent = SimpleNamespace(team_backend=backend, stream=Mock(side_effect=AssertionError("no LLM turn")))
     spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
-                           bootstrap_mode="leader", enable_swarmflow=False, swarmflow_budget=None)
+                           bootstrap_mode="leader", enable_hitt=True, enable_swarmflow=False, swarmflow_budget=None)
     manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
                               prepare_runtime_activation=AsyncMock(), commit_runtime_ready=Mock(),
                               clear_pending_runtime=Mock(), clear_active_runtime=Mock(),
@@ -141,10 +143,12 @@ async def test_new_owner_uses_request_scoped_config_like_chat_send(monkeypatch):
     from jiuwenswarm.enterprise.config import config_provider
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
 
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "scheduled")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     swarmflow = Mock(return_value={"enable_swarmflow": False})
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", swarmflow)
     monkeypatch.setattr(batch, "update_session_metadata", Mock())
@@ -154,7 +158,7 @@ async def test_new_owner_uses_request_scoped_config_like_chat_send(monkeypatch):
     monkeypatch.setattr(config_provider, "resolve_agent_config", resolve)
     backend = SimpleNamespace(team_name="owner", build_team=AsyncMock())
     spec = SimpleNamespace(team_name="owner", enable_organization=False, dispatch_mode="scheduled",
-                           bootstrap_mode="leader", enable_swarmflow=False, swarmflow_budget=None)
+                           bootstrap_mode="leader", enable_hitt=True, enable_swarmflow=False, swarmflow_budget=None)
     manager = SimpleNamespace(get_swarm_enriched_team_spec=AsyncMock(return_value=spec),
                               prepare_runtime_activation=AsyncMock(), clear_pending_runtime=Mock(),
                               clear_active_runtime=Mock(), clear_session_initialized=Mock())
@@ -292,14 +296,16 @@ async def test_first_selected_expert_owns_new_organization_and_remains_owner_on_
     saved = {}
     monkeypatch.setattr(identities, "save_organization_team_identity", lambda team_id, **identity: saved.update({team_id: identity}))
     monkeypatch.setattr(identities, "load_organization_team_identity", lambda team_id: saved.get(team_id, {}))
-    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_swarmflow_config"):
+    for name in ("persist_session_team_dispatch_mode", "persist_session_team_bootstrap_mode", "persist_session_team_enable_hitt",
+                 "persist_session_swarmflow_config"):
         monkeypatch.setattr(team_helpers, name, Mock())
     monkeypatch.setattr(team_helpers, "_resolve_session_team_dispatch_mode", lambda *a, **k: "autonomous")
     monkeypatch.setattr(team_helpers, "_resolve_session_team_bootstrap_mode", lambda *a, **k: "leader")
+    monkeypatch.setattr(team_helpers, "_resolve_session_team_enable_hitt", lambda *a, **k: None)
     monkeypatch.setattr(team_helpers, "_resolve_session_swarmflow_config", lambda *a, **k: {"enable_swarmflow": False})
     spec = SimpleNamespace(team_name="owner", agents={}, metadata={}, enable_organization=False,
         leader=SimpleNamespace(prompt="research expertise", model_copy=lambda *, update: SimpleNamespace(**update)),
-        dispatch_mode="autonomous", bootstrap_mode="leader", enable_swarmflow=False, swarmflow_budget=None)
+        dispatch_mode="autonomous", bootstrap_mode="leader", enable_hitt=True, enable_swarmflow=False, swarmflow_budget=None)
     backend = SimpleNamespace(team_name="owner", db=object(), org_task_manager=None, build_team=AsyncMock())
     agent = SimpleNamespace(team_backend=backend, spec=spec, member_name="research-leader")
     members = [SimpleNamespace(team_id="owner")]

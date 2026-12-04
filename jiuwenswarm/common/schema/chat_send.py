@@ -273,3 +273,12 @@ class ChatSendParams(TypedDict, total=False):
     ``team_dispatch_mode``; absent keeps the session's persisted value (first
     request falls back to the team config's ``bootstrap_mode``).
     """
+
+    team_enable_hitt: NotRequired[bool]
+    """Session-level Human-in-the-Team switch (``TeamAgentSpec.enable_hitt``).
+
+    True opens the HITT capability ceiling so the leader may bring human
+    members into the team; False forbids it. Fixed once the session's team is
+    built, like ``team_dispatch_mode``; absent keeps the session's persisted
+    value (first request falls back to the team config's ``enable_hitt``).
+    """

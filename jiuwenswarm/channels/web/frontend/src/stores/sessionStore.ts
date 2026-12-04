@@ -758,6 +758,11 @@ export interface SessionRuntime {
    * undefined = 用户未拨过：子开关默认关闭（Leader 自己 build_team）。团队建好后不可再改。
    */
   teamBootstrapMode?: TeamBootstrapMode;
+  /**
+   * 本会话团队是否允许人类成员加入（HITT，会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 用户未拨过：开关默认打开。团队建好后不可再改。
+   */
+  teamEnableHitt?: boolean;
   /** SwarmFlow 工作流运行列表（树视图渲染） */
   workflowRuns: WorkflowRun[];
   /** Cosmetic task estimates, scoped to this conversation; sessionStorage mirrors them for a tab refresh. */
@@ -987,6 +992,7 @@ interface SessionState {
   setTeamDispatchMode: (sessionId: string, mode: TeamDispatchMode) => void;
   /** 设置本会话团队的建队方式（调度模式子开关；显式值，随 chat.send 下发并持久化到会话 metadata） */
   setTeamBootstrapMode: (sessionId: string, mode: TeamBootstrapMode) => void;
+  setTeamEnableHitt: (sessionId: string, enabled: boolean) => void;
   /** 懒加载 phase 完整 agents（command.workflows get_phase） */
   loadPhaseAgents: (
     sessionId: string,
@@ -2570,6 +2576,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...rt, teamBootstrapMode: mode },
+        },
+      };
+    });
+  },
+
+  setTeamEnableHitt: (sessionId, enabled) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamEnableHitt: enabled },
         },
       };
     });

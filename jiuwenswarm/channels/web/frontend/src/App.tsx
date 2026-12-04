@@ -320,8 +320,10 @@ import {
 } from './features/teamOrganization/processing';
 import {
   normalizeTeamBootstrapMode,
+  normalizeTeamEnableHitt,
   resolveNewSessionBootstrapMode,
   resolveNewSessionDispatchMode,
+  resolveNewSessionEnableHitt,
   resolveRestoredTeamDispatchMode,
   setTeamScheduledDispatchEnabled,
 } from './features/teamDispatch/featureConfig';
@@ -2671,6 +2673,10 @@ function AppContent({
         if (restoredBootstrapMode) {
           useSessionStore.getState().setTeamBootstrapMode(targetSessionId, restoredBootstrapMode);
         }
+        const restoredEnableHitt = normalizeTeamEnableHitt(sessionRecord?.session_team_enable_hitt);
+        if (restoredEnableHitt !== undefined) {
+          useSessionStore.getState().setTeamEnableHitt(targetSessionId, restoredEnableHitt);
+        }
         // 恢复会话时同步独立 Git 身份：后端把 chat.send 提交的设置镜像到 metadata.execution_settings。
         const restoredIdentity = restoredGitIdentity(sessionRecord);
         if (restoredIdentity !== undefined) {
@@ -4363,6 +4369,7 @@ function AppContent({
       if (pendingBootstrapMode) {
         sessionStore.setTeamBootstrapMode(newSid, pendingBootstrapMode);
       }
+      sessionStore.setTeamEnableHitt(newSid, resolveNewSessionEnableHitt(pendingRuntime?.teamEnableHitt));
       if (usePlanStore.getState().isActive(NEW_CONVERSATION_ID)) {
         usePlanStore.getState().setActive(newSid, true, {
           explicitEntry: usePlanStore.getState().hasPendingExplicitEntry(NEW_CONVERSATION_ID),
@@ -4638,6 +4645,10 @@ function AppContent({
         if (newConvBootstrapMode) {
           useSessionStore.getState().setTeamBootstrapMode(newSid, newConvBootstrapMode);
         }
+        useSessionStore.getState().setTeamEnableHitt(
+          newSid,
+          resolveNewSessionEnableHitt(newConvSwarmflow?.teamEnableHitt),
+        );
         pendingNewConversationRef.current = false;
         useSessionStore.getState().removeRuntime(NEW_CONVERSATION_ID);
         // Plan 开关是按 session 存的。欢迎页上开关记在 'new' 名下，这里必须搬到真实

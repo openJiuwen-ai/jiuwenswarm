@@ -6950,6 +6950,11 @@
     "toggleHint": "When on, the system builds a general-purpose team as the session starts; the leader creates members per task without a build_team step",
     "readonlyHint": "The team has started; the bootstrap mode can no longer be changed"
   },
+  "teamHitt": {
+    "toggleLabel": "Human Members",
+    "toggleHint": "When on, the leader can bring human members into the team; when off, the team has AI members only",
+    "readonlyHint": "The team has started; the human members switch can no longer be changed"
+  },
   "swarmflow": {
     "statusPlanned": "Planned",
     "statusPending": "Pending",
