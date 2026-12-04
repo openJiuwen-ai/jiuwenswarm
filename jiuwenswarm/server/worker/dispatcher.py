@@ -272,6 +272,11 @@ class WorkerDispatcher:
             await self._finish(generation, request.request_id, ok=False, error=reason,
                                delivered=False, dispatch_id=dispatch_id)
 
+    def _accepts_completion_identity(self, message: dict[str, Any]) -> bool:
+        """Validate reclamation identity after the session-generation guard."""
+        return (type(message.get("generation")) is int
+                and message.get("worker_instance") == self._bridge.events.instance)
+
     async def handle(self, message: dict[str, Any], conn: IpcConnection) -> bool:
         """Handle one frame. Return False when the session should close."""
         kind = str(message.get("kind") or "")
@@ -296,8 +301,7 @@ class WorkerDispatcher:
             return True
         if kind == KIND_REQUEST_DONE_ACK:
             record = self._bridge.events.records.get(str(message.get("dispatch_id") or ""))
-            if (type(message.get("generation")) is int
-                    and message.get("worker_instance") == self._bridge.events.instance
+            if (self._accepts_completion_identity(message)
                     and (record is None or record.completion is not None)):
                 if record is not None:
                     record.awaiting_completion_ack = False
@@ -312,17 +316,19 @@ class WorkerDispatcher:
             return True
         if kind == KIND_STREAM_RETENTION:
             retained = message.get("dispatch_ids")
-            if (type(message.get("generation")) is not int
-                    or message.get("worker_instance") != self._bridge.events.instance
+            if (not self._accepts_completion_identity(message)
                     or not isinstance(retained, list) or not all(isinstance(item, str) for item in retained)):
                 return True
             retained = set(retained)
             for record in list(self._bridge.events.records.values()):
-                if (record.awaiting_completion_ack and record.admitted_generation is not None
-                        and record.admitted_generation < generation and record.dispatch_id not in retained):
-                    record.awaiting_completion_ack = False
-                    if not record.active:
-                        self._bridge.events.finish(record.dispatch_id)
+                if not record.awaiting_completion_ack or record.admitted_generation is None:
+                    continue
+                from_previous_generation = record.admitted_generation < generation
+                if not from_previous_generation or record.dispatch_id in retained:
+                    continue
+                record.awaiting_completion_ack = False
+                if not record.active:
+                    self._bridge.events.finish(record.dispatch_id)
             return True
         if kind == KIND_SUBSCRIBE:
             self._spawn(self._subscribe(message, conn, generation), generation)

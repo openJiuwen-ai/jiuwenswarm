@@ -151,9 +151,14 @@ class WorkerEventStore:
         if not record.is_processing and not record.interactions and self._active.get(key) == dispatch_id:
             del self._active[key]
         while len(self.records) > 512:
-            removable = next((key for key, value in self.records.items()
-                              if not value.active and not value.is_processing and not value.interactions
-                              and not value.awaiting_completion_ack), None)
+            removable: str | None = None
+            for key, value in self.records.items():
+                if value.active or value.is_processing:
+                    continue
+                if value.interactions or value.awaiting_completion_ack:
+                    continue
+                removable = key
+                break
             if removable is None:
                 break
             del self.records[removable]

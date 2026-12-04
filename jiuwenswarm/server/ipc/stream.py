@@ -162,10 +162,15 @@ class IpcConnection:
             # Queued business output and I/O-generated pings cannot overwrite
             # an authoritative business-loop report. Legacy output still counts
             # until the peer has provided an explicit loop beat.
-            if (kind not in (KIND_FLOW, KIND_DELIVERY_ACK, KIND_REQUEST_DONE_ACK)
-                    and (reported or ((kind != KIND_HEARTBEAT or legacy_pong) and not had_report))):
-                self._peer_beat = ({key: message[key] for key in
-                                   ("kind", "loop_beat_age", "loop_stall") if key in message}, received_at)
+            refresh_beat = reported
+            if not had_report and (kind != KIND_HEARTBEAT or legacy_pong):
+                refresh_beat = True
+            if kind not in (KIND_FLOW, KIND_DELIVERY_ACK, KIND_REQUEST_DONE_ACK) and refresh_beat:
+                beat: dict[str, Any] = {}
+                for key in ("kind", "loop_beat_age", "loop_stall"):
+                    if key in message:
+                        beat[key] = message[key]
+                self._peer_beat = (beat, received_at)
         issued_at = None
         if message.get("kind") == KIND_REQUEST_DONE:
             generation, dispatch_id = message.get("generation"), message.get("dispatch_id")
