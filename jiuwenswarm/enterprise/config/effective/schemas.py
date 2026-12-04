@@ -30,12 +30,16 @@ ADVANCED_CONFIG_SLOT = "advanced_config"
 ADVANCED_CONFIG_ENTITY_TABLE = "advanced_config_template"
 SOURCE_CONFIG_SLOT = "source_config"
 SOURCE_CONFIG_ENTITY_TABLE = "source_config_template"
+# A2UI 与高级配置一样是仓内字符串槽位：e2a.template_slots 尚未登记。
+A2UI_SLOT = "a2ui"
+A2UI_ENTITY_TABLE = "a2ui_template"
 DEFAULT_AGENT_LOAD_SLOTS = frozenset({
     *DEFAULT_AGENT_LOAD_SLOTS,
     REACT_SLOT,
     EXECUTION_GUARD_SLOT,
     ADVANCED_CONFIG_SLOT,
     SOURCE_CONFIG_SLOT,
+    A2UI_SLOT,
 })
 
 
@@ -80,8 +84,8 @@ class EffectiveEnterpriseConfig:
     a2a_access_policy: list[dict[str, Any]] | None = None
     # 高级配置模板（advanced_config_template）；列映射至 config 顶层 / a4p / kv_cache。
     advanced_config: list[dict[str, Any]] | None = None
-    # Gateway a2ui_config 表行（按 agent_template_id）；无行则后续 apply fail closed。
-    a2ui_config: dict[str, Any] | None = None
+    # A2UI 模板（a2ui_template）；经 template_ref.a2ui 引用。无启用模板则 apply fail closed。
+    a2ui: list[dict[str, Any]] | None = None
     # expert_package_template.swarmflow（JSON 列）里的 Swarmflow 企业策略。
     swarmflow: dict[str, Any] | None = None
     # swarmflow 策略加载失败标记：与「策略缺省」区分开。置位时解析侧按
@@ -112,7 +116,7 @@ class EffectiveEnterpriseConfig:
             "execution_guard": self.execution_guard,
             "a2a_access_policy": self.a2a_access_policy,
             "advanced_config": self.advanced_config,
-            "a2ui_config": self.a2ui_config,
+            "a2ui": self.a2ui,
             "swarmflow": self.swarmflow,
             "swarmflow_load_failed": self.swarmflow_load_failed,
             "service_id": self.service_id,
@@ -131,6 +135,8 @@ __all__ = (
     "EXECUTION_GUARD_ENTITY_TABLE",
     "ADVANCED_CONFIG_SLOT",
     "ADVANCED_CONFIG_ENTITY_TABLE",
+    "A2UI_SLOT",
+    "A2UI_ENTITY_TABLE",
     "SOURCE_CONFIG_SLOT",
     "SOURCE_CONFIG_ENTITY_TABLE",
     "RoutingContext",

@@ -20,6 +20,8 @@ from .schemas import (
     REACT_SLOT,
     SOURCE_CONFIG_ENTITY_TABLE,
     SOURCE_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
     SLOT_ENTITY_TABLE,
     TemplateRefSlot,
 )
@@ -38,6 +40,9 @@ def _resolve_slot_storage(slot: str) -> tuple[str, str]:
     if slot == SOURCE_CONFIG_SLOT:
         # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
         return SOURCE_CONFIG_ENTITY_TABLE, "template_id"
+    if slot == A2UI_SLOT:
+        # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+        return A2UI_ENTITY_TABLE, "template_id"
     try:
         slot_key = TemplateRefSlot(slot)
     except ValueError as exc:
@@ -103,23 +108,6 @@ async def list_records(
         logger.warning("[enterprise_config] invalid table name: %r", table)
         return []
     return await _db_reader.list_records(table, query=filters, order_by=order_by)
-
-
-async def fetch_a2ui_config(
-    agent_template_id: str,
-) -> dict[str, Any] | None:
-    """按 ``agent_template_id`` 读取 a2ui_config 一行。"""
-    tid = str(agent_template_id or "").strip()
-    if not tid:
-        return None
-    rows = await list_records(
-        "a2ui_config",
-        filters={"agent_template_id": tid},
-    )
-    if not rows:
-        return None
-    row = rows[0]
-    return dict(row) if isinstance(row, dict) else None
 
 
 def _coerce_bool(value: Any, *, default: bool) -> bool:
@@ -188,7 +176,6 @@ def _normalize_swarmflow(raw: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 __all__ = (
-    "fetch_a2ui_config",
     "fetch_template_by_slot",
     "fetch_templates_by_slot",
     "list_records",

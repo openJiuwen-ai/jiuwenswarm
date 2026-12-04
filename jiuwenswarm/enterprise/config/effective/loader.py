@@ -19,6 +19,8 @@ from .agent_credentials import MANAGED_CLIENTS, select_agent_credentials
 from .schemas import (
     ADVANCED_CONFIG_ENTITY_TABLE,
     ADVANCED_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
     DEFAULT_AGENT_LOAD_SLOTS,
     EXECUTION_GUARD_ENTITY_TABLE,
     EXECUTION_GUARD_SLOT,
@@ -73,6 +75,8 @@ def _apply_slot_entities(
         result.execution_guard = entities
     elif slot == ADVANCED_CONFIG_SLOT:
         result.advanced_config = entities
+    elif slot == A2UI_SLOT:
+        result.a2ui = entities
     elif slot == TemplateRefSlot.A2A_ACCESS_POLICY:
         result.a2a_access_policy = entities
 
@@ -102,6 +106,8 @@ def _any_requested_slot_loaded(
             return True
         if slot == ADVANCED_CONFIG_SLOT and result.advanced_config is not None:
             return True
+        if slot == A2UI_SLOT and result.a2ui is not None:
+            return True
         if (
             slot == TemplateRefSlot.A2A_ACCESS_POLICY
             and result.a2a_access_policy is not None
@@ -114,10 +120,6 @@ def _any_requested_slot_loaded(
 class _CacheEntry:
     value: Any
     fetched_at: float
-
-
-# 库里没有这一行时也要记住。不能用 None：现有缓存把 None 当成「还没查过」。
-_ROW_ABSENT = object()
 
 
 class _TtlSingleFlightCache:
@@ -268,6 +270,9 @@ class TemplateEntityCache:
         elif slot == SOURCE_CONFIG_SLOT:
             # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
             table = SOURCE_CONFIG_ENTITY_TABLE
+        elif slot == A2UI_SLOT:
+            # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+            table = A2UI_ENTITY_TABLE
         else:
             try:
                 slot_key = TemplateRefSlot(slot)
@@ -327,49 +332,6 @@ class TemplateEntityCache:
                         result[tid] = row
 
         return [result[tid] for tid in refs if tid in result]
-
-    def _cached_optional_row(self, table: str, row_id: str) -> tuple[bool, Any]:
-        """命中返回 (True, 行或 None)；过期或不存在返回 (False, None)。"""
-        key = (table, row_id)
-        entry = self._entries.get(key)
-        if entry is None:
-            return False, None
-        if time.monotonic() - entry.fetched_at > self._ttl:
-            self._entries.pop(key, None)
-            return False, None
-        if entry.value is _ROW_ABSENT:
-            return True, None
-        if isinstance(entry.value, dict):
-            return True, dict(entry.value)
-        return True, entry.value
-
-    async def get_optional_row(self, table: str, row_id: str, fetcher) -> Any:
-        """按 (表, 行 id) 缓存一行。没有行也记住，刷新时随模板缓存一起清掉。
-
-        和 MCP / 模型 / 技能同一本缓存、同一小时过期时间。调用方拿到的是拷贝，
-        改返回值不会改掉缓存里的那一行。查询抛错不写入，下一轮可以再查。
-        """
-        self._maybe_purge()
-        hit, value = self._cached_optional_row(table, row_id)
-        if hit:
-            return value
-        generation = self._generation
-        lock = await self._lock_for(table)
-        async with lock:
-            hit, value = self._cached_optional_row(table, row_id)
-            if hit:
-                return value
-            loaded = await fetcher()
-            if generation == self._generation:
-                stored: Any = _ROW_ABSENT if loaded is None else loaded
-                if isinstance(stored, dict):
-                    stored = dict(stored)
-                self._entries[(table, row_id)] = _CacheEntry(
-                    value=stored, fetched_at=time.monotonic()
-                )
-            if isinstance(loaded, dict):
-                return dict(loaded)
-            return loaded
 
 
 _template_entity_cache = TemplateEntityCache()
@@ -586,6 +548,7 @@ async def load_effective_enterprise_config(
                 EXECUTION_GUARD_SLOT,
                 ADVANCED_CONFIG_SLOT,
                 SOURCE_CONFIG_SLOT,
+                A2UI_SLOT,
             ):
                 raise
             logger.warning(
@@ -620,11 +583,6 @@ async def load_effective_enterprise_config(
         # 瞬时故障把管理员可能已禁止的 Swarmflow 门禁静默放开。
         result.swarmflow_load_failed = True
 
-    result.a2ui_config = await _fetch_a2ui_config_safe(
-        ref_template_id,
-        resource_id=rid,
-    )
-
     if not _any_requested_slot_loaded(result, load_slots):
         logger.warning(
             "[enterprise_config] no template entities loaded for resource_id=%r "
@@ -641,55 +599,20 @@ async def load_effective_enterprise_config(
         first = result.advanced_config[0]
         if isinstance(first, dict):
             a4p_enabled_log = first.get("a4p_enabled")
+    a2ui_enabled_log = None
+    if result.a2ui:
+        first_a2ui = result.a2ui[0]
+        if isinstance(first_a2ui, dict):
+            a2ui_enabled_log = first_a2ui.get("a2ui_enabled")
     logger.info(
         "[enterprise_config] loaded enterprise config by resource_id=%r slots=%s "
         "a4p_enabled=%s a2ui_enabled=%s",
         rid,
         sorted(load_slots),
         a4p_enabled_log,
-        (
-            result.a2ui_config.get("enabled")
-            if isinstance(result.a2ui_config, dict)
-            else None
-        ),
+        a2ui_enabled_log,
     )
     return result
-
-
-async def _fetch_a2ui_config_safe(
-    agent_template_id: str,
-    *,
-    resource_id: str,
-) -> dict[str, Any] | None:
-    """读取 a2ui_config；查询失败返回 None（后续 apply fail closed）。
-
-    企业版走模板实体缓存（与 MCP / 模型 / 技能相同的一小时 TTL，管理面
-    refresh 时 ``invalidate_template_entity_cache`` 一并清掉）。个人版直查，
-    不写入这本进程缓存。
-    """
-    tid = str(agent_template_id or "").strip()
-    if not tid:
-        return None
-
-    async def _load() -> dict[str, Any] | None:
-        return await db_queries.fetch_a2ui_config(tid)
-
-    try:
-        # 进程级 TTL/单飞缓存只给企业版；个人版每次直查，保持原路径。
-        if is_enterprise():
-            return await _template_entity_cache.get_optional_row(
-                "a2ui_config", tid, _load
-            )
-        return await _load()
-    except Exception:
-        logger.warning(
-            "[enterprise_config] a2ui_config load failed: resource_id=%r "
-            "agent_template_id=%r",
-            resource_id,
-            agent_template_id,
-            exc_info=True,
-        )
-        return None
 
 
 __all__ = (

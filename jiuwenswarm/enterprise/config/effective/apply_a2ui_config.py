@@ -1,9 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""将 ``EffectiveEnterpriseConfig.a2ui_config`` 写入 config 快照。
+"""将 ``EffectiveEnterpriseConfig.a2ui`` 模板行写入 config 快照。
 
-有行时覆盖 ``config.a2ui`` 的核心开关；无行时 fail closed：强制
-``a2ui.enabled=false``，不回落 yaml 残留 true。
+有启用模板时，用 ``a2ui_enabled`` 覆盖 ``config.a2ui.enabled``；没有启用模板时
+fail closed：强制 ``a2ui.enabled=false``，不回落 yaml 残留 true。
 ``data`` 仅合并非保留键，避免冲掉独立列。
 """
 
@@ -29,7 +29,10 @@ _A2UI_DATA_BLOCKLIST = frozenset(
     {
         *_A2UI_COLUMN_KEYS,
         "non_web_fallback_enabled",
-        "agent_template_id",
+        "a2ui_enabled",
+        "template_id",
+        "template_name",
+        "description",
         "id",
         "created_at",
         "updated_at",
@@ -39,11 +42,24 @@ _A2UI_DATA_BLOCKLIST = frozenset(
 
 
 def resolve_a2ui_config_row(enterprise: Any | None) -> dict[str, Any] | None:
-    """取出企业生效快照上的 a2ui_config 行（dict）。"""
-    if enterprise is None:
+    """取出企业生效快照上首个启用的 A2UI 模板行。"""
+    entities = getattr(enterprise, "a2ui", None) if enterprise is not None else None
+    if not entities:
         return None
-    row = getattr(enterprise, "a2ui_config", None)
-    return dict(row) if isinstance(row, dict) else None
+    if isinstance(entities, (list, tuple)) and len(entities) > 1:
+        logger.warning(
+            "[enterprise_a2ui_config] multiple a2ui templates configured, "
+            "only the first one takes effect: ids=%s",
+            [
+                entity.get("template_id")
+                for entity in entities
+                if isinstance(entity, dict)
+            ],
+        )
+    entity = entities[0] if isinstance(entities, (list, tuple)) else entities
+    if not isinstance(entity, dict) or entity.get("enabled") is False:
+        return None
+    return dict(entity)
 
 
 def _coerce_bool(raw: Any, default: bool) -> bool:
@@ -90,7 +106,7 @@ def apply_enterprise_a2ui_config_to_config(
     config_base: dict[str, Any],
     enterprise: Any | None,
 ) -> tuple[dict[str, Any], bool]:
-    """深拷贝 ``config_base`` 并按 a2ui_config 覆盖 ``a2ui`` 段。
+    """深拷贝 ``config_base`` 并按 A2UI 模板覆盖 ``a2ui`` 段。
 
     Returns:
         ``(merged, applied)``：企业路径总会写入 enabled（有行或 fail closed）。
@@ -109,11 +125,11 @@ def apply_enterprise_a2ui_config_to_config(
         a2ui_cfg.setdefault("stream_validation_enabled", True)
         a2ui_cfg.setdefault("dev_smoke_tools_enabled", False)
         logger.info(
-            "[enterprise_a2ui_config] fail-closed: no a2ui_config row, enabled=false"
+            "[enterprise_a2ui_config] fail-closed: no enabled a2ui template, enabled=false"
         )
         return merged, True
 
-    a2ui_cfg["enabled"] = _coerce_bool(row.get("enabled"), False)
+    a2ui_cfg["enabled"] = _coerce_bool(row.get("a2ui_enabled"), False)
     a2ui_cfg["protocol_version"] = _normalize_protocol_version(
         row.get("protocol_version")
     )
@@ -126,9 +142,9 @@ def apply_enterprise_a2ui_config_to_config(
     _merge_a2ui_data(a2ui_cfg, row.get("data"))
 
     logger.info(
-        "[enterprise_a2ui_config] applied agent_template_id=%s enabled=%s "
+        "[enterprise_a2ui_config] applied template_id=%s enabled=%s "
         "protocol_version=%s",
-        row.get("agent_template_id"),
+        row.get("template_id"),
         a2ui_cfg.get("enabled"),
         a2ui_cfg.get("protocol_version"),
     )
