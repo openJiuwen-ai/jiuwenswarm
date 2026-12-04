@@ -1077,7 +1077,10 @@ class RuntimeSessionProvisioner:
             if provision_input.model_selection is not None and not mode_written_at_create:
                 from jiuwenswarm.server.runtime.session.model_selection_store import set_session_model_selection
 
-                set_session_model_selection(session_id, selection, model_mode=provision_input.model_mode)
+                if provision_input.model_mode is None:
+                    set_session_model_selection(session_id, selection)
+                else:
+                    set_session_model_selection(session_id, selection, model_mode=provision_input.model_mode)
             switch_context, dispatch_signals = await self._prepare_create_owner(
                 channel_id=channel_id,
                 session_id=session_id,

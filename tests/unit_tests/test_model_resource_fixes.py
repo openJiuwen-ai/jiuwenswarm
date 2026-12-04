@@ -742,8 +742,7 @@ async def test_session_selection_persists_and_returns_model_mode(monkeypatch, mo
     saved = []
     monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda self, selection: selection)
     monkeypatch.setattr(
-        model_resource_handlers,
-        "set_session_model_selection",
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
         lambda session_id, selection, **kwargs: saved.append((session_id, selection, kwargs)),
     )
     channel = SimpleNamespace(send_response=AsyncMock())

@@ -45,9 +45,12 @@ Creation publishes the policy and selection together. Selection updates persist
 both in one atomic write. `session.get_metadata` and `session.list` expose the
 saved policy; `session.selection.set` also returns the policy when supplied.
 Legacy requests omitting the policy and ordinary `chat.send` selection updates
-preserve an existing policy. Historical sessions without a policy retain its
-absence, allowing clients to fall back to their local session policy cache.
-Invalid policies return `BAD_REQUEST`.
+preserve an existing policy. Legacy model-group selection remains supported
+when the request omits the policy. A Web or AG-UI create retry that reuses an
+existing session via `create_token` leaves its saved mode and selection intact.
+Use `session.selection.set` to change them. Historical sessions without a policy
+allow clients to fall back to their local session policy cache. Invalid policies
+return `BAD_REQUEST`.
 
 ---
 
