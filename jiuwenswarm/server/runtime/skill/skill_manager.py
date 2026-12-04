@@ -5965,7 +5965,8 @@ class SkillManager:
             raw = {"success": False, "detail": "uninstall failed"}
         return self._normalize_uninstall_batch_result(name, origin, raw)
 
-    def _normalize_uninstall_batch_result(self, name: str, origin: str, raw: dict) -> dict:
+    @staticmethod
+    def _normalize_uninstall_batch_result(name: str, origin: str, raw: dict) -> dict:
         """Map one existing uninstall payload onto the batch item contract."""
         if raw.get("success"):
             return {
