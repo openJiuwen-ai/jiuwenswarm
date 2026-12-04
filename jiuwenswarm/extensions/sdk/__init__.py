@@ -8,6 +8,11 @@ from jiuwenswarm.extensions.sdk.outbound_stream import (
 )
 from jiuwenswarm.extensions.sdk.path_provider import PathProviderExtension
 from jiuwenswarm.extensions.sdk.third_agent import ThirdAgentExtension
+from jiuwenswarm.extensions.sdk.skill_meta import (
+    SkillMeta,
+    SkillMetaSourceExtension,
+    validate_skill_meta,
+)
 from jiuwenswarm.extensions.sdk.skill_source import (
     ArtifactDescriptor,
     ArtifactRef,
@@ -52,4 +57,7 @@ __all__ = [
     "SourceDescriptor",
     "SecretResolver",
     "TrustPolicy",
+    "SkillMeta",
+    "SkillMetaSourceExtension",
+    "validate_skill_meta",
 ]

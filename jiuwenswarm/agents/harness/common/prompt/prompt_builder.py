@@ -21,6 +21,8 @@ class PromptPriority(IntEnum):
     IDENTITY = 10
     SKILLS = 40
     SKILL_PROTOCOL = 45
+    # 只读的沙箱技能目录提示：紧随技能执行规范，与技能清单同属一个话题。
+    SKILL_READ_ONLY_NOTICE = 46
     MEMORY = 55
     RESPONSE = 60
     A2UI = 61
