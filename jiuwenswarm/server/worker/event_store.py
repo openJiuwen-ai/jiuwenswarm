@@ -129,9 +129,14 @@ class WorkerEventStore:
             raise ValueError("duplicate active request_id")
         # Returned handlers can still own pending interactions and keep their
         # duplicate guard, but they no longer need a dispatch slot.
-        if sum(record.active for record in self.records.values()) >= 256:
+        cancelling = request.req_method == ReqMethod.CHAT_CANCEL
+        active = sum(record.active for record in self.records.values()
+                     if (record.request.req_method == ReqMethod.CHAT_CANCEL) == cancelling)
+        if active >= (8 if cancelling else 256):
             raise ValueError("worker dispatch limit reached")
-        if len(self.records) >= 2048:
+        # Stop must remain admissible even while every normal retained record
+        # awaits completion acknowledgement. These extra slots are bounded.
+        if len(self.records) >= (2056 if cancelling else 2048):
             raise ValueError("worker retained interaction limit reached")
         record = DispatchRecord(dispatch_id, request, scope)
         self.records[dispatch_id] = record

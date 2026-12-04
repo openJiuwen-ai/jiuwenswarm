@@ -23,6 +23,7 @@ from jiuwenswarm.common.process_identity import (
     validate_process_identity,
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
 from jiuwenswarm.server.supervisor.resident_lifecycle import WorkerShutdownIncomplete
 from jiuwenswarm.server.front.protocol import encode_response
@@ -34,6 +35,7 @@ from jiuwenswarm.server.ipc.client import (
 )
 from jiuwenswarm.server.ipc.protocol import (
     IpcError,
+    IpcSendBusy,
     KIND_GATEWAY_ATTACH,
     KIND_DELIVERY_ACK,
     KIND_GATEWAY_DETACH,
@@ -53,6 +55,7 @@ from jiuwenswarm.server.ipc.protocol import (
     dump_agent_request,
 )
 from jiuwenswarm.server.ipc.stream import IpcConnection, PipeConnection
+from jiuwenswarm.server.ipc.send_budget import SendBudget, wire_size
 from jiuwenswarm.server.ipc.loopback import FrontLoopbackListener
 from jiuwenswarm.server.ipc.session import FRONT_LOOPBACK, runtime_ipc_mode
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
@@ -94,6 +97,10 @@ _FORWARD_TIMEOUT = 10.0
 _MODELS_READY_RETRY_INITIAL = 1.0
 _FORWARD_DRAIN_TIMEOUT = 1.0
 _COMPLETION_ACK_RETRY_INTERVAL = 1.0
+_DISPATCH_PENDING_MESSAGES = 256
+_DISPATCH_PENDING_BYTES = 64 * 1024 * 1024
+_CANCEL_PENDING_MESSAGES = 8
+_CANCEL_PENDING_BYTES = 1024 * 1024
 # Transport stays alive (pongs flow) but the Worker's business loop has not
 # run: warn once it outlasts a heartbeat window, replace the Worker only when
 # the stall is sustained.
@@ -221,6 +228,8 @@ class RuntimeSupervisor:
         self._worker_instance: str | None = None
         self._runtime_loaded = False
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._dispatch_budget = SendBudget(_DISPATCH_PENDING_MESSAGES, _DISPATCH_PENDING_BYTES)
+        self._cancel_budget = SendBudget(_CANCEL_PENDING_MESSAGES, _CANCEL_PENDING_BYTES)
         self._failure_history: dict[tuple[str, str], set[asyncio.Task[None]]] = {}
         self._streams: dict[str, _InflightStream] = {}
         self._stream_queries: dict[str, str] = {}
@@ -637,6 +646,22 @@ class RuntimeSupervisor:
     async def dispatch_parsed_request(
         self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock
     ) -> None:
+        """Bound requests before payload retention, history I/O or IPC waiting."""
+        budget = self._cancel_budget if request.req_method == ReqMethod.CHAT_CANCEL else self._dispatch_budget
+        try:
+            with budget.reserve() as reservation:
+                payload = dump_agent_request(request)
+                reservation.charge(wire_size(payload, limit=reservation.available_bytes))
+                await self._dispatch_admitted_request(ws, request, send_lock, payload)
+        except IpcSendBusy as exc:
+            # This local admission failure proves that no request was written.
+            # It must not close healthy IPC or create an uncertain-send recovery.
+            await self._emit_error(ws, request, send_lock, str(exc), code="RUNTIME_QUEUE_FULL",
+                                   persist_worker_error=False)
+
+    async def _dispatch_admitted_request(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, payload: dict[str, Any],
+    ) -> None:
         """Forward one execution request and wait until the Worker finishes it."""
         supervise_task = self._loop_task
         history_revision = await self._capture_failure_history_revision(request)
@@ -670,7 +695,6 @@ class RuntimeSupervisor:
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         request_id = str(request.request_id or "")
         dispatch_id = uuid.uuid4().hex
-        payload = dump_agent_request(request)
         worker = self._stream_worker_identity()
         stream = None
         if request_id:
@@ -692,6 +716,8 @@ class RuntimeSupervisor:
                         "payload": payload,
                     }
                 )
+            except IpcSendBusy:
+                raise
             except (OSError, RuntimeError):
                 if stream is None:
                     raise
@@ -702,6 +728,8 @@ class RuntimeSupervisor:
             if not request_id:
                 return
             result = await future
+        except IpcSendBusy:
+            raise
         except Exception as exc:  # noqa: BLE001
             await self._emit_error(
                 ws, request, send_lock, f"runtime worker closed: {exc}", history_revision=history_revision,

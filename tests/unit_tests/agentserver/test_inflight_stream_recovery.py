@@ -805,7 +805,7 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
 ])
 async def test_real_worker_resumes_original_stream_once(
     monkeypatch, tmp_path, ipc_dir, finish_offline, delayed_resume, uncertain_send, record_churn, lost_receipt,
-    credit_stall,
+    credit_stall, send_busy=False,
 ):
     source = Path(supervisor_module.__file__).resolve().parents[3]
     bootstrap = tmp_path / "bootstrap"
@@ -926,7 +926,7 @@ async def test_real_worker_resumes_original_stream_once(
         frame_count = 600 if delayed_resume or credit_stall else 40
         request = AgentRequest(request_id="original", channel_id="web", user_id="owner",
             session_id="inflight-session", req_method=ReqMethod.CHAT_SEND,
-            params={"query": "run exactly once", "frames": frame_count}, is_stream=True)
+            params={"query": "run exactly once", "frames": frame_count, "send_busy": send_busy}, is_stream=True)
         pending = asyncio.create_task(supervisor.dispatch_parsed_request(gateway, request, asyncio.Lock()))
         await _until(lambda: sum("index" in frame for frame in gateway.frames) == 5)
         old_generation = supervisor._generation
@@ -942,6 +942,8 @@ async def test_real_worker_resumes_original_stream_once(
             assert beat is not None and beat[0].get("loop_beat_age", 99) < 1.5
             assert supervisor.worker_pid == pid and not pending.done()
             consumer_release.set()
+        elif send_busy:
+            (tmp_path / "release-4").touch()
         elif not uncertain_send:
             await supervisor._conn.close()
         await asyncio.wait_for(detached.wait(), 5)

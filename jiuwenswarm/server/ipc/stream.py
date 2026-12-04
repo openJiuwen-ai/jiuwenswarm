@@ -19,13 +19,15 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 from jiuwenswarm.server.ipc.io_loop import _get_loop, on_loop
 from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY, KIND_FLOW, ReceiveCredits
+from jiuwenswarm.server.ipc.send_budget import SendBudget, wire_size
 from jiuwenswarm.server.ipc.protocol import (
     HEADER,
     IpcError,
@@ -38,6 +40,7 @@ from jiuwenswarm.server.ipc.protocol import (
     MAX_FRAME_BYTES,
     decode_frame,
     encode_frame,
+    is_priority_message,
 )
 
 if TYPE_CHECKING:
@@ -55,6 +58,10 @@ _STREAM_PENDING_BYTES = 2 * MAX_FRAME_BYTES
 _RECEIVE_BACKLOG_TIMEOUT = 0.5
 # Lost/cancelled requests cannot leave an unbounded correlation table on a long-lived IPC session.
 _PROBE_REQUEST_HISTORY = 256
+_SEND_PENDING_MESSAGES = 256
+_SEND_PENDING_BYTES = 64 * 1024 * 1024
+_PRIORITY_SEND_MESSAGES = 8
+_PRIORITY_SEND_BYTES = 1024 * 1024
 
 
 def endpoint_address(path: str) -> str:
@@ -426,6 +433,8 @@ class _BufferedConnection(IpcConnection):
         self._write_failure: str | None = None
         self._close_failure: str | None = None
         self._credits = ReceiveCredits(self.send_direct)
+        self._send_budget = SendBudget(_SEND_PENDING_MESSAGES, _SEND_PENDING_BYTES)
+        self._priority_send_budget = SendBudget(_PRIORITY_SEND_MESSAGES, _PRIORITY_SEND_BYTES)
 
     def _receive_limits(self) -> tuple[int, int]:
         raise NotImplementedError
@@ -443,9 +452,22 @@ class _BufferedConnection(IpcConnection):
     async def _send_control(self, message: dict[str, Any]) -> None:
         raise NotImplementedError
 
-    async def _wait_for_send_capacity(self, size: int, *, since: float) -> None:
+    @contextmanager
+    def _encoded_send(self, message: dict[str, Any], *, control: bool) -> Iterator[bytes]:
+        if control:
+            yield encode_frame(message)
+            return
+        budget = self._priority_send_budget if is_priority_message(message) else self._send_budget
+        # Count admission precedes encoding; the byte charge lasts through
+        # capacity/lock waits and native writes, including failure/cancellation.
+        with budget.reserve() as reservation:
+            reservation.charge(HEADER.size + wire_size(message, limit=reservation.available_bytes - HEADER.size))
+            frame = encode_frame(message)
+            yield frame
+
+    async def _wait_for_send_capacity(self, size: int, *, since: float, priority: bool = False) -> None:
         try:
-            await self._credits.wait(size, since=since)
+            await self._credits.wait(size, since=since, priority=priority)
         except TimeoutError as exc:
             self._capacity_failure = self._capacity_failure or str(exc)
             # Retire only this transport. Replayable Runtime output must follow
@@ -523,7 +545,9 @@ class _BufferedConnection(IpcConnection):
             async with self._receive_lock:
                 while True:
                     if self._closed:
-                        raise ConnectionError(self._capacity_failure or self._write_failure or "ipc connection is closed")
+                        raise ConnectionError(
+                            self._capacity_failure or self._write_failure or "ipc connection is closed"
+                        )
                     if self._pending:
                         result, size, received_at = self._pending.popleft()
                         self._pending_bytes -= size
@@ -580,6 +604,10 @@ class _BufferedConnection(IpcConnection):
         snapshot["receive_credit_control"] = self._credits.enabled
         snapshot["native_write_failure"] = self._write_failure
         snapshot["native_close_failure"] = self._close_failure
+        snapshot["send_pending"] = self._send_budget.messages
+        snapshot["send_pending_bytes"] = self._send_budget.bytes
+        snapshot["priority_send_pending"] = self._priority_send_budget.messages
+        snapshot["priority_send_pending_bytes"] = self._priority_send_budget.bytes
         return snapshot
 
 
@@ -630,25 +658,26 @@ class StreamConnection(_BufferedConnection):
             self._start_reader()
             if message.get("ipc_flow_control") == FLOW_CAPABILITY:
                 initial_hello = self._credits.advertise()
-        frame = encode_frame(message)
         control = initial_hello or self._credits.is_control(message)
-        capacity_since = self._loop.time()
-        while True:
-            if not control:
-                await self._wait_for_send_capacity(len(frame), since=capacity_since)
-            async with self._locked_write():
-                if not control and not self._credits.reserve(len(frame)):
-                    continue
-                try:
-                    async with asyncio.timeout(write_timeout):
-                        self._writer.write(frame)
-                        self._remember_request(message, issued_at)
-                        await self._writer.drain()
-                except BaseException as exc:
-                    await self._retire_failed_write(exc)
-                    raise
-                self._last_tx = time.monotonic()
-                return
+        priority = is_priority_message(message)
+        with self._encoded_send(message, control=control) as frame:
+            capacity_since = self._loop.time()
+            while True:
+                if not control:
+                    await self._wait_for_send_capacity(len(frame), since=capacity_since, priority=priority)
+                async with self._locked_write():
+                    if not control and not self._credits.reserve(len(frame), priority=priority):
+                        continue
+                    try:
+                        async with asyncio.timeout(write_timeout):
+                            self._writer.write(frame)
+                            self._remember_request(message, issued_at)
+                            await self._writer.drain()
+                    except BaseException as exc:
+                        await self._retire_failed_write(exc)
+                        raise
+                    self._last_tx = time.monotonic()
+                    return
 
     def send_direct(self, message: dict[str, Any]) -> None:
         """Write one complete pong on the I/O loop, without awaiting Runtime.
@@ -754,30 +783,31 @@ class PipeConnection(_BufferedConnection):
             self._start_reader()
             if message.get("ipc_flow_control") == FLOW_CAPABILITY:
                 initial_hello = self._credits.advertise()
-        frame = encode_frame(message)
         control = initial_hello or self._credits.is_control(message)
-        capacity_since = self._loop.time()
-        while True:
-            if not control:
-                await self._wait_for_send_capacity(len(frame), since=capacity_since)
-            async with self._locked_write():
-                if not control and not self._credits.reserve(len(frame)):
-                    continue
-                if probe is not None:
-                    self._native_probe_write = probe
-                try:
-                    async with asyncio.timeout(write_timeout):
-                        await self._loop.run_in_executor(
-                            self._writer_pool, self._send_bytes_locked, frame, message, issued_at,
-                        )
-                    self._last_tx = time.monotonic()
-                    return
-                except BaseException as exc:
-                    await self._retire_failed_write(exc)
-                    raise
-                finally:
-                    if self._native_probe_write is probe:
-                        self._native_probe_write = None
+        priority = is_priority_message(message)
+        with self._encoded_send(message, control=control) as frame:
+            capacity_since = self._loop.time()
+            while True:
+                if not control:
+                    await self._wait_for_send_capacity(len(frame), since=capacity_since, priority=priority)
+                async with self._locked_write():
+                    if not control and not self._credits.reserve(len(frame), priority=priority):
+                        continue
+                    if probe is not None:
+                        self._native_probe_write = probe
+                    try:
+                        async with asyncio.timeout(write_timeout):
+                            await self._loop.run_in_executor(
+                                self._writer_pool, self._send_bytes_locked, frame, message, issued_at,
+                            )
+                        self._last_tx = time.monotonic()
+                        return
+                    except BaseException as exc:
+                        await self._retire_failed_write(exc)
+                        raise
+                    finally:
+                        if self._native_probe_write is probe:
+                            self._native_probe_write = None
 
     def _send_bytes_locked(
         self, frame: bytes, message: dict[str, Any] | None = None, issued_at: float | None = None,

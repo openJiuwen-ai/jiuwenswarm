@@ -304,6 +304,9 @@ async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_con
             await front.send({"kind": KIND_SHUTDOWN, "generation": 1})
             await _until(lambda: dispatcher.shutdown_requested)
             assert worker_writer.transport.get_write_buffer_size() > 4096
+            # Restore the kernel window before draining: a 4-KiB receive buffer
+            # can take seconds per MiB on Linux despite a healthy IPC consumer.
+            front_writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
             front_writer.transport.resume_reading()
 
             async def read_reply():
@@ -311,8 +314,9 @@ async def test_tcp_reply_backpressure_keeps_delivery_ack_cancel_and_shutdown_con
                     pass
 
             front_pump = asyncio.create_task(read_reply())
-            assert await asyncio.wait_for(receiver, 2) is False
-            await asyncio.wait_for(front_pump, 2)
+            deadline = dispatcher_module._COMPLETION_REPLY_TIMEOUT + 2
+            assert await asyncio.wait_for(receiver, deadline) is False
+            await asyncio.wait_for(front_pump, deadline)
             assert dispatcher._completion_reply_sender is None
         finally:
             if front_pump is not None:

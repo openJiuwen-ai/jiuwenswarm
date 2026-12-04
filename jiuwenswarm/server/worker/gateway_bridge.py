@@ -17,7 +17,7 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakValueDictionary
 
-from jiuwenswarm.server.ipc.protocol import KIND_WIRE
+from jiuwenswarm.server.ipc.protocol import IpcSendBusy, KIND_WIRE
 from jiuwenswarm.server.ipc.stream import IpcConnection
 from jiuwenswarm.server.worker.event_store import WorkerEventStore
 
@@ -144,7 +144,11 @@ class WorkerGatewayBridge:
                                  "generation": generation, "requires_ack": critical})
             if future is not None and not await asyncio.wait_for(future, timeout=_DELIVERY_TIMEOUT):
                 raise ConnectionError("Front could not deliver response to Gateway")
-        except (OSError, RuntimeError, asyncio.TimeoutError):
+        except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+            if isinstance(exc, IpcSendBusy) and replayable and conn is self._holder.conn:
+                # The frame is already journalled. Reattach to replay it rather
+                # than silently skip output on an otherwise healthy session.
+                await conn.close()
             if critical:
                 raise
             logger.info("[Worker] stream retained for Gateway reattachment")
