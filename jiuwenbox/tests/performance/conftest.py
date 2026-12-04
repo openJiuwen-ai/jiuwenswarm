@@ -81,6 +81,47 @@ def _normalize_endpoint(endpoint: str) -> str:
     return endpoint if "://" in endpoint else f"http://{endpoint}"
 
 
+def _perf_client_kwargs(endpoint: str, timeout: httpx.Timeout, limits: httpx.Limits) -> dict:
+    """TCP uses base_url. ``unix:///abs/path`` uses a Unix socket transport."""
+    if endpoint.startswith("unix://"):
+        uds_path = endpoint[len("unix://"):]
+        if not uds_path.startswith("/"):
+            raise ValueError(f"unix endpoint requires absolute path: {endpoint!r}")
+        return {
+            "transport": httpx.AsyncHTTPTransport(uds=uds_path, limits=limits, trust_env=False),
+            "base_url": "http://jiuwenbox",
+            "timeout": timeout,
+        }
+    return {
+        "base_url": _normalize_endpoint(endpoint),
+        "timeout": timeout,
+        "limits": limits,
+        "trust_env": False,
+    }
+
+
+def dedicated_perf_limits() -> httpx.Limits:
+    """One connection. Another create cannot sit behind this response."""
+    return httpx.Limits(max_connections=1, max_keepalive_connections=1)
+
+
+def _perf_timeout() -> httpx.Timeout:
+    return httpx.Timeout(connect=10.0, read=180.0, write=180.0, pool=180.0)
+
+
+def open_dedicated_perf_client(endpoint: str) -> "AsyncSandboxTrackingClient":
+    """One already-owned connection. Callers prime it before measuring.
+
+    A shared pool would send the next POST on a connection that is still
+    waiting for the previous response. Cleanup stays with the caller so a
+    finished create does not delete while other creates are still running.
+    """
+    external = httpx.AsyncClient(
+        **_perf_client_kwargs(endpoint, _perf_timeout(), dedicated_perf_limits())
+    )
+    return AsyncSandboxTrackingClient(external)
+
+
 def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
     raw_value = os.environ.get(name)
     if raw_value is None:
@@ -200,17 +241,14 @@ class AsyncSandboxTrackingClient:
 @pytest_asyncio.fixture
 async def perf_client(server_endpoint, perf_sandbox_count, perf_concurrency):
     timeout = httpx.Timeout(connect=10.0, read=180.0, write=180.0, pool=180.0)
-    max_connections = max(16, perf_sandbox_count * perf_concurrency * 4)
+    # One in-flight POST holds its connection until the response returns.
+    # The pool must be able to open at least one socket per concurrent create.
+    max_connections = max(perf_concurrency, perf_sandbox_count * perf_concurrency * 4, 16)
     limits = httpx.Limits(
         max_connections=max_connections,
-        max_keepalive_connections=0,
+        max_keepalive_connections=max_connections,
     )
-    async with httpx.AsyncClient(
-        base_url=_normalize_endpoint(server_endpoint),
-        timeout=timeout,
-        limits=limits,
-        trust_env=False,
-    ) as external:
+    async with httpx.AsyncClient(**_perf_client_kwargs(server_endpoint, timeout, limits)) as external:
         tracking = AsyncSandboxTrackingClient(external)
         try:
             yield tracking
