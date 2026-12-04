@@ -539,8 +539,6 @@ generated: true
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 | [S_03_app-hub-distribution](specs/jiuwenswarm/extensions/app_market/S_03_app-hub-distribution.md) | S | Hub 应用分发与本地安装契约 | kdgmpw | — |
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
-| [B_20261201_1009_approval-resume-session-input](bugfix/jiuwenswarm/runtime/session/B_20261201_1009_approval-resume-session-input.md) | B | 审批恢复期间队列补充输入被拒绝且没有失败提示 | 刘瑜 | 无独立 D：对既有补充输入和审批恢复契约的局部修复，无独立设计。 |
-| [B_20261203_1645_queue-turn-ownership](bugfix/jiuwenswarm/channels/web/frontend/B_20261203_1645_queue-turn-ownership.md) | B | 旧请求结束事件导致等待队列连续出队并取消首条消息 | 刘瑜 | 无独立 D：修复既有等待队列按序执行契约，无独立设计；复用普通聊天请求身份，不改变 Goal 或 Gateway 协议。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-AppMarketPanel"></a>
 

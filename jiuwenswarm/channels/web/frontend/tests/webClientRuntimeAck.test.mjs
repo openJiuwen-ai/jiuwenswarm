@@ -48,7 +48,7 @@ globalThis.WebSocket = FakeWebSocket;
 
 const { webClient } = await import('../node_modules/.cache/web-client-runtime-ack/webClient.mjs');
 const { useChatStore } = await import('../node_modules/.cache/web-client-runtime-ack/chatStore.mjs');
-const { isRestoredOutputReplay, readOutputOrder } = await import('../node_modules/.cache/web-client-runtime-ack/sessionOutput.mjs');
+const { isRestoredOutputReplay } = await import('../node_modules/.cache/web-client-runtime-ack/sessionOutput.mjs');
 const { mayProcessingTrueFrameRelight, maySnapshotRelightProcessing, ProcessingRoundGuard } = await import(
   '../node_modules/.cache/web-client-runtime-ack/interruptSettleGuard.mjs'
 );
@@ -114,15 +114,6 @@ function roundLifecycleFixture(client, sessionId, full = false) {
     teamCancelLiveSuppressRef: { current: new Set() },
     localSendPendingRef: { current: new Map() },
     processingRequestIdsRef: { current: new Map([[sessionId, 'original-request']]) },
-    ordinarySendPreparationsRef: { current: new Map() },
-    supersededChatRequestIdsRef: { current: new Set() },
-    supersededChatStreamIdsRef: { current: new Map() },
-    knownGoalStreamRequestIdsRef: { current: new Set() },
-    readOutputOrder,
-    rememberFinalizedRequest: noop,
-    flushPendingRequestStreamDelta: noop,
-    admitOrdinarySend: noop,
-    pruneOrdinarySendAttempts: noop,
     processingRoundGuardRef: { current: new ProcessingRoundGuard() },
     pauseSettleGuardRef: { current: new Map() },
     goalSteerPendingRef: { current: new Map() },
@@ -165,7 +156,6 @@ function roundLifecycleFixture(client, sessionId, full = false) {
     console: { warn: (...args) => errors.push(args.map(String).join(' ')) },
   };
   bindings.resolveEventSessionId = loadCallback('hooks/useWebSocket.ts', 'resolveEventSessionId', bindings);
-  bindings.isStaleForegroundTerminal = loadCallback('hooks/useWebSocket.ts', 'isStaleForegroundTerminal', bindings);
   const handler = loadProcessingStatusHandler(bindings, full);
   return {
     bindings,
