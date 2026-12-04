@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -997,6 +997,8 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
     first = _provisioner(state)
@@ -1006,16 +1008,22 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
         requested_session_id="shared-explicit-session",
         create_token="",
         work_mode="code",
+        model_mode="manual",
+        model_selection={"type": "model", "id": "original"},
     )
 
     first_prepared = await first.prepare_session_create(explicit)
-    second_prepare = asyncio.create_task(second.prepare_session_create(explicit))
+    updated = replace(explicit, model_mode="auto", model_selection={"type": "model", "id": "updated"})
+    second_prepare = asyncio.create_task(second.prepare_session_create(updated))
     await asyncio.sleep(0)
     assert not second_prepare.done()
 
     await first.abort_session_provision(first_prepared)
     second_prepared = await asyncio.wait_for(second_prepare, timeout=0.2)
     assert second_prepared.result.created is False
+    metadata = get_session_metadata("shared-explicit-session", cache_bust=True)
+    assert metadata["model_mode"] == "auto"
+    assert metadata["model_selection"]["id"] == "updated"
     await second.abort_session_provision(second_prepared)
 
 

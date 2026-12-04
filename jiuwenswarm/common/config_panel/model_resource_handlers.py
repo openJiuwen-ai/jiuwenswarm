@@ -173,9 +173,11 @@ async def session_selection_handler(
             ModelSelectionResolver().resolve(selection)
         else:
             await selection_validator(selection, agent_request=agent_request)
-        set_session_model_selection(target, selection, model_mode=model_mode)
         payload = {"model_selection": selection.model_dump()}
-        if model_mode is not None:
+        if model_mode is None:
+            set_session_model_selection(target, selection)
+        else:
+            set_session_model_selection(target, selection, model_mode=model_mode)
             payload["model_mode"] = model_mode
         await channel.send_response(ws, req_id, ok=True, payload=payload)
     except Exception as exc:  # noqa: BLE001

@@ -227,6 +227,11 @@ def test_chat_selection_and_stale_metadata_preserve_mode(sessions):
     assert saved["model_selection"]["id"] == "replacement"
     assert saved["title"] == "updated"
 
+    store.set_session_model_selection("session-a", ModelSelection(type="model_group", id="group"))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"]["type"] == "model_group"
+
 
 def test_legacy_selection_update_does_not_invent_mode(sessions):
     path = write_metadata(sessions, {"session_id": "session-a", "project_id": "default"})
@@ -341,3 +346,21 @@ def test_session_details_return_saved_mode(sessions):
     assert response.ok
     assert response.payload["model_mode"] == "auto"
     assert response.payload["model_selection"]["id"] == "chosen"
+
+
+
+def test_model_policy_init_preserves_metadata_already_published(sessions):
+    path = write_metadata(sessions, {
+        "session_id": "session-a", "project_id": "default", "title": "existing",
+        "message_count": 3, "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    })
+    session_metadata.init_session_metadata(
+        session_id="session-a", project_id="default", model_mode="auto",
+        model_selection={"type": "model", "id": "new"},
+    )
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"] == {"type": "model", "id": "new"}
+    assert saved["title"] == "existing"
+    assert saved["message_count"] == 3

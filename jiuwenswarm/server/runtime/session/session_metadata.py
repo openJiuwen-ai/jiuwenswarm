@@ -1694,7 +1694,15 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
-    _write_metadata_sync(session_id, metadata)
+    if model_mode is None:
+        _write_metadata_sync(session_id, metadata)
+    else:
+        # Publish the full metadata on first write. If another writer has already
+        # initialized it, merge only the explicitly supplied model policy.
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+        )
 
 
 def update_session_metadata(
