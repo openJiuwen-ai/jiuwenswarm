@@ -43,6 +43,39 @@ def test_repository_dependencies_pass_the_release_gate():
     validate_release_dependencies(ROOT)
 
 
+@pytest.mark.parametrize("name", ["openjiuwen", "openjiuwen-agent-gateway"])
+@pytest.mark.parametrize(
+    ("specifier", "locked_version", "registry", "error"),
+    [
+        ("==0.1.22", "0.1.22", "https://pypi.org/simple", None),
+        (">=0.1.22", "0.1.22", "https://pypi.org/simple", "one exact PyPI version"),
+        ("==0.1.*", "0.1.22", "https://pypi.org/simple", "one exact PyPI version"),
+        ("==0.1.22", "0.1.21", "https://pypi.org/simple", "one consistent PyPI version"),
+        ("==0.1.22", "0.1.22", "https://example.com/simple", "official PyPI"),
+        ("==0.1.22", None, "https://pypi.org/simple", "present in uv.lock"),
+    ],
+)
+def test_release_validates_pypi_pins(tmp_path, name, specifier, locked_version, registry, error):
+    requirements = [f"{name}{specifier}"]
+    if name != "openjiuwen":
+        requirements.append(f"openjiuwen @ git+{OFFICIAL}@{REVISION}")
+    (tmp_path / "pyproject.toml").write_text(
+        f"[project]\ndependencies = {json.dumps(requirements)}\n",
+        encoding="utf-8",
+    )
+    if locked_version is not None:
+        (tmp_path / "uv.lock").write_text(
+            f'[[package]]\nname = "{name}"\nversion = "{locked_version}"\n'
+            f'source = {{ registry = "{registry}" }}\n',
+            encoding="utf-8",
+        )
+    if error is None:
+        validate_release_dependencies(tmp_path)
+    else:
+        with pytest.raises(ValueError, match=error):
+            validate_release_dependencies(tmp_path)
+
+
 def _project(root: Path, repository: str = OFFICIAL) -> None:
     requirement = f"openjiuwen @ git+{repository}@{REVISION}"
     (root / "pyproject.toml").write_text(
@@ -257,7 +290,7 @@ def test_url_fragments_cannot_bypass_the_official_sha_gate(tmp_path, repository,
         validate_release_dependencies(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["agent-gateway", "agent_gateway"])
+@pytest.mark.parametrize("name", ["agent-gateway", "agent_gateway", "openjiuwen-agent-gateway"])
 def test_release_rejects_candidate_gateway_even_with_an_official_sdk(tmp_path, name):
     _project(tmp_path)
     config = tmp_path / "pyproject.toml"
@@ -268,7 +301,7 @@ def test_release_rejects_candidate_gateway_even_with_an_official_sdk(tmp_path, n
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="must pin agent-gateway"):
+    with pytest.raises(ValueError, match=f"must pin {name.replace('_', '-')}"):
         validate_release_dependencies(tmp_path)
 
 
