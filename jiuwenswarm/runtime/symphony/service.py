@@ -388,14 +388,14 @@ class SwarmSymphonyService:
                 "error": str(exc),
             }
         else:
-            installed_skill_ids = await asyncio.to_thread(_scan_graph_skill_ids, config, skills_root)
+            installed_skills = await asyncio.to_thread(_scan_graph_skills, config, skills_root)
             payload = _web_graph_payload(
                 artifact,
                 graph_dir=graph_dir,
                 min_edge_confidence=config.orchestration.min_edge_confidence,
                 disabled_skill_names=load_execution_disabled_skills(skills_dir=skills_root),
                 skills_root=skills_root,
-                installed_skill_ids=installed_skill_ids,
+                installed_skills=installed_skills,
             )
         payload.update(_build_log_payload(graph_dir))
         _prefer_build_failure_detail(payload)
@@ -1575,7 +1575,8 @@ def _graph_needs_build(status: dict[str, Any]) -> bool:
     return False
 
 
-def _scan_graph_skill_ids(config: SymphonyConfig, skills_root: Path) -> set[str] | None:
+def _scan_graph_skills(config: SymphonyConfig, skills_root: Path) -> dict[str, Path] | None:
+    # Match the scanner options in Core's DirectoryInventory._scan_source.
     scan = config.capability.scan
     manifest = scan.manifest
     limits = scan.limits
@@ -1599,12 +1600,14 @@ def _scan_graph_skill_ids(config: SymphonyConfig, skills_root: Path) -> set[str]
             excluded_paths=(Path(config.storage.artifact_root),),
         ).scan()
     except Exception as exc:  # noqa: BLE001 - a failed scan cannot establish absence.
-        logger.warning("Failed to scan installed skills for the web graph: %s", type(exc).__name__)
+        code = getattr(exc, "code", None) or getattr(exc, "errno", None)
+        logger.warning("Failed to scan installed skills for the web graph: %s (code=%s)", type(exc).__name__, code)
         return None
-    if any(item.severity == "error" for item in result.diagnostics):
-        logger.warning("Incomplete skill inventory for the web graph")
+    error = next((item for item in result.diagnostics if item.severity == "error"), None)
+    if error is not None:
+        logger.warning("Incomplete skill inventory for the web graph: %s", error.code)
         return None
-    return {skill.capability_id for skill in result.capabilities}
+    return {skill.capability_id: Path(skill.metadata["entrypoint"]) for skill in result.capabilities}
 
 
 def _web_graph_payload(
@@ -1614,7 +1617,7 @@ def _web_graph_payload(
     min_edge_confidence: float,
     disabled_skill_names: set[str] | list[str] | tuple[str, ...],
     skills_root: Path | None = None,
-    installed_skill_ids: set[str] | None = None,
+    installed_skills: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Adapt the public capability graph for the existing Skill Graph panel."""
 
@@ -1660,9 +1663,9 @@ def _web_graph_payload(
             or _normalize_capability_ref(capability.get("name")) in disabled_refs
         )
         is_uninstalled = (
-            installed_skill_ids is not None
+            installed_skills is not None
             and capability_type == "skill"
-            and capability_id not in installed_skill_ids
+            and capability_id not in installed_skills
         )
         is_hidden = is_uninstalled or is_disabled or capability_id in skillpack_ids
         if capability_type != "expert" and is_hidden:
@@ -1710,6 +1713,12 @@ def _web_graph_payload(
 
     graph = {"nodes": nodes, "edges": edges}
 
+    # SkillPacks reference installed directory names, which can differ from graph IDs.
+    skill_ids_by_directory = {
+        entrypoint.parent.name: capability_id
+        for capability_id, entrypoint in (installed_skills or {}).items()
+        if len(entrypoint.parts) == 2
+    }
     skillpack_nodes = []
     skillpack_edges = []
     skillpack_member_nodes = []
@@ -1740,14 +1749,17 @@ def _web_graph_payload(
         for member_id in member_ids:
             if member_id in skillpack_ids:
                 continue
-            member_ref = web_skill_refs.get(member_id)
+            member_skill_id = member_id if installed_skills is None else skill_ids_by_directory.get(member_id)
+            if member_skill_id is None:
+                continue
+            member_ref = web_skill_refs.get(member_skill_id)
             if not member_ref:
-                member_ref = f"skill:{member_id}"
+                member_ref = f"skill:{member_skill_id}"
                 skillpack_member_nodes.append({
                     "id": member_ref,
                     "type": "skill",
                     "label": member_id,
-                    "properties": {"id": member_id, "name": member_id},
+                    "properties": {"id": member_skill_id, "name": member_id},
                 })
             skillpack_edges.append({
                 "source": skillpack_node_id,

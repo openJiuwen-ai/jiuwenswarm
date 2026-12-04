@@ -278,6 +278,10 @@ async def test_service_graph_adapts_public_artifact_for_skill_graph_panel(
     )
     monkeypatch.setattr(service, "_read_graph_artifact", lambda _graph_dir: artifact)
     monkeypatch.setattr(
+        "jiuwenswarm.runtime.symphony.service._scan_graph_skills",
+        lambda *_args: {name: Path(name) / "SKILL.md" for name in ("writer", "reviewer", "disabled")},
+    )
+    monkeypatch.setattr(
         "jiuwenswarm.runtime.symphony.service.load_execution_disabled_skills",
         lambda **_kwargs: {"disabled"},
     )
@@ -324,7 +328,7 @@ async def test_service_graph_hides_skillpack_after_uninstall_without_rebuilding(
     (skillpack_dir / "SKILL.md").write_text(
         f"---\nname: {skillpack_id}\nkind: skillpack\n"
         "description: Prepare a presentation from weather data.\n"
-        "skills: [weather, ppt-generator]\n---\n"
+        "skills: [weather, presentation-skill]\n---\n"
         "## When to use\n## Do not use\n## Required inputs\n"
         "## Side effects and confirmation\n## Included Skills\n"
         "## Execution Process\nGet the forecast and generate slides.\n"
@@ -373,6 +377,16 @@ async def test_service_graph_hides_skillpack_after_uninstall_without_rebuilding(
     assert graph["edges"] == [
         {"source": "skill:dev-planner", "target": "skill:dev-coder", "type": "can_feed"}
     ]
+
+    weather_dir = skillpack_dir.parent / "weather"
+    removed_member = weather_dir.rename(tmp_path / "uninstalled-member")
+
+    missing_member = await service.graph()
+
+    assert "weather" not in [skill["id"] for skill in missing_member["skills"]]
+    assert "skill:weather" not in [node["id"] for node in missing_member["graph"]["nodes"]]
+    assert [edge["target"] for edge in missing_member["graph"]["pack_edges"]] == ["skill:ppt-generator"]
+    removed_member.rename(weather_dir)
 
     skillpack_dir.rename(tmp_path / "uninstalled-skillpack")
 
@@ -430,6 +444,10 @@ async def test_service_graph_keeps_ordinary_nodes_when_skillpack_scan_fails(
         "capabilities": [{"capability_id": "writer", "capability_type": "skill"}],
         "nodes": [{"id": "capability:writer"}],
     })
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.symphony.service._scan_graph_skills",
+        lambda *_args: {"writer": Path("writer/SKILL.md")},
+    )
 
     def fail_scan(_skills_dir: Path) -> list[SkillPackDefinition]:
         raise PermissionError("Skills directory is inaccessible")
@@ -441,6 +459,37 @@ async def test_service_graph_keeps_ordinary_nodes_when_skillpack_scan_fails(
     assert [node["id"] for node in graph["nodes"]] == ["skill:writer"]
     assert graph["pack_nodes"] == []
     assert "Failed to scan skillpacks for the web graph" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_service_graph_preserves_published_nodes_when_inventory_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    incomplete: bool,
+):
+    if incomplete:
+        for name in ("writer", "reviewer"):
+            skill_dir = tmp_path / "skills" / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {name}\ncapability_id: duplicate\ndescription: Test skill\n---\nInstructions\n",
+                encoding="utf-8",
+            )
+    service = SwarmSymphonyService()
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.load_symphony_config", lambda: _config(tmp_path))
+    monkeypatch.setattr(service, "_read_graph_artifact", lambda _graph_dir: {
+        "capabilities": [{"capability_id": "writer", "capability_type": "skill"}],
+        "nodes": [{"id": "capability:writer"}],
+    })
+
+    refreshed = await service.graph()
+
+    assert [skill["id"] for skill in refreshed["skills"]] == ["writer"]
+    assert [node["id"] for node in refreshed["graph"]["nodes"]] == ["skill:writer"]
+    message = "duplicate_capability_id" if incomplete else "Failed to scan installed skills"
+    assert message in caplog.text
 
 
 @pytest.mark.asyncio
@@ -495,6 +544,10 @@ async def test_service_graph_disabled_skill_keeps_distinct_unicode_name(
         lambda: config,
     )
     monkeypatch.setattr(service, "_read_graph_artifact", lambda _graph_dir: artifact)
+    monkeypatch.setattr(
+        "jiuwenswarm.runtime.symphony.service._scan_graph_skills",
+        lambda *_args: {name: Path(name) / "SKILL.md" for name in ("ppt", "ppt-master", "reviewer")},
+    )
     monkeypatch.setattr(
         "jiuwenswarm.runtime.symphony.service.load_execution_disabled_skills",
         lambda **_kwargs: {"ppt"},
