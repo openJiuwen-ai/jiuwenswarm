@@ -1111,6 +1111,13 @@ export function AgentManagementPanel({
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
+      // 专家团安装成功反馈：右上角浅绿底成功 toast（与专家安装/创建/删除成功提示同一风格）；
+      // 安装失败走 catch 的错误提示，不弹成功提示。创建/导入路径直接调用
+      // groupClient.installGroup，不经过本函数，故无重复提示。
+      // 展示名查找与 requestUninstallGroup 对齐：详情页场景 refs 可能被过滤/刷新
+      // 导致目标团不在列表中，groupDetail 兜底可避免 toast 退化为内部 id
+      const installedGroup = (groupDetail?.id === id ? groupDetail : [...groupCatalogRef.current, ...groupMineRef.current].find(item => item.id === id));
+      showActionSuccess(t('agentManagement.group.states.installSuccess', { name: installedGroup?.displayName ?? id }));
       announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
     } catch (error) {

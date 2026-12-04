@@ -680,6 +680,24 @@ test('empty manual definitions do not synthesize an Other domain tag', () => {
   assert.doesNotMatch(agentDetailSource, /categoryOther/);
 });
 
+test('group install success surfaces a top-right global toast (#7803)', () => {
+  // The group install success branch surfaces the shared top-right success
+  // toast with the user-facing display name, same light-green surface;
+  // the failure path keeps only the error feedback. Create/import call
+  // groupClient.installGroup directly, so no duplicate success toast.
+  // The displayName lookup mirrors requestUninstallGroup's three-level form:
+  // groupDetail first, then the catalog/mine refs, so a detail-page install
+  // whose refs miss the team never degrades the toast to the internal id.
+  assert.match(
+    panelSource,
+    /const installedGroup = \(groupDetail\?\.id === id \? groupDetail : \[\.\.\.groupCatalogRef\.current, \.\.\.groupMineRef\.current\]\.find\(item => item\.id === id\)\);\s*showActionSuccess\(t\('agentManagement\.group\.states\.installSuccess', \{ name: installedGroup\?\.displayName \?\? id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
 test('group card actions keep uninstall in the detail page and install created groups before listing', () => {
   assert.doesNotMatch(groupCardSource, /onUninstall|data-variant=\{item\.installed \? 'uninstall'/);
   assert.doesNotMatch(groupCatalogSource, /onUninstall/);
