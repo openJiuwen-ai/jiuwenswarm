@@ -320,6 +320,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # 凡 pod_rest_map.REST_ROUTES 中的 skills.* 都必须登记，否则企业版
     # Gateway→Pod HTTP 会直接回 HTTP_METHOD_NOT_HANDLED（例如 skills.toggle）。
     ReqMethod.SKILLS_LIST: handle_skills_request,
+    ReqMethod.SKILLS_LIST_PAGE: handle_skills_request,
     ReqMethod.SKILLS_INSTALLED: handle_skills_request,
     ReqMethod.SKILLS_GET: handle_skills_request,
     ReqMethod.SKILLS_FILES_LIST: handle_skills_request,
@@ -330,6 +331,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SKILLS_IMPORT_LOCAL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_UPLOAD: handle_skills_request,
     ReqMethod.SKILLS_UNINSTALL: handle_skills_request,
+    ReqMethod.SKILLS_UNINSTALL_BATCH: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_LIST: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_ADD: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_REMOVE: handle_skills_request,
