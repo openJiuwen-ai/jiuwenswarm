@@ -216,3 +216,26 @@ async def test_unsuccessful_stream_handoff_preserves_parent_for_retry(cancelled)
         assert all(item.state.terminal for item in coordinator.snapshot_session("session-a").executions)
     finally:
         await coordinator.close()
+
+
+@pytest.mark.parametrize(("mode", "source", "card_id", "in_flight", "expired"), [
+    ("agent.work.normal", "permission_interrupt", "original", False, True),
+    ("agent.code.normal", "permission_interrupt", "original", False, True),
+    ("agent.code.normal", "permission_interrupt", "original", True, False),
+    ("agent.code.normal", "permission_interrupt", "different", False, False),
+    ("agent.code.normal", "ask_user_interrupt", "original", False, False),
+    ("team.code.normal", "permission_interrupt", "original", False, False),
+])
+def test_only_missing_native_web_permission_card_gets_expiry_receipt(mode, source, card_id, in_flight, expired):
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
+    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+
+    request = AgentRequest(
+        request_id="rpc", channel_id="web", session_id="session", req_method=ReqMethod.CHAT_SEND,
+        is_stream=True, params={"mode": mode, "source": source, "request_id": "original",
+                                "answers": [{"card_id": card_id}]},
+    )
+    error = AnswerInFlightError("waiting") if in_flight else NoControlTargetError("missing")
+    assert AgentWebSocketServer._is_expired_web_permission_answer(request, error) is expired
