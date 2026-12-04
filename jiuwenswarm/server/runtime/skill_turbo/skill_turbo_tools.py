@@ -1181,8 +1181,12 @@ def _wrap_segment_result(result, holder):
             hint = (_PPT_DELIVERY_SUMMARY_CONTINUE_HINT[lang].format(
                 next_summary=other_todos.get('next_summary') or '见待办列表')
                 if other_todos and other_todos.get('count') else _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT[lang])
-            result['display'] = '\n\n'.join(part for part in (
-                _build_artifact_summary({owner: entry}), json.dumps(completed, ensure_ascii=False), hint) if part)
+            display_parts = (
+                _build_artifact_summary({owner: entry}),
+                json.dumps(completed, ensure_ascii=False),
+                hint,
+            )
+            result['display'] = '\n\n'.join(part for part in display_parts if part)
     return result
 
 
@@ -1738,9 +1742,16 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
             handoff = entry.get('info', {}).get('standard_handoff') if isinstance(entry, dict) else None
             if isinstance(handoff, dict) and handoff.get('status') == 'blocked' and handoff.get('reason'):
                 clear_pending_ppt_delivery_summary()
-                return await finish_call({'success': False, 'status': 'blocked',
-                    'error': str(handoff['reason']), 'standard_handoff': copy.deepcopy(handoff),
-                    'display': json.dumps({'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False)}, full_policy)
+                blocked_result = {
+                    'success': False,
+                    'status': 'blocked',
+                    'error': str(handoff['reason']),
+                    'standard_handoff': copy.deepcopy(handoff),
+                    'display': json.dumps(
+                        {'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False,
+                    ),
+                }
+                return await finish_call(blocked_result, full_policy)
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
         if ppt_fail:
             return _wrap_skill_turbo_result(

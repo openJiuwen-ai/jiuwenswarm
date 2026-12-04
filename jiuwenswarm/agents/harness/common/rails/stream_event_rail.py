@@ -1848,7 +1848,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     SKILL_TURBO_OUTER_TODO_COMPLETED_BEFORE_EXTRA_KEY
                 )
             from jiuwenswarm.server.runtime.skill_turbo.execution_contract import restore_turn
-            from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import get_subagent_parent_session
+            from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+                get_subagent_parent_session,
+            )
             from jiuwenswarm.server.runtime.skill_turbo.resume_context import skill_state_identity
             execution_session = getattr(session, '_parent', session)
             parent_session = get_subagent_parent_session()

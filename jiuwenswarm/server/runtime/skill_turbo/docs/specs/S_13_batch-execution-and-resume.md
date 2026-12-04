@@ -154,7 +154,9 @@ Relay packages/api的结果消费变更已被用户排除，本步不应用此�
 ## 批次内初始化结果复用
 
 `run_batch_stream` 为本次调用创建 `batch_runtime_cache` 字典，各段仍新建 SkillTurbo/Executor，
-仅通过节点运行时绑定共享该字典。引擎不识别技能名或初始化节点名，也不把它传入 inputs。
+经 `SkillTurbo.run_accelerator_stream(batch_runtime_cache=...)` 传入，由门面绑定执行器，
+再通过节点运行时绑定共享该字典。批次编排不访问门面的私有执行器；未传入时默认为 None。
+引擎不识别技能名或初始化节点名，也不把它传入 inputs。
 完整结束、失败、取消、审阅停点和 AbortError 暂停均在 finally 清空缓存；恢复调用创建新字典。
 已完成阶段跳过时不预热缓存，由后续第一个实际执行的阶段初始化。
 缓存不替代原有源码指纹、前置文件、审批、权限及后置校验，不能作为交付完成证据。

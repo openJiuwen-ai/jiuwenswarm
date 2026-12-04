@@ -44,10 +44,13 @@ class SkillTurbo:
         context = self._executor.segment_context
         return context.task_key if context is not None else ''
 
-    async def run_accelerator_stream(self, **kwargs) -> AsyncIterator[AgentResponseChunk]:
+    async def run_accelerator_stream(
+        self, *, batch_runtime_cache: dict | None = None, **kwargs,
+    ) -> AsyncIterator[AgentResponseChunk]:
         """准确单段门面；复用台账、装配与执行器，不调用 planner。"""
         from jiuwenswarm.server.runtime.skill_turbo.segment_execution import run_segment_stream
 
+        self._executor.batch_runtime_cache = batch_runtime_cache
         async for chunk in run_segment_stream(self._env, self._executor, self._segment_state, **kwargs):
             yield chunk
 

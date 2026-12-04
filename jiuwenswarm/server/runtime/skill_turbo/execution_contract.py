@@ -259,6 +259,7 @@ async def capture_delivery(paths, session_id):
     # 先捕获归属，再读取文件；传输等待期间不能重新取当前任务。
     source = turn.source if turn else ''
     task_id = _outer_task_id()
+
     def capture():
         records = []
         for path in paths:

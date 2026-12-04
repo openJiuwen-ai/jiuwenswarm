@@ -80,3 +80,8 @@ P3 因 mcp_native_ready 非 True 拒绝原生构图。该旧用例的 runtime �
 
 迁移候选扩展回归 **1323 passed in 171.23s**，无失败或跳过，日志 `C:\Users\13653\AppData\Local\Temp\multi-entry-extraction-20261204-bpl787om\regression-pinned-core.log`。范围为 SkillTurbo 全模块、历史公开工具/HITL/中断恢复/usage、四份 StreamEventRail 消费方测试、工具结果规范化、三份发送测试及完成否决测试。该范围包含 213 项定向用例，不累加统计；测试通过不等于真实模型/产品端到端验收或独立代码评审通过。
 执行入口为原仓库 `.venv/Scripts/python.exe -u -m pytest`，当前工作目录为新工作树，`PYTHONPATH` 仅在该测试进程指定当前仓库及上述锁定 core 源码；统一参数 `-o addopts="--asyncio-mode=auto" -o log_cli=false --tb=short --show-capture=no -q`。测试日志和原工作区哈希清单位于上述临时审计目录。生产代码在定向与扩展回归之间未再修改。
+
+
+## 2026-12-04 PR 11746 CodeCheck 整改
+批次缓存资源改经现有公开单段入口传递；六项问题、修复范围与本轮验证见
+[B_26](../bugfix/B_26_pr11746-codecheck-boundaries.md)。

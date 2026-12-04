@@ -380,7 +380,6 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 control = copy.deepcopy(state)
                 control['fingerprint'] = await asyncio.to_thread(data_fingerprint, control)
                 child = agent_module.SkillTurbo(env.config)
-                child._executor.batch_runtime_cache = batch_runtime_cache
                 try:
                     async for chunk in child.run_accelerator_stream(
                         skill=skill, accelerator=step.spec.id, params=step.params, inputs=inputs,
@@ -388,6 +387,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                         resume_ctx=resume_ctx if index == resume_cursor else None,
                         user_input=user_input if resume_ctx is not None else None,
                         ledger_override=ledger, batch_control=control, force=step.force,
+                        batch_runtime_cache=batch_runtime_cache,
                     ):
                         if isinstance(chunk.payload, dict):
                             chunk.payload['batch_id'] = state['batch_id']
