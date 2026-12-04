@@ -16,8 +16,8 @@ export interface EnterpriseAuthProvider {
   redirectToLogin(): boolean;
   getCurrentUser(): Promise<EnterpriseUser>;
   listAgentContexts(): Promise<EnterpriseAgentContext[] | AgentContextsResult>;
-  /** 写入 Manager 用户面反代 Cookie ``jiuwenclaw_id``；模拟登录可省略。 */
-  setActiveCluster?(jiuwenclawId: string): Promise<void>;
+  /** 写入 Manager 用户面反代 Cookie ``cluster_id``；模拟登录可省略。 */
+  setActiveCluster?(clusterId: string): Promise<void>;
   logout(): Promise<void>;
 }
 

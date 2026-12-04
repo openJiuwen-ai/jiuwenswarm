@@ -7,9 +7,9 @@ export type EnterpriseAgentContext = {
   bot_id: string;
   group_id: string;
   user_id: string;
-  jiuwenclaw_id: string;
-  /** 实例/集群展示名（对应 Manager instance_info.jiuwenclaw_name） */
-  jiuwenclaw_name: string;
+  cluster_id: string;
+  /** 实例/集群展示名（对应 Manager instance_info.cluster_name） */
+  cluster_name: string;
   /** 平台展示名：agent_{runtime_template_id}_{agent_template_id}；旧 Manager 为 resource_name */
   agent_name: string;
   /** "{runtime_template_id}_{agent_template_id}"；旧 Manager 缺省 */
@@ -39,9 +39,9 @@ export type EnterpriseContextValue = EnterpriseContextSnapshot & {
 };
 
 export function agentContextKey(
-  item: Pick<EnterpriseAgentContext, 'bot_id' | 'group_id' | 'user_id' | 'jiuwenclaw_id'>,
+  item: Pick<EnterpriseAgentContext, 'bot_id' | 'group_id' | 'user_id' | 'cluster_id'>,
 ): string {
-  return `${item.bot_id}\u0001${item.group_id}\u0001${item.user_id}\u0001${item.jiuwenclaw_id}`;
+  return `${item.bot_id}\u0001${item.group_id}\u0001${item.user_id}\u0001${item.cluster_id}`;
 }
 
 export const EnterpriseContext = createContext<EnterpriseContextValue | null>(null);

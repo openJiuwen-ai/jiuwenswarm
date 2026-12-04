@@ -104,18 +104,18 @@ class Catalog:
         metadata = MetaData(schema=schema)
         self.instances = Table(
             "user_access_instance", metadata,
-            Column("jiuwenclaw_id", String), Column("jiuwenclaw_name", String),
+            Column("cluster_id", String), Column("cluster_name", String),
             Column("gateway_http", String), Column("gateway_ws", String),
         )
         self.grants = Table(
             "user_access_instance_grant", metadata,
-            Column("jiuwenclaw_id", String), Column("subject_type", String),
+            Column("cluster_id", String), Column("subject_type", String),
             Column("subject_id", String), Column("login_policy", String),
             Column("enabled", Boolean), Column("expires_at", DateTime),
         )
         self.agents = Table(
             "user_access_agent_resource", metadata,
-            Column("jiuwenclaw_id", String), Column("resource_id", String),
+            Column("cluster_id", String), Column("resource_id", String),
             Column("resource_name", String), Column("match_expr", JSON),
             Column("enabled", Boolean), Column("expires_at", DateTime),
             Column("ref_template_id", String),
@@ -129,7 +129,7 @@ class Catalog:
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
-            Column("jiuwenclaw_id", String), Column("resource_id", String),
+            Column("cluster_id", String), Column("resource_id", String),
             Column("ref_template_id", String), Column("priority", Integer),
             Column("match_expr", JSON), Column("enabled", Boolean),
             Column("expires_at", DateTime),
@@ -144,14 +144,14 @@ class Catalog:
             and_(grants.subject_type == "org", grants.subject_id.in_(user.orgs)),
         ))
         if jid:
-            query = query.where(grants.jiuwenclaw_id == jid)
+            query = query.where(grants.cluster_id == jid)
         allowed: set[str] = set()
         denied: set[str] = set()
         for row in await db.execute(query):
             if _active(row):
                 policy = (row.login_policy or "allow").strip().lower()
                 targets = denied if policy == "deny" else allowed
-                targets.add(row.jiuwenclaw_id)
+                targets.add(row.cluster_id)
         return allowed - denied
 
     @staticmethod
@@ -175,9 +175,9 @@ class Catalog:
             return [], 0
         instances = self.instances.c
         agents = self.agents.c
-        query = select(agents, instances.jiuwenclaw_name).join(
-            self.instances, agents.jiuwenclaw_id == instances.jiuwenclaw_id,
-        ).where(agents.jiuwenclaw_id.in_(admitted), agents.enabled.is_(True))
+        query = select(agents, instances.cluster_name).join(
+            self.instances, agents.cluster_id == instances.cluster_id,
+        ).where(agents.cluster_id.in_(admitted), agents.enabled.is_(True))
         names = await self._configured_names(db)
         scopes = await self._runtime_scopes(db, admitted)
         result = []
@@ -188,7 +188,7 @@ class Catalog:
                     continue
                 matched += 1
                 runtime_template_id = self._resolve_runtime(
-                    scopes.get(row.jiuwenclaw_id, []), user, group, row.resource_id,
+                    scopes.get(row.cluster_id, []), user, group, row.resource_id,
                 )
                 agent_template_id = (row.ref_template_id or "").strip()
                 configured_name = names.get((agent_template_id, runtime_template_id))
@@ -196,7 +196,7 @@ class Catalog:
                     continue
                 context = {
                     "bot_id": row.resource_id, "group_id": group, "user_id": user.user_id,
-                    "jiuwenclaw_id": row.jiuwenclaw_id,
+                    "cluster_id": row.cluster_id,
                     "runtime_template_id": runtime_template_id,
                     "agent_template_id": agent_template_id,
                     "agent_name": configured_name,
@@ -204,15 +204,15 @@ class Catalog:
                     "allow_custom_connector": bool(
                         getattr(row, "allow_custom_connector", False)
                     ),
-                    "group_name": name, "jiuwenclaw_name": row.jiuwenclaw_name or row.jiuwenclaw_id,
+                    "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
                 }
                 agent_id = _agent_id(runtime_template_id, agent_template_id)
                 if agent_id is not None:
                     context["agent_id"] = agent_id
                 result.append(context)
         return sorted(result, key=lambda item: (
-            item["agent_name"], item["group_name"], item["jiuwenclaw_name"],
-            item["bot_id"], item["group_id"], item["jiuwenclaw_id"],
+            item["agent_name"], item["group_name"], item["cluster_name"],
+            item["bot_id"], item["group_id"], item["cluster_id"],
         )), matched
 
     async def _configured_names(
@@ -234,13 +234,13 @@ class Catalog:
         if not jids:
             return out
         resources = self.service_resources.c
-        query = select(resources).where(resources.jiuwenclaw_id.in_(jids))
+        query = select(resources).where(resources.cluster_id.in_(jids))
         for row in await db.execute(query):
             resource_id = (row.resource_id or "").strip()
             template_id = (row.ref_template_id or "").strip()
             if not _active(row) or not resource_id or not template_id:
                 continue
-            out.setdefault(row.jiuwenclaw_id, []).append({
+            out.setdefault(row.cluster_id, []).append({
                 "scope_id": _scope_id(resource_id),
                 "priority": int(row.priority or 0),
                 "ref_template_id": template_id,
@@ -269,12 +269,12 @@ class Catalog:
             if not group:
                 return None
             agent = (await db.execute(select(self.agents).where(
-                self.agents.c.jiuwenclaw_id == jid, self.agents.c.resource_id == bot,
+                self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
             if agent is None or not self._matches(agent, user, group):
                 return None
         return (await db.execute(select(self.instances).where(
-            self.instances.c.jiuwenclaw_id == jid,
+            self.instances.c.cluster_id == jid,
         ))).one_or_none()
 
     def tables(self) -> Iterable[Table]:

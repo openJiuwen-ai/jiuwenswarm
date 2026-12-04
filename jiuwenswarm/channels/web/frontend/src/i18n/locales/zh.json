@@ -3112,11 +3112,11 @@
       "botId": "bot_id",
       "groupId": "group_id",
       "userId": "user_id",
-      "jiuwenclawId": "jiuwenclaw_id",
+      "clusterId": "cluster_id",
       "apply": "应用",
       "switching": "正在切换...",
       "logout": "注销登录",
-      "customRequired": "请填写 bot_id、group_id、user_id、jiuwenclaw_id",
+      "customRequired": "请填写 bot_id、group_id、user_id、cluster_id",
       "noMatch": "没有匹配项",
       "pleaseSelect": "请选择"
     }
