@@ -190,3 +190,57 @@ def test_completed_download_keeps_its_file(monkeypatch, tmp_path):
 
     assert path
     assert os.path.exists(path)
+
+
+def test_upload_handle_is_closed_before_temp_file_removal(monkeypatch, tmp_path):
+    """``audio_metadata`` must close the upload handle before deleting the file.
+
+    The multipart payload keeps whatever object it is given, so a bare
+    ``open(local_path, "rb")`` stays open until garbage collection. ``finally``
+    then tries to unlink a file that Windows still considers in use and the
+    temp file is left behind (``WinError 32``). The handle has to be scoped.
+    """
+    audio_tools = _load_audio_tools(monkeypatch)
+    local_path = tmp_path / "sample.mp3"
+    local_path.write_bytes(b"\x00" * 64)
+
+    observed = {}
+
+    class _Response:
+        text = ('{"metadata": {"music": [{"title": "T", '
+                '"artists": [{"name": "A"}], "release_date": "2020"}]}}')
+
+    def fake_post(url, files=None, data=None, timeout=None, verify=None):
+        _, file_tuple = files[0]
+        observed["handle"] = file_tuple[1]
+        observed["closed_at_post"] = file_tuple[1].closed
+        return _Response()
+
+    real_discard = audio_tools._discard_tempfiles
+
+    def recording_discard(*paths):
+        handle = observed.get("handle")
+        observed["closed_at_cleanup"] = None if handle is None else handle.closed
+        real_discard(*paths)
+
+    monkeypatch.setattr(audio_tools, "ACR_ACCESS_KEY", "key", raising=False)
+    monkeypatch.setattr(audio_tools, "ACR_ACCESS_SECRET", "secret", raising=False)
+    monkeypatch.setattr(audio_tools, "_compute_audio_length_seconds", lambda p: 3.0)
+    monkeypatch.setattr(audio_tools, "_discard_tempfiles", recording_discard)
+    monkeypatch.setattr(audio_tools.requests, "post", fake_post)
+
+    # Take the download branch so cleanup is actually armed.
+    def fake_download(url, on_created=None, cancelled=None):
+        if on_created is not None:
+            on_created(str(local_path))
+        return str(local_path)
+
+    monkeypatch.setattr(audio_tools, "_download_audio_to_tempfile", fake_download)
+
+    asyncio.run(audio_tools.audio_metadata("https://example.com/a.mp3"))
+
+    assert observed.get("handle") is not None, "the upload never carried a file handle"
+    assert observed.get("closed_at_cleanup") is True, (
+        "the upload handle was still open when the temp file was removed; on Windows "
+        "this leaves the file behind with WinError 32")
+    assert not local_path.exists(), "temp file was not removed"

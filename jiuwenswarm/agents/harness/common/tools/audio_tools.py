@@ -361,7 +361,6 @@ async def audio_metadata(audio_path_or_url: str) -> str:
         else:
             upload_fmt = "mp3"
 
-        files_payload = [("sample", (fname, open(local_path, "rb"), upload_fmt))]
         form_data = {
             "access_key": ACR_ACCESS_KEY,
             "sample_bytes": fsize,
@@ -371,14 +370,18 @@ async def audio_metadata(audio_path_or_url: str) -> str:
             "signature_version": "1",
         }
 
-        r = await asyncio.to_thread(
-            requests.post,
-            ACR_BASE_URL,
-            files=files_payload,
-            data=form_data,
-            timeout=HTTP_TIMEOUT,
-            verify=get_requests_verify(),
-        )
+        # Keep the upload handle scoped: the finally block below deletes local_path, and
+        # Windows refuses to unlink a file that is still open (WinError 32).
+        with open(local_path, "rb") as sample:
+            files_payload = [("sample", (fname, sample, upload_fmt))]
+            r = await asyncio.to_thread(
+                requests.post,
+                ACR_BASE_URL,
+                files=files_payload,
+                data=form_data,
+                timeout=HTTP_TIMEOUT,
+                verify=get_requests_verify(),
+            )
         r.encoding = "utf-8"
         parsed = json.loads(r.text)
 
