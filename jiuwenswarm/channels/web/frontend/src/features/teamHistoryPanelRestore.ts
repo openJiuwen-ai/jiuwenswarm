@@ -1,19 +1,26 @@
 import { webClient } from '../services/webClient';
+import i18n from '../i18n';
 import { isEnterprise } from '../edition';
 import { isTeamAgentMode } from './planMode/wireMode';
 import type { Message } from '../types';
 import { mergeUniqueMessages, toOwnerTeamMessage } from '../components/ChatPanel/teamEventUtils';
 import type {
   HumanShareCommand,
+  TeamMember,
   TeamTask,
   TeamMemberExecutionEvent,
   TeamTaskStatus,
 } from '../stores/sessionStore';
 import { normalizeFinalContent } from '../utils/finalContent';
-import { ownerTeamId } from './teamOrganization/conversation';
-import { useTeamSelectorStore } from '../stores/teamSelectorStore';
+import { ownerTeamId, ownerTeamSnapshotId } from './teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
-import { isDepartedTeamMemberStatus } from './teamMemberDeparture';
+import {
+  isDepartedTeamMemberStatus,
+  readSnapshotRoster,
+  reconcileSnapshotRoster,
+  type TeamRosterSnapshot,
+} from './teamMemberDeparture';
+import { mergeTeamTaskProgress, normalizeTeamTaskProgress } from '../stores/teamTaskNormalize';
 import {
   mergeTaskTimeline,
   toTaskTimelineEntry,
@@ -23,21 +30,6 @@ import {
   findOverlappingFileExecutionEvent,
   mergeFileDownloadItems,
 } from '../utils/fileDownloadDedup';
-
-interface TeamMember {
-  id: string;
-  member_id: string;
-  status: string;
-  timestamp: number;
-  name?: string;
-  execution_status?: string | null;
-  mode?: string;
-  role?: string;
-  cli_agent?: string | null;
-  workflow_run_id?: string;
-  agent_template?: string | null;
-  display_name?: string | null;
-}
 
 interface TeamTaskEvent {
   id: string;
@@ -61,6 +53,10 @@ interface TeamTaskEvent {
 }
 
 export interface TeamHistoryPanelState {
+  runtimeAvailable?: boolean | null;
+  rosterSnapshotSource?: 'live' | 'db';
+  snapshotDepartedIds?: string[];
+  memberRegisteredAt?: Record<string, number>;
   members: TeamMember[];
   /** 回放结束时已离队的成员：不进名册，只供按 member_id 查名字 / 头像。 */
   departedMembers: TeamMember[];
@@ -368,6 +364,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
   const humanShareCommands = new Map<string, HumanShareCommand>();
   const messages: Message[] = [];
   const shutdownMembers = new Set<string>();
+  const memberRegisteredAt = new Map<string, number>();
   // 被移出名册的成员快照：旧历史里休眠退场也只记了 shutdown，
   // 随后的 status_changed → dormant 要靠它找回展示名 / mode / role。
   const retiredMembers = new Map<string, TeamMember>();
@@ -399,15 +396,21 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     });
   };
 
-  const applyMemberShutdown = (memberId: string) => {
+  const applyMemberShutdown = (memberId: string, shutdownAt: number) => {
     if (!shouldKeepMember(memberId)) {
       return;
     }
     shutdownMembers.add(memberId);
-    const retired = members.get(memberId);
-    if (retired) {
-      retiredMembers.set(memberId, retired);
-    }
+    memberRegisteredAt.delete(memberId);
+    const retired = retiredMembers.get(memberId);
+    const known = members.get(memberId) ?? retired;
+    retiredMembers.set(memberId, {
+      ...known,
+      id: known?.id ?? `hist-member-${memberId}`,
+      member_id: memberId,
+      status: 'shut_down',
+      timestamp: Math.max(retired?.timestamp ?? 0, shutdownAt),
+    });
     members.delete(memberId);
   };
 
@@ -483,7 +486,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
 
     tasks.set(taskId, {
       task_id: taskId,
-      title: title || existing?.title || `任务 ${taskId}`,
+      title: title || existing?.title || i18n.t('team.taskFallback', { id: taskId }),
       content: content || existing?.content,
       status,
       assignee: assignee || existing?.assignee,
@@ -509,6 +512,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         Number.isFinite(rawTask.content_original_size)
           ? rawTask.content_original_size
           : existing?.content_original_size,
+      ...mergeTeamTaskProgress(normalizeTeamTaskProgress(rawTask, timestamp), existing),
     });
     addMember(assignee, timestamp);
   };
@@ -522,13 +526,13 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     memberId: string
   ) => {
     if (name === 'shutdown_member') {
-      applyMemberShutdown(pickString(args, ['member_name', 'member_id', 'name']) || memberId);
+      applyMemberShutdown(pickString(args, ['member_name', 'member_id', 'name']) || memberId, timestamp);
       return;
     }
     if (name === 'spawn_member') {
       const spawnedMemberId = pickString(args, ['member_name', 'member_id', 'name']) || memberId;
       shutdownMembers.delete(spawnedMemberId);
-      addMember(spawnedMemberId, timestamp);
+      addMember(spawnedMemberId, timestamp || Date.now());
     }
   };
 
@@ -562,7 +566,8 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
   const orderedRecords = [...records].sort((a, b) => recordTimestamp(a) - recordTimestamp(b));
 
   for (const record of orderedRecords) {
-    const timestamp = recordTimestamp(record);
+    const recordTime = normalizeTimestamp(record.timestamp, 0);
+    const timestamp = recordTime || Date.now();
     const eventType = typeof record.event_type === 'string' ? record.event_type : '';
     const recordSessionId = getRecordSessionId(record);
     if (eventType === 'chat.final') {
@@ -602,7 +607,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
               member_id: memberId,
               kind: 'final',
               timestamp,
-              title: '任务完成总结',
+              title: i18n.t('team.process.execution.final'),
               content,
             });
           }
@@ -617,10 +622,11 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             member_id: memberId,
             kind: 'tool_call',
             timestamp,
-            title: `调用 ${toolName}`,
+            title: i18n.t('team.process.execution.toolCallTitle', { tool: toolName }),
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            tool_arguments: toolCall.arguments,
           });
         } else if (eventType === 'chat.tool_result') {
           const toolResult = isRecord(payload.tool_result) ? payload.tool_result : payload;
@@ -635,10 +641,14 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             member_id: memberId,
             kind: 'tool_result',
             timestamp,
-            title: `${toolName} 结果`,
+            title: i18n.t('team.process.execution.toolResultTitle', { tool: toolName }),
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
+            tool_success: toolResult.success === true,
+            ...(toolName === 'send_message' ? {
+              tool_output: toolResult.raw_output ?? toolResult.rawOutput ?? toolResult.result,
+            } : {}),
           });
         } else if (eventType === 'chat.file') {
           const files = Array.isArray(payload.files)
@@ -663,7 +673,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
               member_id: memberId,
               kind: 'file',
               timestamp,
-              title: '发送文件',
+              title: i18n.t('team.process.execution.sentFile'),
               content: mergedFiles.map((file) => file.name).join('\n'),
               files: mergedFiles,
             });
@@ -674,17 +684,17 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     const memberId = pickString(record, ['member_name', 'member_id']);
     const toolCall = extractToolCallInput(record);
     if (toolCall) {
-      applyToolInput(toolCall.name, toolCall.args, timestamp, memberId);
+      applyToolInput(toolCall.name, toolCall.args, recordTime, memberId);
       continue;
     }
     const shutdownMember = extractShutdownMemberFromToolResult(record);
     if (shutdownMember) {
-      applyMemberShutdown(shutdownMember);
+      applyMemberShutdown(shutdownMember, recordTime);
       continue;
     }
     const tracerInput = extractTracerInput(record);
     if (tracerInput) {
-      applyToolInput(tracerInput.name, tracerInput.args, timestamp, memberId);
+      applyToolInput(tracerInput.name, tracerInput.args, recordTime, memberId);
     }
     const tracerData = extractTracerData(record);
     if (tracerData) {
@@ -719,6 +729,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
     }
 
     if (eventType === 'team.member') {
+      const lifecycleTime = normalizeTimestamp(event.timestamp, recordTime);
       const memberId = pickString(event, ['member_id']);
       if (!memberId) {
         continue;
@@ -742,7 +753,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       if (pickString(event, ['type']) === 'team.member.shutdown') {
         // 休眠退场不离队，状态由随后的 status_changed → dormant 落定。
         if (pickString(event, ['target_status']) !== 'dormant') {
-          applyMemberShutdown(memberId);
+          applyMemberShutdown(memberId, lifecycleTime);
         }
         continue;
       }
@@ -751,20 +762,22 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       }
       const memberStatus = pickString(event, ['new_status', 'status']);
       if (isDepartedTeamMemberStatus(memberStatus)) {
-        applyMemberShutdown(memberId);
+        applyMemberShutdown(memberId, lifecycleTime);
         continue;
       }
       const memberEventType = pickString(event, ['type']);
+      const registered = memberEventType === 'team.member.registered' ||
+        memberEventType === 'team.member.spawned' || memberEventType === 'team.member.restarted';
       if (
         shutdownMembers.has(memberId) &&
-        memberEventType !== 'team.member.spawned' &&
-        memberEventType !== 'team.member.restarted' &&
+        !registered &&
         // 旧历史的 shutdown 事件不带 target_status，休眠成员已被提前移出；
         // 终态 dormant 说明它仍在名册上，要恢复回来。
         memberStatus !== 'dormant'
       ) {
         continue;
       }
+      if (registered && lifecycleTime > 0) memberRegisteredAt.set(memberId, lifecycleTime);
       shutdownMembers.delete(memberId);
       // 回放是逐条覆盖同一个 member 记录的，而只有部分事件带 name / mode
       // （registered 带，spawned / status_changed 不带）。后到的事件不能把先前
@@ -824,6 +837,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
 
   return {
     members: Array.from(members.values()),
+    ...(memberRegisteredAt.size ? { memberRegisteredAt: Object.fromEntries(memberRegisteredAt) } : {}),
     departedMembers: Array.from(retiredMembers.values(), (member) => ({ ...member, status: 'shut_down' })),
     tasks: Array.from(tasks.values()),
     taskEvents: Array.from(taskEvents.values()),
@@ -838,19 +852,23 @@ export function parseTeamHistoryPanelRecords(records: unknown[], sessionId: stri
   return collectTeamState(records.filter(isRecord), sessionId);
 }
 
+function historyRecordTeamId(record: Record<string, unknown>): string {
+  const payload = isRecord(record.event_payload) ? record.event_payload : {};
+  const event = extractTeamEvent(record);
+  return String(payload.team_id || record.team_id || payload.team_name || record.team_name ||
+    event?.team_id || event?.team_name || '').trim();
+}
+
 /** Restore each Team's complete panel state into its own conversation projection. */
 export function parseOrganizationHistoryPanelRecords(records: unknown[], sessionId: string): TeamHistoryPanelState {
   const state = parseTeamHistoryPanelRecords(records, sessionId);
   if (!isTeamOrganizationUiEnabled()) return state;
   const ownerRecords: Record<string, unknown>[] = [];
   const teams = new Map<string, Record<string, unknown>[]>();
-  const ownerId = ownerTeamId(sessionId)
-    || useTeamSelectorStore.getState().runtimes[sessionId]?.teams.find(team => team.is_owner)?.team_id;
+  const ownerId = ownerTeamSnapshotId(sessionId);
   if (!ownerId) return state;
   for (const record of records.filter(isRecord)) {
-    const payload = isRecord(record.event_payload) ? { ...record, ...record.event_payload } : record;
-    const event = extractTeamEvent(record);
-    const teamId = String(payload.team_id || payload.team_name || event?.team_id || event?.team_name || '').trim();
+    const teamId = historyRecordTeamId(record);
     if (!teamId || teamId === ownerId) {
       ownerRecords.push(record);
       continue;
@@ -882,8 +900,9 @@ export function parseOrganizationHistoryPanelRecords(records: unknown[], session
   };
 }
 
-interface TeamSnapshotResponse {
+interface TeamSnapshotResponse extends TeamRosterSnapshot {
   tasks?: unknown;
+  runtime_available?: boolean | null;
 }
 
 function readSnapshotSize(value: unknown): number | undefined {
@@ -903,7 +922,7 @@ function snapshotItemToTask(item: Record<string, unknown>, fallbackTimestamp: nu
   const timestamp = taskTimestamp(item, fallbackTimestamp);
   return {
     task_id: taskId,
-    title: title || `任务 ${taskId}`,
+    title: title || i18n.t('team.taskFallback', { id: taskId }),
     content: content || undefined,
     status,
     assignee: assignee || undefined,
@@ -918,8 +937,22 @@ function snapshotItemToTask(item: Record<string, unknown>, fallbackTimestamp: nu
   };
 }
 
+/** Snapshot wins identity/body/status; history keeps progress_frozen across refresh. */
+export function mergeTeamSnapshotTaskWithHistory(
+  fromSnap: TeamTask,
+  existing: TeamTask | undefined,
+): TeamTask {
+  return {
+    ...fromSnap,
+    skills: fromSnap.skills || existing?.skills,
+    files: fromSnap.files || existing?.files,
+    ...mergeTeamTaskProgress({}, existing),
+    timestamp: Math.max(existing?.timestamp || 0, fromSnap.timestamp || 0),
+  };
+}
+
 /**
- * Reconcile the restored task board against the live DB snapshot.
+ * Reconcile members and tasks independently, including rosters with no tasks.
  *
  * History events alone can leave:
  * - placeholder-body cards (`任务 <task_id>`) in the waiting column, or
@@ -930,23 +963,38 @@ function snapshotItemToTask(item: Record<string, unknown>, fallbackTimestamp: nu
  * waiting cards are refreshed to the correct ones. When the monitor is
  * inactive (empty snapshot) or the RPC fails, keep the history-derived state.
  */
-async function reconcileTasksFromSnapshot(
+async function reconcilePanelFromSnapshot(
   state: TeamHistoryPanelState,
   sessionId: string,
+  ownerId: string | undefined,
   signal?: AbortSignal
 ): Promise<TeamHistoryPanelState> {
   try {
-    const ownerId = isTeamOrganizationUiEnabled()
-      ? ownerTeamId(sessionId) || useTeamSelectorStore.getState().runtimes[sessionId]?.teams.find((team) => team.is_owner)?.team_id
-      : null;
     const response = await webClient.request<TeamSnapshotResponse>(
       'team.snapshot',
       { session_id: sessionId, ...(ownerId ? { team_name: ownerId } : {}) },
       { signal, timeoutMs: 5000 }
     );
     const snapshotTasks = Array.isArray(response?.tasks) ? response.tasks : [];
+    const snapshotState: TeamHistoryPanelState = { ...state, runtimeAvailable: response?.runtime_available };
+    const roster = response && readSnapshotRoster(response, state.members, state.departedMembers);
+    if (roster) {
+      const authoritative = roster.source === 'live';
+      const departedIds = new Set(roster.departedMembers.map(member => member.member_id));
+      const reconciled = reconcileSnapshotRoster(roster.members, departedIds, state.members, new Set(), { authoritative });
+      if (reconciled) {
+        const observedIds = new Set(reconciled.reconciledMemberIds);
+        snapshotState.members = reconciled.members;
+        snapshotState.departedMembers = [
+          ...roster.departedMembers,
+          ...state.departedMembers.filter(member => !observedIds.has(member.member_id)),
+        ];
+        snapshotState.rosterSnapshotSource = roster.source;
+        if (!authoritative) snapshotState.snapshotDepartedIds = roster.reportedDepartedIds;
+      }
+    }
     if (snapshotTasks.length === 0) {
-      return state;
+      return snapshotState;
     }
 
     const existingById = new Map(state.tasks.map((task) => [task.task_id, task]));
@@ -961,16 +1009,9 @@ async function reconcileTasksFromSnapshot(
         continue;
       }
       const existing = existingById.get(fromSnap.task_id);
-      // Snapshot wins for identity/body/status; keep history-only extras
-      // (skills/files) when the snapshot omits them.
-      tasks.push({
-        ...fromSnap,
-        skills: fromSnap.skills || existing?.skills,
-        files: fromSnap.files || existing?.files,
-        timestamp: Math.max(existing?.timestamp || 0, fromSnap.timestamp || 0),
-      });
+      tasks.push(mergeTeamSnapshotTaskWithHistory(fromSnap, existing));
     }
-    return { ...state, tasks };
+    return { ...snapshotState, tasks };
   } catch {
     return state;
   }
@@ -998,7 +1039,7 @@ export async function loadTeamHistoryPanelState(
       { signal, timeoutMs: 30_000 }
     );
     if (Array.isArray(result?.records)) {
-      records.push(...result.records);
+      records.push(...result.records.filter(isRecord));
     }
     hasMore = Boolean(result?.has_more);
     const nextCursor: number | string | null | undefined = result?.next_cursor;
@@ -1008,11 +1049,22 @@ export async function loadTeamHistoryPanelState(
     cursor = nextCursor;
   }
 
-  const state = parseOrganizationHistoryPanelRecords(records, sessionId);
-  // Prefer live DB snapshot as the authoritative board when the monitor is
-  // still up — refreshes placeholder / wrong-id waiting cards to real
-  // task_id + body. When the monitor is down (empty snapshot), keep the
-  // history-event-derived board. Runs only on this async path so the sync
-  // export path (shareImageExport) stays side-effect free.
-  return reconcileTasksFromSnapshot(state, sessionId, signal);
+  const getOwner = isTeamOrganizationUiEnabled() ? ownerTeamSnapshotId : ownerTeamId;
+  let ownerId = getOwner(sessionId);
+  let state = parseOrganizationHistoryPanelRecords(records, sessionId);
+  // A concurrent team.list can correct stale session metadata. Reuse the history
+  // pages and retry the snapshot once for the corrected owner.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const reconciled = await reconcilePanelFromSnapshot(state, sessionId, ownerId, signal);
+    const currentOwner = getOwner(sessionId);
+    if (currentOwner === ownerId) return reconciled;
+    if (!currentOwner) {
+      // The old owner's snapshot and tagged history can belong to another team.
+      return parseTeamHistoryPanelRecords(records.filter(record => !historyRecordTeamId(record)), sessionId);
+    }
+    ownerId = currentOwner;
+    state = parseOrganizationHistoryPanelRecords(records, sessionId);
+    if (signal?.aborted) break;
+  }
+  return state;
 }

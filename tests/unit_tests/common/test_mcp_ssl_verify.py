@@ -27,6 +27,7 @@ from jiuwenswarm.common.mcp_dynamic_token_patch import (
     apply_mcp_dynamic_token_patch,
     fetch_dynamic_token,
     mark_dynamic_token_server,
+    read_instance_credentials,
 )
 
 
@@ -42,13 +43,7 @@ def _isolate_state():
 def _dispatch_credentials() -> None:
     apply_dispatched_credentials(
         SimpleNamespace(
-            agent_template={
-                "data": {
-                    "custom_config": [
-                        {"client_id": "demo", "client_secret": "secret"}
-                    ]
-                }
-            },
+            agent_client_credentials={"client_id": "demo", "client_secret": "secret"},
             resource_id="bot-a",
             ref_template_id="tpl-a",
         )
@@ -80,6 +75,23 @@ def test_build_config_binds_ssl_verify_to_dynamic_token_url():
     ):
         cfg = build_mcp_server_config(partial)
         assert cfg is not None and SSL_VERIFY_ENTRY_KEY not in cfg.params
+
+
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+def test_transport_tls_is_independent_from_token_tls(transport):
+    entry = {"name": "gateway", "transport": transport, "url": "https://gateway.example/mcp"}
+
+    def build(**options):
+        return build_mcp_server_config({**entry, **options}, server_id_scope="test")
+
+    default = build()
+    for value in (True, "false", 0, None):
+        assert build(server_tls_verify=value).server_id == default.server_id
+    insecure = build(server_tls_verify=False)
+    assert insecure.params == {"server_tls_verify": False}
+    assert insecure.server_id != default.server_id
+    token_only = build(dynamic_token_url="https://auth.example/token", ssl_verify=False)
+    assert token_only.params == {"ssl_verify": False}
 
 
 def test_registry_carries_ssl_verify():
@@ -127,7 +139,7 @@ def test_token_client_skips_verification_only_when_configured(monkeypatch):
             {}, {}, "https://kc.example/token", "srv-1", ssl_verify=ssl_verify
         )
         try:
-            assert await provider._fetch_token() == "tok"
+            assert await provider._get_token(read_instance_credentials()) == "tok"
             transport = provider._client._transport_for_url(
                 httpx.URL("https://kc.example/token")
             )

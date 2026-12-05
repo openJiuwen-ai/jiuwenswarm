@@ -3,6 +3,7 @@ import {
   type EnterpriseContextSnapshot,
 } from '../../services/enterpriseContext';
 import { parseRuntimeScope } from '../../services/runtimeScope';
+import i18n from '../../i18n';
 import type { EnterpriseAuthProvider } from '../types';
 
 const DEFAULTS = {
@@ -24,8 +25,8 @@ function buildContext(search = ''): EnterpriseAgentContext {
     bot_id: botId,
     group_id: groupId,
     user_id: preferred.userId || DEFAULTS.userId,
-    jiuwenclaw_id: DEFAULTS.gatewayId,
-    jiuwenclaw_name: DEFAULTS.gatewayName,
+    cluster_id: DEFAULTS.gatewayId,
+    cluster_name: DEFAULTS.gatewayName,
     agent_name: DEFAULTS.agentName,
     group_name: DEFAULTS.groupName,
   };
@@ -46,7 +47,7 @@ function entryPath(): string {
 
 export const simulatedAuthProvider: EnterpriseAuthProvider = {
   id: 'simulate',
-  startupMessage: '【登录认证模拟调试模式已开启】使用默认 Agent 上下文候选值',
+  startupMessage: i18n.t('auth.startup.simulate'),
   isAuthenticated: () => true,
   redirectToLogin: () => {
     window.location.replace(entryPath());

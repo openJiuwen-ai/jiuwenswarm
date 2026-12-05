@@ -102,6 +102,14 @@ class ChatSendParams(TypedDict, total=False):
     mode: NotRequired[str]
     """运行模式。如 agent.plan / agent.fast / code.normal / code.team / team。"""
 
+    ui_language: NotRequired[Literal["zh", "en"]]
+    """当前页面界面语言（本请求覆盖）。
+
+    仅控制 Web 界面自身的语言（前端 i18n），不再决议会话框架语言：
+    会话语言跟随请求 query 的检测语言（显式 ``preferred_response_language``
+    优先于检测值）。
+    """
+
     attachments: NotRequired[list[dict]]
     """附件列表（@file 等）。结构待统一定义。"""
 
@@ -264,4 +272,13 @@ class ChatSendParams(TypedDict, total=False):
     mode must be scheduled). Fixed once the session's team is built, like
     ``team_dispatch_mode``; absent keeps the session's persisted value (first
     request falls back to the team config's ``bootstrap_mode``).
+    """
+
+    team_enable_hitt: NotRequired[bool]
+    """Session-level Human-in-the-Team switch (``TeamAgentSpec.enable_hitt``).
+
+    True opens the HITT capability ceiling so the leader may bring human
+    members into the team; False forbids it. Fixed once the session's team is
+    built, like ``team_dispatch_mode``; absent keeps the session's persisted
+    value (first request falls back to the team config's ``enable_hitt``).
     """

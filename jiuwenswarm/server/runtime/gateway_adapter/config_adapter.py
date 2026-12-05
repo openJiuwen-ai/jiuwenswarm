@@ -16,6 +16,9 @@ from types import SimpleNamespace
 from typing import Any
 
 from e2a.constants import E2A_AUTH_SESSION_PARAM_KEY
+from jiuwenswarm.runtime.config_reload import (
+    reload_runtime_after_config_save as reload_runtime_after_config_save,
+)
 
 from jiuwenswarm.common.config import resolve_env_vars
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -23,6 +26,32 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.base import GatewayAdapter, build_error_response
 
 logger = logging.getLogger(__name__)
+
+
+async def _validate_session_selection(selection: Any, *, agent_request: AgentRequest | None = None) -> None:
+    """Validate against the request's effective catalog before persistence."""
+    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.model_catalog import ModelCatalog
+    from jiuwenswarm.common.model_errors import MODEL_SELECTION_NOT_FOUND, ModelSelectionError
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+    from jiuwenswarm.enterprise import is_enterprise
+
+    if not is_enterprise():
+        ModelSelectionResolver().resolve(selection)
+        return
+
+    config = None
+    if agent_request is not None:
+        from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+
+        result = await resolve_agent_config(get_config(), request=agent_request)
+        config = result.config if isinstance(getattr(result, "config", None), dict) else None
+    if not config:
+        raise ModelSelectionError(
+            MODEL_SELECTION_NOT_FOUND,
+            "enterprise model catalog unavailable; cannot validate model selection",
+        )
+    ModelSelectionResolver(ModelCatalog(config)).resolve(selection)
 
 
 def _append_zen_free_models(payload: dict[str, Any]) -> None:
@@ -106,35 +135,6 @@ class _ConfigRpcChannel:
         }
 
 
-async def reload_runtime_after_config_save(
-    agent_manager: Any,
-    _updated_keys: Any = None,
-    *,
-    env_updates: dict[str, Any] | None = None,
-    config_payload: dict[str, Any] | None = None,
-    reload_options: dict[str, Any] | None = None,
-) -> bool:
-    """Publish a saved config to every agent in this process before acknowledging it.
-
-    Permission changes share one config file across channels, so they are not
-    narrowed to the channel that submitted the panel request.
-    """
-    options = reload_options if isinstance(reload_options, dict) else {}
-    scopes = {
-        str(scope)
-        for scope in (options.get("reload_scopes") or [])
-        if isinstance(scope, str) and scope
-    }
-    target_channel = str(options.get("target_channel_id") or "").strip() or None
-    if "permissions" in scopes:
-        target_channel = None
-    await agent_manager.reload_agents_config(
-        config_payload if isinstance(config_payload, dict) else None,
-        env_updates if isinstance(env_updates, dict) else None,
-        target_channel_id=target_channel,
-        reload_scopes=scopes or None,
-    )
-    return True
 
 
 class ConfigAdapter(GatewayAdapter):
@@ -144,6 +144,7 @@ class ConfigAdapter(GatewayAdapter):
         self._on_config_saved = on_config_saved
 
     methods = frozenset({
+        ReqMethod.MEMORY_PORTAL_OPEN.value,
         ReqMethod.CONFIG_GET.value,
         ReqMethod.CONFIG_MOA_STATUS.value,
         ReqMethod.CONFIG_SET.value,
@@ -174,6 +175,16 @@ class ConfigAdapter(GatewayAdapter):
     })
 
     async def handle(self, request: AgentRequest) -> AgentResponse:
+        if request.req_method == ReqMethod.MEMORY_PORTAL_OPEN:
+            from jiuwenswarm.common.config import get_config
+            from jiuwenswarm.server.runtime.memory_portal import get_memory_portal_service
+
+            return AgentResponse(
+                request_id=request.request_id, channel_id=request.channel_id,
+                ok=True, payload=await get_memory_portal_service().open(get_config()),
+                metadata=request.metadata,
+            )
+
         if request.req_method in {ReqMethod.CONFIG_SET, ReqMethod.CONFIG_SAVE_ALL}:
             from jiuwenswarm.common.config import get_config_raw
             from jiuwenswarm.common.multimodal_models import CAPABILITIES, MultimodalError
@@ -229,11 +240,38 @@ class ConfigAdapter(GatewayAdapter):
                 get_config,
                 update_preferred_language_in_config,
             )
+            from jiuwenswarm.enterprise.edition import is_enterprise
+
+            # 企业版 locale 在 Gateway 终结（写 user_preference），AS 不再写 yaml。
+            if is_enterprise():
+                from jiuwenswarm.enterprise.config.preferred_language import (
+                    resolve_preferred_language_async,
+                )
+                from jiuwenswarm.enterprise.tenant.tenant_identity import extract_triple
+
+                _g, _b, user_id = extract_triple(request)
+                if request.req_method == ReqMethod.LOCALE_GET_CONF:
+                    lang = await resolve_preferred_language_async(user_id)
+                    return AgentResponse(
+                        request_id=request.request_id,
+                        channel_id=request.channel_id,
+                        ok=True,
+                        payload={"preferred_language": lang},
+                        metadata=request.metadata,
+                    )
+                return build_error_response(
+                    request,
+                    "enterprise locale.set_conf is handled by Gateway; "
+                    "AgentServer does not write preferred_language",
+                    code="NOT_SUPPORTED",
+                )
 
             if request.req_method == ReqMethod.LOCALE_GET_CONF:
-                lang = str(get_config().get("preferred_language") or "zh").strip().lower()
-                if lang not in {"zh", "en"}:
-                    lang = "zh"
+                from jiuwenswarm.common.i18n import normalize_preferred_language
+
+                lang = normalize_preferred_language(
+                    get_config().get("preferred_language")
+                )
                 return AgentResponse(
                     request_id=request.request_id, channel_id=request.channel_id,
                     ok=True, payload={"preferred_language": lang}, metadata=request.metadata,
@@ -317,6 +355,8 @@ class ConfigAdapter(GatewayAdapter):
                 channel,
                 on_config_saved=self._on_config_saved,
                 user_id=request.user_id,
+                agent_request=request,
+                selection_validator=_validate_session_selection,
             )
         handler = channel.methods.get(request.req_method.value)
         if handler is None:

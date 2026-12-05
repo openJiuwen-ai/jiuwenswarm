@@ -13,7 +13,11 @@ from tests.unit_tests.server.test_gateway_adapter import _request
 
 
 @pytest.mark.asyncio
-async def test_model_save_returns_before_persistent_refresh_completes():
+async def test_model_save_returns_before_persistent_refresh_completes(monkeypatch):
+    from jiuwenswarm.server.runtime import memory_portal
+
+    portal = SimpleNamespace(configure=AsyncMock())
+    monkeypatch.setattr(memory_portal, "get_memory_portal_service", lambda: portal)
     started, release = asyncio.Event(), asyncio.Event()
     adapter = JiuwenMateWebAdapter()
 
@@ -34,6 +38,8 @@ async def test_model_save_returns_before_persistent_refresh_completes():
         await asyncio.wait_for(started.wait(), 1)
         assert task.done(), "model-save acknowledgement still waits for Persistent republishing"
         assert task.result() is True
+        portal.configure.assert_awaited_once()
+        server._agent_manager.reload_agents_config.assert_awaited_once()
         assert adapter.model_refresh_status()["status"] == "pending"
     finally:
         release.set()
@@ -129,7 +135,7 @@ async def test_adapter_can_refresh_again_after_runtime_close():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remote", [False, True])
 async def test_status_is_proxied_to_owning_worker_in_both_gateway_modes(monkeypatch, remote):
-    from e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from agent_gateway.channel_manager.web.app_web_handlers import WebHandlersBindParams, _register_web_handlers
     from agent_gateway.routing.agent_client import WebSocketAgentServerClient
     from jiuwenswarm.server.runtime.gateway_adapter.base import AdapterRegistry

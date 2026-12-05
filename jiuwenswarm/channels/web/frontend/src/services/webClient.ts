@@ -23,6 +23,7 @@ import { RuntimeResume } from './runtimeResume';
 import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
+import { connectionRetryDelay } from './connectionRetry';
 
 type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
 type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
@@ -41,8 +42,8 @@ interface PendingRequest {
   awaitUserAnswerResult: boolean;
 }
 
-const MAX_RECONNECT_ATTEMPTS = 5;
 const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 const MAX_RECOVERY_ATTEMPTS = 3;
 const MIN_RECOVERY_RETRY_MS = 1000;
 
@@ -158,6 +159,7 @@ class WebClient {
       }
     });
   }
+  private startupStartedAt: number | null = null;
   private ws: WebSocket | null = null;
   private state: WebConnectionState = 'idle';
   private handlers = new Map<string, Set<EventHandler>>();
@@ -206,6 +208,11 @@ class WebClient {
     return this.sessionEventGate.suspend(sessionId);
   }
 
+  /** 丢弃已缓冲的会话事件，不再回放（用于账号切换后清理上一个账号的数据）。 */
+  discardSessionEvents(sessionId: string): void {
+    this.sessionEventGate.discard(sessionId);
+  }
+
   async connect(options: WebConnectOptions = {}): Promise<void> {
     this.lastConnectOptions = options;
     if (this.ws?.readyState === WebSocket.OPEN) {
@@ -222,6 +229,7 @@ class WebClient {
     this.updateState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
     const url = this.buildWsUrl(options);
+    if (this.startupStartedAt === null) this.startupStartedAt = performance.now();
 
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
@@ -423,6 +431,14 @@ class WebClient {
       });
       try {
         options.onRequestId?.(id);
+        if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+          console.info('[WebClient] request.sent', JSON.stringify({
+            session_id: params?.session_id, request_id: id, method,
+            cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+            target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+            intent: params?.intent,
+          }));
+        }
         this.ws!.send(JSON.stringify(message));
       } catch (error) {
         window.clearTimeout(timeoutId);
@@ -430,7 +446,8 @@ class WebClient {
         reject(error);
       }
     }).then(async (value) => {
-      if (method === 'session.get_metadata' && !params?.runtime_resume && typeof params?.session_id === 'string') {
+      if (method === 'session.get_metadata' && !options.skipExecutionRecovery &&
+          !params?.runtime_resume && typeof params?.session_id === 'string') {
         const metadata = value as RuntimeRecoveryMetadata | null;
         const runtime = metadata?.runtime;
         if (
@@ -469,7 +486,7 @@ class WebClient {
   async sendFireAndForget(
     method: string,
     params?: Record<string, unknown>,
-    options: { isStream?: boolean } = {},
+    options: { isStream?: boolean; onRequestId?: (requestId: string) => void } = {},
   ): Promise<void> {
     await this.ensureReady();
     await this.waitForClientContext();
@@ -495,6 +512,7 @@ class WebClient {
       messageType: 'req',
       data: message,
     });
+    options.onRequestId?.(message.id);
     this.ws.send(JSON.stringify(message));
   }
 
@@ -502,7 +520,38 @@ class WebClient {
     if (this.ws?.readyState === WebSocket.OPEN && this.state === 'ready') {
       return;
     }
-    await this.connect(this.lastConnectOptions);
+    let timer: number | undefined;
+    const connecting = this.connect(this.lastConnectOptions);
+    const connectingWs = this.ws;
+    try {
+      await Promise.race([
+        connecting,
+        new Promise<void>((_, reject) => {
+          timer = window.setTimeout(() => {
+            if (this.ws === connectingWs) {
+              this.ws = null;
+              this.connectPromise = null;
+              if (connectingWs && connectingWs.readyState !== WebSocket.CLOSED) {
+                connectingWs.close(4000, 'connect timeout');
+              }
+              this.updateState('closed');
+            }
+            reject(
+              this.createWebError(
+                i18n.t('network.requestTimeout'),
+                'WS_CONNECT_TIMEOUT',
+                undefined,
+                true,
+              ),
+            );
+          }, DEFAULT_CONNECT_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    }
   }
 
   /**
@@ -633,6 +682,40 @@ class WebClient {
     return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
   }
 
+  async reconcileIdleExecution(sessionId: string): Promise<void> {
+    const local = useChatStore.getState().getRuntime(sessionId);
+    if (!local?.foregroundIsProcessing) return;
+    const socket = this.ws;
+    const owner = this.resumeOwner;
+    const turnRevision = local.turnRevision;
+    const isCurrent = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      return this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
+        current?.turnRevision === turnRevision && current.foregroundIsProcessing &&
+        !this.isRecoveringExecution(sessionId);
+    };
+    if (!isCurrent()) return;
+
+    const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
+      session_id: sessionId,
+    }, { skipExecutionRecovery: true });
+    let metadata: RuntimeRecoveryMetadata;
+    try {
+      metadata = await readMetadata();
+    } catch (error) {
+      if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
+      if (!isCurrent()) return;
+      metadata = await readMetadata();
+    }
+    if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
+        metadata?.runtime?.is_processing !== false) return;
+    this.dispatchEvent({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: { session_id: sessionId, is_processing: false, runtime_recovery_revision: turnRevision },
+    });
+  }
+
   private recoverSessionExecution(
     sessionId: string,
     workerInstance: string,
@@ -683,6 +766,7 @@ class WebClient {
     const socket = this.ws;
     const owner = this.resumeOwner;
     const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    const settlementEpoch = useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch ?? null;
     const isCurrent = () =>
       this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
       (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
@@ -709,10 +793,21 @@ class WebClient {
         if (!isCurrent()) return;
         const runtime = metadata?.runtime;
         if (!runtime) return metadata;
+        console.info('[WebClient] recovery.snapshot', JSON.stringify({
+          session_id: sessionId, turn_revision: turnRevision,
+          worker_instance: runtime.worker_instance, is_processing: runtime.is_processing,
+          recovery_pending: runtime.recovery_pending, history_required: runtime.history_required,
+          local_processing: useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing,
+          attempt, after: query.runtime_resume.after,
+        }));
         this.dispatchEvent({
           type: 'event',
           event: 'runtime.snapshot',
-          payload: { session_id: query.session_id, ...runtime },
+          payload: {
+            ...runtime, session_id: query.session_id,
+            runtime_recovery_revision: turnRevision,
+            runtime_recovery_settlement: settlementEpoch,
+          },
         });
         if (runtime.recovery_pending === true) {
           // An unfinished snapshot cannot clear a running task. Retry only the
@@ -781,6 +876,11 @@ class WebClient {
           }
         }
         if (runtime.history_required === true || missingTerminal) {
+          console.info('[WebClient] history.refresh_requested', JSON.stringify({
+            session_id: sessionId, turn_revision: turnRevision,
+            reason: runtime.history_required === true ? 'replay_expired_or_worker_changed' : 'missing_terminal',
+            worker_instance: runtime.worker_instance,
+          }));
           this.dispatchEvent({
             type: 'event',
             event: 'runtime.history_required',
@@ -881,14 +981,16 @@ class WebClient {
     this.reconnectAttempts += 1;
     this.updateState('reconnecting');
 
-    // 前 N 次使用指数退避，超过后改为固定间隔持续重试，后端恢复后能自动检测并恢复连接
-    const delay =
-      this.reconnectAttempts <= MAX_RECONNECT_ATTEMPTS
-        ? Math.min(1000 * 2 ** (this.reconnectAttempts - 1), 30000)
-        : 2000; // 每 2 秒持续尝试
+    const delay = connectionRetryDelay(
+      this.reconnectAttempts,
+      this.buildWsUrl(this.lastConnectOptions),
+      this.connectedOnce,
+      performance.now() - (this.startupStartedAt ?? performance.now()),
+    );
 
     this.reconnectTimer = window.setTimeout(() => {
-      void this.connect(this.lastConnectOptions);
+      // onclose schedules further attempts; automatic callers do not await them.
+      void this.connect(this.lastConnectOptions).catch(() => {});
     }, delay);
   }
 
@@ -1131,8 +1233,9 @@ export async function sendGoalStreamCommand(params: {
   mode?: string;
   modelName?: string | null;
   modelParams?: Record<string, unknown>;
+  onRequestId?: (requestId: string) => void;
 }): Promise<void> {
-  const { sessionId, action, objective, mode, modelName, modelParams } = params;
+  const { sessionId, action, objective, mode, modelName, modelParams, onRequestId } = params;
   const outgoingModel =
     modelParams && Object.keys(modelParams).length > 0
       ? modelParams
@@ -1148,7 +1251,7 @@ export async function sendGoalStreamCommand(params: {
       ...(action === 'set' ? { objective, overwrite_confirmed: true } : {}),
       ...outgoingModel,
     },
-    { isStream: true },
+    { isStream: true, onRequestId },
   );
 }
 

@@ -76,7 +76,7 @@ async def test_session_create_forwards_previous_plan_root_to_agentserver(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-        lambda: True,
+        lambda *_args, **_kwargs: True,
     )
     register_cli_handlers(
         CliHandlersBindParams(channel=channel, agent_client=agent_client, path="/tui")
@@ -127,7 +127,7 @@ async def test_session_create_does_not_apply_plan_root_action_to_team_owner(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-        lambda: True,
+        lambda *_args, **_kwargs: True,
     )
     register_cli_handlers(
         CliHandlersBindParams(channel=channel, agent_client=agent_client, path="/tui")
@@ -171,7 +171,7 @@ async def test_session_create_skips_kvc_metadata_when_affinity_disabled(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-        lambda: False,
+        lambda *_args, **_kwargs: False,
     )
     monkeypatch.setattr(
         "openjiuwen.core.session.agent.create_agent_session",
@@ -217,7 +217,7 @@ async def test_session_create_contains_kvc_metadata_failure(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-        lambda: True,
+        lambda *_args, **_kwargs: True,
     )
     register_cli_handlers(
         CliHandlersBindParams(channel=channel, agent_client=agent_client, path="/tui")

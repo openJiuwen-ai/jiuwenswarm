@@ -243,7 +243,7 @@ react:
   # Skills 在线自演进配置
   evolution:
     skill_evolution: false     # true = 启用技能演进与创建（自动及手动）
-    auto_save: false           # true = 自演进审批无需用户点击自动通过
+    auto_save: true            # 权限档位派生值，完全访问时为 true
     review_feedback_min_confidence: 0.7
   a2x_registry:
     base_url: "http://127.0.0.1:8000"
@@ -552,11 +552,10 @@ permissions:
     read_memory: allow
     memory_search: allow
     memory_get: allow
-    todo_create: allow
+    todo_write: allow
     todo_insert: allow
     todo_complete: allow
     todo_remove: allow
-    todo_list: allow
     # Coding Memory 工具权限
     coding_memory_write: allow
     coding_memory_edit: allow
@@ -829,7 +828,7 @@ team:
     teammate:
       workspace:
         stable_base: true
-      max_iterations: 200
+      max_iterations: 1000
       completion_timeout: 600.0
 
   workspace:
@@ -925,7 +924,7 @@ modes:
         teammate:
           workspace:
             stable_base: true
-          max_iterations: 200
+          max_iterations: 1000
           completion_timeout: 600.0
 
       workspace:

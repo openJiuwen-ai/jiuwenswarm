@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.agent_teams.runtime.pool import RuntimeState
+from openjiuwen.agent_teams.workflow.concurrency import ConcurrencyLimits
 from openjiuwen.harness_protocol.state import HarnessState
+from openjiuwen.harness.rails import EvolutionInterruptRail
 
 from jiuwenswarm.agents.harness.team.team_manager import (
     TeamManager,
@@ -391,6 +393,66 @@ async def test_update_evolution_config_applies_fixed_team_trigger_policy() -> No
 
 
 @pytest.mark.asyncio
+async def test_permission_profile_hot_updates_leader_evolution_and_approval() -> None:
+    manager = TeamManager()
+    leader, teammate = _FakeAgent(), _FakeAgent()
+    leader_rail = _FakeTeamSkillEvolutionRail()
+    member_rail = _FakeSkillEvolutionRail()
+    interrupt = EvolutionInterruptRail()
+    manager.register_team_skill_rail("sess-1", leader_rail)
+    manager.register_team_member_skill_evolution_rail("sess-1", member_rail)
+    manager.register_team_live_rail("sess-1", leader, interrupt)
+    manager.register_team_live_rail("sess-1", leader, leader_rail)
+    manager.register_team_live_rail("sess-1", teammate, member_rail)
+
+    for enabled, mode in ((True, "manual"), (False, "manual"), (True, "auto")):
+        await manager.update_evolution_config({
+            "permissions": {"enabled": enabled, "mode": mode},
+            "react": {"evolution": {"skill_evolution": True, "auto_save": not enabled}},
+        })
+        assert manager.get_team_skill_rail("sess-1") is leader_rail
+        assert leader_rail.auto_save is interrupt.auto_save is (not enabled)
+        assert member_rail.auto_save is True
+
+
+@pytest.mark.asyncio
+async def test_pending_leader_evolution_approval_retains_policy_until_next_round(monkeypatch) -> None:
+    manager = TeamManager()
+    leader = _FakeAgent()
+    rail = _FakeTeamSkillEvolutionRail()
+    interrupt = EvolutionInterruptRail()
+    manager.register_team_skill_rail("sess-1", rail)
+    manager.register_team_live_rail("sess-1", leader, interrupt)
+    manager.register_team_live_rail("sess-1", leader, rail)
+    pending = True
+
+    def is_pending(agent):
+        assert agent is leader
+        return pending
+
+    check_pending = Mock(side_effect=is_pending)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.has_pending_skill_evolution_approval", check_pending,
+    )
+    manager.begin_round("sess-1", "old-round")
+    await manager.update_evolution_config({
+        "permissions": {"enabled": False},
+        "react": {"evolution": {"skill_evolution": True}},
+    })
+    assert rail.auto_save is interrupt.auto_save is False
+
+    pending = False
+    assert await manager.release_round("sess-1", "old-round") is True
+    manager.begin_round("sess-1", "new-round")
+    assert rail.auto_save is interrupt.auto_save is True
+
+    check_pending.reset_mock()
+    assert await manager.release_round("sess-1", "new-round") is True
+    manager.begin_round("sess-1", "steady-state-round")
+    check_pending.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_update_evolution_config_disabled_removes_team_skill_rail() -> None:
     manager = TeamManager()
     rail = _FakeTeamSkillEvolutionRail(signal_trigger=False)
@@ -539,11 +601,8 @@ async def test_initially_disabled_team_context_reenables_role_rails(
         pass
 
     rebuilt = _RebuiltRail()
-    monkeypatch.setattr(
-        team_manager_module,
-        "get_config",
-        lambda: {"react": {"evolution": {"skill_evolution": True}}},
-    )
+    read_config = Mock(side_effect=AssertionError("reload already supplied the team config"))
+    monkeypatch.setattr(team_manager_module, "get_config", read_config)
     monkeypatch.setattr(
         team_manager_module,
         "TeamSkillEvolutionRail",
@@ -568,7 +627,7 @@ async def test_initially_disabled_team_context_reenables_role_rails(
         monkeypatch.setattr(
             team_manager_module,
             "build_member_rails",
-            lambda **_kwargs: [rebuilt_team_rail, rebuilt_create_rail],
+            Mock(return_value=[rebuilt_team_rail, rebuilt_create_rail]),
         )
     else:
         member_rail_cls = team_manager_module.SkillEvolutionRail
@@ -576,13 +635,19 @@ async def test_initially_disabled_team_context_reenables_role_rails(
         monkeypatch.setattr(
             team_manager_module,
             "build_member_rails",
-            lambda **_kwargs: [rebuilt],
+            Mock(return_value=[rebuilt]),
         )
 
-    await manager.update_evolution_config(
-        {"react": {"evolution": {"skill_evolution": True}}}
-    )
+    enabled_config = {
+        "permissions": {"enabled": role == "teammate", "mode": "manual"},
+        "react": {"evolution": {"skill_evolution": True}},
+    }
+    await manager.update_evolution_config(enabled_config)
 
+    read_config.assert_not_called()
+    team_manager_module.build_member_rails.assert_called_once()
+    _, mount_kwargs = team_manager_module.build_member_rails.call_args
+    assert mount_kwargs["team_workspace"].config is enabled_config
     if role == "leader":
         assert manager.get_team_skill_rail("sess-disabled") is rebuilt_team_rail
         assert manager.get_team_skill_create_rail("sess-disabled") is rebuilt_create_rail
@@ -995,7 +1060,7 @@ async def test_session_switch_preserves_only_local_organization_runtime(
     )
     monkeypatch.setattr(
         manager,
-        "_find_paused_runner_team_name",
+        "find_paused_runner_team_name",
         AsyncMock(side_effect=lambda session_id: "team-owner" if session_id == "sess-owner" else None),
     )
 
@@ -1051,7 +1116,7 @@ async def test_find_paused_runner_team_name_normalizes_session_and_team_name(
         list_active_teams,
     )
 
-    team_name = await TeamManager._find_paused_runner_team_name("123")
+    team_name = await TeamManager.find_paused_runner_team_name("123")
 
     assert team_name == "team-123"
 
@@ -1067,7 +1132,7 @@ async def test_stop_paused_session_runtime_returns_runner_stop_result(
     finalize_runtime_cleanup = AsyncMock()
     monkeypatch.setattr(
         manager,
-        "_find_paused_runner_team_name",
+        "find_paused_runner_team_name",
         find_paused_runner_team_name,
     )
     monkeypatch.setattr(
@@ -1547,11 +1612,151 @@ async def test_pause_session_runtime_pauses_runner_owned_team_runtime(
 
     paused = await manager.pause_session_runtime("sess-1", reason="interrupt(intent=pause): ")
 
-    assert paused is True
+    assert paused.success is True
+    assert paused.work_stopped is True
+    assert paused.resumable is True
+    assert paused.outcome == "parked"
     assert pause_calls == [("demo-team", "sess-1")]
     assert manager.is_runtime_active("sess-1") is False
     assert manager.is_session_initialized("sess-1") is True
     assert manager.consume_team_evolution_watcher_deferred("sess-1") is True
+
+
+@pytest.mark.asyncio
+async def test_reseed_member_registry_rebaselines_parked_leader_from_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A paused team must not read busy from the previous cycle's roster.
+
+    Core persists PAUSED member statuses on pause while the parked leader
+    keeps the last in-memory registry; the busy judgment (and the runtime
+    snapshot the page reads) would report execution until the next run
+    cycle re-baselines it.
+    """
+    from types import SimpleNamespace
+
+    from openjiuwen.agent_teams.agent.member_activity import MemberActivityRegistry
+    from openjiuwen.agent_teams.schema.status import MemberStatus
+
+    from jiuwenswarm.agents.harness.team import team_manager as module
+    from jiuwenswarm.agents.harness.team.team_manager import is_team_session_running
+
+    manager = _TeamManagerHarness()
+    monkeypatch.setattr(module, "_team_manager", manager)
+
+    class _ParkedAgent:
+        def __init__(self) -> None:
+            self.registry = MemberActivityRegistry("leader")
+            self.registry.record("leader", MemberStatus.BUSY)
+            self.registry.record("analyst", MemberStatus.BUSY)
+            self._state = SimpleNamespace(member_registry=self.registry)
+
+        @staticmethod
+        def is_agent_running() -> bool:
+            return False
+
+        async def seed_member_registry(self) -> None:
+            # The real agent re-reads the team database; this fake applies
+            # the PAUSED rows the pause just persisted.
+            self.registry.seed({
+                "leader": MemberStatus.PAUSED,
+                "analyst": MemberStatus.PAUSED,
+            })
+
+    agent = _ParkedAgent()
+    manager.cache_local_team_agent_for_test("sess-parked", agent)
+
+    assert is_team_session_running("sess-parked") is True
+
+    reseeded = await manager.reseed_member_registry("sess-parked")
+
+    assert reseeded is True
+    assert is_team_session_running("sess-parked") is False
+
+    # Sessions without a live agent (or without the contract) stay no-ops.
+    assert await manager.reseed_member_registry("sess-no-agent") is False
+    manager.cache_local_team_agent_for_test("sess-bare", SimpleNamespace())
+    assert await manager.reseed_member_registry("sess-bare") is False
+
+
+@pytest.mark.asyncio
+async def test_pause_session_runtime_refuses_round_outside_fence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale pause must not stop a round admitted after its snapshot.
+
+    Consecutive rounds share one session generation, so only the round fence
+    can tell the round the user paused from a newer one that started while
+    the pause request was in flight.
+    """
+    from jiuwenswarm.server.runtime import team_recovery
+
+    recovery_stops = []
+
+    def stop_recovery(session_id, reason):
+        recovery_stops.append((session_id, reason))
+        return False
+
+    monkeypatch.setattr(team_recovery, "stop", stop_recovery)
+    manager = _TeamManagerHarness()
+    manager.set_active_runtime_for_test("sess-1", "demo-team")
+    manager.begin_round("sess-1", "req-old", terminal_armed=True)
+
+    async def fail_pause_agent_team(*, team_name: str, session_id: str) -> bool:
+        raise AssertionError("fenced pause must not reach Runner.pause")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.pause_agent_team",
+        fail_pause_agent_team,
+    )
+
+    paused = await manager.pause_session_runtime(
+        "sess-1",
+        reason="interrupt(intent=pause): ",
+        expected_request_ids=frozenset({"req-round-17"}),
+    )
+
+    assert paused.work_stopped is False
+    assert paused.outcome == "round_fence_refused"
+    assert manager.is_runtime_active("sess-1") is True
+    assert recovery_stops == []
+
+    # An empty fence means nothing was live when the caller snapshotted:
+    # any active round is newer, so the pause must refuse instead of
+    # skipping the check.
+    paused = await manager.pause_session_runtime(
+        "sess-1",
+        reason="interrupt(intent=pause): ",
+        expected_request_ids=frozenset(),
+    )
+
+    assert paused.work_stopped is False
+    assert paused.outcome == "round_fence_refused"
+    assert manager.is_runtime_active("sess-1") is True
+    assert recovery_stops == []
+
+    pause_calls: list[tuple[str, str]] = []
+
+    async def fake_pause_agent_team(*, team_name: str, session_id: str) -> bool:
+        pause_calls.append((team_name, session_id))
+        return True
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.Runner.pause_agent_team",
+        fake_pause_agent_team,
+    )
+
+    paused = await manager.pause_session_runtime(
+        "sess-1",
+        reason="interrupt(intent=pause): ",
+        expected_request_ids=frozenset({"req-old"}),
+    )
+
+    assert paused.work_stopped is True
+    assert paused.outcome == "parked"
+    assert pause_calls == [("demo-team", "sess-1")]
+    assert manager.is_runtime_active("sess-1") is False
+    assert recovery_stops == [("sess-1", "paused")]
 
 
 @pytest.mark.asyncio
@@ -1628,7 +1833,8 @@ async def test_pause_session_runtime_waits_for_stream_task_graceful_exit(
 
     paused = await manager.pause_session_runtime("sess-1", reason="interrupt(intent=pause): ")
 
-    assert paused is True
+    assert paused.success is True
+    assert paused.outcome == "parked"
     assert stream_exited.is_set()
     assert stream_task.done()
     assert not stream_task.cancelled()
@@ -1683,7 +1889,8 @@ async def test_pause_session_runtime_warns_and_cancels_stream_task_after_grace_t
 
     paused = await manager.pause_session_runtime("sess-1", reason="interrupt(intent=pause): ")
 
-    assert paused is True
+    assert paused.success is True
+    assert paused.outcome == "parked"
     assert stream_cancelled.is_set()
     assert stream_task.cancelled()
     assert manager.has_stream_task("sess-1") is False
@@ -2259,6 +2466,55 @@ async def test_get_swarm_enriched_team_spec_keeps_legacy_session_scoped_team_nam
     assert spec.team_name == "template_team_sess-legacy"
 
 
+@pytest.mark.asyncio
+async def test_get_swarm_enriched_team_spec_clamps_concurrency_down_to_enterprise_l3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """企业只下发 max_agents_total 时它是硬上限：L1 向下收敛，L3 绝不被 spec 底座抬高。"""
+    manager = _TeamManagerHarness()
+
+    class _Spec:
+        team_name = "template_team"
+        bootstrap_mode = "leader"
+        dispatch_mode = "scheduled"
+        swarmflow_concurrency = ConcurrencyLimits(
+            max_workflows=16, agents_per_run=None, max_agents_total=64
+        )
+
+    async def fake_ensure_postgresql(self, config_base: dict) -> None:
+        _ = self, config_base
+
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.get_config",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.team_manager.get_session_metadata",
+        lambda _session_id, cache_bust=False: {},
+    )
+    monkeypatch.setattr(TeamManager, "_ensure_postgresql_for_leader", fake_ensure_postgresql)
+    monkeypatch.setattr(
+        TeamManager,
+        "_load_team_spec",
+        staticmethod(lambda _session_id, **_kwargs: _Spec()),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.swarm.enrich_team_spec_for_swarm",
+        lambda spec, **kwargs: None,
+    )
+
+    spec = await manager.get_swarm_enriched_team_spec(
+        "sess-l3-ceiling",
+        mode="team",
+        request_metadata={"mode": "team"},
+        swarmflow_config={"enable_swarmflow": True, "swarmflow_max_agents_total": 4},
+    )
+
+    assert spec.swarmflow_concurrency == ConcurrencyLimits(
+        max_workflows=4, agents_per_run=None, max_agents_total=4
+    )
+
+
 def test_register_workflow_handler() -> None:
     tm = TeamManager()
     fake_handler = type("FakeWorkflowHandler", (), {"session_id": "sess_1"})()
@@ -2354,7 +2610,7 @@ async def test_stop_paused_session_runtime_stops_controller_before_runner(
         timeline.append("runner.stop")
         return True
 
-    monkeypatch.setattr(manager, "_find_paused_runner_team_name", fake_find_paused)
+    monkeypatch.setattr(manager, "find_paused_runner_team_name", fake_find_paused)
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.team.team_manager.Runner.stop_agent_team",
         fake_stop_agent_team,

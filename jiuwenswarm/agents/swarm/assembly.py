@@ -240,6 +240,7 @@ def _apply_agent_group(
         "capabilities": list(package.capabilities),
     }
     spec.agent_group_name = agent_group_name
+    spec.metadata["memory_experts"] = list(templates)
 
     leader_base = spec.agents.get("leader")
     teammate_base = spec.agents.get("teammate")
@@ -550,6 +551,7 @@ def enrich_team_spec_for_swarm(
     request_metadata: dict[str, Any] | None = None,
     agent_group_name: str | None = None,
     agent_group_package: LoadedAgentGroupPackage | None = None,
+    config_base: dict[str, Any] | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -569,7 +571,12 @@ def enrich_team_spec_for_swarm(
         request_metadata: Request metadata mapping (carries ``mode`` etc.).
         agent_group_name: Optional AgentGroup package selected for this Team.
         agent_group_package: Optional preloaded package for this AgentGroup.
+        config_base: Request-resolved configuration, including enterprise policy.
+            None retains the legacy local YAML/state MCP source.
     """
+    from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
+
+    configure_agent_teams_home()
     scheduled_inprocess = spec.dispatch_mode == "scheduled" and spec.spawn_mode == "inprocess"
     if scheduled_inprocess and "enable_fork" not in spec.model_fields_set:
         spec.enable_fork = True
@@ -583,7 +590,16 @@ def enrich_team_spec_for_swarm(
     skills_library = get_agent_skills_dir()
     configure_global_skills_dir(skills_library)
 
-    config = get_config()
+    config = config_base if config_base is not None else get_config()
+    from jiuwenswarm.enterprise.config.config_provider import (
+        ConfigSource, resolve_config_source,
+    )
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    use_config_snapshot = (
+        config_base is not None
+        and resolve_config_source() == ConfigSource.ENTERPRISE
+    )
     workspace = spec.workspace
     team_ws_root = (
         workspace.root_path
@@ -657,6 +673,7 @@ def enrich_team_spec_for_swarm(
         "trajectory_span_processor": get_trajectory_span_processor(),
         "heartbeat_job_service": get_heartbeat_job_service(),
         "config": config,
+        "config_is_enterprise_snapshot": use_config_snapshot,
     }
     try:
         extension_bus = Runner.get_extension_bus()
@@ -671,20 +688,23 @@ def enrich_team_spec_for_swarm(
     if uses_jiuwen_team_memory(config, mode):
         from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
         from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
-            get_jiuwen_memory_scope,
+            get_collective_memory_owner,
         )
-        identity = get_jiuwen_memory_scope(config)
-        base.memory_agent_name = identity["agent"]
+        base.memory_agent_name = "main_agent"
         base.memory_project = resolve_coding_memory_project_name(project_dir)
-        base.memory_team = team_memory_key(identity["org"], identity["user"],
-            base.memory_project, agent_group_name or "")
+        base.memory_group = agent_group_name or ""
+        base.memory_team = team_memory_key(*get_collective_memory_owner(config), base.memory_group)
+        base.bind_memory_membership_hook()
         if spec.memory is not None:
             spec.memory = spec.memory.model_copy(update={"enabled": False})
 
     mcp_configs = build_enabled_mcp_server_configs(
         config,
         server_id_scope=f"team:{spec.team_name}",
+        team_session_id=session_id,
+        tenant_key=TenantContext.current_tenant_key() if use_config_snapshot else None,
         resolve_credentials=True,
+        use_config_snapshot=use_config_snapshot,
     )
     disable_code_todo_reminder = (
         spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)
@@ -711,6 +731,7 @@ def enrich_team_spec_for_swarm(
             _apply_design_agent_group(spec, agent_group_name)
         else:
             _apply_agent_group(spec, agent_group_name, agent_group_package)
+            base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
 
     project_skills_dirs = get_project_skills_dirs(project_dir)
     if project_skills_dirs:

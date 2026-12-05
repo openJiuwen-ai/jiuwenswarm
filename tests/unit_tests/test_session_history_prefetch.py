@@ -266,7 +266,9 @@ async def test_fresh_and_warm_sessions_bypass_saturated_recovery(stored_history,
     session = SimpleNamespace(get_state=lambda _key: None, get_session_id=lambda: stored.sid)
     monkeypatch.setattr(service, "resolve_live_agent_session", lambda *_args: session)
     if rows == "warm":
-        stored.engine.get_context = lambda **_kwargs: object()
+        stored.engine.get_context = lambda **_kwargs: SimpleNamespace(
+            get_messages=lambda: ["existing conversation"],
+        )
     else:
         stored.write([] if rows == "empty" else [{
             "role": "user", "request_id": "now", "content": "x" * (256 * 1024 if rows == "long_current" else 1),
@@ -367,7 +369,10 @@ async def test_full_read_pool_skips_prefetch_and_queues_the_real_adapter_restore
                 stored.sid, history_before_request_id="current",
             ))
             try:
-                async with asyncio.timeout(3):
+                # This checks admission ordering, not cold-import latency. A
+                # loaded xdist worker may spend several seconds initializing
+                # the lazily loaded adapter modules before it reaches acquire.
+                async with asyncio.timeout(10):
                     while not budget._waiters:
                         await asyncio.sleep(0.01)
             except BaseException:

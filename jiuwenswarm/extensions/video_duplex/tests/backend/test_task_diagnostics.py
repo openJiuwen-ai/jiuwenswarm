@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from jiuwenswarm.common.utils import append_jsonl_log
-from jiuwenswarm.extensions.video_duplex.backend.tasks import diagnostics
+from jiuwenswarm.server.runtime.video_task import diagnostics
 
 
 def test_jsonl_rotation_bounds_backups_and_preserves_unicode(tmp_path):
@@ -110,7 +110,7 @@ async def test_task_rpc_trace_distinguishes_completion_and_rejection(monkeypatch
 
     manager = DiagnosticManager(
         SimpleNamespace(send_response=send_response), None,
-        log_event=lambda *args: None, qwen_active=lambda: True,
+        log_event=lambda *args: None,
     )
     await manager.respond(
         object(), "rpc-1", action,

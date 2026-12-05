@@ -148,6 +148,9 @@ datas = webview_datas + [
 datas += computer_use_datas
 if sys.platform in ("darwin", "win32"):
     datas += collect_data_files("computer_use", includes=["*.pyi", "py.typed"])
+if sys.platform == "darwin":
+    # The SDK launches this helper by file path to forward inherited descriptors.
+    datas += collect_data_files("computer_use", include_py_files=True, includes=["native/driver_exec.py"])
 # Every actual frozen backend build gets a distinct, bundled identity.
 _identity_directory = tempfile.TemporaryDirectory(prefix="jiuwenswarm-build-identity-")
 _identity_file = Path(_identity_directory.name, "_worker_build_identity.json")
@@ -205,6 +208,9 @@ datas += collect_data_files(
     include_py_files=False,
     includes=["cacert.pem"],
 )
+# First-use extraction loads defaults and fallback language stoplists from disk.
+datas += collect_data_files("trafilatura", include_py_files=False)
+datas += collect_data_files("justext", include_py_files=False, includes=["stoplists/*.txt"])
 # Runtime consumers read these sidecars directly from their module directories.
 for _relative in (
     "channels/process_cli/protocol/schema.json",
@@ -216,7 +222,18 @@ for _relative in (
         str(Path("jiuwenswarm", _relative).parent),
     ))
 datas += collect_data_files("jiuwenswarm.server.runtime.designer.skills", include_py_files=False)
+# Tool discovery parses these physical sources rather than importing PYZ modules.
+datas += collect_data_files(
+    "jiuwenswarm.agents.harness.common.tools",
+    include_py_files=True,
+    includes=["*_tools.py", "specs/*.py"],
+)
+datas += collect_data_files("jiuwenswarm.common.i18n", includes=["catalog/*.yaml"])
 datas += collect_data_files("agent_gateway", include_py_files=False)
+# Portal HTML is read through importlib.resources and is not a Python import.
+datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False)
+# The HTTP entry adds core to sys.path and imports files such as config_loader by bare name.
+datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
 datas += copy_metadata("agent-gateway", recursive=True)
@@ -224,19 +241,29 @@ datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
 datas += collect_data_files("openjiuwen", include_py_files=False, excludes=OPENJIUWEN_DATA_EXCLUDES)
-# core 子进程以 [sys.executable, <script.py>] 形式重入的辅助脚本：冻结态 .py 不落盘，
-# exe 入口的 runpy 分支找不到文件会静默空转（personal_context 的容量提交、本地文档
-# 解析全部失效；进程组守护同理，Linux deb 已另以 JW_START_NEW_SESSION=0 关闭）。
-# 按包内相对路径落盘，使 __file__ 相邻引用（with_name / Path(__file__)）能命中。
-datas += collect_data_files(
+if os.name == "posix":
+    _core_posix_helper_datas = collect_data_files(
+        "openjiuwen", include_py_files=True, includes=["core/sys_operation/_posix_command.py"],
+    )
+    if not _core_posix_helper_datas:
+        raise SystemExit("PyInstaller could not collect the Core POSIX command helper from openjiuwen")
+    datas += _core_posix_helper_datas
+# core 子进程以 [sys.executable, <script.py>] 形式重入的 personal_context 辅助脚本：
+# 冻结态 .py 不落盘，exe 入口的 runpy 分支找不到文件会静默空转（容量提交、本地文档
+# 解析全部失效）。按包内相对路径落盘，使 __file__ 相邻引用（with_name）能命中；
+# 重入形态跨平台存在，Windows 冻结包同样需要。POSIX 进程组守护的 _posix_command.py
+# 已由上方收集并经 exe 入口早期分发（_dispatch_core_posix_command）处理，不重复列。
+_personal_context_helper_datas = collect_data_files(
     "openjiuwen",
     include_py_files=True,
     includes=[
-        "core/sys_operation/_posix_command.py",
         "harness/personal_context/_capacity_commit.py",
         "harness/personal_context/fetch/local_markdown.py",
     ],
 )
+if not _personal_context_helper_datas:
+    raise SystemExit("PyInstaller could not collect the personal_context re-invocation helpers from openjiuwen")
+datas += _personal_context_helper_datas
 datas += collect_data_files(
     "a2ui",
     include_py_files=False,
@@ -309,6 +336,10 @@ for lazy_package in (
     "jiuwenswarm.agents.harness.common.tools",
     "jiuwenswarm.agents.harness.common.rails",
     "jiuwenswarm.common.auth",
+    # Management providers are selected by an explicit import_module registry.
+    "jiuwenswarm.server.management",
+    # Attachment exports resolve through __getattr__; Worker startup uses watch.
+    "jiuwenswarm.server.client_attachments",
     "jiuwenswarm.agents.swarm",
     "jiuwenswarm.server.client_attachments",
     # An app template's rail file imports its rail (jiuwenswarm.office.rails) at load time.
@@ -316,7 +347,7 @@ for lazy_package in (
 ):
     lazy_runtime_submodules += collect_submodules(lazy_package)
 
-hiddenimports = lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdown"] + webview_hiddenimports + http2_submodules + [
+hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdown"] + webview_hiddenimports + http2_submodules + [
     "jiuwenswarm.channels.cli.extension",  # Shared extension command in frozen subprocesses.
     "jiuwenswarm.common.extension_cli",
     # Installed Gateway packages import WebUI ops outside the entry point graph.
@@ -357,6 +388,7 @@ hiddenimports = lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdo
     "websockets",
     # The extension loader opens extension.py from disk in frozen builds.
     *collect_submodules("jiuwenswarm.extensions.app_market"),
+    "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     "loguru",
     "dotenv",
     "webview",
@@ -371,6 +403,12 @@ excludes = [
     "tkinter",
     "scipy",
     "numpy.tests",
+    # Build-time CFFI helpers must not pull setuptools and its startup rthook
+    # into every Front/Worker/MCP process. Runtime CFFI wheels stay collected.
+    "setuptools",
+    "_distutils_hack",
+    "distutils",
+    "pkg_resources",
     # External CLI SDKs and their native executables are optional runtimes.
     # Frozen Windows builds install verified wheels under the application directory on demand.
     # Other platforms keep their managed optional runtimes in the user data directory.
@@ -385,6 +423,7 @@ excludes = [
 ]
 if sys.platform in ("darwin", "win32"):
     hiddenimports += collect_submodules("computer_use") + collect_submodules("computer_use_mcp")
+    hiddenimports += collect_submodules("computer_use_agent")
 
 # 入口脚本位于 scripts 目录
 entry_script = os.path.join(project_root, "scripts", "jiuwenswarm_exe_entry.py")
@@ -442,11 +481,20 @@ _exe_dir = os.path.dirname(sys.executable) if sys.executable else None
 if _exe_dir:
     _scripts_subdir = "Scripts" if sys.platform == "win32" else "bin"
     _ruff_candidates.append(os.path.join(_exe_dir, _scripts_subdir, "ruff" + _ruff_suffix))
+# Inherited site-packages can provide ruff while its executable lives in the
+# base environment's Scripts/bin. Resolve that installed package's own binary.
+try:
+    from ruff import find_ruff_bin as _find_ruff_bin
+    _ruff_candidates.append(_find_ruff_bin())
+except (ImportError, FileNotFoundError):
+    pass
+_ruff_bundled = False
 for _c in _ruff_candidates:
     if _c and os.path.isfile(_c):
         _bundled_binaries.append((_c, "."))
+        _ruff_bundled = True
         break
-if not _bundled_binaries:
+if not _ruff_bundled:
     print("WARNING: ruff binary not found in venv; auto-harness lint will be "
           "unavailable in the frozen exe (install ruff in the build venv)")
 

@@ -28,7 +28,7 @@ from websockets.legacy.client import connect as connect_ws
 
 from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User
 
-_CLUSTER_COOKIE = "jiuwenclaw_id"
+_CLUSTER_COOKIE = "cluster_id"
 _CONTEXT = "/api/v1/user-console"
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _HOP_HEADERS = {
@@ -49,32 +49,49 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        # Lightweight single-host deployments point USER_BACKEND_DB_TYPE=sqlite at
+        # the manager's SQLite file (USER_BACKEND_SQLITE_PATH). The shared
+        # user_access_* views are provisioned by the deployment against that
+        # file; no dedicated reader account exists, so the credential checks
+        # below do not apply to this branch.
+        if (os.environ.get("USER_BACKEND_DB_TYPE") or "").strip().lower() == "sqlite":
+            sqlite_path = os.environ["USER_BACKEND_SQLITE_PATH"].strip()
+            if not sqlite_path:
+                raise ValueError("USER_BACKEND_SQLITE_PATH is required for sqlite")
+            return cls(
+                URL.create("sqlite+aiosqlite", database=sqlite_path),
+                None,
+                os.environ["USER_BACKEND_IDENTITY_URL"].rstrip("/"),
+                os.getenv("USER_BACKEND_MANAGER_URL", "").rstrip("/"),
+                os.getenv("USER_BACKEND_DEFAULT_GATEWAY_HTTP", ""),
+                os.getenv("USER_BACKEND_DEFAULT_GATEWAY_WS", ""),
+            )
         driver = {
             "postgresql": "postgresql+asyncpg", "mysql": "mysql+aiomysql",
             "mariadb": "mysql+aiomysql",
-        }[os.environ["USER_BACKEND_DB_TYPE"]]
-        user = os.environ["USER_BACKEND_DB_USER"]
-        password = os.environ["USER_BACKEND_DB_PASSWORD"]
+        }[os.environ["WEB_SERVER_DB_TYPE"]]
+        user = os.environ["WEB_SERVER_DB_USER"]
+        password = os.environ["WEB_SERVER_DB_PASSWORD"]
         if user.lower() in {"root", "postgres"} or not user.strip() or not password:
             raise ValueError("A dedicated user-plane database account is required")
-        schema = os.getenv("USER_BACKEND_PG_SCHEMA") or None
+        schema = os.getenv("WEB_SERVER_PG_SCHEMA") or None
         return cls(
             URL.create(
                 driver, username=user, password=password,
-                host=os.environ["USER_BACKEND_DB_HOST"],
-                port=int(os.environ["USER_BACKEND_DB_PORT"]),
-                database=os.environ["USER_BACKEND_DB_NAME"],
+                host=os.environ["WEB_SERVER_DB_HOST"],
+                port=int(os.environ["WEB_SERVER_DB_PORT"]),
+                database=os.environ["WEB_SERVER_DB_NAME"],
             ),
             schema if driver == "postgresql+asyncpg" else None,
-            os.environ["USER_BACKEND_IDENTITY_URL"].rstrip("/"),
-            os.getenv("USER_BACKEND_MANAGER_URL", "").rstrip("/"),
-            os.getenv("USER_BACKEND_DEFAULT_GATEWAY_HTTP", ""),
-            os.getenv("USER_BACKEND_DEFAULT_GATEWAY_WS", ""),
+            os.environ["WEB_SERVER_IDENTITY_URL"].rstrip("/"),
+            os.getenv("WEB_SERVER_MANAGER_URL", "").rstrip("/"),
+            os.getenv("WEB_SERVER_DEFAULT_GATEWAY_HTTP", ""),
+            os.getenv("WEB_SERVER_DEFAULT_GATEWAY_WS", ""),
         )
 
 
 class ActiveCluster(BaseModel):
-    jiuwenclaw_id: str = Field(min_length=1, max_length=64)
+    cluster_id: str = Field(min_length=1, max_length=64)
 
 
 class _ProxyCookiePolicy(DefaultCookiePolicy):
@@ -237,21 +254,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = await current_user(request)
         try:
             async with asyncio.timeout(5), db.connect() as connection:
-                result = await catalog.contexts(connection, user)
+                items, matched = await catalog.contexts(connection, user)
         except (SQLAlchemyError, TimeoutError):
             raise HTTPException(503, "user access data unavailable") from None
-        return {"code": 200, "message": "success", "data": {"contexts": result}}
+        empty_reason = None
+        if not items:
+            empty_reason = "no_agent_template" if matched else "no_grant"
+        return {
+            "code": 200, "message": "success",
+            "data": {"contexts": items, "empty_reason": empty_reason},
+        }
 
     @console.post("/active-cluster")
     async def active_cluster(body: ActiveCluster, request: Request, response: Response):
         user = await current_user(request)
-        jid = body.jiuwenclaw_id.strip()
+        jid = body.cluster_id.strip()
         if not jid:
             raise HTTPException(422, "instance required")
         await resolve(request, user, jid=jid)
-        response.set_cookie(_CLUSTER_COOKIE, jid, httponly=True, samesite="lax",
-                            max_age=30 * 24 * 60 * 60)
-        return {"code": 200, "message": "success", "data": {"jiuwenclaw_id": jid}}
+        cookie_kwargs = dict(
+            httponly=True, samesite="lax", max_age=30 * 24 * 60 * 60
+        )
+        response.set_cookie(_CLUSTER_COOKIE, jid, **cookie_kwargs)
+        return {"code": 200, "message": "success", "data": {"cluster_id": jid}}
 
     @console.delete("/active-cluster")
     async def clear_cluster(response: Response):

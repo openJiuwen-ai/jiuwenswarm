@@ -13,7 +13,7 @@ from agent_gateway.extensions.video_duplex.backend.tasks.bridge import (
 )
 from e2a.wire_codec import parse_agent_server_wire_chunk
 
-from e2a.agent_compat import e2a_to_agent_request
+from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
 from jiuwenswarm.server.runtime.video_task import bridge
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 
@@ -83,7 +83,7 @@ def tool_proposal(name, arguments):
 
 
 def management_call(instruction="调整任务"):
-    from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call
+    from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call
 
     return parse_qwen_omni_tool_call({
         "name": "jiuwen_queue_manage", "call_id": "manage-1",
@@ -92,7 +92,7 @@ def management_call(instruction="调整任务"):
 
 
 async def run_queue(
-    monkeypatch, responses, receipts, *, allow_answers=True, reply_language="match",
+    monkeypatch, responses, receipts, *, reply_language="match",
     instruction="调整任务", cron=None,
 ):
     """Exercise real management with controlled model responses and operation receipts."""
@@ -103,7 +103,7 @@ async def run_queue(
     monkeypatch.setattr(queue_manager, "request_step", step)
     result = await queue_manager.manage_queue(
         SimpleNamespace(operate=operate), "alice", "voice", management_call(instruction),
-        instruction, allow_answers=allow_answers, reply_language=reply_language, cron=cron,
+        instruction, reply_language=reply_language, cron=cron,
     )
     return result, operate, step
 

@@ -6,7 +6,10 @@ const { outputFiles } = buildSync({
   entryPoints: ['src/components/teamArea/taskProgress.ts'],
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
-const { getTaskProgressPercent, getExecutionProgress, getWorkflowAgentCounts, hasRunningTask } = await import(
+const {
+  getTaskProgressPercent, getExecutionProgress, getWorkflowAgentCounts, hasRunningTask,
+  getTaskEstimateLimit, loadTaskProgressEstimates, mergeTaskProgressEstimates, saveTaskProgressEstimates,
+} = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 );
 
@@ -94,4 +97,122 @@ test('missing or invalid run counts never produce a partial aggregate', () => {
     assert.equal(getWorkflowAgentCounts([valid, invalid]), null);
   }
   assert.deepEqual(getWorkflowAgentCounts([{ agent_count: 0, completed_agent_count: 0 }]), { ended: 0, total: 0 });
+});
+
+const STORAGE_KEY = (conversationId) => `jiuwenclaw_team_progress_estimates:${conversationId}`;
+
+function withSessionStorage(initial, run) {
+  const data = new Map(Object.entries(initial ?? {}));
+  globalThis.sessionStorage = {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => data.set(key, String(value)),
+    removeItem: (key) => data.delete(key),
+  };
+  try {
+    return run(data);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+}
+
+test('estimates survive a refresh and are clamped to live tasks', () => {
+  withSessionStorage({}, (data) => {
+    saveTaskProgressEstimates('conversation', { running: 0.3, pending: 0.05 });
+    assert.deepEqual(
+      loadTaskProgressEstimates('conversation', { running: 0.9, pending: 0.1 }),
+      { running: 0.3, pending: 0.05 },
+    );
+    // Out-of-range values are clamped; entries without a limit stay until the board lists their task.
+    data.set(STORAGE_KEY('conversation'), JSON.stringify({ running: 5, pending: -1, unrestored: 0.9 }));
+    assert.deepEqual(
+      loadTaskProgressEstimates('conversation', { running: 0.9, pending: 0.1 }),
+      { running: 0.9, pending: 0, unrestored: 0.9 },
+    );
+  });
+});
+
+test('estimates wait for unrestored tasks instead of being dropped', () => {
+  withSessionStorage({}, (data) => {
+    saveTaskProgressEstimates('conversation', { running: 0.3, later: 0.2 });
+    // An empty limit map means "nothing restored yet": the stored map must survive untouched.
+    assert.deepEqual(loadTaskProgressEstimates('conversation', {}), { running: 0.3, later: 0.2 });
+    assert.equal(data.has(STORAGE_KEY('conversation')), true);
+  });
+});
+
+test('merging keeps unrestored estimates and drops tasks that left the board', () => {
+  const limits = { running: 0.9, pending: 0.1 };
+  const saved = { running: 0.5, finished: 0.7 };
+  const persisted = { running: 0.3, pending: 0.05, unrestored: 0.2, finished: 0.7 };
+  assert.deepEqual(
+    mergeTaskProgressEstimates(['running', 'pending', 'finished'], limits, saved, persisted),
+    { unrestored: 0.2, running: 0.5, pending: 0.05 },
+  );
+  // Cached or stored candidates are clamped to the current limit; unrestored entries stay as-is.
+  assert.deepEqual(
+    mergeTaskProgressEstimates(['running'], { running: 0.2 }, {}, { running: 0.6, later: 0.1 }),
+    { later: 0.1, running: 0.2 },
+  );
+});
+
+test('a refresh restores the same execution progress', () => {
+  withSessionStorage({}, () => {
+    const tasks = [
+      { task_id: 'running', status: 'in_progress' },
+      { task_id: 'pending', status: 'pending' },
+      { task_id: 'done', status: 'completed' },
+    ];
+    const estimates = { running: 0.4, pending: 0.02 };
+    const before = getExecutionProgress(tasks, [], estimates);
+    saveTaskProgressEstimates('conversation', estimates);
+    const limits = Object.fromEntries(tasks.map((task) => [task.task_id, getTaskEstimateLimit(task)]));
+    const restored = loadTaskProgressEstimates('conversation', limits);
+    assert.deepEqual(getExecutionProgress(tasks, [], restored), before);
+  });
+});
+
+test('invalid or unavailable storage falls back to zero', () => {
+  withSessionStorage({ [STORAGE_KEY('broken')]: '{', [STORAGE_KEY('list')]: '[1,2]' }, () => {
+    assert.deepEqual(loadTaskProgressEstimates('broken', { task: 0.9 }), {});
+    assert.deepEqual(loadTaskProgressEstimates('list', { task: 0.9 }), {});
+    assert.deepEqual(loadTaskProgressEstimates('missing', { task: 0.9 }), {});
+  });
+  assert.deepEqual(loadTaskProgressEstimates('no-storage', { task: 0.9 }), {});
+});
+
+test('empty estimates clear the stored entry', () => {
+  withSessionStorage({}, (data) => {
+    saveTaskProgressEstimates('conversation', { task: 0.2 });
+    assert.equal(data.has(STORAGE_KEY('conversation')), true);
+    saveTaskProgressEstimates('conversation', {});
+    assert.equal(data.has(STORAGE_KEY('conversation')), false);
+  });
+});
+
+test('storage errors never break the board', () => {
+  globalThis.sessionStorage = {
+    getItem: () => { throw new Error('denied'); },
+    setItem: () => { throw new Error('quota'); },
+    removeItem: () => { throw new Error('denied'); },
+  };
+  try {
+    assert.deepEqual(loadTaskProgressEstimates('conversation', { task: 0.9 }), {});
+    assert.doesNotThrow(() => saveTaskProgressEstimates('conversation', { task: 0.2 }));
+    assert.doesNotThrow(() => saveTaskProgressEstimates('conversation', {}));
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});
+
+test('a blocked storage property never breaks the board', () => {
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    get() { throw new Error('Access is denied'); },
+  });
+  try {
+    assert.deepEqual(loadTaskProgressEstimates('conversation', { task: 0.9 }), {});
+    assert.doesNotThrow(() => saveTaskProgressEstimates('conversation', { task: 0.2 }));
+  } finally {
+    delete globalThis.sessionStorage;
+  }
 });

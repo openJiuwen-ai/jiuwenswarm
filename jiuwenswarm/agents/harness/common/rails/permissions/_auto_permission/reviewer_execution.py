@@ -21,6 +21,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.auto_reviewer import (
     build_reviewer_action_view,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+    AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED,
     OriginalUserIntentEvidence,
     current_root_decision_context,
 )
@@ -112,6 +113,8 @@ class AutoPermissionReviewerExecutionMixin:
                 manual_handoff = (
                     auto_review_block_reason,
                     "intent_contract",
+                    "The team resumed without its complete prior authorization context. Please confirm this operation."
+                    if auto_review_block_reason == AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED else
                     "The trusted user-intent window exceeds the automatic "
                     "review capacity; review this invocation manually.",
                 )

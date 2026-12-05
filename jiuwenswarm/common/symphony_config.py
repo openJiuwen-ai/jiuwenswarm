@@ -109,13 +109,17 @@ def migrate_legacy_symphony_config(
         equivalent; the file migration retains the original YAML in a backup.
         Old artifacts stay untouched; custom roots use a fresh runtime child.
     """
-    from jiuwenswarm.common.config import resolve_env_vars
+    from jiuwenswarm.common.config import (
+        _LEGACY_SYMPHONY_ORCHESTRATION_FIELDS,
+        _LEGACY_SYMPHONY_SECTIONS,
+        resolve_env_vars,
+    )
 
     explicit = deepcopy(raw)
-    legacy = _pop_legacy_fields(explicit, ("enabled", "paths", "fingerprint", "build", "evolution", "skill_retrieval"))
+    legacy = _pop_legacy_fields(explicit, _LEGACY_SYMPHONY_SECTIONS)
     orchestration = explicit.get("orchestration")
     if isinstance(orchestration, dict):
-        legacy["orchestration"] = _pop_legacy_fields(orchestration, ("mode", "top_k", "max_depth"))
+        legacy["orchestration"] = _pop_legacy_fields(orchestration, _LEGACY_SYMPHONY_ORCHESTRATION_FIELDS)
     converted: dict[str, Any] = {}
     for old_path, new_path in _LEGACY_SYMPHONY_FIELDS.items():
         value = legacy
@@ -124,6 +128,13 @@ def migrate_legacy_symphony_config(
                 break
             value = value[segment]
         else:
+            # 旧配置里 root_categories 常写成空字符串；新模型要求 list/null。
+            # 空字符串按“未配置”处理，否则升级后 Worker 会因校验失败起不来。
+            if (
+                old_path == "skill_retrieval.build.root_categories"
+                and (value == "" or value == [])
+            ):
+                value = None
             if value is None and old_path != "skill_retrieval.build.root_categories":
                 continue
             if old_path == "fingerprint.extraction.body_limit":
@@ -226,16 +237,19 @@ def symphony_config_from_dict(
     context_window_tokens: int | None = None,
 ) -> SymphonyConfig:
     """Migrate legacy fields, resolve capability sources, and validate the Core configuration."""
+    from jiuwenswarm.common.paths import get_symphony_dir
+
     workspace = get_agent_workspace_dir()
     defaults = {
         "capability": {
             "sources": [{"type": "skill", "root": str(workspace / "skills")}],
+            "scan": {"max_depth": 1},
             "fingerprint": {"extraction": {
                 "llm_enabled": True, "max_concurrency": 1, "batch_size": 1,
                 "max_output_tokens": None,
             }},
         },
-        "storage": {"artifact_root": str(workspace / "symphony" / "runtime")},
+        "storage": {"artifact_root": str(get_symphony_dir() / "runtime")},
         "retrieval": {"enabled": False, "use_existing_index": True},
         "orchestration": {
             "enabled": False, "min_edge_confidence": 0.5,

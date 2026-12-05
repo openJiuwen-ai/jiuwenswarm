@@ -13,6 +13,7 @@ ACP 是编辑器走的那条连接。它报上来的能力按这条连接记住�
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sys
 
@@ -43,6 +44,20 @@ async def handle_initialize(ctx: RequestContext) -> None:
 
     try:
         params = request.params if isinstance(request.params, dict) else {}
+        from jiuwenswarm.server.handlers.acp_session import (
+            ACP_SESSION_EXTENSION,
+            native_acp_session_response,
+        )
+
+        if request.channel_id == "acp" and isinstance(params.get(ACP_SESSION_EXTENSION), dict):
+            payload = await native_acp_session_response(services.execution_runtime(), request)
+            resp = AgentResponse(
+                request_id=request.request_id, channel_id=request.channel_id,
+                ok=True, payload=payload,
+            )
+            await ctx.sink.send_response(resp)
+            return
+
         client_capabilities = params.get("clientCapabilities", {})
         logger.info(
             "[AgentServer] initialize clientCapabilities: %s",
@@ -83,6 +98,75 @@ async def handle_initialize(ctx: RequestContext) -> None:
             payload={"error": str(e)},
         )
         await ctx.sink.send_response(resp)
+
+
+async def _reload_session_create_quota_policies_if_enabled() -> None:
+    """``session.create`` 前刷新策略；身份由 ``bind_request_tenant`` 信封覆盖整次请求。"""
+    from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+        is_workspace_quota_enabled,
+    )
+    from jiuwenswarm.enterprise.capabilities.workspace.policy_reload import (
+        reload_quota_policies_from_gateway_db,
+    )
+
+    if not is_workspace_quota_enabled():
+        return
+    await reload_quota_policies_from_gateway_db()
+
+
+async def _reject_session_create_if_quota_blocked(ctx: RequestContext) -> bool:
+    """超限时拒绝新建会话；返回 True 表示已回写错误响应。
+
+    依赖请求信封上的明文三元组与租户根（``bind_request_tenant``）。
+    """
+    from jiuwenswarm.common.request_identity import web_routing_identity
+    from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+        WorkspaceQuotaExceeded,
+        check_workspace_write,
+        is_workspace_quota_enabled,
+    )
+
+    if not is_workspace_quota_enabled():
+        return False
+
+    request = ctx.request
+    # agent_id: prefer the display identity (metadata.agent_identity.agent_id,
+    # set by gateway from X-Agent-Identity-Id header) which carries the
+    # user-facing agent_name that quota expressions match against; fall back to
+    # metadata.routing.agent_id for deployments where the display identity is
+    # absent (issue #7427, CR-11164-02). The gateway's X-Agent-Id header (→
+    # top-level metadata.agent_id) carries an MD5-hashed invoke id, NOT the
+    # agent_name — it is intentionally not read here. Same contract as
+    # team/handlers.request_identity.
+    metadata = request.metadata if isinstance(request.metadata, dict) else {}
+    agent_identity = metadata.get("agent_identity") or {}
+    if not isinstance(agent_identity, dict):
+        agent_identity = {}
+    agent_id = str(
+        agent_identity.get("agent_id")
+        or web_routing_identity(metadata).get("agent_id")
+        or ""
+    ).strip()
+    try:
+        # 与 init_session_metadata 写盘门禁同量级的最小净增探测。
+        # 冷缓存/近限时可能同步 du，放线程避免堵事件循环（对齐 fs_quota_guard）。
+        await asyncio.to_thread(
+            functools.partial(check_workspace_write, additional_bytes=64, agent_id=agent_id)
+        )
+    except WorkspaceQuotaExceeded:
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={
+                "error": "WORKSPACE_QUOTA_EXCEEDED",
+                "code": "WORKSPACE_QUOTA_EXCEEDED",
+                "detail": "WORKSPACE_QUOTA_EXCEEDED",
+            },
+        )
+        await ctx.sink.send_response(resp)
+        return True
+    return False
 
 
 async def handle_session_create(ctx: RequestContext) -> None:
@@ -131,6 +215,10 @@ async def handle_session_create(ctx: RequestContext) -> None:
             )
 
     try:
+        await _reload_session_create_quota_policies_if_enabled()
+        if await _reject_session_create_if_quota_blocked(ctx):
+            return
+
         channel_id = request.channel_id or "default"
         params = request.params if isinstance(request.params, dict) else {}
         persist_session_supplied = "persist_session" in params
@@ -192,6 +280,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
                 ).strip(),
                 model_name=str(params.get("model_name") or "").strip(),
                 model_selection=params.get("model_selection"),
+                model_mode=params.get("model_mode"),
                 moa_enabled=params.get("moa_enabled"),
                 cron_id=str(params.get("cron_id") or "").strip(),
                 client_app=str(params.get("client_app") or "").strip(),
@@ -222,6 +311,8 @@ async def handle_session_create(ctx: RequestContext) -> None:
             "prewarm_hit": result.prewarm_hit,
             "prewarm_status": result.prewarm_status,
         }
+        if result.session_equipment is not None:
+            payload["session_equipment"] = result.session_equipment
         if result.execution_profile != "default":
             payload["execution_profile"] = result.execution_profile
             payload["mode"] = result.canonical_mode

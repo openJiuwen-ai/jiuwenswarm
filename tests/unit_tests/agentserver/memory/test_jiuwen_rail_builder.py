@@ -18,7 +18,7 @@ sdk 模式的内核配置优先级（2026-10-17 起 builder 不再自行缝合�
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -57,6 +57,7 @@ class _FakeJiuwenRail:
 
 class _FakeAgentMemoryProvider:
     name = "fake-agent-memory"
+    is_initialized = False
     last_init_kwargs = None
     available = True
 
@@ -86,6 +87,7 @@ class _FakeAgentMemoryProvider:
             "space": space,
             "identity_org": identity_org,
             "identity_user": identity_user,
+            **_kwargs,
         }
 
     @staticmethod
@@ -135,8 +137,8 @@ def _cfg(jiuwen: dict) -> dict:
 # mode resolution
 # ---------------------------------------------------------------------------
 
-def test_default_mode_is_http():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "http"
+def test_default_mode_is_sdk():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
 
 
 def test_sdk_mode_selected_from_config():
@@ -148,8 +150,8 @@ def test_sdk_mode_env_override(monkeypatch):
     assert jrb.get_jiuwen_builtin_mode(_cfg({})) == "sdk"
 
 
-def test_unknown_mode_falls_back_to_http():
-    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "http"
+def test_unknown_mode_falls_back_to_sdk():
+    assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "sdk"
 
 
 # ---------------------------------------------------------------------------
@@ -157,15 +159,45 @@ def test_unknown_mode_falls_back_to_http():
 # ---------------------------------------------------------------------------
 
 def test_http_mode_builds_network_provider():
-    rail = jrb.build_jiuwen_memory_rail(_cfg({"base_url": "http://127.0.0.1:8137"}))
+    rail = jrb.build_jiuwen_memory_rail(_cfg({"mode": "http", "base_url": "http://127.0.0.1:8137"}))
     assert isinstance(rail, _FakeJiuwenRail)
     init = _FakeAgentMemoryProvider.last_init_kwargs
     assert init["base_url"] == "http://127.0.0.1:8137"
     assert init["config_path"] is None
     assert init["identity_org"] == "local"
+    assert rail.PREFETCH_TIMEOUT == 6.0
     # rail wiring: cross-session sharing default
     assert _FakeJiuwenRail.last_args["session_id"] == ""
     assert _FakeJiuwenRail.last_args["session_end_extract"] is False
+
+
+@pytest.mark.parametrize("settings,env_key,expected", [
+    ({}, "env-test-key", "env-test-key"),
+    ({"api_key": ""}, "env-test-key", "env-test-key"),
+    ({"api_key": None}, "env-test-key", "env-test-key"),
+    ({"api_key": "encrypted-test-key"}, "env-test-key", "config-test-key"),
+    ({"api_key": "plaintext-test-key"}, "env-test-key", "plaintext-test-key"),
+    ({"api_key": ""}, "", ""),
+])
+def test_http_provider_preserves_key_fallback_and_decryption(monkeypatch, caplog, settings, env_key, expected):
+    monkeypatch.setenv("JIUWEN_MEMORY_API_KEY", env_key)
+
+    def decrypt(value):
+        if value == "encrypted-test-key":
+            return "config-test-key"
+        raise ValueError(f"Cannot decrypt {value}")
+
+    crypto = SimpleNamespace(decrypt=Mock(side_effect=decrypt))
+    monkeypatch.setattr("jiuwenswarm.common.security.base_crypto.get_crypto_provider", lambda: crypto)
+
+    rail = jrb.build_jiuwen_memory_rail(_cfg({"mode": "http", **settings}))
+
+    assert isinstance(rail, _FakeJiuwenRail)
+    assert _FakeAgentMemoryProvider.last_init_kwargs["api_key"] == expected
+    if not settings.get("api_key"):
+        crypto.decrypt.assert_not_called()
+    assert "Cannot decrypt" not in caplog.text
+    assert "plaintext-test-key" not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +210,7 @@ def test_sdk_bare_uses_provider_builtin_default():
     assert isinstance(rail, _FakeJiuwenRail)
     init = _FakeAgentMemoryProvider.last_init_kwargs
     root = init["config_dict"]["markdown_store"]["default"]["params"]["root"]
-    assert root.endswith("agent/workspace")  # Shared SDK root; provider fills remaining defaults.
+    assert root.replace("\\", "/").endswith("/agent/workspace")
     assert init["config_path"] is None
     assert not init["base_url"]
     assert init["security_provider"] is not None  # mem2.0 进程内身份 fail-closed
@@ -385,6 +417,7 @@ async def test_memory_rail_rebuilds_for_web_media_settings_and_permission_change
     monkeypatch.setattr(deep, "is_memory_enabled", lambda _mode, _config: True)
 
     adapter = object.__new__(deep.JiuWenSwarmDeepAdapter)
+    adapter._memory_rail_lock = asyncio.Lock()
     adapter._instance = SimpleNamespace(register_rail=AsyncMock(), unregister_rail=AsyncMock())
     adapter._instance_overrides = {}
     adapter._enable_auto_permission = False
@@ -396,7 +429,7 @@ async def test_memory_rail_rebuilds_for_web_media_settings_and_permission_change
     adapter._memory_embedding_fingerprint = ""
     adapter._drain_jiuwen_memory_rail = AsyncMock()
 
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     first = adapter._memory_rail
     globals_config = _FakeAgentMemoryProvider.last_init_kwargs["config_dict"]["globals"]
     assert globals_config["llm_model"] == "text-model"
@@ -404,22 +437,22 @@ async def test_memory_rail_rebuilds_for_web_media_settings_and_permission_change
     assert "video-test-key" not in adapter._memory_embedding_fingerprint
     assert config["memory"]["builtin"]["jiuwen"]["sdk"] == {"globals": {"llm_model": "text-model"}}
 
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     assert adapter._memory_rail is first
     adapter._config_base_cache["models"]["audio"]["model_client_config"]["api_key"] = "rotated"
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     adapter._instance.unregister_rail.assert_awaited_once_with(first)
     assert _FakeAgentMemoryProvider.last_init_kwargs["config_dict"]["globals"]["asr_api_key"] == "rotated"
 
     other_project = tmp_path / "other-project"
     other_project.mkdir()
     adapter._memory_media_workspace = str(other_project)
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     bindings = _FakeAgentMemoryProvider.last_init_kwargs["config_dict"]["globals"]["local_media_roots"]
     assert [binding["root"] for binding in bindings] == [str(other_project.resolve()), str(sessions)]
 
     adapter._config_base_cache["permissions"]["enabled"] = True
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     globals_config = _FakeAgentMemoryProvider.last_init_kwargs["config_dict"]["globals"]
     assert "local_media_roots" not in globals_config
     assert globals_config["video_api_key"] == "video-test-key"
@@ -427,10 +460,10 @@ async def test_memory_rail_rebuilds_for_web_media_settings_and_permission_change
 
     roots = [{"scope": {"org": "__default__"}, "root": str(tmp_path)}]
     config["memory"]["builtin"]["jiuwen"]["sdk"]["globals"]["local_media_roots"] = roots
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     adapter._config_base_cache["models"]["video"]["model_client_config"]["api_key"] = "new-video-key"
     previous = adapter._memory_rail
-    await adapter._handle_memory_rail_by_config("agent")
+    await adapter._handle_memory_rail_by_config("team.design.normal")
     assert adapter._memory_rail is not previous
     globals_config = _FakeAgentMemoryProvider.last_init_kwargs["config_dict"]["globals"]
     assert globals_config["local_media_roots"] == roots
@@ -534,12 +567,33 @@ def test_fingerprint_sensitive_to_http_endpoint():
     assert a != b
 
 
+def test_http_connection_and_fingerprint_agree_on_empty_api_key(monkeypatch):
+    explicit = _cfg({"mode": "http", "api_key": ""})
+    inherited = _cfg({"mode": "http"})
+    monkeypatch.setenv("JIUWEN_MEMORY_API_KEY", "test-key")
+    monkeypatch.setattr("jiuwenswarm.common.security.base_crypto.get_crypto_provider", lambda: None)
+
+    explicit_options, _ = jrb.memory_connection_options(explicit)
+    inherited_options, _ = jrb.memory_connection_options(inherited)
+    assert explicit_options["api_key"] == inherited_options["api_key"] == "test-key"
+    with_key = jrb.jiuwen_builtin_config_fingerprint(explicit)
+    assert with_key == jrb.jiuwen_builtin_config_fingerprint(inherited)
+
+    monkeypatch.delenv("JIUWEN_MEMORY_API_KEY")
+    explicit_options, _ = jrb.memory_connection_options(explicit)
+    inherited_options, _ = jrb.memory_connection_options(inherited)
+    assert explicit_options["api_key"] == inherited_options["api_key"] == ""
+    without_key = jrb.jiuwen_builtin_config_fingerprint(explicit)
+    assert without_key == jrb.jiuwen_builtin_config_fingerprint(inherited)
+    assert without_key != with_key
+
+
 @pytest.mark.parametrize("mode", ["sdk", "http"])
 @pytest.mark.asyncio
 async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatch, mode):
-    prefetch = AsyncMock()
+    prefetch = AsyncMock(return_value="")
     sync_turn = AsyncMock()
-    tool = AsyncMock(return_value='{"result": "ok"}')
+    tool = AsyncMock(return_value='{"success":true}')
     monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
     monkeypatch.setattr(_FakeAgentMemoryProvider, "sync_turn", sync_turn, raising=False)
     monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", tool, raising=False)
@@ -552,56 +606,26 @@ async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatc
     await provider.sync_turn("user", "assistant", project="testMemory")
     assert prefetch.call_args.kwargs["project"] == sync_turn.call_args.kwargs["project"] == "testMemory"
 
+    assert _FakeAgentMemoryProvider.last_init_kwargs["collective_coordinates"] == {"project": "default"}
+
     for tool_name in (
         "agent_memory_conclude", "agent_memory_search", "agent_memory_video_submit",
         "agent_memory_read_md_file", "agent_memory_edit_md_file",
     ):
-        await provider.handle_tool_call(tool_name, {})
+        assert await provider.handle_tool_call(tool_name, {}) == tool.return_value
         tool.assert_awaited_with(tool_name, {"project": "default"})
     await provider.handle_tool_call("agent_memory_read_md_file", {"project": ""})
     tool.assert_awaited_with("agent_memory_read_md_file", {"project": ""})
     await provider.handle_tool_call("agent_memory_conclude", {"project": "testMemory"})
     tool.assert_awaited_with("agent_memory_conclude", {"project": "testMemory"})
-
-
-@pytest.mark.parametrize("mode", ["sdk", "http"])
-@pytest.mark.parametrize(("tool_name", "result", "expected"), [
-    (
-        "agent_memory_conclude",
-        '{"error": "AgentMemory add failed (server unavailable)."}',
-        {"error": "AgentMemory add failed (server unavailable).", "success": False},
-    ),
-    (
-        "agent_memory_search",
-        '{"error": "Missing required parameter: query"}',
-        {"error": "Missing required parameter: query", "success": False},
-    ),
-    ("agent_memory_conclude", '{"result": "Fact stored."}', None),
-    ("agent_memory_search", '{"results": [], "count": 0}', None),
-    ("agent_memory_search", '{"error": ""}', None),
-    ("agent_memory_video_status", '{"status": "pending", "error": "waiting"}', None),
-    ("agent_memory_search", '{"success": false, "error": "failed"}', None),
-    ("agent_memory_search", "plain text", None),
-    ("agent_memory_search", None, None),
-    ("agent_memory_search", {"error": "SDK dictionary result"}, None),
-    ("agent_memory_search", object(), None),
-    ("agent_memory_search", '["empty"]', None),
-])
-@pytest.mark.asyncio
-async def test_jiuwen_provider_normalizes_legacy_tool_errors(monkeypatch, mode, tool_name, result, expected):
-    monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", AsyncMock(return_value=result), raising=False)
-    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
-
-    actual = await provider.handle_tool_call(tool_name, {})
-
-    if expected is None:
-        assert actual == result
-    else:
-        assert json.loads(actual) == expected
+    pending = json.dumps({"status": "pending", "error": "Previous attempt failed"})
+    tool.return_value = pending
+    assert await provider.handle_tool_call("agent_memory_video_status", {"job_id": "ing-1"}) == pending
 
 
 @pytest.mark.asyncio
-async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["standard-failure", "legacy-error"])
+async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch, legacy):
     from openjiuwen.core.foundation.tool import ToolExposure
     from openjiuwen.harness.tools.tool_discovery.tool_call import ToolCallTool
 
@@ -623,7 +647,8 @@ async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch):
     monkeypatch.setattr(_FakeAgentMemoryProvider, "get_tool_schemas", lambda self: [schema], raising=False)
     monkeypatch.setattr(
         _FakeAgentMemoryProvider, "handle_tool_call",
-        AsyncMock(return_value=json.dumps({"error": error})), raising=False,
+        AsyncMock(return_value=json.dumps({"error": error} if legacy else {"success": False, "error": error})),
+        raising=False,
     )
     registered = {}
 
@@ -770,6 +795,63 @@ async def test_jiuwen_rail_routes_same_named_projects_by_absolute_path(monkeypat
 
     await tool._func(conclusion="Explicit group", project="testMemory")
     assert tool_handler.call_args.args[1]["project"] == "testMemory"
+
+
+@pytest.mark.asyncio
+async def test_work_memory_sync_does_not_hold_next_turn_open(monkeypatch, tmp_path):
+    rail_module = pytest.importorskip("openjiuwen.harness.rails.memory.jiuwen_memory_rail")
+    rail_class = getattr(rail_module, "JiuwenMemoryRail", None)
+    if rail_class is None:
+        pytest.skip("Installed Core does not provide JiuwenMemoryRail")
+    monkeypatch.setattr("openjiuwen.harness.rails.JiuwenMemoryRail", rail_class, raising=False)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    writes = []
+
+    async def sync_turn(query, output, *, project, **_identity):
+        writes.append((query, output, project))
+        if query == "first":
+            started.set()
+            await release.wait()
+
+    factory = jrb._work_memory_spec({}, "").rail_factory
+    provider = SimpleNamespace(sync_turn=sync_turn, shutdown=AsyncMock())
+    rail = factory(provider)
+    rail._initialized = True
+    rail._turn_buffer = SimpleNamespace(finish=lambda ctx: (ctx.query, ctx.output))
+    agent = SimpleNamespace(_jiuwenswarm_memory_project_dir=str(tmp_path / "first"))
+    first = SimpleNamespace(agent=agent, query="first", output="one")
+    second = SimpleNamespace(agent=agent, query="second", output="two")
+
+    await rail.after_invoke(first)
+    drain = None
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        agent._jiuwenswarm_memory_project_dir = str(tmp_path / "second")
+        await asyncio.wait_for(rail.after_invoke(second), timeout=1)
+        assert [write[0] for write in writes] == ["first"]
+        agent._jiuwenswarm_memory_project_dir = str(tmp_path / "other")
+        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+        drain = asyncio.create_task(JiuWenSwarmDeepAdapter._drain_jiuwen_memory_rail(rail))
+        await asyncio.sleep(0)
+        assert not drain.done()
+        provider.shutdown.assert_not_awaited()
+        await rail.after_invoke(SimpleNamespace(agent=agent, query="during-close", output="ignored"))
+        assert len(rail._pending_syncs) == 2
+    finally:
+        release.set()
+        await asyncio.wait_for(rail.drain_pending_syncs(), timeout=1)
+        if drain is not None:
+            await asyncio.wait_for(drain, timeout=1)
+
+    provider.shutdown.assert_awaited_once()
+    await rail.after_invoke(SimpleNamespace(agent=agent, query="after-close", output="ignored"))
+    assert not rail._pending_syncs
+    assert writes == [
+        ("first", "one", jrb.resolve_coding_memory_project_name(str(tmp_path / "first"))),
+        ("second", "two", jrb.resolve_coding_memory_project_name(str(tmp_path / "second"))),
+    ]
 
 
 @pytest.mark.parametrize("scene", ["agent", "code", "team"])

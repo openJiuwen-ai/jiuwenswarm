@@ -894,14 +894,14 @@ async def test_only_dingtalk_binding_starts_the_existing_im_runtime(monkeypatch)
 @pytest.mark.asyncio
 async def test_server_dispatches_dingtalk_without_personal_chat(monkeypatch):
     from jiuwenswarm.server import agent_ws_server as module
-    from e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from e2a.models import E2AEnvelope
 
     inbound = SimpleNamespace(handle=AsyncMock(return_value=InboundDisposition.HANDLED))
     server = object.__new__(module.AgentWebSocketServer)
     server._ensure_persistent_group_fanout = AsyncMock(return_value=SimpleNamespace(dingtalk_inbound=inbound))
     sender = AsyncMock()
-    monkeypatch.setattr(module, "send_wire_payload", sender)
+    monkeypatch.setattr("jiuwenswarm.server.agent_ws_server.send_wire_payload", sender)
     request = e2a_to_agent_request(E2AEnvelope(request_id="test-transport", channel="dingtalk",
         method=ReqMethod.JIUWENMATE_DINGTALK_INBOUND.value, params={"event": _event().to_payload()}))
     await server.dispatch_parsed_request(object(), request, asyncio.Lock())

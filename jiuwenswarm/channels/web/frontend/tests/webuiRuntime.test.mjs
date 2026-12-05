@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createWebUIRuntime } from '../node_modules/.cache/webui-runtime/runtime/index.js';
-import { createMockTransport } from '../node_modules/.cache/webui-runtime/transport/index.js';
-import { DEMO_SLOT, DEMO_SLOT_SINGLE, demoCatalog } from '../node_modules/.cache/webui-runtime/testing/demoCatalog.js';
+import { createMockTransport, createWebClientTransport } from '../node_modules/.cache/webui-runtime/transport/index.js';
+import { DEMO_COMPONENT, DEMO_SLOT, DEMO_SLOT_SINGLE, demoCatalog } from '../node_modules/.cache/webui-runtime/testing/demoCatalog.js';
 import {
   demoClearFrame,
   demoErrorFrame,
@@ -101,6 +101,26 @@ test('reconnect resends ready per consumer', async () => {
   transport.setConnectionState('connected');
   await flush();
   assert.equal(transport.dispatches.filter((request) => request.event === 'ui.ready').length, 2);
+  handle.release();
+});
+
+test('a host restart applies renders whose revisions restarted from 1', async () => {
+  const { transport, runtime } = setup();
+  const handle = runtime.mountSlot('sess-1', DEMO_SLOT);
+  await handle.notifyReady();
+  transport.injectRenderFrame(demoRenderFrame({ revision: 7 }));
+
+  transport.setConnectionState('disconnected');
+  transport.setConnectionState('connected');
+  await flush();
+  transport.injectRenderFrame(demoRenderFrame({
+    revision: 1,
+    root: { component: DEMO_COMPONENT, props: { title: 'restarted' } },
+  }));
+
+  const instance = runtime.getInstance(INSTANCE_KEY);
+  assert.equal(instance.revision, 1, 'the new host process starts its revisions at 1');
+  assert.equal(instance.frame.tree.props.title, 'restarted');
   handle.release();
 });
 
@@ -393,54 +413,231 @@ test('package change notification preserves the host notifyReady opt-out', async
   runtime.dispose();
 });
 
-const appearanceFrame = (revision, appearance, packageId = 'pkg.theme') => ({ package_id: packageId, revision, appearance });
+const colorsSnapshot = (revision, accent, packageId = 'pkg.theme') => ({
+  revision, parts: { colors: { package_id: packageId, value: { accent } } },
+});
 
-test('appearance frames apply in revision order and ignore malformed payloads', () => {
+test('appearance snapshots apply in revision order and ignore malformed payloads', () => {
   const { transport, runtime } = setup();
   let notifications = 0;
   runtime.subscribeAppearance(() => { notifications += 1; });
-  transport.injectAppearanceFrame(appearanceFrame(2, { accent: '#b45309' }));
-  assert.deepEqual(runtime.getAppearance(), { packageId: 'pkg.theme', revision: 2, appearance: { accent: '#b45309' } });
+  transport.injectAppearanceFrame(colorsSnapshot(2, '#b45309'));
+  assert.deepEqual(runtime.getAppearance(), {
+    revision: 2, parts: { colors: { packageId: 'pkg.theme', value: { accent: '#b45309' } } },
+  });
   for (const payload of [
-    appearanceFrame(1, { accent: '#2f6fae' }),
-    appearanceFrame(2, { accent: '#2f6fae' }),
-    appearanceFrame(3, { accent: 'red' }),
-    appearanceFrame(3, {}),
-    { ...appearanceFrame(3, { accent: '#2f6fae' }), extra: true },
-    { revision: 3, appearance: null },
-    appearanceFrame(0, null),
-    appearanceFrame(3.5, null),
+    colorsSnapshot(1, '#2f6fae'),
+    colorsSnapshot(2, '#2f6fae'),
+    colorsSnapshot(3, 'red'),
+    { revision: 3, parts: { colors: { package_id: 'pkg.theme', value: {} } } },
+    { revision: 3, parts: { colors: { package_id: '', value: { accent: '#2f6fae' } } } },
+    { revision: 3, parts: { colors: { package_id: 'pkg.theme', value: { accent: '#2f6fae' }, extra: true } } },
+    { ...colorsSnapshot(3, '#2f6fae'), extra: true },
+    // The former single-provider frame is not a snapshot.
+    { package_id: 'pkg.theme', revision: 3, appearance: { accent: '#2f6fae' } },
+    { revision: 3, parts: null },
+    { revision: 0, parts: {} },
+    { revision: 3.5, parts: {} },
     'webui.appearance',
   ]) transport.injectAppearanceFrame(payload);
-  assert.equal(runtime.getAppearance().appearance.accent, '#b45309');
+  assert.equal(runtime.getAppearance().parts.colors.value.accent, '#b45309');
   assert.equal(notifications, 1);
-  transport.injectAppearanceFrame(appearanceFrame(3, { accent: '#2f6fae' }, 'pkg.other'));
-  assert.equal(runtime.getAppearance().packageId, 'pkg.other');
-  transport.injectAppearanceFrame(appearanceFrame(4, null, 'pkg.other'));
-  assert.equal(runtime.getAppearance(), null);
+  transport.injectAppearanceFrame({ revision: 3, parts: {
+    colors: { package_id: 'pkg.theme', value: { accent: '#2f6fae' } },
+    identity: { package_id: 'pkg.logo', value: { name: ' Acme ', logo: '/extension-assets/pkg.logo/g1/logo.svg' } },
+  } });
+  assert.deepEqual(runtime.getAppearance().parts.identity, {
+    packageId: 'pkg.logo',
+    value: { name: 'Acme', logo: '/extension-assets/pkg.logo/g1/logo.svg', favicon: '/extension-assets/pkg.logo/g1/logo.svg' },
+  }, 'part values are read in their normalized form');
+  transport.injectAppearanceFrame({ revision: 4, parts: {} });
+  assert.deepEqual(runtime.getAppearance(), { revision: 4, parts: {} }, 'an empty snapshot means host defaults');
   assert.equal(notifications, 3);
+});
+
+test('the host appearance snapshot applies its colors part', () => {
+  const { transport, runtime } = setup();
+  const colors = (accent) => ({ package_id: 'pkg.theme', value: { accent } });
+  transport.injectAppearanceFrame({ revision: 1, parts: { colors: colors('#2f6fae') } });
+  assert.deepEqual(runtime.getAppearance(), {
+    revision: 1,
+    parts: { colors: { packageId: 'pkg.theme', value: { accent: '#2f6fae' } } },
+  });
+
+  // A part this client does not render yet must not hide the colors sent with it.
+  transport.injectAppearanceFrame({
+    revision: 2,
+    parts: { border: { package_id: 'pkg.brand', value: {} }, colors: colors('#b45309') },
+  });
+  assert.deepEqual(runtime.getAppearance(), {
+    revision: 2,
+    parts: { colors: { packageId: 'pkg.theme', value: { accent: '#b45309' } } },
+  });
+
+  // Malformed color values are ignored as a whole and keep the accepted frame.
+  for (const payload of [
+    { revision: 3, parts: { colors: { package_id: 'pkg.theme', value: { accent: 'red' } } } },
+    { revision: 3, parts: { colors: { package_id: '', value: { accent: '#2f6fae' } } } },
+    { revision: 3, parts: 'nope' },
+  ]) transport.injectAppearanceFrame(payload);
+  assert.equal(runtime.getAppearance().revision, 2);
+
+  // A snapshot without colors means the host defaults apply.
+  transport.injectAppearanceFrame({ revision: 3, parts: {} });
+  assert.deepEqual(runtime.getAppearance(), { revision: 3, parts: {} });
+  runtime.dispose();
+});
+
+test('held snapshots wait for every hold and then show only the latest one', () => {
+  const { transport, runtime } = setup();
+  const seen = [];
+  runtime.subscribeAppearance(() => seen.push(runtime.getAppearance()?.revision ?? null));
+  const first = runtime.holdAppearance();
+  const second = runtime.holdAppearance();
+  transport.injectAppearanceFrame(colorsSnapshot(1, '#b45309'));
+  transport.injectAppearanceFrame(colorsSnapshot(2, '#2f6fae'));
+  assert.equal(runtime.getAppearance(), null, 'nothing shows while held');
+  first();
+  first();
+  assert.equal(runtime.getAppearance(), null, 'a release counts once');
+  second();
+  assert.equal(runtime.getAppearance().revision, 2);
+  assert.deepEqual(seen, [2], 'the intermediate snapshot never showed');
+  transport.injectAppearanceFrame(colorsSnapshot(3, '#0d8f72'));
+  assert.equal(runtime.getAppearance().revision, 3, 'without holds snapshots show at once');
+  runtime.dispose();
+});
+
+test('a ready start hook runs before the notification and settling follows it', async () => {
+  const { transport, runtime } = setup({ autoAccept: false });
+  const events = [];
+  const handle = runtime.mountSlot('sess-1', DEMO_SLOT, {
+    onReadyStart: () => events.push(`start:${transport.dispatches.length}`),
+    onReadySettled: (receipt) => events.push(`settled:${receipt?.status ?? null}`),
+  });
+  const ready = handle.notifyReady();
+  assert.deepEqual(events, ['start:0']);
+  transport.resolveNextDispatch({ accepted: true, status: 'ready' });
+  await ready;
+  assert.deepEqual(events, ['start:0', 'settled:ready']);
+  handle.release();
+  runtime.dispose();
 });
 
 test('appearance survives a reconnect only when a provider re-applies it', async () => {
   const { transport, runtime } = setup();
   const handle = runtime.mountSlot('sess-1', DEMO_SLOT);
   await handle.notifyReady();
-  transport.injectAppearanceFrame(appearanceFrame(5, { surface: 'translucent' }));
+  transport.injectAppearanceFrame({ revision: 5, parts: { colors: { package_id: 'pkg.theme', value: { surface: 'translucent' } } } });
 
   transport.setConnectionState('disconnected');
   assert.equal(runtime.getAppearance().revision, 5, 'kept while disconnected');
-  transport.injectAppearanceFrame(appearanceFrame(9, null));
+  transport.injectAppearanceFrame({ revision: 9, parts: {} });
   assert.equal(runtime.getAppearance().revision, 5, 'frames are not accepted while disconnected');
   transport.setConnectionState('connected');
   // Revisions restart with the new connection.
-  transport.injectAppearanceFrame(appearanceFrame(1, { accent: '#b45309' }));
+  transport.injectAppearanceFrame(colorsSnapshot(1, '#b45309'));
   await flush();
-  assert.deepEqual(runtime.getAppearance().appearance, { accent: '#b45309' });
+  assert.deepEqual(runtime.getAppearance().parts.colors.value, { accent: '#b45309' });
 
   transport.setConnectionState('disconnected');
   transport.setConnectionState('connected');
   await flush();
   assert.equal(runtime.getAppearance(), null, 'no provider re-applied after the reconnect readies settled');
   handle.release();
+  runtime.dispose();
+});
+
+test('webClientTransport dedupe and runtime filtering refresh both application and session slots', async () => {
+  const listeners = new Map();
+  const requests = [];
+  const fakeClient = {
+    on(eventName, handler) {
+      let set = listeners.get(eventName);
+      if (!set) {
+        set = new Set();
+        listeners.set(eventName, set);
+      }
+      set.add(handler);
+      return () => set.delete(handler);
+    },
+    onStateChange() {
+      return () => undefined;
+    },
+    getState() {
+      return 'ready';
+    },
+    async request(method, params) {
+      requests.push({ method, params });
+      return { accepted: true, status: 'handled' };
+    },
+    emit(eventName, payload) {
+      for (const handler of listeners.get(eventName) ?? []) {
+        handler({ payload });
+      }
+    },
+  };
+  const appSlotRule = { id: 'application.menu', display: 'list', scope: 'application' };
+  const catalog = {
+    getSlot: (slotId) => (slotId === appSlotRule.id ? appSlotRule : demoCatalog.getSlot(slotId)),
+    getComponent: (name) => demoCatalog.getComponent(name),
+  };
+  const transport = createWebClientTransport(fakeClient);
+  const runtime = createWebUIRuntime({ transport, catalog });
+  runtime.start();
+
+  const appHandle = runtime.mountSlot('', appSlotRule.id, { scope: 'application' });
+  const sessionHandle = runtime.mountSlot('sess-1', DEMO_SLOT_SINGLE);
+  await appHandle.notifyReady();
+  await sessionHandle.notifyReady();
+  requests.length = 0;
+
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: '' });
+  fakeClient.emit('extensions.v2.installed', { package_ids: ['pkg.probe-slot'], session_id: 'sess-1' });
+  await flush();
+
+  assert.deepEqual(
+    requests.map((r) => [r.params.event, r.params.session_id ?? '', r.params.target.slot_id, r.params.target.package_id]),
+    [
+      ['ui.ready', '', appSlotRule.id, 'pkg.probe-slot'],
+      ['ui.ready', 'sess-1', DEMO_SLOT_SINGLE, 'pkg.probe-slot'],
+    ],
+  );
+  appHandle.release();
+  sessionHandle.release();
+  runtime.dispose();
+});
+
+test('refreshPackage dispatches targeted ui.ready only for matching session and slot owners', async () => {
+  const { transport, runtime } = setup();
+  const s1a = runtime.mountSlot('sess-1', DEMO_SLOT);
+  const s1b = runtime.mountSlot('sess-1', DEMO_SLOT);
+  const s2 = runtime.mountSlot('sess-2', DEMO_SLOT);
+  const optOut = runtime.mountSlot('sess-1', DEMO_SLOT_SINGLE, { notifyReady: false });
+  await s1a.notifyReady();
+  await s2.notifyReady();
+  const before = transport.dispatches.length;
+
+  await runtime.refreshPackage('sess-1', DEMO_SLOT, 'pkg.files');
+  const sent = transport.dispatches.slice(before);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0], {
+    event: 'ui.ready',
+    target: {
+      sessionId: 'sess-1',
+      slotId: DEMO_SLOT,
+      packageId: 'pkg.files',
+      instanceKey: '',
+    },
+    payload: {},
+  });
+
+  await runtime.refreshPackage('sess-1', DEMO_SLOT_SINGLE, 'pkg.files');
+  assert.equal(transport.dispatches.length, before + 1, 'notifyReady: false owners stay silent');
+
+  s1a.release();
+  s1b.release();
+  s2.release();
+  optOut.release();
   runtime.dispose();
 });

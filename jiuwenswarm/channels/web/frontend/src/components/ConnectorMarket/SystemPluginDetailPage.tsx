@@ -9,17 +9,22 @@ import { DefinitionFilePreview, findDefaultDefinitionFile } from '../AgentManage
 import type { AgentFileContent, DefinitionFileEntry, RequestStatus } from '../../features/agentManagement';
 import { systemPluginApi } from '../../services/extensionsV2Api';
 import { useSystemPluginStore } from '../../stores/systemPluginStore';
+import { toast } from '../ui/Toast/toastStore';
 import { localizedText } from '../../types/localized';
+import type { SystemPluginMember, SystemPluginVersionState } from '../../types/systemPlugin';
 import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { SystemPluginSwitch } from './SystemPluginSwitch';
 import { hasOtherEnabledSystemPlugin } from './systemPluginConflict';
+import { systemPluginFailureText } from './systemPluginErrors';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import './ConnectorMarket.css';
 
 const README_DIALOG_TITLE_ID = 'system-plugin-readme-dialog-title';
 const PREVIEW_DIALOG_TITLE_ID = 'system-plugin-preview-dialog-title';
+const MEMBER_DIALOG_TITLE_ID = 'system-plugin-member-dialog-title';
+const UNINSTALL_FALLBACK_TITLE_ID = 'system-plugin-uninstall-fallback-title';
 
 interface SystemPluginDetailPageProps {
   id: string;
@@ -37,7 +42,11 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const { t, i18n } = useTranslation();
   const detail = useSystemPluginStore((s) => s.detailCache[id]);
   const packageId = detail?.packageId || id;
+  // Installed packages are addressed by package id; Hub cards open by asset id,
+  // whose version files may not exist. Prefer the local copy once it is installed.
+  const fileSourceId = detail?.installed && detail.packageId ? detail.packageId : id;
   const busy = useSystemPluginStore((s) => !!s.busyIds[id] || !!s.busyIds[packageId]);
+  const installingIds = useSystemPluginStore((s) => s.installingIds);
   const loadDetail = useSystemPluginStore((s) => s.loadDetail);
   const install = useSystemPluginStore((s) => s.install);
   const uninstall = useSystemPluginStore((s) => s.uninstall);
@@ -46,6 +55,8 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const [loading, setLoading] = useState(!detail);
   const [failed, setFailed] = useState(false);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [uninstallFallback, setUninstallFallback] = useState<string | null>(null);
+  const [fallbackVersion, setFallbackVersion] = useState('');
   const [pendingVersion, setPendingVersion] = useState<string | null>(null);
   const [pendingInstallVersion, setPendingInstallVersion] = useState<string | null>(null);
   const [installCheckPending, setInstallCheckPending] = useState(false);
@@ -61,7 +72,10 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const [previewOpen, setPreviewOpen] = useState(false);
   const [readmeOpen, setReadmeOpen] = useState(false);
   const [readmeClipped, setReadmeClipped] = useState(false);
+  const [memberTarget, setMemberTarget] = useState<SystemPluginMember | null>(null);
+  const memberDetail = useSystemPluginStore((s) => (memberTarget ? s.detailCache[memberTarget.packageId] : undefined));
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
+  const [versionStates, setVersionStates] = useState<SystemPluginVersionState[]>([]);
   const [versionLoading, setVersionLoading] = useState(false);
   const readmeRef = useRef<HTMLDivElement>(null);
   const versionRef = useRef<string | undefined>(undefined);
@@ -75,7 +89,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       setFileStatus('loading');
       setFileError(null);
       try {
-        const content = await systemPluginApi.file(id, path, versionRef.current);
+        const content = await systemPluginApi.file(fileSourceId, path, versionRef.current);
         if (revision !== fileRevisionRef.current) return;
         setFileContent(content);
         setFileStatus('success');
@@ -86,7 +100,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         setFileStatus('error');
       }
     },
-    [id],
+    [fileSourceId],
   );
 
   const requestFiles = useCallback(async () => {
@@ -94,7 +108,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     setFilesStatus('loading');
     setFilesError(null);
     try {
-      const tree = await systemPluginApi.files(id, versionRef.current);
+      const tree = await systemPluginApi.files(fileSourceId, versionRef.current);
       if (revision !== filesRevisionRef.current) return;
       setFiles(tree);
       setFilesStatus('success');
@@ -105,7 +119,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       setFilesError(messageOf(error));
       setFilesStatus('error');
     }
-  }, [id, selectFile]);
+  }, [fileSourceId, selectFile]);
 
   const requestDetail = () => {
     setLoading(true);
@@ -160,6 +174,34 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
     setReadmeClipped(node.scrollHeight > node.clientHeight + 1);
   }, [id, detail?.readme, i18n.language, readmeOpen]);
 
+  useEffect(() => {
+    if (!detail) {
+      setVersionStates([]);
+      return;
+    }
+    const reported = detail.versionStates ?? [];
+    // Hub 卡片以 asset id 打开，返回的是 Hub 投影，不带本地副本的加载状态；
+    // 已安装时按 package id 补读一次，让版本切换和卸载的判定与「我的扩展」一致。
+    if (
+      reported.length > 0
+      || !detail.installed
+      || !detail.packageId
+      || detail.packageId === detail.id
+    ) {
+      setVersionStates(reported);
+      return;
+    }
+    let cancelled = false;
+    void systemPluginApi.show(detail.packageId)
+      .then((installed) => {
+        if (!cancelled) setVersionStates(installed?.versionStates ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setVersionStates([]);
+      });
+    return () => { cancelled = true; };
+  }, [detail]);
+
   if (!detail) {
     return (
       <div className={`flex min-h-0 flex-1 flex-col${loading ? ' detail-loading-shell' : ''}`} data-testid="connector-market-system-plugin-detail-state">
@@ -192,20 +234,31 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const description = localizedText(detail.displayDescription, i18n.language);
   const details = localizedText(detail.details, i18n.language);
   const readme = localizedText(detail.readme, i18n.language);
-  const status = !detail.installed
-    ? t('connectorMarket.systemPlugin.statusAvailable')
-    : !detail.enabled
-      ? t('connectorMarket.systemPlugin.statusDisabled')
-      : detail.active
-        ? t('connectorMarket.systemPlugin.statusActive')
-        : t('connectorMarket.systemPlugin.statusInstalled');
+  const isBundle = detail.kind === 'bundle';
+  const status = isBundle
+    ? t(`connectorMarket.systemPlugin.overall.${detail.overallStatus ?? 'not-installed'}`)
+    : !detail.installed
+      ? t('connectorMarket.systemPlugin.statusAvailable')
+      : !detail.enabled
+        ? t('connectorMarket.systemPlugin.statusDisabled')
+        : detail.active
+          ? t('connectorMarket.systemPlugin.statusActive')
+          : t('connectorMarket.systemPlugin.statusInstalled');
   const source = detail.source === 'hub'
     ? t('connectorMarket.systemPlugin.sourceHub')
     : detail.source === 'local'
       ? t('connectorMarket.systemPlugin.sourceLocal')
       : '';
   const busyBlocked = busy || loading || versionLoading || installCheckPending;
+  // 与 agent 插件详情页一致：安装（含冲突预检）期间按钮显示“安装中…”。
+  const installing = installCheckPending || !!installingIds[packageId] || !!installingIds[id];
   const versions = detail.versions ?? [];
+  // 加载失败的版本留在存储里以便重装，但不能再次切换到它。
+  const failedVersions = new Set(
+    versionStates
+      .filter((state) => state.status === 'failed')
+      .map((state) => state.version),
+  );
   const installedVersion = detail.installedVersion || (detail.installed ? detail.version : '');
   const initialVersion = installedVersion && versions.includes(installedVersion)
     ? installedVersion
@@ -213,13 +266,38 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   const currentVersion = selectedVersion && versions.includes(selectedVersion)
     ? selectedVersion
     : initialVersion;
-  const uninstallTarget = installedVersion || currentVersion;
+  const uninstallTarget = isBundle ? currentVersion : (installedVersion || currentVersion);
+  // 当前真实生效的版本；切换版本时旧副本会被禁用，卸载生效版本前需要让用户决定是否继续启用其他版本。
+  const activeVersion = versionStates.find((state) => state.status === 'active')?.version
+    || (detail.active ? installedVersion : '');
+  const fallbackVersions = [...versions]
+    .reverse()
+    .filter((version) => version !== uninstallTarget
+      && versionStates.some((state) => state.version === version && state.status !== 'failed'));
+  // 已安装但没有生效实例（被禁用，或切换版本后剩余的 standby 副本）时标记未生效。
+  // 开关状态只认后端返回的 enabled，列表页与详情页共用同一判定。
+  const notEffective = detail.installed && !detail.active && !detail.enabled;
+  const effectiveEnabled = detail.enabled;
+  // 卸载弹窗按钮取决于本地实际安装的版本数：Hub 上架多个版本但工作区只装一个时仍走单版本确认。
+  const installedVersionCount = versionStates.length > 0
+    ? new Set(versionStates.map((state) => state.version)).size
+    : versions.length;
+  const multiVersion = installedVersionCount > 1;
   const versionOptions = [...versions]
     .reverse()
-    .map((version) => ({ value: version, label: version }));
+    .map((version) => ({
+      value: version,
+      label: version,
+      ...(failedVersions.has(version)
+        ? { disabled: true, disabledReason: t('connectorMarket.systemPlugin.versionUnavailable') }
+        : {}),
+    }));
+
+  const failureText = (failure: { error?: string; code?: string }) =>
+    systemPluginFailureText(failure.code, failure.error, t);
 
   async function runAction(
-    action: () => Promise<{ ok: boolean; error?: string }>,
+    action: () => Promise<{ ok: boolean; error?: string; code?: string }>,
     onDone?: () => void,
   ): Promise<boolean> {
     setActionError(null);
@@ -228,7 +306,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
       onDone?.();
       return true;
     }
-    setActionError(result.error ?? t('connectorMarket.common.loadFailed'));
+    setActionError(failureText(result));
     return false;
   }
 
@@ -260,23 +338,52 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
 
   async function handleReload() {
     await runAction(async () => {
-      const result = await reload(packageId);
+      const result = await reload(packageId, isBundle ? currentVersion : undefined);
       if (result.ok) await loadDetail(id, currentVersion);
       return result;
     });
   }
 
-  async function handleUninstall(version?: string) {
+  function requestVersionUninstall(version: string) {
     setConfirmUninstall(false);
-    const ok = await runAction(() => uninstall(packageId, version));
-    if (!ok) return;
-    if (!version) {
-      onDeleted?.();
+    setActionError(null);
+    // 卸载的是当前生效版本且还有别的已安装版本：让用户决定卸载后由哪个版本继续生效。
+    // 组合包卸载同样不会自动启用其余版本，沿用同一交互。
+    if (version === activeVersion && fallbackVersions.length > 0) {
+      setFallbackVersion(fallbackVersions[0]);
+      setUninstallFallback(version);
       return;
+    }
+    void handleUninstall(version);
+  }
+
+  async function handleUninstall(version?: string, fallback?: string) {
+    setConfirmUninstall(false);
+    setUninstallFallback(null);
+    setActionError(null);
+    if (fallback && version) {
+      // 先切换用户选择的版本；切换失败时保持现状，不卸载当前生效版本。
+      const switched = await install(id, fallback, { reportError: false });
+      if (!switched.ok) {
+        setActionError(failureText(switched));
+        return;
+      }
+    }
+    const result = await uninstall(packageId, version, id);
+    if (!result.ok) {
+      setActionError(failureText(result));
+      return;
+    }
+    if (result.detail === 'removed') {
+      (onDeleted ?? onBack)();
+      return;
+    }
+    if (result.detail === 'unavailable') {
+      setFailed(true);
+      setTab('content');
     }
     setSelectedVersion(null);
     resetPanes();
-    if (!(await loadDetail(id))) onDeleted?.();
   }
 
   async function handleVersionChange(version: string) {
@@ -292,7 +399,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   }
 
   function handleVersionSelect(version: string) {
-    if (!version || version === currentVersion) return;
+    if (!version || version === currentVersion || failedVersions.has(version)) return;
     if (detail.installed && installedVersion && version !== installedVersion) {
       setPendingVersion(version);
       return;
@@ -303,23 +410,50 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
   async function handleSwitchVersion() {
     const version = pendingVersion;
     if (!version) return;
-    const previous = versionRef.current || currentVersion;
+    const previous = installedVersion || versionRef.current || currentVersion;
     setPendingVersion(null);
     setSelectedVersion(version);
     versionRef.current = version;
     resetPanes();
-    if (await handleInstall(version)) return;
+    setActionError(null);
+    // 失败由下面的专用提示统一说明，不再让全局错误 Toast 重复弹一次。
+    const result = await install(id, version, { reportError: false });
+    if (result.ok) {
+      await loadDetail(id, version);
+      return;
+    }
+    // 切换失败时后端仍停留在原版本：回到原版本内容并用提示说明失败原因。
     setSelectedVersion(previous);
     versionRef.current = previous;
     await loadDetail(id, previous);
+    toast.open({
+      id: 'system-plugin-version-switch-failed',
+      content: t('connectorMarket.systemPlugin.versionLoadFailed', {
+        version,
+        previous,
+        error: failureText(result),
+      }),
+      variant: 'error',
+      duration: 6,
+      testId: 'connector-market-system-plugin-version-toast',
+    });
   }
 
   async function handleEnabledChange(enable: boolean) {
     await runAction(async () => {
-      const result = await setEnabled(packageId, enable);
+      // 详情页的开关跟随当前查看的版本：多版本下不指定版本会命中“最新安装版本”，
+      // 出现切到老版本后开关却操作新版本的问题。
+      const result = await setEnabled(packageId, enable, isBundle ? currentVersion : undefined);
       if (result.ok) await loadDetail(id, currentVersion);
       return result;
     });
+  }
+
+  function openMember(member: SystemPluginMember) {
+    setMemberTarget(member);
+    if (!useSystemPluginStore.getState().detailCache[member.packageId]) {
+      void loadDetail(member.packageId);
+    }
   }
 
   return (
@@ -364,15 +498,27 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                 <button
                   type="button"
                   className="detail-action detail-action--install"
-                  disabled={busyBlocked}
+                  disabled={busyBlocked || installing}
+                  aria-busy={installing || undefined}
                   onClick={() => { void requestInstall(); }}
+                  data-testid="connector-market-system-plugin-detail-install"
                 >
-                  {t('connectorMarket.systemPlugin.install')}
+                  {installing
+                    ? t('connectorMarket.card.installing')
+                    : t('connectorMarket.systemPlugin.install')}
                 </button>
               )}
-              {installedVersion && (
+              {installedVersion && !notEffective && (
                 <span className="detail-action detail-action--installed" data-testid="connector-market-system-plugin-detail-installed">
                   {t('connectorMarket.systemPlugin.installedVersion', { version: installedVersion })}
+                </span>
+              )}
+              {notEffective && (
+                <span
+                  className="inline-flex h-7 items-center rounded-full px-3 text-[12px] font-medium text-warn"
+                  data-testid="connector-market-system-plugin-detail-not-effective"
+                >
+                  {t('connectorMarket.systemPlugin.statusNotEffective')}
                 </span>
               )}
               {detail.installed && (
@@ -392,6 +538,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                   className="detail-action"
                   disabled={busyBlocked}
                   onClick={() => setConfirmUninstall(true)}
+                  data-testid="connector-market-system-plugin-detail-uninstall"
                 >
                   <UninstallIcon aria-hidden="true" />
                   {t('connectorMarket.systemPlugin.uninstall')}
@@ -412,11 +559,11 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
               {detail.installed && (
                 <span
                   data-testid="connector-market-system-plugin-detail-enabled"
-                  title={t(detail.enabled ? 'connectorMarket.systemPlugin.disable' : 'connectorMarket.systemPlugin.enable')}
+                  title={t(effectiveEnabled ? 'connectorMarket.systemPlugin.disable' : 'connectorMarket.systemPlugin.enable')}
                 >
                   <SystemPluginSwitch
                     packageId={packageId}
-                    checked={detail.enabled}
+                    checked={effectiveEnabled}
                     disabled={busyBlocked}
                     onChange={handleEnabledChange}
                   />
@@ -505,6 +652,56 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           </DetailSection>
         )}
 
+        {isBundle && (
+          <DetailSection
+            testId="connector-market-system-plugin-detail-system-plugins"
+            titleTestId="connector-market-system-plugin-detail-system-plugins-title"
+            title={t('connectorMarket.systemPlugin.systemPlugins')}
+          >
+            {!detail.installed && (
+              <p
+                className="mb-3 text-[13px] text-text-muted"
+                data-testid="connector-market-system-plugin-detail-system-plugins-hint"
+              >
+                {t('connectorMarket.systemPlugin.systemPluginsHint')}
+              </p>
+            )}
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {(detail.systemPlugins ?? []).map((member) => {
+                const memberName = localizedText(member.displayName, i18n.language) || member.packageId;
+                const clickable = detail.installed && Boolean(member.installedVersion);
+                const memberStatusLabel =
+                  member.status === 'standby'
+                    ? t('connectorMarket.systemPlugin.memberStatusStandby')
+                    : member.status === 'disabled'
+                      ? t('connectorMarket.systemPlugin.memberStatusDisabled')
+                      : member.status === 'pending'
+                        ? t('connectorMarket.systemPlugin.memberStatusPending')
+                        : member.status === 'failed'
+                          ? t('connectorMarket.systemPlugin.memberStatusFailed')
+                          : '';
+                return (
+                  <PageCard
+                    key={member.packageId}
+                    avatar={<IconAvatar icon={<Zap size={21} />} />}
+                    title={memberName}
+                    description={localizedText(member.displayDescription, i18n.language) || '—'}
+                    label={[
+                      member.version ? `v${member.version}` : '',
+                      member.domain ? t('connectorMarket.systemPlugin.memberDomain', { domain: member.domain }) : '',
+                      memberStatusLabel,
+                    ].filter(Boolean)}
+                    interactive={clickable}
+                    disabled={!clickable}
+                    onClick={clickable ? () => openMember(member) : undefined}
+                    testId="connector-market-system-plugin-detail-system-plugin"
+                  />
+                );
+              })}
+            </div>
+          </DetailSection>
+        )}
+
         {detail.events.length > 0 && (
           <DetailSection
             testId="connector-market-system-plugin-detail-events"
@@ -563,7 +760,18 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
         </div>
       </div>
 
-      {confirmUninstall && (
+      {confirmUninstall && (!multiVersion && uninstallTarget ? (
+        <ConfirmDialog
+          title={t('connectorMarket.systemPlugin.uninstall')}
+          message={t('connectorMarket.systemPlugin.uninstallSingleConfirm', {
+            name: title,
+            version: uninstallTarget,
+          })}
+          confirmLabel={t('connectorMarket.systemPlugin.uninstall')}
+          onCancel={() => setConfirmUninstall(false)}
+          onConfirm={() => { void handleUninstall(uninstallTarget); }}
+        />
+      ) : (
         <ConfirmDialog
           title={t('connectorMarket.systemPlugin.uninstall')}
           message={t('connectorMarket.systemPlugin.uninstallConfirm', {
@@ -574,10 +782,91 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           secondaryLabel={t('connectorMarket.systemPlugin.uninstallVersion', {
             version: uninstallTarget,
           })}
-          onSecondary={() => { void handleUninstall(uninstallTarget); }}
+          onSecondary={() => requestVersionUninstall(uninstallTarget)}
           onCancel={() => setConfirmUninstall(false)}
           onConfirm={() => { void handleUninstall(); }}
         />
+      ))}
+
+      {uninstallFallback && (
+        <Dialog
+          open
+          titleId={UNINSTALL_FALLBACK_TITLE_ID}
+          className="system-plugin-uninstall-fallback-dialog"
+          onCancel={() => setUninstallFallback(null)}
+          onBackdropClick={() => setUninstallFallback(null)}
+        >
+          <div className="system-plugin-dialog-body flex flex-col">
+            <div className="flex flex-none items-center justify-between gap-4 border-b border-border px-5 py-3">
+              <h2 id={UNINSTALL_FALLBACK_TITLE_ID} className="text-base font-semibold text-text">
+                {t('connectorMarket.systemPlugin.uninstallFallbackTitle')}
+              </h2>
+              <CloseButton
+                onClick={() => setUninstallFallback(null)}
+                ariaLabel={t('common.close')}
+                title={t('common.close')}
+                testId="connector-market-system-plugin-uninstall-fallback-close"
+              />
+            </div>
+            <div className="px-5 py-4">
+              <p className="text-[13px] leading-5 text-text-muted">
+                {t('connectorMarket.systemPlugin.uninstallFallbackMessage', {
+                  version: uninstallFallback,
+                })}
+              </p>
+              <div className="mt-3 flex items-center gap-3">
+                <span className="text-[13px] text-text-muted">
+                  {t('connectorMarket.systemPlugin.uninstallFallbackSelect')}
+                </span>
+                <Select
+                  value={fallbackVersion}
+                  options={fallbackVersions.map((version) => ({ value: version, label: version }))}
+                  onChange={setFallbackVersion}
+                  aria-label={t('connectorMarket.systemPlugin.uninstallFallbackSelect')}
+                  className="h-8 min-w-[120px] text-[13px]"
+                  data-testid="connector-market-system-plugin-uninstall-fallback-select"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setUninstallFallback(null)}
+                className="flex h-8 items-center justify-center rounded-lg border border-border px-3 text-[13px] text-text hover:border-border-hover"
+                data-testid="connector-market-system-plugin-uninstall-fallback-cancel"
+              >
+                {t('connectorMarket.common.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = uninstallFallback;
+                  setUninstallFallback(null);
+                  void handleUninstall(target);
+                }}
+                className="flex h-8 items-center justify-center rounded-lg border border-border px-3 text-[13px] text-danger hover:border-danger/60"
+                data-testid="connector-market-system-plugin-uninstall-fallback-only"
+              >
+                {t('connectorMarket.systemPlugin.uninstallFallbackNone')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = uninstallFallback;
+                  const next = fallbackVersion;
+                  setUninstallFallback(null);
+                  void handleUninstall(target, next);
+                }}
+                className="flex h-8 items-center justify-center rounded-lg bg-danger px-3 text-[13px] text-white hover:opacity-90"
+                data-testid="connector-market-system-plugin-uninstall-fallback-enable"
+              >
+                {t('connectorMarket.systemPlugin.uninstallFallbackEnable', {
+                  version: fallbackVersion,
+                })}
+              </button>
+            </div>
+          </div>
+        </Dialog>
       )}
 
       {pendingInstallVersion && (
@@ -616,7 +905,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           onCancel={() => setPreviewOpen(false)}
           onBackdropClick={() => setPreviewOpen(false)}
         >
-          <div className="flex max-h-[85vh] flex-col">
+          <div className="system-plugin-dialog-body flex flex-col">
             <div className="flex flex-none items-center justify-between gap-4 border-b border-border px-5 py-3">
               <h2 id={PREVIEW_DIALOG_TITLE_ID} className="text-base font-semibold text-text">
                 {title}
@@ -648,7 +937,7 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
           onCancel={() => setReadmeOpen(false)}
           onBackdropClick={() => setReadmeOpen(false)}
         >
-          <div className="flex max-h-[70vh] flex-col">
+          <div className="system-plugin-dialog-body flex flex-col">
             <div className="flex flex-none items-center justify-between gap-4 border-b border-border px-5 py-3">
               <h2 id={README_DIALOG_TITLE_ID} className="text-base font-semibold text-text">
                 {t('connectorMarket.systemPlugin.howItWorks')}
@@ -666,6 +955,102 @@ export function SystemPluginDetailPage({ id, onBack, onDeleted }: SystemPluginDe
                 className="chat-text chat-markdown"
                 testId="connector-market-system-plugin-detail-readme-full"
               />
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {memberTarget && (
+        <Dialog
+          open
+          titleId={MEMBER_DIALOG_TITLE_ID}
+          className="system-plugin-readme-dialog"
+          onCancel={() => setMemberTarget(null)}
+          onBackdropClick={() => setMemberTarget(null)}
+        >
+          <div className="system-plugin-dialog-body flex flex-col" data-testid="connector-market-system-plugin-member-dialog">
+            <div className="flex flex-none items-start justify-between gap-4 border-b border-border px-5 py-3">
+              <div className="min-w-0">
+                <h2 id={MEMBER_DIALOG_TITLE_ID} className="truncate text-base font-semibold text-text">
+                  {localizedText(memberTarget.displayName, i18n.language) || memberTarget.packageId}
+                </h2>
+                <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-text-muted">
+                  {memberTarget.version && <span>v{memberTarget.version}</span>}
+                  {memberTarget.domain && (
+                    <span data-testid="connector-market-system-plugin-member-dialog-domain">
+                      {t('connectorMarket.systemPlugin.memberDomain', { domain: memberTarget.domain })}
+                    </span>
+                  )}
+                  <span data-testid="connector-market-system-plugin-member-dialog-status">
+                    {t(
+                      memberTarget.status === 'failed'
+                        ? 'connectorMarket.systemPlugin.overall.failed'
+                        : memberTarget.status === 'pending' || (memberTarget.enabled && !memberTarget.active)
+                          ? 'connectorMarket.systemPlugin.overall.partial'
+                          : memberTarget.enabled
+                            ? 'connectorMarket.systemPlugin.statusActive'
+                            : 'connectorMarket.systemPlugin.statusDisabled',
+                    )}
+                  </span>
+                </p>
+              </div>
+              <CloseButton
+                onClick={() => setMemberTarget(null)}
+                ariaLabel={t('common.close')}
+                title={t('common.close')}
+                testId="connector-market-system-plugin-member-dialog-close"
+              />
+            </div>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              {memberDetail?.preview && (
+                <img
+                  src={memberDetail.preview}
+                  alt={localizedText(memberTarget.displayName, i18n.language) || memberTarget.packageId}
+                  className="mx-auto block max-h-[240px] max-w-full rounded-lg object-contain"
+                  data-testid="connector-market-system-plugin-member-dialog-preview"
+                />
+              )}
+              <p
+                className="text-[14px] text-text"
+                data-testid="connector-market-system-plugin-member-dialog-description"
+              >
+                {localizedText(memberTarget.displayDescription, i18n.language) || '—'}
+              </p>
+              {memberDetail?.readme && localizedText(memberDetail.readme, i18n.language) && (
+                <div>
+                  <h3 className="mb-2 text-[14px] font-semibold text-text">
+                    {t('connectorMarket.systemPlugin.howItWorks')}
+                  </h3>
+                  <MarkdownRenderer
+                    content={localizedText(memberDetail.readme, i18n.language)}
+                    className="chat-text chat-markdown"
+                    testId="connector-market-system-plugin-member-dialog-readme"
+                  />
+                </div>
+              )}
+              {memberDetail && memberDetail.events.length > 0 && (
+                <div>
+                  <h3 className="mb-2 text-[14px] font-semibold text-text">
+                    {t('connectorMarket.systemPlugin.events')}
+                  </h3>
+                  <ul className="space-y-2">
+                    {memberDetail.events.map((event, index) => (
+                      <li
+                        key={`${event.name}-${index}`}
+                        className="rounded-lg border border-border px-3 py-2"
+                        data-testid="connector-market-system-plugin-member-dialog-event"
+                      >
+                        <p className="text-[13px] font-medium text-text">{event.name}</p>
+                        <p className="text-[12px] text-text-muted">
+                          {localizedText(event.description, i18n.language) || '—'}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {!memberDetail && (
+                <p className="text-[13px] text-text-muted">{t('common.loading')}</p>
+              )}
             </div>
           </div>
         </Dialog>

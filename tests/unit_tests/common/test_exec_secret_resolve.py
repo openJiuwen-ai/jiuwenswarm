@@ -11,6 +11,7 @@ the save round-trip, duplicate-key semantics, and the pending claim.
 from __future__ import annotations
 
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -32,6 +33,43 @@ def _clear_caches():
     resolver._WARN_LAST_AT.clear()
 
 
+@pytest.fixture(autouse=True)
+def _crypto_bridge_consistent(monkeypatch):
+    """Keep the global crypto hook and the gateway ``ExtensionRegistry``
+    singleton consistent (fixes the xdist cross-file ordering flake).
+
+    ``upsert_model_resource`` protects ``api_key`` through the crypto hook.
+    When that hook is the gateway ``_RegistryCryptoBridge`` but the singleton
+    has been reset to ``None`` by another test file in the same pytest-xdist
+    worker (``test_runtime_service.py`` resets it in teardown), ``encrypt``
+    dies with ``RuntimeError: ExtensionRegistry 尚未初始化`` — the CI failure
+    observed across unrelated PRs (openJiuwen#10206/#10326/#10331 UT runs).
+    The guard re-arms only the poisoned combination (hook installed +
+    singleton None): an instance without a crypto extension encrypts
+    pass-through per the bridge contract, identical to the hook-free behavior
+    on a clean run; monkeypatch restores the original singleton afterwards.
+    """
+    from unittest.mock import MagicMock
+    from agent_gateway.extensions import base_crypto
+    from agent_gateway.extensions.registry import ExtensionRegistry
+
+    if base_crypto.get_crypto_provider() is not None and ExtensionRegistry._instance is None:
+        monkeypatch.setattr(
+            ExtensionRegistry, "_instance",
+            # Constructed with the exact keyword signature that
+            # ``create_instance`` uses. ``__init__`` unconditionally starts
+            # ``_crypto_tool = None`` and ``get_crypto_utility_extension()``
+            # returns that attribute directly (no getattr probing), so this
+            # instance provably carries no crypto extension and the bridge
+            # short-circuits to plaintext pass-through.
+            ExtensionRegistry(
+                callback_framework=MagicMock(),
+                config={},
+                logger=MagicMock(),
+            ),
+        )
+
+
 def _register(monkeypatch, pattern: str = "models.*.model_client_config.api_key") -> None:
     monkeypatch.setattr(registry, "_load_patterns", lambda: [p.split(".") for p in [pattern]])
 
@@ -44,6 +82,69 @@ def _echo_command(text: str) -> str:
 
 def _walk_resolved(cfg):
     return cfg["models"]["defaults"][0]["model_client_config"]["api_key"]
+
+
+class TestExecCommandLine:
+    """The Windows command line keeps its backslash paths intact."""
+
+    def test_windows_keeps_backslash_paths(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command(r"C:\tools\op.exe read op://x") == [
+            r"C:\tools\op.exe", "read", "op://x",
+        ]
+
+    def test_windows_quoted_path_with_space(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        command = r'"C:\Program Files\1Password\op.exe" read op://Vault/Item'
+        assert resolver._split_windows_command(command) == [
+            r"C:\Program Files\1Password\op.exe", "read", "op://Vault/Item",
+        ]
+
+    def test_windows_keeps_posix_quotes_working(self, monkeypatch):
+        """Existing command lines use ``shlex.quote``; single quotes must
+        still group a token instead of reaching the executable verbatim."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command("op read 'op://My Vault/x'") == [
+            "op", "read", "op://My Vault/x",
+        ]
+
+    def test_windows_keeps_apostrophe_inside_a_path(self, monkeypatch):
+        """Windows only treats ``"`` as a quote; ``O'Neil`` is a plain name."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        assert resolver._split_windows_command(r"op read C:\Users\O'Neil\key.txt") == [
+            "op", "read", r"C:\Users\O'Neil\key.txt",
+        ]
+
+    def test_windows_rejects_an_unterminated_quote(self, monkeypatch):
+        """The baseline shlex.split raised; a silent argv hides the mistake."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        with pytest.raises(ValueError):
+            resolver._split_windows_command('op read "unclosed')
+        assert resolver._exec_secret_command('exec:op read "unclosed') == (
+            None,
+            "unparsable command (ValueError)",
+        )
+
+    def test_posix_splits_argv_without_a_shell(self, monkeypatch):
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", False)
+        assert resolver._build_exec_command("op read op://Vault/Item") == [
+            "op", "read", "op://Vault/Item",
+        ]
+
+    def test_windows_runs_the_line_subprocess_receives(self, monkeypatch):
+        """A quoted absolute path must reach subprocess unsplit by shlex:
+        rewriting it produced ``spawn failed (FileNotFoundError)``."""
+        monkeypatch.setattr(resolver, "_IS_WINDOWS", True)
+        captured: dict = {}
+
+        def fake_run(args, **kwargs):
+            captured["args"] = args
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="sk-ok", stderr="")
+
+        monkeypatch.setattr(resolver.subprocess, "run", fake_run)
+        command = r'"C:\Program Files\1Password\op.exe" read op://Vault/Item'
+        assert resolver._exec_secret_command("exec:" + command) == ("sk-ok", "")
+        assert captured["args"] == [r"C:\Program Files\1Password\op.exe", "read", "op://Vault/Item"]
 
 
 class TestExecResolution:

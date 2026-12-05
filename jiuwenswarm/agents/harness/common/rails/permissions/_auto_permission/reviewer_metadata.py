@@ -11,6 +11,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.models
 from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction import (
     redact_text,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
     DecisionRoute,
     ToolDecisionFacts,
@@ -34,6 +35,10 @@ _DISPLAY_MESSAGES = {
     "deterministic_allow": (
         "宿主权限规则已确认该操作满足自动执行条件。",
         "Host permission rules verified that this operation meets automatic execution conditions.",
+    ),
+    AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED: (
+        "团队已恢复运行，但先前的用户授权上下文未完整恢复。请确认本次操作。",
+        "The team resumed without its complete prior authorization context. Please confirm this operation.",
     ),
     "execution_provider_contract_unverified": (
         "Host 无法验证当前工具的执行 provider 合同，因此需要人工确认；人工允许不会改变工具的实际执行环境。",
@@ -110,19 +115,13 @@ _MANUAL_HINTS = {
 
 def _configured_reviewer_display_language() -> str:
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
 
-        config = get_config()
-        if isinstance(config, Mapping):
-            return (
-                "en"
-                if str(config.get("preferred_language") or "").strip().lower()
-                == "en"
-                else "zh"
-            )
+        return resolve_preferred_language()
     except Exception:
-        return "zh"
-    return "zh"
+        return "en"
 
 
 def _localized(pair: tuple[str, str], language: str) -> str:
@@ -203,6 +202,7 @@ def _host_display_reason(
     fallback = _text(metadata, "fallback_reason", "reviewer_fallback_reason")
     source = _text(metadata, "decision_source")
     if reason_code in {
+        AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED,
         "execution_provider_contract_unverified", "user_rejected", "manual_allow_once_remember_unavailable",
     }:
         key = reason_code
@@ -296,6 +296,11 @@ def _reviewer_ui_metadata(
             language=language,
         )
     )
+    if facts.action_display is not None:
+        display = facts.action_display
+        merged["tool_category"] = display.category
+        merged["risk_level"] = display.risk_tier
+        merged["action_summary"] = _localized(display.summary, language)
     action_summary = _text(
         merged,
         "action_summary",
@@ -374,7 +379,13 @@ def _with_host_owned_manual_review_display(
     if not route.requires_manual:
         return dict(metadata), None
     language = _configured_reviewer_display_language()
-    if route.no_auto_allow_reason == "code_parse_error":
+    display = facts.action_display
+    if (route.no_auto_allow_reason == "facts_source_unverified"
+            and display is not None and display.manual_reason):
+        summary = _text({"reason": _localized(display.manual_reason, language)}, "reason",
+                        max_length=_REVIEWER_UI_TEXT_MAX_LENGTH)
+        summary = sanitize_review_ui_value(summary, facts.workspace_root)
+    elif route.no_auto_allow_reason == "code_parse_error":
         summary = _localized(
             (
                 "代码无法解析，静态读写和导入检查未执行，因此需要人工审批。",

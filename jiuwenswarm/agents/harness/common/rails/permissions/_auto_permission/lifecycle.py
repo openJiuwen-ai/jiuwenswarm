@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ class AutoPermissionLifecycleMixin:
             if workspace_root is not None
             else None
         )
+        self.native_workspace_root = self.workspace_root
         self.platform_trusted_root = (
             Path(platform_trusted_root).resolve(strict=False)
             if platform_trusted_root is not None
@@ -72,6 +74,7 @@ class AutoPermissionLifecycleMixin:
         self.auto_reviewer = auto_reviewer
         self.trusted_search_urls = trusted_search_urls
         self.session_artifact_paths = session_artifact_paths
+        self.artifact_writer: object | None = None
         self.persistent_audit_writer = persistent_audit_writer
         self.browser_runtime_security_profile = browser_runtime_security_profile
 
@@ -91,8 +94,16 @@ class AutoPermissionLifecycleMixin:
                 uninit(agent)
         finally:
             self._owner_agent = None
-            if self.session_artifact_paths is not None:
-                self.session_artifact_paths.clear_pending()
+            self.clear_artifact_writes()
+
+    def clear_artifact_writes(self) -> None:
+        """Retire in-flight writes owned by this rail on teardown."""
+        paths = self.session_artifact_paths
+        if paths is None:
+            return
+        paths.clear_pending(writer=self.artifact_writer)
+        if self.artifact_writer is not None:
+            self.session_artifact_paths = None
 
     def get_tools(self) -> set[str]:
         """Return the base rail tool labels used by OpenJiuwen registration."""
@@ -105,6 +116,17 @@ class AutoPermissionLifecycleMixin:
         """Return the complete policy installed for this runtime epoch."""
 
         return deepcopy(self.permission_config)
+
+    def set_skill_read_roots(self, skill_roots: Any) -> None:
+        """Hand the skill folders the path guard reads without asking to the base rail.
+
+        Smart mode evaluates paths with the base rail's engine, so its path
+        guard needs the same folders as in manual mode.
+        """
+
+        setter = getattr(getattr(self, "base_rail", None), "set_skill_read_roots", None)
+        if callable(setter):
+            setter(skill_roots)
 
     def set_trusted_dirs(self, trusted_dirs: Any) -> None:
         """Keep the platform root while replacing request-scoped trusted dirs."""
@@ -162,7 +184,7 @@ class AutoPermissionLifecycleMixin:
         self.auto_options = auto_options
         self.persistent_audit_writer = persistent_audit_writer
 
-        if self.session_artifact_paths is not None:
+        if self.session_artifact_paths is not None and self.artifact_writer is None:
             self.session_artifact_paths.configure(
                 self.workspace_root,
                 protected_paths=auto_options.get("bounded_write_excluded_paths", ()),

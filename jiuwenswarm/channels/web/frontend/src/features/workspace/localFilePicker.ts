@@ -1,3 +1,6 @@
+import { generateUuidV4 } from '../../utils/uuid';
+import i18n from '../../i18n';
+
 export type LocalFilePick = {
   path: string;
   filename: string;
@@ -272,7 +275,7 @@ export function installDesktopFileDragAccept(): boolean {
         const consumer = desktopLocalFilesConsumer;
         const detail: DesktopLocalFilesEventDetail = {
           source: 'drop', clientX: event.clientX, clientY: event.clientY,
-          dropId: crypto.randomUUID(),
+          dropId: generateUuidV4(),
         };
         // Resolve paths only for Electron. The pywebview bridge delivers its own event.
         void Promise.resolve().then(() => describeDroppedFiles(files)).then((picks) => {
@@ -414,7 +417,7 @@ async function selectLocalFilesViaBackend(
       return {
         ok: false,
         reason: 'unsupported',
-        message: '后端未注册 path.select_files，请重启 jiuwenswarm-start 后再试',
+        message: i18n.t('workspace.selectFilesUnavailable'),
       };
     }
     return {

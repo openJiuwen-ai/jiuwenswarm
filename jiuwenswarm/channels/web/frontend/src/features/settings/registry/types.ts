@@ -5,12 +5,13 @@ export type SettingsModuleId =
   'general' | 'models' | 'agent' | 'browser' | 'channels' | 'personalContext' | 'archivedTasks' | 'security' | 'experimental' | (string & {});
 export type SettingsAccessLevel = 'hidden' | 'readOnly' | 'editable';
 export type SettingsCompositionMode = 'base' | 'extended';
-export type SettingsSource = 'config' | 'browser' | 'locale' | 'multimodal';
+export type SettingsSource = 'config' | 'browser' | 'locale' | 'multimodal' | 'personalContext';
 export type SettingValue = string | number | boolean;
 export type SettingsAccessNode =
   | { kind: 'module'; moduleId: string }
   | { kind: 'section'; moduleId: string; sectionId: string }
   | { kind: 'item'; moduleId: string; sectionId: string; itemId: string };
+export type SettingsSectionAccessNode = Extract<SettingsAccessNode, { kind: 'section' }>;
 export type SettingsAccessContext = { compositionMode: SettingsCompositionMode };
 export type SettingsAccessResult = { level: SettingsAccessLevel; reasonKey?: I18nKey };
 export interface SettingsAccessPolicy {
@@ -67,12 +68,16 @@ export type SettingItemDefinition =
       key: string;
       options: readonly SettingSelectOption[];
       optionsFromSource?: boolean;
+      placeholderKey?: I18nKey;
+      controlSuffix?: ComponentType;
       configure?: ComponentType<{ onClose: () => void }>;
     })
   | (SettingItemBase & {
       component: 'input';
       key: string;
+      errorDisplay?: 'inline';
       inputType?: 'text' | 'password';
+      inputMode?: 'text' | 'numeric';
     })
   | (SettingItemBase & {
       component: 'custom';

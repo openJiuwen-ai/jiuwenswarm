@@ -5,12 +5,13 @@
 
 无论是通过 pip/whl 安装，还是在源码目录里直接运行：
 - 运行本脚本会先询问语言偏好（zh/en），写入 config 的 preferred_language；
-- 同时复制 config.yaml、将 ``.env.template`` 复制为 ``<用户数据根>/infra/config/.env``、agent 模板等到 ``<用户数据根>``；
+- 同时复制 config.yaml、将 ``.env.template`` 复制为 ``<用户数据根>/config/.env``、agent 模板等到 ``<用户数据根>``；
 - 根据语言偏好复制多语言文件（AGENT.md、IDENTITY.md、SOUL.md 等），
   源文件使用 _ZH/_EN 后缀，目标文件不带后缀。
 
 使用方式:
-- jiuwenswarm-init -f: 强制清理，删除整个用户数据根目录后重新初始化
+- jiuwenswarm-init -f: 强制清理，删除整个用户数据根目录后重新初始化（三方
+  agent 状态会从数据目录之外的状态旁路恢复，指向已删除安装的条目自动剔除）
 - jiuwenswarm-init: 保留原有数据，执行迁移合并
 - jiuwenswarm-init --name alice: 创建命名实例 alice
 - jiuwenswarm-init -f --name alice: 强制重建命名实例 alice
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from typing import Optional
 
@@ -67,7 +69,9 @@ def run_init(force: bool = False, name: Optional[str] = None) -> int:
         logging.info(f"[jiuwenswarm-init] Creating instance: {name}")
         logging.info(f"[jiuwenswarm-init] Workspace: {workspace_path}")
     else:
-        workspace_path = get_user_home() / ".jiuwenswarm"
+        # 与运行时 get_user_workspace_dir() 保持一致：优先 JIUWENSWARM_DATA_DIR，
+        # 其次 JIUWENSWARM_HOME/.jiuwenswarm。实例部署依赖这里，不能只看 HOME。
+        workspace_path = get_user_workspace_dir()
         logging.info(f"[jiuwenswarm-init] Initializing default workspace")
         logging.info(f"[jiuwenswarm-init] Workspace: {workspace_path}")
 
@@ -91,12 +95,18 @@ def run_init(force: bool = False, name: Optional[str] = None) -> int:
             logging.info(f"[jiuwenswarm-init] Stop it first with: jiuwenswarm-start --stop {name}")
             return 1
     elif force:
-        # For default instance, use get_default_instance_status which includes port detection
-        status = get_default_instance_status()
-        if status.running:
-            logging.info(f"[jiuwenswarm-init] ERROR: Default instance is running (PID={status.pid or '-'}).")
-            logging.info(f"[jiuwenswarm-init] Stop it first with: jiuwenswarm-start --stop default")
-            return 1
+        # 只有初始化“默认 workspace”时才检查默认实例。部署实例模式会设置
+        # JIUWENSWARM_DATA_DIR 指向另一个目录；此时默认实例正在运行不应阻止
+        # 实例 workspace 的 -f 初始化。
+        data_dir = (os.environ.get("JIUWENSWARM_DATA_DIR") or "").strip()
+        default_workspace = get_user_home() / ".jiuwenswarm"
+        is_default_target = not data_dir or workspace_path.resolve() == default_workspace.resolve()
+        if is_default_target:
+            status = get_default_instance_status()
+            if status.running:
+                logging.info(f"[jiuwenswarm-init] ERROR: Default instance is running (PID={status.pid or '-'}).")
+                logging.info(f"[jiuwenswarm-init] Stop it first with: jiuwenswarm-start --stop default")
+                return 1
 
     # 4. Call init_user_workspace with workspace path
     #    (deletion and confirmation handled by init_user_workspace)

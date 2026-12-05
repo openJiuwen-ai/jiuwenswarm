@@ -14,7 +14,7 @@ import types
 import zipfile
 from pathlib import Path
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -365,7 +365,7 @@ class TestPrepareWorkspaceAndMarketplace:
         workspace_root = tmp_path / ".jiuwenswarm"
         (workspace_root / "config").mkdir(parents=True)
         (workspace_root / "config" / "config.yaml").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(utils, "_workspace_base_dir", workspace_root)
+        monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", workspace_root)
 
         def _fail() -> None:
             raise AssertionError("AgentServer startup must not initialize equipment workspace")
@@ -1076,6 +1076,105 @@ class TestAgentGroupLifecycle:
         assert after["source"] == "builtin"
         assert after["installed"] is False
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("offline_install", [False, True], ids=["online", "offline"])
+    async def test_reinstalled_group_recalls_previous_team_memory(
+        self, extension_workspace, tmp_path, monkeypatch, offline_install, caplog,
+    ):
+        from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder, team_memory_members
+        from jiuwenswarm.agents.swarm.context import SwarmBuildContext
+        from jiuwenswarm.common.team_memory_binding import team_memory_key
+        from jiuwenswarm.server.runtime import managed_memory_http as managed
+        from jiuwenswarm.server.runtime.organization_packages import uninstall_organization_agent_group
+
+        if not team_memory_members.supports_team_memory_membership():
+            pytest.skip("Requires JiuwenMemory collective membership support")
+        from jiuwen_memory.api import Dimension
+        from jiuwen_memory.common.llm.llm_impl.echo_llm import EchoLLM
+
+        group = "review"
+        source = _seed_valid_agent_group(tmp_path / "shelf/agent/workspace", group, under="resources")
+        monkeypatch.setattr(catalog, "get_equipment_resources_agent_groups_dir", lambda: source.parent)
+        config = {"memory": {"builtin": {"provider": "jiuwen"}}}
+        options = {"sdk": {"embedder": {"default": "hashing"}, "globals": {"embedder_dim": 64},
+                           "llm": {"default": "echo"}, "extractor": {"default": "keyword"}}}
+        fact = "Code review requires one approval before merge."
+
+        def chat(_model, messages, **_kwargs):
+            if len(messages) == 2 and "source_segments" in messages[1].content:
+                return json.dumps([{"source_id": "tool", "evidence": fact, "content": fact,
+                                    "kind": "experience", "destination": "team"}])
+            return messages[-1].content
+
+        monkeypatch.setattr(EchoLLM, "chat", chat)
+        manager = managed.ManagedMemoryHttp()
+        monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+        monkeypatch.setattr(managed, "managed_memory_http", manager)
+        monkeypatch.setattr(managed, "get_agent_root_dir", lambda: tmp_path)
+        monkeypatch.setattr(managed, "bundled_memory_http_config", lambda: (config, options))
+        monkeypatch.setattr(jiuwen_rail_builder, "load_memory_config", lambda: config)
+        team = team_memory_key("local", "", "developer", group)
+        dimension = Dimension("local", "", "team", team)
+        admin = team_memory_members._admin_context("local")
+
+        def active_agents():
+            return {row.scope.agent for row in manager.call_collective_management(
+                "list_collective_members", dimension, status="active", security=admin,
+            )}
+
+        def new_session():
+            return SwarmBuildContext(config=config, mode="team.code.normal", memory_group=group,
+                                     memory_team=team, memory_project="project", memory_experts=("leader", "reviewer"))
+
+        async def leader_tool(name, args):
+            connection = {"mode": "http", **manager.connection_options()}
+            rail = jiuwen_rail_builder.build_jiuwen_memory_rail(
+                {"memory": {"builtin": {"jiuwen": connection}}}, scene="team", project="project",
+                team_binding={"team": team}, collective_agent="review:leader",
+            )
+            try:
+                await rail._provider.initialize(**rail._identity)
+                return json.loads(await rail._provider.handle_tool_call(name, args))
+            finally:
+                await rail._provider.shutdown()
+
+        catalog.install_agent_group({"id": group})
+        manager.start(config, options)
+        try:
+            ctx = new_session()
+            assert await team_memory_members.prepare_team_memory(ctx)
+            written = await leader_tool("team_memory_write", {"content": fact})
+            assert written == {"success": True}, written
+            # A contributor from the old runtime is absent from the reinstalled package.
+            await ctx.extras["team.on_explicit_member_change"]("old", {"group": group, "name": "old"}, True)
+            assert "review:old" in active_agents()
+            await uninstall_organization_agent_group({"id": group})
+            assert not active_agents()
+            if not offline_install:
+                with monkeypatch.context() as patch:
+                    patch.setattr(team_memory_members, "apply_membership_change", Mock(side_effect=RuntimeError))
+                    catalog.install_agent_group({"id": group})
+                assert "group review is queued for retry" in caplog.text
+                assert not active_agents()
+        finally:
+            manager.stop()
+
+        if offline_install:
+            catalog.install_agent_group({"id": group})
+        manager.start(config, options)
+        try:
+            ctx = new_session()
+            assert await team_memory_members.prepare_team_memory(ctx)
+            assert active_agents() == {"main_agent", "review:leader", "review:reviewer"}
+            result = await leader_tool("team_memory_search", {"query": "code review", "target": "team"})
+            assert any(fact in hit["content"] for hit in result["hits"]), result
+            await ctx.extras["team.on_explicit_member_change"]("reviewer", {"group": group, "name": "reviewer"}, False)
+            catalog.install_agent_group({"id": group})
+            assert await team_memory_members.prepare_team_memory(new_session())
+            assert "review:reviewer" not in active_agents()
+        finally:
+            manager.stop()
+
     def test_builtin_shelf_groups_install_once_on_startup(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -1101,7 +1200,7 @@ class TestAgentGroupLifecycle:
             / "designer"
         )
         assert installed_copy.is_dir()
-        assert catalog.resolve_agent_group_dir("designer") == installed_copy.resolve()
+        assert catalog.resolve_agent_group_dir("designer").samefile(installed_copy)
         assert catalog.show_agent_group("designer")["installed"] is True
 
         # Second start: already seeded, user edits preserved, nothing re-copied.
@@ -1126,6 +1225,9 @@ class TestAgentGroupLifecycle:
             lambda: resource_package.parent,
         )
 
+        from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+        monkeypatch.setattr(managed_memory_http, "restore_group_members", Mock(side_effect=ValueError))
         assert catalog.ensure_builtin_agent_groups_installed() == ["designer"]
         installed_copy = (
             extension_workspace.parent.parent
@@ -1644,6 +1746,25 @@ def _write_src_zip(root: Path, kind: str, package_id: str) -> Path:
     return zip_path
 
 
+def _write_plugin_zip_with_mcps(
+    root: Path, package_id: str, mcps: list
+) -> Path:
+    manifest = {"package_type": "plugin", "id": package_id, "mcps": mcps}
+    zip_path = root / f"{package_id}.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(f"{package_id}/manifest.json", json.dumps(manifest))
+        archive.writestr(f"{package_id}/README.md", "Connector plugin.")
+    return zip_path
+
+
+def _write_plugin_zip_with_connector(
+    root: Path, package_id: str, connector: str
+) -> Path:
+    return _write_plugin_zip_with_mcps(
+        root, package_id, [{"connector": connector}]
+    )
+
+
 @pytest.mark.parametrize("provider_name", ["gemini", "dsh"])
 def test_install_imported_expert_lists_only_supported_providers(
     extension_workspace: Path, tmp_path: Path, provider_name: str
@@ -1665,6 +1786,88 @@ def test_install_imported_expert_lists_only_supported_providers(
         f"runtime.provider_name must be one of: claudecode, codex; got {provider_name!r}"
     )
     assert marketplace_entries(AGENT_TEMPLATES)[0]["installed"] is False
+
+
+class TestBuiltinMemoryPluginSeeding:
+    """Bundled memory plugin: seeded once per home, uninstall respected (JW-91)."""
+
+    def _shelf_with_memory_plugin(self, monkeypatch, tmp_path):
+        root = point_resources_shelf(monkeypatch, tmp_path, plugins=["agent-memory-plugin"])
+        shelf = root / PLUGIN_PACKAGES / "agent-memory-plugin"
+        (shelf / "manifest.json").write_text(
+            json.dumps({"package_type": "plugin", "id": "agent-memory-plugin"}),
+            encoding="utf-8",
+        )
+        return shelf
+
+    def test_shelf_install_seeds_once_and_keeps_user_edits(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        memory_plugin.ensure_memory_plugin_installed()
+        built_in = (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
+        )
+        assert built_in.is_dir()
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
+
+        # Second start: already seeded — user edits under built_in are preserved.
+        marker = built_in / "USER_EDIT.md"
+        marker.write_text("keep", encoding="utf-8")
+        memory_plugin.ensure_memory_plugin_installed()
+        assert marker.read_text(encoding="utf-8") == "keep"
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
+
+    def test_uninstall_is_respected_on_next_start(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        memory_plugin.ensure_memory_plugin_installed()
+        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
+
+        # Restart runs the same startup seeding path; the plugin stays away.
+        memory_plugin.ensure_memory_plugin_installed()
+        assert catalog.plugin_package_exists("agent-memory-plugin") is False
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is False
+        assert not (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "built_in" / "agent-memory-plugin"
+        ).exists()
+
+    def test_uninstall_records_seed_without_startup(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        # Install without the startup seeding path, so the marker is absent.
+        catalog.install_plugin_package({"id": "agent-memory-plugin"})
+        assert memory_plugin.memory_plugin_builtin_seeded() is False
+
+        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
+        assert memory_plugin.memory_plugin_builtin_seeded() is True
+
+        memory_plugin.ensure_memory_plugin_installed()
+        assert catalog.plugin_package_exists("agent-memory-plugin") is False
+
+    def test_manual_reinstall_after_uninstall_survives_restart(
+        self, monkeypatch, extension_workspace, tmp_path
+    ) -> None:
+        from jiuwenswarm.agents.harness.common.memory import plugin as memory_plugin
+
+        self._shelf_with_memory_plugin(monkeypatch, tmp_path)
+        memory_plugin.ensure_memory_plugin_installed()
+        catalog.uninstall_plugin_package({"id": "agent-memory-plugin"})
+        memory_plugin.ensure_memory_plugin_installed()
+
+        # The user reinstalls from the marketplace, then restarts the service.
+        catalog.install_plugin_package({"id": "agent-memory-plugin"})
+        memory_plugin.ensure_memory_plugin_installed()
+        assert catalog.plugin_package_exists("agent-memory-plugin") is True
+        assert catalog.is_plugin_allowed("agent-memory-plugin") is True
 
 
 class TestImportLocal:
@@ -1706,8 +1909,11 @@ class TestImportLocal:
         marker = pkg / "_keep.txt"
         marker.write_text("keep", encoding="utf-8")
         src = _write_src_dir(tmp_path, kind, "mine")
-        with pytest.raises(ValueError, match="already exists"):
+        with pytest.raises(ValueError, match="already exists") as excinfo:
             _import_package(kind, {"path": str(src)})
+        if kind == AGENT_TEMPLATES:
+            # 同 id 必须命中 id 判重，而不是被显示名判重抢先报「与自己冲突」。
+            assert "display name conflict" not in str(excinfo.value)
         assert marker.read_text(encoding="utf-8") == "keep"
         manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
         if kind == AGENT_TEMPLATES:
@@ -1749,6 +1955,152 @@ class TestImportLocal:
         dest = extension_workspace / "plugins" / kind / "local"
         assert not dest.exists() or not any(dest.iterdir())
         assert marketplace_entries(kind) == []
+
+    def test_import_rolls_back_when_a_connector_is_unknown(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def missing(name: str, **_kwargs) -> dict:
+            raise HubNotFoundError(f"mcp '{name}' not found")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", missing)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-ghost", "ghost-mcp")
+
+        with pytest.raises(ValueError, match="mcp 'ghost-mcp' not found"):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-ghost"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "needs-ghost" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
+
+    def test_import_keeps_a_package_whose_connector_resolves_on_the_hub(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def found(name: str, **_kwargs) -> dict:
+            return {"name": name, "source": "hub"}
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", found)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-hub", "hub-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-hub"}
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-hub"
+        assert dest.is_dir()
+        entry = next(
+            entry for entry in marketplace_entries(PLUGIN_PACKAGES) if entry["id"] == "needs-hub"
+        )
+        assert entry["installed"] is False
+
+    def test_import_trusts_a_connector_known_to_the_local_registry(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def unexpected(name: str, **_kwargs) -> dict:
+            raise AssertionError(f"hub must not be queried for {name}")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: {"name": name})
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", unexpected)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-local", "local-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-local"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-local"
+        ).is_dir()
+
+    def test_import_survives_an_unavailable_connector_catalog(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def broken(name: str, **_kwargs) -> dict:
+            raise RuntimeError("hub unreachable")
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", broken)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "needs-offline", "offline-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "needs-offline"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "needs-offline"
+        ).is_dir()
+
+    def test_import_rolls_back_when_connector_entries_are_malformed(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        zip_path = _write_plugin_zip_with_mcps(
+            tmp_path, "bad-connector", [{"connector": 123}]
+        )
+
+        with pytest.raises(ValueError, match="connector entry must be"):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "bad-connector"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "bad-connector" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
+
+    def test_import_keeps_the_package_when_the_hub_probe_times_out(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def slow(name: str, **_kwargs) -> dict:
+            await _asyncio.sleep(0.2)
+            return {"name": name}
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", slow)
+        monkeypatch.setattr(catalog, "_CONNECTOR_PROBE_BUDGET_S", 0.05)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "slow-hub", "slow-mcp")
+
+        assert _run(
+            catalog.import_plugin_package_checked({"path": str(zip_path)})
+        ) == {"id": "slow-hub"}
+        assert (
+            extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "slow-hub"
+        ).is_dir()
+
+    def test_import_rolls_back_when_the_probe_is_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        from jiuwenswarm.server.runtime.mcp import marketplace as mcp_marketplace
+        from jiuwenswarm.server.runtime.mcp import registry as mcp_registry
+
+        async def cancelled(name: str, **_kwargs) -> dict:
+            raise _asyncio.CancelledError
+
+        monkeypatch.setattr(mcp_registry, "get_mcp", lambda name: None)
+        monkeypatch.setattr(mcp_marketplace, "show_mcp_with_hub", cancelled)
+        zip_path = _write_plugin_zip_with_connector(tmp_path, "cancelled-probe", "some-mcp")
+
+        with pytest.raises(_asyncio.CancelledError):
+            _run(catalog.import_plugin_package_checked({"path": str(zip_path)}))
+
+        dest = extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "cancelled-probe"
+        assert not dest.exists()
+        assert all(
+            entry["id"] != "cancelled-probe" for entry in marketplace_entries(PLUGIN_PACKAGES)
+        )
 
     def test_import_rejects_missing_persona(
         self, extension_workspace: Path, tmp_path: Path
@@ -1800,6 +2152,225 @@ class TestImportLocal:
         assert not (
             extension_workspace / "plugins" / PLUGIN_PACKAGES / "local" / "office-kit"
         ).exists()
+
+
+class TestAgentTemplateNameUniqueness:
+    """Display-name uniqueness on agent_template create/import (mirrors groups)."""
+
+    def test_create_rejects_duplicate_display_name(
+        self, extension_workspace: Path
+    ) -> None:
+        create_package(AGENT_TEMPLATES, "demo-expert")
+
+        with pytest.raises(ValueError, match="already exists in local: DEMO-EXPERT"):
+            catalog.create_agent_template(
+                {
+                    "id": "demo-expert-2",
+                    "name": "DEMO-EXPERT",
+                    "description": "D",
+                    "persona": "P",
+                    "skills": [],
+                }
+            )
+
+        local_root = extension_workspace / "plugins" / AGENT_TEMPLATES / "local"
+        assert not (local_root / "demo-expert-2").exists()
+        assert len(marketplace_entries(AGENT_TEMPLATES)) == 1
+
+    def test_import_rejects_exported_copy_of_created_package(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        # Created packages live under a uuid-suffixed directory id while the
+        # exported copy imports under its clean manifest name, so only the
+        # display-name check can catch the duplicate.
+        seed_package(
+            extension_workspace,
+            AGENT_TEMPLATES,
+            "demo-expert-9f1c2ab4",
+            extra_manifest={
+                "name": "demo-expert",
+                "display_name": {"zh": "demo-expert", "en": "demo-expert"},
+                "persona": {"dir": "./persona"},
+            },
+        )
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "demo-expert")
+
+        with pytest.raises(ValueError, match="already exists in local: demo-expert"):
+            catalog.import_agent_template({"path": str(src)})
+
+        local_root = extension_workspace / "plugins" / AGENT_TEMPLATES / "local"
+        assert not (local_root / "demo-expert").exists()
+        assert (local_root / "demo-expert-9f1c2ab4" / "manifest.json").is_file()
+        assert marketplace_entries(AGENT_TEMPLATES) == []
+
+    def test_import_rejects_duplicate_display_name_other_language(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        seed_package(
+            extension_workspace,
+            AGENT_TEMPLATES,
+            "first-expert",
+            extra_manifest={
+                "name": "first-expert",
+                "display_name": {"zh": "示例专家", "en": "Demo Expert"},
+            },
+        )
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "second-expert")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["display_name"] = {"zh": "另一个名字", "en": "demo expert"}
+        (src / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        with pytest.raises(ValueError, match="already exists in local: demo expert"):
+            catalog.import_agent_template({"path": str(src)})
+
+        assert not (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "second-expert"
+        ).exists()
+
+    def test_import_rejects_display_name_claimed_by_built_in(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        seed_package(
+            extension_workspace,
+            AGENT_TEMPLATES,
+            "builtin-expert",
+            under="built_in",
+            extra_manifest={
+                "name": "builtin-expert",
+                "display_name": {"zh": "builtin-expert", "en": "builtin-expert"},
+            },
+        )
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "copy-expert")
+        manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        manifest["display_name"] = {"zh": "builtin-expert", "en": "builtin-expert"}
+        (src / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        with pytest.raises(ValueError, match="already exists in built_in"):
+            catalog.import_agent_template({"path": str(src)})
+
+        assert not (
+            extension_workspace / "plugins" / AGENT_TEMPLATES / "local" / "copy-expert"
+        ).exists()
+
+    def test_import_allows_distinct_display_name(
+        self, extension_workspace: Path, tmp_path: Path
+    ) -> None:
+        seed_package(
+            extension_workspace,
+            AGENT_TEMPLATES,
+            "first-expert",
+            extra_manifest={
+                "name": "first-expert",
+                "display_name": {"zh": "示例专家", "en": "Demo Expert"},
+            },
+        )
+        src = _write_src_dir(tmp_path, AGENT_TEMPLATES, "second-expert")
+
+        result = catalog.import_agent_template({"path": str(src)})
+
+        assert result == {"id": "second-expert"}
+        dest = (
+            extension_workspace / "plugins" / AGENT_TEMPLATES / "local" / "second-expert"
+        )
+        assert dest.is_dir()
+
+    def test_update_rejects_display_name_of_other_package(
+        self, extension_workspace: Path
+    ) -> None:
+        create_package(AGENT_TEMPLATES, "demo-expert")
+        create_package(AGENT_TEMPLATES, "other-expert")
+
+        with pytest.raises(ValueError, match="already exists in local: DEMO-EXPERT"):
+            catalog.update_agent_template(
+                {
+                    "id": "other-expert",
+                    "name": "DEMO-EXPERT",
+                    "description": "D",
+                    "persona": "P",
+                    "skills": [],
+                }
+            )
+
+        manifest = json.loads(
+            (
+                extension_workspace
+                / "plugins"
+                / AGENT_TEMPLATES
+                / "local"
+                / "other-expert"
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert manifest["name"] == "other-expert"
+
+    def test_update_allows_keeping_or_recasing_own_name(
+        self, extension_workspace: Path
+    ) -> None:
+        create_package(AGENT_TEMPLATES, "demo-expert")
+
+        catalog.update_agent_template(
+            {
+                "id": "demo-expert",
+                "name": "Demo-Expert",
+                "description": "D2",
+                "persona": "P2",
+                "skills": [],
+            }
+        )
+
+        manifest = json.loads(
+            (
+                extension_workspace
+                / "plugins"
+                / AGENT_TEMPLATES
+                / "local"
+                / "demo-expert"
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert manifest["name"] == "Demo-Expert"
+        assert manifest["description"] == "D2"
+
+    def test_update_allows_unchanged_name_despite_legacy_duplicate(
+        self, extension_workspace: Path
+    ) -> None:
+        """存量同名数据不追溯：未改名的普通编辑（仅改描述）仍可保存。"""
+        create_package(AGENT_TEMPLATES, "demo-expert")
+        create_package(AGENT_TEMPLATES, "other-expert")
+        # 人为构造判重上线前的存量同名：other-expert 的显示名与 demo-expert 相同。
+        other_manifest_path = (
+            extension_workspace
+            / "plugins"
+            / AGENT_TEMPLATES
+            / "local"
+            / "other-expert"
+            / "manifest.json"
+        )
+        other_manifest = json.loads(other_manifest_path.read_text(encoding="utf-8"))
+        other_manifest["display_name"] = {"zh": "demo-expert", "en": "demo-expert"}
+        other_manifest["name"] = "demo-expert"
+        other_manifest_path.write_text(
+            json.dumps(other_manifest, ensure_ascii=False), encoding="utf-8"
+        )
+
+        catalog.update_agent_template(
+            {
+                "id": "other-expert",
+                "name": "demo-expert",
+                "description": "D3",
+                "persona": "P3",
+                "skills": [],
+            }
+        )
+
+        updated = json.loads(other_manifest_path.read_text(encoding="utf-8"))
+        assert updated["description"] == "D3"
 
 
 class TestInstallPendingConnectorsGate:

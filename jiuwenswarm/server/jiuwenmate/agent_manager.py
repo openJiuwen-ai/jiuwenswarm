@@ -81,7 +81,9 @@ from jiuwenswarm.server.jiuwenmate.recovery_service import (
     unverified_tool_calls,
 )
 from jiuwenswarm.server.jiuwenmate.scheduled_requests import DEFAULT_SCHEDULE_INTERVAL, ScheduleService
-from jiuwenswarm.server.jiuwenmate.service import PersistentAgentService, default_data_dir
+from jiuwenswarm.common.paths import get_jiuwenmate_dir
+from jiuwenswarm.server.jiuwenmate.service import PersistentAgentService
+from jiuwenswarm.server.jiuwenmate.private_reasoning import PrivateReasoningEvent
 from jiuwenswarm.server.jiuwenmate.session_scheduler import SchedulerLimits, SessionScheduler
 
 logger = logging.getLogger(__name__)
@@ -148,6 +150,8 @@ class RequestView:
     replies: tuple[str, ...]
     reason: str | None
     draft: ReplyDraft | None = None
+    reasoning: tuple[dict[str, Any], ...] = ()
+    tools: tuple[dict[str, Any], ...] = ()
     conversation_key: str | None = None
     control: RequestControl | None = None
     deliveries: tuple[dict[str, object], ...] = ()
@@ -174,6 +178,8 @@ class RequestView:
             "approval": None if self.approval is None else dict(self.approval),
             "reason": self.reason,
             "draft": None if self.draft is None else self.draft.to_dict(),
+            "reasoning": [dict(segment) for segment in self.reasoning],
+            "tools": [dict(tool) for tool in self.tools],
             "control": None if self.control is None else self.control.to_dict(),
             "deliveries": [
                 {
@@ -239,6 +245,7 @@ class AgentManager:
         self._schedules_enabled = schedules_enabled
         self._clock = clock
         self._external_event_observer = on_event
+        self._private_reasoning_observer: Callable[[PrivateReasoningEvent], None] | None = None
         self._delivery_service = delivery_service
         self._swarmchat = None
         self._thinking_notice_sender = thinking_notice_sender
@@ -290,6 +297,7 @@ class AgentManager:
             permission_approvals=self._permission_approvals,
             group_sharing=self.group_sharing,
             swarmchat_service=service,
+            private_reasoning_observer=self._observe_private_reasoning,
         )
         self._permission_cleanup_fingerprint = driver.permission_cleanup_fingerprint
         self._scheduler = SessionScheduler(
@@ -403,6 +411,20 @@ class AgentManager:
                 await self.control_request("local", state.record.request_id,
                                            reason="cancel", access=state.record.access)
 
+    async def cancel_swarmchat_member(
+        self, group_id: str, agent_id: str, member_name: str | None = None,
+    ) -> None:
+        """Cancel pending SwarmChat requests and detach inbound callbacks for a removed colleague."""
+        if self._swarmchat is not None and member_name:
+            await self._swarmchat.detach_member(group_id, member_name)
+        for state in self._sessions.pending_requests("local"):
+            route = state.record.route_snapshot
+            if route is None or state.record.agent_id != agent_id:
+                continue
+            if route.channel == "swarmchat" and route.target_id == group_id:
+                await self.control_request("local", state.record.request_id,
+                                           reason="cancel", access=state.record.access)
+
     async def reconcile_swarmchat_requests(self) -> None:
         from jiuwenswarm.server.jiuwenmate.swarmchat.membership import require_membership
 
@@ -484,7 +506,7 @@ class AgentManager:
         approval_channels: frozenset[str] | None = None,
     ) -> AgentManager:
         """Runtime over the same SQLite file as ``PersistentAgentService.create_default``."""
-        db = (Path(data_dir) if data_dir is not None else default_data_dir()) / "agents.sqlite3"
+        db = (Path(data_dir) if data_dir is not None else get_jiuwenmate_dir()) / "agents.sqlite3"
         return cls(service, ExecutionRepository(db), WindowBackendStore(db), BudgetRepository(db), on_event=on_event,
                    approval_channels=approval_channels)
 
@@ -919,6 +941,14 @@ class AgentManager:
             replies=replies,
             reason=reason,
             draft=draft,
+            reasoning=tuple(
+                {**segment, "closed": segment["closed"] or not running}
+                for segment in self._sessions.private_reasoning(state.record.namespace_id, state.record.request_id)
+            ),
+            tools=tuple(
+                {**tool, "status": "unknown" if tool["status"] == "pending" and not running else tool["status"]}
+                for tool in self._sessions.private_tools(state.record.namespace_id, state.record.request_id)
+            ),
             conversation_key=conversation_key,
             control=control,
             deliveries=tuple(deliveries),
@@ -926,6 +956,14 @@ class AgentManager:
             files=files,
             approval=None if approval is None else approval.to_view(),
         )
+
+    def set_private_reasoning_observer(self, observer: Callable[[PrivateReasoningEvent], None]) -> None:
+        """Attach the Web display observer without changing core event subscribers."""
+        self._private_reasoning_observer = observer
+
+    def _observe_private_reasoning(self, event: PrivateReasoningEvent) -> None:
+        if self._private_reasoning_observer is not None:
+            self._private_reasoning_observer(event)
 
     def _observe_event(self, event: core.AgentEvent) -> None:
         try:

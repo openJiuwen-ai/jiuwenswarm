@@ -4,13 +4,147 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from openjiuwen.core.runner import Runner
 from openjiuwen.harness import AudioModelConfig, VisionModelConfig
 
 from jiuwenswarm.agents.harness.code import spec as code_spec
+from jiuwenswarm.agents.harness.common.tools import skill_retrieval_toolkits
 from jiuwenswarm.server.runtime.agent_adapter import interface_code, interface_deep
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
 )
+from tests.unit_tests.agentserver.permissions.test_code_smart_f01 import _create
+from tests.unit_tests.agentserver.permissions.test_code_smart_f01 import code_cold as shared_code_cold
+
+
+code_cold = shared_code_cold
+
+
+@pytest.fixture
+async def code_skill_retrieval(code_cold, tmp_path, monkeypatch):
+    adapter = code_cold.adapter
+    monkeypatch.setattr(skill_retrieval_toolkits, "get_config", lambda: code_cold.raw)
+    for name in (
+        "_build_skill_retrieval_prompt_rail",
+        "_sync_skill_retrieval_tools_for_runtime",
+        "_sync_skill_retrieval_prompt_rail_for_runtime",
+    ):
+        monkeypatch.setattr(adapter, name, getattr(JiuwenSwarmCodeAdapter, name).__get__(adapter))
+    skill_root = tmp_path / "skills"
+    skill_dir = skill_root / "inventory-check"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: inventory-check\ndescription: Check warehouse inventory.\n---\nCheck inventory.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(adapter, "_skill_scan_dirs", lambda: [str(skill_root)])
+    code_cold.raw["react"]["skill_mode"] = "auto_list"
+    code_cold.raw["modes"]["code"] = {"tools": [], "rails": ["SkillUseRail"]}
+    code_cold.raw["symphony"] = {
+        "retrieval": {"enabled": True},
+        "capability": {"sources": [{"type": "skill", "root": str(skill_root)}]},
+        "storage": {"artifact_root": str(tmp_path / "symphony")},
+    }
+    try:
+        yield code_cold
+    finally:
+        if adapter._skill_retrieval_toolkit is not None:
+            await adapter._skill_retrieval_toolkit.aclose()
+
+
+async def _assert_skill_retrieval_projection(adapter, *, enabled, legacy_list=True):
+    instance = adapter._instance
+    rail = adapter._skill_retrieval_prompt_rail
+    if rail is not None:
+        await rail.before_invoke(SimpleNamespace(agent=instance))
+    manager = instance.react_agent.ability_manager
+    names = [tool.name for tool in await manager.list_tool_info()]
+    assert names.count("capability_search") == int(enabled)
+    assert names.count("list_skill") == int(not enabled and legacy_list)
+    if enabled:
+        assert rail in instance.configured_rails()
+        card = manager.get("capability_search")
+        search = Runner.resource_mgr.get_tool(card.id)
+        result = await search.invoke({"type": ["skill"], "query": ["warehouse inventory"]})
+        assert "inventory-check" in result.detailed_output["observed_skill_ids"]
+    else:
+        assert rail is None
+        assert manager.get("capability_search") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sub_mode,progressive", [("normal", False), ("plan", True)])
+async def test_code_skill_retrieval_uses_spec_snapshot(code_skill_retrieval, sub_mode, progressive, monkeypatch):
+    h = code_skill_retrieval
+    monkeypatch.setattr(skill_retrieval_toolkits, "get_config", lambda: {})
+    h.raw["progressive_tool_enabled"] = progressive
+    h.raw["progressive_tool_optimize"] = progressive
+    await _create(h, sub_mode=sub_mode)
+    await _assert_skill_retrieval_projection(h.adapter, enabled=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skill_mode", ["all", "auto_list"])
+async def test_code_skill_retrieval_disabled_at_start_stays_disabled_after_reload(code_skill_retrieval, skill_mode):
+    h = code_skill_retrieval
+    h.raw["react"]["skill_mode"] = skill_mode
+    h.raw["symphony"]["retrieval"]["enabled"] = False
+    await _create(h)
+    await _assert_skill_retrieval_projection(h.adapter, enabled=False, legacy_list=skill_mode == "auto_list")
+
+    h.raw["symphony"]["retrieval"]["enabled"] = True
+    await h.adapter.reload_agent_config(h.raw, {})
+    await _assert_skill_retrieval_projection(h.adapter, enabled=False, legacy_list=skill_mode == "auto_list")
+
+
+@pytest.mark.asyncio
+async def test_code_skill_retrieval_restores_saved_disabled_state(code_skill_retrieval):
+    h = code_skill_retrieval
+    previous = JiuwenSwarmCodeAdapter()
+    session_id = h.adapter._parent_session_id
+    previous.mark_as_session_scoped(session_id)
+    previous._skill_retrieval_session_enabled = False
+    previous.persist_skill_retrieval_session_profile()
+    profile = previous._load_skill_retrieval_session_profile(session_id)
+    assert profile["enabled"] is False
+
+    h.adapter.restore_skill_retrieval_session(profile, set(), None)
+    await _create(h)
+    await _assert_skill_retrieval_projection(h.adapter, enabled=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skill_mode", ["all", "auto_list"])
+async def test_code_skill_retrieval_falls_back_to_configured_skill_mode(code_skill_retrieval, skill_mode):
+    h = code_skill_retrieval
+    h.raw["react"]["skill_mode"] = skill_mode
+    h.raw["modes"]["code"]["tools"] = ["skill_retrieval"]
+    await _create(h)
+    await _assert_skill_retrieval_projection(h.adapter, enabled=True)
+
+    h.raw["symphony"]["retrieval"]["enabled"] = False
+    await h.adapter.reload_agent_config(h.raw, {})
+    await _assert_skill_retrieval_projection(h.adapter, enabled=False, legacy_list=skill_mode == "auto_list")
+    assert h.adapter._skill_rail.skill_mode == skill_mode
+
+    h.raw["symphony"]["retrieval"]["enabled"] = True
+    await h.adapter.reload_agent_config(h.raw, {})
+    await _assert_skill_retrieval_projection(h.adapter, enabled=True)
+
+
+@pytest.mark.asyncio
+async def test_code_skill_retrieval_ignores_legacy_tool_list_changes(code_skill_retrieval):
+    h = code_skill_retrieval
+    h.raw["modes"]["code"]["tools"] = ["skill_retrieval", "skill_retrieval"]
+    await _create(h)
+    await _assert_skill_retrieval_projection(h.adapter, enabled=True)
+    assert [tool.card.name for tool in h.adapter._code_build_context.artifacts.tools].count("capability_search") == 1
+    toolkit = h.adapter._skill_retrieval_toolkit
+
+    h.raw["modes"]["code"]["tools"] = []
+    await h.adapter.reload_agent_config(h.raw, {})
+    await _assert_skill_retrieval_projection(h.adapter, enabled=True)
+    assert h.adapter._skill_retrieval_toolkit is toolkit
 
 
 class _FakeDeepAgent:

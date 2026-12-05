@@ -44,8 +44,6 @@ _ENV_REF_RE = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 # 与 SkillManager legacy Team Skills Hub 白名单保持一致的内置下载主机。
 _DEFAULT_ALLOWED_DOWNLOAD_HOSTS: tuple[str, ...] = (
     "openjiuwen-market.obs.*.myhuaweicloud.com",
-    "127.0.0.1",
-    "localhost",
 )
 
 _DEFAULTS: dict[str, Any] = {
@@ -171,6 +169,7 @@ class SwarmSkillHubSourceExtension(SkillSourceExtension):
             display_name=display_name,
             timeout=timeout,
             verify_ssl=config.verify_ssl,
+            allow_insecure_http=config.allow_insecure_http,
         )
         # 信任策略内聚 Provider：构造后从 config.yaml 注入验签策略，并显式声明
         # 下载主机白名单（注册时并入来源 download_policy）。

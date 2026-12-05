@@ -203,6 +203,7 @@ async def test_cancelled_supervisor_resolves_its_pending_stream(monkeypatch):
     loop = asyncio.create_task(supervisor._supervise())
     supervisor._loop_task = loop
     try:
+        await _until(lambda: bool(conn.frames))
         await entered.wait()
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
@@ -467,7 +468,7 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
 
     recovering, release = asyncio.Event(), asyncio.Event()
 
-    async def schedule(reason):
+    async def schedule(reason, *, reason_code="ipc_eof"):
         recovering.set()
         if failure == "exhausted":
             supervisor._fatal = True
@@ -527,7 +528,7 @@ async def test_front_recovery_has_terminal_failure_and_cleanup(monkeypatch, fail
     (False, False, False), (True, False, False), (True, True, False), (True, False, True),
 ])
 async def test_real_worker_resumes_original_stream_once(
-    monkeypatch, tmp_path, finish_offline, delayed_resume, uncertain_send,
+    monkeypatch, tmp_path, ipc_dir, finish_offline, delayed_resume, uncertain_send,
 ):
     source = Path(supervisor_module.__file__).resolve().parents[3]
     bootstrap = tmp_path / "bootstrap"
@@ -547,15 +548,15 @@ async def test_real_worker_resumes_original_stream_once(
     monkeypatch.setenv("JIUWENSWARM_IDENTITY_CACHE_DIR", str(tmp_path / "identity"))
     readiness = Readiness()
     supervisor = RuntimeSupervisor(readiness, forwarder=EventForwarder(),
-        socket_path=str(tmp_path / "runtime.pipe"))
+        socket_path=str(ipc_dir / "runtime.pipe"))
     reconnect = asyncio.Event()
     detached = asyncio.Event()
     schedule = supervisor._schedule_restart
 
-    async def delay_reconnect(reason):
+    async def delay_reconnect(reason, *, reason_code="ipc_eof"):
         detached.set()
         await reconnect.wait()
-        return await schedule(reason)
+        return await schedule(reason, reason_code=reason_code)
 
     monkeypatch.setattr(supervisor, "_schedule_restart", delay_reconnect)
     if delayed_resume:

@@ -67,6 +67,7 @@ class AppManifest:
     project_id: str = ""
     project_dir: str = ""
     project_work_mode: str = ""
+    local_release_id: str = ""  # Release marker kept as provenance after Hub conversion.
 
     def __post_init__(self) -> None:
         timeout = self.startup_timeout_seconds

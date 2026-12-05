@@ -103,6 +103,7 @@ _COMMON_RAIL_NAMES: tuple[str, ...] = (
     registry.RESPONSE_PROMPT,
     registry.SYS_OPERATION,
     registry.STREAM_EVENT,
+    registry.WORKSPACE_QUOTA,
     registry.TASK_PLANNING,
     registry.SECURITY,
     registry.MODEL_ANOMALY_DETECTION,
@@ -856,7 +857,15 @@ def _subagent_language(mode: str, role: str, config: dict[str, Any]) -> str:
     openjiuwen sub-agent providers stay free of swarm mode/role policy.
     """
     if is_team_plan_mode(mode) and role == "leader":
-        return resolve_language((config or {}).get("preferred_language", "zh"))
+        from jiuwenswarm.common.i18n import to_runtime_language
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            resolve_preferred_language,
+        )
+
+        mapped = to_runtime_language(resolve_preferred_language())
+        if mapped is None:
+            mapped = to_runtime_language((config or {}).get("preferred_language"))
+        return resolve_language(mapped)
     return "en"
 
 
@@ -1019,8 +1028,8 @@ def build_member_deep_agent_spec(
 ) -> DeepAgentSpec:
     """Fold the member capability specs onto *base_spec*.
 
-    Appends the rails/tools (and, for code modes, sub-agents + the code system
-    prompt) after the base spec's existing entries and returns a new
+    Adds default rail/tool declarations for types absent from the base spec
+    (and, for code modes, sub-agents and the code system prompt). Returns a new
     ``DeepAgentSpec`` (the input is left unmodified). Leaders never carry
     sub-agents: their spec's subagent list is pinned empty so agent-core
     mounts no SubagentRail and the leader has no ``task_tool`` surface —
@@ -1045,8 +1054,13 @@ def build_member_deep_agent_spec(
         enable_permissions=enable_permissions,
     )
 
+    # Keep the blueprint's parameters when enriching it again for a private team.
     merged_rails = list(base_spec.rails or [])
-    merged_rails.extend(rails_specs)
+    rail_types = {rail.type for rail in merged_rails}
+    for rail in rails_specs:
+        if rail.type not in rail_types:
+            merged_rails.append(rail)
+            rail_types.add(rail.type)
     if disable_code_todo_reminder and _is_code_mode(mode):
         merged_rails = [
             rail.model_copy(update={"params": {**(rail.params or {}), "enable_task_reminders": False}})
@@ -1054,7 +1068,11 @@ def build_member_deep_agent_spec(
             for rail in merged_rails
         ]
     merged_tools = list(base_spec.tools or [])
-    merged_tools.extend(tool_specs)
+    tool_types = {tool.type for tool in merged_tools if isinstance(tool, BuiltinToolSpec)}
+    for tool in tool_specs:
+        if tool.type not in tool_types:
+            merged_tools.append(tool)
+            tool_types.add(tool.type)
     merged_mcps = _merge_mcp_configs(base_spec.mcps, mcp_configs)
 
     retrieval_enabled = _retrieval_enabled(config)
@@ -1143,16 +1161,22 @@ def build_member_deep_agent_spec(
         # Remove any browser_agent from base_spec to prevent the shared
         # playwright_official_stdio entry from co-existing with our isolated one.
         if team_browser_spec or any(
-            getattr(s, "subagent_type", None) == "browser_agent" for s in subagent_specs
+            spec.agent_card.name == "browser_agent" for spec in subagent_specs
         ):
             merged_subagents = [
-                s
-                for s in merged_subagents
-                if getattr(s, "subagent_type", None) != "browser_agent"
+                spec
+                for spec in merged_subagents
+                if spec.agent_card.name != "browser_agent" and getattr(spec, "subagent_type", None) != "browser_agent"
             ]
         if team_browser_spec:
             merged_subagents.append(team_browser_spec)
-        merged_subagents.extend(subagent_specs)
+        # Core binds subagents by card name (or ID when unnamed), regardless of their factory settings.
+        subagent_keys = {spec.agent_card.name or spec.agent_card.id for spec in merged_subagents}
+        for spec in subagent_specs:
+            key = spec.agent_card.name or spec.agent_card.id
+            if key not in subagent_keys:
+                merged_subagents.append(spec)
+                subagent_keys.add(key)
         update["subagents"] = merged_subagents
 
     if _is_code_mode(mode):

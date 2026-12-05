@@ -35,6 +35,7 @@ from openjiuwen.harness.schema.state import DeepAgentState, PlanModeState
 from agent_gateway.channel_manager.base import RobotMessageRouter
 from agent_gateway.channel_manager.web.web_connect import WebChannel, WebChannelConfig
 from agent_gateway.message_handler.message_handler import MessageHandler
+from tests._support.null_session_login_bindings import NullSessionLoginBindings
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import StructuredAskUserRail
 from jiuwenswarm.agents.harness.common.recommendation import prompt_suggestion, topic_controls
@@ -239,7 +240,7 @@ def product(tmp_path, monkeypatch):
     monkeypatch.setattr(interface_module, "build_user_prompt", lambda query, **_kw: query)
 
     monkeypatch.setattr(MessageHandler, "_instance", None)
-    gateway = MessageHandler(SimpleNamespace())
+    gateway = MessageHandler(SimpleNamespace(), session_login_bindings=NullSessionLoginBindings())
     page = _Page()
     store = TopicStarterStore(tmp_path / "recommendation.db")
 
@@ -776,7 +777,7 @@ async def test_agent_server_shutdown_cancels_the_suggestion_in_flight(product, m
 @pytest.mark.parametrize("deny_tool", [False, True])
 async def test_composer_event_cancels_only_its_sessions_in_flight_fork(product, monkeypatch, deny_tool) -> None:
     from e2a.gateway_normalize import e2a_response_to_agent_response
-    from e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
     from e2a.models import E2AResponse
     from agent_gateway.channel_manager.web.app_web_handlers import WebHandlersBindParams, _register_web_handlers
     from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
@@ -1147,18 +1148,21 @@ async def test_suggestion_reaches_the_pages_open_on_its_session_only(product) ->
     channel = WebChannel(WebChannelConfig(enabled=True), RobotMessageRouter())
     channel.on_message(lambda _msg: None)
     on_session, elsewhere = _Browser(), _Browser()
-    for browser, session_id in ((on_session, SESSION), (elsewhere, "web_other_session")):
-        await getattr(channel, "_handle_raw_message")(browser, json.dumps({
-            "type": "req", "id": f"open-{session_id}", "method": "chat.send",
-            "params": {"session_id": session_id, "content": "你好"},
-        }), {})
-    _completed("req-1")
-
-    await prompt_suggestion.deliver(channel, product.store, SESSION, "req-1",
-                                         {"suggestion_id": "s-1", "text": "导出成双语对照"})
-    for _ in range(20):
-        await asyncio.sleep(0)
-
+    async with contextlib.AsyncExitStack() as connections:
+        connections.push_async_callback(channel.stop)
+        for browser, session_id in ((on_session, SESSION), (elsewhere, "web_other_session")):
+            await channel.register_ws(browser, None)
+            connections.push_async_callback(channel.unregister_ws, browser)
+            await getattr(channel, "_handle_raw_message")(browser, json.dumps({
+                "type": "req", "id": f"open-{session_id}", "method": "chat.send",
+                "params": {"session_id": session_id, "content": "你好"},
+            }), {})
+        _completed("req-1")
+        await prompt_suggestion.deliver(
+            channel, product.store, SESSION, "req-1",
+            {"suggestion_id": "s-1", "text": "导出成双语对照"},
+        )
+    # Unregistering flushes both writers before checking what reached each page.
     shown = [frame["payload"] for frame in on_session.frames if frame.get("event") == "prompt_suggestion.ready"]
     assert [{key: payload[key] for key in ("session_id", "request_id", "suggestion_id", "text")} for payload in shown] == [
         {"session_id": SESSION, "request_id": "req-1", "suggestion_id": "s-1", "text": "导出成双语对照"},

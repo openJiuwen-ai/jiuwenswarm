@@ -8,6 +8,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from jiuwenswarm.extensions_v2.event_types.context_usage import register_context_usage_events
+from jiuwenswarm.extensions_v2.event_types.package_events import register_package_lifecycle_events
 from jiuwenswarm.extensions_v2.event_types.prompt_context import register_prompt_context_events
 from jiuwenswarm.extensions_v2.event_types.session_attach import register_session_attach_event
 from jiuwenswarm.extensions_v2.event_types.session_detach import register_session_detach_event
@@ -37,6 +38,7 @@ def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
 
     webui.register_event_types(bus)
     register_context_usage_events(bus)
+    register_package_lifecycle_events(bus)
     register_prompt_context_events(bus)
     register_session_history_events(bus)
     register_session_start_event(bus)
@@ -92,16 +94,25 @@ def _register_team_ops(bus: ExtensionEventBus) -> None:
     The resolver answers from the team database via the host's shared
     singleton factory: ``ops.build`` runs at process start, long before
     any team exists, and teams stay queryable after they stop. Same
-    soft-gate as the team events.
+    soft-gate as the team events. ``hide_dm`` forwards the host's
+    configured visibility policy for the ops query surface — evaluated
+    once here, config changes need a restart. It is an independent
+    YAML-only source: it does not track the per-run ``/hide_dm`` chat
+    directive that drives the monitor surface.
     """
-
     try:
         from openjiuwen.agent_teams.extensions.resolver import DatabaseResolver
         from openjiuwen.extensions.ops_build_handlers import team as team_ops
+        from jiuwenswarm.agents.harness.team.config_loader import resolve_team_hide_dm
     except ImportError as exc:
         logger.warning("[ExtensionsV2] team ops unavailable (agent-core too old): %s", exc)
         return
-    team_ops.register(bus, DatabaseResolver(_team_db_factory))
+    hide_dm = resolve_team_hide_dm()
+    logger.info("[ExtensionsV2] team ops visibility: hide_dm=%s (config changes need a restart)", hide_dm)
+    team_ops.register(
+        bus,
+        DatabaseResolver(_team_db_factory, hide_dm=hide_dm),
+    )
 
 
 async def _team_db_factory():

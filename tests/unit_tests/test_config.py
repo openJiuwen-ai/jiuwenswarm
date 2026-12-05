@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from typing import Any
+from unittest.mock import Mock
 
 # TEST ONLY: new URL fixtures use RFC-reserved domains; provider URLs are compared
 # only as configuration strings. These tests do not open sockets.
@@ -47,6 +48,35 @@ from jiuwenswarm.common.config import (
     update_xiaoyi_runtime_in_config,
 )
 from jiuwenswarm.common import symphony_config as symphony_config_module
+
+
+def test_fresh_workspace_init_does_not_create_logs_in_working_directory(tmp_path):
+    repo_root = Path(__file__).resolve().parents[2]
+    command_dir = tmp_path / "wheel"
+    command_dir.mkdir()
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    result = subprocess.run(
+        [sys.executable, "-m", "jiuwenswarm.init_workspace"],
+        cwd=command_dir,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "JIUWENSWARM_HOME": str(home),
+            "JIUWENSWARM_DATA_DIR": str(data),
+            "JIUWENSWARM_CONFIG_DIR": str(data / "config"),
+            "JIUWENSWARM_RUNTIME_PROFILE": "",
+            "PYTHONPATH": str(repo_root),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, (result.stdout + result.stderr).decode("utf-8", errors="replace")
+    assert (data / "config" / "config.yaml").is_file()
+    assert not (command_dir / "logs").exists()
 
 
 @pytest.mark.parametrize("enabled", [None, False, True])
@@ -120,18 +150,26 @@ def test_symphony_migration_preserves_explicit_new_values_and_unrelated_comments
     assert migrate_config_from_template(template, config_path) is False
 
 
-def test_symphony_migration_writes_even_when_no_template_defaults_are_added(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("legacy", "expected"), [
+    ({"enabled": True}, {"orchestration": {"enabled": True}}),
+    (
+        {"orchestration": {"mode": "fast", "top_k": 3, "max_depth": 4}},
+        {"orchestration": {"plan": {"mode": "fast", "top_k": 3, "max_depth": 4}}},
+    ),
+])
+def test_symphony_migration_writes_even_when_no_template_defaults_are_added(tmp_path, monkeypatch, legacy, expected):
     from jiuwenswarm.common import version
 
     monkeypatch.setattr(version, "get_runtime_version_label", lambda: "same-version")
     template = tmp_path / "template.yaml"
     config_path = tmp_path / "config.yaml"
     template.write_text('{}\n', encoding="utf-8")
-    config_path.write_text('config_version: same-version\nsymphony:\n  enabled: true\n', encoding="utf-8")
+    config_path.write_text(
+        yaml.safe_dump({"config_version": "same-version", "symphony": legacy}),
+        encoding="utf-8",
+    )
     assert migrate_config_from_template(template, config_path) is True
-    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["symphony"] == {
-        "orchestration": {"enabled": True},
-    }
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["symphony"] == expected
     assert migrate_config_from_template(template, config_path) is False
 
 
@@ -219,7 +257,12 @@ def test_config_refreshes_same_version_build_date_and_preserves_user_values(tmp_
             id="explicit-local",
         ),
         pytest.param({}, {"extension_dirs": ""}, "", id="explicit-empty"),
-        pytest.param({}, {"extension_dirs": "${EXTENSION_DIRS:-}"}, "${EXTENSION_DIRS:-}", id="legacy-empty"),
+        pytest.param(
+            {},
+            {"extension_dirs": "${EXTENSION_DIRS:-}"},
+            "${EXTENSION_DIRS:-};jiuwenswarm/extensions",
+            id="legacy-empty",
+        ),
         pytest.param(
             {},
             {"extension_dirs": "${EXTENSION_DIRS:-jiuwenswarm/extensions}"},
@@ -632,6 +675,7 @@ def test_config_migration_preserves_explicit_image_policy(tmp_path: Path) -> Non
 
     migrated = yaml.safe_load(user_config_path.read_text(encoding="utf-8"))
     assert migrated["react"]["enable_read_image_multimodal"] is False
+
 
 @pytest.mark.parametrize(
     ("sandbox", "expected"),
@@ -1064,11 +1108,28 @@ class TestConfigFunctions:
     ) -> None:
         monkeypatch.setattr("jiuwenswarm.common.config.CONFIG_YAML_PATH", temp_config_file)
 
+        initial = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
+        evolution_enabled = profile != "full_access"
+        initial["react"]["evolution"] = {
+            "skill_evolution": evolution_enabled,
+            "auto_save": enabled,
+            "review_feedback_min_confidence": 0.8,
+        }
+        temp_config_file.write_text(yaml.safe_dump(initial), encoding="utf-8")
+        write_config = Mock(wraps=config_module.dump_yaml_round_trip)
+        monkeypatch.setattr(config_module, "dump_yaml_round_trip", write_config)
+
         update_permissions_profile_in_config(profile)
 
+        write_config.assert_called_once()
         raw = yaml.safe_load(temp_config_file.read_text(encoding="utf-8"))
         assert raw["permissions"]["enabled"] is enabled
         assert raw["permissions"]["mode"] == mode
+        assert raw["react"]["evolution"] == {
+            "skill_evolution": evolution_enabled,
+            "auto_save": not enabled,
+            "review_feedback_min_confidence": 0.8,
+        }
         assert raw["channels"]["web"]["enabled"] is True
 
     @staticmethod
@@ -1085,56 +1146,30 @@ class TestConfigFunctions:
         assert temp_config_file.read_bytes() == original
 
     @pytest.mark.parametrize(
-        ("config", "expected"),
+        ("permissions", "stored", "expected"),
         [
-            ({}, False),
-            ({"react": {"evolution": {"auto_save": False}}}, False),
-            ({"react": {"evolution": {"auto_save": True}}}, True),
-            ({"evolution": {"auto_save": True}}, False),
-            ({"react": {"evolution": {"auto_save": "true"}}}, False),
+            ({"enabled": True, "mode": "manual"}, True, False),
+            ({"enabled": True, "mode": "auto"}, True, False),
+            ({"enabled": False, "mode": "manual"}, False, True),
+            ({}, False, False),
+            (None, True, False),
+            ({"enabled": "false"}, True, False),
         ],
     )
-    def test_evolution_auto_save_config_values(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        config,
-        expected,
-    ):
-        monkeypatch.delenv("EVOLUTION_AUTO_SAVE", raising=False)
+    def test_evolution_auto_save_follows_permission_profile(self, monkeypatch, permissions, stored, expected):
+        monkeypatch.setenv("EVOLUTION_AUTO_SAVE", str(not expected).lower())
+        config = {"permissions": permissions, "react": {"evolution": {"auto_save": stored}}}
         assert get_evolution_auto_save_enabled(config) is expected
+        assert config["react"]["evolution"]["auto_save"] is stored
 
     @staticmethod
-    def test_evolution_auto_save_read_failure_returns_false(monkeypatch: pytest.MonkeyPatch):
+    def test_evolution_auto_save_without_snapshot_does_not_read_disk(monkeypatch):
         def _raise() -> dict:
-            raise OSError("config unavailable")
+            raise AssertionError("auto-save must use the caller's snapshot")
 
-        monkeypatch.delenv("EVOLUTION_AUTO_SAVE", raising=False)
         monkeypatch.setattr("jiuwenswarm.common.config.get_config", _raise)
-
         assert get_evolution_auto_save_enabled() is False
-
-    @pytest.mark.parametrize(
-        ("env_value", "config", "expected"),
-        [
-            (None, {"react": {"evolution": {"auto_save": True}}}, True),
-            (None, {"evolution": {"auto_save": True}}, False),
-            ("false", {"react": {"evolution": {"auto_save": True}}}, True),
-            ("true", {"react": {"evolution": {"auto_save": False}}}, False),
-        ],
-    )
-    def test_evolution_auto_save_config_and_env_values(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        env_value,
-        config,
-        expected,
-    ):
-        if env_value is None:
-            monkeypatch.delenv("EVOLUTION_AUTO_SAVE", raising=False)
-        else:
-            monkeypatch.setenv("EVOLUTION_AUTO_SAVE", env_value)
-
-        assert get_evolution_auto_save_enabled(config) is expected
+        assert get_evolution_auto_save_enabled({}) is False
 
     @pytest.mark.parametrize(
         ("config", "expected"),
@@ -1570,7 +1605,7 @@ react:
         # no-op: no structural changes, no version to write -> returns False.
         assert migrate_config_from_template(template_path, user_config_path) is False
         assert get_skill_evolution_enabled(migrated) is True
-        assert get_evolution_auto_save_enabled(migrated) is True
+        assert get_evolution_auto_save_enabled(migrated) is False
 
     @staticmethod
     @pytest.mark.parametrize(

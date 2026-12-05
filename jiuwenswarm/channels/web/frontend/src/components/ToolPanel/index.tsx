@@ -4,6 +4,9 @@
  * 工具面板，显示 Todo 列表和状态信息
  */
 
+import { settleUnavailableTeamRuntime } from '../../features/teamRuntimeInterruption';
+import { MemberExecutionStatus } from '../teamArea/MemberExecutionStatus';
+import { shouldPresentTeamMemberIdle } from '../../features/teamConnectionPresentation';
 import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
 import { useTranslation } from 'react-i18next';
 import { conversationKey, useChatStore, useSessionStore, useTodoStore } from '../../stores';
@@ -27,8 +30,10 @@ import { RunGroupHeader } from '../teamArea/RunGroupHeader';
 import { groupByWorkflowRun } from '../teamArea/runGrouping';
 import { FileIcon } from '../FileIcon';
 import { CollapsibleSection } from './CollapsibleSection';
+import { mergeById, mergeRestoredTeamRoster } from '../../features/teamRosterRestore';
+import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
-import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
+import { isTeamPanelTeammate } from '../../features/teamLeaderIdentity';
 import { getMemberAvatarIdentity, getMemberAvatarKey, getMemberPlainName, type TabType, type TeamDetailTab } from '../teamArea/shared';
 import { useWebUIPluginPanelTabs } from '../../features/webui';
 import type { useWebUIPanels } from '../../features/webui';
@@ -85,7 +90,7 @@ interface ToolPanelProps {
   webUIPanels: ReturnType<typeof useWebUIPanels>;
   sessionId?: string;
   project?: ProjectInfo | null;
-  isNewSessionPromotion?: boolean;
+  consumeNewSessionPromotion?: (sessionId: string) => boolean;
   teamAreaExpanded: boolean;
   teamAreaActiveTab: TabType;
   teamAreaActiveDetailTab: TeamDetailTab;
@@ -110,36 +115,11 @@ interface ToolPanelProps {
   onCloseFloating?: () => void;
 }
 
-function isEmptyValue(value: unknown): boolean {
-  return value === undefined || value === null || value === '';
-}
-
-function mergeById<T>(historyItems: T[], currentItems: T[], getId: (item: T) => string): T[] {
-  const itemsById = new Map<string, T>(historyItems.map(item => [getId(item), item]));
-  currentItems.forEach(item => {
-    const id = getId(item);
-    const existing = itemsById.get(id);
-    if (existing && typeof existing === 'object' && typeof item === 'object') {
-      // Partial WS state may omit fields — merge with persisted history to avoid data loss
-      const merged = { ...existing } as Record<string, unknown>;
-      for (const [key, value] of Object.entries(item as Record<string, unknown>)) {
-        if (!isEmptyValue(value) || isEmptyValue(merged[key])) {
-          merged[key] = value;
-        }
-      }
-      itemsById.set(id, merged as T);
-    } else {
-      itemsById.set(id, item);
-    }
-  });
-  return Array.from(itemsById.values());
-}
-
 export function ToolPanel({
   webUIPanels,
   sessionId,
   project = null,
-  isNewSessionPromotion = false,
+  consumeNewSessionPromotion,
   teamAreaExpanded,
   teamAreaActiveTab,
   teamAreaActiveDetailTab,
@@ -261,27 +241,7 @@ export function ToolPanel({
   const memberTasks = useMemo(
     () =>
       teamMembers
-        .filter(member => {
-          const memberKeys = [member.member_id, member.name || ''].map(v =>
-            v
-              .trim()
-              .toLowerCase()
-              .replace(/[\s_-]+/g, ''),
-          );
-          return !(
-            isTeamLeaderMember(member.member_id) ||
-            member.mode === 'leader' ||
-            member.mode === 'team_leader' ||
-            teamLeaderMemberIds.some(leaderId =>
-              memberKeys.includes(
-                leaderId
-                  .trim()
-                  .toLowerCase()
-                  .replace(/[\s_-]+/g, ''),
-              ),
-            )
-          );
-        })
+        .filter(member => isTeamPanelTeammate(member, teamLeaderMemberIds))
         .map(member => ({
           task_id: member.member_id,
           title: `@${member.member_id} ${getMemberPlainName(member)}`,
@@ -309,6 +269,11 @@ export function ToolPanel({
         imageClassName="rounded-full"
       />
     );
+  };
+  const memberRowStatus = (task: TeamTask) => {
+    const member = teamMembers.find(item => item.member_id === task.assignee);
+    return member ? <MemberExecutionStatus member={member}
+      showIdleStatus={shouldPresentTeamMemberIdle(member.member_id, member.status, teamConnectionPresentation)} /> : null;
   };
   // 规划/性能模式下复用 TaskPlanningPanel 紧凑态：把 TodoItem 降级为 TeamTask
   const todos = useTodoStore(s => s.runtimes[activeSessionId ?? '']?.todos ?? []);
@@ -390,20 +355,17 @@ export function ToolPanel({
   }, [onCloseFloating, isUltraWide]);
 
   useEffect(() => {
-    if (mode !== 'team' || !isConnected || !sessionId || !(sessionId.startsWith('sess_') || sessionId.startsWith('web_'))) {
+    if (mode !== 'team' || !isConnected || !sessionId || sessionId === NEW_CONVERSATION_ID) {
       if (sessionId) setTeamHistoryMessages(sessionId, []);
       hydratedTeamHistorySessionRef.current = null;
       loadingTeamHistorySessionRef.current = null;
       return;
     }
-    if (isNewSessionPromotion) {
+    if (consumeNewSessionPromotion?.(sessionId)) {
       setTeamHistoryMessages(sessionId, []);
       hydratedTeamHistorySessionRef.current = sessionId;
       loadingTeamHistorySessionRef.current = null;
       return;
-    }
-    if (hydratedTeamHistorySessionRef.current !== sessionId) {
-      setTeamHistoryMessages(sessionId, []);
     }
     if (hydratedTeamHistorySessionRef.current === sessionId) {
       return;
@@ -413,7 +375,11 @@ export function ToolPanel({
     }
 
     const controller = new AbortController();
+    hydratedTeamHistorySessionRef.current = null;
     loadingTeamHistorySessionRef.current = sessionId;
+    setTeamHistoryMessages(sessionId, []);
+    const initialRoster = useSessionStore.getState().runtimes[sessionId];
+    const historyTurnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
     void loadTeamHistoryPanelState(sessionId, controller.signal)
       .then(historyState => {
         if (controller.signal.aborted) return;
@@ -421,18 +387,9 @@ export function ToolPanel({
         hydratedTeamHistorySessionRef.current = sessionId;
         restoreOrganizationGroupHistory(sessionId, historyState);
         const current = useSessionStore.getState().runtimes[sessionId];
-        const mergedMembers = mergeById(historyState.members, current?.teamMembers ?? [], member => member.member_id);
-        if (mergedMembers.length > 0) {
-          setTeamMembers(sessionId, mergedMembers);
-        }
-        // 离队目录：历史回放为底，叠加恢复期间实时记下的；已回到名册的成员不再算离队。
-        const rosterIds = new Set(mergedMembers.map(member => member.member_id));
-        const mergedDepartedMembers = mergeById(
-          historyState.departedMembers,
-          current?.teamDepartedMembers ?? [],
-          member => member.member_id,
-        ).filter(member => !rosterIds.has(member.member_id));
-        useSessionStore.getState().setTeamDepartedMembers(sessionId, mergedDepartedMembers);
+        const { members: mergedMembers, departedMembers } = mergeRestoredTeamRoster(historyState, initialRoster, current);
+        setTeamMembers(sessionId, mergedMembers);
+        useSessionStore.getState().setTeamDepartedMembers(sessionId, departedMembers);
 
         const mergedTaskEvents = mergeById(historyState.taskEvents, current?.teamTaskEvents ?? [], event => event.task_id);
         // Always apply — an empty restored list must clear stale events too.
@@ -447,7 +404,7 @@ export function ToolPanel({
         // the previous store contents untouched.
         if (isEnterprise()) {
           const liveTasks = current?.teamTasks ?? [];
-          const noMembers = mergedMembers.length === 0 && (current?.teamMembers ?? []).length === 0;
+          const noMembers = mergedMembers.length === 0;
           if (historyState.tasks.length === 0) {
             if (noMembers) {
               setTeamTasks(sessionId, []);
@@ -461,6 +418,13 @@ export function ToolPanel({
           const mergedTasks = mergeById(historyState.tasks, liveTasksForMerge, task => task.task_id);
           setTeamTasks(sessionId, mergedTasks);
         }
+        // History may restore in_progress without progress_frozen; re-apply
+        // session pause freeze after the board is rebuilt (enterprise HTTP refresh).
+        // develop 无 mergeTeamTaskProgressBaseline，只接 freeze。
+        if (useChatStore.getState().getRuntime(sessionId)?.isPaused) {
+          useSessionStore.getState().freezeRunningTeamTasks(sessionId);
+        }
+
 
         // 同一次调用在两条路径下的 id 不同（实时 stableEventId vs 历史恢复
         // hist-*），按 id 合并会留下两张卡片；调用/结果改按 (member, kind,
@@ -468,9 +432,7 @@ export function ToolPanel({
         const executionEventKey = (event: TeamMemberExecutionEvent) =>
           event.tool_call_id ? `${event.member_id}:${event.kind}:${event.tool_call_id}` : event.id;
         const mergedExecutionEvents = mergeById(historyState.executionEvents, current?.teamMemberExecutionEvents ?? [], executionEventKey);
-        if (mergedExecutionEvents.length > 0) {
-          setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
-        }
+        setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
         for (const [teamId, events] of Object.entries(historyState.organizationExecutionEvents ?? {})) {
           const key = conversationKey(sessionId, teamId);
           const store = useSessionStore.getState();
@@ -489,6 +451,9 @@ export function ToolPanel({
         }
 
         setTeamHistoryMessages(sessionId, historyState.messages);
+        if (historyState.runtimeAvailable === false) {
+          settleUnavailableTeamRuntime(sessionId, historyTurnRevision);
+        }
       })
       .catch(error => {
         if (controller.signal.aborted) return;
@@ -505,7 +470,7 @@ export function ToolPanel({
     };
   }, [
     isConnected,
-    isNewSessionPromotion,
+    consumeNewSessionPromotion,
     mode,
     sessionId,
     setTeamHistoryMessages,
@@ -525,10 +490,12 @@ export function ToolPanel({
     slotId: 'conversation.panel.right',
     sessionId: resolvedSessionId && resolvedSessionId !== 'new' ? resolvedSessionId : null,
     panels: webUIPanels.panels,
+    hiddenPanels: webUIPanels.hiddenPanels,
     renderPanel: webUIPanels.renderPanel,
     openRequest: webUIPanels.openRequest,
     consumeOpenRequest: webUIPanels.consumeOpenRequest,
     enabled: mode !== 'auto_harness',
+    expanded: panelExpanded,
   });
 
   const handleTabClose = (tab: string) => {
@@ -769,7 +736,9 @@ export function ToolPanel({
                   expanded={teamMembersExpanded}
                   emptyText={t('team.noMemberData')}
                   emptyIllustration={emptyMembersIcon}
-                  renderStatusIcon={memberRowAvatar}
+                  renderTaskIcon={memberRowAvatar}
+                  renderStatusIcon={memberRowStatus}
+                  statusIconAtEnd
                   onTaskClick={memberId => expandTo('team', memberId)}
                 />
               )}
@@ -785,7 +754,9 @@ export function ToolPanel({
                       hideAssignee
                       maxCollapsedCount={4}
                       expanded={teamMembersExpanded}
-                      renderStatusIcon={memberRowAvatar}
+                      renderTaskIcon={memberRowAvatar}
+                      renderStatusIcon={memberRowStatus}
+                      statusIconAtEnd
                       onTaskClick={memberId => expandTo('team', memberId)}
                     />
                     {remaining > 0 && <div className="px-2 py-1 text-xs text-text-muted">{t('team.moreTasks', { count: remaining })}</div>}
