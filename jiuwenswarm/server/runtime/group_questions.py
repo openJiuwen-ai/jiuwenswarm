@@ -154,10 +154,18 @@ class GroupQuestions:
                 await target.answer_swarmchat_approval(
                     self.group_id, record["native_request_id"], decision, tool_call_id=tool_call_id,
                 )
-                record.update(status="answered", answers=copy.deepcopy(answers))
-                records = self.read()
-                records[request_id] = record
-                self.save(records)
+                # The per-question lock serializes answers to this question, but
+                # ask() and the other answer paths write the same records dict
+                # under group_lock(group_id). Re-read and save under that lock
+                # too, otherwise a concurrent ask() between read and save loses
+                # its card (or a stale snapshot rolls an answered record back).
+                async with group_lock(self.group_id):
+                    records = self.read()
+                    current = records.get(request_id)
+                    if current is None:
+                        raise GroupError("NOT_FOUND", "question not found")
+                    current.update(status="answered", answers=copy.deepcopy(answers))
+                    self.save(records)
             else:
                 native_id = record["native_request_id"]
                 query = build_ask_user_interactive_input(native_id, answers)
