@@ -1166,13 +1166,17 @@ def test_linux_deb_packaging_invariants() -> None:
     # 合成器输出缩放(麒麟配 1),整界面按 1 倍渲染过小,必须强制走 XWayland。
     assert "--disable-dev-shm-usage --ozone-platform=x11" in source
 
-    # bash 工具冻结态假成功:core 的 POSIX 进程组守护默认以 wrap_posix_command 用
-    # sys.executable 重起解释器跑辅助脚本 _posix_command.py 再 exec 真实命令;
-    # 冻结态 sys.executable 是后端二进制本身、辅助脚本未落盘,shell 命令全部
-    # 变成"后端自启+静默退出 0",表现为空输出、退出码 0、无副作用(命令根本没跑)。
-    # launch.sh 必须显式 JW_START_NEW_SESSION=0 关闭该机制,走标准 subprocess 直执。
+    # core 的 POSIX 进程组守护以 wrap_posix_command 用 sys.executable 重入冻结体跑
+    # _posix_command.py 再 exec 真实命令;冻结入口已早期分发该形态(上游
+    # _dispatch_core_posix_command + spec 落盘),但每条 shell 命令多一次后端
+    # bootloader 冷启动,麒麟 ARM 上开销不可接受。JW_START_NEW_SESSION=0 必须
+    # 只在麒麟生效(检测 /etc/kylin-release 或 os-release 含 kylin),非麒麟 Linux
+    # 保留守护的进程组整树杀语义;不得退回无条件 export。
     launch_body = source.split("<< LAUNCHSH\n", 1)[1].split("\nLAUNCHSH", 1)[0]
+    assert 'if [ -f /etc/kylin-release ] || grep -qi kylin /etc/os-release 2>/dev/null; then' in launch_body
     assert "export JW_START_NEW_SESSION=0" in launch_body
+    guardian_block = launch_body.split("/etc/kylin-release", 1)[1].split("fi", 1)[0]
+    assert "export JW_START_NEW_SESSION=0" in guardian_block
 
 
 def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
