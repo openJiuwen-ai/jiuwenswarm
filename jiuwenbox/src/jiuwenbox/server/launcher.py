@@ -12,7 +12,9 @@ import logging
 import os
 import signal
 import stat
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Tuple, Union
@@ -36,6 +38,8 @@ DEFAULT_LISTEN = "http://0.0.0.0:8321"
 # the child is SIGKILL'd. Set to skip the fork (debug / already a child).
 ENV_NO_SUPERVISOR = "JIUWENBOX_NO_SUPERVISOR"
 ENV_SUPERVISOR_CHILD = "JIUWENBOX_SUPERVISOR_CHILD"
+ENV_WORKER_BASE_PORT = "JIUWENBOX_WORKER_BASE_PORT"
+DEFAULT_WORKER_BASE_PORT = 8330
 _PR_SET_PDEATHSIG = 1
 _SUPERVISOR_POLL_SECONDS = 0.05
 
@@ -354,6 +358,160 @@ def _supervise_child(child_pid: int) -> int:
     return code
 
 
+def _die_with_parent() -> None:
+    """Deliver SIGTERM to this worker if the router process dies."""
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+
+    ctypes.CDLL("libc.so.6", use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+
+
+def build_worker_env(index: int, count: int, base_port: int, source: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for one worker. Pool size is split so the group total stays put."""
+    from jiuwenbox.server.worker_router import split_count
+
+    env = dict(os.environ if source is None else source)
+    env["JIUWENBOX_WORKERS"] = "1"
+    env["JIUWENBOX_WORKER_INDEX"] = str(index)
+    env[ENV_LISTEN] = f"http://127.0.0.1:{base_port + index}"
+    env[ENV_NO_SUPERVISOR] = "1"
+    env["JIUWENBOX_SKIP_ORPHAN_NET_CLEANUP"] = "1"
+    root = env.get("JIUWENBOX_HOME", "").strip()
+    if not root:
+        from jiuwenbox.server.workspace import _effective_user_home
+
+        root = str(_effective_user_home() / ".jiuwenbox")
+    env["JIUWENBOX_HOME"] = str(Path(root) / "workers" / str(index))
+    for name in ("JIUWENBOX_WARM_POOL", "JIUWENBOX_WARM_POOL_WORKERS"):
+        raw = env.get(name, "").strip()
+        if not raw:
+            continue
+        try:
+            total = int(raw)
+        except ValueError:
+            continue
+        share = split_count(total, count, index)
+        if name == "JIUWENBOX_WARM_POOL_WORKERS":
+            share = max(1, share)
+        env[name] = str(share)
+    return env
+
+
+def _worker_base_port() -> int:
+    raw = os.environ.get(ENV_WORKER_BASE_PORT, "").strip()
+    if not raw:
+        return DEFAULT_WORKER_BASE_PORT
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", ENV_WORKER_BASE_PORT, raw)
+        return DEFAULT_WORKER_BASE_PORT
+
+
+def _chmod_public_uds(path: str) -> None:
+    """Match the single-process server: uvicorn's umask is too tight for the host."""
+    mode_str = os.environ.get(ENV_UDS_MODE, "0666")
+    try:
+        mode_value = int(mode_str, 8)
+    except ValueError as exc:
+        logger.warning(
+            "Ignoring invalid %s=%r (%s); socket %s keeps uvicorn permissions",
+            ENV_UDS_MODE,
+            mode_str,
+            exc,
+            path,
+        )
+        return
+    try:
+        os.chmod(path, mode_value)
+    except OSError as exc:
+        logger.warning("UDS chmod %s failed: %s", path, exc)
+    else:
+        logger.info("[launcher] socket %s chmod to %s", path, mode_str)
+
+
+def run_worker_group(log_level: str, *, host: str = "", port: int = 0, uds: str | None = None) -> int:
+    """Listen on the public address and run one full server per worker.
+
+    The public listener is HTTP or a Unix socket. Either way this process only
+    forwards. Each worker listens on its own localhost TCP port and has its
+    own GIL. Workers skip the global veth sweep. This process removes leftovers
+    once before they start and once after they stop.
+    """
+    from contextlib import asynccontextmanager
+
+    from jiuwenbox.models.sandbox import configured_worker_count
+    from jiuwenbox.server.worker_router import create_router_app, worker_bases
+
+    count = configured_worker_count()
+    base_port = _worker_base_port()
+    _cleanup_orphans_best_effort("workers-before-start")
+    procs: list[subprocess.Popen[bytes]] = []
+    stop = threading.Event()
+
+    def spawn(index: int) -> subprocess.Popen[bytes]:
+        env = build_worker_env(index, count, base_port)
+        logger.info(
+            "[launcher] worker %s listening on %s with home %s",
+            index,
+            env[ENV_LISTEN],
+            env["JIUWENBOX_HOME"],
+        )
+        return subprocess.Popen(
+            [sys.executable, "-m", "jiuwenbox.server.launcher"],
+            env=env,
+            preexec_fn=_die_with_parent,
+        )
+
+    for index in range(count):
+        procs.append(spawn(index))
+
+    def watch() -> None:
+        while not stop.wait(0.5):
+            for index, proc in enumerate(procs):
+                if proc.poll() is None:
+                    continue
+                logger.warning(
+                    "[launcher] worker %s exited status=%s; restarting",
+                    index,
+                    proc.returncode,
+                )
+                procs[index] = spawn(index)
+
+    watcher = threading.Thread(target=watch, name="jiuwenbox-worker-watch", daemon=True)
+    watcher.start()
+    app = create_router_app(worker_bases(count, base_port))
+    if uds:
+        @asynccontextmanager
+        async def _router_lifespan(_application):
+            _chmod_public_uds(uds)
+            yield
+
+        app.router.lifespan_context = _router_lifespan
+    try:
+        import uvicorn
+
+        if uds:
+            logger.info("[launcher] routing %d workers on unix://%s", count, uds)
+            uvicorn.run(app, uds=uds, log_level=log_level)
+        else:
+            logger.info("[launcher] routing %d workers on http://%s:%d", count, host, port)
+            uvicorn.run(app, host=host, port=port, log_level=log_level)
+    finally:
+        stop.set()
+        for proc in procs:
+            if proc.poll() is None:
+                proc.terminate()
+        for proc in procs:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        _cleanup_orphans_best_effort("workers-after-stop")
+    return 0
+
+
 def _should_supervise() -> bool:
     if os.environ.get(ENV_NO_SUPERVISOR, "").strip():
         return False
@@ -454,6 +612,16 @@ def main(argv: list[str] | None = None) -> int:
         os.environ[ENV_UDS_PATH] = path
         uvicorn_kwargs["uds"] = path
         logger.info("[launcher] starting jiuwenbox on unix://%s", path)
+
+    from jiuwenbox.models.sandbox import configured_worker_count
+
+    worker_count = configured_worker_count()
+    if worker_count > 1 and spec[0] == "http":
+        _, host, port = spec
+        return run_worker_group(args.log_level, host=host, port=port)
+    if worker_count > 1:
+        _, path = spec
+        return run_worker_group(args.log_level, uds=path)
 
     if _should_supervise():
         try:
