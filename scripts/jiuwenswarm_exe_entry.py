@@ -595,16 +595,20 @@ def _run_inline_code(code: str, extra_args: list[str]) -> int:
     core 的 code 工具(exec_cli)与 code_graph 预载以
     [sys.executable, "-u", "-c", code] 重入；冻结态此前静默 return 0，
     代码串根本没执行（表现为“成功但无输出、无副作用”）。
+
+    退出语义对齐真实 ``python -c``：SystemExit 原样上抛，经 main() 的
+    BaseException 通道传播后由解释器按原码退出（int 保值、None 为 0、
+    str 打印 stderr 后为 1）；普通异常打印 traceback 并返回 1。入口文件
+    契约禁止引用 SystemExit 名（test_exe_startup_error_reporting 钉住
+    import 期安全），勿改回显式 except SystemExit 分支。
     """
     sys.argv = ["-c", *extra_args]
     namespace = {"__name__": "__main__", "__file__": "<string>", "__builtins__": __builtins__}
     try:
         exec(compile(code, "<string>", "exec"), namespace)
-    except SystemExit as exc:
-        if exc.code is None:
-            return 0
-        return exc.code if isinstance(exc.code, int) else 1
-    except BaseException:
+    except BaseException as exc:
+        if not isinstance(exc, Exception):
+            raise
         import traceback
         traceback.print_exc()
         return 1
