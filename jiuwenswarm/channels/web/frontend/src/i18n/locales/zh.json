@@ -6947,6 +6947,17 @@
     "toggleHint": "开启后会话一开始由系统建好一个通用团队，Leader 直接按任务创建成员，无需先调用 build_team",
     "readonlyHint": "团队已启动，建队方式不可修改"
   },
+  "teamLeaderHarness": {
+    "label": "Leader 引擎",
+    "toggleHint": "选择本次对话团队 Leader 运行的 harness：Jiuwen 为原生，Claude / Codex 需先在设置「智能体 → 三方 Agent」中启用；首条消息建队后固定",
+    "readonlyHint": "团队已启动，Leader 引擎不可修改；如需更换请新建对话",
+    "unavailableHint": "未在设置「智能体 → 三方 Agent」中启用",
+    "options": {
+      "jiuwen": "Jiuwen",
+      "claude": "Claude",
+      "codex": "Codex"
+    }
+  },
   "teamHitt": {
     "toggleLabel": "人类成员",
     "toggleHint": "开启后 Leader 可以把人类成员拉进团队协作；关闭后团队只有 AI 成员",
