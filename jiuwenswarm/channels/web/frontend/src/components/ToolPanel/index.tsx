@@ -113,6 +113,8 @@ interface ToolPanelProps {
   setSingleAgentPanelSelectedSubagentId: (subagentId: string | null) => void;
   shouldFullscreen?: boolean;
   onCloseFloating?: () => void;
+  /** 成员对话模式的输入栏：以 user 身份给该成员发消息（相当于在团队里 @ 该成员）。 */
+  onSendTeamMemberMessage?: (memberId: string, text: string) => Promise<boolean>;
 }
 
 export function ToolPanel({
@@ -142,6 +144,7 @@ export function ToolPanel({
   setSingleAgentPanelSelectedSubagentId,
   shouldFullscreen = false,
   onCloseFloating,
+  onSendTeamMemberMessage,
 }: ToolPanelProps) {
   const { t, i18n } = useTranslation();
   const organizationUiEnabled = useTeamOrganizationUiEnabled();
@@ -597,6 +600,7 @@ export function ToolPanel({
                   historyMessages={teamHistoryMessages}
                   onSelectMember={setTeamAreaSelectedMemberId}
                   onDetailTabChange={setTeamAreaActiveDetailTab}
+                  onSendMemberMessage={onSendTeamMemberMessage}
                 />
               ) : (
                 <SubagentExpandedPanel

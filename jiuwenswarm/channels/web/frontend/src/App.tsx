@@ -88,6 +88,7 @@ import { maySnapshotRelightProcessing } from './features/interruptSettleGuard';
 import { mergeCronRunUserSeed } from './features/cron/cronSeedMessage';
 import HeartbeatPanel from './components/HeartbeatPanel';
 import { ToolPanel } from './components/ToolPanel';
+import { buildMemberMentionQuery } from './components/teamArea/memberConversation';
 import { getMaxTeamChatWidthPct } from './components/teamArea/teamPanelLayout';
 import { UpdatePanel } from './components/UpdatePanel';
 import type { ExternalCliInstallStatuses } from './components/ExternalCliInstallDialog';
@@ -4743,6 +4744,17 @@ function AppContent({
     return sent === true ? currentSessionId : undefined;
   }, [disposeInFlightHistoryHandles, mode, navigate, request, route.kind, sendMessage, setGoalObjective, t]);
 
+  // 团队面板成员对话模式的输入栏：等同于在团队里 @ 这个成员，由团队消息系统以 user 身份直投。
+  // 不走主输入栏的发送封装，失败时不把 @ 文本回填到主输入框。
+  const handleSendTeamMemberMessage = useCallback(async (memberId: string, text: string) => {
+    const currentSessionId = sessionIdRef.current;
+    if (!currentSessionId || currentSessionId === NEW_CONVERSATION_ID) return false;
+    const query = buildMemberMentionQuery(memberId, text);
+    if (!query) return false;
+    disposeInFlightHistoryHandles(currentSessionId);
+    return (await sendMessage(query, currentSessionId)) === true;
+  }, [disposeInFlightHistoryHandles, sendMessage]);
+
   const handlePersistMedia = useCallback((content: string, mediaItems: MediaItem[]) => {
     const currentSessionId = sessionIdRef.current;
     if (!currentSessionId || currentSessionId === NEW_CONVERSATION_ID) {
@@ -6284,6 +6296,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     setSingleAgentPanelSelectedSubagentId={setSingleAgentPanelSelectedSubagentId}
                     shouldFullscreen={shouldFullscreen}
                     onCloseFloating={() => handleToggleDetailPanel(null)}
+                    onSendTeamMemberMessage={handleSendTeamMemberMessage}
                   />
                 )}
 
