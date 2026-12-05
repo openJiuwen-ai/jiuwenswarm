@@ -5305,6 +5305,12 @@ async def _process_team_message_stream(
                 return value
 
             error_payload.update(_safe_detail(details))
+        detail_key = getattr(exc, "detail_key", None)
+        if isinstance(detail_key, str) and detail_key.strip():
+            error_payload["detail_key"] = detail_key.strip()
+            detail_params = getattr(exc, "detail_params", None)
+            if isinstance(detail_params, dict) and detail_params:
+                error_payload["detail_params"] = detail_params
         yield AgentResponseChunk(
             request_id=rid,
             channel_id=channel_id,

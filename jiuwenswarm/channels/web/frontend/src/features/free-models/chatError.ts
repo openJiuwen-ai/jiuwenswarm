@@ -46,10 +46,18 @@ function withQuotaExhaustedHint(message: string, t: Translate): string | null {
 }
 
 export function describeChatError(
-  payload: { code?: unknown; upstream?: unknown; error?: unknown; detail?: unknown },
+  payload: {
+    code?: unknown;
+    upstream?: unknown;
+    error?: unknown;
+    detail?: unknown;
+    detail_key?: unknown;
+  },
   rawErrorMsg: string,
   t: Translate,
 ): string {
+  const detailKey = typeof payload.detail_key === 'string' ? payload.detail_key.trim() : '';
+  if (detailKey) return t(detailKey);
   const code = typeof payload.code === 'string' ? payload.code : '';
   if (code === 'model_not_configured') return t('chat.modelNotConfigured');
   const lifecycleKey = LIFECYCLE_ERROR_KEYS[code];
