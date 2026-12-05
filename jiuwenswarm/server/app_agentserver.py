@@ -574,6 +574,19 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
                 exc_info=True,
             )
 
+    if is_enterprise():
+        try:
+            from jiuwenswarm.server.runtime.workspace.usage_report_wiring import (
+                wire_workspace_usage_repository,
+            )
+
+            wire_workspace_usage_repository()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[AgentServer] workspace_quota_usage report wiring skipped",
+                exc_info=True,
+            )
+
     try:
         from jiuwenswarm.server.runtime.workspace.usage_reconciler import (
             start_usage_reconciler,
@@ -718,6 +731,11 @@ async def _run_with_telemetry(host: str, port: int, telemetry_lifecycle) -> None
             )
 
             await stop_usage_reconciler()
+            from jiuwenswarm.server.runtime.workspace.usage_report_wiring import (
+                unwire_workspace_usage_repository,
+            )
+
+            unwire_workspace_usage_repository()
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[AgentServer] workspace usage reconciler stop failed: %s", exc
