@@ -51,19 +51,46 @@ def builtin_catalog_member_conflict(skills_dir: Path, name: str) -> str | None:
     return _catalog_name_conflict(skills_dir, name, include_catalog=False)
 
 
-def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:
-    """Keep explicit legacy names and add their migrated catalog entry point."""
+def is_builtin_catalog_capability(skills_dir: Path, name: str) -> bool:
+    """Return whether ``name`` is an installed leaf inside the builtin catalog."""
+    if not name or name in {".", ".."} or any(char in name for char in ("/", "\\", ":")):
+        return False
+    catalog = skills_dir / BUILTIN_CATALOG_NAME
     try:
-        state = json.loads((skills_dir / "skills_state.json").read_text(encoding="utf-8"))
-        if not isinstance(state, dict):
-            return skills
-        migrated = set(state.get("builtin_catalog_migrated", []))
-        if (skills_dir / BUILTIN_CATALOG_NAME / "SKILL.md").is_file() and any(
-            name in migrated and not (skills_dir / name).exists() for name in skills
-        ):
-            return list(dict.fromkeys([BUILTIN_CATALOG_NAME, *skills]))
-    except (OSError, ValueError, TypeError):
-        pass
+        if not (catalog / "SKILL.md").is_file():
+            return False
+        catalog_root = catalog.resolve()
+        if catalog_root.parent != skills_dir.resolve():
+            return False
+        capability = catalog / "references" / "capabilities" / name
+        if not (capability / "SKILL.md").is_file():
+            return False
+        return capability.resolve().is_relative_to(catalog_root)
+    except (OSError, RuntimeError):
+        return False
+
+
+def with_builtin_catalog(skills: list[str], skills_dir: Path) -> list[str]:
+    """Keep explicit capability names and add the builtin catalog entry point."""
+    if not skills or not (skills_dir / BUILTIN_CATALOG_NAME / "SKILL.md").is_file():
+        return skills
+    migrated: set[str] = set()
+    state_file = skills_dir / "skills_state.json"
+    if state_file.is_file():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            state = None
+        if isinstance(state, dict):
+            raw_migrated = state.get("builtin_catalog_migrated", [])
+            if isinstance(raw_migrated, list):
+                migrated = {item for item in raw_migrated if isinstance(item, str)}
+    if any(
+        not (skills_dir / name).exists()
+        and (name in migrated or is_builtin_catalog_capability(skills_dir, name))
+        for name in skills
+    ):
+        return list(dict.fromkeys([BUILTIN_CATALOG_NAME, *skills]))
     return skills
 
 
