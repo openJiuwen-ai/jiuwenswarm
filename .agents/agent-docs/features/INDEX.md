@@ -19,6 +19,7 @@ generated: true
 | [deploy/adx/conf](#module-deploy-adx-conf) |
 | [deploy/yuanrong](#module-deploy-yuanrong) |
 | [docs](#module-docs) |
+| [docs/zh](#module-docs-zh) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -68,6 +69,7 @@ generated: true
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [scripts](#module-scripts) |
+| [scripts/linux](#module-scripts-linux) |
 | [tests](#module-tests) |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
@@ -110,6 +112,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+
+<a id="module-docs-zh"></a>
+
+## docs/zh
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261128_1507_linux-kylin-deb-packaging](F_20261128_1507_linux-kylin-deb-packaging.md) | F | Linux（麒麟 V10 arm64）Electron 壳分支与 deb 打包链路 | joker320 | 无独立 D：依据仓外内部打包迁移评估落地；该评估含受限环境与客户定制信息，不入库、不在本文引用其名称或章节号，故本特性无独立仓内 D 编号。 |
 
 <a id="module-gateway-channel_manager-web"></a>
 
@@ -238,6 +248,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1106_app-market-containers-and-editing](app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
+| [F_20261128_1507_linux-kylin-deb-packaging](F_20261128_1507_linux-kylin-deb-packaging.md) | F | Linux（麒麟 V10 arm64）Electron 壳分支与 deb 打包链路 | joker320 | 无独立 D：依据仓外内部打包迁移评估落地；该评估含受限环境与客户定制信息，不入库、不在本文引用其名称或章节号，故本特性无独立仓内 D 编号。 |
 
 <a id="module-jiuwenswarm-channels-tui-frontend"></a>
 
@@ -278,8 +289,8 @@ generated: true
 | [F_20261129_2306_host-plugin-panel-auto-open](F_20261129_2306_host-plugin-panel-auto-open.md) | F | 宿主主动打开右侧栏插件页签与实时阶段信号自动唤起 | kusanagima | 无独立 D：对话内经全链路源码走读后确认的小范围协议信封与前端宿主导航演进，沿用既有 F_03 / F_06 / F_08 架构扩展，无独立 D 文档。 |
 | [F_20261201_1200_todo-write-consumer-migration](F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 | [F_20261202_1429_private-web-reasoning-and-tool-activity](F_20261202_1429_private-web-reasoning-and-tool-activity.md) | F | Web 私聊原生思考、工具活动与审批等待展示 | cycong_1 | 无独立 D：基于既有 Web 私聊与权限契约补录已实现的展示能力；本次展示旁路没有独立 D 文档，本文不作为事前设计批准记录。 |
-| [F_20261203_1441_federation-session-expiry](F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
 | [F_20261202_1750_session-state-diagnostics](F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
+| [F_20261203_1441_federation-session-expiry](F_20261203_1441_federation-session-expiry.md) | F | 企业用户登录授权到期与静默续期 | u010240195 | 无独立 D：需求方直接确认了续期默认值、退出条件和登录页提示的交互。 |
 | [F_20261204_1022_session-hitt-toggle](F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
@@ -608,6 +619,15 @@ generated: true
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
+| [F_20261128_1507_linux-kylin-deb-packaging](F_20261128_1507_linux-kylin-deb-packaging.md) | F | Linux（麒麟 V10 arm64）Electron 壳分支与 deb 打包链路 | joker320 | 无独立 D：依据仓外内部打包迁移评估落地；该评估含受限环境与客户定制信息，不入库、不在本文引用其名称或章节号，故本特性无独立仓内 D 编号。 |
+
+<a id="module-scripts-linux"></a>
+
+## scripts/linux
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261128_1507_linux-kylin-deb-packaging](F_20261128_1507_linux-kylin-deb-packaging.md) | F | Linux（麒麟 V10 arm64）Electron 壳分支与 deb 打包链路 | joker320 | 无独立 D：依据仓外内部打包迁移评估落地；该评估含受限环境与客户定制信息，不入库、不在本文引用其名称或章节号，故本特性无独立仓内 D 编号。 |
 
 <a id="module-tests"></a>
 
