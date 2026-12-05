@@ -82,6 +82,6 @@ vendor/pandoc-linux-arm64/
    （aptdaemon 双击安装链路实测：Conflicts 命中即依赖解析失败且无有用报错，
    Breaks 在 dpkg 阶段报「不允许反配置」#0200）。
 2. `dpkg-deb -c`：布局与权限（目录 0755、可执行 0755、普通文件 0644、属主 root、
-   无 `._*` AppleDouble 残留）。
+   无 `._*` 垃圾文件残留）。
 3. 目标机**双击安装**（不要只用 `dpkg -i`：双击走 aptdaemon，依赖解析与 Conflicts
    处理链路不同，结论会不一样）：图标、开始菜单启动、登录进前端、卸载、重复安装升级。

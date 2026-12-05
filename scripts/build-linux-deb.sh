@@ -61,7 +61,7 @@ DO_BUILD_DEB=1; is_on "${BUILD_DEB:-1}" || DO_BUILD_DEB=0
 DO_BUNDLE_PYTHON=1; is_on "${BUNDLE_PYTHON:-1}" || DO_BUNDLE_PYTHON=0
 DO_BUNDLE_PANDOC=1; is_on "${BUNDLE_PANDOC:-1}" || DO_BUNDLE_PANDOC=0
 
-# Node 运行时解析/绑定单一来源在 scripts/build-runtimes.sh（与 macOS 两条链路共用）；
+# Node 运行时解析/绑定单一来源在 scripts/build-runtimes.sh（多打包链路共用）；
 # 本脚本禁止复制 resolve_node_* 实现，契约测试钉住。
 NODE_MINIMUM_VERSION=22.13.0
 NODE_DEFAULT_VERSION=v22.13.0
@@ -98,8 +98,8 @@ cd "$DESKTOP_DIR"
 if [ -z "${ELECTRON_DIR:-}" ] && [ ! -x "node_modules/electron/dist/electron" ]; then
     echo "[desktop] Electron runtime missing, running npm ci..."
     npm ci --prefer-offline --no-audit --no-fund
-    # 新版 electron npm 包不再带 postinstall，npm ci 后 dist 仍缺失，
-    # 与 build-electron-exe.sh（macOS 链路）同款兜底：显式跑 install.js。
+    # 新版 electron npm 包不再带 postinstall，npm ci 后 dist 仍缺失：
+    # 显式跑 install.js 兜底下载二进制。
     if [ ! -x "node_modules/electron/dist/electron" ]; then
         node node_modules/electron/install.js
     fi
@@ -132,12 +132,12 @@ if [ ! -x "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME" ]; then
     exit 1
 fi
 
-# 与 macOS 链路同一组冻结自检；verifier 缺失时跳过（上游新增 verifier 不阻断 Linux 链路）。
+# 冻结自检；verifier 缺失时跳过（上游新增 verifier 不阻断 Linux 链路）。
 uv run --no-sync python "$PROJECT_ROOT/scripts/verify_memory_bundle.py" \
     --executable "$BACKEND_DIST/$BUILD_EXECUTABLE_NAME"
 # verify_computer_use_bundle.py 不进 Linux 清单：CUA 原生驱动无 Linux 实现，
-# 上游 spec 只为 darwin/win32 收集 computer_use 数据，冻结态 cua_config 对
-# linux 直接返回 unsupported_platform，该 verifier 在 Linux 必失败。
+# 冻结态 cua_config 对 linux 直接返回 unsupported_platform，该 verifier 在
+# Linux 必失败。
 for verifier in verify_a2ui_bundle.py verify_rsi_bundle.py verify_gateway_extensions_bundle.py \
     verify_gitcode_cli_bundle.py; do
     if [ -f "$PROJECT_ROOT/scripts/$verifier" ]; then
@@ -158,7 +158,7 @@ else
 fi
 
 # ── 4. Bundle runtimes next to the frozen backend ────────────────────────────
-# 布局对齐冻结入口契约（scripts/jiuwenswarm_exe_entry.py）：非 mac 平台在
+# 布局对齐冻结入口契约（scripts/jiuwenswarm_exe_entry.py）：Linux 平台在
 # <exe 目录>/runtime/node-runtime 查找内置 Node；Python/Pandoc 同层并列，
 # 由 launch.sh 统一前置 PATH。
 RUNTIME_DIR="$BACKEND_DIST/runtime"
@@ -289,7 +289,11 @@ mkdir -p "$RES_DIR/app" "$RES_DIR/backend" \
 echo "  Copying Electron runtime..."
 cp -a "$ELECTRON_DIST/." "$OPT_DIR/electron/"
 rm -f "$OPT_DIR/electron/chrome-sandbox"
-chmod 0755 "$OPT_DIR/electron/electron"
+# 主二进制重命名为产品名：main.cjs 以 app.isPackaged（二进制 basename ≠ electron）
+# 判定打包态——为 false 时不自配 loopback CDP 端口、electron-main.log 不落盘，
+# 启动即抛 "Electron must be started through launch.cjs"。
+mv "$OPT_DIR/electron/electron" "$OPT_DIR/electron/$BUILD_DISPLAY_NAME"
+chmod 0755 "$OPT_DIR/electron/$BUILD_DISPLAY_NAME"
 
 # 5.2 Shell（上游壳全量 cjs + 图标 + 前端 dist + MCP 运行时）
 echo "  Copying Electron shell and frontend dist..."
@@ -367,13 +371,13 @@ cat > "$OPT_DIR/launch.sh" << LAUNCHSH
 #!/bin/sh
 # WorkSwarm launcher（deb 安装态）。自解析安装目录，不写死路径。
 DIR="\$(cd "\$(dirname "\$0")" && pwd)"
-chmod +x "\$DIR/electron/electron" "\$DIR/electron/resources/backend/$BUILD_EXECUTABLE_NAME" 2>/dev/null || true
+chmod +x "\$DIR/electron/$BUILD_DISPLAY_NAME" "\$DIR/electron/resources/backend/$BUILD_EXECUTABLE_NAME" 2>/dev/null || true
 # 内置运行时前置 PATH：Node（技能/MCP）、Python（markitdown 等工具子进程）、Pandoc。
 export PATH="\$DIR/electron/resources/backend/runtime/node-runtime/bin:\$DIR/electron/resources/backend/runtime/python-runtime/bin:\$DIR/electron/resources/backend/runtime/pandoc:\$PATH"
 # 自包含 Python 的 libpython 靠 LD_LIBRARY_PATH 命中包内 so（构建机 rpath 在目标机不存在）。
 export LD_LIBRARY_PATH="\$DIR/electron/resources/backend/runtime/python-runtime/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 : "\${DISPLAY:=:0}"; export DISPLAY
-exec "\$DIR/electron/electron" --class=$PACKAGE_NAME --no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage "\$DIR/electron/resources/app" "\$@"
+exec "\$DIR/electron/$BUILD_DISPLAY_NAME" --class=$PACKAGE_NAME --no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage "\$DIR/electron/resources/app" "\$@"
 LAUNCHSH
 chmod 0755 "$OPT_DIR/launch.sh"
 
@@ -563,17 +567,18 @@ Description: $BUILD_DISPLAY_NAME desktop (Electron + bundled runtimes)
 CONTROL
 chmod 0644 "$DEB_ROOT/DEBIAN/control"
 
-# 5.7 权限/属主/AppleDouble：deb 对权限属主敏感；macOS 拷贝的源码树带 ._* 垃圾。
+# 5.7 权限/属主/垃圾清理：deb 对权限属主敏感；跨机拷贝的源码树可能带 ._* 垃圾
+# 文件，入包前必须清零。
 find "$DEB_ROOT" -type d -exec chmod 0755 {} +
-chmod 0755 "$RES_DIR/backend/$BUILD_EXECUTABLE_NAME" "$OPT_DIR/electron/electron" \
+chmod 0755 "$RES_DIR/backend/$BUILD_EXECUTABLE_NAME" "$OPT_DIR/electron/$BUILD_DISPLAY_NAME" \
     "$OPT_DIR/launch.sh" "$DEB_ROOT/usr/bin/$PACKAGE_NAME"
 find "$RES_DIR/backend/runtime" -type f \
     \( -name electron -o -name 'python3*' -o -name node -o -name npx -o -name npm -o -name pandoc \) \
     -exec chmod 0755 {} + 2>/dev/null || true
 find "$DEB_ROOT" -name '._*' -type f -delete
-REMAINING_APPLEDOUBLE="$(find "$DEB_ROOT" -name '._*' -type f | wc -l | tr -d ' ')"
-if [ "$REMAINING_APPLEDOUBLE" != "0" ]; then
-    echo "ERROR: AppleDouble leftovers remain in staging" >&2
+REMAINING_JUNK_FILES="$(find "$DEB_ROOT" -name '._*' -type f | wc -l | tr -d ' ')"
+if [ "$REMAINING_JUNK_FILES" != "0" ]; then
+    echo "ERROR: ._* junk files remain in staging" >&2
     exit 1
 fi
 if command -v kysec_set >/dev/null 2>&1; then
@@ -594,5 +599,5 @@ dpkg-deb -I "$DEB_PATH"
 # pipefail 下把已成功的构建标成失败（deb 在此之前已完整生成）。
 dpkg-deb -c "$DEB_PATH" | head -12 || true
 echo "Key paths:"
-dpkg-deb -c "$DEB_PATH" | grep -E "$INSTALL_DIR/(launch.sh|electron/electron|electron/resources/(app/main.cjs|backend/$BUILD_EXECUTABLE_NAME))$|usr/bin/$PACKAGE_NAME$|usr/share/applications/$PACKAGE_NAME.desktop|pixmaps/$PACKAGE_NAME.png" || true
+dpkg-deb -c "$DEB_PATH" | grep -E "$INSTALL_DIR/(launch.sh|electron/$BUILD_DISPLAY_NAME|electron/resources/(app/main.cjs|backend/$BUILD_EXECUTABLE_NAME))$|usr/bin/$PACKAGE_NAME$|usr/share/applications/$PACKAGE_NAME.desktop|pixmaps/$PACKAGE_NAME.png" || true
 echo "Acceptance: 目标机双击安装验证（不要只用 dpkg -i，aptdaemon 链路结论不同）。"
