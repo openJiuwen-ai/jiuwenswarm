@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
 from agent_gateway.common.session_message import (
     SESSION_MESSAGE_ANONYMOUS_OWNER_METADATA_KEY,
     SESSION_MESSAGE_INTERNAL_KEY,
@@ -983,6 +984,35 @@ async def test_session_observation_and_continuation_check_both_owners(
         await service.stop()
 
 
+async def test_normal_main_agent_queue_uses_attachment_and_clears_when_empty():
+    manager = PromptAttachmentManager()
+    builder = Mock()
+    rail = SessionMessagingRouteRail()
+    rail.init(SimpleNamespace(
+        system_prompt_builder=builder, prompt_attachment_manager=manager,
+        load_state=lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal")),
+    ))
+    service = SimpleNamespace(pending_context=AsyncMock(return_value={
+        "queues": [{"target_session_id": "target-1"}], "has_more": False,
+    }))
+    rail.set_service(service)
+    route = SessionMessagingRoute(session_id="source-1", request_id="query", user_id="user-1")
+    ctx = SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: "source-1"),
+        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+    )
+    await rail.before_model_call(ctx)
+
+    (attachment,) = await manager.list_by_filter(session_id="source-1")
+    assert attachment.section == "session.queue"
+    assert "target-1" in attachment.content
+    builder.add_section.assert_not_called()
+
+    service.pending_context.return_value = {"queues": [], "has_more": False}
+    await rail.before_model_call(ctx)
+    assert not await manager.list_by_filter(session_id="source-1")
+
+
 async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_content(tmp_path, monkeypatch):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     queued, _ = _enqueue(store, key="old-pending", content="untrusted mailbox instructions")
@@ -997,13 +1027,18 @@ async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_c
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     rail = SessionMessagingRouteRail()
     builder = Mock()
-    rail.init(SimpleNamespace(system_prompt_builder=builder))
+    manager = PromptAttachmentManager()
+    rail.init(SimpleNamespace(system_prompt_builder=builder, prompt_attachment_manager=manager))
     rail.set_service(service)
     route = SessionMessagingRoute(session_id="source-1", request_id="query", user_id="user-1")
-    ctx = SimpleNamespace(extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]})
+    ctx = SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: "source-1"),
+        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+    )
     try:
         await rail.before_model_call(ctx)
-        content = builder.add_section.call_args.args[0].content["en"]
+        (attachment,) = await manager.list_by_filter(session_id="source-1")
+        content = attachment.content
         state = json.loads(content.split("\n", 1)[1])
         assert state["queues"][0]["target_session_id"] == "target-1"
         assert state["queues"][0]["queue_pause_reason"] == "host_restarted"
@@ -1013,8 +1048,7 @@ async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_c
         await service.continue_queued(route.source_for_list(), target_session_id="target-1")
         await _wait_for_status(service.store, queued.message_id, "succeeded")
         await rail.before_model_call(ctx)
-        content = builder.add_section.call_args.args[0].content["en"]
-        assert json.loads(content.split("\n", 1)[1])["queues"] == []
+        assert not await manager.list_by_filter(session_id="source-1")
 
         builder.reset_mock()
         await rail.before_model_call(SimpleNamespace(extra={}))

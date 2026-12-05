@@ -7,7 +7,7 @@ from __future__ import annotations
 
 _BROWSER_TASK_PROMPT = {
     "cn": (
-        "## 浏览器能力路由规则（高优先级）\n\n"
+        "## 浏览器子智能体路由规则（高优先级）\n\n"
         "- 当用户明确要求使用浏览器，或任务需要打开/跳转真实页面、点击、输入、登录、"
         "购物车操作、截图、检查页面显示内容、读取指定站点搜索结果时，立即调用同步 "
         "`task_tool`，将 `subagent_type` 设为 `\"browser_agent\"`，并在 "
@@ -49,7 +49,7 @@ _BROWSER_TASK_PROMPT = {
         "- `task_tool` 或 `browser_agent` 不可用时，明确说明不可用，不要改用命令行启动浏览器。"
     ),
     "en": (
-        "## Browser Capability Routing Rules (High Priority)\n- Explicit browser requests or real-page"
+        "## Browser Agent Routing Rules (High Priority)\n- Explicit browser requests or real-page"
         " navigation, interaction/login/cart, screenshots/rendered inspection or specified-site "
         "search must use synchronous task_tool(subagent_type=\"browser_agent\") with the complete "
         "objective; never subagent_spawn or browser automation via code/script execution, shell, "
@@ -93,7 +93,7 @@ _BROWSER_TASK_PROMPT = {
 
 _BROWSER_SEARCH_FALLBACK_PROMPT = {
     "cn": (
-        "## 未配置搜索引擎时的浏览器检索\n\n"
+        "## 浏览器子智能体检索兜底（未配置搜索引擎）\n\n"
         "- 当前未配置内置付费搜索 API，DuckDuckGo 和 Bing 也都未启用。"
         "对于需要发现网络来源的一般资料检索，若用户未指定搜索引擎或方式，"
         "上述搜索/抓取优先规则改为优先使用同步 `task_tool`："
@@ -106,7 +106,7 @@ _BROWSER_SEARCH_FALLBACK_PROMPT = {
         "不得通过浏览器绕过检索预算、访问限制或权限检查；有充分证据时直接回答，不重复检索。"
     ),
     "en": (
-        "## Browser Search When No Search Engine Is Configured\nNo paid search is configured and "
+        "## Browser Agent Search Fallback (No Search Engine Configured)\nNo paid search is configured and "
         "Bing/DuckDuckGo are disabled: use browser_agent for source discovery without probing those "
         "engines first; known-URL text can use fetch_webpage. Explicit "
         "engine/site/method/no-browser/no-network constraints prevail. This fallback is for missing "
