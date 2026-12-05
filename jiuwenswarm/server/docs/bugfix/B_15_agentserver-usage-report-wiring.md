@@ -46,13 +46,20 @@ AgentServer 启动时（企业版）为 `workspace_quota_usage` 单表装配写�
   行为回落现状，不阻断启动）；进程退出时清理注入；
 - 现有统计任务 → `upsert_usage_cache` 链路零改动即开始真正落库。
 
+伴生修复（网关侧分流）：网关进程的 Web 通道注册此前也无条件启动同一统计
+任务——企业版网关不挂工作空间存储，量到的是本地空根，会把库内真实用量
+覆盖成 0，与 AgentServer 的真实写入互相振荡。改为企业版仅 AgentServer 启
+动统计任务（网关跳过）；个人版单进程部署网关即本进程，照常启动。AgentServer
+退出清理注入同样补了企业版守卫。
+
 - 拒绝的替代方案：AgentServer 全量装配网关仓储体系（拉入网关装配链，影响面
   不可控）；经网关 RPC 上报（新增跨进程接口与鉴权，复杂度不成比例）。
 
 ## 验证
 
 - 单测：`tests/unit_tests/server/runtime/test_usage_report_wiring.py`
-  （非企业版不装配 / 企业版注入 / 幂等 / 退出清理）；
+  （非企业版不装配 / 企业版注入 / 幂等 / 退出清理）+
+  `test_gateway_reconciler_edition_gate.py`（企业版网关不启动 / 个人版启动）；
 - 113 实测（真实网关库）：接线后 `upsert_usage_cache` 真正写入、
   `db_queries` 读回一致、读侧门禁（#7786）库内一腿拿到新值——见
   issue #7832 评论区。
