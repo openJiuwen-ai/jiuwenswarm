@@ -83,7 +83,8 @@ export function artifactDownloadUrl(resource: PreviewResource): string | null {
 
 export function artifactBinaryPreviewUrl(resource: PreviewResource, origin: string): string | null {
   if (resource.downloadUrl) return inlineDownloadUrl(resource.downloadUrl, origin);
-  return resource.path ? `/file-api/raw-file?path=${encodeURIComponent(resource.path)}` : null;
+  // raw-file 预览显式带 inline=1：后端对 HTML/XHTML 文档要求显式 opt-in 才内联。
+  return resource.path ? `/file-api/raw-file?path=${encodeURIComponent(resource.path)}&inline=1` : null;
 }
 
 export function artifactTextPreviewUrl(resource: PreviewResource, origin: string): string | null {
