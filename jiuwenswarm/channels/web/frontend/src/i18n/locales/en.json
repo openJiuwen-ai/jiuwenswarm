@@ -148,6 +148,25 @@
     "unavailableTitle": "The interface cannot be displayed right now",
     "retry": "Please try again later or regenerate the result",
     "unsupportedProtocol": "Unsupported A2UI protocol version: {{version}}",
+    "chart": {
+      "loading": "Loading chart…",
+      "empty": "No chart data",
+      "invalidData": "The chart data is invalid and cannot be displayed",
+      "renderFailed": "The chart failed to render. Data summary:",
+      "kindLine": "Line chart",
+      "kindBar": "Bar chart",
+      "kindColumn": "Column chart",
+      "kindPie": "Pie chart",
+      "kindScatter": "Scatter chart",
+      "kindArea": "Area chart",
+      "ariaSummary": "{{kind}} with {{seriesCount}} series and {{pointCount}} data points",
+      "ariaSummaryWithTitle": "{{kind}} \"{{title}}\" with {{seriesCount}} series and {{pointCount}} data points",
+      "summaryCategory": "Category",
+      "summarySeries": "Series",
+      "summaryX": "X",
+      "summaryY": "Y",
+      "summaryTruncated": "Only the first {{count}} rows are shown"
+    },
     "multipleChoice": {
       "maxSelections": "{{description}} (select up to {{count}})",
       "searchPlaceholder": "Search options"

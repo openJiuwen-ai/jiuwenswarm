@@ -19,6 +19,7 @@ generated: true
 | [agent_teams/workflow](#module-agent_teams-workflow) |
 | [docs](#module-docs) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
@@ -40,6 +41,8 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
+| [scripts](#module-scripts) |
+| [tests](#module-tests) |
 
 <a id="module-agent-core-openjiuwen-agent_teams"></a>
 
@@ -77,11 +80,18 @@ generated: true
 
 ## docs
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
 
 <a id="module-jiuwenswarm"></a>
 
@@ -94,6 +104,16 @@ generated: true
 | [SDD-0009](archive/SDD-0009-jiuwen-tui-swarmflow-human-session-adaptation/design.md) | jiuwen TUI 适配 SwarmFlow 三算子（human / human_session / agent_session） | shipped | @chenchunzhou | core | 2026-07-28 |
 | [SDD-0010](archive/SDD-0010-jiuwen-tui-nested-workflow-and-budget-observability/design.md) | jiuwen TUI 嵌套 Workflow 与 Budget 可观测性 | shipped | @chenchunzhou | observability | 2026-08-06 |
 | [SDD-0028](archive/SDD-0028-swarmflow-verify-fork-observability/design.md) | swarmflow verify / fork 可观测与前端呈现 | shipped | @xiajing | observability | 2026-09-29 |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
 
 <a id="module-jiuwenswarm-agents-harness-common"></a>
 
@@ -136,6 +156,13 @@ generated: true
 |---|---|---|---|---|---|
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
 | [SDD-0026](proposals/SDD-0026-trajectory-observability-web-ui/design.md) | 轨迹观测前端：单 Agent、Subagent 与 Team 多 Agent 轨迹 UI | draft | @alan_cheng | observability | 2026-09-15 |
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings"></a>
 
@@ -266,6 +293,7 @@ generated: true
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
 | [D-20261120-1701-swarmchat-auto-reply](proposals/D-20261120-1701-swarmchat-auto-reply/design.md) | SwarmChat 群成员自动判断是否回复设计方案 | draft | weichenhao | messaging | 2026-11-24 |
 
 ### 开发中 (active)
@@ -273,6 +301,7 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261104-1141-npc-team-member-sessions](active/D-20261104-1141-npc-team-member-sessions/design.md) | NPC 主从会话与按需搜索工具 | in-development | kdgmpw | harness | 2026-11-04 |
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -314,3 +343,32 @@ generated: true
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
 |---|---|---|---|---|---|
 | [D-20261111-1722-team-goal-config](active/D-20261111-1722-team-goal-config/design.md) | Swarm 团队 Goal 配置接入方案 | in-development | alan_cheng | harness | 2026-11-11 |
+
+<a id="module-scripts"></a>
+
+## scripts
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
+
+<a id="module-tests"></a>
+
+## tests
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261130-1537-a2ui-chart-phase2](proposals/D-20261130-1537-a2ui-chart-phase2/design.md) | A2UI Chart 第二阶段设计方案（类型扩展、数据增强与群聊降级） | approved | liaoqiwang | protocol | 2026-11-30 |
+
+### 开发中 (active)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261127-1722-a2ui-chart-catalog](active/D-20261127-1722-a2ui-chart-catalog/design.md) | A2UI 声明式 Chart Catalog 设计方案 | in-development | liaoqiwang | protocol | 2026-11-27 |
+## ⚠ 无法解析（已跳过，请运行 validate 修复）
+
+- `active/D-20261116-1201-colleague-swarmchat-membership/design.md` — 文件夹缺少 design.md

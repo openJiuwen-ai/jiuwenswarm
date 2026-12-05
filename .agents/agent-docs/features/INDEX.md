@@ -21,6 +21,7 @@ generated: true
 | [docs](#module-docs) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
+| [jiuwenswarm/agents](#module-jiuwenswarm-agents) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
@@ -109,6 +110,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
+| [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
 
 <a id="module-gateway-channel_manager-web"></a>
@@ -128,6 +131,14 @@ generated: true
 | [F_20261030_2018_teammate-swarmflow-adaptation](F_20261030_2018_teammate-swarmflow-adaptation.md) | F | 集群模式teammate支持swarmflow工具（jiuwenswarm 侧适配） | @xiajing | 无独立 D：本仓侧为 teammate 接入 swarmflow 的适配与硬化，无独立设计文档。 |
 | [F_20261120_1534_session-default-equipment](F_20261120_1534_session-default-equipment.md) | F | 全局默认装备（SDD-0030）：新会话自动挂载默认 MCP | @StoneChan_ | [SDD-0030](../designs/proposals/SDD-0030-session-default-equipment/design.md) |
 | [F_20261127_1419_enterprise-swarmflow-policy](F_20261127_1419_enterprise-swarmflow-policy.md) | F | 企业Swarmflow策略接入（expert_package_template.swarmflow） | @taoliankuan123 | 无独立 D：企业最小接入设计方案（外部文档 §4.2），仓内无独立设计文档；本文档为仓内行为契约的唯一维护位置。 |
+
+<a id="module-jiuwenswarm-agents"></a>
+
+## jiuwenswarm/agents
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -271,6 +282,8 @@ generated: true
 | [F_20261117_1730_diff-files-tool](F_20261117_1730_diff-files-tool.md) | F | 新增跨平台文件与文本结构化差异对比工具 (diff_files) | zhuxiangju | 无独立 D：新增基于标准库 difflib 的跨平台文件与文本差异比对工具 diff_files，无独立前置设计文档。 |
 | [F_20261117_1752_colleague-swarmchat](F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
 | [F_20261119_1039_app-hub](F_20261119_1039_app-hub.md) | F | Hub 应用分发与本地安装实施 | kdgmpw | 无独立 D：设计输入为仓库外部的《App Hub 应用资产方案设计》与《App Hub 双仓实施方案》，未在 .agents/agent-docs/designs 建立 D 记录。 |
+| [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D-20261120-1701-swarmchat-auto-reply/design.md) |
 | [F_20261124_1556_app-market-ai-roles](F_20261124_1556_app-market-ai-roles.md) | F | 应用市场 AI 角色清单与接入指引 | kdgmpw | 无独立 D：依据对话中确认的 Skill 优化、角色清单及已安装应用详情范围实施，沿用现有发布和应用会话契约。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
@@ -525,6 +538,8 @@ generated: true
 | [F_20261104_1225_npc-team-member-sessions](F_20261104_1225_npc-team-member-sessions.md) | F | NPC 主从会话与成员咨询 | kdgmpw | [D-20261104-1141-npc-team-member-sessions](../designs/active/D-20261104-1141-npc-team-member-sessions/design.md) |
 | [F_20261110_1438_opencode-go-provider](F_20261110_1438_opencode-go-provider.md) | F | 新增 opencode-go 模型供应商 | wang_njust_608 | 无独立 D：需求与方案由本地 Spec Kit 资产 specs/001-opencode-go-provider/ 承载（spec/plan/tasks，仅本地保留、不入库），未另建 .agents/agent-docs 下的 D 编号；上游供应商预设归 agent-gateway 仓。 |
 | [F_20261117_1752_colleague-swarmchat](F_20261117_1752_colleague-swarmchat.md) | F | AI 同事接入 SwarmChat 实施记录 | weichenhao | D-20261116-1201-colleague-swarmchat-membership（非本仓或待定位） |
+| [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |
 | [F_20261121_0906_swarmchat-auto-reply](F_20261121_0906_swarmchat-auto-reply.md) | F | SwarmChat 群成员自动判断回复实施记录 | weichenhao | [D-20261120-1701-swarmchat-auto-reply](../designs/proposals/D-20261120-1701-swarmchat-auto-reply/design.md) |
 | [F_20261123_1801_team-worker-automatic-recovery](F_20261123_1801_team-worker-automatic-recovery.md) | F | Worker 换代后自动恢复原 Team 并补足事故取证 | MengHan18 | 无独立 D：按用户确认的故障恢复任务清单实施；沿用现有 Runtime、Session Coordinator、lifecycle 与 SDK 检查点，无独立 D 文档。 |
 | [F_20261125_1245_memory-portal-team-migration](F_20261125_1245_memory-portal-team-migration.md) | F | 共享文档 Runtime 下的记忆 Portal 接入迁移 | Wang Tao | 无独立 D：无独立设计文档；本文记录 Portal 接入、页面开关及共享 Runtime 的设计取舍。 |
@@ -607,6 +622,7 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261111_1528_unified-observability-config](F_20261111_1528_unified-observability-config.md) | F | Team 与单 Agent 可观测性配置统一为 observability 段 | alan_cheng | 无独立 D：用户在会话中确认的配置收敛改动，无独立设计编号。 |
+| [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
 | [F_20261120_1707_multica_acp](F_20261120_1707_multica_acp.md) | F | Multica 本地 ACP 运行时接入 | alan_cheng | 无独立 D：DEV-3 的首版接入方案记录在事项讨论中。 |
 
 <a id="module-tests"></a>
@@ -616,3 +632,5 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261113_1040_del-ut-slim](F_20261113_1040_del-ut-slim.md) | F | develop 测试库瘦身第一批：删除 agent-gateway 镜像测试层与死代码副本 | kdgmpw | 无独立 D：基于会话内对 develop 测试库的两轮静态扫描（10 个分组深扫 + 17,316 个用例级 AST 指纹比对）与上游 agent-gateway 仓的逐字节校验，用户在会话中直接确认执行，无独立设计编号。 |
+| [F_20261127_1926_a2ui-chart-catalog](F_20261127_1926_a2ui-chart-catalog.md) | F | A2UI 声明式 Chart Catalog 与 Web 渲染器实施记录 | liaoqiwang | [D-20261127-1722-a2ui-chart-catalog](../designs/active/D-20261127-1722-a2ui-chart-catalog/design.md) |
+| [F_20261130_1722_a2ui-chart-phase2](F_20261130_1722_a2ui-chart-phase2.md) | F | A2UI Chart 第二阶段实施记录（类型扩展、数据增强与群聊降级） | liaoqiwang | [D-20261130-1537-a2ui-chart-phase2](../designs/proposals/D-20261130-1537-a2ui-chart-phase2/design.md) |

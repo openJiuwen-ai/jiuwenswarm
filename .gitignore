@@ -127,6 +127,7 @@ report/index.html
 /todo/
 
 # Local launcher, notes, and task artifacts
+/.local/
 /jiuwen-start.cmd
 /README_JIUWEN_START.md
 /README_JIUWEN_START_EN.md

@@ -26,8 +26,26 @@ production._compile(`${source.slice(0, bootstrap)}
 module.exports = { init(window, url) { mainWindow = window; currentFrontendUrl = url; registerIpcHandlers(); } };`, mainPath);
 
 let shortRecords = [
-  { role: 'user', timestamp: '2026-10-10T00:00:00Z', content: 'Export a table, formula and diagram.' },
+  { role: 'user', timestamp: '2026-10-10T00:00:00Z', content: 'Export a table, formula, diagram and A2UI chart.' },
   { role: 'assistant', timestamp: '2026-10-10T00:00:01Z', content: '## Export verification\n\n| Path | Engine |\n| --- | --- |\n| Desktop | Chromium |\n\n$E = mc^2$\n\n```mermaid\ngraph LR\n A[Snapshot] --> B[PNG]\n```' },
+  { role: 'assistant', timestamp: '2026-10-10T00:00:02Z', content: `<a2ui-json>
+[
+  {"beginRendering":{"surfaceId":"share-chart","root":"quarterly-sales"}},
+  {"surfaceUpdate":{"surfaceId":"share-chart","components":[
+    {"id":"quarterly-sales","component":{"Chart":{
+      "type":"column",
+      "title":{"literalString":"Quarterly Sales"},
+      "categories":{"literalArray":["Q1","Q2","Q3","Q4"]},
+      "series":{"literalArray":[
+        {"name":"Enterprise","data":[120,168,204,260]},
+        {"name":"Team","data":[80,112,146,190]}
+      ]},
+      "legend":{"show":true,"position":"top"},
+      "height":320
+    }}}
+  ]}}
+]
+</a2ui-json>` },
 ];
 let longRecords = Array.from({ length: 90 }, (_, index) => ({
   role: 'assistant', timestamp: new Date(Date.UTC(2026, 9, 10, 0, 0, index)).toISOString(), content: `### Section ${index}\n\n\`\`\`text\n`
@@ -83,6 +101,7 @@ const server = http.createServer((req, res) => {
 
 app.whenReady().then(async () => {
   const rendererRecords = [];
+  const chartInspections = [];
   const exportSessions = new Set();
   let main;
   let exportWindows = 0;
@@ -92,6 +111,66 @@ app.whenReady().then(async () => {
     exportSessions.add(window.webContents.session);
     window.webContents.once('did-finish-load', () => {
       rendererRecords.push({ pid: window.webContents.getOSProcessId(), hidden: !window.isVisible() });
+      const loadedUrl = new URL(window.webContents.getURL());
+      const loadedSessionId = loadedUrl.searchParams.get('session_id');
+      // Only inspect the synthetic history that contains the Chart fixture.
+      // Error/long-export windows may be destroyed before an inspection settles.
+      if (realHistoryRoot || loadedSessionId !== sessionIds.short) return;
+      chartInspections.push(window.webContents.executeJavaScript(`(async () => {
+        const deadline = performance.now() + 30000;
+        while (performance.now() < deadline) {
+          const exportState = window.__SHARE_IMAGE_EXPORT_STATE;
+          if (exportState?.status === 'error') {
+            return { chart: false, nonEmpty: false, exportError: exportState.error || null };
+          }
+          const roots = [...document.querySelectorAll('[data-testid^="a2ui-chart"]')];
+          const canvas = roots.map(root => root.querySelector('canvas')).find(Boolean);
+          if (canvas) {
+            const owner = canvas.closest('[data-share-image-render-state]');
+            if (owner?.getAttribute('data-share-image-render-state') === 'pending') {
+              await new Promise(resolve => setTimeout(resolve, 50));
+              continue;
+            }
+            const context = canvas.getContext('2d');
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+            let sampledVisiblePixels = 0;
+            for (let index = 3; index < pixels.length; index += 400) {
+              if (pixels[index] > 0) sampledVisiblePixels++;
+            }
+            return {
+              chart: true,
+              nonEmpty: sampledVisiblePixels > 0,
+              renderState: owner?.getAttribute('data-share-image-render-state') || null,
+              width: canvas.width,
+              height: canvas.height,
+              sampledVisiblePixels,
+              layout: (() => {
+                const nodes = [];
+                let current = canvas;
+                while (current && nodes.length < 12) {
+                  const rect = current.getBoundingClientRect();
+                  const style = getComputedStyle(current);
+                  nodes.push({
+                    tag: current.tagName,
+                    className: String(current.className),
+                    testId: current.getAttribute?.('data-testid') || null,
+                    width: rect.width,
+                    display: style.display,
+                    position: style.position,
+                    flex: style.flex,
+                    minWidth: style.minWidth,
+                    maxWidth: style.maxWidth,
+                  });
+                  current = current.parentElement;
+                }
+                return nodes;
+              })(),
+            };
+          }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return { chart: false, nonEmpty: false };
+      })()`).catch(error => ({ chart: true, nonEmpty: false, error: String(error) })));
     });
   });
   try {
@@ -140,6 +219,15 @@ app.whenReady().then(async () => {
     assert.ok(after - before > 20, 'Chat renderer must remain active during long export');
     assert.ok(rendererRecords.every(record => record.pid !== mainPid && record.hidden));
     assert.deepEqual(BrowserWindow.getAllWindows(), [main], 'Export windows must be destroyed');
+    const chartResults = await Promise.all(chartInspections);
+    if (!realHistoryRoot) {
+      assert.ok(
+        chartResults.some(result => result.nonEmpty
+          && result.renderState === 'complete'
+          && result.layout?.some(node => node.testId === 'a2ui-chart' && node.width >= 600)),
+        `A2UI chart canvas must be non-empty, full-width and export-ready: ${JSON.stringify(chartResults)}`,
+      );
+    }
     for (const session of exportSessions) {
       assert.notEqual(session, main.webContents.session);
       assert.deepEqual(await session.cookies.get({}), [], 'Temporary export credentials must be cleared');
@@ -155,6 +243,7 @@ app.whenReady().then(async () => {
       mainPid, exportPids: rendererRecords.map(record => record.pid), exportWindows,
       longExportMs: Date.now() - start, chatTicksDuringExport: after - before,
       maximumChatTimerGapMs: Math.max(...gaps), pngWidth: 2250, pngBytes: png.length, zipBytes: zip.length,
+      chartResults,
       progressEvents: progress.filter(event => event.sessionId === sessionIds.long), shortConcurrentExportMs: shortFinishedAt - start,
       historyRecords: longRecords.length, historyBytes: realHistoryBytes }));
     app.exit(0);
