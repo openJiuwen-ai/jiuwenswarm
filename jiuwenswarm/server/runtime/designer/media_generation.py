@@ -52,14 +52,6 @@ _VLLM_OMNI_VIDEO_TIMEOUT_SECONDS = 7200.0
 _IMAGE_TOOL_TIMEOUT_SECONDS = 1200.0
 _SAVED_TO = re.compile(r"^Saved to: (.+)$", re.MULTILINE)
 _PENDING_JOB = re.compile(r"^Video job (\S+) (?:submitted and still|is still) ")
-_OPENROUTER_HOST = re.compile(r"(^|\.)openrouter\.ai$", re.IGNORECASE)
-
-
-def _is_openrouter(protocol: str, api_base: str) -> bool:
-    """True when the slot is saved as OpenRouter or points at an openrouter.ai host."""
-    if protocol.strip().lower() == gen_toolkits.OPENROUTER:
-        return True
-    return bool(_OPENROUTER_HOST.search(urlparse(api_base).hostname or ""))
 
 
 @dataclass(frozen=True)
@@ -85,9 +77,7 @@ _CAPABILITY: dict[Kind, str] = {"image": "visual_gen", "video": "video_gen"}
 def _env_slot_settings(kind: Kind) -> SlotSettings:
     prefix = _ENV_PREFIX[kind]
     api_base = os.environ.get(f"{prefix}_API_BASE", "").strip()
-    backend = gen_toolkits.detect_backend(f"{prefix}_PROTOCOL", api_base)
-    if backend is None and api_base and _is_openrouter(os.environ.get(f"{prefix}_PROTOCOL", ""), api_base):
-        backend = gen_toolkits.OPENROUTER
+    backend = gen_toolkits.effective_backend(os.environ.get(f"{prefix}_PROTOCOL", ""), api_base)
     return SlotSettings(
         api_key=os.environ.get(f"{prefix}_API_KEY", "").strip(),
         api_base=api_base,
@@ -100,9 +90,7 @@ def _slot_from_model(model: dict) -> SlotSettings:
     connection = model.get("connection") if isinstance(model.get("connection"), dict) else {}
     api_base = str(connection.get("api_base") or "").strip()
     protocol = str(connection.get("protocol") or "")
-    backend = gen_toolkits.backend_from_protocol(protocol, api_base)
-    if backend is None and api_base and _is_openrouter(protocol, api_base):
-        backend = gen_toolkits.OPENROUTER
+    backend = gen_toolkits.effective_backend(protocol, api_base)
     return SlotSettings(
         api_key=str(connection.get("api_key") or "").strip(),
         api_base=api_base,

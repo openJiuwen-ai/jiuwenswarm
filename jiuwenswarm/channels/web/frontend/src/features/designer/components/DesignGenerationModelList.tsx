@@ -63,7 +63,7 @@ export default function DesignGenerationModelList({
       {options.map((option) => {
         const model = models.find((item) => item.model_id === option.value);
         const protocol = String(model?.protocol ?? '').trim();
-        const unsupported = !designGenerationProtocolSupported(protocol);
+        const unsupported = !designGenerationProtocolSupported(protocol, model?.api_base);
         const selected = !unsupported && option.value === selectedId;
         const reason = unsupported
           ? (protocol
