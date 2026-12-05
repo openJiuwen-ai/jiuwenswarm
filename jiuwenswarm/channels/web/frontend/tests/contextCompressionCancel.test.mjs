@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   clearMemberCompressionEntriesForSession,
   contextCompressionInterruptedText,
+  contextCompressionTerminalText,
   memberCompressionKey,
   nextMemberCompressionSummary,
 } from '../node_modules/.cache/context-compression-cancel/contextCompression.mjs';
@@ -26,6 +27,43 @@ test('other statuses fall back to null so callers keep the backend summary', () 
   for (const status of ['completed', 'failed', 'running', 'unchanged', 'skipped', '', undefined]) {
     assert.equal(contextCompressionInterruptedText(t, status), null, String(status));
   }
+});
+
+test('terminal text localizes interrupted, failed/error, and busy-skipped states', () => {
+  assert.equal(
+    contextCompressionTerminalText(t, 'cancelled'),
+    'i18n:chat.contextCompressionCancelled',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'paused'),
+    'i18n:chat.contextCompressionPaused',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'failed'),
+    'i18n:chat.contextCompressionFailed',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'error'),
+    'i18n:chat.contextCompressionFailed',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'skipped', 'busy'),
+    'i18n:chat.contextCompressionBusy',
+  );
+  assert.equal(
+    contextCompressionTerminalText(t, 'unchanged', 'busy'),
+    'i18n:chat.contextCompressionBusy',
+  );
+});
+
+test('terminal text returns null for completed, running, and non-busy unchanged/skipped states', () => {
+  assert.equal(contextCompressionTerminalText(t, 'completed'), null);
+  assert.equal(contextCompressionTerminalText(t, 'running'), null);
+  assert.equal(contextCompressionTerminalText(t, 'unchanged'), null);
+  assert.equal(contextCompressionTerminalText(t, 'unchanged', 'processor_noop'), null);
+  assert.equal(contextCompressionTerminalText(t, 'skipped', 'threshold_not_met'), null);
+  assert.equal(contextCompressionTerminalText(t, ''), null);
+  assert.equal(contextCompressionTerminalText(t, undefined), null);
 });
 
 test('member compression key embeds the session id behind a NUL separator', () => {

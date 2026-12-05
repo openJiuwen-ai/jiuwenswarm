@@ -119,3 +119,31 @@ export function contextCompressionInterruptedText(
   }
   return null;
 }
+
+/**
+ * Localized text for non-running compression states where the backend emits a
+ * single-language summary (or relies on `reason` to distinguish busy skips).
+ *
+ * - paused / cancelled: neutral interrupted copy via contextCompressionInterruptedText
+ * - failed / error: localized failure copy
+ * - skipped / unchanged with reason === 'busy': localized busy copy
+ * - other states (completed, ordinary noop, etc.): returns null so callers keep
+ *   the backend summary.
+ */
+export function contextCompressionTerminalText(
+  t: (key: string) => string,
+  status: string | undefined,
+  reason?: string,
+): string | null {
+  const interrupted = contextCompressionInterruptedText(t, status);
+  if (interrupted !== null) {
+    return interrupted;
+  }
+  if (status === 'failed' || status === 'error') {
+    return t('chat.contextCompressionFailed');
+  }
+  if ((status === 'unchanged' || status === 'skipped') && reason === 'busy') {
+    return t('chat.contextCompressionBusy');
+  }
+  return null;
+}

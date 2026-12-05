@@ -917,6 +917,7 @@ interface ContextCompressionStatePayload extends Record<string, unknown> {
   operation_id?: string;
   phase?: string;
   processor?: string;
+  reason?: string;
   error?: string;
 }
 
@@ -1745,6 +1746,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         operationId: payload.operation_id?.trim() || '',
         phase: payload.phase?.trim() || undefined,
         processor: payload.processor?.trim() || undefined,
+        reason: payload.reason?.trim().toLowerCase() || undefined,
       };
     },
     []
