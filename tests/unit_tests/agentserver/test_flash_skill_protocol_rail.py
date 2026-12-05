@@ -305,3 +305,26 @@ async def test_warns_once_on_discipline_anchor_miss(monkeypatch) -> None:
     await rail.before_model_call(SimpleNamespace(agent=agent))
     await rail.before_model_call(SimpleNamespace(agent=agent))
     assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
+
+
+# ── 6. 规则 1 声明带序号（S_05 N22 步骤声明守卫的输入格式）──────────────────
+def test_rule1_declares_indexed_format_with_no_todo_fallback() -> None:
+    """有 todo 列表时声明带序号，无列表时保留原格式；中英一致。"""
+    cn = _protocol_text("cn")
+    en = _protocol_text("en")
+
+    assert "`[当前步骤: <序号> <步骤名称>]`" in cn
+    assert "`[当前步骤: <步骤名称>]`" in cn
+    assert "`[Current Step: <index> <step name>]`" in en
+    assert "`[Current Step: <step name>]`" in en
+
+
+def test_flash_execution_rules_keep_indexed_declaration() -> None:
+    """flash 730 段从同一源文本截取，规则 1 的新格式必须一并带到。"""
+    from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
+        _extract_execution_rules,
+    )
+
+    rules = _extract_execution_rules(_protocol_text("cn"), "cn")
+    assert rules is not None
+    assert "`[当前步骤: <序号> <步骤名称>]`" in rules
