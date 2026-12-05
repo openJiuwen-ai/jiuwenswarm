@@ -9,6 +9,9 @@ from importlib import import_module
 # entry point's import graph, so PyInstaller cannot discover these imports.
 PLUGIN_ONLY_MODULES = (
     "agent_gateway.extensions_v2.webui.ops",
+    # Lazily imported by the rea_setup extension's bind_web_channel;
+    # jiuwenswarm.gateway is a namespace package invisible to the frozen graph.
+    "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
 )
 
 

@@ -308,6 +308,11 @@ hiddenimports = lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdo
     "jiuwenswarm.common.extension_cli",
     # Installed Gateway packages import WebUI ops outside the entry point graph.
     "agent_gateway.extensions_v2.webui.ops",
+    # The rea_setup extension is loaded from physical files by path and lazily
+    # imports this handler in bind_web_channel. jiuwenswarm.gateway is a PEP 420
+    # namespace package never referenced from the entry point graph, so collect
+    # the handler here to pull in its jiuwenswarm.common.rea_* dependency closure.
+    "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
     "jiuwenswarm.server.jiuwenmate.agent_mail_local_provider",
     "jiuwenswarm.server.jiuwenmate.dingtalk_cli_local_provider",
     # Full-duplex Python sources load by path, outside the static import graph.
