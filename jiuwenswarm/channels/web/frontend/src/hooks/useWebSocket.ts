@@ -2631,6 +2631,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
+          // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
+          ...(sessionRt?.teamLeaderHarness !== undefined
+            ? { team_leader_harness: sessionRt.teamLeaderHarness }
+            : {}),
         }, {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。

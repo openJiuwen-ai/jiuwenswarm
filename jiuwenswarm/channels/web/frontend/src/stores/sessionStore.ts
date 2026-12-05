@@ -51,6 +51,7 @@ import {
 } from '../components/teamArea/workflowTypes';
 import { requestAgentDetail, requestPhaseAgents } from '../services/webClient';
 import type { TeamBootstrapMode, TeamDispatchMode } from '../features/teamDispatch/featureConfig';
+import type { TeamLeaderHarness } from '../features/teamDispatch/leaderHarness';
 import { mergeTaskTimeline, type TeamTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import {
   normalizeTeamLeaderIdentity,
@@ -763,6 +764,11 @@ export interface SessionRuntime {
    * undefined = 用户未拨过：开关默认打开。团队建好后不可再改。
    */
   teamEnableHitt?: boolean;
+  /**
+   * 本会话团队 Leader 运行的 harness（会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 未选过：取配置文件的 leader.cli_agent。团队建好后不可再改。
+   */
+  teamLeaderHarness?: TeamLeaderHarness;
   /** SwarmFlow 工作流运行列表（树视图渲染） */
   workflowRuns: WorkflowRun[];
   /** Cosmetic task estimates, scoped to this conversation; sessionStorage mirrors them for a tab refresh. */
@@ -992,6 +998,7 @@ interface SessionState {
   setTeamDispatchMode: (sessionId: string, mode: TeamDispatchMode) => void;
   /** 设置本会话团队的建队方式（调度模式子开关；显式值，随 chat.send 下发并持久化到会话 metadata） */
   setTeamBootstrapMode: (sessionId: string, mode: TeamBootstrapMode) => void;
+  setTeamLeaderHarness: (sessionId: string, harness: TeamLeaderHarness) => void;
   setTeamEnableHitt: (sessionId: string, enabled: boolean) => void;
   /** 懒加载 phase 完整 agents（command.workflows get_phase） */
   loadPhaseAgents: (
@@ -2576,6 +2583,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...rt, teamBootstrapMode: mode },
+        },
+      };
+    });
+  },
+
+  setTeamLeaderHarness: (sessionId, harness) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamLeaderHarness: harness },
         },
       };
     });

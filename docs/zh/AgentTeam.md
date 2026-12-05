@@ -333,6 +333,15 @@ member_goal: null
 
 `leader.goal` 和 `member_goal` 缺省或为 `null` 表示关闭，`{}` 表示使用默认策略和次数。策略可选 `agent_report`、`transcript`、`hybrid`；次数支持正整数，显式 `null` 表示无次数上限。设置页只提供领导开关，保留已启用配置的手工策略及次数；成员策略仅支持 YAML/模板配置，默认关闭。当前配置不接受 `token_budget` 或其他未知策略字段。
 
+### 2.9 按会话选择 Leader 引擎
+
+团队会话输入框的「+」菜单中有「Leader 引擎」选择，可让本次对话的 Leader 运行在 **Jiuwen**（原生）、**Claude** 或 **Codex** 上。默认值取配置文件里的 `modes.team.jiuwen_team.leader.cli_agent`，未配置即 Jiuwen。
+
+- Claude / Codex 需先在「设置 → 智能体 → 三方 Agent」中启用，并已安装对应 SDK；未启用的选项置灰。
+- 选择在首条消息建队时生效，并记录在会话里，刷新页面或团队自动恢复后保持不变。
+- 团队建好后选择变为只读：运行中的 Leader 不会被切到另一个引擎，原生 Leader 的对话历史与三方 harness 的会话线程无法互相迁移。需要换引擎时请新建对话。
+- 三方 Leader 不支持领导目标驱动（`leader.goal`）：调度模式下开启了领导目标时选择 Claude / Codex，建队会报错，需先关掉领导目标。
+
 ---
 
 ## 三、案例实践

@@ -327,6 +327,11 @@ import {
   resolveRestoredTeamDispatchMode,
   setTeamScheduledDispatchEnabled,
 } from './features/teamDispatch/featureConfig';
+import {
+  normalizeTeamLeaderHarness,
+  resolveNewSessionLeaderHarness,
+  setTeamLeaderHarnessConfig,
+} from './features/teamDispatch/leaderHarness';
 
 const LazyTrajectoryAnalysisPage = lazy(async () => {
   const module = await import('./features/trajectory/TrajectoryAnalysisPage');
@@ -2677,6 +2682,10 @@ function AppContent({
         if (restoredEnableHitt !== undefined) {
           useSessionStore.getState().setTeamEnableHitt(targetSessionId, restoredEnableHitt);
         }
+        const restoredLeaderHarness = normalizeTeamLeaderHarness(sessionRecord?.session_team_leader_harness);
+        if (restoredLeaderHarness !== undefined) {
+          useSessionStore.getState().setTeamLeaderHarness(targetSessionId, restoredLeaderHarness);
+        }
         // 恢复会话时同步独立 Git 身份：后端把 chat.send 提交的设置镜像到 metadata.execution_settings。
         const restoredIdentity = restoredGitIdentity(sessionRecord);
         if (restoredIdentity !== undefined) {
@@ -2796,6 +2805,7 @@ function AppContent({
       setTeamOrganizationUiEnabled(config.team_organization_ui_enabled);
       setComfyuiWorkflowEnabled(config.comfyui_workflow_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
+      setTeamLeaderHarnessConfig(config);
       const collaborationSnapshotApplied = applyMultiModelCollaborationSnapshot(
         config.multi_model_collaboration_enabled,
         collaborationRevision,
@@ -4370,6 +4380,7 @@ function AppContent({
         sessionStore.setTeamBootstrapMode(newSid, pendingBootstrapMode);
       }
       sessionStore.setTeamEnableHitt(newSid, resolveNewSessionEnableHitt(pendingRuntime?.teamEnableHitt));
+      sessionStore.setTeamLeaderHarness(newSid, resolveNewSessionLeaderHarness(pendingRuntime?.teamLeaderHarness));
       if (usePlanStore.getState().isActive(NEW_CONVERSATION_ID)) {
         usePlanStore.getState().setActive(newSid, true, {
           explicitEntry: usePlanStore.getState().hasPendingExplicitEntry(NEW_CONVERSATION_ID),
@@ -4648,6 +4659,10 @@ function AppContent({
         useSessionStore.getState().setTeamEnableHitt(
           newSid,
           resolveNewSessionEnableHitt(newConvSwarmflow?.teamEnableHitt),
+        );
+        useSessionStore.getState().setTeamLeaderHarness(
+          newSid,
+          resolveNewSessionLeaderHarness(newConvSwarmflow?.teamLeaderHarness),
         );
         pendingNewConversationRef.current = false;
         useSessionStore.getState().removeRuntime(NEW_CONVERSATION_ID);
