@@ -6291,6 +6291,7 @@
       "env": "Environment variables",
       "key": "Key",
       "value": "Value",
+      "serverTlsVerify": "Verify MCP server certificate (recommended)",
       "bearerTokenEnvKey": "Bearer token env var",
       "headers": "Headers",
       "headersFromEnv": "Headers from env var",

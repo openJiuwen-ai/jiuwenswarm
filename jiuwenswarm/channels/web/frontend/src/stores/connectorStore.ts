@@ -136,6 +136,7 @@ interface ConnectorState {
     url?: string;
     headers?: Record<string, string>;
     timeoutS?: number;
+    serverTlsVerify?: boolean | null;
   }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;

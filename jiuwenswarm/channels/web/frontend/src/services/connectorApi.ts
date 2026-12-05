@@ -150,6 +150,7 @@ interface RawConnectorDetail extends RawConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeout_s?: number;
+  server_tls_verify?: boolean | null;
 }
 
 function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
@@ -168,6 +169,7 @@ function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
     url: raw.url,
     headers: raw.headers,
     timeoutS: raw.timeout_s,
+    serverTlsVerify: raw.server_tls_verify ?? undefined,
   };
 }
 
@@ -352,6 +354,7 @@ export const connectorApi = {
     url?: string;
     headers?: Record<string, string>;
     timeoutS?: number;
+    serverTlsVerify?: boolean | null;
   }) => {
     const payload = await webRequest<RawConnectResponse>(
       'mcp.register_custom',
@@ -364,6 +367,7 @@ export const connectorApi = {
         url: params.url,
         headers: params.headers,
         timeout_s: params.timeoutS,
+        ...('serverTlsVerify' in params ? { server_tls_verify: params.serverTlsVerify } : {}),
       },
       { timeoutMs: REGISTER_CUSTOM_TIMEOUT_MS },
     );

@@ -103,6 +103,7 @@ export interface ConnectorDetail extends ConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeoutS?: number;
+  serverTlsVerify?: boolean;
 }
 
 export type ConnectorConnectResponseType =
