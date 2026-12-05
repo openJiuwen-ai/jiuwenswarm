@@ -235,7 +235,7 @@ async def audio_question_answering(audio_path_or_url: str, question: str) -> str
                 # is still the original URL when the await was cancelled. On
                 # Windows this attempt fails while the worker holds the handle,
                 # which is why the event is also handed to the worker.
-                if downloaded and target_path not in downloaded:
+                if target_path not in downloaded:
                     cancelled.set()
                     _discard_tempfiles(*downloaded)
             cleanup_needed = True
@@ -317,7 +317,7 @@ async def audio_metadata(audio_path_or_url: str) -> str:
                     cancelled,
                 )
             finally:
-                if downloaded and local_path not in downloaded:
+                if local_path not in downloaded:
                     cancelled.set()
                     _discard_tempfiles(*downloaded)
             cleanup = True

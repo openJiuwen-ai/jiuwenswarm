@@ -143,6 +143,38 @@ def test_registered_path_is_cleaned_when_await_never_returns(monkeypatch, tmp_pa
     assert not os.path.exists(created["path"]), "cancelled download left a temp file behind"
 
 
+def test_cancellation_event_is_set_even_when_path_not_registered(monkeypatch, tmp_path):
+    """The caller must signal cancellation to the worker even before ``on_created`` fires.
+
+    If the coroutine is cancelled before the temp file has been registered, the
+    ``downloaded`` list is empty but the worker may still create a file. The
+    caller therefore has to set the ``cancelled`` event unconditionally whenever
+    the await does not hand back the registered path.
+    """
+    audio_tools = _load_audio_tools(monkeypatch)
+    created = {}
+    events = []
+
+    def nonregistering_download(url, on_created=None, cancelled=None):
+        # Simulate the file being created but not yet reported to the caller.
+        handle = open(tmp_path / "audio.mp3", "wb")
+        created["path"] = handle.name
+        handle.close()
+        events.append(cancelled)
+        raise asyncio.CancelledError
+
+    monkeypatch.setenv("AUDIO_API_KEY", "test-key")
+    monkeypatch.setattr(audio_tools, "_download_audio_to_tempfile", nonregistering_download)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(audio_tools.audio_question_answering(
+            "https://example.com/a.mp3", "what is said?"))
+
+    assert events, "the caller should have passed a cancellation event to the worker"
+    assert events[0].is_set(), (
+        "caller did not signal cancellation when the path was never registered")
+
+
 def test_worker_removes_its_own_file_when_cancelled(monkeypatch, tmp_path):
     """The worker deletes the file itself once its handle is closed.
 
