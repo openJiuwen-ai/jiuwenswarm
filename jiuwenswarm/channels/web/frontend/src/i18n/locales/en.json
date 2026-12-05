@@ -2222,6 +2222,18 @@
       }
     },
     "memberTasksTitle": "Tasks executed by {{member}}",
+    "memberChat": {
+      "title": "Conversation with {{member}}",
+      "chatMode": "Chat",
+      "listMode": "Tasks",
+      "switchToChat": "Switch to conversation view",
+      "switchToList": "Switch back to task view",
+      "placeholder": "Message {{member}}…",
+      "hint": "Sent to {{member}} directly as you, same as @{{member}} in the team",
+      "send": "Send",
+      "empty": "No conversation with {{member}} yet",
+      "unreachable": "{{member}} has left the team and cannot receive messages"
+    },
     "memberTasks": "Their tasks",
     "noProcessData": "No execution process data for this member",
     "collapseView": "Collapse view",

@@ -2222,6 +2222,18 @@
       }
     },
     "memberTasksTitle": "{{member}} 执行的任务",
+    "memberChat": {
+      "title": "与 {{member}} 的对话",
+      "chatMode": "对话模式",
+      "listMode": "任务视图",
+      "switchToChat": "切换为对话模式",
+      "switchToList": "切换回任务聚合视图",
+      "placeholder": "给 {{member}} 发消息…",
+      "hint": "消息以你的身份直接发给 {{member}}，相当于在团队里 @{{member}}",
+      "send": "发送",
+      "empty": "还没有和 {{member}} 相关的对话",
+      "unreachable": "{{member}} 已离队，无法接收消息"
+    },
     "memberTasks": "Ta的任务",
     "noProcessData": "暂无该成员的执行过程数据",
     "collapseView": "收起视图",
