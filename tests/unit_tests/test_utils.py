@@ -3,6 +3,7 @@
 """Unit tests for utils module."""
 
 import importlib
+import asyncio
 import os
 import shutil
 import sys
@@ -947,3 +948,23 @@ class TestSeedTenantAgentWorkspace:
 
         for name in self._TEMPLATES:
             assert (workspace / name).stat().st_mtime_ns == mtimes[name]
+
+
+class TestAsyncLRUCacheNowait:
+    """Sync cache reads must never wait on the cache's async lock."""
+
+    @pytest.mark.asyncio
+    async def test_get_nowait_returns_cached_value(self):
+        cache = utils.AsyncLRUCache(max_size=2, ttl_seconds=60)
+        await cache.put("k", {"v": 1})
+
+        assert cache.get_nowait("k") == {"v": 1}
+        assert cache.get_nowait("missing") is None
+
+    @pytest.mark.asyncio
+    async def test_get_nowait_treats_expired_as_absent(self):
+        cache = utils.AsyncLRUCache(max_size=2, ttl_seconds=0.001)
+        await cache.put("k", "v")
+        await asyncio.sleep(0.01)
+
+        assert cache.get_nowait("k") is None
