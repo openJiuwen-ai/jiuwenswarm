@@ -110,6 +110,8 @@ export class TaskPaneController {
     attachment.onEvent(event => this.received(event));
     options.connection.onConnectionChange(connection => {
       if (connection.kind === 'down') this.missedEvents = true;
+      // The desktop server ends a pane's socket when the desktop window's login changes: the models change with it.
+      else void this.loadModels();
       this.update({ connection });
     });
   }

@@ -20,7 +20,9 @@ import pytest
 
 from jiuwenswarm.channels.desktop.office_addins.certificate import TlsFiles, generate
 from jiuwenswarm.channels.desktop.office_addins.listener import TlsListener
+from jiuwenswarm.channels.desktop.office_addins import SuiteStatus
 from jiuwenswarm.channels.web.app_web import _SpaStaticHandler
+from jiuwenswarm.channels.web.pane_logins import PaneLogins
 
 _UPGRADE_RESPONSE = (
     b"HTTP/1.1 101 Switching Protocols\r\n"
@@ -38,11 +40,12 @@ def _free_port() -> int:
 
 @contextmanager
 def _recording_gateway() -> Iterator[tuple[int, list[str]]]:
-    """Answers every Upgrade with 101 and records each handshake it receives."""
+    """Answers every Upgrade with 101, records each handshake it receives, and keeps the connection open."""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(8)
     handshakes: list[str] = []
+    held: list[socket.socket] = []
 
     def serve() -> None:
         while True:
@@ -50,15 +53,15 @@ def _recording_gateway() -> Iterator[tuple[int, list[str]]]:
                 conn, _ = listener.accept()
             except OSError:
                 return
-            with conn:
-                request = b""
-                while b"\r\n\r\n" not in request:
-                    chunk = conn.recv(4096)
-                    if not chunk:
-                        break
-                    request += chunk
-                handshakes.append(request.decode("latin-1"))
-                conn.sendall(_UPGRADE_RESPONSE)
+            held.append(conn)
+            request = b""
+            while b"\r\n\r\n" not in request:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                request += chunk
+            handshakes.append(request.decode("latin-1"))
+            conn.sendall(_UPGRADE_RESPONSE)
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
@@ -67,10 +70,14 @@ def _recording_gateway() -> Iterator[tuple[int, list[str]]]:
     finally:
         listener.close()
         thread.join(timeout=5)
+        for conn in held:
+            conn.close()
 
 
 @contextmanager
-def _desktop(tmp_path: Path, gateway_port: int, token: str = "") -> Iterator[tuple[int, TlsListener]]:
+def _desktop(
+    tmp_path: Path, gateway_port: int, token: str = "", addins: object | None = None,
+) -> Iterator[tuple[int, TlsListener]]:
     """The desktop's HTTP server and its Office HTTPS listener, sharing one handler class as in production."""
 
     class _Handler(_SpaStaticHandler):
@@ -79,6 +86,8 @@ def _desktop(tmp_path: Path, gateway_port: int, token: str = "") -> Iterator[tup
 
     _Handler.ws_target = f"ws://127.0.0.1:{gateway_port}"
     _Handler.desktop_token = token
+    _Handler.pane_logins = PaneLogins()
+    _Handler.office_addins = addins
     handler = partial(_Handler, directory=str(tmp_path))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
@@ -98,10 +107,10 @@ def _desktop(tmp_path: Path, gateway_port: int, token: str = "") -> Iterator[tup
         thread.join(timeout=5)
 
 
-def _handshake(
+def _open(
     port: int, origin: str, *, path: str = "/ws", cookie: str = "", tls: bool = False, host: str = "",
-    upgraded: bool = True,
-) -> None:
+) -> tuple[socket.socket, bytes]:
+    """A WebSocket handshake through the desktop's server: the connection, left open, and the response head."""
     raw = socket.create_connection(("127.0.0.1", port), timeout=10)
     if tls:
         context = ssl.create_default_context()
@@ -120,15 +129,36 @@ def _handshake(
     ]
     if cookie:
         lines.append(f"Cookie: {cookie}")
-    with raw:
-        raw.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = raw.recv(1)
-            if not chunk:
-                break
-            head += chunk
+    raw.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii"))
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = raw.recv(1)
+        if not chunk:
+            break
+        head += chunk
+    return raw, head
+
+
+def _handshake(
+    port: int, origin: str, *, path: str = "/ws", cookie: str = "", tls: bool = False, host: str = "",
+    upgraded: bool = True,
+) -> None:
+    raw, head = _open(port, origin, path=path, cookie=cookie, tls=tls, host=host)
+    raw.close()
     assert (b" 101 " in head.split(b"\r\n", 1)[0]) is upgraded
+
+
+def _ended(connection: socket.socket) -> bool:
+    """Whether the desktop's server ends ``connection`` within a few seconds."""
+    connection.settimeout(5)
+    try:
+        return connection.recv(1) == b""
+    except TimeoutError:
+        return False
+    except OSError:
+        return True
+    finally:
+        connection.close()
 
 
 def _login_header(handshake: str) -> str | None:
@@ -242,3 +272,78 @@ def test_a_site_pointing_its_own_name_at_this_machine_borrows_no_login(locked_de
     _handshake(port, f"http://attacker.example:{port}", host=f"attacker.example:{port}")
 
     assert _login_header(handshakes[-1]) is None
+
+
+def test_the_desktop_windows_code_mode_socket_leaves_its_login_in_place(locked_desktop) -> None:
+    port, handshakes = locked_desktop
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws/git", cookie=_DESKTOP_COOKIE)
+    _handshake(port, f"http://127.0.0.1:{port}")
+
+    assert _login_header(handshakes[-1]) == "session-1"
+
+
+def test_a_pane_connected_before_the_sign_in_is_ended_so_it_reconnects_with_the_login(desktop) -> None:
+    port, office, handshakes = desktop
+    pane, _ = _open(office.port, office.origin, tls=True)
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws?auth_session=session-1")
+
+    assert _ended(pane)
+    _handshake(office.port, office.origin, tls=True)
+    assert _login_header(handshakes[-1]) == "session-1"
+
+
+def test_a_pane_is_ended_when_the_desktop_window_signs_out(locked_desktop) -> None:
+    port, handshakes = locked_desktop
+    pane, _ = _open(port, f"http://127.0.0.1:{port}")
+    _handshake(port, f"http://127.0.0.1:{port}", cookie=_DESKTOP_COOKIE)
+
+    assert _ended(pane)
+    _handshake(port, f"http://127.0.0.1:{port}")
+    assert _login_header(handshakes[-1]) is None
+
+
+def test_a_pane_stays_connected_while_the_desktop_window_reconnects_with_the_same_login(locked_desktop) -> None:
+    port, _handshakes = locked_desktop
+    pane, _ = _open(port, f"http://127.0.0.1:{port}")
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws?auth_session=session-1", cookie=_DESKTOP_COOKIE)
+
+    assert not _ended(pane)
+
+
+class _WpsAddin:
+    """The WPS add-in's registration, which Remove deletes."""
+
+    suites = {"wps": None}
+
+    def __init__(self) -> None:
+        self.installed = True
+
+    def registered(self, suite: str) -> bool:
+        return self.installed
+
+    def remove(self, suite: str) -> SuiteStatus:
+        self.installed = False
+        return SuiteStatus(installed=False, problems=(), apps={}, required={})
+
+
+def _remove_wps(port: int) -> int:
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
+        raw.sendall((
+            "POST /desktop-api/office-addins/wps/remove HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\nCookie: {_DESKTOP_COOKIE}\r\nSec-Fetch-Site: same-origin\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n"
+        ).encode("ascii"))
+        return int(raw.recv(64).split(b" ", 2)[1])
+
+
+def test_removing_the_wps_add_in_ends_its_open_panes_and_refuses_them_again(tmp_path: Path) -> None:
+    with _recording_gateway() as (gateway_port, _), _desktop(
+        tmp_path, gateway_port, _DESKTOP_TOKEN, _WpsAddin(),
+    ) as (port, _office):
+        pane, _ = _open(port, f"http://127.0.0.1:{port}")
+        desktop_window, _ = _open(port, f"http://127.0.0.1:{port}", cookie=_DESKTOP_COOKIE)
+
+        assert _remove_wps(port) == 200
+        assert _ended(pane)
+        _handshake(port, f"http://127.0.0.1:{port}", upgraded=False)
+        assert not _ended(desktop_window)
