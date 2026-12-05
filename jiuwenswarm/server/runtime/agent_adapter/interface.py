@@ -1976,6 +1976,20 @@ class JiuWenSwarm:
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
 
+    @staticmethod
+    def _begin_enterprise_a2ui(adapter: Any):
+        """企业版本轮开始时挂上当前 Agent 的 A2UI 快照。个人版返回 None。"""
+        from jiuwenswarm.server.runtime.a2ui.integration import begin_enterprise_a2ui
+
+        return begin_enterprise_a2ui(adapter)
+
+    @staticmethod
+    def _refresh_enterprise_a2ui(adapter: Any) -> None:
+        """企业版本轮中途就地更新同一份快照。个人版不改读源。"""
+        from jiuwenswarm.server.runtime.a2ui.integration import refresh_enterprise_a2ui
+
+        refresh_enterprise_a2ui(adapter)
+
     def set_personal_context_runtime_enabled(self, enabled: bool) -> None:
         """Store and forward the PersonalContext Host runtime switch."""
 
@@ -3601,6 +3615,7 @@ class JiuWenSwarm:
         # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
         # 配额身份由 bind_request_tenant 信封覆盖整轮请求，此处只刷新策略缓存。
         await _reload_workspace_quota_policies_if_enabled()
+        _a2ui_turn = None
         try:
             if _should_record_user_history(request.params):
                 try:
@@ -3628,6 +3643,7 @@ class JiuWenSwarm:
                 request.request_id, request.channel_id, session_id, self._sdk_name,
             )
 
+            _a2ui_turn = self._begin_enterprise_a2ui(adapter)
             try:
                 inputs, memory_mode, user_turn = await self._build_inputs_async(request)
             except asyncio.CancelledError:
@@ -3690,6 +3706,8 @@ class JiuWenSwarm:
             except Exception:
                 _schedule_feedback_once("error")
                 raise
+            # reconcile 可能换了当前 Agent 的企业快照；就地更新，不另开一份。
+            self._refresh_enterprise_a2ui(adapter)
 
             # cloud memory: before chat hook
             plugin_owns_memory = supported_memory_session(request.params or {})
@@ -3817,6 +3835,10 @@ class JiuWenSwarm:
                     metadata=request.metadata,
                 )
             raise
+        finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+
+            end_enterprise_a2ui(_a2ui_turn)
 
     async def deliver_session_input(
         self, request: AgentRequest
