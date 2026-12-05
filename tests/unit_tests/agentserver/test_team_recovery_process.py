@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 import uuid
 
 import psutil
@@ -71,7 +72,10 @@ async def test_original_team_automatically_continues_after_worker_replacement(
                 number = 2 if '"step": 1' in recorded else 1
                 if number == 2:
                     pending_second.set()
-                    allow_second.wait(90)
+                    # The heartbeat-stall variant lets the step-2 tool block the
+                    # Worker loop instead of holding the model response.
+                    if failure == "process-exit":
+                        allow_second.wait(90)
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"step-{number}", "type": "function",
                     "function": {"name": function, "arguments": json.dumps({"number": number})}}]}
             elif is_leader:
@@ -119,6 +123,11 @@ async def test_original_team_automatically_continues_after_worker_replacement(
     monkeypatch.setenv("JIUWEN_WORKER_LOG_DIR", str(tmp_path / "worker-logs"))
     monkeypatch.setenv("TEAM_TEST_MODEL", f"http://127.0.0.1:{model.server_port}/v1")
     monkeypatch.setenv("TEAM_TEST_LEADER_GOAL", "1" if leader_goal else "0")
+    # The heartbeat-stall variant stalls the Worker's business loop so its
+    # retirement has to force-kill it instead of letting a graceful shutdown
+    # clear the recovery intent.
+    monkeypatch.setenv("TEAM_TEST_STALL_STEP", "2" if failure == "heartbeat-stall" else "")
+    stall_marker = utils.get_agent_root_dir() / "stall-step-2"
     endpoint = str(tmp_path / "worker.pipe") if os.name == "nt" else f"/tmp/jw-team-{uuid.uuid4().hex[:8]}.sock"
     readiness = Readiness()
     supervisor = RuntimeSupervisor(readiness, forwarder=EventForwarder(), socket_path=endpoint)
@@ -157,6 +166,12 @@ async def test_original_team_automatically_continues_after_worker_replacement(
                                req_method=ReqMethod.CHAT_SEND, params={"content": original_query})
         await supervisor.dispatch_parsed_request(Gateway(), request, asyncio.Lock())
         await until(pending_second.is_set, "the original worker's second model request")
+        if failure == "heartbeat-stall":
+            # Wait until step 2 has actually blocked the Worker's event loop;
+            # otherwise its IPC EOF handling cancels the run and clears the intent.
+            await until(stall_marker.exists, "the stalled step-2 tool")
+            await asyncio.sleep(1.5)
+            assert time.monotonic() - supervisor._worker_last_beat > 1.0
         assert [json.loads(line)["step"] for line in effects.read_text().splitlines()] == [1]
         original_record = await asyncio.to_thread(read_recovery_record)
         assert original_record.get("desired") is True, f"Expected an active Team recovery intent: {original_record}"
@@ -166,7 +181,6 @@ async def test_original_team_automatically_continues_after_worker_replacement(
             psutil.Process(old_pid).kill()
         else:
             # Exercise the production watchdog replacement path, not just kill.
-            import time
             supervisor._worker_last_beat = time.monotonic() - supervisor_module._WORKER_STALL_RESTART - 1
             assert await supervisor._classify_worker_stall(time.monotonic())
         await until(
