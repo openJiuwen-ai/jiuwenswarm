@@ -542,6 +542,90 @@ def test_request_permission_confirmation_still_interrupts_on_web_main_agent(
     assert outcome == "interrupt"
 
 
+def test_request_permission_confirmation_rejects_cron_unattended_without_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """cron 无人值守会话：ASK 不弹卡、不挂起，返回 None 让 rail 明确拒绝。
+
+    定时任务运行期间无人应答审批卡；若照常返回 ``"interrupt"``，首个需要确认的
+    工具就会让任务永久挂起。无人值守下命中 ASK 必须转为非交互拒绝，并把拒绝
+    原因记入审计日志，供调度器与用户排查。
+    """
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.get_effective_permissions_config",
+        lambda **_kwargs: {"enabled": True, "tools": {}, "rules": []},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.resolve_subagent_permission_parent_session",
+        lambda _ctx: None,
+    )
+    # 企业版：无人值守拒绝只对企业定时任务生效，标准版保持原行为。
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise",
+        lambda: True,
+    )
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+    req = PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "cron_1730000000_job-1")),
+        tool_call=SimpleNamespace(
+            id="call_cron_1", name="bash", arguments={"command": "rm -rf build"}
+        ),
+        result=PermissionResult(
+            permission=PermissionLevel.ASK,
+            reason="dangerous rm flags",
+            matched_rule="shell_fs_recursive_or_forced_delete",
+        ),
+        auto_confirm_key="bash",
+    )
+
+    outcome = asyncio.run(hook(req))
+    # None → rail 以明确原因拒绝工具调用，而非抛 ConfirmInterrupt 挂起任务。
+    assert outcome is None
+
+
+def test_request_permission_confirmation_cron_unattended_reject_is_enterprise_only(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """标准版不启用无人值守拒绝：cron 会话 ASK 仍走内置 interrupt 流程。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.permissions.config_loader.get_effective_permissions_config",
+        lambda **_kwargs: {"enabled": True, "tools": {}, "rules": []},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.resolve_subagent_permission_parent_session",
+        lambda _ctx: None,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers.is_enterprise",
+        lambda: False,
+    )
+
+    rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert rail is not None
+    hook = rail._host.request_permission_confirmation
+    assert hook is not None
+
+    from openjiuwen.harness.security.host import PermissionConfirmationRequest
+    from openjiuwen.harness.security.models import PermissionLevel, PermissionResult
+
+    req = PermissionConfirmationRequest(
+        ctx=SimpleNamespace(session=SimpleNamespace(get_session_id=lambda: "cron_1730000000_job-1")),
+        tool_call=SimpleNamespace(id="call_cron_2", name="bash", arguments={"command": "ls"}),
+        result=PermissionResult(permission=PermissionLevel.ASK, reason="ask", matched_rule="bash"),
+        auto_confirm_key="bash",
+    )
+
+    assert asyncio.run(hook(req)) == "interrupt"
+
+
 @pytest.mark.asyncio
 async def test_hosted_permission_rail_hook_registry_emit_resolve_roundtrip(
     monkeypatch: pytest.MonkeyPatch,

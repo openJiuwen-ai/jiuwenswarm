@@ -61,3 +61,17 @@ export const PERMISSION_OPTIONS: ChatOptionDef<Permission>[] = [
     icon: SafeAccessPermissionIcon,
   },
 ];
+
+export const ENTERPRISE_PERMISSION_OPTIONS: ChatOptionDef<Permission>[] = PERMISSION_OPTIONS.map((option) => {
+  if (option.value === 'full_access') {
+    return {
+      ...option,
+      i18nKey: 'chat.config.permission.enterpriseFullAccess',
+      descriptionI18nKey: 'chat.config.permission.enterpriseFullAccessDesc',
+    };
+  }
+  return {
+    ...option,
+    descriptionI18nKey: 'chat.config.permission.enterpriseDefaultDesc',
+  };
+});

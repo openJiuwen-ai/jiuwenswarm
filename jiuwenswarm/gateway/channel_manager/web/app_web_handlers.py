@@ -7969,6 +7969,19 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             return
 
         authenticated_user_id = str(user_id or "").strip() or None
+        # 身份三元组必须整体透传：Agent 侧归属校验按「owner 与 requested 皆非空才比较」
+        # 处理，只带 user_id 会让 group/bot 校验因 requested 为空被跳过（同 user 跨
+        # group/bot 即可改他人会话的授权模式）。group/bot 取连接级权威 ``_web_routing``
+        # （WS 握手 / HTTP 头注入），形状遵循 request_identity：user_id 顶层、其余 routing。
+        scope_group_id, scope_bot_id = _ws_identity_scope(ws)
+        forward_identity: dict[str, str] = {}
+        if authenticated_user_id:
+            forward_identity["user_id"] = authenticated_user_id
+        if scope_group_id:
+            forward_identity["group_id"] = scope_group_id
+        if scope_bot_id:
+            forward_identity["bot_id"] = scope_bot_id
+        forward_metadata = apply_routing_metadata({}, forward_identity) if forward_identity else None
 
         synthetic = AgentRequest(
             request_id=str(req_id) if req_id else "",
@@ -7976,9 +7989,20 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             session_id=session_id,
             req_method=req_method,
             params=dict(params) if isinstance(params, dict) else {},
+            metadata=forward_metadata,
         )
 
         ac = _resolve(agent_client)
+        # 会话授权模式只驻留 Agent 进程内存：Agent 未就绪时在 Gateway 本地记录
+        # 不会生效（Agent 看不到），必须明确失败而不是静默"假成功"。
+        if req_method in (
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
+            ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
+        ) and (ac is None or not getattr(ac, "server_ready", False)):
+            await channel.send_response(
+                ws, req_id, ok=False, error="agent not ready", code="UNAVAILABLE"
+            )
+            return
         if ac is None or not getattr(ac, "server_ready", False):
             from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import \
                 dispatch_permissions_config_request
@@ -8016,6 +8040,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
             session_id=session_id,
             req_method=req_method,
             params=dict(params) if isinstance(params, dict) else {},
+            metadata=forward_metadata,
             user_id=authenticated_user_id,
         )
         try:
@@ -8057,6 +8082,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
     _register_perm("permissions.rules.delete", _PermReq.PERMISSIONS_RULES_DELETE)
     _register_perm("permissions.approval_overrides.get", _PermReq.PERMISSIONS_APPROVAL_OVERRIDES_GET)
     _register_perm("permissions.approval_overrides.delete", _PermReq.PERMISSIONS_APPROVAL_OVERRIDES_DELETE)
+    _register_perm("permissions.session.authorization_mode.set", _PermReq.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET)
+    _register_perm("permissions.session.authorization_mode.get", _PermReq.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET)
 
     async def _memory_forbidden_get(ws, req_id, params, session_id):
         try:

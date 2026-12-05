@@ -10,7 +10,7 @@ import { Activity, ArrowRight, CheckCircle2, ClipboardList, Copy, Info, Share2, 
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useChatStore, useHarnessStore, useSessionStore, useTodoStore } from '../../stores';
-import { AgentMode, MediaItem, Message, UserAnswer, type ProjectInfo, type UserAnswerStatus } from '../../types';
+import { AgentMode, MediaItem, Message, Permission, UserAnswer, type ProjectInfo, type UserAnswerStatus } from '../../types';
 import type { HumanShareCommand } from '../../stores/sessionStore';
 import { MessageList } from './MessageList';
 import { ContextCompressionLines } from './MessageItem';
@@ -109,6 +109,12 @@ interface ChatPanelProps {
   /** 打开右侧面板并切换到代码审核 Tab */
   onOpenCodeReview?: (target: CodeReviewTarget) => void;
   permissionsEnabled: boolean;
+  enterprisePermission: Permission;
+  /** 企业版：当前会话的授权模式未能从后端获取（显示“未知”并提供重试） */
+  enterprisePermissionUnknown?: boolean;
+  onEnterprisePermissionChange: (permission: Permission) => void;
+  /** 企业版：重新拉取当前会话的授权模式 */
+  onRetryEnterprisePermission?: () => void;
   /** 心跳面板展开状态：由 App.tsx 统一管理，跟团队/代码审核面板一样占用右侧工作区一栏 */
   heartbeatPanelOpen?: boolean;
   /** 切换心跳面板展开状态 */
@@ -686,6 +692,10 @@ export function ChatPanel({
   heartbeatPanelOpen = false,
   onToggleHeartbeatPanel,
   permissionsEnabled,
+  enterprisePermission,
+  enterprisePermissionUnknown = false,
+  onEnterprisePermissionChange,
+  onRetryEnterprisePermission,
   onSavePermission,
   onSetGoal,
   onPauseGoal,
@@ -1296,6 +1306,10 @@ export function ChatPanel({
                   autoFocusKey={autoFocusKey}
                   onNavigateToSkills={onNavigateToSkills}
                   permissionsEnabled={permissionsEnabled}
+                  enterprisePermission={enterprisePermission}
+                  enterprisePermissionUnknown={enterprisePermissionUnknown}
+                  onEnterprisePermissionChange={onEnterprisePermissionChange}
+                  onRetryEnterprisePermission={onRetryEnterprisePermission}
                   onSavePermission={onSavePermission}
                   onSetGoal={onSetGoal}
                   onClearGoal={onClearGoal}
@@ -1339,6 +1353,10 @@ export function ChatPanel({
             autoFocusKey={autoFocusKey}
             onNavigateToSkills={onNavigateToSkills}
             permissionsEnabled={permissionsEnabled}
+            enterprisePermission={enterprisePermission}
+            enterprisePermissionUnknown={enterprisePermissionUnknown}
+            onEnterprisePermissionChange={onEnterprisePermissionChange}
+            onRetryEnterprisePermission={onRetryEnterprisePermission}
             onSavePermission={onSavePermission}
             onSetGoal={onSetGoal}
             onClearGoal={onClearGoal}

@@ -74,7 +74,9 @@ async def handle_permissions_config(ctx: RequestContext) -> None:
     # reload agent config so the PermissionInterruptRail picks up the
     # change immediately instead of waiting for the next tool call's
     # get_permissions_snapshot refresh.
-    read_only_methods = {
+    # 会话授权模式只驻留 Agent 进程内存、每次判定动态合并，设置后无需 reload。
+    methods_without_reload = {
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_SET,
         ReqMethod.PERMISSIONS_ENABLED_GET,
         ReqMethod.PERMISSIONS_WORKSPACE_ENABLE_GET,
         ReqMethod.PERMISSIONS_WORKSPACE_ACCESS_GET,
@@ -82,8 +84,9 @@ async def handle_permissions_config(ctx: RequestContext) -> None:
         ReqMethod.PERMISSIONS_TOOLS_LIST,
         ReqMethod.PERMISSIONS_RULES_GET,
         ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET,
+        ReqMethod.PERMISSIONS_SESSION_AUTHORIZATION_MODE_GET,
     }
-    if resp.ok and request.req_method not in read_only_methods:
+    if resp.ok and request.req_method not in methods_without_reload:
         # 后台异步重载: 不阻塞权限 RPC 回包(避免 reload 慢导致 AgentServer
         # request timed out)。reload_agents_config 内部有 _reload_lock 串行化
         # + fingerprint 去重,fire-and-forget 安全。
