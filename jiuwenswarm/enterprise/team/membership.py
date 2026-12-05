@@ -93,13 +93,33 @@ async def _active_team_backend(runtime_team_name: str) -> Any | None:
 
 
 async def _db_member_roles(runtime_team_name: str) -> dict[str, str]:
-    """``member_name -> role`` from team.db (works without a live runtime)."""
+    """``member_name -> role`` from team.db (works without a live runtime).
+
+    A departed human-agent seat (``shut_down`` status + ``human_agent`` role)
+    is excluded so its name can be re-joined: callers (``_spawn_seat`` /
+    join-idle / materialize) treat the name as unoccupied and fall through
+    to ``spawn_human_agent``. Departed non-human members are kept so
+    ``_spawn_seat`` still raises ``CONFLICT`` when a name was historically
+    held by an AI teammate (prevents ``member_id`` identity reuse across
+    roles).
+
+    Re-join of a departed human seat is not fully self-contained here:
+    ``spawn_human_agent`` may still see the stale ``shut_down`` row in
+    team.db and return "already exists". ``_spawn_seat`` handles that by
+    clearing the stale row via ``backend.delete_member`` (when the
+    agent-core backend exposes it) and retrying the spawn once; when the
+    backend has no such capability it falls back to ``(True, True)``
+    reuse — the membership is marked active but the seat row stays
+    ``shut_down`` and is unusable until the agent-core backend supports
+    re-spawning departed members (issue #7590).
+    """
     if not runtime_team_name:
         return {}
     try:
         from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import (
             TeamMonitorHandler,
         )
+        from jiuwenswarm.agents.harness.team.member_status import is_departed_member
 
         members = await TeamMonitorHandler.get_member_list_from_db(runtime_team_name)
     except Exception:  # noqa: BLE001
@@ -108,6 +128,11 @@ async def _db_member_roles(runtime_team_name: str) -> dict[str, str]:
     roles: dict[str, str] = {}
     for item in members or []:
         if isinstance(item, dict) and item.get("member_id"):
+            if (
+                is_departed_member(item.get("status"))
+                and str(item.get("role") or "") == HUMAN_AGENT_ROLE
+            ):
+                continue
             roles[str(item["member_id"])] = str(item.get("role") or "")
     return roles
 
@@ -139,6 +164,28 @@ async def _spawn_seat(
     if not ok:
         reason = str(getattr(result, "reason", "") or "spawn_human_agent failed")
         if "already exists" in reason:
+            # A departed human seat was excluded from ``roles`` so the name
+            # looks unoccupied here, but the agent-core backend still sees
+            # the stale ``shut_down`` row and refuses the spawn. If the
+            # backend exposes ``delete_member`` (agent-core PR #4156), clear
+            # the stale row and retry the spawn once so the seat is truly
+            # re-created. When the backend has no such capability (older
+            # agent-core), fall back to ``(True, True)`` reuse — the
+            # membership is marked active but the seat row stays
+            # ``shut_down`` and is unusable until the backend supports
+            # re-spawning departed members (issue #7590).
+            delete = getattr(backend, "delete_member", None)
+            if callable(delete):
+                try:
+                    await delete(member_name)
+                except Exception:  # noqa: BLE001
+                    logger.debug("[TeamMembership] delete_member failed", exc_info=True)
+                else:
+                    retry = await spawn(
+                        member_name=member_name, display_name=display_name or None,
+                    )
+                    if bool(getattr(retry, "ok", retry)):
+                        return True, False
             return True, True
         raise TeamMembershipError(reason, code="SPAWN_FAILED")
     return True, False
