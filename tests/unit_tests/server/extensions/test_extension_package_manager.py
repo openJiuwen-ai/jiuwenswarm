@@ -69,6 +69,21 @@ def test_package_avatar_thumbnail_rejects_symlink_to_other_directory(tmp_path: P
     assert catalog.resolve_package_avatar_thumbnail(package_dir, "outside.png") == ""
 
 
+def test_instruction_as_persona_text_prefers_zh_then_en() -> None:
+    assert catalog._instruction_as_persona_text("plain") == "plain"
+    assert (
+        catalog._instruction_as_persona_text(
+            {"zh": "中文说明", "en": "English instruction"}
+        )
+        == "中文说明"
+    )
+    assert catalog._instruction_as_persona_text({"en": "English only"}) == "English only"
+    assert catalog._instruction_as_persona_text({"zh": "", "en": "fallback"}) == "fallback"
+    assert catalog._instruction_as_persona_text({"fr": "bonjour"}) == "bonjour"
+    assert catalog._instruction_as_persona_text({}) == ""
+    assert catalog._instruction_as_persona_text(None) == ""
+
+
 def test_normalize_agent_group_display_identity_preserves_binding_and_asset_id():
     identity = catalog.normalize_agent_group_display_identity(
         {
@@ -933,6 +948,63 @@ class TestAgentGroupLifecycle:
             / "local"
             / "another-delivery-review-team"
         ).exists()
+
+    def test_create_keeps_leader_bilingual_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        self._create_expert("planning-expert")
+        self._create_expert("review-expert")
+        leader_src = catalog.resolve_agent_template_dir("planning-expert")
+        assert leader_src is not None
+        (leader_src / "AGENT.zh.md").write_text("# 已有中文规则\n", encoding="utf-8")
+        (leader_src / "AGENT.en.md").write_text("# Existing English rules\n", encoding="utf-8")
+
+        catalog.create_agent_group(
+            {
+                "id": "bilingual-leader-team",
+                "name": "双语 Leader 专家团",
+                "description": "保留模板分语种 AGENT 规则。",
+                "persona": "先独立分析，再汇总结论。",
+                "leaderId": "planning-expert",
+                "memberIds": ["review-expert"],
+                "skills": [],
+            }
+        )
+        leader_dir = (
+            extension_workspace.parent.parent
+            / ".agent_teams"
+            / AGENT_GROUPS
+            / "local"
+            / "bilingual-leader-team"
+            / "agents"
+            / "leader"
+        )
+        assert (leader_dir / "AGENT.zh.md").is_file()
+        assert (leader_dir / "AGENT.en.md").is_file()
+        assert not (leader_dir / "AGENT.md").exists()
+
+    def test_create_rejects_member_with_bilingual_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        self._create_expert("planning-expert")
+        self._create_expert("review-expert")
+        member_src = catalog.resolve_agent_template_dir("review-expert")
+        assert member_src is not None
+        (member_src / "AGENT.zh.md").write_text("# 成员不应有规则\n", encoding="utf-8")
+
+        with pytest.raises(catalog.AgentGroupPackageError) as exc_info:
+            catalog.create_agent_group(
+                {
+                    "id": "member-agent-md-team",
+                    "name": "非法成员专家团",
+                    "description": "成员带 AGENT 规则应失败。",
+                    "persona": "先独立分析，再汇总结论。",
+                    "leaderId": "planning-expert",
+                    "memberIds": ["review-expert"],
+                    "skills": [],
+                }
+            )
+        assert exc_info.value.code == "AGENT_GROUP_MEMBER_AGENT_MD"
 
     def test_import_valid_group_installs_local_group(
         self, extension_workspace: Path, tmp_path: Path
@@ -2614,6 +2686,28 @@ class TestListShowAndFileRead:
         group_card = next(card for card in group_cards if card["id"] == "mine")
         assert group_card["teamCompatible"] == {"leader": True, "member": True}
         assert len(calls) == 1
+
+    def test_agent_template_team_compatibility_recognizes_bilingual_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        catalog.create_agent_template(
+            {
+                "id": "bilingual-leader",
+                "name": "bilingual-leader",
+                "description": "leader rules compatibility",
+                "persona": "# bilingual-leader\n",
+                "skills": [],
+            }
+        )
+        pkg = catalog.resolve_agent_template_dir("bilingual-leader")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": True}
+
+        (pkg / "AGENT.zh.md").write_text("# leader rules\n", encoding="utf-8")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": False}
 
     def test_show_pending_connectors_and_resources_shelf(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extension_workspace: Path

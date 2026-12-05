@@ -339,6 +339,31 @@ def _skillpack(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     return details
 
 
+def _validate_agent_group_instruction(instruction) -> None:
+    """Accept plain text or ``{zh|en}`` (legacy ``cn``) maps; keep empty string allowed."""
+    if isinstance(instruction, str):
+        return
+    if isinstance(instruction, dict):
+        if not instruction:
+            _fail(field="instruction", message="Expert Team instruction map must not be empty")
+        for key, value in instruction.items():
+            if not isinstance(key, str) or key not in {"zh", "en", "cn"}:
+                _fail(
+                    field="instruction",
+                    message="Expert Team instruction keys must be zh, en, or legacy cn",
+                )
+            if not isinstance(value, str) or not value.strip():
+                _fail(
+                    field="instruction",
+                    message="Expert Team instruction values must be non-empty text",
+                )
+        return
+    _fail(
+        field="instruction",
+        message="Expert Team instruction must be text or a zh/en map",
+    )
+
+
 def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
     """Validate and normalize an AgentGroup without changing its package kind."""
     group = _json(root / "manifest.json")
@@ -356,9 +381,7 @@ def _agent_group(root: Path, identity: PublishIdentity, metadata: dict) -> dict:
         _fail(field="agents", message="Expert Team requires unique members and a leader")
     if len(set(agents)) != len(agents) or "leader" not in agents:
         _fail(field="agents", message="Expert Team requires unique members and a leader")
-    instruction = group.get("instruction", "")
-    if not isinstance(instruction, str):
-        _fail(field="instruction", message="Expert Team instruction must be text")
+    _validate_agent_group_instruction(group.get("instruction", ""))
     shared_skills = group.get("skills", [])
     if not isinstance(shared_skills, list) or any(
         not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
