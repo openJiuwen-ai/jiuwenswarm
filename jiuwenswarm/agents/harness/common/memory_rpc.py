@@ -54,33 +54,46 @@ def _get_coding_memory_dir(workspace: str, project_dir: str | None = None) -> st
     )
 
 
+def _is_within_dir(path: str, base_dir: str) -> bool:
+    """Return True if realpath(path) is equal to or inside realpath(base_dir)."""
+    real_path = os.path.normpath(os.path.realpath(path))
+    real_base = os.path.normpath(os.path.realpath(base_dir))
+    if os.name == "nt":
+        real_path = real_path.lower()
+        real_base = real_base.lower()
+    return real_path == real_base or real_path.startswith(real_base + os.sep)
+
+
+def _sanitize_project_dir(workspace: str, project_dir: str | None) -> str | None:
+    """Accept ``project_dir`` only when it resolves within ``workspace``."""
+    if not project_dir:
+        return None
+    expanded = os.path.expanduser(project_dir.replace("\\", "/"))
+    candidate = expanded if os.path.isabs(expanded) else os.path.join(workspace, expanded)
+    real_candidate = os.path.normpath(os.path.realpath(candidate))
+    if not _is_within_dir(real_candidate, workspace):
+        return None
+    return real_candidate
+
+
 def _get_allowed_dirs(workspace: str, project_dir: str | None = None) -> list[str]:
+    safe_project_dir = _sanitize_project_dir(workspace, project_dir)
     allowed_dirs = [
         os.path.join(workspace, "memory"),
-        _get_coding_memory_dir(workspace, project_dir),
+        _get_coding_memory_dir(workspace, safe_project_dir),
         os.path.join(workspace, ".jiuwen"),
         os.path.expanduser("~/.jiuwen"),
     ]
-    if project_dir:
-        allowed_dirs.append(project_dir)
-        allowed_dirs.append(os.path.join(project_dir, ".jiuwen"))
-    return [os.path.normpath(d) for d in allowed_dirs]
+    if safe_project_dir:
+        allowed_dirs.append(os.path.join(safe_project_dir, ".jiuwen"))
+    return [os.path.normpath(os.path.realpath(d)) for d in allowed_dirs]
 
 
 def _is_in_allowed_dirs(abs_path: str, workspace: str, project_dir: str | None = None) -> bool:
-    # On Windows, path comparison should be case-insensitive
-    if os.name == "nt":
-        abs_path_lower = abs_path.lower()
-        for allowed_dir in _get_allowed_dirs(workspace, project_dir):
-            allowed_dir_lower = allowed_dir.lower()
-            if abs_path_lower == allowed_dir_lower or abs_path_lower.startswith(allowed_dir_lower + os.sep):
-                return True
-        return False
-    else:
-        for allowed_dir in _get_allowed_dirs(workspace, project_dir):
-            if abs_path == allowed_dir or abs_path.startswith(allowed_dir + os.sep):
-                return True
-        return False
+    for allowed_dir in _get_allowed_dirs(workspace, project_dir):
+        if _is_within_dir(abs_path, allowed_dir):
+            return True
+    return False
 
 
 def _get_runtime_memory_dirs(workspace: str, project_dir: str | None = None) -> list[str]:
@@ -92,22 +105,15 @@ def _get_runtime_memory_dirs(workspace: str, project_dir: str | None = None) -> 
       （含各项目子目录）
     """
     return [
-        os.path.normpath(os.path.join(workspace, "memory")),
-        os.path.normpath(os.path.join(get_agent_workspace_dir(), "coding_memory")),
+        os.path.normpath(os.path.realpath(os.path.join(workspace, "memory"))),
+        os.path.normpath(os.path.realpath(os.path.join(get_agent_workspace_dir(), "coding_memory"))),
     ]
 
 
 def _is_runtime_memory_path(abs_path: str, workspace: str, project_dir: str | None = None) -> bool:
     """abs_path 是否落在运行时记忆目录内（auto/coding memory 文件，禁止手动编辑）。"""
-    if os.name == "nt":
-        abs_lower = abs_path.lower()
-        for d in _get_runtime_memory_dirs(workspace, project_dir):
-            d_lower = d.lower()
-            if abs_lower == d_lower or abs_lower.startswith(d_lower + os.sep):
-                return True
-        return False
     for d in _get_runtime_memory_dirs(workspace, project_dir):
-        if abs_path == d or abs_path.startswith(d + os.sep):
+        if _is_within_dir(abs_path, d):
             return True
     return False
 
@@ -115,37 +121,40 @@ def _is_runtime_memory_path(abs_path: str, workspace: str, project_dir: str | No
 def _validate_edit_path(raw_path: str, workspace: str, project_dir: str | None = None) -> tuple[bool, str]:
     normalized = raw_path.replace("\\", "/")
     expanded = os.path.expanduser(normalized)
+    safe_project_dir = _sanitize_project_dir(workspace, project_dir)
 
     if os.path.isabs(expanded):
-        abs_path = os.path.normpath(expanded)
+        abs_path = os.path.normpath(os.path.realpath(expanded))
     else:
-        workspace_resolved = os.path.normpath(os.path.abspath(os.path.join(workspace, expanded)))
+        workspace_resolved = os.path.normpath(os.path.realpath(os.path.join(workspace, expanded)))
         abs_path = workspace_resolved
-        if project_dir:
-            project_resolved = os.path.normpath(os.path.abspath(os.path.join(project_dir, expanded)))
-            if _is_in_allowed_dirs(project_resolved, workspace, project_dir):
+        if safe_project_dir:
+            project_resolved = os.path.normpath(
+                os.path.realpath(os.path.join(safe_project_dir, expanded))
+            )
+            if _is_in_allowed_dirs(project_resolved, workspace, safe_project_dir):
                 abs_path = project_resolved
 
     # 运行时记忆（auto/coding memory）只读，禁止手动编辑
-    if _is_runtime_memory_path(abs_path, workspace, project_dir):
+    if _is_runtime_memory_path(abs_path, workspace, safe_project_dir):
         return (False, "runtime memory is read-only, manual editing is not allowed")
 
-    if _is_in_allowed_dirs(abs_path, workspace, project_dir):
+    if _is_in_allowed_dirs(abs_path, workspace, safe_project_dir):
         return (True, abs_path)
 
     basename = os.path.basename(abs_path)
     if basename in ("JIUWENSWARM.md", "JIUWENSWARM.local.md"):
-        parent = os.path.dirname(abs_path)
-        workspace_norm = os.path.normpath(workspace)
+        parent = os.path.normpath(os.path.realpath(os.path.dirname(abs_path)))
+        workspace_norm = os.path.normpath(os.path.realpath(workspace))
         if os.name == "nt":
             if parent.lower() == workspace_norm.lower():
                 return (True, abs_path)
-            if project_dir and parent.lower() == os.path.normpath(project_dir).lower():
+            if safe_project_dir and parent.lower() == safe_project_dir.lower():
                 return (True, abs_path)
         else:
             if parent == workspace_norm:
                 return (True, abs_path)
-            if project_dir and parent == os.path.normpath(project_dir):
+            if safe_project_dir and parent == safe_project_dir:
                 return (True, abs_path)
 
     return (False, "path not in allowed memory directories")
