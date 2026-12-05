@@ -4173,6 +4173,22 @@ class AsyncLRUCache:
             values.append(entry[0])
         return values
 
+    def get_nowait(self, key: Hashable) -> Any | None:
+        """Best-effort synchronous lookup for callers on the cache's event loop.
+
+        Sync callers must not wait on this cache's async lock: when they run on
+        the same loop the lock can never be released, so a blocking wait would
+        stall every coroutine. This mirrors ``snapshot_values_nowait`` and
+        treats expired entries as absent without refreshing the TTL.
+        """
+        entry = self._cache.get(key)
+        if not isinstance(entry, tuple) or len(entry) < 2:
+            return None
+        value, timestamp = entry
+        if self._is_expired(timestamp):
+            return None
+        return value
+
     async def keys(self) -> list[Hashable]:
         evicted: list[tuple[Hashable, Any]] = []
         async with self._lock:
