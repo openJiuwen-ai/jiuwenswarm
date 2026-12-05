@@ -47,6 +47,7 @@ import clsx from 'clsx';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { isTeamP2PMessageToUser, parseTeamEventMessage } from './teamEventUtils';
 import { memberNameFromMessageId } from '../../features/teamLeaderMessages';
+import { MENTION_ESCAPE } from '../teamArea/memberConversation';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
@@ -383,7 +384,8 @@ function buildTeamMentionMatcher(
   if (!labels.length) return null;
   labels.sort((a, b) => b.length - a.length);
   const alternation = labels.map(escapeRegExp).join('|');
-  return { regex: new RegExp(`@(${alternation})`, 'g'), labelToMemberId };
+  // 成员输入栏转义过的 @（前缀 U+2060）只是正文文字，不算点名。
+  return { regex: new RegExp(`(?<!${MENTION_ESCAPE})@(${alternation})`, 'g'), labelToMemberId };
 }
 
 /** 把纯文本段里的 @成员 渲染成提及 chip；没有匹配器时原样返回文本。 */

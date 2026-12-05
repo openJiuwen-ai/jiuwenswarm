@@ -11,18 +11,28 @@
  * - 其他人发给该成员 / 该成员发出的消息保留 team.event 原样，MessageItem 渲染为带头像与 @ 标签的卡片；
  * - 调度器的模板交接（正文为空）投影为居中的系统提示；
  * - 连续的工具调用合并为一个工具组（折叠卡片）；
- * - 成员的最终回复投影为 `team-member-<member>@...` 气泡，复用队友气泡的头像与名字。
+ * - 成员的最终回复投影为 `team-member-<member>@...` 气泡，复用队友气泡的头像与名字；
+ * - 成员发出的文件（kind=file）投影为同样的队友气泡，只带文件卡片。
  *
  * 本模块是纯函数，不读 store、不依赖 React，便于单测。
  */
 
-import type { Message, ToolExecution } from '../../types';
+import type { FileDownloadItem, Message, ToolExecution } from '../../types';
 import type { TeamMemberExecutionEvent } from '../../stores/sessionStore';
 import type { RenderItem } from '../../features/chatTimeline/buildTurnTimeline';
 import { mergeUniqueMessages, parseTeamEventMessage, type ParsedTeamEvent } from '../ChatPanel/teamEventUtils';
 import { normalizeTeamMemberId } from '../../features/teamLeaderIdentity';
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+/**
+ * 转义正文里的 @：在词首的 @ 前插入 U+2060（WORD JOINER，不可见）。
+ *
+ * core 的 parse_interact_str 会把行首连续的 `@x ` 和正文中词首的 `@x ` 都当作收件人，
+ * 把一条消息拆给多个成员。成员输入栏只发给当前成员，正文里的 @ 只是文字，所以转义后
+ * `(?<!\S)@` 与行首 `@` 都不再匹配；显示效果不变，主对话的提及 chip 也跳过这类 @。
+ */
+export const MENTION_ESCAPE = '\u2060';
 
 /** 用户在成员输入栏刚发出、还没等到 team.event 回显的消息。 */
 export interface PendingMemberChatMessage {
@@ -54,7 +64,7 @@ type EntryBody =
 type Entry = EntryBody & { order: number };
 
 function normalizeText(value: string | undefined): string {
-  return (value || '').replace(/\s+/g, ' ').trim();
+  return (value || '').split(MENTION_ESCAPE).join('').replace(/\s+/g, ' ').trim();
 }
 
 function toIso(ms: number): string {
@@ -160,6 +170,17 @@ export function buildMemberToolExecutions(
     });
   }
   return executions;
+}
+
+function toFileDownloadItem(file: NonNullable<TeamMemberExecutionEvent['files']>[number]): FileDownloadItem {
+  return {
+    name: file.name,
+    size: file.size ?? 0,
+    mime_type: file.mime_type || '',
+    download_url: file.download_url || '',
+    download_token: '',
+    ...(file.path ? { path: file.path } : {}),
+  };
 }
 
 function dedupeFinals(events: TeamMemberExecutionEvent[]): TeamMemberExecutionEvent[] {
@@ -270,6 +291,21 @@ function collectEntries({
     });
   }
 
+  for (const event of executionEvents) {
+    if (event.member_id !== memberId || event.kind !== 'file' || !event.files?.length) continue;
+    push({
+      kind: 'message',
+      timestampMs: event.timestamp,
+      message: {
+        id: `team-member-${memberId}@file-${event.id}`,
+        role: 'system',
+        content: '',
+        timestamp: toIso(event.timestamp),
+        fileItems: event.files.map(toFileDownloadItem),
+      },
+    });
+  }
+
   for (const execution of buildMemberToolExecutions(memberId, executionEvents, memberRunning)) {
     push({ kind: 'tool', timestampMs: Date.parse(execution.startedAt) || 0, execution });
   }
@@ -341,9 +377,19 @@ export function buildMemberConversationItems(input: MemberConversationInput): Re
   return items;
 }
 
-/** 输入栏发出的消息：在团队里 @ 这个成员，由团队消息系统以 user 身份直投。 */
+/**
+ * 在正文的 @ 前插入 MENTION_ESCAPE，使其不再被识别为收件人，也不再渲染成提及 chip。
+ *
+ * 前面是 ASCII 单词字符的 @（如邮箱 a@b.com）保持原样；其余位置一律转义：core 只认空白后的 @，
+ * 但主对话的提及 chip 对标点、中文后面的 @（如「，@x」）也会匹配，只转义空白后的 @ 会让气泡看起来像点了名。
+ */
+export function escapeInlineMentions(text: string): string {
+  return text.replace(/(^|[^A-Za-z0-9_.+-])@/g, (_match, lead: string) => `${lead}${MENTION_ESCAPE}@`);
+}
+
+/** 输入栏发出的消息：在团队里 @ 这个成员，由团队消息系统以 user 身份直投给它一个人。 */
 export function buildMemberMentionQuery(memberId: string, text: string): string {
   const body = text.trim();
   if (!memberId.trim() || !body) return '';
-  return `@${memberId.trim()} ${body}`;
+  return `@${memberId.trim()} ${escapeInlineMentions(body)}`;
 }

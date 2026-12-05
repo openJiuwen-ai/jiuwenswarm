@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
+import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import {
@@ -472,47 +473,13 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-const FINAL_EVENT_DUPLICATE_WINDOW_MS = 60_000;
-
-function normalizeExecutionContent(content?: string): string {
-  return (content || '').replace(/\s+/g, ' ').trim();
-}
-
-function isDuplicateFinalExecutionEvent(
-  existing: TeamMemberExecutionEvent,
-  next: TeamMemberExecutionEvent
-): boolean {
-  if (existing.kind !== 'final' || next.kind !== 'final') {
-    return false;
-  }
-  if (existing.member_id !== next.member_id) {
-    return false;
-  }
-  if (!normalizeExecutionContent(existing.content)) {
-    return false;
-  }
-  if (normalizeExecutionContent(existing.content) !== normalizeExecutionContent(next.content)) {
-    return false;
-  }
-  return Math.abs((existing.timestamp || 0) - (next.timestamp || 0)) <= FINAL_EVENT_DUPLICATE_WINDOW_MS;
-}
-
 function dedupeTeamMemberExecutionEvents(
   events: TeamMemberExecutionEvent[]
 ): TeamMemberExecutionEvent[] {
-  const deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of events) {
-    const duplicateIndex = deduped.findIndex((item) => isDuplicateFinalExecutionEvent(item, event));
-    if (duplicateIndex >= 0) {
-      deduped[duplicateIndex] = {
-        ...deduped[duplicateIndex],
-        ...event,
-        id: deduped[duplicateIndex].id,
-        timestamp: Math.min(deduped[duplicateIndex].timestamp || event.timestamp, event.timestamp),
-      };
-      continue;
-    }
-    deduped.push(event);
+  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
+  let deduped: TeamMemberExecutionEvent[] = [];
+  for (const event of [...events].reverse()) {
+    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
   }
   return deduped;
 }
@@ -662,6 +629,8 @@ export interface TeamMemberExecutionEvent {
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
+  /** 来自重连/刷新后的重放帧（runtime_event.replayed），时间不可作为事实来源。 */
+  replayed?: boolean;
   files?: Array<{
     name: string;
     size?: number;
@@ -2327,47 +2296,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
-      const eventPatch = Object.fromEntries(
-        Object.entries(event).filter(([, value]) => value !== undefined)
-      ) as TeamMemberExecutionEvent;
-      const duplicateIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => isDuplicateFinalExecutionEvent(item, eventPatch)
-      );
-      if (duplicateIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[duplicateIndex] = {
-          ...updatedEvents[duplicateIndex],
-          ...eventPatch,
-          id: updatedEvents[duplicateIndex].id,
-          timestamp: Math.min(updatedEvents[duplicateIndex].timestamp || eventPatch.timestamp, eventPatch.timestamp),
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
-      const existingIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => item.id === event.id
-      );
-      if (existingIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[existingIndex] = {
-          ...updatedEvents[existingIndex],
-          ...eventPatch,
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: [eventPatch, ...runtime.teamMemberExecutionEvents].slice(0, 300) },
+          [sessionId]: {
+            ...runtime,
+            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
+          },
         },
       };
     });

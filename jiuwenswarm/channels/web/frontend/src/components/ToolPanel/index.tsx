@@ -31,6 +31,7 @@ import { groupByWorkflowRun } from '../teamArea/runGrouping';
 import { FileIcon } from '../FileIcon';
 import { CollapsibleSection } from './CollapsibleSection';
 import { mergeById, mergeRestoredTeamRoster } from '../../features/teamRosterRestore';
+import { mergeRestoredExecutionEvents } from '../../features/teamMemberExecutionMerge';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamPanelTeammate } from '../../features/teamLeaderIdentity';
@@ -38,7 +39,7 @@ import { getMemberAvatarIdentity, getMemberAvatarKey, getMemberPlainName, type T
 import { useWebUIPluginPanelTabs } from '../../features/webui';
 import type { useWebUIPanels } from '../../features/webui';
 
-import type { TeamMemberExecutionEvent, TeamTask, TeamTaskStatus } from '../../stores/sessionStore';
+import type { TeamTask, TeamTaskStatus } from '../../stores/sessionStore';
 import type { ProjectInfo, TodoItem, TodoStatus } from '../../types';
 import teamIcon from '../../assets/team.svg';
 import RecentTasksIcon from '../../assets/work-mode/progress-tasks.svg?react';
@@ -429,19 +430,16 @@ export function ToolPanel({
         }
 
 
-        // 同一次调用在两条路径下的 id 不同（实时 stableEventId vs 历史恢复
-        // hist-*），按 id 合并会留下两张卡片；调用/结果改按 (member, kind,
-        // tool_call_id) 逻辑键合并，final/file 等无调用 id 的保持按 id。
-        const executionEventKey = (event: TeamMemberExecutionEvent) =>
-          event.tool_call_id ? `${event.member_id}:${event.kind}:${event.tool_call_id}` : event.id;
-        const mergedExecutionEvents = mergeById(historyState.executionEvents, current?.teamMemberExecutionEvents ?? [], executionEventKey);
+        // 同一次调用在实时、重放、历史三条路径下的 id 不同；调用/结果按 (member, kind,
+        // tool_call_id) 合并且历史时间优先，重放来的重复 final 丢弃（见 teamMemberExecutionMerge）。
+        const mergedExecutionEvents = mergeRestoredExecutionEvents(historyState.executionEvents, current?.teamMemberExecutionEvents ?? []);
         setTeamMemberExecutionEvents(sessionId, mergedExecutionEvents);
         for (const [teamId, events] of Object.entries(historyState.organizationExecutionEvents ?? {})) {
           const key = conversationKey(sessionId, teamId);
           const store = useSessionStore.getState();
           store.ensureRuntime(key);
           const live = useSessionStore.getState().runtimes[key]?.teamMemberExecutionEvents ?? [];
-          setTeamMemberExecutionEvents(key, mergeById(events, live, executionEventKey));
+          setTeamMemberExecutionEvents(key, mergeRestoredExecutionEvents(events, live));
         }
 
         const mergedHumanShareCommands = mergeById(
