@@ -1569,3 +1569,16 @@ test('legacy over-long custom tags are preserved on display but rejected on edit
     assert.match(messages.agentManagement.form.customTagTooLong, /\{\{tags\}\}/);
   }
 });
+test('uninstall success surfaces a top-right global toast (#7799)', () => {
+  // The uninstallDefinition success branch surfaces the shared top-right
+  // success toast with the user-facing display name, same light-green surface;
+  // the failure path keeps only the error feedback.
+  assert.match(
+    panelSource,
+    /const uninstalledAgent = catalogRef\.current\.find\(item => item\.id === id\);\s*showActionSuccess\(t\('agentManagement\.states\.uninstallSuccess', \{ name: uninstalledAgent\?\.displayName \?\? id \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
+  }
+});
