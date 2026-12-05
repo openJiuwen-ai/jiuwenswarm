@@ -42,6 +42,32 @@ def test_code_adapter_builds_acp_chat_when_profile_configured(monkeypatch):
     assert [card.name for card in cards] == ["acp_chat"]
 
 
+def test_code_adapter_shares_acp_chat_across_agents(monkeypatch):
+    """Regression: a second agent must not rewrite the shared acp_chat card id."""
+    from jiuwenswarm.agents.harness.common.tools.acp_chat import acp_chat
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_code.get_config",
+        lambda: {
+            "acp_agents": {"codex": {"command": "npx", "args": []}},
+            "modes": {"code": {"tools": ["acp_chat"]}},
+        },
+    )
+    resource_mgr = _FakeResourceMgr()
+    monkeypatch.setattr(
+        "jiuwenswarm.common.tool_ownership.Runner",
+        SimpleNamespace(resource_mgr=resource_mgr),
+    )
+    original_id = acp_chat.card.id
+
+    JiuwenSwarmCodeAdapter().build_code_tool_cards("agent-a")
+    JiuwenSwarmCodeAdapter().build_code_tool_cards("agent-b")
+
+    assert acp_chat.card.stateless is True
+    assert acp_chat.card.id == original_id
+    assert resource_mgr._tools == {original_id: acp_chat}
+
+
 def test_code_adapter_skips_acp_chat_without_profiles(monkeypatch):
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.agent_adapter.interface_code.get_config",
