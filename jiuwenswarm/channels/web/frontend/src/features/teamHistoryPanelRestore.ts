@@ -12,6 +12,7 @@ import type {
   TeamTaskStatus,
 } from '../stores/sessionStore';
 import { normalizeFinalContent } from '../utils/finalContent';
+import { normalizeToolResultPayload } from './tool-events/toolEventNormalizer';
 import { ownerTeamId, ownerTeamSnapshotId } from './teamOrganization/conversation';
 import { isTeamOrganizationUiEnabled } from './teamOrganization/featureConfig';
 import {
@@ -645,7 +646,8 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
             content,
             tool_name: toolName,
             tool_call_id: toolCallId || undefined,
-            tool_success: toolResult.success === true,
+            // 与实时帧同一套判定：没有显式 success 时按状态与错误标记推断，不当作失败。
+            tool_success: normalizeToolResultPayload(payload).success,
             ...(toolName === 'send_message' ? {
               tool_output: toolResult.raw_output ?? toolResult.rawOutput ?? toolResult.result,
             } : {}),

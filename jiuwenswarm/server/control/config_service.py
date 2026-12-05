@@ -29,6 +29,7 @@ from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_ena
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
+from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, configured_leader_harness
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
@@ -601,6 +602,8 @@ def get_panel() -> dict[str, Any]:
         payload["team_scheduled_dispatch_enabled"] = (
             "true" if str(_nested(raw, _TEAM_DISPATCH_MODE_PATH, "autonomous")).strip() == "scheduled" else "false"
         )
+        # Default of the chat page's per-session leader harness selector.
+        payload["team_leader_harness"] = configured_leader_harness(raw)
         payload["team_task_verification_enabled"] = _bool_text(
             _nested(raw, _TEAM_TASK_VERIFICATION_PATH, False)
         )
@@ -658,6 +661,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
+        payload.setdefault("team_leader_harness", NATIVE_LEADER_HARNESS)
         payload.setdefault("team_task_verification_enabled", "false")
         payload.setdefault("team_member_messaging_enabled", "false")
         payload.setdefault("team_member_subtasks_enabled", "false")
