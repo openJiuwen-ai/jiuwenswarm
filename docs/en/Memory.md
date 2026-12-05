@@ -77,12 +77,15 @@ memory:
 | `openjiuwen` | Local long-term memory (KV + Vector + DB) | None (uses default ~/.jiuwenswarm/memory/ltm) |
 | `mem0` | Cloud fact extraction & semantic retrieval | `api_key` (from mem0.ai) |
 | `openviking` | ByteDance context database | `endpoint`, `api_key` |
-| `<plugin-name>` | Custom plugin | ~/.jiuwenswarm/plugins/memory/<name>/ |
+| `<plugin-name>` | Custom plugin | `plugins/memory/<name>/` under the data root (default `~/.jiuwenswarm`) |
 
 **Custom memory plugin contract**: place an entry module `plugin.py` under
-`~/.jiuwenswarm/plugins/memory/<name>/` exposing the factory
+`plugins/memory/<name>/` under the data root exposing the factory
 `build_provider(config) -> provider | None`. The loader scans the directory,
 enforces the `allowed_plugins` whitelist, and maps any failure to a warning and None (fail-soft).
+The data root is `JIUWENSWARM_DATA_DIR`, or `<JIUWENSWARM_HOME or user home>/.jiuwenswarm` when unset
+(so the default is `~/.jiuwenswarm/plugins/memory/<name>/`); plugins are machine-local installs
+(system data) and do not live under `profile/`.
 
 #### External Memory Environment Variables
 
