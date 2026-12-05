@@ -69,6 +69,25 @@ async function withDom(run) {
   }
 }
 
+function installPendingClipboard(window) {
+  let releaseWrite;
+  const pending = new Promise((resolve) => {
+    releaseWrite = resolve;
+  });
+  const clipboard = { value: '' };
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      readText: async () => clipboard.value,
+      writeText: async (value) => {
+        clipboard.value = value;
+        await pending;
+      },
+    },
+  });
+  return { clipboard, releaseWrite };
+}
+
 test('findTextEditTarget resolves input/textarea/contenteditable and skips file inputs', async () => {
   await withDom((window) => {
     const input = window.document.createElement('input');
@@ -400,5 +419,77 @@ test('plain text insertion escapes markup and keeps literal line breaks and spac
     insertPlainText(editor, text);
     assert.equal(editor.textContent, text);
     assert.equal(inserts, 1);
+  });
+});
+
+test('cut deletes the captured selection when it changes during the clipboard write', async () => {
+  await withDom(async (window) => {
+    const { clipboard, releaseWrite } = installPendingClipboard(window);
+    const textarea = window.document.createElement('textarea');
+    textarea.value = 'alpha beta';
+    window.document.body.append(textarea);
+    textarea.focus();
+    textarea.setSelectionRange(0, 5);
+
+    const pending = runTextEditAction(textarea, 'cut');
+    // The user moves the selection to "beta" while the clipboard write is pending.
+    textarea.setSelectionRange(6, 10);
+    releaseWrite();
+    await pending;
+
+    assert.equal(clipboard.value, 'alpha');
+    assert.equal(textarea.value, ' beta');
+  });
+});
+
+test('cut cancels deletion when the selected text is edited during the clipboard write', async () => {
+  await withDom(async (window) => {
+    const { clipboard, releaseWrite } = installPendingClipboard(window);
+    const textarea = window.document.createElement('textarea');
+    textarea.value = 'alpha beta';
+    window.document.body.append(textarea);
+    textarea.focus();
+    textarea.setSelectionRange(0, 5);
+
+    const pending = runTextEditAction(textarea, 'cut');
+    // The user replaces the selected text while the clipboard write is pending.
+    textarea.setRangeText('gamma', 0, 5, 'preserve');
+    assert.equal(textarea.value, 'gamma beta');
+    releaseWrite();
+    await pending;
+
+    assert.equal(clipboard.value, 'alpha');
+    assert.equal(textarea.value, 'gamma beta');
+  });
+});
+
+test('cut on contenteditable deletes the captured range when the selection changes during the clipboard write', async () => {
+  await withDom(async (window) => {
+    const { clipboard, releaseWrite } = installPendingClipboard(window);
+    const editor = window.document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    editor.textContent = 'alpha beta';
+    window.document.body.append(editor);
+    const textNode = editor.firstChild;
+
+    const select = (start, end) => {
+      const range = window.document.createRange();
+      range.setStart(textNode, start);
+      range.setEnd(textNode, end);
+      const selection = window.document.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+
+    editor.focus();
+    select(0, 5);
+    const pending = runTextEditAction(editor, 'cut');
+    // The user selects "beta" while the clipboard write is pending.
+    select(6, 10);
+    releaseWrite();
+    await pending;
+
+    assert.equal(clipboard.value, 'alpha');
+    assert.equal(editor.textContent, ' beta');
   });
 });
