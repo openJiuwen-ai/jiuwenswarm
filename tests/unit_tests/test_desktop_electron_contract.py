@@ -1154,6 +1154,10 @@ def test_linux_deb_packaging_invariants() -> None:
     assert "NoDisplay=true" in alias_body
     assert "StartupWMClass" not in alias_body
 
+    # 麒麟的显示缩放做在 X11 层(会话 Xft.dpi=192 等),原生 Wayland ozone 只认
+    # 合成器输出缩放(麒麟配 1),整界面按 1 倍渲染过小,必须强制走 XWayland。
+    assert "--disable-dev-shm-usage --ozone-platform=x11" in source
+
 
 def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
     """Linux 冻结入口与 Windows 同约定:在 <exe 目录>/runtime/node-runtime 找内置 Node。"""

@@ -379,7 +379,11 @@ export PATH="\$DIR/electron/resources/backend/runtime/node-runtime/bin:\$DIR/ele
 # 自包含 Python 的 libpython 靠 LD_LIBRARY_PATH 命中包内 so（构建机 rpath 在目标机不存在）。
 export LD_LIBRARY_PATH="\$DIR/electron/resources/backend/runtime/python-runtime/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 : "\${DISPLAY:=:0}"; export DISPLAY
-exec "\$DIR/electron/$BUILD_DISPLAY_NAME" --class=$PACKAGE_NAME --no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage "\$DIR/electron/resources/app" "\$@"
+# 麒麟 V10 的显示缩放做在 X11 层（会话 Xft.dpi，Qt/GTK 均被会话固定走 X11）；
+# Electron 在 Wayland 会话默认选原生 Wayland，只认合成器输出缩放（麒麟配的是
+# 1），整界面会按 1 倍渲染在高分屏上、过小。强制走 XWayland，与系统其余应用
+# 同一缩放链路；纯 X11 会话下该参数无副作用。
+exec "\$DIR/electron/$BUILD_DISPLAY_NAME" --class=$PACKAGE_NAME --no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage --ozone-platform=x11 "\$DIR/electron/resources/app" "\$@"
 LAUNCHSH
 chmod 0755 "$OPT_DIR/launch.sh"
 
