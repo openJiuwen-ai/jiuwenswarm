@@ -224,6 +224,19 @@ datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)
 datas += collect_data_files("openjiuwen", include_py_files=False, excludes=OPENJIUWEN_DATA_EXCLUDES)
+# core 子进程以 [sys.executable, <script.py>] 形式重入的辅助脚本：冻结态 .py 不落盘，
+# exe 入口的 runpy 分支找不到文件会静默空转（personal_context 的容量提交、本地文档
+# 解析全部失效；进程组守护同理，Linux deb 已另以 JW_START_NEW_SESSION=0 关闭）。
+# 按包内相对路径落盘，使 __file__ 相邻引用（with_name / Path(__file__)）能命中。
+datas += collect_data_files(
+    "openjiuwen",
+    include_py_files=True,
+    includes=[
+        "core/sys_operation/_posix_command.py",
+        "harness/personal_context/_capacity_commit.py",
+        "harness/personal_context/fetch/local_markdown.py",
+    ],
+)
 datas += collect_data_files(
     "a2ui",
     include_py_files=False,

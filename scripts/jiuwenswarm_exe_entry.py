@@ -153,6 +153,11 @@ _DESKTOP_RESET_EXTERNAL_CLI_CONFIG = "--desktop-reset-external-cli-config"
 _DESKTOP_REMOVE_OFFICE_ADDINS = "--desktop-remove-office-addins"
 _DESKTOP_STOP_BUNDLED_EMAIL_MCP = "--desktop-stop-bundled-email-mcp"
 
+# 冻结体被当作解释器以 sys.executable 重入时，argv 携带的解释器开关一律剥掉：
+# 冻结态没有独立的解释器配置，这些开关均为无操作；不剥掉会让后续
+# script / -m / -c 分支全部失配，静默落入兜底退出。
+_IGNORED_INTERPRETER_FLAGS = frozenset({"-u", "-I", "-S", "-E", "-s", "-B", "-q", "-O", "-OO"})
+
 # 子进程 flag 集合，这些模式下需要将错误写入日志文件，
 # 因为 console=False 的 PyInstaller exe 在 Windows 上无法通过 stderr 捕获错误。
 _DESKTOP_INSTALL_UPDATE = "--desktop-install-update"
@@ -540,6 +545,28 @@ def _forward_to_ruff_binary(ruff_args: list[str]) -> int:
     return completed.returncode
 
 
+def _run_inline_code(code: str, extra_args: list[str]) -> int:
+    """Execute ``python -c`` style code inside the frozen interpreter.
+
+    core 的 code 工具(exec_cli)与 code_graph 预载以
+    [sys.executable, "-u", "-c", code] 重入；冻结态此前静默 return 0，
+    代码串根本没执行（表现为“成功但无输出、无副作用”）。
+    """
+    sys.argv = ["-c", *extra_args]
+    namespace = {"__name__": "__main__", "__file__": "<string>", "__builtins__": __builtins__}
+    try:
+        exec(compile(code, "<string>", "exec"), namespace)
+    except SystemExit as exc:
+        if exc.code is None:
+            return 0
+        return exc.code if isinstance(exc.code, int) else 1
+    except BaseException:
+        import traceback
+        traceback.print_exc()
+        return 1
+    return 0
+
+
 def _ensure_stdio() -> None:
     """Rebind sys.stdout/stderr to real OS handles.
 
@@ -708,6 +735,13 @@ def _dispatch() -> int | None:
         return None
     # 子进程模式：argv 有任何参数（.py 脚本或 -m 等），不检查单实例锁
     if getattr(sys, "frozen", False) and len(sys.argv) >= 2:
+        while len(sys.argv) >= 2 and sys.argv[1] in _IGNORED_INTERPRETER_FLAGS:
+            sys.argv.pop(1)
+        if len(sys.argv) < 2:
+            return 0
+        # -c 必须先于 .py 扫描判定：代码串本身可能以 .py 结尾，先扫描会误入 runpy。
+        if sys.argv[1] == "-c" and len(sys.argv) >= 3:
+            return _run_inline_code(sys.argv[2], sys.argv[3:])
         script_path = next((arg for arg in sys.argv[1:] if arg.endswith(".py") or arg.endswith(".pyw")), None)
         if script_path:
             import runpy
@@ -742,9 +776,13 @@ def _dispatch() -> int | None:
                 sys.argv = original_argv
             return 0
 
-        # 其他有参数的情况：直接执行，不检查单实例锁
-        # 例如 code 工具、browser tools 等
-        # 让子进程自己处理参数或报错
+        # 其他有参数的情况：未识别的重入形态。退出码保持 0 兼容旧行为，但必须在
+        # stderr 留痕——静默空转比报错难排查得多（bash 工具冻结态假成功即被
+        # 本分支吞掉：空输出、退出码 0、命令未执行）。
+        try:
+            print(f"[entry] unhandled frozen re-invocation: {sys.argv[1:]!r}", file=sys.stderr, flush=True)
+        except Exception:
+            pass
         return 0
 
     # 只有无参数时才检查单实例锁（双击启动桌面应用）

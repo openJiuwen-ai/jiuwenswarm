@@ -41,6 +41,7 @@ BUILD_MACOS_SH = REPO_ROOT / "scripts" / "build-macos.sh"
 BUILD_ELECTRON_SH = REPO_ROOT / "scripts" / "build-electron-exe.sh"
 BUILD_RUNTIMES_SH = REPO_ROOT / "scripts" / "build-runtimes.sh"
 BUILD_LINUX_DEB_SH = REPO_ROOT / "scripts" / "build-linux-deb.sh"
+JIUWENSWARM_SPEC = REPO_ROOT / "scripts" / "jiuwenswarm.spec"
 INSTALLER_PY_ISS = REPO_ROOT / "scripts" / "installer.iss"
 INSTALLER_ELECTRON_ISS = REPO_ROOT / "scripts" / "installer-electron.iss"
 ELECTRON_PACKAGE_JSON = (
@@ -1178,3 +1179,27 @@ def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
     assert 'copy_node_runtime "$NODE_SRC" "$RUNTIME_DIR/node-runtime"' in _read(
         BUILD_LINUX_DEB_SH
     )
+
+
+def test_frozen_entry_emulates_python_reinvocation() -> None:
+    """冻结体被当解释器重入的形态必须覆盖齐全,未覆盖形态不得纯静默。
+
+    core 以 sys.executable 当解释器重入冻结体:code 工具 [exe, -u, -c, code]、
+    code_graph 预载 [exe, -c, snippet]、进程组守护 [exe, -I, -S, helper.py, ...]、
+    personal_context [exe, helper.py, args...]。exe 入口的兜底 return 0 曾把所有
+    失配形态吞成"成功但没执行"(bash 工具冻结态假成功的根因),因此:
+    - 无操作解释器开关(-u/-I/-S 等)先剥掉,否则后续分支全部失配;
+    - -c 分支必须先于 .py 扫描(代码串可能以 .py 结尾);
+    - 兜底分支必须向 stderr 留痕,供父进程 PIPE 捕获定位;
+    - 被重入的辅助脚本必须随 spec 落盘(runpy 分支要求文件真实存在)。
+    """
+    source = _read(EXE_ENTRY_PY)
+    assert "_IGNORED_INTERPRETER_FLAGS" in source
+    assert 'sys.argv[1] == "-c"' in source
+    assert "_run_inline_code" in source
+    assert source.index("_run_inline_code(sys.argv[2]") < source.index('arg.endswith(".py")')
+    assert "unhandled frozen re-invocation" in source
+
+    spec = _read(JIUWENSWARM_SPEC)
+    for helper in ("_posix_command.py", "_capacity_commit.py", "local_markdown.py"):
+        assert helper in spec, f"{helper} must be bundled as data for frozen re-invocation"
