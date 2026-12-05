@@ -75,11 +75,11 @@ from jiuwenswarm.server.runtime.agent_adapter.round_terminal_arbiter import (
     RoundTerminalArbiter,
 )
 from jiuwenswarm.server.runtime.agent_adapter.team_budget_guard import (
-    _arm_member_exhaustion_fallback,
     _cancel_member_exhaustion_fallbacks,
     _cancel_member_exhaustion_fallbacks_if_terminal,
     _clear_round_total_wrap_up,
     _handle_budget_stop_frame,
+    _maybe_arm_member_terminal_fallback,
 )
 from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
     EvolutionProgressStatus,
@@ -3494,16 +3494,17 @@ async def _consume_stream_with_query(
                             mode="team",
                         )
                     if not is_leader and not _is_retry_notice(parsed) and not parsed.get("degraded"):
-                        # 成员模型重试穷尽（终结性 [181001] 透传）
-                        # → 判死兜底（agent-core 已摘牌+回池+通报）
-                        if "[181001]" in str(parsed.get("error") or ""):
-                            _arm_member_exhaustion_fallback(
-                                channel_id,
-                                session_id,
-                                parsed.get("member_name"),
-                                propose=arbiter.propose,
-                                round_id=round_id,
-                            )
+                        # 成员终端模型错误（181001 重试穷尽 / 181006 截断 /
+                        # 其它 harness 错误码）→ 判死兜底（agent-core 已摘牌+
+                        # 回池+通报，这里补团队硬终态）。
+                        _maybe_arm_member_terminal_fallback(
+                            parsed=parsed,
+                            is_leader=is_leader,
+                            channel_id=channel_id,
+                            session_id=session_id,
+                            arbiter=arbiter,
+                            round_id=round_id,
+                        )
                     if is_leader and not _is_retry_notice(parsed) and not parsed.get("degraded"):
                         # 注意：重试通知不进本分支——通知是 rail 过程性广播（马上自动重试），
                         # 不是"未恢复错误史"：挂探针会在重试回退窗口（0.5-2s 后还有一次
