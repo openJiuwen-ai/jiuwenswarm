@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+
+sys.dont_write_bytecode = True
 from pathlib import Path
 
 import lib_frontmatter as lib
@@ -182,6 +184,13 @@ def main(argv: list[str] | None = None) -> int:
         records = lib.iter_docs(root, None)
         content = render_design_index(records)
         index_path = root / lib.INDEX_FILE
+
+        import sync_documents
+        issues = sync_documents.design_index_findings(root, content)
+        if issues:
+            for issue in issues:
+                print(issue, file=sys.stderr)
+            return 1 if args.check else 2
 
         if args.check:
             if not index_path.is_file():
