@@ -174,7 +174,7 @@ async def test_text_ending_with_open_todo_is_nudged_once() -> None:
     assert calls[0].name == "todo"
     assert str(calls[0].id).startswith(TODO_CLOSE_NUDGE_ID_PREFIX)
     assert ctx.inputs.response.content == ""
-    assert session.events == ["todo_close_hold", "todo_close_drop"]
+    assert session.events == ["task.update", "todo_close_hold", "todo_close_drop"]
 
     session.events.clear()
     again = await _final_turn(rail, session, "模型仍不改状态，这次放行。")
@@ -251,6 +251,7 @@ async def test_canned_refusal_replaces_the_answer_body_and_stops() -> None:
         "status": "pending",
     }]
     assert session.events == [
+        "task.update",
         "todo_close_hold",
         "todo_close_drop",
         "todo.updated",
@@ -429,7 +430,10 @@ async def test_closed_todos_release_text_without_nudge() -> None:
     ctx = await _final_turn(rail, session, "全部完成。")
 
     assert ctx.inputs.response.tool_calls == []
-    assert session.events == ["refusal_scrub_hold", "refusal_scrub_release"]
+    assert session.events == [
+        "task.update", "task.complete", "task.update",
+        "refusal_scrub_hold", "refusal_scrub_release",
+    ]
 
 
 @pytest.mark.asyncio
@@ -459,7 +463,7 @@ async def test_tool_call_turn_releases_held_text() -> None:
 
     assert ctx.inputs.response.tool_calls == [real_call]
     assert ctx.inputs.response.content == "继续生成页面。"
-    assert session.events == ["todo_close_hold", "todo_close_release"]
+    assert session.events == ["task.update", "todo_close_hold", "todo_close_release"]
 
 
 @pytest.mark.asyncio
@@ -481,6 +485,7 @@ async def test_truncated_or_last_iteration_ending_is_not_nudged() -> None:
         assert "本轮仍未完成的待办：deliver" in tail.inputs.response.content
     assert rail._close_gate.used is False
     assert session.events == [
+        "task.update",
         "refusal_scrub_hold",
         "refusal_scrub_release",
         "llm_output",
@@ -503,12 +508,14 @@ async def test_nudge_needs_rounds_to_close_todo_and_rewrite_reply(max_iterations
 
     if nudged:
         assert ctx.inputs.response.content == ""
-        assert session.events == ["todo_close_hold", "todo_close_drop"]
+        assert session.events == ["task.update", "todo_close_hold", "todo_close_drop"]
     else:
         assert ctx.inputs.response.tool_calls == []
         assert ctx.inputs.response.content.startswith("PPT 已生成，下载链接：/files/a.pptx")
         assert "本轮仍未完成的待办：deliver" in ctx.inputs.response.content
-        assert session.events == ["refusal_scrub_hold", "refusal_scrub_release", "llm_output"]
+        assert session.events == [
+            "task.update", "refusal_scrub_hold", "refusal_scrub_release", "llm_output",
+        ]
 
 
 @pytest.mark.asyncio
@@ -604,6 +611,7 @@ async def test_unknown_iteration_limit_never_nudges(agent) -> None:
     assert "本轮仍未完成的待办：deliver" in first.inputs.response.content
     assert second.inputs.response.tool_calls == []
     assert session.events == [
+        "task.update",
         "refusal_scrub_hold",
         "refusal_scrub_release",
         "llm_output",
@@ -625,7 +633,7 @@ async def test_call_outside_react_loop_is_not_nudged() -> None:
 
     assert ctx.inputs.response.tool_calls == []
     assert ctx.inputs.response.content == "循环外的模型调用"
-    assert session.events == ["refusal_scrub_hold", "refusal_scrub_release"]
+    assert session.events == ["task.update", "refusal_scrub_hold", "refusal_scrub_release"]
 
 
 @pytest.mark.asyncio
@@ -689,7 +697,8 @@ async def test_pending_work_does_not_override_waiting_or_stopped_request(blocked
     await rail.after_model_call(ctx)
     assert ctx.inputs.response.content == "请确认后再继续。"
     assert ctx.inputs.response.tool_calls == []
-    assert session.events == []
+    # 任务快照事件照发；等待/停止状态下不得有催办或收口动作。
+    assert session.events == ["task.update"]
     assert rail._close_gate.used is False
 
 
@@ -717,7 +726,7 @@ async def test_missing_session_does_not_publish_another_sessions_remaining_work(
     final = await _final_turn(rail, None, "没有会话的模型回复。")
     assert final.inputs.response.content == "没有会话的模型回复。"
     assert final.inputs.response.tool_calls == []
-    assert session.events == []
+    assert session.events == ["task.update"]
 
 
 @pytest.mark.asyncio
