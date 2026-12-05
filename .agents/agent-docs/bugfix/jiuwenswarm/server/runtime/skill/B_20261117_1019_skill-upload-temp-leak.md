@@ -10,6 +10,7 @@ modules:
 files:
   - jiuwenswarm/server/runtime/skill/skills_multipart_http.py
   - jiuwenswarm/server/runtime/skill/skill_manager.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface.py
   - jiuwenswarm/channels/web/app_web.py
   - jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
   - jiuwenswarm/channels/web/frontend/tests/skillHubEndpointContract.test.mjs
@@ -110,3 +111,57 @@ design_note: 两阶段上传缺少文件生命周期归属，属实现缺陷的�
 - 浏览器直接退出、崩溃或网络中断时前端 discard 请求可能未送达，此时依赖 24h TTL 回收，
   不是即时清理。
 - 部署侧若把 `FRONTEND_HOST` 改为非 localhost 地址，需要自行在入口增加鉴权。
+
+## 批次 3：知识转技能输入文档泄漏（2026-12-05）
+
+### 现象
+
+技能页「文档转技能」上传任意 `.md` 后，无论成功失败，系统临时目录都会残留本次上传的知识
+文档。Web 前端两步上传链路的残留目录为 `jiuwenswarm_skill_upload_*`（批次 1 的 TTL 可
+回收但惰性触发，最后一次上传在不再上传时永久滞留）；HTTP 直传端点
+`POST /file-api/skills/create-from-knowledge` 的残留目录为 `jiuwenswarm_knowledge_upload_*`，
+该前缀不在任何清理范围内，属永久泄漏。
+
+### 根因
+
+知识转技能两条链路的清理有四层缺席：
+
+1. 前端 `SkillPanel.handleCreateFromKnowledge` 的 `finally` 只重置 UI 计数，不发起 discard
+   （zip 导入链路批次 1 已接入，本链路漏掉）。
+2. Agent 侧 `_cleanup_knowledge_upload_file` 只认父路径含 `jiuwenswarm_knowledge_upload_`；
+   而 Web 前端复用 upload-temp 两步上传，父目录是 `jiuwenswarm_skill_upload_*`，前缀永不
+   匹配，清理逻辑对该链路完全落空（死代码）。
+3. `cleanup_stale_skill_uploads` 只扫 `jiuwenswarm_skill_upload_*` 前缀，且仅在下一次
+   upload-temp 时惰性触发，覆盖面与时效都不足。
+4. HTTP 直传端点为 multipart 直接建 `jiuwenswarm_knowledge_upload_*` 目录，依赖 Agent 侧
+   清理；其 `finally` 在 Agent 路径下无条件保留目录——RPC 未送达 Agent（超时/断连）时无人
+   认领，且该前缀不在 TTL 范围，永久泄漏。
+
+### 修复决策
+
+- 前端 `handleCreateFromKnowledge`：RPC 结束（成功或失败）后在 `finally` 对上传路径发起
+  `discardTempFile`，不等待结果，避免拖住 loading 态（与 zip 导入链路口径一致）。知识转技能
+  没有「同名覆盖确认后复用同一路径重试」的流程，RPC 终态后临时文档无保留价值，可安全释放。
+- 新增纯函数 `discard_knowledge_input_upload`：兼容两类落点——knowledge 前缀目录（HTTP 直传，
+  目录内仅本次上传文档，整目录删除）与 skill 前缀目录（Web 复用 upload-temp，交由
+  `discard_skill_upload` 的符号链接与归属校验把关）；两类前缀之外一律拒绝，避免误删用户文件。
+  Agent 侧 `_cleanup_knowledge_upload_file` 改为纯委托，回收规则集中在 skills_multipart_http。
+- `cleanup_stale_skill_uploads` 扩为双前缀扫描（`_SKILL_UPLOAD_TTL_PREFIXES`），knowledge
+  前缀纳入 24h TTL 兜底。
+- HTTP 直传 handler `finally`：`use_local_manager=True`（本地仅准备/单测/无 Agent）时即时
+  回收目录；Agent 路径不立即删——请求超时返回后 Agent 可能仍在读文件，存在竞态，交给
+  Agent 侧 `_cleanup_knowledge_upload_file`（RPC 送达时）与 TTL 兜底（未送达时有界回收）。
+
+### 验证
+
+- `tests/unit_tests/test_app_web_skill_upload.py` 新增 3 用例：TTL 双前缀回收（knowledge
+  前缀 stale 目录被回收、fresh 保留）；`discard_knowledge_input_upload` 双前缀覆盖与越界
+  拒绝（普通目录、空串、NUL 路径返回 False 且文件保留）；HTTP 直传本地路径
+  （`use_local_manager=True` 直接调 handler）在成功与 `SKILL_KNOWLEDGE_INPUT_CONFLICT`
+  冲突终态后目录均被回收。
+- 变异验证（逐项确认用例可抓回归，验证后还原）：handler `finally` 跳过 `rmtree` → 直传
+  本地路径用例失败；TTL 前缀表退回单前缀 → TTL 用例失败（`assert 0 == 1`）；
+  `discard_knowledge_input_upload` 去掉 skill 前缀兜底 → 双前缀用例失败。
+- 基线（Windows / Python 3.12.16）：24 passed, 1 skipped（符号链接平台用例跳过）。
+- 遗留：Agent 路径 RPC 已送达时由 Agent 侧清理，未送达时最迟 24h TTL 回收（仍惰性触发，
+  但不再永久泄漏）；前端构建与真实上传功能验证待执行。

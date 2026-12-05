@@ -49,6 +49,11 @@ SKILL_UPLOAD_MAX_REQUEST_BYTES = SKILL_ZIP_MAX_UPLOAD_BYTES + 2 * 1024 * 1024
 SKILL_UPLOAD_TTL_SECONDS = 24 * 60 * 60
 #: discard 请求体上限：只含一个路径，超出即拒绝。
 SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES = 64 * 1024
+#: 知识转技能 HTTP 直传（create-from-knowledge multipart）的临时目录前缀，
+#: 与 upload-temp 同口径纳入 TTL 回收，否则 RPC 未送达 Agent 时无人认领。
+KNOWLEDGE_UPLOAD_PREFIX = "jiuwenswarm_knowledge_upload_"
+#: TTL 清扫覆盖的上传专属目录前缀。
+_SKILL_UPLOAD_TTL_PREFIXES = (SKILL_UPLOAD_PREFIX, KNOWLEDGE_UPLOAD_PREFIX)
 
 _SKILL_HTTP_ERROR_STATUS: dict[str, int] = {
     "SKILL_ALREADY_EXISTS": 409,
@@ -139,13 +144,42 @@ def discard_skill_upload(path_value: str) -> bool:
     return not upload_dir.exists()
 
 
+def discard_knowledge_input_upload(path_value: str) -> bool:
+    """回收知识转技能输入文档及其上传专属目录（幂等）。
+
+    兼容两类落点：create-from-knowledge HTTP 直传创建的 knowledge 前缀目录
+    （目录内仅本次上传的文档，直接整目录删除），以及 Web 前端复用 upload-temp
+    落在 skill 前缀目录的文档（交由 discard_skill_upload 的安全校验把关）。
+    两类前缀之外的路径一律拒绝，避免误删用户文件。
+    """
+    text = str(path_value or "").strip()
+    if not text:
+        return False
+    try:
+        path = Path(text)
+        if path.is_file() and KNOWLEDGE_UPLOAD_PREFIX in str(path.parent):
+            shutil.rmtree(path.parent, ignore_errors=True)
+            return not path.parent.exists()
+    except (OSError, ValueError):
+        return False
+    return discard_skill_upload(text)
+
+
 def cleanup_stale_skill_uploads(
     max_age_seconds: int = SKILL_UPLOAD_TTL_SECONDS,
 ) -> int:
-    """回收超过 TTL 的上传专属目录（按固定前缀识别）。"""
+    """回收超过 TTL 的上传专属目录（按固定前缀识别）。
+
+    覆盖 upload-temp 两步上传与知识转技能 HTTP 直传两类前缀：直传目录在
+    RPC 未送达 Agent（超时/断连）时无人清理，必须纳入 TTL 兜底。
+    """
     tmpdir = Path(tempfile.gettempdir())
     try:
-        candidates = list(tmpdir.glob(f"{SKILL_UPLOAD_PREFIX}*"))
+        candidates = [
+            entry
+            for prefix in _SKILL_UPLOAD_TTL_PREFIXES
+            for entry in tmpdir.glob(f"{prefix}*")
+        ]
     except OSError:
         return 0
 
@@ -485,7 +519,7 @@ def _parse_knowledge_upload_fields(
     else:
         if not isinstance(file_field, dict):
             raise SkillRpcError(ERROR_SKILL_INVALID_PACKAGE, "缺少 file 字段")
-        upload_dir = Path(tempfile.mkdtemp(prefix="jiuwenswarm_knowledge_upload_"))
+        upload_dir = Path(tempfile.mkdtemp(prefix=KNOWLEDGE_UPLOAD_PREFIX))
         filename = str(file_field.get("filename") or "document.bin")
         safe_name = Path(filename).name or "document.bin"
         dest = upload_dir / safe_name
@@ -527,5 +561,7 @@ def handle_skills_create_from_knowledge_http(
         return 500, skill_http_error_body("SKILL_INVALID_PACKAGE", str(exc))
     finally:
         if upload_dir is not None and use_local_manager:
-            # Agent 路径由 Agent 侧清理；本地仅准备时留下给调用方，此处不删
-            pass
+            # 本地仅准备（单测/无 Agent）时没有 Agent 侧清理，目录在此即时回收。
+            # Agent 路径不立即删：请求超时返回后 Agent 可能仍在读文件，
+            # 交给 Agent 侧 _cleanup_knowledge_upload_file 与 TTL 兜底，避免竞态。
+            shutil.rmtree(upload_dir, ignore_errors=True)
