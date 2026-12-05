@@ -14,13 +14,10 @@ from __future__ import annotations
 
 import contextvars
 import logging
-import threading
 from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-_persist_lock = threading.Lock()
 
 
 @dataclass
@@ -288,10 +285,9 @@ def persist_to_owner_scope(
 ) -> None:
     """将规则持久化到 config.yaml 的 owner_scopes 节点."""
     try:
-        from jiuwenswarm.common.config import get_config_raw, set_config
+        from jiuwenswarm.common.config import update_config
 
-        with _persist_lock:
-            raw = get_config_raw()
+        def _mutate(raw):
             perm_cfg = raw.setdefault("permissions", {})
             # 模板把该键留空（None）以躲开 _deep_merge 的裁剪，
             # setdefault 对已存在的 None 不会替换，需显式判类型。
@@ -307,6 +303,14 @@ def persist_to_owner_scope(
                 existing["*"] = pattern
             else:
                 tools[tool_name] = pattern
-            set_config(raw)
+            return raw
+
+        # 读-改-写必须在同一 config_write_lock 事务内完成（update_config 已
+        # 保证原子性，无需额外实例锁——持锁期间禁止再调本函数或任何会重新
+        # 获取 config_write_lock 的函数，否则 10s 超时后 TimeoutError 会在此
+        # 被吞成 warning）：先 get_config_raw() 再 set_config 的旧写法把读
+        # 放在锁外，与并发 update_config 写入互相覆盖，且会用
+        # recover_multimodal_transaction 之前的旧快照把恢复结果冲掉。
+        update_config(_mutate)
     except Exception as e:
         logger.warning("persist_to_owner_scope failed: %s", e)
