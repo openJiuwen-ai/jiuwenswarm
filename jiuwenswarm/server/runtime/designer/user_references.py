@@ -208,12 +208,13 @@ def identity_reference_image_paths(
         )
         # Visible-cast scoping only applies to people. Product, scene, and
         # motion uploads remain available to every clip that needs them.
-        if not style_only and (
+        unscoped = (
             visible_cast is None
             or not character_ref
             or not cast_ids
             or visible_cast.intersection(cast_ids)
-        ):
+        )
+        if not style_only and unscoped:
             continue
         candidate = _existing_file(str(item.get("path") or item.get("uri") or ""))
         if candidate is not None:
