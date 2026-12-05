@@ -99,6 +99,11 @@ async def _get_or_create_client(profile: str, new_session: bool) -> AcpStdioClie
         "or any other stdio ACP agent. Parameter agent is the profile key, message is the prompt. "
         "Set new_session=true to restart the subprocess and ACP session for that profile."
     ),
+    # Module-level singleton whose ACP clients live in process-wide, per-profile
+    # state (``_clients`` / ``_locks``), so every agent must share this one
+    # registration under its bare id. Left stateful, each member would rewrite
+    # the shared card id and one member's teardown would drop another's tool.
+    stateless=True,
 )
 async def acp_chat(
     agent: str,
