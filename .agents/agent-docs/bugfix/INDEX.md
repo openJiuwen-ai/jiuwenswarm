@@ -241,6 +241,7 @@ generated: true
 | [B_20261201_1127_subagent-dispatch-registration-order](jiuwenswarm/agents/harness/common/rails/B_20261201_1127_subagent-dispatch-registration-order.md) | B | 恢复晚注册浏览器的同步派发 | ShowHsiang | 无独立 D：恢复已约定的同步子代理与专家计划共用 task_tool 的行为，不增加工具或模型协议。 |
 | [B_20261202_1418_cron-local-tool-calls](jiuwenswarm/agents/harness/common/rails/B_20261202_1418_cron-local-tool-calls.md) | B | 恢复 LOCAL 定时任务会话的工具调用 | XinchenZzz | 无独立 D：恢复 LOCAL 会话已有的工具调用语义，延续原有沙箱保护。 |
 | [B_20261203_1126_symphony-beam-history](jiuwenswarm/agents/harness/common/rails/B_20261203_1126_symphony-beam-history.md) | B | 恢复 Symphony Beam 编排卡片的历史回放 | lin-xiaoyu | 无独立 D：恢复现有工具结果和历史回放契约，修复方案在 Issue 排查中确认。 |
+| [B_20261203_2244_cron-rail-write-memory](jiuwenswarm/agents/harness/common/rails/B_20261203_2244_cron-rail-write-memory.md) | B | 定时任务沙箱会话不再误拦截 write_memory 与 write_file | yuanyujie1993 | 无独立 D：纠正 CronStorageRail 的工具名匹配，不改变 Gateway 定时任务存储保护的既有约定。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 

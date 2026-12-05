@@ -31,6 +31,18 @@ from jiuwenswarm.agents.harness.common.rails.cron_storage_rail import CronStorag
         (True, OperationMode.SANDBOX, {"fallback_on_failure": True}, "bash", True),
         (True, OperationMode.SANDBOX, {"excluded_commands": ["some-command"]}, "bash", True),
         (True, OperationMode.SANDBOX, {}, "create_terminal", True),
+        (True, OperationMode.SANDBOX, {}, "write_file", False),
+        (True, OperationMode.SANDBOX, {"policy": {}}, "write_file", True),
+        (True, OperationMode.SANDBOX, {}, "edit_file", False),
+        (True, OperationMode.SANDBOX, {}, "write_memory", False),
+        (True, OperationMode.SANDBOX, {"policy": {}}, "write_memory", False),
+        (True, OperationMode.SANDBOX, {}, "WRITE_MEMORY", False),
+        (True, OperationMode.SANDBOX, {}, "edit_memory", False),
+        (True, OperationMode.SANDBOX, {}, "write", True),
+        (True, OperationMode.SANDBOX, {}, "write_text_file", True),
+        (True, OperationMode.SANDBOX, {}, "write_memory_extra", True),
+        (True, OperationMode.SANDBOX, {}, "search_replace", True),
+        (True, OperationMode.SANDBOX, {}, "apply_patch", True),
     ],
 )
 async def test_cron_storage_tool_gate(cron, mode, options, tool_name, blocked):
@@ -125,3 +137,18 @@ async def test_agent_core_dispatch_skips_host_tool_for_cron():
     assert result["success"] is False
     assert isinstance(message, ToolMessage)
     assert message.tool_call_id == call.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "blocked"),
+    [("write_memory", False), ("write", True), ("write_text_file", True), ("write_file", True)],
+)
+async def test_cron_memory_write_is_not_external_without_sys_operation_card(tool_name, blocked):
+    rail = CronStorageRail(lambda: True, lambda: None)
+    call = ToolCall(id="call-1", name=tool_name, type="function", arguments="{}")
+    ctx = AgentCallbackContext(agent=None, inputs=ToolCallInputs(tool_call=call, tool_name=tool_name))
+
+    await rail.before_tool_call(ctx)
+
+    assert bool(ctx.extra.get("_skip_tool")) is blocked
