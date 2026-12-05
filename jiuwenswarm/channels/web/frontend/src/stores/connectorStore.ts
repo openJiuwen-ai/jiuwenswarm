@@ -159,6 +159,7 @@ interface ConnectorState {
     timeoutS?: number | null;
     dynamicTokenUrl?: string | null;
     sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;
