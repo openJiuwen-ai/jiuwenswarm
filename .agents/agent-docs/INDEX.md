@@ -1544,6 +1544,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261202_1120_wps-closed-document-leaves](bugfix/packages/jiuwenswarm-office-addin/B_20261202_1120_wps-closed-document-leaves.md) | B | WPS 关闭的文档仍挂在打开的文件列表里，名称显示为 null | zhiwen | 无独立 D：文档登记靠侧边栏续租、租约到期即撤销的既有约定不变；WPS 侧边栏在文档关闭后自己停止续租，文档再打开时重新登记。无独立设计文档，取舍记录在本文。 |
 | [B_20261202_0036_slash-command-plain-notice](bugfix/packages/jiuwenswarm-office-addin/B_20261202_0036_slash-command-plain-notice.md) | B | 侧边栏输入 /plan、/fork 显示红色 COMMAND_UNKNOWN 错误 | zhiwen | 无独立 D：侧边栏把一轮失败映射为提示的既有方式不变，只新增一种普通提示。无独立设计文档，取舍记录在本文。 |
+| [B_20261204_1500_word-edit-card-undo](bugfix/packages/jiuwenswarm-office-addin/B_20261204_1500_word-edit-card-undo.md) | B | Office Word 中"直接修改"的建议卡片点撤销报"edited since"，撤不回 | zhiwen | 无独立 D：建议卡片用书签记下改动范围、撤销时按书签恢复的既有方式不变，只修正书签覆盖的范围。无独立设计文档，取舍记录在本文。 |
 
 <a id="module-scripts"></a>
 
