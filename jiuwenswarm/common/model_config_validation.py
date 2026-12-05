@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from pydantic import TypeAdapter, ValidationError
+
+from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.model_error_messages import is_non_retryable_model_error
 from jiuwenswarm.common.model_errors import MODEL_GROUP_INVALID, ModelSelectionError
 
@@ -19,6 +23,62 @@ PLACEHOLDER_API_BASES = frozenset({"https://example.com/compatible-mode/v1"})
 EXAMPLE_DOMAINS = frozenset({"example.com", "example.org", "example.net"})
 PLACEHOLDER_MODEL_NAMES = frozenset({"your-model-name"})
 PLACEHOLDER_API_KEYS = frozenset({"sk-xxxxxxxxx"})
+_MODEL_BOOL_ADAPTER = TypeAdapter(bool)
+_ENV_REFERENCE = re.compile(r"\$\{[^{}]+\}")
+MODEL_STREAM_TIMEOUT_FIELDS = ("stream_first_chunk_timeout", "stream_idle_timeout")
+MODEL_TIMEOUT_FIELDS = ("timeout", *MODEL_STREAM_TIMEOUT_FIELDS)
+
+
+def parse_model_timeout(value: Any) -> float | None:
+    """Parse finite positive timeout seconds from YAML, environment or RPC input."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        seconds = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
+def _has_env_reference(value: Any) -> bool:
+    return isinstance(value, str) and _ENV_REFERENCE.search(value) is not None
+
+
+def invalid_model_execution_fields(
+    client: Mapping[str, Any], request: Mapping[str, Any],
+) -> dict[tuple[str, str], str]:
+    """Find invalid execution fields while allowing persisted environment references."""
+    errors = {}
+    for key in MODEL_TIMEOUT_FIELDS:
+        if key not in client:
+            continue
+        value = client[key]
+        if value is None and key in MODEL_STREAM_TIMEOUT_FIELDS:
+            continue
+        if parse_model_timeout(value) is None and not _has_env_reference(value):
+            suffix = " or null" if key in MODEL_STREAM_TIMEOUT_FIELDS else ""
+            errors["model_client_config", key] = f"must be a positive finite number{suffix}"
+    max_tokens = request.get("max_tokens")
+    if max_tokens is not None and parse_positive_int(max_tokens) is None and not _has_env_reference(max_tokens):
+        errors["model_config_obj", "max_tokens"] = "must be a positive integer or null"
+    return errors
+
+
+def parse_model_bool(value: Any) -> bool | None:
+    """Interpret model booleans consistently across YAML, environment and RPC input."""
+    try:
+        return _MODEL_BOOL_ADAPTER.validate_python(value)
+    except ValidationError:
+        return None
+
+
+def is_valid_model_vision_config(value: Any) -> bool:
+    """Allow unresolved environment references in persisted vision settings."""
+    return (
+        value is None
+        or parse_model_bool(value) is not None
+        or _has_env_reference(value)
+    )
 
 
 @dataclass(frozen=True)
@@ -253,19 +313,9 @@ def _validate_routing(value: Any, location: str, errors: list[str]) -> None:
     strategy_kwargs = value.get("strategy_kwargs")
     if strategy_kwargs is not None and not isinstance(strategy_kwargs, dict):
         errors.append(f"{location}.strategy_kwargs must be an object")
-    for key in ("timeout_seconds", "stream_first_chunk_timeout", "stream_idle_timeout"):
+    for key in ("timeout_seconds", *MODEL_STREAM_TIMEOUT_FIELDS):
         timeout = value.get(key)
-        try:
-            valid_timeout = (
-                not isinstance(timeout, bool)
-                and isinstance(timeout, (int, float, str))
-                and (not isinstance(timeout, str) or bool(timeout.strip()))
-                and math.isfinite(float(timeout))
-                and float(timeout) > 0
-            )
-        except (OverflowError, TypeError, ValueError):
-            valid_timeout = False
-        if timeout is not None and not valid_timeout:
+        if timeout is not None and parse_model_timeout(timeout) is None:
             errors.append(f"{location}.{key} must be a positive finite number")
     # Recognized legacy strategies are accepted for upgrade compatibility,
     # but are neither executed nor forwarded to Core in model-pool mode.
@@ -303,6 +353,12 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
                 if value is not None and not isinstance(value, dict):
                     errors.append(f"{source}[{index}].{key} must be an object")
             client = entry.get("model_client_config")
+            request = entry.get("model_config_obj")
+            execution_errors = invalid_model_execution_fields(
+                client if isinstance(client, dict) else {}, request if isinstance(request, dict) else {},
+            )
+            for (section, key), reason in execution_errors.items():
+                errors.append(f"{source}[{index}].{section}.{key} {reason}")
             if isinstance(client, dict):
                 for key in ("model_name", "api_base", "api_key", "client_provider"):
                     value = client.get(key)
@@ -312,6 +368,10 @@ def validate_models_config(models: dict[str, Any]) -> list[str]:
                 if headers is not None and not isinstance(headers, (str, dict)):
                     errors.append(
                         f"{source}[{index}].model_client_config.custom_headers must be an object or JSON string"
+                    )
+                if not is_valid_model_vision_config(client.get("supports_vision")):
+                    errors.append(
+                        f"{source}[{index}].model_client_config.supports_vision must be a boolean or null"
                     )
                 reason = vendor_provider_error(client)
                 if reason:

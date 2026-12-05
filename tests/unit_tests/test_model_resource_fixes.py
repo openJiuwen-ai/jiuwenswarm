@@ -30,6 +30,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
         "model_client_config": {
             "model_name": "login", "api_base": "https://example.com/v1",
             "api_key": "test-login-key", "client_provider": "OpenAI",
+            "custom_headers": {"Authorization": "test-login-header"},
         },
     }]
     monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {"defaults": [], "groups": []}})
@@ -48,6 +49,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     assert local["has_api_key"]
     assert login["api_key"] == ""
     assert login["read_only"]
+    assert "custom_headers" not in login
     assert "test-login-key" not in str(response)
 
 
