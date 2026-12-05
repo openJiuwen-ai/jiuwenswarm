@@ -824,6 +824,476 @@ async def test_reused_instance_takes_the_current_owner_role():
     assert harness.system_prompt_builder.names == []
 
 
+@pytest.mark.asyncio
+async def test_followup_launched_instance_reused_as_owner_reenables_organization():
+    from openjiuwen.agent_teams.organization.runtime import OrganizationRuntimeManager
+
+    team_id = bootstrap.instance_team_id(SESSION, "insight")
+    tools = {}
+
+    class _SpecLauncher:
+        def __init__(self, pool):
+            self.pool = pool
+            self.calls = []
+
+        async def launch(self, **kwargs):
+            self.calls.append(kwargs)
+            spec = SimpleNamespace(metadata={"capabilities": []}, enable_organization=True)
+            if kwargs.get("enable_organization") is not None:
+                spec.enable_organization = kwargs["enable_organization"]
+            harness = SimpleNamespace(
+                add_tool=lambda tool: tools.__setitem__(tool.card.name, tool),
+                remove_tool=lambda name: tools.pop(name, None),
+            )
+            self.pool.entries[kwargs["team_id"]] = SimpleNamespace(
+                current_session_id=SESSION,
+                agent=SimpleNamespace(
+                    spec=spec,
+                    harness=harness,
+                    team_backend=SimpleNamespace(is_leader=True, team_name=kwargs["team_id"]),
+                ),
+            )
+            return SimpleNamespace(team_id=kwargs["team_id"])
+
+    pool = _Pool()
+    launcher = _SpecLauncher(pool)
+    runtime = SimpleNamespace(pool=pool)
+    # A follow-up (e.g. after a restart) launches the instance with organization off.
+    await bootstrap.ensure_member_instance(
+        runtime=runtime,
+        launcher=launcher,
+        session_id=SESSION,
+        outer_team_id="outer-team",
+        member=MEMBERS[2],
+        is_owner=False,
+        enable_organization=False,
+        leader_prompt_suffix=bootstrap._FOLLOWUP_PROMPT_SUFFIX,
+    )
+    assert launcher.calls[0]["leader_prompt_suffix"] == bootstrap._FOLLOWUP_PROMPT_SUFFIX
+    agent = (await pool.get(team_id)).agent
+    assert agent.spec.enable_organization is False
+
+    # The next multi-@ round reuses that instance as the Owner.
+    await bootstrap.ensure_member_instance(
+        runtime=runtime,
+        launcher=launcher,
+        session_id=SESSION,
+        outer_team_id="outer-team",
+        member=MEMBERS[2],
+        is_owner=True,
+    )
+    assert len(launcher.calls) == 1
+    assert agent.spec.enable_organization is True
+    manager = OrganizationRuntimeManager.__new__(OrganizationRuntimeManager)
+    await manager.ensure_control_tools(agent, session_id=SESSION)
+    assert "org_create_organization" in tools
+
+
+class _BakingLauncher:
+    """Bakes the role suffix into the leader prompt like the expert-org launcher."""
+
+    def __init__(self, pool):
+        self.pool = pool
+        self.calls = []
+
+    async def launch(self, **kwargs):
+        self.calls.append(kwargs)
+        sections = []
+
+        def _remove(name):
+            sections[:] = [item for item in sections if item[0] != name]
+
+        builder = SimpleNamespace(
+            remove_section=_remove,
+            add_section=lambda section: sections.append((section.name, section.content["en"])),
+            sections=sections,
+        )
+        harness = SimpleNamespace(
+            system_prompt_builder=builder,
+            add_tool=lambda _tool: None,
+            remove_tool=lambda _name: None,
+        )
+        spec = SimpleNamespace(
+            metadata={"capabilities": []},
+            leader=SimpleNamespace(prompt="Base leader prompt.\n" + kwargs.get("leader_prompt_suffix", "")),
+            enable_organization=kwargs.get("enable_organization", True),
+        )
+        self.pool.entries[kwargs["team_id"]] = SimpleNamespace(
+            current_session_id=SESSION,
+            agent=SimpleNamespace(spec=spec, harness=harness),
+        )
+        return SimpleNamespace(team_id=kwargs["team_id"])
+
+
+async def _org_round(pool, launcher, *, is_owner: bool):
+    runtime = SimpleNamespace(pool=pool)
+    team_id = await bootstrap.ensure_member_instance(
+        runtime=runtime,
+        launcher=launcher,
+        session_id=SESSION,
+        outer_team_id="outer-team",
+        member=MEMBERS[2],
+        is_owner=is_owner,
+    )
+    await bootstrap._set_member_instance_silence(runtime, team_id, SESSION, silent=not is_owner)
+    return (await pool.get(team_id)).agent
+
+
+def _override(agent):
+    sections = dict(agent.harness.system_prompt_builder.sections)
+    return sections.get("swarm_org_role_override")
+
+
+@pytest.mark.asyncio
+async def test_reused_instance_overrides_the_baked_role_on_a_role_change():
+    # A: member first, then Owner.
+    pool = _Pool()
+    launcher = _BakingLauncher(pool)
+    await _org_round(pool, launcher, is_owner=False)
+    agent = await _org_round(pool, launcher, is_owner=True)
+    assert len(launcher.calls) == 1
+    assert launcher.calls[0]["leader_prompt_suffix"] == bootstrap._MEMBER_SILENCE
+    assert "ROLE UPDATE — OWNER" in (_override(agent) or "")
+    assert _override(agent) == bootstrap._ROLE_OVERRIDE_OWNER
+
+    # B: Owner first, then member.
+    pool = _Pool()
+    launcher = _BakingLauncher(pool)
+    await _org_round(pool, launcher, is_owner=True)
+    agent = await _org_round(pool, launcher, is_owner=False)
+    assert len(launcher.calls) == 1
+    assert launcher.calls[0]["leader_prompt_suffix"] == bootstrap._OWNER_PROMPT_SUFFIX
+    assert _override(agent) == bootstrap._ROLE_OVERRIDE_MEMBER
+
+    # Back to the baked role: the override is removed again.
+    agent = await _org_round(pool, launcher, is_owner=True)
+    assert _override(agent) is None
+
+    # C: first launched by a follow-up, then Owner.
+    pool = _Pool()
+    launcher = _BakingLauncher(pool)
+    team_id = await bootstrap.ensure_member_instance(
+        runtime=SimpleNamespace(pool=pool),
+        launcher=launcher,
+        session_id=SESSION,
+        outer_team_id="outer-team",
+        member=MEMBERS[2],
+        is_owner=False,
+        enable_organization=False,
+        leader_prompt_suffix=bootstrap._FOLLOWUP_PROMPT_SUFFIX,
+    )
+    assert launcher.calls[0]["leader_prompt_suffix"] == bootstrap._FOLLOWUP_PROMPT_SUFFIX
+    assert _override((await pool.get(team_id)).agent) is None
+    agent = await _org_round(pool, launcher, is_owner=True)
+    assert len(launcher.calls) == 1
+    assert _override(agent) == bootstrap._ROLE_OVERRIDE_OWNER
+
+
+@pytest.mark.asyncio
+async def test_same_role_reuse_adds_no_override_and_is_stable():
+    for is_owner in (True, False):
+        pool = _Pool()
+        launcher = _BakingLauncher(pool)
+        agent = await _org_round(pool, launcher, is_owner=is_owner)
+        leader_prompt = agent.spec.leader.prompt
+        agent = await _org_round(pool, launcher, is_owner=is_owner)
+        reused = list(agent.harness.system_prompt_builder.sections)
+        assert _override(agent) is None
+        assert agent.spec.leader.prompt == leader_prompt
+        agent = await _org_round(pool, launcher, is_owner=is_owner)
+        assert list(agent.harness.system_prompt_builder.sections) == reused
+
+    # A role change re-synced twice yields the identical prompt.
+    pool = _Pool()
+    launcher = _BakingLauncher(pool)
+    await _org_round(pool, launcher, is_owner=False)
+    agent = await _org_round(pool, launcher, is_owner=True)
+    once = list(agent.harness.system_prompt_builder.sections)
+    agent = await _org_round(pool, launcher, is_owner=True)
+    assert list(agent.harness.system_prompt_builder.sections) == once
+
+
+async def _followup_turn(pool, launcher):
+    team_id = await bootstrap.ensure_member_instance(
+        runtime=SimpleNamespace(pool=pool),
+        launcher=launcher,
+        session_id=SESSION,
+        outer_team_id="outer-team",
+        member=MEMBERS[2],
+        is_owner=False,
+        enable_organization=False,
+        leader_prompt_suffix=bootstrap._FOLLOWUP_PROMPT_SUFFIX,
+    )
+    agent = (await pool.get(team_id)).agent
+    bootstrap._mount_followup_tool(agent, "follow-key")
+    return agent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("baked_owner", [False, True])
+async def test_followup_reuse_drops_the_role_override_and_the_next_round_rebuilds_it(baked_owner):
+    pool = _Pool()
+    launcher = _BakingLauncher(pool)
+    # First round bakes one role; the second round takes the other one.
+    await _org_round(pool, launcher, is_owner=baked_owner)
+    agent = await _org_round(pool, launcher, is_owner=not baked_owner)
+    expected = bootstrap._ROLE_OVERRIDE_MEMBER if baked_owner else bootstrap._ROLE_OVERRIDE_OWNER
+    assert _override(agent) == expected
+
+    had_silence = "swarm_org_member_silence" in dict(agent.harness.system_prompt_builder.sections)
+    agent = await _followup_turn(pool, launcher)
+    sections = dict(agent.harness.system_prompt_builder.sections)
+    # Apart from the dropped override, a follow-up behaves as before.
+    assert "swarm_org_role_override" not in sections
+    assert ("swarm_org_member_silence" in sections) is had_silence
+    assert sections["swarm_instance_followup"] == bootstrap._FOLLOWUP_PROMPT_SUFFIX
+    assert len(launcher.calls) == 1
+
+    bootstrap._restore_followup_tool(agent, session_id=SESSION, member_name="insight", had_tool=False)
+    # The next organization round recomputes the override from the baked role.
+    agent = await _org_round(pool, launcher, is_owner=not baked_owner)
+    assert _override(agent) == expected
+    assert "swarm_instance_followup" not in dict(agent.harness.system_prompt_builder.sections)
+    once = list(agent.harness.system_prompt_builder.sections)
+    agent = await _org_round(pool, launcher, is_owner=not baked_owner)
+    assert list(agent.harness.system_prompt_builder.sections) == once
+    # Back in the baked role, no override remains.
+    agent = await _org_round(pool, launcher, is_owner=baked_owner)
+    assert _override(agent) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_owner", [False, True])
+async def test_followup_launched_instance_gets_the_override_for_either_org_role(is_owner):
+    pool = _Pool()
+    launcher = _BakingLauncher(pool)
+    agent = await _followup_turn(pool, launcher)
+    assert _override(agent) is None
+    bootstrap._restore_followup_tool(agent, session_id=SESSION, member_name="insight", had_tool=False)
+    agent = await _org_round(pool, launcher, is_owner=is_owner)
+    expected = bootstrap._ROLE_OVERRIDE_OWNER if is_owner else bootstrap._ROLE_OVERRIDE_MEMBER
+    assert _override(agent) == expected
+    assert len(launcher.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [False, True])
+async def test_silence_without_a_prompt_builder_only_touches_tools(silent):
+    removed = []
+    team_id = bootstrap.instance_team_id(SESSION, "insight")
+    pool = _Pool()
+    pool.entries[team_id] = SimpleNamespace(
+        current_session_id=SESSION,
+        agent=SimpleNamespace(harness=SimpleNamespace(remove_tool=removed.append)),
+    )
+    await bootstrap._set_member_instance_silence(SimpleNamespace(pool=pool), team_id, SESSION, silent=silent)
+    assert removed == (["group_send_message", "send_file"] if silent else [])
+
+
+def test_baked_role_reads_only_a_string_leader_prompt():
+    assert bootstrap._baked_role(None) is None
+    assert bootstrap._baked_role(SimpleNamespace(leader=None)) is None
+    assert bootstrap._baked_role(SimpleNamespace(leader=SimpleNamespace(prompt=None))) is None
+    assert bootstrap._baked_role(SimpleNamespace(leader=SimpleNamespace(prompt="plain"))) is None
+    owner = SimpleNamespace(leader=SimpleNamespace(prompt="x\n" + bootstrap._OWNER_PROMPT_SUFFIX))
+    assert bootstrap._baked_role(owner) == "owner"
+
+
+class _RenderingLauncher:
+    """Launches into openjiuwen's real SystemPromptBuilder.
+
+    With ``recovered`` set, it imitates a cold recovery after a restart: the
+    spec comes from the checkpoint, not from this launch's role arguments.
+    """
+
+    def __init__(self, pool, recovered: dict | None = None):
+        self.pool = pool
+        self.recovered = recovered
+        self.calls = []
+
+    async def launch(self, **kwargs):
+        from openjiuwen.harness.prompts import PromptSection
+        from openjiuwen.harness.prompts.builder import SystemPromptBuilder
+
+        self.calls.append(kwargs)
+        source = self.recovered or kwargs
+        builder = SystemPromptBuilder(language="en")
+        builder.add_section(PromptSection(name="identity", content={"en": "ID", "cn": "ID"}, priority=10))
+        tools = set()
+        harness = SimpleNamespace(
+            system_prompt_builder=builder,
+            add_tool=lambda tool: tools.add(tool.card.name),
+            remove_tool=lambda name: tools.discard(name),
+            tools=tools,
+        )
+        spec = SimpleNamespace(
+            metadata={"capabilities": []},
+            leader=SimpleNamespace(prompt="Base\n" + source["leader_prompt_suffix"]),
+            enable_organization=source["enable_organization"],
+        )
+        self.pool.entries[kwargs["team_id"]] = SimpleNamespace(
+            current_session_id=SESSION,
+            agent=SimpleNamespace(spec=spec, harness=harness),
+        )
+        return SimpleNamespace(team_id=kwargs["team_id"])
+
+
+def _section_names(agent) -> list:
+    return [section.name for section in agent.harness.system_prompt_builder.get_effective_sections()]
+
+
+def _check_role(agent, *, baked: str, role: str, first: bool) -> str:
+    """Assert the sections and tools for ``role`` and return the rendered prompt."""
+    names = _section_names(agent)
+    rendered = agent.harness.system_prompt_builder.build()
+    overrides = {
+        "owner": "[SWARM GROUP ORGANIZATION ROLE UPDATE — OWNER]",
+        "member": "[SWARM GROUP ORGANIZATION ROLE UPDATE — MEMBER]",
+    }
+    for name, marker in overrides.items():
+        assert (marker in rendered) == (name == role and baked != role), (role, name)
+    assert ("swarm_org_member_silence" in names) == (role == "member")
+    assert "swarm_instance_followup" not in names
+    assert ("swarm_org_owner" in names) == (role == "owner" and not first)
+    assert ("complete_team_run" in agent.harness.tools) == (role == "owner" and not first)
+    assert agent.spec.enable_organization is True
+    return rendered
+
+
+async def _render_step(pool, launcher, role: str):
+    if role == "followup":
+        return await _followup_turn(pool, launcher)
+    return await _org_round(pool, launcher, is_owner=role == "owner")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "roles",
+    [
+        ("member", "followup", "member"),
+        ("member", "owner", "followup", "owner"),
+        ("owner", "followup", "owner"),
+        ("owner", "member", "followup", "member"),
+        ("member", "followup", "owner"),
+    ],
+)
+async def test_reused_instance_renders_one_role_through_followups(roles):
+    pool = _Pool()
+    launcher = _RenderingLauncher(pool)
+    baked = roles[0]
+    agent = None
+    for index, role in enumerate(roles):
+        names_before = _section_names(agent) if agent is not None else []
+        agent = await _render_step(pool, launcher, role)
+        if role == "followup":
+            # The follow-up keeps develop's behaviour; it only drops the override.
+            rendered = agent.harness.system_prompt_builder.build()
+            dropped = {"swarm_org_owner", "swarm_org_role_override"}
+            expected = {name for name in names_before if name not in dropped} | {"swarm_instance_followup"}
+            assert sorted(_section_names(agent)) == sorted(expected)
+            assert "ROLE UPDATE" not in rendered
+        else:
+            rendered = _check_role(agent, baked=baked, role=role, first=index == 0)
+        if index:
+            # A repeated sync for the same turn keeps the prompt byte-identical.
+            again = await _render_step(pool, launcher, role)
+            assert again.harness.system_prompt_builder.build() == rendered
+        if role == "followup":
+            bootstrap._restore_followup_tool(agent, session_id=SESSION, member_name="insight", had_tool=False)
+    assert len(launcher.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("recovered_suffix", "recovered_org", "baked", "role"),
+    [
+        ("_MEMBER_SILENCE", True, "member", "owner"),
+        ("_OWNER_PROMPT_SUFFIX", True, "owner", "member"),
+        ("_FOLLOWUP_PROMPT_SUFFIX", False, "followup", "owner"),
+        ("_FOLLOWUP_PROMPT_SUFFIX", False, "followup", "member"),
+    ],
+)
+async def test_cold_recovered_instance_takes_the_requested_role(recovered_suffix, recovered_org, baked, role):
+    pool = _Pool()
+    launcher = _RenderingLauncher(
+        pool,
+        recovered={
+            "leader_prompt_suffix": getattr(bootstrap, recovered_suffix),
+            "enable_organization": recovered_org,
+        },
+    )
+    agent = await _org_round(pool, launcher, is_owner=role == "owner")
+    assert len(launcher.calls) == 1
+    assert agent.spec.enable_organization is True
+    rendered = _check_role(agent, baked=baked, role=role, first=False)
+    agent = await _org_round(pool, launcher, is_owner=role == "owner")
+    assert agent.harness.system_prompt_builder.build() == rendered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["owner", "member", "followup"])
+async def test_genuine_first_launch_is_unchanged(role):
+    pool = _Pool()
+    launcher = _RenderingLauncher(pool)
+    agent = await _render_step(pool, launcher, role)
+    suffix = {
+        "owner": bootstrap._OWNER_PROMPT_SUFFIX,
+        "member": bootstrap._MEMBER_SILENCE,
+        "followup": bootstrap._FOLLOWUP_PROMPT_SUFFIX,
+    }[role]
+    assert launcher.calls[0]["leader_prompt_suffix"] == suffix
+    assert agent.spec.leader.prompt == "Base\n" + suffix
+    assert agent.spec.enable_organization is (role != "followup")
+    expected = {
+        "owner": ["identity"],
+        "member": ["identity", "swarm_org_member_silence"],
+        "followup": ["identity", "swarm_instance_followup"],
+    }[role]
+    assert sorted(_section_names(agent)) == sorted(expected)
+    assert agent.harness.tools == ({"complete_team_run"} if role == "followup" else set())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("baked_owner", [False, True])
+async def test_followup_inside_an_org_round_join_matches_develop(baked_owner):
+    """A follow-up between ensure_member_instance and the silence step of a round.
+
+    The follow-up drops the role override and the silence step does not add it
+    back, so the race ends in develop's state: no override beside or after the
+    follow-up section.
+    """
+    pool = _Pool()
+    launcher = _RenderingLauncher(pool)
+    runtime = SimpleNamespace(pool=pool)
+    await _org_round(pool, launcher, is_owner=baked_owner)
+    team_id = bootstrap.instance_team_id(SESSION, "insight")
+    is_owner = not baked_owner
+
+    await bootstrap.ensure_member_instance(
+        runtime=runtime,
+        launcher=launcher,
+        session_id=SESSION,
+        outer_team_id="outer-team",
+        member=MEMBERS[2],
+        is_owner=is_owner,
+    )
+    agent = await _followup_turn(pool, launcher)
+    assert "swarm_org_role_override" not in _section_names(agent)
+    await bootstrap._set_member_instance_silence(runtime, team_id, SESSION, silent=not is_owner)
+    # The silence step must not re-add an override next to the live follow-up section.
+    assert "swarm_instance_followup" in _section_names(agent)
+    assert "swarm_org_role_override" not in _section_names(agent)
+    bootstrap._restore_followup_tool(agent, session_id=SESSION, member_name="insight", had_tool=is_owner)
+
+    rendered = agent.harness.system_prompt_builder.build()
+    names = _section_names(agent)
+    assert "swarm_instance_followup" not in names
+    assert "swarm_org_role_override" not in names
+    assert ("swarm_org_member_silence" in names) is not is_owner
+    assert "ROLE UPDATE" not in rendered
+    assert len(launcher.calls) == 1
+
+
 def test_a_new_organization_preserves_and_scopes_previous_members(monkeypatch):
     group = _MemoryGroup(
         monkeypatch,
