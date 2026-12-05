@@ -182,6 +182,7 @@ generated: true
 | [B_20261118_1127_tui-env-atomic-write](jiuwenswarm/common/config_panel/B_20261118_1127_tui-env-atomic-write.md) | B | TUI 配置保存写回 .env 非原子且静默失败 | taozhenyu | 无独立 D：对齐上游 Web 路径既有原子写契约的小范围修复，无独立设计文档。 |
 | [B_20261124_2055_tui-config-get-contract](jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261201_1112_debug-state-atomic-write](jiuwenswarm/B_20261201_1112_debug-state-atomic-write.md) | B | 调试服务状态文件采用先删除后重命名导致状态丢失 | openjiuwen_ai | 无独立 D：与 instance_manager.lock 的 PID 文件修复同构的局部缺陷修复，无独立设计文档。 |
+| [B_20261203_2356_config-sync-failure-reload](jiuwenswarm/common/config_panel/B_20261203_2356_config-sync-failure-reload.md) | B | TUI config.set 同步 models/embed 失败时已写入 config.yaml 的开关未触发热重载 | yuanyujie1993 | 无独立 D：补齐 .env 失败分支既有的部分失败 reload 处理，属同一 handler 内的小范围修复，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-agents-harness"></a>
 
@@ -621,6 +622,7 @@ generated: true
 | [B_20261118_1127_tui-env-atomic-write](jiuwenswarm/common/config_panel/B_20261118_1127_tui-env-atomic-write.md) | B | TUI 配置保存写回 .env 非原子且静默失败 | taozhenyu | 无独立 D：对齐上游 Web 路径既有原子写契约的小范围修复，无独立设计文档。 |
 | [B_20261124_2055_tui-config-get-contract](jiuwenswarm/server/front/B_20261124_2055_tui-config-get-contract.md) | B | TUI config.get 被控制面拦截，返回 Web 面板契约 | taozhenyu | 无独立 D：按通道归还 TUI 自有配置契约的小范围路由修复，无独立设计文档。 |
 | [B_20261130_2035_native-image-input-sdk-context](jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
+| [B_20261203_2356_config-sync-failure-reload](jiuwenswarm/common/config_panel/B_20261203_2356_config-sync-failure-reload.md) | B | TUI config.set 同步 models/embed 失败时已写入 config.yaml 的开关未触发热重载 | yuanyujie1993 | 无独立 D：补齐 .env 失败分支既有的部分失败 reload 处理，属同一 handler 内的小范围修复，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-common-credentials"></a>
 
@@ -1140,6 +1142,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261118_1127_tui-env-atomic-write](jiuwenswarm/common/config_panel/B_20261118_1127_tui-env-atomic-write.md) | B | TUI 配置保存写回 .env 非原子且静默失败 | taozhenyu | 无独立 D：对齐上游 Web 路径既有原子写契约的小范围修复，无独立设计文档。 |
+| [B_20261203_2356_config-sync-failure-reload](jiuwenswarm/common/config_panel/B_20261203_2356_config-sync-failure-reload.md) | B | TUI config.set 同步 models/embed 失败时已写入 config.yaml 的开关未触发热重载 | yuanyujie1993 | 无独立 D：补齐 .env 失败分支既有的部分失败 reload 处理，属同一 handler 内的小范围修复，无独立设计文档。 |
 
 <a id="module-tests-unit_tests-gateway"></a>
 
