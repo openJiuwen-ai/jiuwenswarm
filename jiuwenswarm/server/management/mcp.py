@@ -150,6 +150,8 @@ class McpManagement:
                 return (True, "skipped: no url")
             payload["server_path"] = url
             params = {}
+            if server_payload.get("server_tls_verify") is False:
+                params["server_tls_verify"] = False
             if isinstance(server_payload.get("headers"), dict):
                 params["headers"] = {
                     str(k): str(v) for k, v in server_payload["headers"].items()
@@ -271,6 +273,8 @@ class McpManagement:
             headers = merged.get("headers")
             if isinstance(headers, dict):
                 payload["headers"] = {str(k): str(v) for k, v in headers.items()}
+            if "server_tls_verify" in merged:
+                payload["server_tls_verify"] = merged["server_tls_verify"] is not False
             timeout_s = merged.get("timeout_s")
             if isinstance(timeout_s, (int, float)):
                 payload["timeout_s"] = int(timeout_s)
