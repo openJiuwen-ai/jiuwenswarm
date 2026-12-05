@@ -1055,8 +1055,8 @@ export function SkillPanel({
       // 进度由常驻 knowledge banner 展示，避免被广场安装等其它 toast 覆盖。
       setMessage(null);
       setMessageType(null);
+      let filePath = '';
       try {
-        let filePath = '';
         let link = '';
 
         if (params.file) {
@@ -1127,6 +1127,9 @@ export function SkillPanel({
         }
         showErrorToast(error, 'skills.errors.importFailedHint');
       } finally {
+        // RPC 已结束（无论成败），临时文档不再有保留价值；不等待释放请求，避免拖住 loading 态。
+        // 知识转技能没有“同名覆盖确认后复用同一路径重试”的流程，可安全释放。
+        if (filePath) void discardTempFile(filePath);
         let remaining = 0;
         setKnowledgeTaskCount((prev) => {
           remaining = Math.max(0, prev - 1);
@@ -1137,7 +1140,7 @@ export function SkillPanel({
         }
       }
     },
-    [uploadTempFile, fetchSkills, t, withSession, showMessage, setMessage, setMessageType],
+    [uploadTempFile, discardTempFile, fetchSkills, t, withSession, showMessage, setMessage, setMessageType],
   );
 
   const handleMarketplaceCategoryChange = useCallback(

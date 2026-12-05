@@ -23,15 +23,19 @@ from jiuwenswarm.server.runtime.skill.skill_manager import (
     ERROR_SKILL_ALREADY_EXISTS,
     ERROR_SKILL_FILE_TOO_LARGE,
     ERROR_SKILL_INVALID_PACKAGE,
+    ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT,
     ERROR_SKILL_UNSAFE_PATH,
     SkillManager,
     SkillRpcError,
 )
 from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+    KNOWLEDGE_UPLOAD_PREFIX,
     SKILL_UPLOAD_DISCARD_MAX_REQUEST_BYTES,
     SKILL_UPLOAD_PREFIX,
     cleanup_stale_skill_uploads,
+    discard_knowledge_input_upload,
     discard_skill_upload,
+    handle_skills_create_from_knowledge_http,
 )
 
 
@@ -447,3 +451,100 @@ def test_upload_discard_rejects_malformed_payload(upload_server, tmp_path):
     assert status == 200
     assert result["discarded"] is False
     assert outside.is_file()
+
+
+def test_stale_knowledge_upload_dirs_are_cleaned(upload_server):
+    """知识转技能 HTTP 直传的目录前缀同样纳入 TTL 回收."""
+    _, upload_root = upload_server
+    fresh = upload_root / f"{KNOWLEDGE_UPLOAD_PREFIX}fresh"
+    stale = upload_root / f"{KNOWLEDGE_UPLOAD_PREFIX}stale"
+    for directory in (fresh, stale):
+        directory.mkdir()
+        (directory / "doc.md").write_bytes(b"doc")
+
+    expired = time.time() - 2 * 24 * 60 * 60
+    os.utime(stale, (expired, expired))
+    os.utime(stale / "doc.md", (expired, expired))
+
+    assert cleanup_stale_skill_uploads() == 1
+    assert fresh.is_dir()
+    assert not stale.exists()
+
+
+def test_discard_knowledge_input_upload_covers_both_prefixes(upload_server, tmp_path):
+    """Agent 侧回收兼容两种上传前缀；前缀之外的路径一律拒绝."""
+    knowledge_dir = tmp_path / f"{KNOWLEDGE_UPLOAD_PREFIX}direct"
+    knowledge_dir.mkdir()
+    doc = knowledge_dir / "doc.md"
+    doc.write_bytes(b"doc")
+
+    assert discard_knowledge_input_upload(str(doc)) is True
+    assert not knowledge_dir.exists()
+
+    # Web 前端复用 upload-temp 的落点：skill 前缀目录走 discard 兜底
+    _, upload_root = upload_server
+    skill_dir = upload_root / f"{SKILL_UPLOAD_PREFIX}ws"
+    skill_dir.mkdir()
+    skill_doc = skill_dir / "doc.md"
+    skill_doc.write_bytes(b"doc")
+    assert discard_knowledge_input_upload(str(skill_doc)) is True
+    assert not skill_dir.exists()
+
+    ordinary = tmp_path / "ordinary"
+    ordinary.mkdir()
+    keep = ordinary / "keep.md"
+    keep.write_bytes(b"keep")
+    assert discard_knowledge_input_upload(str(keep)) is False
+    assert keep.is_file()
+
+    assert discard_knowledge_input_upload("") is False
+    assert discard_knowledge_input_upload("bad\x00path") is False
+
+
+class _FakeKnowledgeManager:
+    def __init__(self):
+        self.last_params: dict | None = None
+        self.error: SkillRpcError | None = None
+
+    async def handle_skills_create_from_knowledge(self, params):
+        self.last_params = dict(params)
+        if self.error is not None:
+            raise self.error
+        return {"success": True, "skill_name": "knowledge-skill"}
+
+
+def test_http_create_from_knowledge_local_path_reclaims_upload_dir(
+    upload_server, monkeypatch,
+):
+    """HTTP 直传（本地准备路径）无论成败都在 finally 回收 knowledge 上传目录."""
+    _, upload_root = upload_server
+    fake = _FakeKnowledgeManager()
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.skill.skills_multipart_http.SkillManager",
+        lambda: fake,
+    )
+    boundary = "----PackagedSkillUploadBoundary"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="知识文档.md"\r\n'
+        "Content-Type: text/markdown\r\n\r\n"
+    ).encode("utf-8") + b"# doc" + f"\r\n--{boundary}--\r\n".encode()
+    content_type = f'multipart/form-data; boundary="{boundary}"'
+
+    status, payload = handle_skills_create_from_knowledge_http(
+        content_type=content_type, body=body, use_local_manager=True,
+    )
+    assert status == 200, payload
+    assert payload["success"] is True
+    assert fake.last_params is not None and "file_path" in fake.last_params
+    assert list(upload_root.iterdir()) == []
+
+    # 领域准备抛 SkillRpcError 时同样回收
+    fake.error = SkillRpcError(ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT, "prepare failed")
+    status, payload = handle_skills_create_from_knowledge_http(
+        content_type=content_type, body=body.replace(b"# doc", b"# doc2"),
+        use_local_manager=True,
+    )
+    assert status == 400, payload
+    assert payload["code"] == ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT
+    assert list(upload_root.iterdir()) == []
