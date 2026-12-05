@@ -157,6 +157,8 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.PERMISSIONS_RULES_DELETE: handle_permissions_config,
     ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET: handle_permissions_config,
     ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_DELETE: handle_permissions_config,
+    ReqMethod.PERMISSIONS_POLICY_GET: handle_permissions_config,
+    ReqMethod.PERMISSIONS_POLICY_SET: handle_permissions_config,
     ReqMethod.PROACTIVE_TICK: handle_proactive_tick,
     ReqMethod.PROACTIVE_FEEDBACK: handle_proactive_feedback,
     ReqMethod.BROWSER_RUNTIME_RESTART: handle_browser_runtime_restart,
