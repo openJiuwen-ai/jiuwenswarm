@@ -1,0 +1,42 @@
+[
+  {
+    "beginRendering": {
+      "surfaceId": "sales-share",
+      "root": "root"
+    }
+  },
+  {
+    "surfaceUpdate": {
+      "surfaceId": "sales-share",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "Chart": {
+              "type": "pie",
+              "title": {
+                "literalString": "Regional sales share"
+              },
+              "categories": {
+                "literalArray": ["East", "North", "South", "West"]
+              },
+              "series": {
+                "literalArray": [
+                  {
+                    "name": "Sales",
+                    "data": [320, 280, 240, 180]
+                  }
+                ]
+              },
+              "legend": {
+                "show": true,
+                "position": "bottom"
+              },
+              "height": 320
+            }
+          }
+        }
+      ]
+    }
+  }
+]

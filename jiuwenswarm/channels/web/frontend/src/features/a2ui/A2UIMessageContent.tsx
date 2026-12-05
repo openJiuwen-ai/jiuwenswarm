@@ -14,6 +14,7 @@ import { recordA2UIActionDefaults } from './actionDefaults';
 import { useA2UIFeatureEnabled } from './featureConfig';
 import { getA2UIRenderer } from './rendererRegistry';
 import { A2UIErrorBoundary } from './A2UIErrorBoundary';
+import { A2UIInteractionProvider } from './interactionContext';
 import { a2uiError } from './formDefaults';
 
 interface A2UIMessageContentProps {
@@ -180,8 +181,10 @@ export const A2UIMessageContent = memo(function A2UIMessageContent({
         return (
           <div key={part.key} className="a2ui-message-content__surfaces" data-testid="a2ui-surfaces">
             {part.surfaceIds.map((surfaceId) => (
+              // The React key must stay stable across dataModelUpdate so chart
+              // instances are reused; the message hash only resets old errors.
               <A2UIErrorBoundary
-                key={`${surfaceId}:${part.resetKey}`}
+                key={`${part.key}:${surfaceId}`}
                 resetKey={part.resetKey}
                 fallback={(
                   <div className="a2ui-error-boundary p-4 border border-danger/30 rounded-lg bg-danger/5" data-testid="a2ui-error-boundary-fallback">
@@ -194,13 +197,15 @@ export const A2UIMessageContent = memo(function A2UIMessageContent({
                   </div>
                 )}
               >
-                {disableInteraction ? (
-                  <div className="pointer-events-none opacity-75">
+                <A2UIInteractionProvider value={disableInteraction}>
+                  {disableInteraction ? (
+                    <div className="pointer-events-none opacity-75">
+                      <Renderer surfaceId={surfaceId} />
+                    </div>
+                  ) : (
                     <Renderer surfaceId={surfaceId} />
-                  </div>
-                ) : (
-                  <Renderer surfaceId={surfaceId} />
-                )}
+                  )}
+                </A2UIInteractionProvider>
               </A2UIErrorBoundary>
             ))}
           </div>

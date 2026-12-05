@@ -44,7 +44,7 @@ async function waitUntil(predicate) {
 
 async function harness(t, { holdValidation = false, validationExitCode = 0, requestTimeout = 200, otherHandler } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'share-upload-test-'));
-  const session = path.join(root, 'agent/sessions/remote');
+  const session = path.join(root, 'domain/agent/sessions/remote');
   fs.mkdirSync(session, { recursive: true });
   fs.writeFileSync(path.join(session, 'history.json'), JSON.stringify([{ role: 'user', content: 'export' }]));
   const jobs = new Map();
@@ -113,7 +113,9 @@ async function harness(t, { holdValidation = false, validationExitCode = 0, requ
     method: 'POST', body: JSON.stringify({ session_id: 'remote', allow_browser_render: true }),
   });
   const created = await response.json();
+  assert.equal(response.status, 202, JSON.stringify(created));
   const job = jobs.get(created.job_id);
+  assert.ok(job, `share job was not registered: ${JSON.stringify(created)}`);
   assert.equal(job.renderer, 'browser');
   function upload(size) {
     const req = http.request(`${base}/share-api/jobs/${job.jobId}/browser-result?filename=share.png`, {

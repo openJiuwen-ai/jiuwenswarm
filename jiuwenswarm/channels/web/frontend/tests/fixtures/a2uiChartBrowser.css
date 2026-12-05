@@ -1,0 +1,26 @@
+html {
+  min-width: 0;
+  overflow-y: auto;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--color-surface-page, #f5f7f9);
+}
+
+.a2ui-chart-browser {
+  box-sizing: border-box;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.a2ui-chart-browser .a2ui-message-content {
+  min-width: 0;
+}
+
+.a2ui-chart-browser .a2ui-chart {
+  margin-block: 12px;
+}

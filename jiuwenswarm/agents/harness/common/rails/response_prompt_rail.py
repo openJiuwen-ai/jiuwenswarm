@@ -42,6 +42,7 @@ class ResponsePromptRail(DeepAgentRail):
         super().__init__()
         self.system_prompt_builder = None
         self._runtime_channel: str | None = None
+        self._skip_a2ui = False
 
     def init(self, agent) -> None:
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
@@ -54,10 +55,15 @@ class ResponsePromptRail(DeepAgentRail):
             self.system_prompt_builder.remove_section(LocalSectionName.A2UI)
         self.system_prompt_builder = None
         self._runtime_channel = None
+        self._skip_a2ui = False
 
     def set_channel(self, channel: str | None) -> None:
         value = str(channel or "").strip()
         self._runtime_channel = value or None
+
+    def set_skip_a2ui(self, skip: bool) -> None:
+        """Pin A2UI off for every invocation of this agent (e.g. group chat)."""
+        self._skip_a2ui = skip is True
 
     async def before_invoke(self, ctx: AgentCallbackContext) -> None:
         channel = self._resolve_channel(ctx)
@@ -113,6 +119,9 @@ class ResponsePromptRail(DeepAgentRail):
         )
 
     def _should_skip_a2ui(self, ctx: AgentCallbackContext) -> bool:
+        if self._skip_a2ui:
+            return True
+
         inputs = getattr(ctx, "inputs", None)
         if (
             isinstance(inputs, dict)

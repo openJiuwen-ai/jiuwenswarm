@@ -1,0 +1,44 @@
+[
+  {
+    "beginRendering": {
+      "surfaceId": "weekly-active",
+      "root": "root"
+    }
+  },
+  {
+    "surfaceUpdate": {
+      "surfaceId": "weekly-active",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "Chart": {
+              "type": "area",
+              "title": {
+                "literalString": "Weekly active users by channel"
+              },
+              "categories": {
+                "literalArray": ["Mon", "Tue", "Wed", "Thu", "Fri"]
+              },
+              "series": {
+                "literalArray": [
+                  {
+                    "name": "App",
+                    "data": [820, 932, null, 934, 1290]
+                  },
+                  {
+                    "name": "Web",
+                    "data": ["620", "712", "701", null, "890"]
+                  }
+                ]
+              },
+              "stacked": true,
+              "legend": true,
+              "height": 320
+            }
+          }
+        }
+      ]
+    }
+  }
+]
