@@ -218,6 +218,8 @@ async def test_permissions_tools_list_handler_uses_runtime_catalog_without_reloa
     from jiuwenswarm.server.context import AgentServerServices, RequestContext
     from jiuwenswarm.server.transports.sink import WSSink
 
+    monkeypatch.setattr(permissions_handlers, "_tools_catalog_cache", {})
+
     class _FakeWS:
         async def send(self, payload):
             sent.append(payload)
@@ -233,3 +235,75 @@ async def test_permissions_tools_list_handler_uses_runtime_catalog_without_reloa
     assert catalog_calls == [[swarm]]
     assert sent
     reload_agents_config.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_permissions_tools_list_handler_awaits_cached_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tenant-pool path must await the async cache read, never block the loop."""
+    from jiuwenswarm.server.handlers import permissions as permissions_handlers
+    from jiuwenswarm.server.context import AgentServerServices, RequestContext
+    from jiuwenswarm.server.transports.sink import WSSink
+
+    swarm = object()
+    manager = SimpleNamespace(
+        iter_jiuwenswarm_instances=lambda: [swarm],
+        reload_agents_config=AsyncMock(),
+    )
+    get_cached_agent_manager = AsyncMock(return_value=manager)
+    pool = SimpleNamespace(get_cached_agent_manager=get_cached_agent_manager)
+
+    monkeypatch.setattr(
+        permissions_handlers.TenantAgentPool,
+        "peek_instance",
+        staticmethod(lambda: pool),
+    )
+    monkeypatch.setattr(
+        permissions_handlers.TenantAgentPool,
+        "extract_ids",
+        staticmethod(lambda request: ("office-excel", "default", "ws")),
+    )
+    monkeypatch.setattr(permissions_handlers, "_uses_tenant_pool", lambda request: True)
+    monkeypatch.setattr(permissions_handlers, "_tools_catalog_cache", {})
+    monkeypatch.setattr(
+        config,
+        "get_config",
+        lambda: {"permissions": {"defaults": "ask", "tools": {}}},
+    )
+    monkeypatch.setattr(
+        config,
+        "_effective_permissions",
+        lambda: {"defaults": "ask", "tools": {}},
+    )
+    monkeypatch.setattr(
+        tool_catalog,
+        "collect_tools_catalog_from_swarms",
+        lambda swarms: {"bash": {"name": "bash", "description": "Run shell."}},
+    )
+
+    sent: list[dict] = []
+    server = object.__new__(AgentWebSocketServer)
+    server._agent_manager = SimpleNamespace()
+
+    class _FakeWS:
+        async def send(self, payload):
+            sent.append(payload)
+
+    request = AgentRequest(
+        request_id="list-handler-tenant-1",
+        channel_id="officeclaw",
+        session_id="default",
+        req_method=ReqMethod.PERMISSIONS_TOOLS_LIST,
+        params={},
+    )
+    ctx = RequestContext(
+        request=request,
+        sink=WSSink(_FakeWS(), asyncio.Lock()),
+        services=AgentServerServices(server),
+        connection_id="test",
+    )
+    await permissions_handlers.handle_permissions_config(ctx)
+
+    get_cached_agent_manager.assert_awaited_once_with("office-excel", "default", "ws")
+    assert sent

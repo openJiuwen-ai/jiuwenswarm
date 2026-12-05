@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from typing import Any
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.e2a.wire_codec import encode_agent_response_for_wire
@@ -23,6 +25,12 @@ logger = logging.getLogger(__name__)
 # task 完成后自动从集合移除(Python 官方推荐模式)。
 _background_permission_reload_tasks: set[asyncio.Task] = set()
 
+# 权限面板会高频轮询 tools.list，运行时工具目录在短窗口内不会变化。
+# 缓存可避免每次轮询都重建全量工具目录；TTL 只影响展示，权限判定的
+# 实时性由 tools.get / 实际工具调用保证。
+_TOOLS_CATALOG_TTL_SECONDS = 2.0
+_tools_catalog_cache: dict[tuple[str, ...], tuple[float, dict[str, dict[str, str]]]] = {}
+
 
 def _log_permission_reload_failure(task: asyncio.Task) -> None:
     """后台权限重载任务完成回调: 仅在异常时记 debug(与原同步 try/except 语义一致)。"""
@@ -34,40 +42,71 @@ def _log_permission_reload_failure(task: asyncio.Task) -> None:
         )
 
 
+async def _collect_runtime_tools_catalog(
+        ctx: RequestContext,
+        request,
+) -> dict[str, dict[str, str]]:
+    """Collect the runtime tool catalog without blocking the event loop.
+
+    ``permissions.tools.list`` is polled by the permission UI. The catalog is
+    built from cached agent managers, so the lookup must await the async cache
+    read: waiting synchronously on that cache from this loop deadlocks both
+    sides until the timeout and stalls every streaming session.
+    """
+    from jiuwenswarm.server.runtime.tool_catalog import (
+        collect_tools_catalog_from_swarms,
+    )
+
+    if _uses_tenant_pool(request):
+        pool = TenantAgentPool.peek_instance()
+        if pool is None:
+            return {}
+        agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(request)
+        cache_key: tuple[str, ...] = ("tenant", agent_id, service_id, workspace_key)
+        cached = _tools_catalog_cache.get(cache_key)
+        now = time.monotonic()
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        manager = await pool.get_cached_agent_manager(
+            agent_id,
+            service_id,
+            workspace_key,
+        )
+        managers = [manager] if manager is not None else []
+    else:
+        cache_key = ("single",)
+        cached = _tools_catalog_cache.get(cache_key)
+        now = time.monotonic()
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        managers = [ctx.services.agent_manager]
+
+    swarms: list[Any] = []
+    for manager in managers:
+        iterator = getattr(manager, "iter_jiuwenswarm_instances", None)
+        if callable(iterator):
+            swarms.extend(iterator())
+    catalog = collect_tools_catalog_from_swarms(swarms)
+    if len(_tools_catalog_cache) > 128:
+        _tools_catalog_cache.clear()
+    _tools_catalog_cache[cache_key] = (now + _TOOLS_CATALOG_TTL_SECONDS, catalog)
+    return catalog
+
+
 async def handle_permissions_config(ctx: RequestContext) -> None:
     """处理 permissions.* E2A 请求（与 Web ``register_method`` 同名 method）。"""
     request = ctx.request
     from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import \
         dispatch_permissions_config_request
 
-    def runtime_catalog() -> dict[str, dict[str, str]]:
-        from jiuwenswarm.server.runtime.tool_catalog import (
-            collect_tools_catalog_from_swarms,
-        )
-
-        if _uses_tenant_pool(request):
-            pool = TenantAgentPool.peek_instance()
-            if pool is None:
-                return {}
-            agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(request)
-            manager = pool.get_agent_manager_nowait(
-                agent_id,
-                service_id,
-                workspace_key,
-            )
-            managers = [manager] if manager is not None else []
-        else:
-            managers = [ctx.services.agent_manager]
-        swarms: list[Any] = []
-        for manager in managers:
-            iterator = getattr(manager, "iter_jiuwenswarm_instances", None)
-            if callable(iterator):
-                swarms.extend(iterator())
-        return collect_tools_catalog_from_swarms(swarms)
+    get_runtime_tools_catalog = None
+    if request.req_method == ReqMethod.PERMISSIONS_TOOLS_LIST:
+        catalog = await _collect_runtime_tools_catalog(ctx, request)
+        get_runtime_tools_catalog = lambda: catalog
 
     resp = dispatch_permissions_config_request(
         request,
-        get_runtime_tools_catalog=runtime_catalog,
+        get_runtime_tools_catalog=get_runtime_tools_catalog,
     )
 
     # After any successful mutation (delete / update / set / create),
