@@ -18,8 +18,9 @@ from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.sys_operation.base import OperationMode
 from openjiuwen.core.sys_operation.config import LocalWorkConfig
 from openjiuwen.core.sys_operation.sys_operation import SysOperationCard
+from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
-from openjiuwen.harness.schema.build_context import BuildContext
+from openjiuwen.harness.schema.build_context import SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY, BuildContext
 from openjiuwen.harness.schema.deep_agent_spec import ModelSpec, WorkspaceSpec
 
 from jiuwenswarm.agents.harness.code.spec import (
@@ -87,6 +88,25 @@ def _model() -> Model:
         ),
         model_config=ModelRequestConfig(model="test-model"),
     )
+
+
+def test_builtin_code_adapter_passes_flat_base_sections_at_runtime(tmp_path):
+    adapter = interface_code.JiuwenSwarmCodeAdapter()
+    adapter._session_instance_mode = "agent.code.normal"
+    adapter._agent_workspace_dir = str(tmp_path)
+    adapter._sys_operation_card = SysOperationCard(
+        id="code-flat-base", mode=OperationMode.LOCAL, work_config=LocalWorkConfig(),
+    )
+    adapter._sys_operation = SimpleNamespace(id=adapter._sys_operation_card.id)
+    spec, context = adapter._build_code_spec_snapshot({}, {}, _model())
+
+    assert spec.system_prompt
+    assert "system_prompt_sections" not in spec.model_dump()
+    sections = context.extras[SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY]
+    assert all(isinstance(section, PromptSection) for section in sections)
+    assert [section.name for section in sections] == [
+        "agent_role", "task_execution_and_verification",
+    ]
 
 
 def test_code_config_is_converted_to_spec_snapshot(tmp_path):
