@@ -45,11 +45,9 @@ async def prepare_team_permission_recovery(
     """Run inside startup ownership before registering a replacement stream."""
     get_session = getattr(manager, "get_smart_permission_session", None)
     state = get_session(session_id) if callable(get_session) else None
-    if (
-        not isinstance(state, TeamSmartPermissionSession) or state.team_name != team_name
-        or request_id not in state.request_ids
-        or (state.paused_intent is None and not state.recover_checkpoints)
-    ):
+    if not isinstance(state, TeamSmartPermissionSession) or state.team_name != team_name:
+        return None
+    if request_id not in state.request_ids or (state.paused_intent is None and not state.recover_checkpoints):
         return None
     if any(handle is None or handle.is_alive for handle in state.paused_handles):
         raise ValueError("team_permission_recovery_waiting_for_previous_member")
@@ -63,22 +61,22 @@ async def prepare_team_permission_recovery(
     return state
 
 
-def _retirable_calls(interruption: Any, member_id: str) -> set[str]:
+def _is_retirable_batch(interruption: Any, member_id: str) -> bool:
     entries = getattr(interruption, "interrupted_tools", {})
-    calls = set()
     for call_id, entry in entries.items():
         request = entry.interrupt_requests.get(call_id)
-        if (
-            request is None or len(entry.interrupt_requests) != 1
-            or request.interrupt_owner != _OWNER or request.interrupt_kind != "permission"
-            or entry.is_sub_agent or entry.carried_answers or entry.paused_call != entry.tool_call
-            or not request.metadata or request.metadata.get("team_member_id") != member_id
-            or not request.metadata.get("auto_permission_manual")
-            or not request.metadata.get("tool_invocation_key")
-        ):
-            return set()
-        calls.add(call_id)
-    return set() if getattr(interruption, "deferred_tool_images", ()) else calls
+        if request is None or len(entry.interrupt_requests) != 1:
+            return False
+        if request.interrupt_owner != _OWNER or request.interrupt_kind != "permission":
+            return False
+        if entry.is_sub_agent or entry.carried_answers or entry.paused_call != entry.tool_call:
+            return False
+        metadata = request.metadata
+        if not metadata or metadata.get("team_member_id") != member_id:
+            return False
+        if not metadata.get("auto_permission_manual") or not metadata.get("tool_invocation_key"):
+            return False
+    return not getattr(interruption, "deferred_tool_images", ()) and bool(entries)
 
 
 async def _delivered_answers(db, team_name: str, member_name: str, leader_name: str) -> set[str]:
@@ -124,11 +122,11 @@ async def retire_abandoned_teammate_approvals(state, team_spec) -> None:
             interruption = child.get_state(INTERRUPTION_KEY)
             if interruption is None or not interruption.interrupted_tools:
                 continue
-            smart_calls = {
-                call_id for entry in interruption.interrupted_tools.values()
-                for call_id, request in entry.interrupt_requests.items()
-                if request.interrupt_owner == _OWNER
-            }
+            smart_calls = set()
+            for entry in interruption.interrupted_tools.values():
+                for call_id, request in entry.interrupt_requests.items():
+                    if request.interrupt_owner == _OWNER:
+                        smart_calls.add(call_id)
             if not smart_calls:
                 continue
             scope = state.members.get(card.id)
@@ -139,7 +137,7 @@ async def retire_abandoned_teammate_approvals(state, team_spec) -> None:
             answerable = live_calls | delivered
             if smart_calls <= answerable:
                 continue
-            if counts[card.id] != 1 or not _retirable_calls(interruption, card.id) or smart_calls & answerable:
+            if counts[card.id] != 1 or not _is_retirable_batch(interruption, card.id) or smart_calls & answerable:
                 raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
             await _retire_checkpoint(child, session_id)
     finally:

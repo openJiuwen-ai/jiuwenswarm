@@ -849,7 +849,9 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
                     if built is not None:
                         rails.extend(built if isinstance(built, list) else [built])
                 return rails
-        if session is None or not session.active or backend is None or messager is None:
+        if session is None or not session.active:
+            raise RuntimeError("team_permission_context_unavailable")
+        if backend is None or messager is None:
             raise RuntimeError("team_permission_context_unavailable")
         from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
             build_team_smart_permission_rails,

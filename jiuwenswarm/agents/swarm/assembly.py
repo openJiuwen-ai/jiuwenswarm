@@ -542,15 +542,15 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
 
 def require_native_smart_team(spec: Any) -> None:
     """Require native in-process members, including the final enriched roster."""
-    from openjiuwen.agent_teams.schema.team import TeamMemberSpec, TeamRole
-
-    if (
-        getattr(spec.leader, "cli_agent", None) or spec.dispatch_mode != "autonomous"
-        or spec.spawn_mode != "inprocess" or (spec.transport and spec.transport.type != "inprocess")
-        or any(type(member) is not TeamMemberSpec or member.role_type != TeamRole.TEAMMATE
-               for member in spec.predefined_members)
-    ):
+    if getattr(spec.leader, "cli_agent", None) or spec.dispatch_mode != "autonomous":
         raise ValueError("team_smart_permission_execution_shape_unsupported")
+    if spec.spawn_mode != "inprocess" or (spec.transport and spec.transport.type != "inprocess"):
+        raise ValueError("team_smart_permission_execution_shape_unsupported")
+    for member in spec.predefined_members:
+        # A subclass may carry a different executor specification.
+        exact_member = type(member) is TeamMemberSpec  # pylint: disable=huawei-unidiomatic-typecheck
+        if not exact_member or member.role_type != TeamRole.TEAMMATE:
+            raise ValueError("team_smart_permission_execution_shape_unsupported")
 
 
 def enrich_team_spec_for_swarm(

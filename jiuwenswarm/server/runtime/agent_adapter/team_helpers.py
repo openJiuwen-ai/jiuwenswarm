@@ -929,8 +929,6 @@ async def _prepare_first_team_request(
     allow_cold_ask_user_resume: bool = False,
 ) -> _FirstTeamRequestPreparation:
     """Apply first-request preprocessing shared by cold starts and fallback starts."""
-    from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
-
     hide_dm = False
     debug = False
     if isinstance(query, InteractiveInput):
@@ -4049,7 +4047,8 @@ async def _start_team_stream_round(
     # A Smart Team needs a trusted continuation to rebuild member approval state.
     # Leave its checkpoint to the same user-turn admission path used after Stop.
     smart_permission = _team_smart_state_from_spec(team_spec)
-    if normal_conversation and persistent_team and not bounded_waiter and smart_permission is None:
+    persistent_normal_team = normal_conversation and persistent_team
+    if persistent_normal_team and not bounded_waiter and smart_permission is None:
         recipe = {
             "team_name": team_name, "channel_id": channel_id or "web",
             "mode": metadata.get("mode") or "team.code.normal",
@@ -4387,7 +4386,7 @@ async def process_team_message_stream(
     deep_agent: DeepAgent,
 ) -> AsyncIterator[AgentResponseChunk]:
     from jiuwenswarm.server.runtime.video_task.design_execution import bind_design_voice_task
-    from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common import config as swarm_config
     from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
     from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
     from jiuwenswarm.enterprise.edition import is_enterprise
@@ -4404,7 +4403,7 @@ async def process_team_message_stream(
     state = manager.get_smart_permission_session(session_id) if manager is not None else None
     query = inputs.get("query")
     permission_reply = isinstance(query, InteractiveInput) and params.get("source") == "permission_interrupt"
-    permissions = get_config().get("permissions", {})
+    permissions = swarm_config.get_config().get("permissions", {})
     original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
     fresh = (isinstance(original_user_turn, UserTurn)
              and original_user_turn.origin_kind == HOST_USER_ORIGIN_EXTERNAL)
@@ -4417,7 +4416,8 @@ async def process_team_message_stream(
         and params.get("team_dispatch_mode", "autonomous") == "autonomous"
     )
     execution = (getattr(request, "metadata", None) or {}).get(TEAM_EXECUTION_CONTEXT_METADATA_KEY)
-    if manager is not None and (state is not None or eligible) and isinstance(execution, TeamExecutionContext):
+    has_smart_turn = state is not None or eligible
+    if manager is not None and has_smart_turn and isinstance(execution, TeamExecutionContext):
         manager.bind_generation(session_id, execution.session.generation)
         state = manager.get_smart_permission_session(session_id)
     if eligible and manager is not None:
@@ -4432,7 +4432,8 @@ async def process_team_message_stream(
             raise ValueError("team_smart_permission_cold_resume_unsupported")
         yield _obsolete_team_permission_answer(request)
         return
-    if state is not None and state.active and eligible and manager.can_reload_smart_permissions(session_id, state):
+    reload_candidate = state is not None and state.active and eligible
+    if reload_candidate and manager.can_reload_smart_permissions(session_id, state):
         if not is_auto_permission_enabled(permissions):
             if not await manager.stop_session_runtime(
                 session_id, generation=state.generation, idle_permission_state=state,
@@ -4494,7 +4495,7 @@ async def process_team_message_stream(
             )
             return
         if isinstance(inputs.get("query"), InteractiveInput):
-            leader = next((scope for scope in state.members.values() if scope.role == "leader"), None) if state else None
+            leader = next((scope for scope in state.members.values() if scope.role == "leader"), None)
             if leader is None:
                 raise ValueError("team_question_live_leader_required")
             prepared = leader.dispatch.prepare_resume(

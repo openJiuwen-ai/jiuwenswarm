@@ -465,9 +465,9 @@ class RuntimeSessionCoordinator:
         if record is None or record.generation != generation:
             return False
         owner = self._control_parent(record, control_id)
-        if (owner is None or owner.team is None
-                or not self._in_execution_lineage(owner, execution_id)
-                or self._is_control_claimed(record, control_id)):
+        if owner is None or owner.team is None:
+            return False
+        if not self._in_execution_lineage(owner, execution_id) or self._is_control_claimed(record, control_id):
             return False
         self._answered(owner, frozenset({control_id}), was_waiting=False)
         self._refresh_control_gate(record)
