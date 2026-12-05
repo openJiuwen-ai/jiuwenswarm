@@ -379,6 +379,11 @@ export PATH="\$DIR/electron/resources/backend/runtime/node-runtime/bin:\$DIR/ele
 # 自包含 Python 的 libpython 靠 LD_LIBRARY_PATH 命中包内 so（构建机 rpath 在目标机不存在）。
 export LD_LIBRARY_PATH="\$DIR/electron/resources/backend/runtime/python-runtime/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 : "\${DISPLAY:=:0}"; export DISPLAY
+# core 的 shell 执行默认走 POSIX 进程组守护（wrap_posix_command 会以
+# sys.executable 重新起一个解释器跑 _posix_command.py 辅助脚本）。冻结态下
+# sys.executable 是后端二进制本身、辅助脚本也未落盘，命令会被静默空转成
+# “成功但无输出”。显式关闭该机制，走标准 subprocess 直接执行。
+export JW_START_NEW_SESSION=0
 # 麒麟 V10 的显示缩放做在 X11 层（会话 Xft.dpi，Qt/GTK 均被会话固定走 X11）；
 # Electron 在 Wayland 会话默认选原生 Wayland，只认合成器输出缩放（麒麟配的是
 # 1），整界面会按 1 倍渲染在高分屏上、过小。强制走 XWayland，与系统其余应用

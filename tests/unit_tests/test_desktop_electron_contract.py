@@ -1158,6 +1158,14 @@ def test_linux_deb_packaging_invariants() -> None:
     # 合成器输出缩放(麒麟配 1),整界面按 1 倍渲染过小,必须强制走 XWayland。
     assert "--disable-dev-shm-usage --ozone-platform=x11" in source
 
+    # bash 工具冻结态假成功:core 的 POSIX 进程组守护默认以 wrap_posix_command 用
+    # sys.executable 重起解释器跑辅助脚本 _posix_command.py 再 exec 真实命令;
+    # 冻结态 sys.executable 是后端二进制本身、辅助脚本未落盘,shell 命令全部
+    # 变成"后端自启+静默退出 0",表现为空输出、退出码 0、无副作用(命令根本没跑)。
+    # launch.sh 必须显式 JW_START_NEW_SESSION=0 关闭该机制,走标准 subprocess 直执。
+    launch_body = source.split("<< LAUNCHSH\n", 1)[1].split("\nLAUNCHSH", 1)[0]
+    assert "export JW_START_NEW_SESSION=0" in launch_body
+
 
 def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
     """Linux 冻结入口与 Windows 同约定:在 <exe 目录>/runtime/node-runtime 找内置 Node。"""
