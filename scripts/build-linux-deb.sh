@@ -311,9 +311,11 @@ if [ -z "$MCP_PACKAGE_SPEC" ] || [ "$MCP_PACKAGE_NAME" = "$MCP_PACKAGE_SPEC" ] |
     echo "ERROR: failed to parse PLAYWRIGHT_MCP_PACKAGE from main.cjs"
     exit 1
 fi
+# Electron 应用名：决定 userData 目录（~/.config/<应用名>）与 Wayland app_id。
+ELECTRON_APP_NAME="jiuwenswarm-electron"
 cat > "$RES_DIR/app/package.json" << PKGJSON
 {
-    "name": "jiuwenswarm-electron",
+    "name": "$ELECTRON_APP_NAME",
     "version": "$VERSION",
     "main": "main.cjs",
     "dependencies": {
@@ -401,6 +403,23 @@ Categories=Office;Development;
 StartupWMClass=$PACKAGE_NAME
 DESKTOPFILE
 chmod 0644 "$DEB_ROOT/usr/share/applications/$PACKAGE_NAME.desktop"
+
+# Wayland 图标别名入口：Wayland 合成器/任务栏不读 WM_CLASS，而是拿 app_id 按
+# 文件名匹配 <app_id>.desktop 取窗口与任务栏图标；Electron 的 app_id 即应用名
+# （package.json 的 name），与主入口文件名不同，缺这份别名时窗口/任务栏图标
+# 回退成系统默认（齿轮）。NoDisplay=true 保证不进菜单，只供图标匹配；不写
+# StartupWMClass，避免 X11 下与主入口争抢同一窗口。
+cat > "$DEB_ROOT/usr/share/applications/$ELECTRON_APP_NAME.desktop" << DESKTOPALIAS
+[Desktop Entry]
+Type=Application
+Name=$BUILD_DISPLAY_NAME
+Comment=Multi-agent collaboration workspace
+Exec=/usr/bin/$PACKAGE_NAME
+Icon=/usr/share/pixmaps/$PACKAGE_NAME.png
+Terminal=false
+NoDisplay=true
+DESKTOPALIAS
+chmod 0644 "$DEB_ROOT/usr/share/applications/$ELECTRON_APP_NAME.desktop"
 
 ICON_SRC="$FRONTEND_DIR/public/logo.png"
 if [ ! -f "$ICON_SRC" ]; then
@@ -599,5 +618,5 @@ dpkg-deb -I "$DEB_PATH"
 # pipefail 下把已成功的构建标成失败（deb 在此之前已完整生成）。
 dpkg-deb -c "$DEB_PATH" | head -12 || true
 echo "Key paths:"
-dpkg-deb -c "$DEB_PATH" | grep -E "$INSTALL_DIR/(launch.sh|electron/$BUILD_DISPLAY_NAME|electron/resources/(app/main.cjs|backend/$BUILD_EXECUTABLE_NAME))$|usr/bin/$PACKAGE_NAME$|usr/share/applications/$PACKAGE_NAME.desktop|pixmaps/$PACKAGE_NAME.png" || true
+dpkg-deb -c "$DEB_PATH" | grep -E "$INSTALL_DIR/(launch.sh|electron/$BUILD_DISPLAY_NAME|electron/resources/(app/main.cjs|backend/$BUILD_EXECUTABLE_NAME))$|usr/bin/$PACKAGE_NAME$|usr/share/applications/($PACKAGE_NAME|$ELECTRON_APP_NAME).desktop|pixmaps/$PACKAGE_NAME.png" || true
 echo "Acceptance: 目标机双击安装验证（不要只用 dpkg -i，aptdaemon 链路结论不同）。"

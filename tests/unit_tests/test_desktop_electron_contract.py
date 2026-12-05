@@ -1144,6 +1144,16 @@ def test_linux_deb_packaging_invariants() -> None:
     assert "StartupWMClass=$PACKAGE_NAME" in source
     assert "--class=$PACKAGE_NAME" in source
 
+    # Wayland 图标别名:Electron 的 app_id = package.json 的 name,合成器/任务栏
+    # 按文件名匹配 <app_id>.desktop 取图标,匹配不到即回退系统默认图标。别名入口
+    # 必须 NoDisplay(不进菜单)且不写 StartupWMClass(避免 X11 下与主入口争抢
+    # 同一窗口)。
+    assert 'ELECTRON_APP_NAME="jiuwenswarm-electron"' in source
+    assert '"name": "$ELECTRON_APP_NAME"' in source
+    alias_body = source.split("<< DESKTOPALIAS\n", 1)[1].split("\nDESKTOPALIAS", 1)[0]
+    assert "NoDisplay=true" in alias_body
+    assert "StartupWMClass" not in alias_body
+
 
 def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:
     """Linux 冻结入口与 Windows 同约定:在 <exe 目录>/runtime/node-runtime 找内置 Node。"""
