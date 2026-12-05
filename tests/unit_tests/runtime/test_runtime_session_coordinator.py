@@ -499,6 +499,248 @@ async def test_stream_early_close_cancels_producer_and_waits_for_exit() -> None:
     await coordinator.close()
 
 
+async def _next_turn_output(coordinator: RuntimeSessionCoordinator, request_id: str) -> list[str]:
+    async def source():
+        yield "next-turn"
+
+    stream = coordinator.run_stream(
+        "session-a", request_id, SessionWorkKind.CHAT_STREAM, source
+    )
+    return await asyncio.wait_for(_collect(stream), timeout=1)
+
+
+async def _collect(stream) -> list:
+    return [item async for item in stream]
+
+
+def _first_execution_state(coordinator: RuntimeSessionCoordinator) -> SessionExecutionState:
+    snapshot = coordinator.snapshot_session("session-a")
+    assert snapshot is not None
+    return snapshot.executions[0].state
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+async def test_stream_close_on_full_buffer_does_not_wedge_session_lane() -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=1, stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+        blocked_on_full_buffer = asyncio.Event()
+
+        async def endless():
+            index = 0
+            while True:
+                index += 1
+                # One item read + two buffered: the producer blocks putting item 4.
+                if index == 4:
+                    blocked_on_full_buffer.set()
+                yield index
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, endless
+        )
+        assert await anext(stream) == 1
+        await blocked_on_full_buffer.wait()
+        await asyncio.wait_for(stream.aclose(), timeout=1)
+
+        assert _first_execution_state(coordinator) is SessionExecutionState.CANCELLED
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_stream_close_after_producer_ended_on_full_buffer_releases_lane(fails: bool) -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=1, stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+        ended = asyncio.Event()
+
+        async def finite():
+            for index in range(1, 4):
+                yield index
+            ended.set()
+            if fails:
+                raise ValueError("source failed")
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, finite
+        )
+        assert await anext(stream) == 1
+        await ended.wait()
+        # The producer is now terminal and blocked putting its terminal marker.
+        await asyncio.wait_for(stream.aclose(), timeout=1)
+
+        expected = SessionExecutionState.FAILED if fails else SessionExecutionState.SUCCEEDED
+        assert _first_execution_state(coordinator) is expected
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+async def test_stream_close_on_full_buffer_when_source_swallows_cancel_releases_lane() -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=1, stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+        parked_with_full_buffer = asyncio.Event()
+
+        async def swallowing():
+            for index in range(1, 4):
+                yield index
+            parked_with_full_buffer.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, swallowing
+        )
+        assert await anext(stream) == 1
+        await parked_with_full_buffer.wait()
+        await asyncio.wait_for(stream.aclose(), timeout=1)
+
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+async def test_stream_close_while_buffer_not_full_cancels_and_releases_lane() -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=1, stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+        parked = asyncio.Event()
+
+        async def source():
+            yield "first"
+            parked.set()
+            await asyncio.Event().wait()
+            yield "never"
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, source
+        )
+        assert await anext(stream) == "first"
+        await parked.wait()
+        await asyncio.wait_for(stream.aclose(), timeout=1)
+
+        assert _first_execution_state(coordinator) is SessionExecutionState.CANCELLED
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+async def test_reading_consumer_gets_every_item_and_end_through_full_buffer() -> None:
+    coordinator = RuntimeSessionCoordinator(stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+        produced_all = asyncio.Event()
+
+        async def finite():
+            for index in range(1, 7):
+                yield index
+            produced_all.set()
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, finite
+        )
+        received = [await anext(stream)]
+        assert produced_all.is_set() is False
+        received.extend(await asyncio.wait_for(_collect(stream), timeout=1))
+
+        assert received == [1, 2, 3, 4, 5, 6]
+        assert _first_execution_state(coordinator) is SessionExecutionState.SUCCEEDED
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+async def test_reading_consumer_gets_items_then_error_through_full_buffer() -> None:
+    coordinator = RuntimeSessionCoordinator(stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+
+        async def failing():
+            for index in range(1, 5):
+                yield index
+            raise ValueError("source failed")
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, failing
+        )
+        received = []
+        with pytest.raises(ValueError, match="source failed"):
+            async for item in stream:
+                received.append(item)
+
+        assert received == [1, 2, 3, 4]
+        assert _first_execution_state(coordinator) is SessionExecutionState.FAILED
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.asyncio
+async def test_external_cancel_on_full_buffer_still_reaches_reading_consumer() -> None:
+    coordinator = RuntimeSessionCoordinator(cancel_timeout=1, stream_buffer_size=2)
+    await _register(coordinator)
+    # Close in finally: a regression wedges the lane and would otherwise
+    # hang event-loop teardown instead of failing this test.
+    try:
+        blocked_on_full_buffer = asyncio.Event()
+
+        async def endless():
+            index = 0
+            while True:
+                index += 1
+                if index == 4:
+                    blocked_on_full_buffer.set()
+                yield index
+
+        stream = coordinator.run_stream(
+            "session-a", "first", SessionWorkKind.CHAT_STREAM, endless
+        )
+        assert await anext(stream) == 1
+        await blocked_on_full_buffer.wait()
+        cancelling = asyncio.create_task(
+            coordinator.cancel_execution("session-a", request_id="first")
+        )
+        received = []
+        with pytest.raises(asyncio.CancelledError):
+            async for item in stream:
+                received.append(item)
+        assert (await cancelling).cancelled == 1
+        # Buffered items stay ordered and the cancellation marker is not dropped.
+        assert received[:2] == [2, 3]
+        assert _first_execution_state(coordinator) is SessionExecutionState.CANCELLED
+        assert await _next_turn_output(coordinator, "second") == ["next-turn"]
+    finally:
+        await coordinator.close()
+
+
 @pytest.mark.asyncio
 async def test_cancel_timeout_keeps_resistant_execution_tracked() -> None:
     coordinator = RuntimeSessionCoordinator(cancel_timeout=0.01)
