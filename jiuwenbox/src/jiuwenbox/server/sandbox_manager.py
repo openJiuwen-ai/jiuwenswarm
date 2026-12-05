@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import textwrap
+import threading
 import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -28,6 +29,41 @@ from pathlib import Path
 # be cheap to ``tail -f``). 4 KiB is enough to keep error messages /
 # tracebacks intact while keeping the audit file bounded.
 _AUDIT_OUTPUT_LIMIT = 4096
+_CREATE_CONCURRENCY_ENV = "JIUWENBOX_CREATE_CONCURRENCY"
+_DEFAULT_CREATE_CONCURRENCY = 16
+_RESOLVED_POLICY_CACHE_LIMIT = 32
+
+
+def create_concurrency() -> int:
+    """How many sandbox creates may run the blocking checkout at once.
+
+    Unset means 16. The limit is an ``asyncio.Semaphore`` around the worker
+    thread, so extra requests wait on the event loop instead of starting more
+    threads that keep the GIL. ``JIUWENBOX_IO_THREADS`` stays the pool size
+    for every other blocking call.
+    """
+    raw = os.environ.get(_CREATE_CONCURRENCY_ENV)
+    if raw is None or not raw.strip():
+        return _DEFAULT_CREATE_CONCURRENCY
+    try:
+        return max(1, int(raw.strip()))
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", _CREATE_CONCURRENCY_ENV, raw)
+        return _DEFAULT_CREATE_CONCURRENCY
+
+
+def _policy_material_key(
+    policy_data: SecurityPolicy | Mapping[str, object] | None,
+) -> str:
+    """Stable text for one request body. ``None`` is the server default."""
+    if policy_data is None:
+        return ""
+    if isinstance(policy_data, SecurityPolicy):
+        return policy_data.model_dump_json()
+    try:
+        return json.dumps(policy_data, sort_keys=True, separators=(",", ":"), default=str)
+    except TypeError:
+        return repr(policy_data)
 
 
 def _local_now() -> datetime:
@@ -167,6 +203,11 @@ class SandboxBackgroundExecRequest:
 
 
 @dataclass(frozen=True)
+class _RegistrationRolledBack(Exception):
+    """Prepare failed and the in-memory sandbox registration was removed."""
+
+
+@dataclass(frozen=True)
 class SandboxListRequest:
     sandbox_path: str
     recursive: bool = False
@@ -208,6 +249,11 @@ class SandboxManager:
         self.policy = self.update_store.resolve(base_policy) if self._policy_updates_enabled else base_policy
 
         self._lock = asyncio.Lock()
+        self._create_concurrency = create_concurrency()
+        self._create_semaphore: asyncio.Semaphore | None = None
+        self._state_write_lock = threading.Lock()
+        self._persist_tasks: set[asyncio.Task[None]] = set()
+        self._resolved_policy_cache: dict[tuple[int, str, str], SecurityPolicy] = {}
         self._sandboxes: dict[str, SandboxRef] = {}
         self._policies: dict[str, SecurityPolicy] = {}
         self._inflight_ops: dict[str, int] = {}
@@ -226,27 +272,49 @@ class SandboxManager:
         # avoids accidentally "reviving" dead sandboxes whose backing bubblewrap
         # processes / netns / cgroup state no longer exist.
 
+    def _ensure_create_semaphore(self) -> asyncio.Semaphore:
+        """Build the create gate on the loop that will await it."""
+        sem = self._create_semaphore
+        if sem is None:
+            sem = asyncio.Semaphore(self._create_concurrency)
+            self._create_semaphore = sem
+        return sem
+
     def _resolve_effective_policy(
         self,
         policy_data: SecurityPolicy | Mapping[str, object] | None,
         policy_mode: PolicyMode,
     ) -> SecurityPolicy:
+        """Return a private copy of the merged, validated policy.
+
+        Identical request bodies reuse one validated object. Each sandbox
+        still gets its own copy, because later updates must not leak across
+        ids. stdout and stderr are not part of the key.
+        """
+        key = (id(self.policy), policy_mode.value, _policy_material_key(policy_data))
+        cached = self._resolved_policy_cache.get(key)
+        if cached is not None:
+            return cached.model_copy(deep=True)
+
         base_policy = self.policy.model_copy(deep=True)
         if policy_data is None:
-            return base_policy
-
-        if isinstance(policy_data, SecurityPolicy):
-            policy_payload: SecurityPolicy | Mapping[str, object] = policy_data
+            policy = base_policy
         else:
-            policy_payload = dict(policy_data)
-
-        if policy_mode == PolicyMode.APPEND:
-            return self.policy_engine.merge_policy(base_policy, policy_payload)
-
-        if isinstance(policy_payload, SecurityPolicy):
-            return policy_payload.model_copy(deep=True)
-
-        return SecurityPolicy.model_validate(policy_payload)
+            if isinstance(policy_data, SecurityPolicy):
+                policy_payload: SecurityPolicy | Mapping[str, object] = policy_data
+            else:
+                policy_payload = dict(policy_data)
+            if policy_mode == PolicyMode.APPEND:
+                policy = self.policy_engine.merge_policy(base_policy, policy_payload)
+            elif isinstance(policy_payload, SecurityPolicy):
+                policy = policy_payload.model_copy(deep=True)
+            else:
+                policy = SecurityPolicy.model_validate(policy_payload)
+        self.policy_engine.validate_policy(policy)
+        if len(self._resolved_policy_cache) >= _RESOLVED_POLICY_CACHE_LIMIT:
+            self._resolved_policy_cache.clear()
+        self._resolved_policy_cache[key] = policy
+        return policy.model_copy(deep=True)
 
     def _load_state(self) -> None:
         """Load persisted sandbox state from ``state_dir``.
@@ -775,6 +843,10 @@ class SandboxManager:
 
     def _save_state(self, sandbox: SandboxRef) -> None:
         """Persist a single sandbox's state to disk."""
+        with self._state_write_lock:
+            self._write_state_file(sandbox)
+
+    def _write_state_file(self, sandbox: SandboxRef) -> None:
         # Defend against a missing state_dir (e.g. wiped after process start):
         # mkdir only happens in ``__init__`` otherwise, so a vanished parent
         # would turn every create into an unhandled FileNotFoundError / HTTP 500.
@@ -783,8 +855,9 @@ class SandboxManager:
         path.write_text(sandbox.model_dump_json(indent=2))
 
     def _delete_state(self, sandbox_id: str) -> None:
-        path = self.state_dir / f"{sandbox_id}.json"
-        path.unlink(missing_ok=True)
+        with self._state_write_lock:
+            path = self.state_dir / f"{sandbox_id}.json"
+            path.unlink(missing_ok=True)
 
     def _get_sandbox(self, sandbox_id: str) -> SandboxRef:
         ref = self._sandboxes.get(sandbox_id)
@@ -868,65 +941,53 @@ class SandboxManager:
                     )
                 sandbox_id = spec.sandbox_id
             logger.info("Creating sandbox %s", sandbox_id)
-            with perf_trace.span("api.prepare", sandbox_id):
-                runtime_name = normalize_sandbox_runtime(spec.sandbox_runtime)
-                policy = self._resolve_effective_policy(policy_data, policy_mode)
-                # An explicit runtime wins; otherwise fall back to the effective policy.
-                if runtime_name == RUNTIME_PROCESS and not (spec.sandbox_runtime or "").strip():
-                    if getattr(policy, "runtime", "") == RUNTIME_LITE:
-                        runtime_name = RUNTIME_LITE
-                logger.debug(
-                    "Creating sandbox %s with policy %s", sandbox_id, str(policy),
-                )
-                self.policy_engine.validate_policy(policy)
-                if runtime_name == RUNTIME_CONCH:
-                    if spec.stdout or spec.stderr:
-                        raise PolicyValidationError("Conch does not support host stdout/stderr redirects")
-                    self.policy_engine.validate_conch_policy(policy)
-                # Create sandbox ref
-                ref = SandboxRef(
-                    id=sandbox_id,
-                    phase=SandboxPhase.PROVISIONING,
-                    runtime=runtime_name,
-                    env=dict(spec.env),
-                    stdout=spec.stdout,
-                    stderr=spec.stderr,
-                )
-                self._sandboxes[sandbox_id] = ref
-                self._policies[sandbox_id] = policy
-                try:
-                    self._save_state(ref)
-                    self.audit.log(AuditEventType.SANDBOX_CREATED, sandbox_id)
-                    # Write resolved policy
-                    policy_path = self.policy_engine.write_sandbox_policy(
-                        sandbox_id, policy,
-                    )
-                    self.audit.log(
-                        AuditEventType.POLICY_APPLIED,
-                        sandbox_id,
-                        policy_name=policy.name,
-                    )
-                except Exception:
-                    # Roll back in-memory registration so a failed persist cannot
-                    # leave a stuck PROVISIONING orphan that idle reaper skips.
-                    self._sandboxes.pop(sandbox_id, None)
-                    self._policies.pop(sandbox_id, None)
-                    self._delete_state(sandbox_id)
-                    self.policy_engine.delete_sandbox_policy(sandbox_id)
-                    raise
-                runtime = self._runtime_for(ref)
+            # Policy parsing and the policy file stay off this lock. The
+            # string runtime is enough for a concurrent delete to pick an
+            # adapter; prepare may replace it before the process starts.
+            ref = SandboxRef(
+                id=sandbox_id,
+                phase=SandboxPhase.PROVISIONING,
+                runtime=normalize_sandbox_runtime(spec.sandbox_runtime),
+                env=dict(spec.env),
+                stdout=spec.stdout,
+                stderr=spec.stderr,
+            )
+            self._sandboxes[sandbox_id] = ref
 
-        # Runtime startup can be expensive. Do it outside the manager-wide lock
-        # so independent sandboxes can start in parallel.
+        # The gate covers only the blocking checkout. Registration stays on
+        # the loop, and the disk write waits until the sandbox is ready.
         try:
-            with perf_trace.span("api.runtime_create", sandbox_id):
-                pid = await runtime.create(
-                    sandbox_id=sandbox_id,
-                    policy_path=policy_path,
-                    env=ref.env,
-                    stdout=ref.stdout,
-                    stderr=ref.stderr,
+            async with self._ensure_create_semaphore():
+                deleted, pid = await asyncio.to_thread(
+                    self._prepare_and_start,
+                    ref,
+                    spec,
+                    policy_data,
+                    policy_mode,
                 )
+        except _RegistrationRolledBack as rolled_back:
+            cause = rolled_back.__cause__
+            if cause is None:
+                raise
+            raise cause from None
+        except Exception as e:
+            async with self._lock:
+                current_ref = self._sandboxes.get(sandbox_id)
+                if current_ref is not ref or ref.phase == SandboxPhase.DELETING:
+                    return ref
+                ref.phase = SandboxPhase.ERROR
+                ref.error_message = _public_start_error(
+                    e, "Sandbox backend failed to create the sandbox",
+                )
+                ref.ip_address = None
+                logger.error("Failed to create sandbox %s: %s", sandbox_id, e)
+            await asyncio.to_thread(self._save_state, ref)
+            return ref
+        if deleted:
+            return ref
+        runtime = self._runtime_for(ref)
+        ready_snapshot: SandboxRef | None = None
+        try:
             with perf_trace.span("api.finalize", sandbox_id):
                 ip_address = await self._resolve_sandbox_ip_address(
                     sandbox_id, runtime=runtime,
@@ -945,7 +1006,7 @@ class SandboxManager:
                         # 沙箱刚创建即视为最近一次活跃, 避免在第一次 exec 到来之前就被
                         # reaper 当成 idle 误杀 (理论上不会, 但显式初始化更直白)。
                         ref.last_active_at = now
-                        self._save_state(ref)
+                        ready_snapshot = ref.model_copy(deep=True)
                 if cleanup_after_create:
                     await runtime.cleanup(sandbox_id)
                 else:
@@ -959,9 +1020,126 @@ class SandboxManager:
                 ref.error_message = _public_start_error(e, "Sandbox backend failed to create the sandbox")
                 ref.ip_address = None
                 logger.error("Failed to create sandbox %s: %s", sandbox_id, e)
-                self._save_state(ref)
+                ready_snapshot = ref.model_copy(deep=True)
+            await asyncio.to_thread(self._save_state, ready_snapshot)
+            return ref
 
+        policy = self._policies.get(sandbox_id)
+        if ready_snapshot is not None and policy is not None:
+            task = asyncio.create_task(
+                asyncio.to_thread(self._persist_created_sandbox, sandbox_id, policy)
+            )
+            self._persist_tasks.add(task)
+            task.add_done_callback(self._persist_tasks.discard)
         return ref
+
+    def _persist_created_sandbox(self, sandbox_id: str, policy: SecurityPolicy) -> None:
+        """Write state, the policy file, and audit events off the response path.
+
+        The state file is written only while the live sandbox is still ready,
+        so a stop or delete that landed first is not overwritten. A disk
+        failure leaves the running sandbox in place.
+        """
+        try:
+            with self._state_write_lock:
+                current = self._sandboxes.get(sandbox_id)
+                if current is not None and current.phase == SandboxPhase.READY:
+                    self._write_state_file(current)
+        except OSError:
+            logger.warning(
+                "Failed to persist state for sandbox %s", sandbox_id, exc_info=True,
+            )
+        try:
+            self.policy_engine.write_sandbox_policy(sandbox_id, policy)
+        except Exception:
+            logger.warning(
+                "Failed to persist policy for sandbox %s", sandbox_id, exc_info=True,
+            )
+        self.audit.log(AuditEventType.SANDBOX_CREATED, sandbox_id)
+        self.audit.log(
+            AuditEventType.POLICY_APPLIED,
+            sandbox_id,
+            policy_name=policy.name,
+        )
+
+    def _discard_registration(self, ref: SandboxRef) -> None:
+        """Drop a sandbox that never finished prepare. Safe against a concurrent delete."""
+        current = self._sandboxes.get(ref.id)
+        if current is not ref:
+            return
+        self._sandboxes.pop(ref.id, None)
+        self._policies.pop(ref.id, None)
+        self._delete_state(ref.id)
+        try:
+            self.policy_engine.delete_sandbox_policy(ref.id)
+        except OSError:
+            logger.warning(
+                "Failed to remove policy file while rolling back sandbox %s",
+                ref.id,
+                exc_info=True,
+            )
+
+    def _prepare_and_start(
+        self,
+        ref: SandboxRef,
+        spec: SandboxSpec,
+        policy_data: SecurityPolicy | Mapping[str, object] | None,
+        policy_mode: PolicyMode,
+    ) -> tuple[bool, int | None]:
+        """Resolve the policy and start the runtime on this worker thread.
+
+        The first value is true when a concurrent delete won and nothing
+        should be marked ready. Prepare failures remove the registration
+        and surface as :class:`_RegistrationRolledBack`.
+        """
+        sandbox_id = ref.id
+        try:
+            with perf_trace.span("api.prepare", sandbox_id):
+                runtime_name = normalize_sandbox_runtime(spec.sandbox_runtime)
+                policy = self._resolve_effective_policy(policy_data, policy_mode)
+                if runtime_name == RUNTIME_PROCESS and not (spec.sandbox_runtime or "").strip():
+                    if getattr(policy, "runtime", "") == RUNTIME_LITE:
+                        runtime_name = RUNTIME_LITE
+                logger.debug(
+                    "Creating sandbox %s with policy %s", sandbox_id, str(policy),
+                )
+                if runtime_name == RUNTIME_CONCH:
+                    if spec.stdout or spec.stderr:
+                        raise PolicyValidationError(
+                            "Conch does not support host stdout/stderr redirects",
+                        )
+                    self.policy_engine.validate_conch_policy(policy)
+                ref.runtime = runtime_name
+                self._policies[sandbox_id] = policy
+                policy_path = self.policy_engine.policies_dir / f"{sandbox_id}_sandbox_policy.yaml"
+        except Exception as exc:
+            self._discard_registration(ref)
+            raise _RegistrationRolledBack() from exc
+
+        if ref.phase == SandboxPhase.DELETING or self._sandboxes.get(sandbox_id) is not ref:
+            return True, None
+        runtime = self._runtime_for(ref)
+        with perf_trace.span("api.runtime_create", sandbox_id):
+            blocking = getattr(runtime, "create_blocking", None)
+            if blocking is not None:
+                pid = blocking(
+                    sandbox_id,
+                    policy_path,
+                    ref.env,
+                    ref.stdout,
+                    ref.stderr,
+                    policy,
+                    policy_mode=policy_mode.value,
+                )
+            else:
+                pid = asyncio.run(runtime.create(
+                    sandbox_id=sandbox_id,
+                    policy_path=policy_path,
+                    env=ref.env,
+                    stdout=ref.stdout,
+                    stderr=ref.stderr,
+                ))
+        return False, pid
 
     async def get_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
@@ -983,54 +1161,69 @@ class SandboxManager:
 
     async def start_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
-            return await self._start_sandbox_unlocked(sandbox_id)
-
-    async def _start_sandbox_unlocked(self, sandbox_id: str) -> SandboxRef:
-        ref = self._get_sandbox(sandbox_id)
-        runtime = self._runtime_for(ref)
-        if ref.phase == SandboxPhase.READY:
-            if await runtime.is_running(sandbox_id):
+            ref = self._get_sandbox(sandbox_id)
+            runtime = self._runtime_for(ref)
+            if ref.phase == SandboxPhase.READY and await runtime.is_running(sandbox_id):
                 return ref
-
-        policy = self._policies.get(sandbox_id)
-        if policy is None:
+            policy = self._policies.get(sandbox_id)
+            if policy is None:
+                policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
+                if policy_path:
+                    policy = self.policy_engine.load_policy_from_file(policy_path)
+                    self._policies[sandbox_id] = policy
+                else:
+                    raise SandboxStateError(f"No policy found for sandbox {sandbox_id}")
             policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
-            if policy_path:
-                policy = self.policy_engine.load_policy_from_file(policy_path)
-            else:
-                raise SandboxStateError(f"No policy found for sandbox {sandbox_id}")
+            env = dict(ref.env)
+            stdout = ref.stdout
+            stderr = ref.stderr
 
-        policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
         if policy_path is None:
-            policy_path = self.policy_engine.write_sandbox_policy(sandbox_id, policy)
-
-        try:
-            pid = await runtime.create(
-                sandbox_id=sandbox_id,
-                policy_path=policy_path,
-                env=ref.env,
-                stdout=ref.stdout,
-                stderr=ref.stderr,
+            policy_path = await asyncio.to_thread(
+                self.policy_engine.write_sandbox_policy, sandbox_id, policy,
             )
+
+        # Creating the process waits on the daemon. Keep that off the manager
+        # lock so status and file calls are not stuck behind it.
+        try:
+            create_kwargs: dict[str, object] = {
+                "sandbox_id": sandbox_id,
+                "policy_path": policy_path,
+                "env": env,
+                "stdout": stdout,
+                "stderr": stderr,
+            }
+            if getattr(runtime, "create_blocking", None) is not None:
+                create_kwargs["policy"] = policy
+            pid = await runtime.create(**create_kwargs)
             ip_address = await self._resolve_sandbox_ip_address(
                 sandbox_id, runtime=runtime,
             )
-            ref.phase = SandboxPhase.READY
-            ref.pid = pid
-            ref.ip_address = ip_address
-            now = _local_now()
-            ref.started_at = now
-            ref.last_active_at = now
-            ref.error_message = None
         except Exception as e:
             logger.error("Failed to start sandbox %s: %s", sandbox_id, e, exc_info=True)
-            ref.phase = SandboxPhase.ERROR
-            ref.error_message = _public_start_error(e, "Sandbox backend failed to start the sandbox")
-            ref.ip_address = None
+            async with self._lock:
+                current = self._get_sandbox(sandbox_id)
+                current.phase = SandboxPhase.ERROR
+                current.error_message = _public_start_error(
+                    e, "Sandbox backend failed to start the sandbox",
+                )
+                current.ip_address = None
+                self._save_state(current)
+                self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
+                return current
 
-        self._save_state(ref)
-        self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
-        return ref
+        async with self._lock:
+            current = self._get_sandbox(sandbox_id)
+            current.phase = SandboxPhase.READY
+            current.pid = pid
+            current.ip_address = ip_address
+            now = _local_now()
+            current.started_at = now
+            current.last_active_at = now
+            current.error_message = None
+            self._save_state(current)
+            self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
+            return current
 
     async def stop_sandbox(self, sandbox_id: str) -> SandboxRef:
         async with self._lock:
@@ -1059,9 +1252,14 @@ class SandboxManager:
                     f"Cannot restart sandbox '{sandbox_id}': state is {ref.phase.value}"
                 )
             if ref.runtime != RUNTIME_CONCH:
-                await self._stop_sandbox_unlocked(sandbox_id)
-                return await self._start_sandbox_unlocked(sandbox_id)
-            runtime = self._runtime_for(ref)
+                conch = False
+            else:
+                conch = True
+                runtime = self._runtime_for(ref)
+        if not conch:
+            await self.stop_sandbox(sandbox_id)
+            return await self.start_sandbox(sandbox_id)
+        async with self._lock:
             policy = self._policies.get(sandbox_id)
             if policy is None:
                 policy_path = self.policy_engine.get_sandbox_policy_path(sandbox_id)
