@@ -207,6 +207,141 @@ async def test_im_file_persist_concurrent_same_name_does_not_clobber(
     }
 
 
+_TRAVERSAL_FILENAMES = [
+    "../../../../home/devuser/.ssh/authorized_keys",  # issue 原文示例
+    "../../escaped.txt",
+    "/tmp/issue-7615-abs.txt",
+    "C:\\Windows\\Temp\\evil.exe",
+    "..\\..\\escaped2.txt",
+    "\\\\attacker\\share\\evil.txt",
+    "evil\x00.txt",
+    "..",
+    "C:x",  # Windows 盘符相对路径：相对 C 盘当前目录解析
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename", _TRAVERSAL_FILENAMES)
+async def test_im_file_persist_rejects_filename_with_directory_parts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+) -> None:
+    """外部 IM 附件名只允许单段 basename：带目录段必须 400，且不留下任何落盘文件。
+
+    ``atomic_write_unique`` 会 ``mkdir(parents=True)``，所以越界名一旦被接受就会
+    稳定创建下载目录之外的父目录与文件（issue #7615）。
+    """
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+        lambda: tmp_path,
+    )
+    adapter = WorkspaceFileAdapter()
+
+    resp = await adapter.handle(
+        _request(
+            ReqMethod.IM_FILE_PERSIST,
+            {
+                "platform": "feishu",
+                "category": "x",
+                "filename": filename,
+                "data": base64.b64encode(b"ATTACKER").decode("ascii"),
+            },
+        )
+    )
+
+    assert resp.ok is False
+    assert resp.payload["code"] == "BAD_REQUEST"
+    # 校验发生在任何写盘之前：注入 workspace 与其父目录都不该出现新文件。
+    assert list(tmp_path.rglob("*")) == []
+    assert not (tmp_path.parent / "home").exists()
+    assert not (tmp_path.parent / "Windows").exists()
+
+
+@pytest.mark.asyncio
+async def test_im_file_persist_still_accepts_plain_basenames(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """普通文件名（空格/中文/大写扩展名）不受新校验影响，仍落在下载目录内。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+        lambda: tmp_path,
+    )
+    adapter = WorkspaceFileAdapter()
+    base_dir = tmp_path / "feishu_files" / "downloads" / "files"
+
+    for filename in (
+        "report.txt", "季度 报告.pdf", "image copy.PNG",
+        # 名字里含点、或接近保留名，但都不在名单内，必须仍然可用
+        "final.version", "null.txt", "COM10.txt",
+    ):
+        resp = await adapter.handle(
+            _request(
+                ReqMethod.IM_FILE_PERSIST,
+                {
+                    "platform": "feishu",
+                    "category": "files",
+                    "filename": filename,
+                    "data": base64.b64encode(b"payload").decode("ascii"),
+                },
+            )
+        )
+        assert resp.ok is True, (filename, resp.payload)
+        written = Path(str(resp.payload["path"]))
+        assert written.parent == base_dir
+        assert written.name == filename
+        assert written.read_bytes() == b"payload"
+
+
+#: Windows 语义下不可用的名字（不逃逸，但落盘目标不是"这个文件"）
+_WINDOWS_ONLY_UNSAFE_FILENAMES = [
+    "CON",
+    "nul.txt",
+    "COM1.log",
+    "LPT1",
+    "aux.dat",
+    "report.",  # Win32 剥掉尾点 → 返回 name 与磁盘文件名不一致
+    "...",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename", _WINDOWS_ONLY_UNSAFE_FILENAMES)
+async def test_im_file_persist_rejects_windows_unusable_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+) -> None:
+    """保留设备名与末尾点必须拒绝：它们在 Windows 上不会落成这个名字的文件。
+
+    ``NUL``/``CON``/``COM1`` 在 Win32 解析到设备；``evil.`` 会被剥掉尾点，导致返回的
+    ``name`` 与磁盘真实文件名不一致。名单与 Gateway 的 ``safe_upload_filename`` 一致
+    （``COM10`` 等超出 COM1-9 的名字仍可用）。
+    """
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.gateway_adapter.workspace_file_adapter.get_agent_workspace_dir",
+        lambda: tmp_path,
+    )
+    adapter = WorkspaceFileAdapter()
+
+    resp = await adapter.handle(
+        _request(
+            ReqMethod.IM_FILE_PERSIST,
+            {
+                "platform": "feishu",
+                "category": "x",
+                "filename": filename,
+                "data": base64.b64encode(b"ATTACKER").decode("ascii"),
+            },
+        )
+    )
+
+    assert resp.ok is False
+    assert resp.payload["code"] == "BAD_REQUEST"
+    assert list(tmp_path.rglob("*")) == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reference_only,current_content,expected_content",

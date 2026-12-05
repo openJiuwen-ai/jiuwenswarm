@@ -29,7 +29,7 @@ import os
 import stat
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Final
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -202,6 +202,44 @@ def _resolve_within_workspace(raw: str | None, base: Path) -> Path | None:
             return None
         return candidate_resolved
     return (base / candidate).resolve(strict=False)
+
+
+#: Windows 保留设备名：Win32 打开 ``NUL``/``CON``/``COM1`` 这类名字会指向设备而非文件。
+#: 与 Gateway 侧 ``safe_upload_filename`` 用的是同一套名单（按 stem 大小写不敏感判定），
+#: 保持 im 附件与 media/document 上传的拒绝面一致。
+_WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{index}" for index in range(1, 10)}
+    | {f"LPT{index}" for index in range(1, 10)}
+)
+
+
+def _is_plain_basename(name: str) -> bool:
+    """判断 *name* 是否只能表示某个目录内的单个文件（不含任何目录段）。
+
+    ``im.file_persist`` 的 filename 直接来自外部 IM 平台，而 ``atomic_write_unique``
+    会 ``mkdir(parents=True)`` 把缺失的父目录补出来，因此带目录段的名字
+    （``../../x``、``/etc/x``、``C:\\x``）会稳定写到下载目录之外。
+    这里选择拒绝而不是静默取 ``Path(name).name``：Gateway 侧仍按原始 filename
+    记账，改写会让返回元数据与真实落盘名不一致。
+
+    Windows 语义用 ``PureWindowsPath`` 判定，使 Linux 部署也拒掉在 Windows 部署上
+    会逃逸的名字：``C:x`` 相对 C 盘当前目录解析，UNC 名自带 server 段。
+    NUL 一并拒掉，避免 ``os.open`` 抛未被 ``except OSError`` 覆盖的 ``ValueError``。
+    保留设备名与末尾点同样按 Windows 真实语义拒绝：前者落盘时解析到设备，后者被
+    Win32 剥掉后会让 ``name`` 与磁盘上的真实文件名差一个点。
+    """
+    if not name or any(char in name for char in ("/", "\\", "\x00")):
+        return False
+    if name in {os.curdir, os.pardir}:
+        return False
+    windows_name = PureWindowsPath(name)
+    if windows_name.drive or windows_name.is_absolute():
+        return False
+    if Path(name).stem.upper() in _WINDOWS_RESERVED_NAMES:
+        return False
+    # 末尾点先判；空格已被调用方的 strip() 去掉，无需重复处理。
+    return name == name.rstrip(".")
 
 
 class WorkspaceFileAdapter(GatewayAdapter):
@@ -597,6 +635,12 @@ class WorkspaceFileAdapter(GatewayAdapter):
         filename = str(params.get("filename") or "").strip()
         if not filename:
             return build_error_response(request, "filename is required", code="BAD_REQUEST")
+        if not _is_plain_basename(filename):
+            # 外部可控文件名的目录段会让下载目录被穿越（issue #7615），与
+            # file.upload_chunk 对 target_rel_path 的口径一致：直接 BAD_REQUEST。
+            return build_error_response(
+                request, "invalid filename: must be a single path component", code="BAD_REQUEST"
+            )
         raw_data = params.get("data")
         if not isinstance(raw_data, str) or not raw_data:
             return build_error_response(request, "data (base64) is required", code="BAD_REQUEST")
