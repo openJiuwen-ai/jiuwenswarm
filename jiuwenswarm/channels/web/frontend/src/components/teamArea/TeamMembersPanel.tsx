@@ -68,7 +68,7 @@ import { isWorkflowRunEnded, type WorkflowStatus } from './workflowTypes';
 import { RunGroupHeader } from './RunGroupHeader';
 import { ChatTimelineList } from '../ChatPanel/MessageList';
 import { MemberChatComposer } from './MemberChatComposer';
-import { buildMemberConversationItems, type PendingMemberChatMessage } from './memberConversation';
+import { buildMemberConversationItems, escapeInlineMentions, type PendingMemberChatMessage } from './memberConversation';
 import { readMemberDetailViewMode, writeMemberDetailViewMode, type MemberDetailViewMode } from './memberDetailViewMode';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
 import { generateUuidV4 } from '../../utils/uuid';
@@ -1009,7 +1009,7 @@ function MemberConversation({
   const displayName = getMemberDisplayName(member);
   const send = async (text: string): Promise<boolean> => {
     if (!onSendMessage) return false;
-    const entry: PendingMemberChatMessage = { id: generateUuidV4(), content: text.trim(), sentAt: Date.now() };
+    const entry: PendingMemberChatMessage = { id: generateUuidV4(), content: escapeInlineMentions(text.trim()), sentAt: Date.now() };
     userScrolledUpRef.current = false;
     setPendingByMember((prev) => ({ ...prev, [memberId]: [...(prev[memberId] ?? []), entry] }));
     const sent = await onSendMessage(memberId, text);

@@ -983,6 +983,18 @@ function eventTimestampMs(payload: Record<string, unknown>): number {
   return Number.isFinite(parsed) ? parsed : Date.now();
 }
 
+/**
+ * 成员执行事件的时间：带 output_phase_id 的帧由后端把 timestamp 改写为 completed_at（秒），
+ * 两者都没有时才退回到达时刻。
+ */
+function memberEventTimestampMs(payload: Record<string, unknown>): number {
+  for (const value of [payload.timestamp, payload.completed_at]) {
+    const parsed = parseTimestampToMs(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
 function stableEventId(...parts: unknown[]): string {
   return parts
     .map((part) => String(part ?? '').trim())
@@ -3510,9 +3522,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         id,
         member_id: memberId,
         kind: 'final',
-        timestamp: eventTimestampMs(payload),
+        timestamp: memberEventTimestampMs(payload),
         title: t('team.process.execution.final'),
         content: foldEnterpriseStreamText(existingContent, content),
+        ...(isReplayedFrame(payload) ? { replayed: true } : {}),
       });
     },
     [getOrCreateTeamMemberOutputEventId, t]
@@ -4392,7 +4405,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
           const memberId = getTeamPayloadMemberName(payload);
           if (memberId) {
-            const timestamp = eventTimestampMs(payload);
+            const timestamp = memberEventTimestampMs(payload);
             const outputEventId = takeTeamMemberOutputEventId(payload, memberId);
             if (!content.trim()) {
               return;
@@ -4404,6 +4417,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               timestamp,
               title: t('team.process.execution.final'),
               content,
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
             });
           }
           return;
@@ -5114,7 +5128,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const memberId = getTeamPayloadMemberName(payload) || toolCall.memberName;
           if (memberId) {
             teamToolCallMemberRef.current.set(toolCall.id, memberId);
-            const timestamp = eventTimestampMs(payload);
+            const timestamp = memberEventTimestampMs(payload);
             useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
               id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
               member_id: memberId,
@@ -5125,6 +5139,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               tool_name: toolCall.name,
               tool_call_id: toolCall.id,
               tool_arguments: toolCall.arguments,
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
             });
           }
           return;
@@ -5233,7 +5248,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             getTeamPayloadMemberName(payload) ||
             (toolResult.toolCallId ? teamToolCallMemberRef.current.get(toolResult.toolCallId) : undefined);
           if (memberId) {
-            const timestamp = eventTimestampMs(payload);
+            const timestamp = memberEventTimestampMs(payload);
             useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
               id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
               member_id: memberId,
@@ -5247,6 +5262,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               ...(toolResult.toolName === 'send_message' ? {
                 tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
               } : {}),
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
             });
           }
           if (shutdownMemberId) {

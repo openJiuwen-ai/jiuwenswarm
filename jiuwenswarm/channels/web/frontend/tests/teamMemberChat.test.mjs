@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 const {
+  MENTION_ESCAPE,
   buildMemberConversationItems,
   buildMemberMentionQuery,
   buildMemberToolExecutions,
@@ -154,6 +155,56 @@ test('mention query addresses the member as the user', () => {
   assert.equal(buildMemberMentionQuery('codex-dev', '  hi there \n'), '@codex-dev hi there');
   assert.equal(buildMemberMentionQuery('codex-dev', '   '), '');
   assert.equal(buildMemberMentionQuery('', 'hi'), '');
+});
+
+test('mentions inside the body are escaped so only the target member receives it', () => {
+  const query = buildMemberMentionQuery('jiuwen-dev-1', '@claude-dev-1 说过的方案，参考 @codex-dev 的结论 a@b.com');
+  assert.equal(
+    query,
+    `@jiuwen-dev-1 ${MENTION_ESCAPE}@claude-dev-1 说过的方案，参考 ${MENTION_ESCAPE}@codex-dev 的结论 a@b.com`,
+  );
+  // core 的收件人规则：行首连续 @x，或正文中前面不是非空白的 @x
+  const leading = query.match(/^(?:@(\S+)\s+)+/)[0].trim().split(/\s+/);
+  assert.deepEqual(leading, ['@jiuwen-dev-1']);
+  const inline = [...query.matchAll(/(?<!\S)@(\S+)\s+/g)].map((m) => m[1]);
+  assert.deepEqual(inline, ['jiuwen-dev-1']);
+  // @ after punctuation or CJK text is not a recipient for core, but the mention chip would match it
+  assert.equal(
+    buildMemberMentionQuery('jiuwen-dev-1', '请回复，@claude-dev-1 无关；参考@codex-dev'),
+    `@jiuwen-dev-1 请回复，${MENTION_ESCAPE}@claude-dev-1 无关；参考${MENTION_ESCAPE}@codex-dev`,
+  );
+  assert.equal(buildMemberMentionQuery('jiuwen-dev-1', 'mail x_y.z+1@b.com'), '@jiuwen-dev-1 mail x_y.z+1@b.com');
+});
+
+test('escaped echo still matches the pending message', () => {
+  const pending = [{ id: 'p1', content: '看看 @claude-dev 的结论', sentAt: 10_000 }];
+  const items = buildMemberConversationItems({
+    memberId: 'codex-dev',
+    messages: [p2p('m1', 'user', 'codex-dev', `看看 ${MENTION_ESCAPE}@claude-dev 的结论`, 10_200)],
+    executionEvents: [],
+    pending,
+    t,
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].message.id, 'member-chat-user-m1');
+});
+
+test('file outputs become member bubbles carrying file cards', () => {
+  const executionEvents = [
+    execution('f1', 'file', 2_000, {
+      content: 'report.md',
+      files: [{ name: 'report.md', size: 12, download_url: '/files/report.md', path: '/ws/report.md' }],
+    }),
+    execution('f2', 'file', 3_000, { files: [] }),
+    { ...execution('f3', 'file', 4_000, { files: [{ name: 'x' }] }), member_id: 'other' },
+  ];
+  const items = buildMemberConversationItems({ memberId: 'codex-dev', messages: [], executionEvents, t });
+  assert.equal(items.length, 1);
+  assert.ok(items[0].message.id.startsWith('team-member-codex-dev@file-'));
+  assert.equal(items[0].message.content, '');
+  assert.deepEqual(items[0].message.fileItems, [
+    { name: 'report.md', size: 12, mime_type: '', download_url: '/files/report.md', download_token: '', path: '/ws/report.md' },
+  ]);
 });
 
 test('view mode is remembered globally and defaults to list', () => {
