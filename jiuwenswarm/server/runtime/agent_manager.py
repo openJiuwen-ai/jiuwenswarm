@@ -1913,9 +1913,8 @@ class AgentManager:
                     managed_memory_http.schedule_default_model(effective_config or {})
                 except Exception as exc:
                     logger.warning("Memory default model update failed (%s)", type(exc).__name__)
-            if (permission_notification or not scope_set or "permissions" in scope_set) and (
-                effective_config is not None and effective_target_channel in {None, "web"}
-            ):
+            notify_permissions = permission_notification or not scope_set or "permissions" in scope_set
+            if notify_permissions and effective_config is not None and effective_target_channel in {None, "web"}:
                 self._notify_team_permissions(effective_config, target_session)
             fingerprint = self._reload_fingerprint(
                 effective_config,

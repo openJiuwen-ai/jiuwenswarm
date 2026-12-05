@@ -4200,9 +4200,12 @@ class TeamManager:
         if expected_request_id:
             current = self._active_rounds.get(session_id)
             inflight = self._inflight_requests.get(session_id, set())
-            if ((current is not None and current.request_id != expected_request_id)
-                    or (current is None and expected_request_id not in inflight)
-                    or any(rid != expected_request_id for rid in inflight)):
+            if current is not None:
+                if current.request_id != expected_request_id:
+                    return False
+            elif expected_request_id not in inflight:
+                return False
+            if any(rid != expected_request_id for rid in inflight):
                 return False
         async with self._get_lifecycle_lock(session_id):
             if not self.generation_matches(session_id, generation):

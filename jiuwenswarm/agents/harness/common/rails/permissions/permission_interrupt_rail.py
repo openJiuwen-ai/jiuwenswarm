@@ -46,6 +46,13 @@ ExactPermissionPersistCallback = Callable[..., bool]
 _PLAN_HARD_REJECT = object()
 
 
+def approval_arguments_digest(args: dict) -> str:
+    """Hash canonical tool arguments for binding checks at approval or execution."""
+    return hashlib.sha256(json.dumps(
+        args, sort_keys=True, ensure_ascii=True, allow_nan=False,
+    ).encode()).hexdigest()
+
+
 def mark_plan_hard_reject(ctx: AgentCallbackContext) -> None:
     setattr(ctx, "_jiuwenswarm_plan_hard_reject", _PLAN_HARD_REJECT)
 
@@ -234,12 +241,6 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             return resume.user_input
         return super()._get_user_input(ctx, subject_id)
 
-    @staticmethod
-    def _approval_arguments_digest(args: dict) -> str:
-        return hashlib.sha256(json.dumps(
-            args, sort_keys=True, ensure_ascii=True, allow_nan=False,
-        ).encode()).hexdigest()
-
     def bind_approval_request(self, request: Any, tool_call: Any) -> None:
         """Freeze approval scope on the existing pending request, not a store."""
         if self._exact_persist_callback is None or tool_call is None:
@@ -251,7 +252,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             raise ValueError("permission_snapshot_unavailable")
         request.metadata = {
             **(request.metadata or {}),
-            "permission_arguments_sha256": self._approval_arguments_digest(args),
+            "permission_arguments_sha256": approval_arguments_digest(args),
             "permission_ask_accesses": self._collect_file_guard_persist_accesses(
                 name, args, permissions,
             ),
@@ -354,7 +355,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 )
                 metadata = getattr(request, "metadata", {}) or {}
                 args = self.parse_tool_args(tool_call)
-                if metadata.get("permission_arguments_sha256") != self._approval_arguments_digest(args):
+                if metadata.get("permission_arguments_sha256") != approval_arguments_digest(args):
                     self._remove_exact_auto_confirm(ctx, tool_call)
                     return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
                 expected_shell = metadata.get("permission_shell_path_sha256")

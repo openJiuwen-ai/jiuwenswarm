@@ -42,7 +42,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.artifact_path_provenanc
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import normalize_auto_permission_options
 from jiuwenswarm.agents.harness.common.workspace_paths import normalize_workspace_root
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_interrupt_rail import (
-    JiuwenSwarmPermissionInterruptRail,
+    JiuwenSwarmPermissionInterruptRail, approval_arguments_digest,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
 from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import OpenJiuwenPolicyEvaluator
@@ -101,9 +101,9 @@ _COORDINATION_LABELS = {
 
 def _display_id(value: object) -> str:
     # A task ID is untrusted text. Keep unusual values in the expanded arguments.
-    if isinstance(value, str) and value and len(value) <= 80 and all(
-        ch.isalnum() or ch in "-_.*" for ch in value
-    ):
+    if not isinstance(value, str) or not value or len(value) > 80:
+        return "…"
+    if all(ch.isalnum() or ch in "-_.*" for ch in value):
         return value
     return "…"
 
@@ -139,8 +139,10 @@ def _coordination_display(name: str, args: dict, eligible: bool, member_level: s
         en = "; ".join(pair[1] for pair in fields) or f"Update team task {task}"
         risk = "medium"
         if not eligible:
-            manual_reason = (f"请确认这次任务变更：{zh}。该调用超出单项编辑或新增依赖范围。",
-                             f"Confirm the task changes: {en}. This call goes beyond an edit or adding dependencies alone.")
+            manual_reason = (
+                f"请确认这次任务变更：{zh}。该调用超出单项编辑或新增依赖范围。",
+                f"Confirm the task changes: {en}. This call goes beyond an edit or adding dependencies alone.",
+            )
     else:
         risk, zh, en = _COORDINATION_LABELS[name]
         if name == "view_task" and args.get("action") in ("get", "note") and args.get("task_id"):
@@ -159,10 +161,6 @@ _CURRENT_CALL: ContextVar[Any] = ContextVar("team_smart_permission_call", defaul
 def _stop(reason: str) -> None:
     # Ordinary callback exceptions are logged and swallowed by Core.
     raise AbortError(reason=f"team_permission:{reason}")
-
-
-def _digest(value: Any) -> str:
-    return JiuwenSwarmPermissionInterruptRail._approval_arguments_digest(value)
 
 
 def _is_named_team_message(args: dict[str, Any]) -> bool:
@@ -387,8 +385,9 @@ class _MemberScope:
         self.operation_mode = self.operation.mode
 
     def check(self, revision: int | None = None) -> None:
-        if (not self.session.active or self.session.members.get(self.member_id) is not self
-                or self.session.context is None or self.agent is None):
+        if not self.session.active or self.session.members.get(self.member_id) is not self:
+            _stop("member_binding_invalid")
+        if self.session.context is None or self.agent is None:
             _stop("member_binding_invalid")
         if self.backend.team_name != self.session.team_name or self.backend.member_name != self.member_name:
             _stop("team_identity_changed")
@@ -446,7 +445,7 @@ class _MemberScope:
         if (incoming is not _UNBOUND and root_permission_resume_from_context(ctx) is None
                 and not ordinary_question):
             _stop("answer_not_claimed")
-        signature = (name, _digest(extract_call_goal(args)[1]))
+        signature = (name, approval_arguments_digest(extract_call_goal(args)[1]))
         if binding.get("action") not in (None, signature):
             _stop("call_arguments_changed")
         binding["action"] = signature
@@ -473,7 +472,9 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
         if expected is None:
             return replace(result, level=level)
         _, tool = getattr(invocation.ctx, _BINDING)["target"]
-        if type(tool) is not expected or not self._has_team_binding(tool, expected):
+        # A subclass can replace execution, so only the registered implementation qualifies.
+        exact_tool = type(tool) is expected  # pylint: disable=huawei-unidiomatic-typecheck
+        if not exact_tool or not self._has_team_binding(tool, expected):
             return replace(result, level=level)
         eligible = self._fast_coordination_action(expected, execution_args)
         display = _coordination_display(invocation.tool_name, execution_args, eligible, member_level)
@@ -487,20 +488,26 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
             return tool.task_manager is backend.task_manager
         if expected in (TaskCreateTool, UpdateTaskTool):
             return tool.agent_team is backend and tool.task_manager is backend.task_manager
+        # The pinned SDK has no public accessors for these executor bindings.
         if expected is SendMessageTool:
+            # pylint: disable-next=protected-access
             return tool._team is backend and tool.message_manager is backend.message_manager
         if expected in (AsyncTasksListTool, AsyncTaskOutputTool, AsyncTaskCancelTool):
+            # pylint: disable-next=protected-access
             return isinstance(self.scope.agent, NativeHarness) and tool._parent_agent is self.scope.agent
         if expected in (ViewExpertsTool, ViewExpertGroupsTool, SpawnExpertTool):
             catalog = get_process_expert_catalog()
-            if type(catalog) is not JiuwenExpertCatalog:
+            # Catalog subclasses may change which experts are resolved.
+            exact_catalog = type(catalog) is JiuwenExpertCatalog  # pylint: disable=huawei-unidiomatic-typecheck
+            if not exact_catalog:
                 return False
             if expected is SpawnExpertTool:
-                return (tool.team is backend and tool._resolver._catalog is catalog
-                        and not backend.external_cli_kinds())
-            return tool._catalog is catalog
+                # pylint: disable-next=protected-access
+                same_catalog = tool.team is backend and tool._resolver._catalog is catalog
+                return same_catalog and not backend.external_cli_kinds()
+            return tool._catalog is catalog  # pylint: disable=protected-access
         if expected is WorkspaceMetaTool:
-            return tool._ws is backend._workspace_manager
+            return tool._ws is backend._workspace_manager  # pylint: disable=protected-access
         return tool.team is backend
 
     def _fast_coordination_action(self, expected: type, args: dict[str, Any]) -> bool:
@@ -517,8 +524,12 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
         if expected is SendMessageTool:
             return _is_named_team_message(args)
         if expected is WorkspaceMetaTool:
-            return (args.get("action") == "locks" or
-                    (args.get("action") == "history" and self.scope.backend._workspace_manager.mode == WorkspaceMode.LOCAL))
+            action = args.get("action")
+            if action != "history":
+                return action == "locks"
+            # Read the live manager just verified against the SDK executor.
+            workspace = self.scope.backend._workspace_manager  # pylint: disable=protected-access
+            return workspace.mode == WorkspaceMode.LOCAL
         if expected is ShutdownMemberTool:
             member = args.get("member_name")
             return (args.get("force", False) is False and isinstance(member, str)
@@ -702,7 +713,7 @@ class _TeamPermissionBindingRail(DeepAgentRail):
                 setattr(ctx, _BINDING, dict(scope.check_card(answer.card)))
         if name == "ask_user":
             getattr(ctx, _BINDING)["action"] = (
-                ctx.inputs.tool_name, _digest(extract_call_goal(
+                ctx.inputs.tool_name, approval_arguments_digest(extract_call_goal(
                     JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call),
                 )[1]),
             )
@@ -807,6 +818,7 @@ def build_team_smart_permission_rails(context: Any, config: dict, backend: Any,
         "base_rail_factory": partial(_TeamPermissionBase, scope=scope),
         "policy_evaluator_factory": partial(_TeamPolicyEvaluator, scope=scope),
     }
+
     def answer_claimed(key: Any) -> None:
         handoff = dispatch.handoff
         if handoff is not None and handoff.answer is not None and handoff.answer.card.key == key:
