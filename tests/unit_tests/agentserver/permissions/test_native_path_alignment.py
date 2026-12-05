@@ -48,8 +48,11 @@ def native(tmp_path):
     old_cwd = _cwd_state.set(None)
     old_access = NATIVE_PATH_ACCESS.set(None)
     init_cwd(str(work), workspace=str(root), project_root=str(root))
+    # Like the production sysop builder, run without core's default shell
+    # allowlist: the permission rail is what reviews these commands.
     operation = SysOperation(SysOperationCard(
-        id=f"native-{tmp_path.name}", work_config=LocalWorkConfig(sandbox_root=[str(tmp_path)]),
+        id=f"native-{tmp_path.name}",
+        work_config=LocalWorkConfig(sandbox_root=[str(tmp_path)], shell_allowlist=None),
     ))
     manager = AbilityManager(owner_id=f"native-{tmp_path.name}")
     tools = [kind(operation) for kind in (

@@ -19,6 +19,7 @@ generated: true
 | [agent_gateway/channel_manager/im_platforms/xiaoyi](#module-agent_gateway-channel_manager-im_platforms-xiaoyi) |
 | [agent_gateway/message_handler](#module-agent_gateway-message_handler) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
+| [jiuwenbox/src/jiuwenbox/proxy](#module-jiuwenbox-src-jiuwenbox-proxy) |
 | [jiuwenbox/src/jiuwenbox/server](#module-jiuwenbox-src-jiuwenbox-server) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
@@ -152,6 +153,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261102_1644_cron-web-default-project-id](gateway/channel_manager/B_20261102_1644_cron-web-default-project-id.md) | B | 前端未选项目创建定时任务落库 project_id 回退为空串 | kdgmpw | 无独立 D：恢复 4b00671f6（#5713）已实现的行为，属于对该修复在企业版合入后被回退的局部回归修复，无独立设计。 |
+
+<a id="module-jiuwenbox-src-jiuwenbox-proxy"></a>
+
+## jiuwenbox/src/jiuwenbox/proxy
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261204_0538_proxy-route-lifecycle](jiuwenbox/proxy/B_20261204_0538_proxy-route-lifecycle.md) | B | 修复推理隐私代理路由生命周期（删除、删除最后路由、更新、停止与监听关停） | yuanyujie1993 | 无独立 D：针对 InferencePrivacyProxyManager 路由增删改停与 InferencePrivacyProxy 监听关停的一组缺陷修复，不修改 REST 接口与路由状态语义，未配置代理时仍返回 503。 |
 
 <a id="module-jiuwenbox-src-jiuwenbox-server"></a>
 
@@ -1062,6 +1071,7 @@ generated: true
 | [B_20261127_1636_macos-resident-worker-clock-drift](jiuwenswarm/server/supervisor/B_20261127_1636_macos-resident-worker-clock-drift.md) | B | macOS 升级后旧 Worker 因创建时间漂移无法退出 | XINCHEN ZHANG | 无独立 D：在现有 Worker HELLO、部署归属和关闭应答契约内修复旧版兼容路径，无独立设计文档。 |
 | [B_20261130_2109_worker-failure-history](jiuwenswarm/server/supervisor/B_20261130_2109_worker-failure-history.md) | B | Worker 异常退出后保留会话错误提示与侧栏标记 | 刘瑜 | 无独立 D：按 Issue 6794 修复已有失败提示的持久化缺口，沿用现有 chat.error 历史、会话生命周期锁和下一轮清除标记语义，无独立 D。 |
 | [B_20261204_1054_worker-fingerprint-retirement-restart](jiuwenswarm/server/supervisor/B_20261204_1054_worker-fingerprint-retirement-restart.md) | B | Worker 指纹变化后退役完成仍阻断重启 | 刘瑜 | 无独立 D：修复现有常驻 Worker 替换路径，不改变进程归属验证、IPC 协议或最终关闭的成功标准，无独立设计。 |
+| [B_20261204_2243_worker-lease-release-race](jiuwenswarm/server/supervisor/B_20261204_2243_worker-lease-release-race.md) | B | 强制结束 Worker 后立即检查生命周期租约导致替换偶发失败 | zzhang-fr | 无独立 D：只把退役后的租约检查从单次尝试改为在原有截止时间内轮询，不改变进程归属验证、IPC 协议或关闭成功标准，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-worker"></a>
 
