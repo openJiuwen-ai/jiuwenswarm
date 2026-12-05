@@ -3,7 +3,11 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
+import { JSDOM } from 'jsdom';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
+import { WorkbookChart } from '../node_modules/.cache/spreadsheet-preview/SpreadsheetPreview.js';
 import {
   artifactBinaryPreviewUrl,
   artifactDownloadUrl,
@@ -160,6 +164,37 @@ test('centres categories and allocates non-overlapping clustered bands', () => {
 test('keeps zero as the upper boundary for an all-negative chart', () => {
   assert.deepEqual(ensureNonZeroAxisSpan(-40, 0, 10), { minimum: -40, maximum: 0 });
   assert.deepEqual(ensureNonZeroAxisSpan(0, 0, 10), { minimum: 0, maximum: 10 });
+});
+
+function renderPiePaths(values) {
+  const chart = { type: 'pie', series: [{ categories: ['A', 'B'], values }] };
+  const markup = renderToStaticMarkup(createElement(WorkbookChart, { chart, style: {} }));
+  return Array.from(JSDOM.fragment(markup).querySelectorAll('svg path'), path => path.getAttribute('d'));
+}
+
+test('renders identical pie slices for proportional fractional and integer values', () => {
+  const whole = renderPiePaths([2, 3]);
+  assert.equal(whole.length, 2);
+  assert.notEqual(whole[0], whole[1]);
+  assert.deepEqual(renderPiePaths([0.2, 0.3]), whole);
+});
+
+test('draws a full pie without a radial stroke when only one value is positive', () => {
+  for (const values of [[0.4, 0], [0, 2], [0.4, -0.1]]) {
+    const paths = renderPiePaths(values);
+    const positive = values.findIndex(value => value > 0);
+    const disk = paths[positive];
+    assert.equal(disk.match(/\bA\b/g)?.length, 2);
+    assert.doesNotMatch(disk, /\bL\b/);
+    assert.doesNotMatch(paths[1 - positive], /\b[AL]\b/);
+  }
+});
+
+test('keeps zero-total pie slice coordinates finite', () => {
+  const paths = renderPiePaths([0, 0]);
+  assert.equal(paths.length, 2);
+  assert.equal(paths[0], paths[1]);
+  assert.doesNotMatch(paths[0], /NaN|Infinity/);
 });
 
 test('parses workbook sheets, formatting, merges and cached formula results', async () => {
