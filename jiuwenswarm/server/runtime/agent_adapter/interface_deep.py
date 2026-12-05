@@ -204,7 +204,7 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import (
 from jiuwenswarm.server.runtime.agent_adapter.subagent_registration import (
     resolve_subagent_registration_plan,
 )
-from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import (
+from jiuwenswarm.agents.harness.common.tools.trusted_web_search import (
     TrustedWebFreeSearchTool,
 )
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiHarnessInstallConflict
@@ -12349,10 +12349,10 @@ class JiuWenSwarmDeepAdapter:
                 "sys_operation": self._sys_operation,
                 "permissions_changed_notifier": self._permissions_changed_notifier,
                 "browser_runtime_security_profile": self._browser_runtime_security_profile,
-                "trusted_search_urls": self._trusted_search_urls if smart else None,
                 "channel_id": getattr(self, "_channel_id", ""),
                 "session_artifact_paths": artifact_paths if smart else None,
             },
+            trusted_search_urls=self._trusted_search_urls if smart else None,
             queue=self._root_permission_queue, answer_claimed=self._permission_dispatch.close_claimed,
             sandboxed=getattr(self._sys_operation_card, "mode", None) == OperationMode.SANDBOX,
             language=self._resolve_user_facing_runtime_language(),
@@ -19817,6 +19817,7 @@ class JiuWenSwarmDeepAdapter:
                 await self._handle_memory_rail_by_config(mode)
 
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                TEAM_PREPARED_TURN_KEY,
                 bind_team_heartbeat_service,
                 process_team_message_stream,
                 reset_team_heartbeat_service,
@@ -19873,7 +19874,7 @@ class JiuWenSwarmDeepAdapter:
                 language=self._resolve_runtime_language(),
             )
             if rewrite_turn_text:
-                inputs[TEAM_USER_TURN_KEY] = team_turn.with_text(inputs["query"])
+                inputs[TEAM_PREPARED_TURN_KEY] = team_turn.with_text(inputs["query"])
                 inputs["query"] = rendered_query
             if image_tool_fallback_notice is not None:
                 yield AgentResponseChunk(

@@ -391,3 +391,34 @@ async def test_root_context_contextvar_is_isolated_between_tasks() -> None:
             )
         ),
     ) == ["session-1", "session-2"]
+
+
+@pytest.mark.parametrize(
+    ("history", "latest", "retained", "reason"),
+    [
+        (["轮"] * 19, "末", 20, ""),
+        (["轮"] * 20, "末", 20, "history_window_truncated"),
+        (["文" * 8000] * 5, "末" * 8000, 6, ""),
+        (["文" * 8000] * 6, "末", 6, "history_window_truncated"),
+        (["轮", "文" * 8001, "近"], "末", 2, "history_window_truncated"),
+        (["近"], "末" * 8001, 1, "intent_input_too_large"),
+    ],
+)
+def test_window_boundaries_keep_the_newest_complete_suffix(history, latest, retained, reason):
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+        AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED, AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE,
+        append_root_user_intent,
+    )
+
+    reasons = {
+        "history_window_truncated": AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED,
+        "intent_input_too_large": AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE,
+        "": "",
+    }
+    turns = [RootIntentTurn("", RootIntentTurnKind.HISTORY, text) if len(text) <= 8000 else None for text in history]
+    projection = append_root_user_intent(
+        turns, current_text=latest, request_id="current", kind=RootIntentTurnKind.STEER,
+    )
+    assert len(projection.turns) == retained
+    assert projection.auto_review_block_reason == reasons[reason]
+    assert projection.turns[-1].text == (latest if len(latest) <= 8000 else history[-1])
