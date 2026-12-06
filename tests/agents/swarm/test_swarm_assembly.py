@@ -1872,9 +1872,11 @@ def test_enrich_applies_agent_group_as_hybrid_member_snapshots(
         assert restored.leader.prompt == spec.leader.prompt
 
 
+@pytest.mark.parametrize("smart", [False, True])
 def test_enrich_agent_group_builds_predefined_external_member(
     monkeypatch,
     tmp_path: Path,
+    smart: bool,
 ) -> None:
     from jiuwenswarm.server.runtime import extension_package_manager as package_manager
 
@@ -1896,6 +1898,7 @@ def test_enrich_agent_group_builds_predefined_external_member(
         mode="team",
         channel_id="web",
         agent_group_name="sample-expert-group",
+        smart_permission_session=object() if smart else None,
     )
 
     members = {member.member_name: member for member in spec.predefined_members}
@@ -1906,6 +1909,8 @@ def test_enrich_agent_group_builds_predefined_external_member(
         "skill_name_1"
     ]
     assert spec.agents["member1"].agent_template_spec is None
+
+    assert "swarm.team_smart_permission_session" not in spec.build_context.extras
 
 
 def test_send_file_returns_empty_without_request_id() -> None:
@@ -4104,3 +4109,62 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     config["memory"]["builtin"]["provider"] = ""
     assert team_memory.build_team_memory({}, context) is None
     assert not caplog.records, "disabled Team memory must not warn about coordinates"
+
+
+@pytest.mark.parametrize("capability", ["enable_hitt", "enable_bridge", "external_cli_agents", "native"])
+def test_final_capability_ceiling_selects_smart_without_changing_features(capability):
+    from jiuwenswarm.agents.swarm.assembly import supports_native_smart_team
+    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
+
+    spec = _make_team_spec()
+    spec.dispatch_mode = "autonomous"
+    spec.spawn_mode = "inprocess"
+    spec.enable_hitt = capability == "enable_hitt"
+    spec.enable_bridge = capability == "enable_bridge"
+    if capability == "external_cli_agents":
+        spec.external_cli_agents = [ExternalCliAgentSpec(cli_agent="codex")]
+    original = (spec.enable_hitt, spec.enable_bridge, list(spec.external_cli_agents))
+    session = object()
+    enrich_team_spec_for_swarm(spec, session_id="compat", mode="team", channel_id="web",
+                               smart_permission_session=session)
+    supported = capability == "native"
+    assert supports_native_smart_team(spec) is supported
+    assert (spec.enable_hitt, spec.enable_bridge, spec.external_cli_agents) == original
+    assert (spec.build_context.extras.get("swarm.team_smart_permission_session") is session) is supported
+    for member in spec.agents.values():
+        assert any(rail.params.get("team_smart") for rail in member.rails
+                   if rail.type == registry.TEAM_PERMISSION) is supported
+    assert not any(rail.params.get("team_smart") for rail in spec.reviewer_agent.rails)
+
+
+def test_final_native_agent_group_installs_smart_on_templates_and_named_members(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime import extension_package_manager as package_manager
+
+    group = _write_agent_group_assembly_fixture(tmp_path)
+    monkeypatch.setattr(package_manager, "resolve_agent_group_dir", lambda _: group)
+    ordinary, smart = _make_team_spec(), _make_team_spec()
+    for spec in (ordinary, smart):
+        spec.dispatch_mode = "autonomous"
+        spec.spawn_mode = "inprocess"
+        spec.enable_hitt = False
+        spec.enable_bridge = False
+        spec.external_cli_agents = []
+    enrich_team_spec_for_swarm(ordinary, session_id="native", mode="team", channel_id="web",
+                               agent_group_name="native-group")
+    session = object()
+    enrich_team_spec_for_swarm(smart, session_id="native", mode="team", channel_id="web",
+                               agent_group_name="native-group", smart_permission_session=session)
+    from jiuwenswarm.agents.swarm.config_specs import TEAM_APPROVAL_RAIL_TYPES
+
+    assert set(smart.agents) >= {"leader", "teammate", "member1", "member2"}
+    for name, member in smart.agents.items():
+        before = ordinary.agents[name]
+        assert member.tools == before.tools
+        assert member.system_prompt == before.system_prompt
+        assert [rail for rail in member.rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES] == [
+            rail for rail in before.rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES
+        ]
+        approvals = [rail for rail in member.rails if rail.type in TEAM_APPROVAL_RAIL_TYPES]
+        assert len(approvals) == 1 and approvals[0].params["team_smart"] is True
+    assert smart.reviewer_agent == ordinary.reviewer_agent
+    assert smart.build_context.extras["swarm.team_smart_permission_session"] is session

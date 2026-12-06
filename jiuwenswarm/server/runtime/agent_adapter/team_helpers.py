@@ -3981,7 +3981,10 @@ async def process_team_message_stream(
             if state is not None and isinstance(execution, TeamExecutionContext):
                 manager.bind_generation(session_id, execution.session.generation)
                 state = manager.get_smart_permission_session(session_id)
-            if state is None and not manager.is_session_initialized(session_id):
+            if (state is None and not manager.is_session_initialized(session_id)
+                    and not manager.has_stream_task(session_id)
+                    and not manager.is_runtime_pending(session_id)
+                    and not manager.is_runtime_active(session_id)):
                 team_name = get_session_metadata(session_id, cache_bust=True, enable_writeback=False).get("team_name")
                 if not team_name or await _has_persisted_team_smart_rail(session_id, team_name):
                     if isinstance(execution, TeamExecutionContext):
@@ -4991,6 +4994,7 @@ async def _process_team_message_stream(
             model_selection=runtime_model_selection,
             config_base=team_runtime_config,
         )
+        smart_fallback = (getattr(team_spec, "metadata", None) or {}).pop("team_smart_permission_fallback", False)
         from jiuwenswarm.server.runtime.session.execution_settings import prepare_session_execution
 
         try:
@@ -5712,6 +5716,20 @@ async def _process_team_message_stream(
                 paused_permission_state.finish_recovery_start(rid, started=True)
             await startup.aclose()
             await _finish_round_submission(accepted=True)
+            if smart_fallback:
+                from jiuwenswarm.common.i18n import t
+
+                content = t("team.smart_permission.mixed_fallback", language=language)
+                event = {
+                    "event_type": "chat.notice",
+                    "notice_type": "team_smart_permission_fallback",
+                    "session_id": session_id,
+                    "content": content,
+                    "message": content,
+                }
+                _persist_team_notice(channel_id, session_id, request_id=f"team-smart-fallback-{rid}",
+                                     content=content, event=event)
+                yield AgentResponseChunk(request_id=rid, channel_id=channel_id, payload=event, is_complete=False)
             if enterprise_create_lease is not None:
                 # 流任务已经接过这次建队。预留跟着流走，这次 HTTP 结束不再释放。
                 stream_kept_lease = True
