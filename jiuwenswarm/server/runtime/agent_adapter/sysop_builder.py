@@ -28,6 +28,7 @@ from jiuwenswarm.common.config import (
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
+from jiuwenswarm.common.shell_sandbox_guard import install_local_shell_sandbox_guard
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
     get_agent_sessions_dir,
@@ -1167,6 +1168,10 @@ def create_sandbox_sysop_card(
 
 def create_local_sysop_card() -> SysOperationCard:
     """构造本地模式 SysOperationCard."""
+    # LOCAL 卡本身不设 restrict_to_sandbox，但 SDK 会按 spec 的
+    # restrict_to_work_dir 在创建 SysOperation 时打开沙箱；加固版 LOCAL
+    # shell 在卡构造入口安装，不依赖模块导入顺序（检视意见）。
+    install_local_shell_sandbox_guard()
     logger.info("[sysop_builder] local SysOperationCard created (mode=LOCAL)")
     return SysOperationCard(
         mode=OperationMode.LOCAL,
