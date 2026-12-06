@@ -1301,6 +1301,7 @@ for (const workMode of ['work', 'code']) {
       await act(async () => {
         useWorkspaceStore.setState({ workMode });
         useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+        useSessionStore.getState().setTeamEnableHitt(sessionId, false);
       });
       await render();
       const trigger = byId('chat-panel-permission-selector-trigger');
@@ -2068,4 +2069,27 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+
+test('HITT retains ordinary approval and the global automatic preference until explicitly disabled', async () => {
+  await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+    await act(async () => {
+      useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      useSessionStore.getState().setTeamEnableHitt(sessionId, true);
+    });
+    await render();
+    const trigger = byId('chat-panel-permission-selector-trigger');
+    assert.equal(trigger.dataset.variant, 'default');
+    assert.equal(trigger.title, i18n.t('chat.config.permission.teamHittFallback'));
+    await click(trigger);
+    assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-option"][data-variant="automatic"]'), null);
+    await click(byId('chat-panel-permission-selector-option', 'default'));
+    assert.deepEqual(saved, []);
+    assert.equal(useSessionStore.getState().runtimes[sessionId].teamEnableHitt, true);
+    await act(async () => useSessionStore.getState().setTeamEnableHitt(sessionId, false));
+    await render();
+    assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
+    assert.deepEqual(saved, []);
+  });
 });

@@ -5596,7 +5596,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 ) && (
                   <PermissionSelector
                     mode={mode}
-                    teamSmartSupported={isTeamMode}
+                    teamSmartSupported={isTeamMode && !teamEnableHitt}
+                    unsupportedReason={
+                      isTeamMode && teamEnableHitt && permissionProfile === 'automatic'
+                        ? t('chat.config.permission.teamHittFallback')
+                        : undefined
+                    }
                     permissionProfile={permissionProfile}
                     onSavePermission={onSavePermission}
                   />
@@ -6720,11 +6725,13 @@ function ComposerSuggestionMenu({
 
 function PermissionSelector({
   teamSmartSupported = false,
+  unsupportedReason,
   mode,
   permissionProfile,
   onSavePermission,
 }: {
   teamSmartSupported?: boolean;
+  unsupportedReason?: string;
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
@@ -6786,6 +6793,7 @@ function PermissionSelector({
             permission === 'full_access' && 'chat-mode-select__trigger--danger',
           )}
           data-testid="chat-panel-permission-selector-trigger"
+          title={unsupportedReason}
           data-variant={permission}
           onClick={() => {
             if (!isOpen && menuRef.current) {
