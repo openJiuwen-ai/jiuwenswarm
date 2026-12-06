@@ -731,6 +731,21 @@ test('install success surfaces a top-right global toast and create/import do not
   }
 });
 
+test('group uninstall success surfaces a top-right global toast (#7805)', () => {
+  // The group uninstall success branch surfaces the shared top-right success
+  // toast with the user-facing display name (pendingUninstallGroup.name), same
+  // light-green surface; the failure path keeps only the error feedback.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallGroup;/);
+  assert.match(
+    panelSource,
+    /showActionSuccess\(t\('agentManagement\.group\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.uninstallSuccess, /\{\{name\}\}/);
+  }
+});
+
 test('delete expert success surfaces a top-right global toast (#7061)', () => {
   // Success feedback uses the App-level toast stack anchored top-right,
   // instead of the inline banner below the toolbar.

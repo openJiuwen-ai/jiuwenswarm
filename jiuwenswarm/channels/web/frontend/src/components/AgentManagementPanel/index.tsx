@@ -1127,12 +1127,15 @@ export function AgentManagementPanel({
 
   const confirmUninstallGroup = async () => {
     if (!pendingUninstallGroup) return;
-    const { id } = pendingUninstallGroup;
+    const { id, name } = pendingUninstallGroup;
     markBusy(id);
     setActionNotice(null);
     try {
       const fromDetail = view === 'group-detail' && groupSelectedId === id;
       const result = await groupClient.uninstallGroup(id);
+      // 专家团卸载成功反馈：右上角浅绿底成功 toast（与专家团安装/专家卸载成功提示同一风格）；
+      // 卸载失败走 catch 的错误提示，不弹成功提示
+      showActionSuccess(t('agentManagement.group.states.uninstallSuccess', { name }));
       await Promise.all([loadGroups('catalog'), loadGroups('mine')]);
       if (fromDetail) {
         setView(groupDetailOrigin);
