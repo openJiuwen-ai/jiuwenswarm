@@ -110,6 +110,37 @@ def test_sidecar_serves_history_to_its_local_page():
     records.assert_called_once_with()
 
 
+def test_sidecar_maps_a_busy_lock_to_409_instead_of_dropping_the_connection():
+    import portalocker
+
+    busy = Mock(side_effect=portalocker.LockException("locked"))
+    server = SimpleNamespace(server_address=("127.0.0.1", _PORT),
+                             recovery=SimpleNamespace(records=busy, preview=busy, restore=busy),
+                             token=_TOKEN)
+
+    status, _, payload = _request(
+        _RecoveryHandler, server, "GET", f"/system-plugin-recovery/api/history?token={_TOKEN}",
+        [f"Host: {_AUTHORITY}"],
+    )
+    assert status == 409
+    assert json.loads(payload) == {"error": "recovery history is unavailable"}
+
+    status, _, payload = _request(
+        _RecoveryHandler, server, "GET",
+        f"/system-plugin-recovery/api/preview?token={_TOKEN}&record_id=saved",
+        [f"Host: {_AUTHORITY}"],
+    )
+    assert status == 409
+    assert json.loads(payload) == {"error": "recovery preview is unavailable"}
+
+    status, _, payload = _request(
+        _RecoveryHandler, server, "POST", f"/system-plugin-recovery/api/restore?token={_TOKEN}",
+        [f"Host: {_AUTHORITY}", "Content-Type: application/json"], b'{"record_id":"saved"}',
+    )
+    assert status == 409
+    assert json.loads(payload) == {"error": "recovery could not update managed packages"}
+
+
 def test_web_discovery_accepts_the_browser_default_port_origin(monkeypatch):
     endpoint = Mock(return_value="http://127.0.0.1:19634/system-plugin-recovery?token=test-only")
     monkeypatch.setattr(system_plugin_recovery, "SystemPluginRecovery", lambda: SimpleNamespace(endpoint=endpoint))
