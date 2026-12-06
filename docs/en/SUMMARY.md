@@ -57,4 +57,5 @@
 - [Development practices](development-practices/README.md)
   - [Daily report generator practice](development-practices/JiuwenSwarm-Daily-Report-Generator.md)
   - [Code review assistant practice](development-practices/JiuwenSwarm-Code-Review-Assistant.md)
+  - [Deterministic quantitative research practice](development-practices/JiuwenSwarm-Deterministic-Quant-Research.md)
 - [Linux NFS Shared Filesystem](../../scripts/nfs/README.md)

@@ -8,7 +8,7 @@
 2. **未记录的多重检验（P-Hacking）** — 多轮对话容易遗忘先前失败的策略尝试，只汇报幸存回测会严重虚高夏普比率。
 3. **自我证实偏差** — 当同一 Agent 既提出策略又评审自身结果时，容易弱化样本外衰减、高换手与交易成本拖累。
 
-本文总结了来自 284 次提交的 **Autonomous Trading System（ATS）** 真实工程经验，并开源了可独立复现的配套工具包（[ats-quant-kit](https://github.com/rairurairu/ats-quant-kit)）：**由确定性 Python 宿主掌控外层控制流、数据时钟、数学计算、实验台账与统计闸门；JiuwenSwarm（`jiuwenswarm-process`、`jiuwenswarm chat` 或本地 Gateway WebSocket）仅作为可替换、受 Schema 校验的推理组件接入。**
+本文总结了来自 284 次提交的 **Autonomous Trading System（ATS）** 真实工程经验，并开源了独立的第三方社区参考工具包（[ats-quant-kit](https://github.com/rairurairu/ats-quant-kit)，固定提交 `496c823196c3e39ede2d06f15e451c4b4a98fa0d`，非 JiuwenSwarm 官方维护或受支持组件）：**由确定性 Python 宿主掌控外层控制流、数据时钟、数学计算、实验台账与统计闸门；JiuwenSwarm（`jiuwenswarm-process`、`jiuwenswarm chat` 或本地 Gateway WebSocket）仅作为可替换、受 Schema 校验的推理组件接入。**
 
 ---
 
@@ -35,13 +35,18 @@ flowchart LR
 
 ## 将 JiuwenSwarm 作为组件接入的三种方式
 
-1. **进程式一次性 CLI（`jiuwenswarm-process --run-json`）与 Python SDK（`sdks/python/`）**：适合定时任务与 CI，无需常驻 Gateway，可在单次请求中强制约束 `output_schema`、`max_turns` 与默认拒绝的 `permissions.tools`（`run_shell: deny`、`write_file: deny`、`edit_file: deny`）。
+1. **进程式一次性 CLI（`jiuwenswarm-process --run-json`）与 Python SDK（`sdks/python/`）**：适合定时任务与 CI，无需常驻 Gateway，可在单次请求中强制约束 `output_schema`、`max_turns` 与**按工具显式声明的单次 `permissions.tools` 策略**（`run_shell: deny`、`write_file: deny`、`edit_file: deny`）。注意：全局工具安全护栏（`permissions.enabled`）为 opt-in（默认 `false`）且无“未列出即默认拒绝”兜底；在 CI 或无头无人值守场景中，必须显式列出全部需要拒绝的副作用工具（并配合窄化 `agent.tools` 白名单），避免未声明工具回落到全局默认策略（`allow`/`ask`，其中 `ask` 在无交互审批方时会失败）。
 2. **Gateway CLI（`jiuwenswarm chat --json`）**：通过隔离的 `--session` UUID 连接已有 Gateway 执行单轮推理。
-3. **本地 Gateway WebSocket（`ws://127.0.0.1:19001/tui`）**：让 Windows/macOS 桌面端安装的 JiuwenSwarm 也能直接通过标准 `connection.ack` -> `chat.send` 帧协议作为可插拔组件运行。
+3. **本地 Gateway WebSocket（`ws://127.0.0.1:19001/tui`）**：让 Windows/macOS 桌面端安装的 JiuwenSwarm 也能直接通过标准 `connection.ack` -> `chat.send` 帧协议作为可插拔组件运行。注意：`channel_id="tui"` 同一时间仅允许**单个活跃 WebSocket 客户端**，新连接会顶替该路由上已打开的 TUI 或 `jiuwenswarm chat` 连接；因此 `/tui` 仅适合独占式本地单客户端运行，并发或 CI 自动化请优先使用 `jiuwenswarm-process`。
 
-配套仓库（[ats-quant-kit](https://github.com/rairurairu/ats-quant-kit)）复现命令：
+第三方社区参考仓库（[ats-quant-kit](https://github.com/rairurairu/ats-quant-kit)，**非 JiuwenSwarm 官方受支持组件**；请在本地或 CI 执行前先自行审计源码，并固定到下方实测所使用的精确提交）复现命令：
 
 ```bash
+# 固定到精确的第三方提交，并在执行前审计源码
+git clone https://github.com/rairurairu/ats-quant-kit.git
+cd ats-quant-kit
+git checkout 496c823196c3e39ede2d06f15e451c4b4a98fa0d
+
 # 运行独立二套实现算术校验与前视/安慰剂负向对照测试
 python -m ats_kit.cli verify-independent --data examples/sample_multi_asset_panel.csv --benchmark BMK
 
@@ -59,13 +64,13 @@ python -m ats_kit.cli propose-and-test \
 
 ## 跨 Harness 实测验证结果
 
-在 Windows 11（Python 3.12.16）上，针对同一份公开 9-ETF 626 交易日面板（`XLK, XLF, XLE, XLV, XLI, TLT, GLD, IWM`，基准 `SPY`，`2024-06-03..2026-11-30`，10 bps 手续费 + 5 bps 滑点，2x 成本压力，5% 换手死区）以及离线合成 240 交易日面板实测结果如下：
+在 Windows 11（Python 3.12.16）上使用固定提交 `496c823196c3e39ede2d06f15e451c4b4a98fa0d` 的 `ats-quant-kit`，针对同一份公开的 9 标的面板（8 只可交易 ETF：`XLK, XLF, XLE, XLV, XLI, TLT, GLD, IWM`，外加基准 `SPY`，共 626 个交易日，`2024-06-03..2026-11-30`，10 bps 手续费 + 5 bps 滑点，2x 成本压力，5% 换手死区）以及离线合成 240 交易日面板实测结果如下：
 
 | 测试用例 | 组件适配器 | 提出因子（持仓周期） | 净收益 | 2x 成本压力收益 | 等权基准 | 前缀因果误差 | CPCV PBO / DSR / SPA p | 闸门结论 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | :---: | :---: |
-| 9-ETF 公开面板（626日） | `deterministic` | `vol_scaled_excess_mom_20d`（5日） | +26.69% | +22.88% | +27.49% | `0.0` | 60.7% / 0.360 / 0.523 | **拒绝** |
-| 9-ETF 公开面板（626日） | `copilot`（1.0.88） | `risk_scaled_relative_momentum`（5日） | +26.69% | +22.88% | +27.49% | `0.0` | 60.7% / 0.360 / 0.523 | **拒绝** |
-| 9-ETF 公开面板（626日） | **JiuwenSwarm**（`workswarm-ws`） | `risk_adj_momentum_60`（10日） | +23.71% | +21.49% | +26.37% | `0.0` | 32.1% / 0.361 / 0.590 | **拒绝** |
+| 8 ETF + SPY（626日） | `deterministic` | `vol_scaled_excess_mom_20d`（5日） | +26.69% | +22.88% | +27.49% | `0.0` | 60.7% / 0.360 / 0.523 | **拒绝** |
+| 8 ETF + SPY（626日） | `copilot`（1.0.88） | `risk_scaled_relative_momentum`（5日） | +26.69% | +22.88% | +27.49% | `0.0` | 60.7% / 0.360 / 0.523 | **拒绝** |
+| 8 ETF + SPY（626日） | **JiuwenSwarm**（`workswarm-ws`） | `risk_adj_momentum_60`（10日） | +23.71% | +21.49% | +26.37% | `0.0` | 32.1% / 0.361 / 0.590 | **拒绝** |
 | 离线合成面板（240日） | **JiuwenSwarm**（`workswarm-ws`） | `vol_adj_rel_momentum_20`（5日） | +13.01% | +12.00% | +22.29% | `0.0` | 0.0% / 0.018 / 0.464 | **拒绝** |
 
 核心发现：
@@ -79,4 +84,4 @@ python -m ats_kit.cli propose-and-test \
 1. **不要仅靠提示词约束 JSON 长度与结构**：实测中模型偶尔会返回超出数组上限的条目或包裹 Markdown 代码块，宿主端必须做确定性 Schema 校验并采用 fail-closed 策略。
 2. **禁止在因子表达式中直接使用 `adjusted_close`**：改用前向复利因果总收益 `tr_close` 并辅以内部截断前缀复算（`<= 1e-12`），可彻底杜绝分红拆股带来的隐性前视泄漏。
 3. **区分桌面端 Gateway 与进程式 CLI**：Windows 桌面端默认暴露 `ws://127.0.0.1:19001/tui`（Gateway）与 `ws://127.0.0.1:19000/ws`（WebChannel），无头环境则使用 `jiuwenswarm-process --run-json`，同时适配两者可实现笔记本与服务器无缝迁移。
-4. **配套开源仓库**：完整代码、单元测试与跨框架 `SKILL.md` 见 [https://github.com/rairurairu/ats-quant-kit](https://github.com/rairurairu/ats-quant-kit)。
+4. **第三方社区参考仓库**：完整代码、单元测试与跨框架 `SKILL.md` 见 [https://github.com/rairurairu/ats-quant-kit](https://github.com/rairurairu/ats-quant-kit)（固定提交 `496c823196c3e39ede2d06f15e451c4b4a98fa0d`；由社区维护，非 JiuwenSwarm 官方受支持组件，执行前请先自行审计源码）。
