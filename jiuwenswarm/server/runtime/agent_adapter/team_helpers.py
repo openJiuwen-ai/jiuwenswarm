@@ -363,26 +363,40 @@ def _validate_installed_team_skills(skill_names: list[str]) -> None:
     if not skill_names:
         return
 
+    from jiuwenswarm.common.builtin_skills import (
+        BUILTIN_CATALOG_NAME,
+        is_builtin_catalog_capability,
+    )
+
     skills_root = get_agent_skills_dir().expanduser().resolve()
     missing: list[str] = []
+    uses_builtin_catalog = False
     for name in skill_names:
+        standalone_ok = False
         try:
             skill_dir = (skills_root / name).resolve(strict=True)
             skill_dir.relative_to(skills_root)
+            standalone_ok = skill_dir.is_dir() and (skill_dir / "SKILL.md").is_file()
         except (OSError, ValueError):
-            missing.append(name)
+            standalone_ok = False
+        if standalone_ok:
             continue
-        if not skill_dir.is_dir() or not (skill_dir / "SKILL.md").is_file():
-            missing.append(name)
+        if is_builtin_catalog_capability(skills_root, name):
+            uses_builtin_catalog = True
+            continue
+        missing.append(name)
     if missing:
         joined = ", ".join(repr(name) for name in missing)
         raise ValueError(f"team skill not installed: {joined}")
 
     from jiuwenswarm.server.runtime.skill import load_execution_disabled_skills
 
-    disabled = sorted(set(skill_names).intersection(load_execution_disabled_skills()))
+    disabled_set = set(load_execution_disabled_skills())
+    disabled = set(skill_names).intersection(disabled_set)
+    if uses_builtin_catalog and BUILTIN_CATALOG_NAME in disabled_set:
+        disabled.add(BUILTIN_CATALOG_NAME)
     if disabled:
-        joined = ", ".join(repr(name) for name in disabled)
+        joined = ", ".join(repr(name) for name in sorted(disabled))
         raise ValueError(f"team skill is disabled: {joined}")
 
 
@@ -415,13 +429,21 @@ async def _apply_team_skill_selection(
     from openjiuwen.agent_teams.skill.file_lock import FileLockTimeout
     from openjiuwen.agent_teams.skill.visibility import SCOPE_TEAM, set_skill_visibility
 
+    from jiuwenswarm.common.builtin_skills import with_builtin_catalog
+
+    effective_allow = (
+        with_builtin_catalog(skill_names, get_agent_skills_dir().expanduser().resolve())
+        if skill_names
+        else []
+    )
+
     try:
         await asyncio.to_thread(
             set_skill_visibility,
             visibility_path,
             scope=SCOPE_TEAM,
             entity_id=team_name,
-            allow=skill_names,
+            allow=effective_allow,
             # A frontend selection is an explicit Team-level enable decision.
             # Member- or process-level deny rules still retain their precedence.
             deny=[],
