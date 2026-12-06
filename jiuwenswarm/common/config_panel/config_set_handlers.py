@@ -653,6 +653,8 @@ def flatten_swarmflow_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
 
 
 def flatten_team_dispatch_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
+    from jiuwenswarm.common.team_leader_harness import configured_leader_harness
+
     dispatch_mode = get_nested_config_value(raw, TEAM_DISPATCH_MODE_CONFIG_PATH, DEFAULT_TEAM_DISPATCH_MODE)
     verification = get_nested_config_value(
         raw,
@@ -674,6 +676,9 @@ def flatten_team_dispatch_for_config_panel(raw: dict[str, Any]) -> dict[str, str
         # The depth doubles as the switch (core F_128): on means any depth > 0.
         "team_member_subtasks_enabled": "true" if coerce_subtask_depth(subtask_depth) > 0 else "false",
         "team_code_todo_reminder_disabled": "true" if get_team_code_todo_reminder_disabled(raw) else "false",
+        # Read-only default for the chat page's leader harness selector; the
+        # selection itself is per session and never written back here.
+        "team_leader_harness": configured_leader_harness(raw),
     }
 
 
@@ -2081,6 +2086,7 @@ async def config_get_handler(
         payload.setdefault("memory_forbidden_description", "")
         payload.setdefault("swarmflow_enabled", "true" if DEFAULT_SWARMFLOW_ENABLED else "false")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
+        payload.setdefault("team_leader_harness", "jiuwen")
         payload.setdefault(
             "team_task_verification_enabled",
             "true" if DEFAULT_TEAM_TASK_VERIFICATION_ENABLED else "false",

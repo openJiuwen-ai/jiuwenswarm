@@ -33,6 +33,28 @@ test('historical send_message retains arguments and confirmed partial multicast 
   assert.deepEqual(result.tool_output, output);
 });
 
+test('historical tool results without an explicit verdict follow the live normalizer', () => {
+  // Claude / Codex teammates persist MCP tool results with only result text, no success field.
+  const common = { mode: 'team.work.normal', role: 'teammate', session_id: 'session-1', member_name: 'claude-dev-1' };
+  const record = (id, fields) => ({
+    ...common,
+    event_type: 'chat.tool_result',
+    timestamp: 1_700_000_001_000,
+    tool_name: 'mcp__openjiuwen-team__send_message',
+    tool_call_id: id,
+    ...fields,
+  });
+  const state = parseTeamHistoryPanelRecords([
+    record('ok', { result: 'Message Already sent from claude-dev-1 to user Success' }),
+    record('failed-status', { tool_result: { tool_name: 'bash', tool_call_id: 'failed-status', status: 'error', result: 'boom' } }),
+    record('explicit', { tool_result: { tool_name: 'bash', tool_call_id: 'explicit', success: false, result: 'denied' } }),
+  ], 'session-1');
+  const verdict = (id) => state.executionEvents.find((event) => event.kind === 'tool_result' && event.tool_call_id === id)?.tool_success;
+  assert.equal(verdict('ok'), true);
+  assert.equal(verdict('failed-status'), false);
+  assert.equal(verdict('explicit'), false);
+});
+
 function shutdownResultRecord(fields) {
   return {
     mode: 'team',

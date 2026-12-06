@@ -3017,6 +3017,7 @@ test('expanded Team entry passes the selected Team task board into the real rend
     React, isTeam: true, TeamMembersPanel: () => null, teamMembers: [], teamTasks: tasks,
     teamConnectionPresentation: null, teamAreaSelectedMemberId: '', teamAreaActiveDetailTab: 'group',
     teamHistoryMessages: [], setTeamAreaSelectedMemberId: () => {}, setTeamAreaActiveDetailTab: () => {},
+    onSendTeamMemberMessage: undefined,
   };
   const code = ts.transpileModule(`const render = ${callback};`, { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None, jsx: ts.JsxEmit.React,

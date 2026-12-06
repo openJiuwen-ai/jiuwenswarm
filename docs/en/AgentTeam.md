@@ -344,6 +344,15 @@ With trajectory diagnosis enabled, newly captured independent Goal model assessm
 
 Missing or `null` policies disable the feature; `{}` uses the default strategy and attempt limit. Strategies are `agent_report`, `transcript`, and `hybrid`. The attempt limit accepts a positive integer, or explicit `null` for unlimited attempts. The settings page exposes only the leader switch and preserves existing manual strategy and attempt values while enabled. Member policies are YAML/template only and disabled by default. Configuration rejects `token_budget` and other unknown policy fields.
 
+### 2.9 Choosing the leader engine per conversation
+
+The "+" menu of a team conversation has a "Leader Engine" choice that runs this conversation's leader on **Jiuwen** (native), **Claude** or **Codex**. The default is `modes.team.jiuwen_team.leader.cli_agent` from the configuration file, or Jiuwen when it is not set.
+
+- Claude / Codex must first be enabled under Settings → Agents → Third-party agents, with their SDK installed; options that are not enabled are greyed out.
+- The choice takes effect when the first message builds the team and is stored with the conversation, so a page refresh or an automatic team recovery keeps it.
+- Once the team is built the choice is read-only: a running leader is never moved to another engine, because a native leader's conversation and a third-party harness thread cannot be carried across. Start a new conversation to switch.
+- A third-party leader does not support leader goal mode (`leader.goal`): choosing Claude / Codex while a scheduled team has the leader goal on fails the team build until the leader goal is turned off.
+
 ---
 
 ## Case study
