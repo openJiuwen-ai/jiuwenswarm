@@ -4677,12 +4677,38 @@ class TeamManager:
                 )
 
     async def pause_session_runtime(
+        self, session_id: str, reason: str = "", *, generation: int | None = None,
+        expected_request_ids: frozenset[str] | None = None,
+    ) -> PauseSessionResult:
+        """Hold replacement startup until this Smart pause has drained."""
+        hold = False
+
+        def hold_smart_pause() -> None:
+            nonlocal hold
+            if not hold:
+                self.begin_request_stop(session_id)
+                hold = True
+
+        if (self.get_smart_permission_session(session_id) is not None
+                or self.get_paused_smart_permission_session(session_id) is not None):
+            hold_smart_pause()
+        try:
+            return await self._pause_session_runtime(
+                session_id, reason, generation=generation, expected_request_ids=expected_request_ids,
+                hold_smart_pause=hold_smart_pause,
+            )
+        finally:
+            if hold:
+                self.end_request_stop(session_id)
+
+    async def _pause_session_runtime(
         self,
         session_id: str,
         reason: str = "",
         *,
         generation: int | None = None,
         expected_request_ids: frozenset[str] | None = None,
+        hold_smart_pause: Callable[[], None],
     ) -> PauseSessionResult:
         """Pause the current team runtime for this session.
 
@@ -4794,9 +4820,21 @@ class TeamManager:
 
             permission_state = self.get_smart_permission_session(session_id)
             if permission_state is not None:
-                team_agent = self.get_team_agent(session_id)
+                # A fresh Smart owner may have been admitted while ordinary
+                # recovery was stopping above. Fence it before the first await.
+                hold_smart_pause()
+                from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+                runtime_manager = _runner_team_runtime_manager(GLOBAL_RUNNER)
+                entry = await runtime_manager.pool.get(self._resolve_session_team_name(session_id))
+                if (self.get_smart_permission_session(session_id) is not permission_state
+                        or not self.generation_matches(session_id, permission_state.generation)):
+                    return PauseSessionResult(work_stopped=False, resumable=False, outcome="generation_mismatch")
+                team_agent = entry.agent if entry is not None else self.get_team_agent(session_id)
                 handles = team_agent.spawn_manager.spawned_handles if team_agent is not None else {}
+                unknown_start = len(permission_state.paused_handles)
                 permission_state.pause(handles)
+                permission_state.begin_pause_completion(entry, self.get_stream_task(session_id), unknown_start)
                 for _, paths in permission_state.workspace_artifacts.values():
                     paths.clear_pending()
             team_name = self._resolve_session_team_name(session_id)
@@ -4872,6 +4910,12 @@ class TeamManager:
 
             if runner_paused:
                 await self._wait_for_stream_task_exit(session_id)
+
+            if permission_state is not None and runner_paused:
+                entry = await runtime_manager.pool.get(team_name)
+                if (self._smart_permission_sessions.get(session_id) is permission_state
+                        and self.generation_matches(session_id, permission_state.generation)):
+                    permission_state.complete_pause(entry, runner_paused=runner_paused)
 
             # Pause parks the runtime in place (resumable via a later chat.send),
             # so running workflows may still continue — do NOT finalize them.

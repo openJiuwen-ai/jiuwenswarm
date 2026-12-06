@@ -177,6 +177,20 @@ def _is_named_team_message(args: dict[str, Any]) -> bool:
 
 
 @dataclass
+class _PauseCompletion:
+    """Evidence for one original producer; never a second runtime authority."""
+
+    generation: int | None
+    entry: Any
+    agent: Any
+    producer: asyncio.Task
+    scopes: tuple[Any, ...]
+    unknown_start: int
+    unknown_end: int
+    exhausted: bool = False
+
+
+@dataclass
 class TeamSmartPermissionSession:
     """Host-owned references; each member queue remains the card authority."""
 
@@ -195,6 +209,7 @@ class TeamSmartPermissionSession:
     recover_checkpoints: bool = False
     paused_intent: RootIntentProjection | None = None
     paused_handles: tuple[InProcessSpawnHandle | None, ...] = field(default=(), repr=False)
+    _pause_completion: _PauseCompletion | None = field(default=None, repr=False)
     retired: list[Any] = field(default_factory=list)
     retirement_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     workspace_artifacts: dict[Path, tuple[stat_result, SessionArtifactPaths]] = field(default_factory=dict, repr=False)
@@ -312,6 +327,7 @@ class TeamSmartPermissionSession:
         self.request_ids = [*self.request_ids, request_id][-ROOT_INTENT_MAX_TURNS:]
 
     def pause(self, handles: Mapping[str, Any]) -> None:
+        self.invalidate_pause_completion()
         self.trusted_search_urls.revoke_producers()
         native_handles = {name: handle for name, handle in handles.items()
                           if isinstance(handle, InProcessSpawnHandle)}
@@ -326,7 +342,62 @@ class TeamSmartPermissionSession:
         self.owner = None
         self.revision += 1
 
+    def begin_pause_completion(self, entry: Any, producer: asyncio.Task | None, start: int) -> None:
+        """Capture only this pause's appended unknowns and original execution."""
+        self._pause_completion = None
+        if (entry is not None and entry.current_session_id == self.session_id
+                and entry.state == "running" and isinstance(producer, asyncio.Task)):
+            self._pause_completion = _PauseCompletion(
+                self.generation, entry, entry.agent, producer, tuple(self.members.values()),
+                start, len(self.paused_handles),
+            )
+
+    def observe_stream_exhausted(self) -> None:
+        """Called only after the original non-recovery Runner stream exhausts."""
+        record = self._pause_completion
+        if record is not None and asyncio.current_task() is record.producer:
+            record.exhausted = True
+
+    def invalidate_pause_completion(self) -> None:
+        self._pause_completion = None
+
+    def complete_pause(self, entry: Any, *, runner_paused: bool) -> bool:
+        """Release covered unknowns only after all original owners have drained."""
+        record = self._pause_completion
+        if (record is None or not runner_paused or not record.exhausted
+                or record.generation != self.generation or entry is not record.entry
+                or entry.agent is not record.agent or entry.current_session_id != self.session_id
+                or entry.state != "paused"
+                or any(not any(scope is old for old in record.scopes) for scope in self.members.values())):
+            return False
+        producer = record.producer
+        if (not producer.done() or producer.cancelled() or producer.cancelling()
+                or producer.exception() is not None):
+            return False
+        try:
+            # Fixed SDK contract: missing fields are insufficient evidence.
+            gate = entry.interact_gate
+            spawn = record.agent.spawn_manager
+            if (not gate.closed or gate.inflight != 0 or spawn._spawning
+                    or any(not task.done() for task in spawn.recovery_tasks)
+                    or any(task is not None and not task.done()
+                           for task in spawn._approval_recovery_attempts.values())):
+                return False
+            late_handles = tuple(handle for handle in spawn.spawned_handles.values()
+                                 if isinstance(handle, InProcessSpawnHandle))
+        except Exception:
+            return False
+        # No await between the final identity/coverage check and this mutation.
+        # Older unknowns remain; real references are never replaced by name.
+        handles = tuple(handle for index, handle in enumerate(self.paused_handles)
+                        if handle is not None or not record.unknown_start <= index < record.unknown_end)
+        self.paused_handles = handles + tuple(handle for handle in late_handles
+                                              if not any(handle is old for old in handles))
+        record.unknown_end = record.unknown_start
+        return True
+
     def activate_paused_intent(self, request_id: str, owner: Any) -> None:
+        self.invalidate_pause_completion()
         intent = self.paused_intent
         if intent is not None:
             self.context = RootDecisionContext(
@@ -336,6 +407,7 @@ class TeamSmartPermissionSession:
             self.revision += 1
 
     def clear_recovery(self) -> None:
+        self.invalidate_pause_completion()
         self.recover_checkpoints = False
         self.paused_handles = ()
         self.paused_intent = None
@@ -608,6 +680,9 @@ class _TeamPermissionBindingRail(DeepAgentRail):
     def init(self, agent: Any) -> None:
         super().init(agent)
         self.scope.agent = agent
+        record = self.scope.session._pause_completion
+        if record is not None and not any(self.scope is old for old in record.scopes):
+            self.scope.session.invalidate_pause_completion()
         self.scope.session.members[self.scope.member_id] = self.scope
 
     def _retire_scope(self) -> None:
