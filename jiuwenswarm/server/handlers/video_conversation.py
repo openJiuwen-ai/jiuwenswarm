@@ -48,7 +48,7 @@ def append_video_conversation(request: AgentRequest) -> dict:
         raise ValueError(invalid_event)
     if event_type not in _EVENT_FIELDS:
         raise ValueError(invalid_event)
-    if not isinstance(timestamp, (int, float)):
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
         raise ValueError(invalid_event)
     if not math.isfinite(timestamp) or timestamp <= 0:
         raise ValueError(invalid_event)
