@@ -13,10 +13,14 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import json
+
 import pytest
 
 import jiuwenswarm.agents.harness.common.plugins.rail_manager as rail_manager_module
+import jiuwenswarm.common.paths as paths_module
 from jiuwenswarm.agents.harness.common.plugins.rail_manager import (
+    RailExtension,
     RailManager,
     get_rail_manager,
 )
@@ -309,3 +313,72 @@ async def test_new_instance_and_opposite_toggle_observe_latest_configuration(man
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _make_manager(monkeypatch, extensions_dir):
+    """在指定扩展目录上构造全新 RailManager 单例."""
+    monkeypatch.setattr(paths_module, "get_extensions_dir", lambda: extensions_dir)
+    monkeypatch.setattr(RailManager, "_instance", None)
+    return get_rail_manager()
+
+
+def test_invalid_entry_does_not_wipe_other_extensions(tmp_path, monkeypatch):
+    """单条扩展记录损坏时只跳过该条，其余配置不能被清空."""
+    extensions_dir = tmp_path / "extensions"
+    extensions_dir.mkdir()
+    config_file = extensions_dir / "extensions_config.json"
+    config_file.write_text(json.dumps({
+        "good_ext": {"name": "good_ext", "class_name": "GoodRail", "enabled": True},
+        "named_by_key": {"class_name": "KeyRail"},
+        "broken_ext": "not-an-object",
+    }), encoding="utf-8")
+
+    manager = _make_manager(monkeypatch, extensions_dir)
+    # 缺少 name 的记录用配置键名兜底，非对象的记录被跳过
+    assert [ext["name"] for ext in manager.list_extensions()] == ["good_ext", "named_by_key"]
+
+    manager.toggle_extension("good_ext", False)
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert set(saved) == {"good_ext", "named_by_key"}
+    assert saved["good_ext"] == {
+        "name": "good_ext",
+        "class_name": "GoodRail",
+        "enabled": False,
+        "description": "",
+        "priority": 50,
+    }
+
+
+def test_save_config_failure_keeps_previous_file(tmp_path, monkeypatch):
+    """保存中途失败时保留原配置，且不残留临时文件."""
+    extensions_dir = tmp_path / "extensions"
+    manager = _make_manager(monkeypatch, extensions_dir)
+    manager._extensions = {"demo": RailExtension(name="demo")}
+    manager._save_config()
+
+    config_file = extensions_dir / "extensions_config.json"
+    original = config_file.read_text(encoding="utf-8")
+    assert list(extensions_dir.glob(".*.tmp")) == []
+
+    monkeypatch.setattr(RailExtension, "to_dict", lambda self: {"bad": object()})
+    with pytest.raises(TypeError):
+        manager._save_config()
+
+    assert config_file.read_text(encoding="utf-8") == original
+    assert list(extensions_dir.glob(".*.tmp")) == []
+
+
+def test_unparseable_config_is_preserved(tmp_path, monkeypatch):
+    """整份配置无法解析时留存原文件，避免下一次保存静默覆盖."""
+    extensions_dir = tmp_path / "extensions"
+    extensions_dir.mkdir()
+    config_file = extensions_dir / "extensions_config.json"
+    config_file.write_text('{"demo": ', encoding="utf-8")
+
+    manager = _make_manager(monkeypatch, extensions_dir)
+    assert manager.list_extensions() == []
+    backup = extensions_dir / "extensions_config.json.broken"
+    assert backup.read_text(encoding="utf-8") == '{"demo": '
+
+    manager._save_config()
+    assert json.loads(config_file.read_text(encoding="utf-8")) == {}
