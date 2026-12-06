@@ -19,6 +19,8 @@ from .agent_credentials import MANAGED_CLIENTS, select_agent_credentials
 from .schemas import (
     ADVANCED_CONFIG_ENTITY_TABLE,
     ADVANCED_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
     DEFAULT_AGENT_LOAD_SLOTS,
     EXECUTION_GUARD_ENTITY_TABLE,
     EXECUTION_GUARD_SLOT,
@@ -73,6 +75,8 @@ def _apply_slot_entities(
         result.execution_guard = entities
     elif slot == ADVANCED_CONFIG_SLOT:
         result.advanced_config = entities
+    elif slot == A2UI_SLOT:
+        result.a2ui = entities
     elif slot == TemplateRefSlot.A2A_ACCESS_POLICY:
         result.a2a_access_policy = entities
 
@@ -101,6 +105,8 @@ def _any_requested_slot_loaded(
         if slot == EXECUTION_GUARD_SLOT and result.execution_guard is not None:
             return True
         if slot == ADVANCED_CONFIG_SLOT and result.advanced_config is not None:
+            return True
+        if slot == A2UI_SLOT and result.a2ui is not None:
             return True
         if (
             slot == TemplateRefSlot.A2A_ACCESS_POLICY
@@ -264,6 +270,9 @@ class TemplateEntityCache:
         elif slot == SOURCE_CONFIG_SLOT:
             # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
             table = SOURCE_CONFIG_ENTITY_TABLE
+        elif slot == A2UI_SLOT:
+            # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+            table = A2UI_ENTITY_TABLE
         else:
             try:
                 slot_key = TemplateRefSlot(slot)
@@ -539,6 +548,7 @@ async def load_effective_enterprise_config(
                 EXECUTION_GUARD_SLOT,
                 ADVANCED_CONFIG_SLOT,
                 SOURCE_CONFIG_SLOT,
+                A2UI_SLOT,
             ):
                 raise
             logger.warning(
@@ -589,12 +599,18 @@ async def load_effective_enterprise_config(
         first = result.advanced_config[0]
         if isinstance(first, dict):
             a4p_enabled_log = first.get("a4p_enabled")
+    a2ui_enabled_log = None
+    if result.a2ui:
+        first_a2ui = result.a2ui[0]
+        if isinstance(first_a2ui, dict):
+            a2ui_enabled_log = first_a2ui.get("a2ui_enabled")
     logger.info(
         "[enterprise_config] loaded enterprise config by resource_id=%r slots=%s "
-        "a4p_enabled=%s",
+        "a4p_enabled=%s a2ui_enabled=%s",
         rid,
         sorted(load_slots),
         a4p_enabled_log,
+        a2ui_enabled_log,
     )
     return result
 

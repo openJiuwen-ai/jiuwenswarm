@@ -4567,6 +4567,7 @@ async def _process_team_message_stream(
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
     npc_team = (getattr(request, "trusted_runtime_binding", None) or {}).get("app_role_team") is True
+    _a2ui_turn = None
     try:
         if npc_team:
             if not isinstance(query, str) or not query.strip():
@@ -5112,9 +5113,13 @@ async def _process_team_message_stream(
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
         from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+        from jiuwenswarm.server.runtime.a2ui.integration import use_enterprise_a2ui_config
 
         resolved_config = await resolve_agent_config(get_config(), request=request)
         team_runtime_config = resolved_config.config
+        # 企业版：Leader/Teammate 共用这份 Agent 快照。外层流式已经 begin 时只就地更新；
+        # 个人版 use 返回 None，继续读进程 yaml。
+        _a2ui_turn = use_enterprise_a2ui_config(team_runtime_config)
         mcp_turn = team_mcp_turn_from_config(
             resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
         )
@@ -6171,6 +6176,9 @@ async def _process_team_message_stream(
         _schedule_unstarted_organization_close(session_id, recorded_organization_plan_id)
         raise
     finally:
+        from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+
+        end_enterprise_a2ui(_a2ui_turn)
         if not stream_kept_lease:
             await _release_team_create_off_loop(enterprise_create_lease)
         if request_queue is not None:
