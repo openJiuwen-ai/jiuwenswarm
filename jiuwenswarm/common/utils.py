@@ -2111,14 +2111,39 @@ def _is_link_stat(info: os.stat_result) -> bool:
     )
 
 
+class TeamMigrationError(ValueError):
+    """Team migration failure carrying a frontend i18n key.
+
+    The message stays in English for logs, tests and non-Web consumers. The
+    user-facing boundary forwards ``detail_key`` / ``detail_params`` so the Web
+    UI can localize the failure without depending on the internal wording.
+    """
+
+    def __init__(self, detail_key: str, *, path: Path, message: str) -> None:
+        self.detail_key = detail_key
+        self.detail_params = {"path": str(path)}
+        super().__init__(message)
+
+
 def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
     """Allow Team links only while every component stays inside the resolved home."""
     try:
         # SDK metadata paths retain the configured spelling, including home aliases.
         root = teams_home.absolute()
-        relative = path.absolute().relative_to(root)
+        try:
+            relative = path.absolute().relative_to(root)
+        except ValueError:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            ) from None
         if ".." in relative.parts:
-            raise ValueError(f"Team migration path leaves its home: {path}")
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
         resolved_root = root.resolve()
         current = root
         for part in (None, *relative.parts):
@@ -2130,9 +2155,17 @@ def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> 
                 # A missing tail is safe to create; no descendant can exist yet.
                 return True
             if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
-                raise ValueError(f"linked Team migration path is not supported: {current}")
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationLinkedPathUnsupported",
+                    path=current,
+                    message=f"linked Team migration path is not supported: {current}",
+                )
         if not path.resolve().is_relative_to(resolved_root):
-            raise ValueError(f"Team migration path leaves its home: {path}")
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
         return True
     except (OSError, ValueError) as exc:
         if strict:
@@ -2352,7 +2385,11 @@ def _seed_visibility_from_view(
             pass
         else:
             if not isinstance(json.loads(text), dict):
-                raise ValueError(f"visibility declaration is not a JSON object: {metadata_path}")
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationVisibilityNotObject",
+                    path=metadata_path,
+                    message=f"visibility declaration is not a JSON object: {metadata_path}",
+                )
         bootstrap_skill_visibility(
             metadata_path,
             scope=scope,
