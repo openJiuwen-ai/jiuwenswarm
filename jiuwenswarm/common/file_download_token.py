@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+import portalocker
+
 if TYPE_CHECKING:
     from jiuwenswarm.common.verified_download_assets import (
         VerifiedDownloadAsset,
@@ -68,22 +70,101 @@ def _load_or_create_secret() -> str:
         return secret
 
     secret_file = _get_secret_file_path()
+
+    # 快路径：已落盘且合法的共享密钥直接复用。放在 mkdir 之前——配置目录
+    # 只读但密钥已由运维预置时也应能读到（os.replace 原子替换保证无锁读
+    # 不会读到半截内容）。
+    existing = _read_shared_secret(secret_file)
+    if existing:
+        return existing
+
+    try:
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logger.warning("[WebFileDownload] 配置目录创建失败，使用内存密钥（重启后失效）")
+        return secrets.token_hex(32)
+
+    # AgentServer / Gateway / app_web 三进程首启并发时，只允许一个进程生成
+    # 密钥：文件锁串行化"读-判-写"，落盘用临时文件 + os.replace 原子替换。
+    # 后到进程在锁内读回同一份密钥，避免各自用内存密钥签发令牌导致
+    # 跨进程下载/上传全部 403。
+    lock_path = secret_file.with_name(f"{secret_file.name}.lock")
+    try:
+        with portalocker.Lock(str(lock_path), timeout=10):
+            return _read_or_create_secret_locked(secret_file)
+    except Exception:
+        logger.warning(
+            "[WebFileDownload] 密钥文件读写失败，尝试无锁读取共享密钥",
+            exc_info=True,
+        )
+        # 拿锁/写盘失败（目录只读、Windows 下 os.replace 被杀毒等句柄短暂
+        # 占用、持锁进程卡死导致超时）时优先复用磁盘上已存在的共享密钥，
+        # 避免退化为各进程独立内存密钥导致跨进程校验 403。
+        existing = _read_shared_secret(secret_file)
+        if existing:
+            return existing
+        return secrets.token_hex(32)
+
+
+def _read_shared_secret(secret_file: Path) -> str | None:
+    """Lock-free read of an existing persisted secret, or ``None``.
+
+    Persistence uses tmp-file + os.replace, so a lock-free reader never
+    observes a partially written secret.
+    """
     try:
         if secret_file.exists():
             existing = secret_file.read_text(encoding="utf-8").strip()
             if existing and len(existing) >= 32:
                 return existing
     except Exception:
-        logger.debug("[WebFileDownload] 读取密钥文件失败，将重新生成")
+        logger.debug("[WebFileDownload] 读取密钥文件失败", exc_info=True)
+    return None
+
+
+def _read_or_create_secret_locked(secret_file: Path) -> str:
+    """Caller must hold the portalocker lock on ``<secret>.lock``."""
+    existing = _read_shared_secret(secret_file)
+    if existing:
+        return existing
 
     new_secret = secrets.token_hex(32)
+    tmp = secret_file.with_name(f"{secret_file.name}.{os.getpid()}.tmp")
+    # 清理历史残留的 .tmp 密钥副本（进程在 replace 前被强杀会留下 0600 的
+    # 明文密钥文件）；只清超过 1 小时的，避免碰到并发进程正在写的 tmp。
     try:
-        secret_file.parent.mkdir(parents=True, exist_ok=True)
-        secret_file.write_text(new_secret, encoding="utf-8")
-        os.chmod(secret_file, 0o600)
-    except Exception:
-        logger.warning("[WebFileDownload] 写入密钥文件失败，使用内存密钥（重启后失效）")
-
+        now = time.time()
+        for stale in secret_file.parent.glob(secret_file.name + ".*.tmp"):
+            try:
+                if now - stale.stat().st_mtime > 3600:
+                    stale.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+    # O_CREAT|O_EXCL 从创建起就是 0600，避免"先 0644 明文落盘、replace 后
+    # 才 chmod"的全局可读窗口；POSIX 上追加 O_NOFOLLOW 防符号链接影响。
+    # fd 直写（os.write）并在 finally 语义下显式 os.close：不重开文件，
+    # 消除 touch→open 之间的 TOCTOU 窗口（symlink 跟随 / 0644 重建）。
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.write(fd, new_secret.encode("utf-8"))
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1  # released; guard the error path below against double-close
+        os.replace(tmp, secret_file)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return new_secret
 
 
