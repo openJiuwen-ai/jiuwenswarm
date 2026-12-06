@@ -17,6 +17,8 @@ Smart Approval never grants lasting access to a tool and cannot override an expl
 | Personal Web, native Work/Code normal Team | New sessions | Autonomous Teams with an in-process native Leader and native teammates. Mixed Teams use their existing permission profiles. |
 | Scheduled, Plan/Design, external or distributed Team; clusters | Not supported | Start a supported session before selecting Smart Approval. |
 
+Smart Approval also requires Human-in-the-Team (HITT), Bridge, and external CLI capabilities to be disabled. Their configuration is preserved: a new Team that does not meet these conditions uses ordinary approval with a notice. HITT is enabled by default for new Web Teams and must be explicitly disabled to use Smart Approval. Approval is selected before the Team starts, protecting the first tool call.
+
 “Not supported” refers only to Smart Approval; the underlying mode remains available.
 
 Each Smart Approval session is bound to one primary project or workspace. Start a new session before switching to a different directory.

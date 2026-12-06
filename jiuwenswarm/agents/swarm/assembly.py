@@ -64,6 +64,7 @@ from agent_gateway.common.mode_matrix import (
 from jiuwenswarm.agents.swarm.config_specs import (
     TEAM_APPROVAL_RAIL_TYPES,
     build_member_capability_specs,
+    with_team_smart_permission,
     build_member_deep_agent_spec,
     build_reviewer_deep_agent_spec,
 )
@@ -540,17 +541,22 @@ def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> T
     )
 
 
-def require_native_smart_team(spec: Any) -> None:
-    """Require native in-process members, including the final enriched roster."""
+def supports_native_smart_team(spec: Any) -> bool:
+    """Check the final roster and capability ceiling before installing Smart."""
     if getattr(spec.leader, "cli_agent", None) or spec.dispatch_mode != "autonomous":
-        raise ValueError("team_smart_permission_execution_shape_unsupported")
+        return False
     if spec.spawn_mode != "inprocess" or (spec.transport and spec.transport.type != "inprocess"):
+        return False
+    if spec.enable_hitt or spec.enable_bridge or spec.external_cli_agents:
+        return False
+    return all(type(member) is TeamMemberSpec and member.role_type == TeamRole.TEAMMATE
+               for member in spec.predefined_members)
+
+
+def require_native_smart_team(spec: Any) -> None:
+    """Require a supported final execution shape without changing capabilities."""
+    if not supports_native_smart_team(spec):
         raise ValueError("team_smart_permission_execution_shape_unsupported")
-    for member in spec.predefined_members:
-        # A subclass may carry a different executor specification.
-        exact_member = type(member) is TeamMemberSpec  # pylint: disable=huawei-unidiomatic-typecheck
-        if not exact_member or member.role_type != TeamRole.TEAMMATE:
-            raise ValueError("team_smart_permission_execution_shape_unsupported")
 
 
 def enrich_team_spec_for_swarm(
@@ -700,8 +706,6 @@ def enrich_team_spec_for_swarm(
     if "extension_bus" in getattr(SwarmBuildContext, "__dataclass_fields__", {}):
         context_kwargs["extension_bus"] = extension_bus
     base = SwarmBuildContext(**context_kwargs)
-    if smart_permission_session is not None:
-        base.extras["swarm.team_smart_permission_session"] = smart_permission_session
     from jiuwenswarm.common.team_memory_binding import team_memory_key, uses_jiuwen_team_memory
     if uses_jiuwen_team_memory(config, mode):
         from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
@@ -738,7 +742,7 @@ def enrich_team_spec_for_swarm(
                 enable_permissions=spec.enable_permissions,
                 mcp_configs=mcp_configs,
                 disable_code_todo_reminder=disable_code_todo_reminder,
-                team_smart=smart_permission_session is not None,
+                team_smart=False,
             )
             member_spec = _with_project_cwd(member_spec, project_dir)
             spec.agents[role] = member_spec
@@ -792,6 +796,13 @@ def enrich_team_spec_for_swarm(
     # Runs after every named entry exists (role bases, AgentGroup roster, group
     # members) so the whole spec.agents dict is covered by one pass.
     _build_member_sandbox_specs(config, spec, session_id=session_id, project_dir=project_dir)
+    if smart_permission_session is not None and supports_native_smart_team(spec):
+        # The roster and capability ceiling are final; no member has run yet.
+        for name, member_spec in list(spec.agents.items()):
+            spec.agents[name] = with_team_smart_permission(config, member_spec)
+        base.extras.pop("swarm.team_ordinary_approval_specs", None)
+        base.extras["swarm.team_smart_permission_session"] = smart_permission_session
+        require_native_smart_team(spec)
     logger.info(
         "[swarm.assembly] enriched team spec '%s' "
         "(roles=%s, session=%s, mcps=%d, agent_group=%s)",

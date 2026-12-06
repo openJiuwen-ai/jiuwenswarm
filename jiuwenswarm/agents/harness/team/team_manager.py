@@ -2506,6 +2506,8 @@ class TeamManager:
         if spec.dispatch_mode != "scheduled":
             # Session dispatch overrides must not revive a template leader goal.
             spec.leader.goal = None
+        if enable_hitt is not None:
+            spec.enable_hitt = enable_hitt
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
         enrich_team_spec_for_swarm(
             spec,
@@ -2600,8 +2602,6 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
-        if enable_hitt is not None:
-            spec.enable_hitt = enable_hitt
         if leader_harness is not None:
             from jiuwenswarm.common.team_leader_harness import apply_leader_harness
 
@@ -2617,13 +2617,28 @@ class TeamManager:
         await prepare_team_memory(
             getattr(spec, "build_context", None), seed=getattr(spec, "build_context_seed", None),
         )
-        if self.get_smart_permission_session(session_id) is not None:
-            from jiuwenswarm.agents.swarm.assembly import require_native_smart_team
+        permission_state = self.get_smart_permission_session(session_id)
+        if permission_state is not None:
+            from jiuwenswarm.agents.swarm.assembly import supports_native_smart_team
 
-            require_native_smart_team(spec)
-            spec = spec.model_copy(update={
-                "enable_hitt": False, "enable_bridge": False, "external_cli_agents": [],
-            })
+            if not supports_native_smart_team(spec):
+                # This method runs under the adapter's startup ownership. A
+                # service reference and this request's inflight marker are not
+                # evidence that the candidate has installed member rails.
+                from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+                entry = await _runner_team_runtime_manager(GLOBAL_RUNNER).pool.get(spec.team_name)
+                if (self.get_smart_permission_session(session_id) is not permission_state
+                        or has_binding or permission_state.team_name or permission_state.members
+                        or permission_state.paused_intent is not None or permission_state.recover_checkpoints
+                        or permission_state.paused_handles or self.is_session_initialized(session_id)
+                        or self.get_team_agent(session_id) is not None or self.has_stream_task(session_id)
+                        or self.is_runtime_active(session_id) or self.is_runtime_pending(session_id)
+                        or entry is not None):
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                permission_state.close()
+                spec.build_context.extras.pop("swarm.team_smart_permission_session", None)
+                spec.metadata["team_smart_permission_fallback"] = True
         return spec
 
     @staticmethod

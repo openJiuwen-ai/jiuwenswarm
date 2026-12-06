@@ -1028,6 +1028,14 @@ def build_member_subagent_specs(
     return specs
 
 
+def with_team_smart_permission(config: dict[str, Any], spec: DeepAgentSpec) -> DeepAgentSpec:
+    """Replace only approval declarations after the final Team roster is known."""
+    rails = [rail for rail in spec.rails or () if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
+    rails.append(RailSpec(type=registry.TEAM_PERMISSION,
+                          params={**_rail_params(registry.TEAM_PERMISSION, config), "team_smart": True}))
+    return spec.model_copy(update={"rails": rails})
+
+
 def build_member_deep_agent_spec(
     config: dict[str, Any],
     mode: str,
