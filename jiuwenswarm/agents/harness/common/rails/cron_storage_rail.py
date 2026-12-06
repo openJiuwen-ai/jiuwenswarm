@@ -24,6 +24,10 @@ _EXTERNAL_TOOLS = frozenset({
     "write_text_file", "create_terminal", "apply_patch", "extract_archive",
     "write", "search_replace",
 })
+# The agent's own memory tool shares the "write_" prefix but only writes inside
+# the memory directory, so it is not a client file write. Session SysOperation
+# tools such as write_file also share it; they are classified as SysOperation first.
+_MEMORY_TOOLS = frozenset({"write_memory"})
 
 
 def _matches_tool(name: str, tools: frozenset[str]) -> bool:
@@ -72,8 +76,9 @@ class CronStorageRail(AgentRail):
         if not isinstance(inputs, ToolCallInputs):
             return
         name = str(inputs.tool_name or "").lower()
-        external = _matches_tool(name, _EXTERNAL_TOOLS)
-        if not (external or _matches_tool(name, _SYSOP_TOOLS)):
+        sysop = _matches_tool(name, _SYSOP_TOOLS)
+        external = not sysop and name not in _MEMORY_TOOLS and _matches_tool(name, _EXTERNAL_TOOLS)
+        if not (external or sysop):
             return
         if not self._is_cron_session():
             return
