@@ -718,11 +718,67 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     return agent, url
 
 
+def _bundled_local_access(host: dict[str, Any]) -> dict[str, Any] | None:
+    """Describe the Local configuration without starting the service."""
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        local_memory_install_id,
+        supports_local_memory,
+    )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        merge_memory_plugin_config,
+        plugin_uses_local_memory,
+    )
+
+    package, overrides = _bundled_memory_plugin_settings(host)
+    settings = merge_memory_plugin_config(host, package, overrides)
+    if not plugin_uses_local_memory(settings):
+        return None
+    return {
+        "mode": "local",
+        "configured": bool(local_memory_install_id(settings)),
+        "supported": supports_local_memory(),
+    }
+
+
+def bundled_memory_uses_local(host: dict[str, Any]) -> bool:
+    """Check the same connection settings that the bundled plugin resolves."""
+    return _bundled_local_access(host) is not None
+
+
+def bundled_memory_available(host: dict[str, Any]) -> bool:
+    """Check whether to mount memory without starting the Local service."""
+    local = _bundled_local_access(host)
+    if local is not None:
+        return local["configured"] and local["supported"]
+    return managed_memory_http.status()["running"]
+
+
+def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
+    """Explain why the bundled memory plugin will not mount on this turn."""
+    local = _bundled_local_access(host)
+    if local is None:
+        return "the built-in memory HTTP service is not running"
+    if not local["configured"]:
+        return (
+            "memory.builtin.jiuwen.install_id is not configured; "
+            "run jiuwen-memory connect jiuwenswarm"
+        )
+    return "the installed jiuwenmemory package does not support Swarm Local memory"
+
+
 def start_bundled_memory_http() -> None:
-    """Start the personal edition listener with host-side model configuration."""
+    """Start the personal edition listener for legacy connections."""
     if not is_enterprise():
-        managed_memory_http.start(*bundled_memory_http_config())
+        host, options = bundled_memory_http_config()
+        if not bundled_memory_uses_local(host):
+            managed_memory_http.start(host, options)
 
 
 def public_memory_plugin_settings() -> dict[str, Any]:
+    try:
+        local = _bundled_local_access(get_config())
+        if local is not None:
+            return local
+    except ValueError:
+        logger.debug("Cannot resolve memory plugin settings for the status card")
     return {"mode": "http", "managed_http": managed_memory_http.status()}

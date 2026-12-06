@@ -84,8 +84,9 @@ class MemoryPortalService:
             self._configuration = configuration
 
     def _uses_managed_http(self, config: dict[str, Any]) -> bool:
-        return self._managed_open is not None and not (
-            get_jiuwen_builtin_mode(config) == "http" and get_jiuwen_builtin_config(config).get("base_url")
+        mode = get_jiuwen_builtin_mode(config)
+        return self._managed_open is not None and mode != "local" and not (
+            mode == "http" and get_jiuwen_builtin_config(config).get("base_url")
         )
 
     async def close(self) -> None:

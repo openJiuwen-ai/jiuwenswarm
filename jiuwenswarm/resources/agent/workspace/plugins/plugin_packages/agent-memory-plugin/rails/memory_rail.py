@@ -175,7 +175,10 @@ class MemoryRailFactory(DeepAgentRail):
     @classmethod
     def prepare_plugin_context(cls, runtime: Any) -> dict[str, Any]:
         runtime.require("memory_context")
-        if set(runtime.options) - {"mode", "base_url", "api_key", "identity_org", "identity_user", "sdk"}:
+        if set(runtime.options) - {
+            "mode", "base_url", "api_key", "identity_org", "identity_user", "sdk",
+            "connection", "install_id", "project",
+        }:
             raise ValueError("Unknown Agent Memory plugin options")
         options = resolve_memory_plugin_options(runtime.host_config, runtime.package_config, runtime.options)
         import_module("jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider")
