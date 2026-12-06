@@ -11,6 +11,7 @@ import logging
 import os
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict
 from enum import Enum
 from typing import Any
@@ -67,7 +68,9 @@ class WorkerDispatcher:
     def __init__(self, bridge: WorkerGatewayBridge, beat: LoopBeat | None = None) -> None:
         self._bridge = bridge
         self._beat = beat
-        self._lock = asyncio.Lock()
+        # The bridge orders session publications and IPC serializes frame writes.
+        # A global guard would spread one session's replay/ACK wait to every send.
+        self._lock = nullcontext()
         self._runtime: Any = None
         self._ready = False
         self._attached = False
