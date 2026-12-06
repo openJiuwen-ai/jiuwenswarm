@@ -1,3 +1,4 @@
+# pylint: disable=protected-access
 """Warm pool matching, numeric run-as ids, and the launcher park protocol."""
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from jiuwenbox.server.runtime.warm_pool import (
     warm_pool_compatible,
     warm_pool_mismatches,
     warm_pool_size,
+    warm_pool_workers,
 )
 from jiuwenbox.supervisor.bwrap import BwrapConfig
 from jiuwenbox.supervisor.landlock_launcher import WARM_COMMIT_FD_ENV, WARM_PARKED_MARKER
@@ -222,6 +224,22 @@ def test_warm_pool_size_defaults_to_eight(monkeypatch):
     assert warm_pool_size() == 8
     monkeypatch.setenv("JIUWENBOX_WARM_POOL", "0")
     assert warm_pool_size() == 0
+
+
+def test_warm_pool_matches_helpers_to_workers(monkeypatch):
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_WORKERS", "3")
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 2)
+    assert len(pool._threads) == 3
+    assert len(pool._helper._helpers) == 3
+
+
+def test_warm_pool_workers_default_to_four(monkeypatch):
+    monkeypatch.delenv("JIUWENBOX_WARM_POOL_WORKERS", raising=False)
+    assert warm_pool_workers() == 4
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_WORKERS", "0")
+    assert warm_pool_workers() == 1
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_WORKERS", "nope")
+    assert warm_pool_workers() == 4
 
 
 def test_launcher_parks_until_commit(tmp_path):
