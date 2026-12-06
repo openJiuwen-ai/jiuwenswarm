@@ -175,6 +175,10 @@ No JSON-RPC endpoint or persistent stdio service is involved.
 
 ## Tests
 
+See also the runnable host-gated component reference (deny-by-default permissions,
+`output_schema`, deterministic `host_tools` callback, and fail-closed host invariant checks)
+in [`sdks/python/examples/host_gated_component.py`](python/examples/host_gated_component.py).
+
 ```sh
 python -m pytest -o addopts='' sdks/python/tests tests/unit_tests/process_cli/test_query.py
 cd sdks/typescript
