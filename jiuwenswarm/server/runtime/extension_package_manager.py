@@ -352,6 +352,48 @@ def _i18n(value: Any, fallback: str = "") -> dict[str, str]:
     return {"zh": fallback, "en": fallback}
 
 
+def _instruction_as_persona_text(instruction: Any) -> str:
+    """Card ``persona`` stays a plain string; pick zh/cn then en from a map."""
+    if isinstance(instruction, str):
+        return instruction
+    if isinstance(instruction, dict):
+        for key in ("zh", "cn", "en"):
+            value = instruction.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        for value in instruction.values():
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+_AGENT_RULE_LANG_SLOTS = frozenset({"zh", "en", "cn"})
+
+
+def _is_agent_rule_markdown(path: Path) -> bool:
+    """``AGENT.md`` or ``AGENT.{zh|en}.md`` (legacy ``AGENT.cn.md``) at a member root."""
+    if path.name == "AGENT.md":
+        return path.is_file()
+    if path.suffix.lower() != ".md":
+        return False
+    stem = path.stem
+    if not stem.startswith("AGENT."):
+        return False
+    return stem[len("AGENT.") :] in _AGENT_RULE_LANG_SLOTS and path.is_file()
+
+
+def _agent_rule_markdown_paths(pkg_dir: Path) -> list[Path]:
+    """Leader/member rule files recognized by the bilingual AgentGroup contract."""
+    try:
+        entries = list(pkg_dir.iterdir())
+    except OSError:
+        return []
+    return sorted(
+        (path for path in entries if _is_agent_rule_markdown(path)),
+        key=lambda path: path.name,
+    )
+
+
 def _manifest_display_description(manifest: dict[str, Any]) -> dict[str, str]:
     """UI short copy: ``display_description`` with ``description`` fallback (agent_template)."""
     description = manifest.get("description")
@@ -885,7 +927,7 @@ async def _agent_template_team_compatibility(pkg_dir: Path) -> dict[str, bool]:
         return {"leader": False, "member": False}
     return {
         "leader": True,
-        "member": not await aiofiles.os.path.isfile(pkg_dir / "AGENT.md"),
+        "member": not bool(_agent_rule_markdown_paths(pkg_dir)),
     }
 
 
@@ -2962,7 +3004,7 @@ def _build_agent_group_card(
                 "updatedAt": updated_at,
                 "details": _read_readme_details(package_dir)
                 or str(manifest.get("description") or ""),
-                "persona": instruction if isinstance(instruction, str) else "",
+                "persona": _instruction_as_persona_text(instruction),
                 "leaderId": "leader",
                 "quickInputs": quick_inputs if isinstance(quick_inputs, list) else [],
             }
@@ -4379,7 +4421,7 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
             f"{role} agent_template is not Team-compatible: {package_id}",
             "AGENT_GROUP_MEMBER_INCOMPATIBLE",
         ) from exc
-    if role == "member" and (package_dir / "AGENT.md").exists():
+    if role == "member" and _agent_rule_markdown_paths(package_dir):
         raise AgentGroupPackageError(
             f"member agent_template contains unsupported AGENT.md: {package_id}",
             "AGENT_GROUP_MEMBER_AGENT_MD",
@@ -4445,9 +4487,12 @@ def create_agent_group(params: dict) -> dict:
             "你是专家团 Leader。负责理解目标、拆解任务、协调成员、核验结论，"
             "并向用户提交完整的综合结果。\n"
         )
-        leader_rules_path = agents_dir / "leader" / "AGENT.md"
-        if not leader_rules_path.exists():
-            leader_rules_path.write_text(leader_rules, encoding="utf-8")
+        leader_dir = agents_dir / "leader"
+        # Keep AGENT.md as the empty-template default so current loaders still
+        # accept created groups; skip when any AGENT*.md already came from the
+        # leader template (including AGENT.zh.md / AGENT.en.md).
+        if not _agent_rule_markdown_paths(leader_dir):
+            (leader_dir / "AGENT.md").write_text(leader_rules, encoding="utf-8")
         if skill_names:
             (stage / "skills").mkdir()
             for skill_name in skill_names:
