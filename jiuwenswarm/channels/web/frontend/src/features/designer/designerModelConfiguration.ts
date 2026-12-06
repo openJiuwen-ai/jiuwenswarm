@@ -6,11 +6,76 @@ export type DesignGenerationSlot = (typeof DESIGN_GENERATION_SLOTS)[number];
 export type DesignGenerationSelection = Record<DesignGenerationSlot, string | null>;
 
 // Protocols whose native payload Design can call, including reference images.
-// Keep this aligned with generation_selection.DESIGN_GENERATION_PROTOCOLS.
-const DESIGN_GENERATION_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
+// Keep this aligned with gen_toolkits.NATIVE_BACKENDS.
+const DESIGN_NATIVE_PROTOCOLS = new Set(['minimax', 'modelark', 'dashscope', 'vllm-omni']);
+// Mirrors gen_toolkits.py's _MINIMAX_HOST / _MODELARK_HOST / _DASHSCOPE_HOST /
+// _OPENROUTER_HOST exactly - a saved protocol label is free text (no enum
+// constraint in multimodal_models.py), so a row can have a missing or
+// mismatched protocol (e.g. "openai") while its api_base is still a real
+// vendor host; the backend falls back to host detection in that case, and
+// the picker must too or it disagrees with what a call actually supports.
+const MINIMAX_HOST = /(^|\.)minimax(i)?\.(io|com)$/i;
+const MODELARK_HOST = /^ark\.[\w-]+\.(bytepluses\.com|volces\.com)$/i;
+const DASHSCOPE_HOST = /^dashscope(-intl)?\.aliyuncs\.com$/i;
+const OPENROUTER_HOST = /(^|\.)openrouter\.ai$/i;
 
-export function designGenerationProtocolSupported(protocol: string | null | undefined): boolean {
-  return DESIGN_GENERATION_PROTOCOLS.has(String(protocol ?? '').trim().toLowerCase());
+/** Mirrors gen_toolkits.py's _host_of: scheme is optional, unlike a plain URL parse. */
+function hostOf(apiBase: string): string {
+  return apiBase.trim().replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].toLowerCase();
+}
+
+/**
+ * The vendor-native backend for a saved protocol and API URL, or null.
+ * Null means the OpenRouter-style path. A known protocol wins; otherwise the
+ * API host can still identify MiniMax, ModelArk or DashScope.
+ * Keep aligned with gen_toolkits.backend_from_protocol.
+ */
+function nativeBackendFromProtocol(protocol: string, apiBase: string): string | null {
+  if (DESIGN_NATIVE_PROTOCOLS.has(protocol)) return protocol;
+  const host = hostOf(apiBase);
+  if (MINIMAX_HOST.test(host)) return 'minimax';
+  if (MODELARK_HOST.test(host)) return 'modelark';
+  if (DASHSCOPE_HOST.test(host)) return 'dashscope';
+  return null;
+}
+
+/**
+ * True for a connection routed through OpenRouter: saved as ``openrouter``,
+ * or its API URL is an openrouter.ai host. A catalogue row driven through
+ * OpenRouter keeps the underlying vendor's own protocol label for display
+ * (e.g. ``google``, ``bytedance``), so that label alone would not be in
+ * ``DESIGN_NATIVE_PROTOCOLS`` - the host is what actually identifies it.
+ * Keep aligned with gen_toolkits.is_openrouter.
+ */
+function isOpenRouterConnection(protocol: string, apiBase: string): boolean {
+  if (protocol === 'openrouter') return true;
+  return OPENROUTER_HOST.test(hostOf(apiBase));
+}
+
+/**
+ * The backend a generation call would actually use for this connection, or
+ * null when none applies. Keep aligned with gen_toolkits.effective_backend.
+ */
+function effectiveBackend(protocol: string, apiBase: string): string | null {
+  const backend = nativeBackendFromProtocol(protocol, apiBase);
+  if (backend === null && apiBase && isOpenRouterConnection(protocol, apiBase)) return 'openrouter';
+  return backend;
+}
+
+/**
+ * True when Design can call this generation connection: a vendor-native
+ * protocol/host, or an OpenRouter-routed one (Design's own generation call
+ * drives OpenRouter natively, reference images included - see
+ * ``media_generation.py``'s module docstring). Keep aligned with
+ * gen_toolkits.effective_backend / design_generation_selection.py.
+ */
+export function designGenerationProtocolSupported(
+  protocol: string | null | undefined,
+  apiBase: string | null | undefined = '',
+): boolean {
+  const normalizedProtocol = String(protocol ?? '').trim().toLowerCase();
+  const normalizedApiBase = String(apiBase ?? '').trim();
+  return effectiveBackend(normalizedProtocol, normalizedApiBase) !== null;
 }
 
 /** Every multimodal model that can generate this modality, in catalogue order. */
@@ -26,7 +91,9 @@ export function supportedModelsForSlot(
   models: readonly PublicMultimodalModel[],
   slot: DesignGenerationSlot,
 ): PublicMultimodalModel[] {
-  return modelsForSlot(models, slot).filter((model) => designGenerationProtocolSupported(model.protocol));
+  return modelsForSlot(models, slot).filter(
+    (model) => designGenerationProtocolSupported(model.protocol, model.api_base),
+  );
 }
 
 /**
