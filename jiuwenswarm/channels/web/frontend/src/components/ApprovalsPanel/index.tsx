@@ -22,8 +22,8 @@ import {
 } from '../../features/workspace/workspaceApi';
 import {
   QUOTA_UNITS,
-  amountUnitFromBytes,
   bytesFromAmountUnit,
+  exactQuotaInputFromBytes,
   formatQuotaBytes,
   sanitizeQuotaAmountInput,
   type QuotaUnit,
@@ -359,7 +359,7 @@ export function ApprovalsPanel() {
     const requested = Number(item.apply_data?.requested_limit_bytes);
     const snapshotCurrent = Number(item.apply_data?.current_limit_bytes);
     setResubmitItem(item);
-    const next = amountUnitFromBytes(Number.isFinite(requested) ? requested : 0);
+    const next = exactQuotaInputFromBytes(requested);
     setResubmitAmount(next.amount);
     setResubmitUnit(next.unit);
     setResubmitReason(item.reason || '');
