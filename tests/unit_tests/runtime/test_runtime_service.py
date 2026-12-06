@@ -2718,6 +2718,61 @@ async def test_stale_ask_user_answer_resumes_via_normal_chat_round(streaming: bo
 
 
 @pytest.mark.asyncio
+async def test_session_input_waits_for_agent_late_registration_race() -> None:
+    """竞态回归：轮次快照已登记（进入补充输入分支）但 agent 适配器晚 2 拍注册
+    （session_assembler 冷启动窗口）——补充输入必须等待其上线并正常投递，
+    不得按「session has no active agent」误杀。"""
+
+    class _LateRegisterManager(FakeAgentManager):
+        def __init__(self, agent):
+            super().__init__()
+            self.agent = agent
+            self._pending = 2
+
+        def get_agent_for_session_nowait(self, channel_id: str, session_id: str):
+            if self._pending > 0:
+                self._pending -= 1
+                return None
+            return self.agent
+
+    class _SupplementAgent:
+        async def deliver_session_input(self, request):
+            yield AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                payload={"event_type": "chat.final", "content": "steered"},
+            )
+
+    manager = _LateRegisterManager(_SupplementAgent())
+    runtime = AgentRuntime(
+        agent_manager=manager,
+        initializer=AsyncMock(),
+        plan_controller=FakePlanController(),
+    )
+
+    async def _fake_manager(_request):
+        return manager
+
+    runtime._get_request_manager = _fake_manager
+    request = AgentRequest(
+        request_id="race-supplement-request",
+        channel_id="web",
+        session_id="race-supplement-session",
+        req_method=ReqMethod.CHAT_SEND,
+        params={"query": "补充输入", "mode": "agent", "work_mode": "work",
+                "input_mode": "steer"},
+        is_stream=True,
+    )
+    try:
+        events = [
+            ev async for ev in runtime._stream_session_input_started(request, "web")
+        ]
+        assert [ev.event_type for ev in events][-1] == "chat.final"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_stale_permission_answer_still_requires_active_execution(streaming: bool) -> None:
     class InteractionManager(FakeAgentManager):
