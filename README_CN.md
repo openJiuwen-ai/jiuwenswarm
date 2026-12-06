@@ -170,10 +170,12 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 
 ```bash
 # 非交互式一次性 JSON 执行（运行结束自动释放 Runtime 并退出）
-jiuwenswarm-process --run-json request.json
+jiuwenswarm-process --run-json - <<'EOF'
+{"schema_version": "0.1", "type": "run", "input": "Explain the purpose of this project without changing files."}
+EOF
 ```
 
-支持单次运行的 `permissions.tools`（`allow` / `ask` / `deny`）、`output_schema` 结构化输出校验、`max_turns`、`max_budget_usd` 以及 `--session` 续接。详见 [进程式 CLI 机器协议](docs/en/Process_CLI_Machine.md)、[模型连接参数](docs/en/Process_CLI_Model.md) 与 [Process SDK 说明](sdks/README.md)。
+支持单次运行的 `permissions.tools`（`allow` / `ask` / `deny`）、`output_schema` 结构化输出校验、`max_turns`、`max_budget_usd` 以及通过请求文档中的 `session_id` 续接会话（`--session` 仅用于非 `--run-json` 的直接提示词调用）。详见 [进程式 CLI 机器协议](docs/en/Process_CLI_Machine.md)、[模型连接参数](docs/zh/Process_CLI_Model.md) 与 [Process SDK 说明](sdks/README.md)。
 
 ## 文档导航
 

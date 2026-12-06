@@ -155,10 +155,12 @@ For cron jobs, CI pipelines, or embedding JiuwenSwarm as a component inside anot
 
 ```bash
 # Non-interactive one-shot JSON execution (exits when complete)
-jiuwenswarm-process --run-json request.json
+jiuwenswarm-process --run-json - <<'EOF'
+{"schema_version": "0.1", "type": "run", "input": "Explain the purpose of this project without changing files."}
+EOF
 ```
 
-It supports per-invocation `permissions.tools` (`allow` / `ask` / `deny`), `output_schema` JSON validation, `max_turns`, `max_budget_usd`, and persistent session resume (`session_id`). See [One-shot Process CLI](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Machine.md), [Model Connection Flags](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Model.md), and [Process SDKs](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/sdks/README.md).
+It supports per-invocation `permissions.tools` (`allow` / `ask` / `deny`), `output_schema` JSON validation, `max_turns`, `max_budget_usd`, and session resume via the request document's `session_id` (use `--session` only with direct prompt invocations, not `--run-json`). See [One-shot Process CLI](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Machine.md), [Model Connection Flags](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/docs/en/Process_CLI_Model.md), and [Process SDKs](https://gitcode.com/openJiuwen/jiuwenswarm/blob/develop/sdks/README.md).
 
 ## Channels
 

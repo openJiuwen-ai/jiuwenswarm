@@ -294,12 +294,16 @@ In the left sidebar of the Web UI, find "Chat" and enter your question to start:
 For scripts, scheduled jobs, or embedding JiuwenSwarm inside a host application without running Gateway or AgentServer, invoke `jiuwenswarm-process` directly. Each invocation owns a single in-process Runtime lifecycle and exits when the task finishes:
 
 ```bash
-# Non-interactive one-shot execution via JSON file or stdin
+# Non-interactive one-shot execution via stdin (only schema_version, type, and input are required)
+jiuwenswarm-process --run-json - <<'EOF'
+{"schema_version": "0.1", "type": "run", "input": "Explain the purpose of this project without changing files."}
+EOF
+
+# Or pass a JSON request file
 jiuwenswarm-process --run-json request.json
-jiuwenswarm-process --run-json - < request.json
 ```
 
-Unlike `jiuwenswarm chat` (which connects to a running Gateway), `jiuwenswarm-process` does not require `jiuwenswarm-start` and supports per-run `permissions.tools` (`allow` / `ask` / `deny`), `output_schema` structured JSON validation, `max_turns`, `max_budget_usd`, and `--session` resume.
+Unlike `jiuwenswarm chat` (which connects to a running Gateway), `jiuwenswarm-process` does not require `jiuwenswarm-start` and supports per-run `permissions.tools` (`allow` / `ask` / `deny`), `output_schema` structured JSON validation, `max_turns`, `max_budget_usd`, and session resume via the request document's `session_id` (use `--session` only with direct prompt invocations, not `--run-json`).
 
 - Machine JSON/JSONL contract: [One-shot Process CLI](Process_CLI_Machine.md)
 - CLI model flags: [Model Connection Flags](Process_CLI_Model.md)
