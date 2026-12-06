@@ -31,7 +31,7 @@ from openjiuwen.core.extension import (
 from openjiuwen.core.extension.data import JsonState, JsonStore, StateDependencies
 from openjiuwen.core.extension.data.files import run_file_operation
 from openjiuwen.core.extension.errors import OperationError, operation_error
-from openjiuwen.core.extension.manifest import has_manifest, load_manifest
+from openjiuwen.core.extension.manifest import PackageDependency, has_manifest, load_manifest
 from openjiuwen.core.extension.management import (
     PACKAGE_QUERY_EVENT,
     QueryRequest,
