@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -103,6 +104,118 @@ def test_candidate_question_uses_beginner_friendly_skill_package_copy() -> None:
             "description": "保留这条推荐，本次不创建技能包。",
         },
     ]
+
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _english_candidate() -> core_symphony.CombinationCandidate:
+    return core_symphony.CombinationCandidate(
+        recipe_id="recipe-en",
+        version=1,
+        name="Report Pack",
+        applicability="Weekly reports",
+        structure=(("search", "writer", "can_feed"),),
+        execution_count=2,
+        success_count=2,
+        success_rate=1.0,
+    )
+
+
+def _card_texts(payload: dict) -> list[str]:
+    question = payload["questions"][0]
+    texts = [question["header"], question["question"]]
+    for option in question["options"]:
+        texts.extend((option["label"], option["description"]))
+    return texts
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_candidate_question_is_english_for_non_chinese_users(language) -> None:
+    payload = _candidate_question(_english_candidate(), request_id="candidate-request", language=language)
+
+    question = payload["questions"][0]
+    assert question["header"] == "Reusable skill pack found"
+    assert "**Skill pack name**\nReport Pack" in question["question"]
+    assert "**When to use**\nWeekly reports" in question["question"]
+    assert "**Included skills and execution order**\n`search` → `writer`" in question["question"]
+    assert [item["label"] for item in question["options"]] == ["Create skill pack", "Not now"]
+    assert [item["value"] for item in question["options"]] == ["install", "defer"]
+    assert not any(_CJK.search(text) for text in _card_texts(payload))
+
+
+def test_candidate_question_chinese_fallback_copy_is_unchanged() -> None:
+    candidate = core_symphony.CombinationCandidate(
+        recipe_id="recipe-1", version=1, name="", applicability="", structure=(),
+        execution_count=1, success_count=1, success_rate=1.0,
+    )
+
+    payload = _candidate_question(candidate, request_id="candidate-request", language="cn")
+
+    assert payload["questions"][0]["question"] == (
+        "系统发现这套能力组合在类似任务中表现稳定，可以保存为技能包，以后遇到类似任务时直接使用。\n"
+        "\n**技能包名称**\n组合技能包\n"
+        "\n**适用场景**\n适合需要多个技能配合完成的类似任务。\n"
+        "\n**包含的技能及执行顺序**\n根据任务需要组合使用"
+    )
+    assert payload["questions"][0]["header"] == "发现可复用的技能包"
+
+
+def test_candidate_question_follows_preferred_language_by_default(monkeypatch) -> None:
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.resolve_preferred_language", lambda: "en")
+
+    payload = _candidate_question(_english_candidate(), request_id="candidate-request")
+
+    assert payload["questions"][0]["header"] == "Reusable skill pack found"
+
+
+async def _push_reviewed_offer(monkeypatch, language: str) -> dict:
+    monkeypatch.setattr("jiuwenswarm.runtime.symphony.service.resolve_preferred_language", lambda: language)
+    service = SwarmSymphonyService()
+    pushes: list[dict] = []
+
+    async def push(message: dict) -> bool:
+        pushes.append(message)
+        return True
+
+    previous = install_runtime_push_handler(push)
+    try:
+        await service._notify_candidate(
+            _english_candidate(), session_id="s1", channel_id="web",
+            request_id_override="symphony_experience_tool_x",
+            preview={"name": "Report Pack", "execution_process": "Run search, then writer."},
+        )
+    finally:
+        restore_runtime_push_handler(push, previous)
+    assert len(pushes) == 1
+    return pushes[0]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_reviewed_offer_sections_are_english_for_english_users(monkeypatch) -> None:
+    payload = await _push_reviewed_offer(monkeypatch, "en")
+
+    question = payload["questions"][0]["question"]
+    assert question.endswith(
+        "\n\n**Review result**\nPassed local review; all members are available ordinary skills."
+        "\n\n**Risks and permissions**\nInstalling only saves the combination description; each member's "
+        "permission and side-effect confirmations still apply when it is used."
+        "\n\n**Execution process**\nRun search, then writer."
+    )
+    assert not any(_CJK.search(text) for text in _card_texts(payload))
+    assert payload["skillpack_candidate"]["name"] == "Report Pack"
+
+
+@pytest.mark.asyncio
+async def test_reviewed_offer_sections_keep_chinese_copy(monkeypatch) -> None:
+    payload = await _push_reviewed_offer(monkeypatch, "zh")
+
+    assert payload["questions"][0]["question"].endswith(
+        "\n\n**检查结果**\n已通过本地评审，成员均为可用的普通 Skill。"
+        "\n\n**风险与权限**\n安装只保存组合说明；使用时仍需遵守每个成员的权限和副作用确认。"
+        "\n\n**执行说明**\nRun search, then writer."
+    )
+    assert [item["label"] for item in payload["questions"][0]["options"]] == ["创建技能包", "暂不创建"]
 
 
 def _enable_evolution_config(monkeypatch, tmp_path: Path):

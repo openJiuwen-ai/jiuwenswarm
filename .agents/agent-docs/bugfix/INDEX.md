@@ -632,6 +632,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_2100_turn-language-follows-query](jiuwenswarm/enterprise/config/B_20261201_2100_turn-language-follows-query.md) | B | 会话语言跟随请求 query，界面语言只控制界面 | whds5279 | 无独立 D：无独立 D；修复既有「UI 语言 / 会话语言」双轨契约的分叉，沿用既有 preferred_language 请求 memo 契约与 UserTurn 信封契约，不新增设计方案。 |
+| [B_20261204_0001_skillpack-offer-card-i18n](jiuwenswarm/runtime/B_20261204_0001_skillpack-offer-card-i18n.md) | B | 修复技能包推荐确认卡片文案未国际化 | yuanyujie1993 | 无独立 D：按根 AGENTS.md 国际化约定把既有确认卡片文案接入 AgentServer i18n 词表，中文文案逐字不变，协议字段不变。 |
 
 <a id="module-jiuwenswarm-debug_launcher-py"></a>
 
@@ -838,6 +839,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261202_1147_skillpack-candidate-storage](jiuwenswarm/runtime/B_20261202_1147_skillpack-candidate-storage.md) | B | 修复个人版 SkillPack 候选重复落盘 | lin-xiaoyu | 无独立 D：本次根据已确认的 SkillPack 修复计划调整宿主侧候选存储与确认回放。 |
 | [B_20261203_2355_symphony-snapshot-off-loop](jiuwenswarm/runtime/B_20261203_2355_symphony-snapshot-off-loop.md) | B | 修复 SkillPack 证据快照在事件循环上哈希成员技能 | yuanyujie1993 | 无独立 D：对既有 SkillPack 经验沉淀流程的小范围修复，仅把只读的成员哈希移出事件循环，不改变契约。 |
+| [B_20261204_0001_skillpack-offer-card-i18n](jiuwenswarm/runtime/B_20261204_0001_skillpack-offer-card-i18n.md) | B | 修复技能包推荐确认卡片文案未国际化 | yuanyujie1993 | 无独立 D：按根 AGENTS.md 国际化约定把既有确认卡片文案接入 AgentServer i18n 词表，中文文案逐字不变，协议字段不变。 |
 
 <a id="module-jiuwenswarm-server"></a>
 
