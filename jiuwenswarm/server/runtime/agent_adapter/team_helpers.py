@@ -75,8 +75,10 @@ from jiuwenswarm.agents.harness.team.handlers.workflow_monitor_handler import Wo
 from jiuwenswarm.agents.harness.team.handlers.workflow_state import WorkflowRunState
 from jiuwenswarm.server.runtime.session.session_metadata import (
     build_server_push_message,
+    get_session_equipment,
     get_session_metadata,
     increment_session_round_count,
+    save_session_equipment,
     update_session_metadata,
 )
 from jiuwenswarm.server.runtime.session.session_history import (
@@ -3824,6 +3826,24 @@ def _team_spec_monitor_roots(team_spec: Any, session_id: str | None = None) -> l
     return roots
 
 
+def _persist_team_mcp_selection(session_id: str, names: list[str]) -> None:
+    """Update the MCP selection used by later turns and Cron tools."""
+    try:
+        equipment = get_session_equipment(session_id, cache_bust=True)
+        save_session_equipment(
+            session_id,
+            agent_template_name=equipment.get("agent_template_name"),
+            plugin_names=equipment.get("plugin_names"),
+            mcp=names,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[TeamHelpers] failed to persist team MCP selection: session_id=%s error_type=%s",
+            session_id,
+            type(exc).__name__,
+        )
+
+
 def _persist_team_file_monitor_roots(session_id: str, team_spec: Any) -> None:
     roots = _team_spec_monitor_roots(team_spec, session_id=session_id)
     if not roots:
@@ -5345,6 +5365,10 @@ async def _process_team_message_stream(
             if team_group_identity is not None:
                 metadata_kwargs["team_group_identity"] = team_group_identity
             update_session_metadata(**metadata_kwargs)
+        if not private_group_heartbeat and not npc_team and isinstance(params_obj, dict):
+            selected_mcps = params_obj.get("mcp")
+            if isinstance(selected_mcps, list):
+                await asyncio.to_thread(_persist_team_mcp_selection, session_id, selected_mcps)
         _persist_team_file_monitor_roots(session_id, team_spec)
         # Drop unreachable MCPs before the team runtime starts so one bad MCP
         # can't cancel the whole stream via openjiuwen's fail-fast raise.
