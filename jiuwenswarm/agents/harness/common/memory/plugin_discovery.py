@@ -2,7 +2,8 @@
 
 """Generic loader for user-installed memory plugins.
 
-Discovers providers under ``~/.jiuwenswarm/plugins/memory/<name>/``; each
+Discovers providers under ``<data root>/plugins/memory/<name>/`` (data root =
+``JIUWENSWARM_DATA_DIR``, else ``<JIUWENSWARM_HOME or ~>/.jiuwenswarm``); each
 plugin directory must expose a single-file ``plugin.py`` (sibling imports need
 the plugin dir on sys.path, injected by the entry itself) with a
 ``build_provider(config) -> provider | None`` factory; failures -> warning + None.
@@ -14,10 +15,28 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from jiuwenswarm.common.utils import get_user_workspace_dir
+
 logger = logging.getLogger(__name__)
 
-PLUGIN_ROOT = Path.home() / ".jiuwenswarm" / "plugins" / "memory"
 ENTRY_MODULE, ENTRY_FACTORY = "plugin", "build_provider"
+
+
+def get_plugin_root() -> Path:
+    """Return the memory plugin discovery directory under the data root.
+
+    Locally installed plugin code is system data, so it stays in the data root
+    (not ``profile/``). Resolved per call so ``JIUWENSWARM_DATA_DIR`` /
+    ``JIUWENSWARM_HOME`` are honoured instead of being frozen at import time.
+    """
+    return get_user_workspace_dir() / "plugins" / "memory"
+
+
+def __getattr__(name: str) -> Path:
+    # Backward compatibility: ``PLUGIN_ROOT`` used to be an import-time constant.
+    if name == "PLUGIN_ROOT":
+        return get_plugin_root()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def load_memory_plugin(name: str, config: Optional[Dict[str, Any]] = None,
@@ -52,7 +71,7 @@ def load_memory_plugin(name: str, config: Optional[Dict[str, Any]] = None,
     if allowed_plugins is not None and name not in allowed_plugins:
         logger.warning("[PluginDiscovery] plugin '%s' rejected by allowed_plugins", name)
         return None
-    root = Path(plugin_root) if plugin_root is not None else PLUGIN_ROOT
+    root = Path(plugin_root) if plugin_root is not None else get_plugin_root()
     entry_file = root / name / f"{ENTRY_MODULE}.py"
     if not entry_file.is_file():
         logger.warning("[PluginDiscovery] plugin '%s' entry not found: %s", name, entry_file)
