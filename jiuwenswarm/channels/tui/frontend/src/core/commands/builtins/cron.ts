@@ -1,4 +1,4 @@
-import { addError, addInfo, parseArgs } from "../helpers.js";
+import { addError, addInfo, parseArgs, parseKeyValueArgs } from "../helpers.js";
 import { CommandKind, type SlashCommand, type CommandContext } from "../types.js";
 
 interface CronJobPayload {
@@ -485,22 +485,9 @@ async function _handleShow(ctx: CommandContext, parts: string[]): Promise<void> 
 
 async function _handleAdd(ctx: CommandContext, raw: string): Promise<void> {
   const addPart = raw.replace(/^add\s+/, "");
-  const kvPairs: Record<string, string> = {};
-
-  // Handle quoted values like description="..." and cron_expr="0 9 * * *"
-  // Also capture empty quoted values like description="" (key="" means empty string)
-  const quotedRegex = /(\w+)="([^"]*)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = quotedRegex.exec(addPart)) !== null) {
-    kvPairs[m[1]] = m[2];
-  }
-  // Handle unquoted key=value pairs (skip ones already captured by quoted regex)
-  const unquotedRegex = /(\w+)=(\S+)/g;
-  while ((m = unquotedRegex.exec(addPart)) !== null) {
-    if (!(m[1] in kvPairs)) {
-      kvPairs[m[1]] = m[2];
-    }
-  }
+  // Only top-level key=value pairs are arguments; text inside quotes belongs
+  // to the value, so description="Check status=done" stays a single field.
+  const kvPairs = parseKeyValueArgs(addPart);
 
   // ── key validity check ──
   const keyError = validateKeys(Object.keys(kvPairs), ADD_ALLOWED_KEYS, ADD_RESTRICTED_KEYS);
@@ -662,21 +649,7 @@ async function _handleUpdate(ctx: CommandContext, raw: string, parts: string[]):
     return;
   }
 
-  const patch: Record<string, unknown> = {};
-
-  // Handle quoted values like description="..." (also captures empty key="")
-  const quotedRegex = /(\w+)="([^"]*)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = quotedRegex.exec(updatePart)) !== null) {
-    patch[m[1]] = m[2];
-  }
-  // Handle unquoted key=value pairs
-  const unquotedRegex = /(\w+)=(\S+)/g;
-  while ((m = unquotedRegex.exec(updatePart)) !== null) {
-    if (!(m[1] in patch)) {
-      patch[m[1]] = m[2];
-    }
-  }
+  const patch: Record<string, unknown> = parseKeyValueArgs(updatePart);
 
   if (Object.keys(patch).length === 0) {
     ctx.addItem(addError(ctx.sessionId, "没有指定要更新的字段。用法: /cron update <id> key=value ..."));
