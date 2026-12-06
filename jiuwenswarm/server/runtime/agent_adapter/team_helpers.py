@@ -6480,6 +6480,8 @@ async def _consume_stream_with_query(
                 try:
                     chunk = await anext(runner_stream)
                 except StopAsyncIteration:
+                    if smart_state is not None:
+                        smart_state.observe_stream_exhausted()
                     break
             received_chunks += 1
             if resume_pending and _is_team_recovered_chunk(chunk):

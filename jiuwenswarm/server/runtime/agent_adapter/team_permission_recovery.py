@@ -51,6 +51,7 @@ async def prepare_team_permission_recovery(
         return None
     if any(handle is None or handle.is_alive for handle in state.paused_handles):
         raise ValueError("team_permission_recovery_waiting_for_previous_member")
+    state.invalidate_pause_completion()
     await retire_abandoned_teammate_approvals(state, team_spec)
     if get_session(session_id) is not state:
         raise ValueError("team_permission_recovery_session_changed")
