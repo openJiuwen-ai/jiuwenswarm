@@ -8,12 +8,113 @@ All document paths are relative to the design asset root, overridable with --roo
 from __future__ import annotations
 
 import datetime as _dt
+from contextvars import ContextVar
+from copy import deepcopy
+from functools import wraps
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+_VALIDATION_CACHE: ContextVar[dict | None] = ContextVar("document_validation_cache", default=None)
+
+
+def cached_validation(namespace: str, key: object, compute):
+    """Reuse successful reads/derivations only inside an active preflight."""
+    cache = _VALIDATION_CACHE.get()
+    if cache is None:
+        return compute()
+    identity = (namespace, key)
+    if identity not in cache:
+        cache[identity] = compute()
+    return cache[identity]
+
+
+def validation_operation(function):
+    """Bound caches to one operation, including exceptional exits."""
+    @wraps(function)
+    def run(*args, **kwargs):
+        if _VALIDATION_CACHE.get() is not None:
+            return function(*args, **kwargs)
+        token = _VALIDATION_CACHE.set({})
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _VALIDATION_CACHE.reset(token)
+    return run
+
+
+def _path_key(path: Path) -> str:
+    # Preserve spelling/casing for path diagnostics and include cwd for relative paths.
+    return str(path.absolute())
+
+
+def resolve_path(path: Path) -> Path:
+    return cached_validation("resolve", _path_key(path), path.resolve)
+
+
+def read_text(path: Path) -> str:
+    return cached_validation("text", _path_key(path), lambda: path.read_text(encoding="utf-8"))
+
+
+def file_exists(path: Path) -> bool:
+    return cached_validation("exists", _path_key(path), path.exists)
+
+
+def is_file(path: Path) -> bool:
+    return cached_validation("is-file", _path_key(path), path.is_file)
+
+
+class UniqueKeySafeLoader(yaml.SafeLoader):
+    """Reject duplicate explicit keys while preserving aliases and merge overrides."""
+
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node):
+        # Merge expansion mutates nodes, including referenced anchors. Check each
+        # original mapping once, before inherited keys are added by SafeLoader.
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            seen = {}
+            for key_node, _ in node.value:
+                key = "<<" if key_node.tag == "tag:yaml.org,2002:merge" else self.construct_object(key_node)
+                try:
+                    duplicate = key in seen
+                    seen[key] = key_node
+                except TypeError:
+                    continue  # SafeLoader reports unsupported, unhashable keys.
+                if duplicate:
+                    raise yaml.constructor.ConstructorError(
+                        "while constructing a mapping", node.start_mark,
+                        f"duplicate YAML key {key!r}", key_node.start_mark,
+                    )
+        super().flatten_mapping(node)
+
+    def construct_yaml_timestamp(self, node):
+        try:
+            if not self.timestamp_regexp.match(node.value):
+                raise ValueError("expected an ISO date or timestamp")
+            return super().construct_yaml_timestamp(node)
+        except (ValueError, OverflowError) as exc:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a timestamp", node.start_mark,
+                f"invalid YAML timestamp {node.value!r}: {exc}", node.start_mark,
+            ) from exc
+
+
+UniqueKeySafeLoader.add_constructor("tag:yaml.org,2002:timestamp", UniqueKeySafeLoader.construct_yaml_timestamp)
+
+
+def load_yaml(text: str) -> Any:
+    """Load metadata without silently replacing an explicitly repeated field."""
+    if _VALIDATION_CACHE.get() is None:
+        return yaml.load(text, Loader=UniqueKeySafeLoader)
+    return deepcopy(cached_validation("yaml", text, lambda: yaml.load(text, Loader=UniqueKeySafeLoader)))
+
 
 # --------------------------------------------------------------------------- #
 # Schema 常量（与 plan / CONTRIBUTING.md 的 Frontmatter Schema 一一对应）
@@ -136,7 +237,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str, str | None]:
     if raw is None:
         return {}, body, "缺少 YAML frontmatter（文件需以 '---' 开头）"
     try:
-        data = yaml.safe_load(raw)
+        data = load_yaml(raw)
     except yaml.YAMLError as exc:  # noqa: BLE001 - 转成可读消息
         return {}, body, f"frontmatter YAML 解析失败：{exc}"
     if data is None:

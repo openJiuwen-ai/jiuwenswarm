@@ -5,17 +5,31 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from html.parser import HTMLParser
+import html
+import stat
+from types import MappingProxyType
+from typing import TYPE_CHECKING
+import unicodedata
+from urllib.parse import unquote, urlsplit
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
+
+sys.dont_write_bytecode = True
 
 import yaml
 
 import generate_index
 import lib_frontmatter
-from document_identity import GitIdentity, git_identity
+from document_identity import GitIdentity, git_identity, author_metadata, public_author
+
+if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
+    from markdown_it.token import Token
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|$)", re.S)
 _SECTIONS = ("designs", "features", "bugfix", "specs")
@@ -37,9 +51,9 @@ class Document:
 
 def read_document(path: Path, root: Path) -> Document:
     """Parse frontmatter while retaining the original body and header text."""
-    text = path.read_text(encoding="utf-8")
+    text = lib_frontmatter.read_text(path)
     match = _FRONTMATTER.match(text)
-    data = yaml.safe_load(match.group(1)) if match else {}
+    data = lib_frontmatter.load_yaml(match.group(1)) if match else {}
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -59,25 +73,110 @@ def list_value(value: object, path: Path, field: str) -> list[str]:
     return value
 
 
+def _author_header(doc: Document, header: str, metadata: dict) -> str:
+    """Edit actual YAML fields by source marks, preserving unrelated text."""
+    root = yaml.compose(header, Loader=yaml.BaseLoader)
+    if root is None:
+        return yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip() + "\n" + header
+    if not isinstance(root, yaml.MappingNode) or root.flow_style:
+        raise ValueError(f"{doc.path}: cannot safely edit a non-mapping or flow-root header; reconcile explicitly")
+    tokens = list(yaml.scan(header))
+    commas = [token.start_mark.index for token in tokens if isinstance(token, yaml.FlowEntryToken)]
+    edits: list[tuple[int, int, str]] = []
+    visited: set[int] = set()
+    additions = {key: value for key, value in metadata.items() if key not in doc.metadata}
+
+    def scalar_span(key, value) -> tuple[int, int]:
+        if not isinstance(value, yaml.ScalarNode) or value.start_mark.index < key.end_mark.index:
+            raise ValueError(f"{doc.path}: cannot safely edit non-scalar or aliased attribution fields; reconcile explicitly")
+        return key.start_mark.index, value.end_mark.index
+
+    def remove(mapping, index: int) -> None:
+        key, value = mapping.value[index]
+        start, end = scalar_span(key, value)
+        if not mapping.start_mark.index <= start < end <= mapping.end_mark.index:
+            raise ValueError(f"{doc.path}: cannot safely edit an aliased attribution key; reconcile explicitly")
+        if mapping.flow_style:
+            boundary = mapping.value[index + 1][0].start_mark.index if index + 1 < len(mapping.value) else mapping.end_mark.index
+            following = next((pos for pos in commas if end <= pos < boundary), None)
+            if following is not None:
+                edits.append((following, following + 1, ""))
+            elif index:
+                previous = mapping.value[index - 1][1].end_mark.index
+                preceding = next((pos for pos in reversed(commas) if previous <= pos < start), None)
+                if preceding is not None:
+                    edits.append((preceding, preceding + 1, ""))
+        else:
+            line_start = header.rfind("\n", 0, start) + 1
+            if header[line_start:start].strip():
+                raise ValueError(f"{doc.path}: cannot safely edit an explicit or compact attribution key; reconcile explicitly")
+        edits.append((start, end, ""))
+
+    def visit(node) -> None:
+        if id(node) in visited:
+            return
+        visited.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            for index, (key, value) in enumerate(node.value):
+                if isinstance(key, yaml.ScalarNode) and key.value.lower().replace("-", "_") in ("author_email", "owner_email"):
+                    remove(node, index)
+                else:
+                    visit(value)
+        elif isinstance(node, yaml.SequenceNode):
+            for value in node.value:
+                visit(value)
+
+    visit(root)
+    fields = {key.value: (index, key, value) for index, (key, value) in enumerate(root.value) if isinstance(key, yaml.ScalarNode)}
+    if "owner" in doc.metadata:
+        if "owner" not in fields:
+            raise ValueError(f"{doc.path}: cannot safely migrate inherited owner; reconcile explicitly")
+        remove(root, fields["owner"][0])
+    for key in ("author", "author_note"):
+        if key not in doc.metadata or metadata.get(key) == doc.metadata[key]:
+            continue
+        replacement = yaml.safe_dump(metadata[key], allow_unicode=True, default_flow_style=True).removesuffix("...\n").rstrip()
+        if key in fields:
+            _, key_node, value = fields[key]
+            scalar_span(key_node, value)
+            edits.append((value.start_mark.index, value.end_mark.index, replacement))
+        else:
+            # Override an inherited value without expanding its merge or anchor.
+            additions[key] = metadata[key]
+    unique = sorted(set(edits))
+    if any(left[1] > right[0] for left, right in zip(unique, unique[1:])):
+        raise ValueError(f"{doc.path}: cannot safely edit overlapping YAML fields; reconcile explicitly")
+    for start, end, replacement in reversed(unique):
+        header = header[:start] + replacement + header[end:]
+    if additions:
+        # Appending would change the value of a terminal literal/folded scalar.
+        header = yaml.safe_dump(additions, allow_unicode=True, sort_keys=False).rstrip() + "\n" + header
+    return header
+
+
 def updated_text(doc: Document, metadata: dict) -> str:
-    """Add missing fields and remove the obsolete scalar owner without rewriting prose."""
+    """Prepare a semantic-checked header edit without changing body or delimiters."""
+    try:
+        if metadata == doc.metadata:
+            return doc.text
+    except RecursionError as exc:
+        raise ValueError(f"{doc.path}: cannot safely edit cyclic YAML aliases; reconcile explicitly") from exc
     match = _FRONTMATTER.match(doc.text)
     if not match:
+        metadata = author_metadata(metadata)
         header = yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False).rstrip()
         return f"---\n{header}\n---\n\n{doc.body}"
-    header = match.group(1)
-    if "owner" in doc.metadata:
-        if isinstance(doc.metadata["owner"], (dict, list)):
-            raise ValueError(f"{doc.path}: non-scalar legacy owner needs explicit migration")
-        header = re.sub(r"^owner:.*(?:\n|$)", "", header, flags=re.M).rstrip()
-    for key in ("author", "author_email", "author_note"):
-        if key in doc.metadata and metadata.get(key) != doc.metadata[key]:
-            replacement = yaml.safe_dump({key: metadata[key]}, allow_unicode=True, sort_keys=False).rstrip()
-            header = re.sub(rf"^{key}:.*$", lambda match: replacement, header, flags=re.M)
-    additions = {key: value for key, value in metadata.items() if key not in doc.metadata}
-    if additions:
-        header += "\n" + yaml.safe_dump(additions, allow_unicode=True, sort_keys=False).rstrip()
-    return f"---\n{header}\n---\n\n{doc.body}"
+    header = _author_header(doc, match.group(1), metadata)
+    try:
+        actual = lib_frontmatter.load_yaml(header)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{doc.path}: cannot safely update YAML metadata: {exc}") from exc
+    try:
+        if actual != metadata:
+            raise ValueError(f"{doc.path}: cannot safely update YAML metadata without changing its structure; reconcile explicitly")
+    except RecursionError as exc:
+        raise ValueError(f"{doc.path}: cannot safely edit cyclic YAML aliases; reconcile explicitly") from exc
+    return doc.text[:match.start(1)] + header + doc.text[match.end(1):]
 
 
 def prepare_metadata(doc: Document, identity: GitIdentity, current: Path | None, adopt: bool) -> dict:
@@ -91,14 +190,12 @@ def prepare_metadata(doc: Document, identity: GitIdentity, current: Path | None,
             raise ValueError(f"{doc.path}: author conflicts with historical owner; reconcile explicitly before migration")
         if data.get("author") is None:
             data["author"] = legacy_author
-            data["author_email"] = None
             data["author_note"] = "由历史 owner 字段原值迁移"
     title = re.search(r"^#\s+(.+)$", doc.body, re.M)
     data.setdefault("title", title.group(1).strip() if title else doc.path.stem)
     if "author" not in data or (data["author"] is None and ((doc.path == current and not data.get("author_note")) or adopt)):
         if adopt or doc.path == current:
             data["author"] = identity.name
-            data["author_email"] = identity.email
         else:
             data["author"] = None
             data["author_note"] = "历史作者待确认；缺少原 owner 和可靠创建署名"
@@ -122,7 +219,7 @@ def prepare_metadata(doc: Document, identity: GitIdentity, current: Path | None,
             raise ValueError(f"{doc.path}: an empty designs list requires design_note explaining why")
         if doc.path == current and data["designs"] is None:
             raise ValueError(f"{doc.path}: declare designs explicitly; use [] with design_note when no design applies")
-    return data
+    return author_metadata(data)
 
 
 def cell(value: object) -> str:
@@ -177,7 +274,8 @@ def index_row(doc: Document, parent: Path, designs: dict[str, Document]) -> str:
     """
     data = doc.metadata
     label = cell(data.get("id", doc.path.stem))
-    author = cell(data.get("author")) if data.get("author") else "待确认"
+    stated_author = data.get("author") or data.get("owner")
+    author = cell(public_author(stated_author)) if isinstance(stated_author, str) and stated_author else "待确认"
     relation = design_links(doc, parent, designs) if doc.section in ("features", "bugfix") else "—"
     fields = [
         f"[{label}]({relative_link(doc.path, parent)})",
@@ -234,23 +332,32 @@ def render_index(path: Path, title: str, docs: list[Document], designs: dict[str
     return "\n".join(lines).rstrip() + "\n"
 
 
-def synchronize(root: Path, identity: GitIdentity, current_document: Path | None = None, adopt_legacy_author: bool = False) -> int:
+@lib_frontmatter.validation_operation
+def planned_outputs(
+    root: Path, identity: GitIdentity, current_document: Path | None = None,
+    adopt_legacy_author: bool = False, *, metadata_paths: Sequence[Path] | None = None,
+    index_sections: set[str] | None = None,
+) -> tuple[list[Document], dict[Path, str]]:
     """Prepare all changes before writing metadata or replacing generated indexes."""
     root = root.resolve()
     current = current_document.resolve() if current_document else None
     if current and (not current.is_relative_to(root) or not current.is_file()):
         raise ValueError("The selected document must exist inside the managed document root")
-    paths = [path for path in sorted(root.rglob("*.md")) if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root) and path.name != "INDEX.md"]
+    paths = source_document_paths(root)
     docs = [read_document(path, root) for path in paths]
+    selected = None if metadata_paths is None else {path.resolve() for path in metadata_paths}
     writes: dict[Path, str] = {}
     for doc in docs:
-        metadata = prepare_metadata(doc, identity, current, adopt_legacy_author)
-        writes[doc.path] = updated_text(doc, metadata)
-        doc.metadata = metadata
+        if selected is None or doc.path in selected:
+            metadata = prepare_metadata(doc, identity, current, adopt_legacy_author)
+            writes[doc.path] = updated_text(doc, metadata)
+            doc.metadata = metadata
     designs: dict[str, Document] = {}
     for doc in docs:
         if doc.section == "designs" and doc.path.name == "design.md":
-            identifier = str(doc.metadata["id"])
+            identifier = doc.metadata.get("id")
+            if not isinstance(identifier, str) or not identifier:
+                continue
             if identifier in designs:
                 raise ValueError(f"Duplicate design id: {identifier}")
             designs[identifier] = doc
@@ -269,11 +376,695 @@ def synchronize(root: Path, identity: GitIdentity, current_document: Path | None
                 record.fm = by_path[record.path].metadata
                 record.parse_error = None
         writes[design_root / "INDEX.md"] = generate_index.render_design_index(records)
+    if index_sections is not None:
+        writes = {
+            path: content for path, content in writes.items()
+            if path.name != "INDEX.md"
+            or ("root" if path.parent == root else path.parent.name) in index_sections
+            or not path.exists() and not (
+                root_docs if path.parent == root else
+                [doc for doc in docs if doc.section == path.parent.name]
+            )
+        }
+    return docs, writes
+
+
+def metadata_selection(
+    root: Path, current_document: Path | None, paths: Sequence[str | Path] | None,
+) -> tuple[set[Path], bool]:
+    """Resolve explicit metadata scopes without expanding them to other assets."""
+    root = _protection_root(root)
+    if paths is not None and (isinstance(paths, (str, bytes)) or not isinstance(paths, Sequence)):
+        raise ValueError("Metadata scopes must be a sequence of relative file or directory paths")
+    sources = set(source_document_paths(root))
+    selected: set[Path] = set()
+    refresh_all = False
+    declarations = list(paths or ())
+    if current_document is not None:
+        current = current_document.absolute()
+        if not current.is_relative_to(root):
+            raise ValueError("The selected document must exist inside the managed document root")
+        declarations.append(current.relative_to(root))
+    for value in declarations:
+        raw = os.fspath(value)
+        key = "." if raw == "." else _protection_key(root, value)
+        target = root / key
+        if not target.exists() and not target.is_symlink():
+            raise ValueError(f"Metadata scope does not exist: {value}")
+        cursor = target
+        while cursor != root:
+            if cursor.is_symlink() or getattr(cursor.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"Metadata scopes must not contain links: {cursor}")
+            cursor = cursor.parent
+        matches = {path for path in sources if path == target or target.is_dir() and path.is_relative_to(target)}
+        if not matches:
+            raise ValueError(f"Metadata scope contains no managed source documents: {value}")
+        selected.update(matches)
+        refresh_all = refresh_all or target == root
+    return selected, refresh_all
+
+
+@lib_frontmatter.validation_operation
+def synchronize(
+    root: Path, identity: GitIdentity, current_document: Path | None = None,
+    adopt_legacy_author: bool = False, *, paths: Sequence[str | Path] | None = None,
+) -> int:
+    """Write selected metadata and applicable indexes after incremental preflight."""
+    root = _protection_root(root)
+    selected, refresh_all = metadata_selection(root, current_document, paths)
+    if adopt_legacy_author and not selected:
+        raise ValueError("Author adoption requires an explicit --document or --scope")
+    sections = None
+    if selected and not refresh_all:
+        sections = {read_document(path, root).section for path in selected}
+        if sections - {"testing"}:
+            sections.add("root")
+        if "designs" in sections:
+            sections.update(("features", "bugfix"))
+    docs, writes = planned_outputs(
+        root, identity, current_document, adopt_legacy_author,
+        metadata_paths=selected, index_sections=sections,
+    )
+    issues = write_preflight_findings(root, docs, writes, selected)
+    if issues:
+        raise ValueError("Document reference validation failed:\n" + "\n".join(merge_diagnostics(("candidate", issues))))
     for path, content in writes.items():
         if not path.exists() or path.read_text(encoding="utf-8") != content:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
-    return len(docs)
+    return len(selected)
+
+
+@dataclass(frozen=True)
+class ProtectionSnapshot:
+    """Keep a byte-exact baseline in memory without interpreting historical metadata."""
+
+    root: Path
+    files: Mapping[str, bytes]
+    paths: tuple[str, ...] = ("",)
+    occupied_paths: Mapping[str, bool] | None = None
+
+
+def _protection_root(root: Path) -> Path:
+    root = Path(root)
+    if root.is_symlink() or getattr(root.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"Protection root must not be a link: {root}")
+    resolved = root.resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"Protection root must be a directory: {root}")
+    return resolved
+
+
+def _read_protected_files(root: Path, paths: tuple[str, ...], *, require_paths: bool) -> dict[str, bytes]:
+    files, seen = {}, {""}
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    def included(path: str) -> bool:
+        return any(not scope or path == scope or path.startswith(scope + "/") for scope in paths)
+
+    for directory, directories, names in os.walk(root, followlinks=False, onerror=fail):
+        parent = Path(directory)
+        relevant = []
+        for name in sorted(directories):
+            path = parent / name
+            key = path.relative_to(root).as_posix()
+            if included(key) or any(scope.startswith(key + "/") for scope in paths):
+                relevant.append(name)
+        directories[:] = relevant
+        selected = [parent / name for name in names if included((parent / name).relative_to(root).as_posix())]
+        for path in [*(parent / name for name in relevant), *selected]:
+            if path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"Protected paths must not be links: {path}")
+            if not path.resolve().is_relative_to(root):
+                raise ValueError(f"Protected path escapes root: {path}")
+            seen.add(path.relative_to(root).as_posix())
+        for path in sorted(selected):
+            if not path.is_file():
+                raise ValueError(f"Protected path must be a regular file: {path}")
+            files[path.relative_to(root).as_posix()] = path.read_bytes()
+    if require_paths:
+        missing = sorted(set(paths) - seen)
+        if missing:
+            raise ValueError(f"Protected scopes do not exist with this spelling: {', '.join(missing)}")
+    return files
+
+
+def _protection_identity(path: str) -> str:
+    """Use the host platform's case rules for namespace collisions."""
+    return os.path.normcase(path).replace("\\", "/")
+
+
+def _protection_inventory(root: Path) -> Mapping[str, bool]:
+    """Record root-wide names and ordinary directories without reading unselected bytes."""
+    entries = {}
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for directory, directories, names in os.walk(root, followlinks=False, onerror=fail):
+        parent = Path(directory)
+        descend = []
+        for name in sorted(directories):
+            path = parent / name
+            linked = path.is_symlink() or (
+                getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+            entries[_protection_identity(path.relative_to(root).as_posix())] = not linked
+            if not linked:
+                descend.append(name)
+        directories[:] = descend
+        for name in names:
+            key = (parent / name).relative_to(root).as_posix()
+            entries[_protection_identity(key)] = False
+    return MappingProxyType(entries)
+
+
+def capture_protection(root: Path, *, paths: Sequence[str | Path] | None = None) -> ProtectionSnapshot:
+    """Read selected files/subtrees into memory without interpreting historical metadata."""
+    root = _protection_root(root)
+    if isinstance(paths, (str, bytes)):
+        raise ValueError("Protected paths must be a sequence of relative file or directory paths")
+    scopes = ("",) if paths is None else tuple(
+        "" if os.fspath(path) == "." else _protection_key(root, path) for path in paths
+    )
+    if not scopes:
+        raise ValueError("At least one protected path is required")
+    files = _read_protected_files(root, scopes, require_paths=True)
+    return ProtectionSnapshot(root, MappingProxyType(files), scopes, _protection_inventory(root))
+
+
+def _protection_key(root: Path, value: str | Path) -> str:
+    """Normalize a declared file path while refusing absolute or escaping targets."""
+    try:
+        raw = os.fspath(value)
+    except TypeError as exc:
+        raise ValueError("Protected file paths must be text paths") from exc
+    if not isinstance(raw, str):
+        raise ValueError("Protected file paths must be text")
+    path = PurePosixPath(raw.replace("\\", "/"))
+    if not path.parts or path.is_absolute() or ":" in raw or ".." in path.parts:
+        raise ValueError(f"Protected file path must be relative and stay within root: {raw!r}")
+    if not (root / path).resolve().is_relative_to(root):
+        raise ValueError(f"Protected file path escapes root: {raw!r}")
+    return path.as_posix()
+
+
+def _protected_replacement(content: bytes, pairs: Sequence[tuple[bytes, bytes]], path: str) -> bytes:
+    """Apply unique, nonoverlapping literals against the original bytes, never new text."""
+    if not isinstance(pairs, Sequence) or isinstance(pairs, (str, bytes)):
+        raise ValueError(f"{path}: replacements must be a sequence of byte pairs")
+    spans = []
+    for pair in pairs:
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise ValueError(f"{path}: replacements must be pairs of bytes")
+        old, new = pair
+        if not isinstance(old, bytes) or not old or not isinstance(new, bytes):
+            raise ValueError(f"{path}: replacements require nonempty old bytes and new bytes")
+        start = content.find(old)
+        if start < 0 or content.find(old, start + 1) >= 0:
+            raise ValueError(f"{path}: each replacement must match exactly once in the baseline")
+        spans.append((start, start + len(old), new))
+    result, cursor = [], 0
+    for start, end, new in sorted(spans):
+        if start < cursor:
+            raise ValueError(f"{path}: protected replacements overlap")
+        result.extend((content[cursor:start], new))
+        cursor = end
+    result.append(content[cursor:])
+    return b"".join(result)
+
+
+def _check_protection_destinations(snapshot: ProtectionSnapshot, moves: Mapping[str, str]) -> None:
+    """Refuse occupied destinations unless this same plan explicitly vacates them."""
+    inventory = getattr(snapshot, "occupied_paths", None)
+    known = {_protection_identity(path) for path in snapshot.files}
+    occupied = inventory if inventory is not None else {path: False for path in known}
+    vacated = {
+        _protection_identity(source)
+        for source, target in moves.items()
+        if _protection_identity(source) != _protection_identity(target)
+    }
+    for source, target in moves.items():
+        original, destination = _protection_identity(source), _protection_identity(target)
+        if inventory is None:
+            if destination not in known:
+                raise ValueError("Protection snapshot lacks destination inventory; capture a new baseline before migration")
+        if destination in occupied and destination != original and destination not in vacated:
+            raise ValueError(f"Protected rename target collision: {target} existed in the baseline")
+        for parent in PurePosixPath(target).parents:
+            if parent == PurePosixPath("."):
+                break
+            key = _protection_identity(parent.as_posix())
+            if key in occupied and not occupied[key] and key not in vacated:
+                raise ValueError(f"Protected rename parent collision: {parent} was not a directory in the baseline")
+
+
+def check_protection(
+    snapshot: ProtectionSnapshot,
+    *,
+    renames: Mapping[str, str] | None = None,
+    replacements: Mapping[str, Sequence[tuple[bytes, bytes]]] | None = None,
+) -> list[str]:
+    """Compare a tree with its in-memory baseline and explicitly declared byte edits."""
+    if renames is not None and not isinstance(renames, Mapping):
+        raise ValueError("Protected renames must be a mapping")
+    if replacements is not None and not isinstance(replacements, Mapping):
+        raise ValueError("Protected replacements must be a mapping")
+    moves, edits = {}, {}
+    for declarations, result in ((renames or {}, moves), (replacements or {}, edits)):
+        for source, value in declarations.items():
+            key = _protection_key(snapshot.root, source)
+            if key not in snapshot.files:
+                raise ValueError(f"Unknown protected source: {key}")
+            if key in result:
+                raise ValueError(f"Duplicate protected source: {key}")
+            result[key] = value
+    moves = {source: _protection_key(snapshot.root, target) for source, target in moves.items()}
+    _check_protection_destinations(snapshot, moves)
+    expected, targets = {}, set()
+    for source, content in snapshot.files.items():
+        target = _protection_key(snapshot.root, moves[source]) if source in moves else source
+        identity = _protection_identity(target)
+        if identity in targets:
+            raise ValueError(f"Protected rename target collision: {target}")
+        targets.add(identity)
+        expected[target] = _protected_replacement(content, edits.get(source, ()), source)
+    if _protection_root(snapshot.root) != snapshot.root:
+        raise ValueError("Protection root changed location")
+    scopes = tuple(dict.fromkeys((*snapshot.paths, *(_protection_key(snapshot.root, target) for target in moves.values()))))
+    current = _read_protected_files(snapshot.root, scopes, require_paths=False)
+    findings = [f"Missing protected file: {path}" for path in sorted(expected.keys() - current.keys())]
+    findings += [f"Unexpected file: {path}" for path in sorted(current.keys() - expected.keys())]
+    findings += [
+        f"Unexpected content change: {path}"
+        for path in sorted(expected.keys() & current.keys())
+        if expected[path] != current[path]
+    ]
+    return findings
+
+
+def mask_markdown(text: str, inline: bool = True) -> str:
+    """Hide examples and comments while preserving offsets for diagnostics."""
+    def blank(value: str) -> str:
+        return "".join("\n" if char == "\n" else " " for char in value)
+
+    text = _FRONTMATTER.sub(lambda match: blank(match[0]), text, count=1)
+    lines = []
+    fence = None
+    indented = False
+    previous_blank = True
+    list_indent = None
+    for line in text.splitlines(keepends=True):
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        indentation = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(" "))
+        marker = re.match(r"^( *)(?:[-+*]|\d+[.)])[ \t]+", line)
+        if fence:
+            lines.append(blank(line))
+            if match and match[1][0] == fence[0] and len(match[1]) >= fence[1] and not match[2].strip():
+                fence = None
+            previous_blank = False
+        elif match:
+            fence = (match[1][0], len(match[1]))
+            lines.append(blank(line))
+            previous_blank = False
+        elif not line.strip():
+            lines.append(line)
+            previous_blank = True
+        elif indentation >= 4 and (indented or previous_blank and list_indent is None):
+            lines.append(blank(line))
+            indented = True
+        else:
+            lines.append(line)
+            indented = False
+            if marker:
+                list_indent = len(marker[1]) if list_indent is None else min(list_indent, len(marker[1]))
+            elif list_indent is not None and indentation <= list_indent:
+                list_indent = None
+            previous_blank = False
+    text = "".join(lines)
+    if inline:
+        runs = list(re.finditer(r"`+", text))
+        chunks = []
+        cursor = index = 0
+        while index < len(runs):
+            opening = runs[index]
+            closing = next((j for j in range(index + 1, len(runs))
+                            if len(runs[j][0]) == len(opening[0])
+                            and not re.search(r"\n[ \t]*\n", text[opening.end():runs[j].start()])), None)
+            if closing is None:
+                index += 1
+                continue
+            end = runs[closing].end()
+            chunks.extend((text[cursor:opening.start()], blank(text[opening.start():end])))
+            cursor, index = end, closing + 1
+        chunks.append(text[cursor:])
+        text = "".join(chunks)
+    return re.sub(r"<!--.*?-->", lambda match: blank(match[0]), text, flags=re.S)
+
+
+def inline_links(visible: str) -> list[tuple[int, int, str, str]]:
+    """Read inline destinations with balanced parentheses and optional link titles."""
+    links = []
+    for match in re.finditer(r"(?<!\\)!?\[([^\]\n]*)\]\(\s*", visible):
+        start = position = match.end()
+        if position < len(visible) and visible[position] == "<":
+            end = re.search(r"(?<!\\)>", visible[position + 1:])
+            if end is None:
+                continue
+            position += end.end() + 1
+        else:
+            depth = 0
+            while position < len(visible):
+                char = visible[position]
+                if char == "\\":
+                    position += 2
+                    continue
+                if char.isspace() or char == ")" and depth == 0:
+                    break
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                position += 1
+            if depth:
+                continue
+        closing = re.match(r'''\s*(?:(?:"[^"\n]*"|'[^'\n]*'|\([^\n]*?\))\s*)?\)''', visible[position:])
+        if closing:
+            links.append((match.start(), position + closing.end(), match[1], visible[start:position]))
+    return links
+
+
+def markdown_references(text: str) -> list[tuple[int, str]]:
+    """Find active inline, image, reference-definition and HTML links."""
+    visible = mask_markdown(text)
+    patterns = (
+        r'^ {0,3}\[[^\]\n]+\]:\s*(<[^>\n]+>|[^\s]+)',
+        r'<(?:a|img)\b[^>]*?\b(?:href|src)=["\']([^"\']+)["\']',
+    )
+    references = [(start, target) for start, _, _, target in inline_links(visible)]
+    references.extend((match.start(), match[1]) for pattern in patterns for match in re.finditer(pattern, visible, re.M | re.I))
+    return sorted(references)
+
+
+def _markdown_parser() -> MarkdownIt:
+    from markdown_it import MarkdownIt
+
+    return lib_frontmatter.cached_validation(
+        "markdown-parser", (), lambda: MarkdownIt("commonmark", {"store_labels": True}).enable("table"),
+    )
+
+
+def _parsed_markdown(text: str, parser: MarkdownIt):
+    """Share tokens/environment for equal bodies without sharing source line offsets."""
+    def parse():
+        env: dict = {}
+        return parser.parse(text, env), env
+    return lib_frontmatter.cached_validation("markdown", (id(parser), text), parse)
+
+
+class _HTMLReferences(HTMLParser):
+    """Read URL attributes and real fragment targets from an HTML token."""
+
+    def __init__(self, content: str) -> None:
+        super().__init__()
+        self.links: list[tuple[int, str, bool]] = []
+        self.anchors: set[str] = set()
+        self.feed(content)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        anchor = attributes.get("id")
+        if anchor:
+            self.anchors.add(anchor)
+        if tag == "a":
+            name = attributes.get("name")
+            if name:
+                self.anchors.add(name)
+            href = attributes.get("href")
+            if href:
+                self.links.append((self.getpos()[0] - 1, href, True))
+        elif tag == "img":
+            src = attributes.get("src")
+            if src:
+                self.links.append((self.getpos()[0] - 1, src, False))
+
+
+def markdown_body_references(doc: Document, parser: MarkdownIt) -> list[tuple[int, str, bool]]:
+    """Find rendered references and distinguish navigation from images and definitions."""
+    blocks, env = _parsed_markdown(doc.body, parser)
+    line_offset = doc.text.count("\n", 0, len(doc.text) - len(doc.body)) + 1
+    references: list[tuple[int, str, bool]] = []
+    used_labels = set()
+    for block in blocks:
+        if block.map is None:
+            continue
+        line = line_offset + block.map[0]
+        for token in block.children or (block,):
+            if token.type in ("link_open", "image"):
+                is_link = token.type == "link_open"
+                target = token.attrGet("href" if is_link else "src")
+                if target:
+                    references.append((line, target, is_link))
+                    label = token.meta.get("label")
+                    if label:
+                        used_labels.add(label)
+            elif token.type in ("html_inline", "html_block"):
+                references.extend((line + offset, target, is_link)
+                                  for offset, target, is_link in _HTMLReferences(token.content).links)
+    definitions = [value for label, value in env.get("references", {}).items() if label not in used_labels]
+    definitions.extend(env.get("duplicate_refs", ()))
+    references.extend((line_offset + item["map"][0], item["href"], False) for item in definitions)
+    return references
+
+
+def _heading_text(tokens: list[Token]) -> str:
+    """Keep rendered heading text, including code literals, without Markdown delimiters."""
+    parts = []
+    for token in tokens:
+        if token.type in ("text", "code_inline"):
+            parts.append(token.content)
+        elif token.type in ("softbreak", "hardbreak"):
+            parts.append("\n")
+        elif token.type == "image":
+            parts.append(_heading_text(token.children or []))
+    return "".join(parts)
+
+
+def markdown_body_anchors(text: str, parser: MarkdownIt) -> set[str]:
+    """Resolve rendered headings and explicit fragment targets for the read-only check."""
+    match = _FRONTMATTER.match(text)
+    blocks, _ = _parsed_markdown(text[match.end():] if match else text, parser)
+    anchors: set[str] = set()
+    for block in blocks:
+        for token in block.children or (block,):
+            if token.type in ("html_inline", "html_block"):
+                anchors.update(_HTMLReferences(token.content).anchors)
+    headings = [_heading_text(body.children or [])
+                for heading, body in zip(blocks, blocks[1:]) if heading.type == "heading_open"]
+    return anchors | _heading_slugs(headings)
+
+
+def markdown_anchors(text: str) -> set[str]:
+    """Resolve heading slugs and explicit IDs using the plan preflight rules."""
+    visible = mask_markdown(text, inline=False)
+    anchors = set(re.findall(r'<[^>]+\b(?:id|name)=["\']([^"\']+)["\']', mask_markdown(text), re.I))
+    labels = {" ".join(value.split()).casefold() for value in re.findall(r"^ {0,3}\[([^\]\n]+)\]:", visible, re.M)}
+    lines = visible.splitlines()
+    headings = []
+    for index, line in enumerate(lines):
+        atx = re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if atx:
+            headings.append(atx[1])
+        elif line.strip() and index + 1 < len(lines) and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", lines[index + 1]):
+            headings.append(line.strip())
+    return anchors | heading_anchors(headings, labels)
+
+
+def heading_anchors(headings: list[str], labels: set[str]) -> set[str]:
+    """Normalize legacy plan heading markup before applying the shared slug rules."""
+    plain_headings = []
+    for heading in headings:
+        for start, end, label, _ in reversed(inline_links(heading)):
+            heading = heading[:start] + label + heading[end:]
+        heading = re.sub(r"!?\[([^\]]*)\]\[([^\]]*)\]", lambda match: match[1]
+                         if " ".join((match[2] or match[1]).split()).casefold() in labels else match[0], heading)
+        heading = re.sub(r"(`+)(.+?)\1", lambda match: html.escape(match[2]), heading)
+        plain_headings.append(html.unescape(re.sub(r"<[^>]+>", "", heading)))
+    return _heading_slugs(plain_headings)
+
+
+def _heading_slugs(headings: list[str]) -> set[str]:
+    """Apply the same slug and duplicate numbering rules to plain heading text."""
+    used: set[str] = set()
+    for heading in headings:
+        base = "".join(char for char in heading.lower()
+                       if char in "_-" or char.isspace() or unicodedata.category(char)[0] in "LN")
+        base = re.sub(r"\s", "-", base)
+        slug, number = base, 0
+        while slug in used:
+            number += 1
+            slug = f"{base}-{number}"
+        used.add(slug)
+    return used
+
+
+def local_reference(source: Path, target: str, *, parsed: bool = False) -> tuple[Path, str, bool] | None:
+    """Resolve a local URL, decoding lexical Markdown/HTML escapes only once."""
+    raw = target
+    if not parsed:
+        raw = html.unescape(raw.strip("<>"))
+        raw = re.sub(r"\\([()\\ ])", r"\1", raw)
+    if raw.startswith("//") or re.match(r"^[a-zA-Z][\w+.-]*:", raw):
+        return None
+    location = unquote(re.split(r"[#?]", raw, maxsplit=1)[0])
+    if any(char in location for char in "<>{}"):
+        return None  # Unfilled template examples are not document targets.
+    destination = lib_frontmatter.resolve_path(source.parent / location) if location else source
+    fragment = unquote(raw.split("#", 1)[1]) if "#" in raw else ""
+    return destination, fragment, bool(location)
+
+
+def merge_diagnostics(*groups: tuple[str, list[str]]) -> list[str]:
+    """Group identical findings across views, retaining every reported source line."""
+    entries: dict[tuple[str, ...], tuple[str, dict[str, set[int]]]] = {}
+    for origin, findings in groups:
+        for finding in findings:
+            located = re.fullmatch(
+                r"(.+?):(\d+): ((?:missing target |missing anchor |cross-repository document link ).*)",
+                finding,
+            )
+            key = ("located", located[1], located[3]) if located else ("plain", finding)
+            first, locations = entries.setdefault(key, (finding, {}))
+            lines = locations.setdefault(origin, set())
+            if located:
+                lines.add(int(located[2]))
+    result = []
+    for first, locations in entries.values():
+        labels = []
+        for origin, lines in locations.items():
+            label = origin
+            if lines:
+                label += " lines " + ",".join(str(line) for line in sorted(lines))
+            labels.append(label)
+        result.append(first + " [" + "; ".join(labels) + "]")
+    return result
+
+
+@lib_frontmatter.validation_operation
+def reference_findings(
+    root: Path, sources: list[Document], overrides: dict[Path, str] | None = None,
+) -> tuple[int, int, list[str]]:
+    """Validate live or planned Markdown with the same navigation and historical rules."""
+    root = lib_frontmatter.resolve_path(root)
+    issues: list[str] = []
+    # The normal root also covers skill links and the repository's entrypoint.
+    scope = root.parent if root.name == "agent-docs" and root.parent.name == ".agents" else root
+    paths = sorted(path for path in scope.rglob("*.md") if lib_frontmatter.is_file(path) and not path.is_symlink() and lib_frontmatter.resolve_path(path).is_relative_to(scope))
+    entrypoint = scope.parent / "AGENTS.md"
+    if scope.name == ".agents" and lib_frontmatter.is_file(entrypoint):
+        paths.append(entrypoint)
+    texts = {lib_frontmatter.resolve_path(path): lib_frontmatter.read_text(path) for path in paths}
+    texts.update({lib_frontmatter.resolve_path(path): text for path, text in (overrides or {}).items()})
+    candidates = []
+    for doc in sources:
+        text = texts.get(doc.path, doc.text)
+        match = _FRONTMATTER.match(text)
+        candidates.append(Document(doc.path, text, doc.metadata, text[match.end():] if match else text, doc.section))
+    parser = _markdown_parser()
+    relationship_docs = {doc.path: doc for doc in candidates if doc.section in ("designs", "features")}
+    anchors: dict[Path, set[str]] = {}
+    outgoing: dict[Path, set[Path]] = {}
+    reference_count = anchor_count = 0
+    for path, text in texts.copy().items():
+        doc = relationship_docs.get(path)
+        if doc is None:
+            references = [(text.count("\n", 0, offset) + 1, target, False)
+                          for offset, target in markdown_references(text)]
+        else:
+            references = markdown_body_references(doc, parser)
+        for line, target, is_link in references:
+            reference = local_reference(path, target, parsed=doc is not None)
+            if reference is None:
+                continue
+            destination, fragment, has_location = reference
+            if has_location:
+                reference_count += 1
+            if destination not in texts and not lib_frontmatter.file_exists(destination):
+                issues.append(f"{path}:{line}: missing target {target}")
+                continue
+            if fragment and (destination in texts or lib_frontmatter.is_file(destination)) and destination.suffix.lower() in (".md", ".markdown"):
+                anchor_count += 1
+                if destination not in anchors:
+                    if destination not in texts:
+                        texts[destination] = lib_frontmatter.read_text(destination)
+                    anchors[destination] = markdown_body_anchors(texts[destination], parser)
+                if fragment not in anchors[destination]:
+                    issues.append(f"{path}:{line}: missing anchor {target}")
+                    continue
+            if is_link and destination in relationship_docs:
+                outgoing.setdefault(path, set()).add(destination)
+    return reference_count, anchor_count, issues
+
+
+@lib_frontmatter.validation_operation
+def check_documents(root: Path, identity: GitIdentity) -> tuple[int, int, int, list[str]]:
+    """Report pending metadata/indexes and actual/candidate links without writing."""
+    root = lib_frontmatter.resolve_path(root)
+    if not root.is_dir():
+        raise ValueError(f"Document root does not exist: {root}")
+    docs, writes = planned_outputs(root, identity)
+    pending = [path for path, content in writes.items()
+               if not lib_frontmatter.is_file(path) or lib_frontmatter.read_text(path) != content]
+    issues = [f"Needs synchronization: {path}" for path in pending]
+    references, anchors, live = reference_findings(root, docs)
+    candidate = reference_findings(root, docs, writes)[2] if pending else []
+    return sum(path.name == "INDEX.md" for path in writes), references, anchors, merge_diagnostics(("disk", issues + live), ("candidate", candidate))
+
+
+@lib_frontmatter.validation_operation
+def write_preflight_findings(
+    root: Path, docs: list[Document], writes: dict[Path, str],
+    selected: Sequence[Path] | set[Path] = (),
+) -> list[str]:
+    """Reject selected-source errors and newly broken references in any source."""
+    baseline = reference_findings(root, docs)[2]
+    candidate = reference_findings(root, docs, writes)[2]
+    required = {path.resolve() for path in selected}
+    required.update(
+        path.resolve() for path, content in writes.items()
+        if not lib_frontmatter.is_file(path) or lib_frontmatter.read_text(path) != content
+    )
+
+    def identity(finding: str) -> tuple[Path | None, str]:
+        located = re.fullmatch(r"(.+?):\d+: (.+)", finding)
+        if located is None:
+            return None, finding
+        return Path(located[1]).resolve(), located[2]
+
+    known = {identity(finding) for finding in baseline}
+    return [finding for finding in candidate
+            if identity(finding)[0] is None or identity(finding)[0] in required or identity(finding) not in known]
+
+
+@lib_frontmatter.validation_operation
+def design_index_findings(design_root: Path, content: str) -> list[str]:
+    """Validate a standalone D index before writing, using the existing layout."""
+    design_root = lib_frontmatter.resolve_path(design_root)
+    root = design_root.parent if design_root.name == "designs" else design_root
+    docs = [read_document(path, root) for path in source_document_paths(root)]
+    issues = write_preflight_findings(root, docs, {design_root / "INDEX.md": content})
+    return merge_diagnostics(("candidate", issues))
+
+
+def source_document_paths(root: Path) -> list[Path]:
+    """Discover existing asset layouts; archived originals remain opaque evidence."""
+    return [path for path in sorted(root.rglob("*.md"))
+            if path.name != "INDEX.md" and path.relative_to(root).parts[0] != "history"
+            and lib_frontmatter.is_file(path) and not path.is_symlink()
+            and lib_frontmatter.resolve_path(path).is_relative_to(root)]
+
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -283,14 +1074,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=repo / ".agents/agent-docs")
     parser.add_argument("--document", type=Path, help="New document whose author is the current Git account")
     parser.add_argument("--adopt-legacy-author", action="store_true", help="Explicitly attribute existing unattributed documents to the current Git account")
+    parser.add_argument("--scope", type=Path, action="append", help="Explicit metadata scope relative to --root, repeatable; '.' selects all source documents")
+    parser.add_argument("--check", action="store_true", help="Read-only: report pending metadata/indexes, local references and Markdown anchors; exit 0/1/2 for clean/findings/error")
     args = parser.parse_args(argv)
+    if args.check and (args.document or args.adopt_legacy_author or args.scope):
+        parser.error("--check cannot be combined with --document, --scope or --adopt-legacy-author")
     try:
         identity_root = args.root.resolve()
         while not identity_root.is_dir() and identity_root.parent != identity_root:
             identity_root = identity_root.parent
         identity = git_identity(identity_root)
-        count = synchronize(args.root, identity, args.document, args.adopt_legacy_author)
-        print(f"Updated document metadata and indexes: {count} source documents")
+        if args.check:
+            indexes, references, anchors, issues = check_documents(args.root, identity)
+            for issue in issues:
+                print(issue, file=sys.stderr)
+            print(f"Checked {indexes} indexes, {references} local file references and {anchors} Markdown anchors; {len(issues)} findings")
+            return 1 if issues else 0
+        count = synchronize(args.root, identity, args.document, args.adopt_legacy_author, paths=args.scope)
+        print(f"Synchronized {count} selected source documents and applicable indexes")
         return 0
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"Document synchronization failed: {exc}", file=sys.stderr)
