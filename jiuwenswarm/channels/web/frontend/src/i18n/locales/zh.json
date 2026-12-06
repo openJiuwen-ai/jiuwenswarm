@@ -6379,7 +6379,11 @@
       "memoryAccess": {
         "managedHttp": "内置 HTTP 服务",
         "serviceRunning": "服务运行中",
-        "serviceStopped": "服务未启动"
+        "serviceStopped": "服务未启动",
+        "localService": "本机记忆服务",
+        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
+        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
+        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
       },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",

@@ -83,6 +83,12 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     listener = managed_memory_http.managed_memory_http
     monkeypatch.setattr(listener, "connection_options", lambda: {"base_url": url})
     monkeypatch.setattr(listener, "status", lambda: {"running": True, "base_url": url})
+    # Only the bundled HTTP listener is simulated here; the shipped default (Local)
+    # needs a connected installation, which a unit test does not have.
+    previous = copy.deepcopy(get_config())
+    http_config = copy.deepcopy(previous)
+    http_config["memory"]["builtin"]["jiuwen"]["mode"] = "http"
+    update_config(lambda _config: http_config)
     monkeypatch.setattr("jiuwenswarm.common.utils.external_cli_state_sidecar_path",
                         lambda _workspace: tmp_path / "external-cli-state.json")
     memory_plugin.ensure_memory_plugin_installed()
@@ -112,6 +118,7 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     for session_id in list(root._session_adapters):
         await root.cleanup_session_adapter(session_id)
     await Runner.stop()
+    update_config(lambda _config: previous)
     await checkpointer.close_persistent_checkpointer()
     session_metadata.flush_pending_writes()
     session_metadata._METADATA_CACHE.clear()

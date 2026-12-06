@@ -154,6 +154,88 @@ def test_unknown_mode_falls_back_to_sdk():
     assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "sdk"
 
 
+@pytest.mark.asyncio
+async def test_local_task_tool_normalizes_legacy_error(monkeypatch):
+    upstream = AsyncMock(return_value='{"error":"provider not initialized"}')
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", upstream, raising=False)
+    provider = jrb._instantiate_memory_provider(
+        _cfg({"mode": "local"}), options={"connection": "local"}, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+    ctx = SimpleNamespace(extra={}, session=None, inputs=SimpleNamespace(conversation_id="chat-id"))
+    provider.enter_memory_turn(ctx, create=True)
+    try:
+        args = {"request": {"operation": "find"}}
+        result = await provider.handle_tool_call("agent_memory_continuity_task", args)
+        upstream.assert_awaited_once_with("agent_memory_continuity_task", args, host_session_id="chat-id")
+        assert json.loads(result) == {"success": False, "error": "provider not initialized"}
+    finally:
+        provider.leave_memory_turn(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_local_turn_ids_survive_aborted_and_overlapping_invokes(monkeypatch, failure):
+    prefetch = AsyncMock(return_value="")
+    sync = AsyncMock(return_value=None)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "sync_turn", sync, raising=False)
+    provider = jrb._instantiate_memory_provider(
+        _cfg({"mode": "local"}), options={"connection": "local"}, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+
+    class Rail:
+        _provider = provider
+
+        async def before_invoke(self, ctx):
+            if ctx.inputs.query == "fail":
+                raise failure()
+
+        async def before_model_call(self, ctx):
+            await provider.prefetch(ctx.inputs.query)
+
+        async def after_invoke(self, ctx):
+            ctx.extra["write"] = asyncio.create_task(provider.sync_turn(ctx.inputs.query, "reply"))
+
+    def callback(query):
+        return SimpleNamespace(
+            extra={}, session=None, inputs=SimpleNamespace(conversation_id="shared", query=query),
+        )
+
+    rail = jrb._with_local_memory_turn(Rail)()
+    aborted = callback("fail")
+    with pytest.raises(failure):
+        await rail.before_invoke(aborted)
+    assert aborted.extra == {}
+    # A later BEFORE_INVOKE callback can abort the chain without firing AFTER_INVOKE.
+    await rail.before_invoke(callback("abandoned"))
+
+    first_ready = asyncio.Event()
+    second_ready = asyncio.Event()
+
+    async def turn(query, ready, peer_ready):
+        ctx = callback(query)
+        await rail.before_invoke(ctx)
+        ready.set()
+        await peer_ready.wait()
+        await rail.before_model_call(callback(query))  # Separate inner callback context.
+        await rail.after_invoke(ctx)
+        await ctx.extra["write"]
+        assert set(ctx.extra) == {"write"}
+
+    await asyncio.wait_for(asyncio.gather(
+        turn("first", first_ready, second_ready), turn("second", second_ready, first_ready),
+    ), timeout=2)
+    recalls = {call.args[0]: call.kwargs for call in prefetch.await_args_list}
+    writes = {call.args[0]: call.kwargs for call in sync.await_args_list}
+    assert set(recalls) == set(writes) == {"first", "second"}
+    for query in recalls:
+        assert recalls[query]["host_session_id"] == writes[query]["host_session_id"] == "shared"
+        assert recalls[query]["event_id"] == writes[query]["event_id"]
+    assert recalls["first"]["event_id"] != recalls["second"]["event_id"]
+
+
 # ---------------------------------------------------------------------------
 # build: http mode (unchanged behavior)
 # ---------------------------------------------------------------------------

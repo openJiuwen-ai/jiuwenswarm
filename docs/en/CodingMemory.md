@@ -4,13 +4,13 @@ The bundled **Agent Memory** plugin provides memory for single-agent Work and Co
 
 ## Configuration
 
-In WorkSwarm personal edition, the memory plugin uses only the built-in HTTP service. WorkSwarm starts the authenticated listener on loopback during startup and stops it during shutdown. The plugin connects automatically; its detail page shows whether the service is running. SDK mode, custom service URLs and saved client API keys no longer apply. Enterprise does not start this single-identity listener.
+The WorkSwarm personal-edition memory plugin defaults to the agent-memory Local service. For source development, check out `agent-memory` next to the Swarm repository and run `uv sync` in Swarm to install the editable dependency. Initialize agent-memory, run `jiuwen-memory connect jiuwenswarm`, then apply the connection settings to Swarm. The installation ID identifies the authorized memory space. If the dependency lacks Local support or the installation ID is missing, chat continues and the plugin detail page explains what to set up. The plugin discovers or starts the Local service when first used.
 
-The personal listener uses the configured `user_id` for authentication. An empty value or `__default__` selects `developer`. Work and Code tools and the Portal use `session_id` as the memory session, which defaults to an empty string.
+Local memory uses the registered installation token and project. Automatic recall, writeback, and task tools share the current conversation ID. The legacy HTTP listener uses the configured `user_id` and `session_id`.
 
 `memory.plugin.default_enabled` controls the default for new sessions; existing sessions keep their saved choice. New sessions default to on regardless of legacy memory settings such as `memory.engine: none`. The listener starts independently of this setting. `modes.code.memory.enabled` still controls the separate `ProjectMemoryRail`. In `team.work` and `team.code`, `memory.builtin.provider=jiuwen` selects the plugin route and the session extension switch controls its use. `team.design` and an empty provider retain their original behavior.
 
-The service still reads model settings from `memory.builtin.jiuwen.sdk`, with overrides under `plugins.agent-memory-plugin.sdk`. This historical key configures server-side models, not an SDK connection. The repository template uses local hashing for embeddings. Model-based extraction requires a real LLM; without explicitly configured credentials, the service uses the default Swarm model.
+Configure embedding and extraction models in the agent-memory Local service. The legacy HTTP listener reads model settings from `memory.builtin.jiuwen.sdk`, with overrides under `plugins.agent-memory-plugin.sdk`. The Swarm template for that listener uses local hashing for embeddings and the default Swarm model when no LLM credentials are configured.
 
 ## Tools and Call Flow
 
@@ -21,7 +21,7 @@ The service still reads model settings from `memory.builtin.jiuwen.sdk`, with ov
 | Jiuwen | `agent_memory_coding_memory_edit` | `md_filename/old_text/new_text`; replace a unique match after reading |
 | Jiuwen | `agent_memory_coding_memory_search` | `query`, optional `top_k` (default 5, range 1–50); search only the current project |
 
-Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction.
+Normal Jiuwen turns read the user profile and retrieve project memories. Empty results or search failures fall back to reading the project's `MEMORY.md`. The Code plugin mounts on the main Agent only. When both the user message and assistant reply are nonempty, the completed turn queues `sync_turn`. Heartbeat and cron tasks skip this extraction. In Local mode, task-bound turns save task events and unbound turns save ordinary memory. The model can use `agent_memory_continuity_task` to find, view, create, bind, or unbind tasks.
 
 When a Work, Code, or Team memory plugin closes, it waits up to 10 seconds for background writes. It then cancels local tasks and waits for them to exit before closing the provider. Writes accepted by the built-in HTTP service can still finish. New plugin writes to the same memory scope wait for them.
 
