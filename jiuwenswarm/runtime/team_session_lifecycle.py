@@ -12,6 +12,7 @@ from jiuwenswarm.common.host_services import send_runtime_push
 from jiuwenswarm.runtime.session.model import (
     ExecutionLifecycleContext,
     SessionLifecycleContext,
+    RuntimeSessionSnapshot,
 )
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata_async
@@ -106,6 +107,10 @@ class _TeamLifecycleManager(Protocol):
 
 class _RoundStateCoordinator(Protocol):
     """Define Coordinator state transitions reported by Team rounds."""
+
+    def snapshot_session(self, session_id: str) -> RuntimeSessionSnapshot | None:
+        """Read the current generation before publishing an owner-scoped event."""
+        ...
 
     def resume_waiting_for_input(self, session_id: str, generation: int) -> None:
         """Mark parked persistent executions running for a new Team round."""
@@ -248,6 +253,22 @@ class TeamSessionLifecycleAdapter:
             delivered = await self._team_manager.broadcast_event(session_id, terminal_event, channel_id=channel_id)
         if not delivered:
             logger.warning("Team pause completion push not delivered: session_id=%s", session_id)
+
+    async def publish_member_permission_retired(
+        self, session_id: str, *, generation: int, channel_id: str, control_id: str,
+    ) -> None:
+        """Close only a retired Smart card through the surviving host transport."""
+        snapshot = self._coordinator.snapshot_session(session_id)
+        if (not session_id or not channel_id.strip() or not control_id.strip() or len(control_id) > 512
+                or snapshot is None or snapshot.generation != generation):
+            return
+        await self._push_pause_event(session_id, {
+            "event_type": "team.permission.retired",
+            "session_id": session_id,
+            "source": "permission_interrupt",
+            "team_smart_permission_retired": True,
+            "question_request_ids": [control_id],
+        }, channel_id=channel_id)
 
     async def _publish_paused_members(self, session_id: str, *, channel_id: str | None) -> None:
         """Record paused member states for replay and push them to live clients.
