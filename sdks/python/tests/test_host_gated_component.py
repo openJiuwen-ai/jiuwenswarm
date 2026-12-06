@@ -26,7 +26,13 @@ def _load_example():
     return module
 
 
-def _write_child_fixture(tmp_path: Path, output_payload: dict | None, *, exit_code: int = 0) -> Path:
+def _write_child_fixture(
+    tmp_path: Path,
+    output_payload: dict | None,
+    *,
+    exit_code: int = 0,
+    include_output_json: bool = True,
+) -> Path:
     script = tmp_path / "gate_fixture_child.py"
     script.write_text(
         textwrap.dedent(
@@ -36,6 +42,7 @@ def _write_child_fixture(tmp_path: Path, output_payload: dict | None, *, exit_co
             req = json.loads(sys.stdin.buffer.readline())
             rid = req["request_id"]
             seq = 0
+            payload_obj = {output_payload!r}
 
             def emit(kind, **body):
                 global seq
@@ -59,15 +66,16 @@ def _write_child_fixture(tmp_path: Path, output_payload: dict | None, *, exit_co
                 reply = json.loads(sys.stdin.buffer.readline())
                 assert reply["type"] == "tool_result"
                 assert reply["result"]["found"] is True
-                emit(
-                    "result",
-                    status="completed",
-                    exit_code=0,
-                    output=json.dumps({output_payload!r}),
-                    output_json={output_payload!r},
-                    usage={{}},
-                    error=None,
-                )
+                result_body = {{
+                    "status": "completed",
+                    "exit_code": 0,
+                    "output": json.dumps(payload_obj) if payload_obj is not None else "",
+                    "usage": {{}},
+                    "error": None,
+                }}
+                if {include_output_json!r}:
+                    result_body["output_json"] = payload_obj
+                emit("result", **result_body)
             else:
                 emit(
                     "result",
@@ -133,3 +141,28 @@ async def test_host_gated_component_fails_closed_on_child_error(tmp_path):
     assert outcome.accepted is False
     assert outcome.status == "failed"
     assert outcome.errors == ("child_failed:OUTPUT_SCHEMA_MISMATCH",)
+
+
+@pytest.mark.asyncio
+async def test_host_gated_component_falls_back_to_output_json_text(tmp_path):
+    mod = _load_example()
+    payload = {
+        "hypothesis": "Cross-sectional volatility ratio mean-reverts over 10 sessions.",
+        "expression": "cs_rank(-ts_std(ret, 5) / (ts_std(ret, 20) + 1e-6))",
+        "horizon_days": 10,
+    }
+    child = _write_child_fixture(
+        tmp_path, payload, exit_code=0, include_output_json=False,
+    )
+    sdk = Client([sys.executable, str(child)], shutdown_grace_seconds=2)
+    outcome = await mod.run_host_gated_component(
+        sdk,
+        prompt="Propose a causal factor.",
+        metric_store={"vol_20d": 0.14},
+        timeout_seconds=45.5,
+        deadline_seconds=15,
+    )
+    assert outcome.accepted is True
+    assert outcome.payload == payload
+    assert outcome.errors == ()
+    assert outcome.host_tool_calls == ("lookup_metric",)

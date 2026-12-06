@@ -4,7 +4,8 @@
 
 Demonstrates embedding `jiuwenswarm-process` as a replaceable, untrusted reasoning
 component inside a deterministic host:
-- Deny-by-default tool permissions (`run_shell`, `write_file`, `edit_file` denied)
+- Explicit per-tool denial (`run_shell`, `write_file`, `edit_file`: `deny`) paired
+  with a narrow `agent.tools` allowlist
 - Read-only deterministic `host_tools` callback owned by the host
 - Strict `output_schema` plus independent host-side invariant verification (fail-closed)
 """
@@ -15,6 +16,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
+import logging
 from typing import Any
 
 from jiuwenswarm_sdk import Client
@@ -78,7 +80,7 @@ async def run_host_gated_component(
     metric_store: Mapping[str, Any],
     invariant_check: Callable[[Any], list[str]] = default_invariant_check,
     max_turns: int = 3,
-    timeout_seconds: int = 90,
+    timeout_seconds: float = 90.0,
     deadline_seconds: float = 120.0,
 ) -> GateOutcome:
     """Execute one bounded Process CLI run and fail closed on schema/invariant failure."""
@@ -148,6 +150,9 @@ async def run_host_gated_component(
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logger = logging.getLogger(__name__)
+
     async def _demo() -> None:
         sdk = Client()
         outcome = await run_host_gated_component(
@@ -155,6 +160,6 @@ if __name__ == "__main__":
             prompt="Inspect volatility_20d via lookup_metric and propose one causal hypothesis.",
             metric_store={"volatility_20d": 0.142},
         )
-        print(json.dumps(outcome.__dict__, indent=2))
+        logger.info("%s", json.dumps(outcome.__dict__, indent=2))
 
     asyncio.run(_demo())
