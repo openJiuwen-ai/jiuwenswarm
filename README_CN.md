@@ -164,6 +164,17 @@ JiuwenSwarm 支持三种执行模式，按需切换：
 
 > 详细操作指南请见：[Quick Start](docs/zh/Quickstart.md)
 
+### 无头一次性执行（`jiuwenswarm-process` 与 SDK）
+
+如果需要在脚本、定时任务（cron）、CI 流水线或外部宿主程序中将 JiuwenSwarm 作为一次性组件调用（无需先启动 Gateway / AgentServer，任务完成即退出），请使用进程式入口 `jiuwenswarm-process` 或轻量 Python / TypeScript SDK：
+
+```bash
+# 非交互式一次性 JSON 执行（运行结束自动释放 Runtime 并退出）
+jiuwenswarm-process --run-json request.json
+```
+
+支持单次运行的 `permissions.tools`（`allow` / `ask` / `deny`）、`output_schema` 结构化输出校验、`max_turns`、`max_budget_usd` 以及 `--session` 续接。详见 [进程式 CLI 机器协议](docs/en/Process_CLI_Machine.md)、[模型连接参数](docs/en/Process_CLI_Model.md) 与 [Process SDK 说明](sdks/README.md)。
+
 ## 文档导航
 
 如需了解查看JiuwenSwarm 的常用使用说明与功能文档，请见：[文档导航](docs/README.md)

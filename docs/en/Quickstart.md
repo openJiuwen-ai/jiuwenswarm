@@ -289,6 +289,22 @@ In the left sidebar of the Web UI, find "Chat" and enter your question to start:
 
 ![](../assets/images/jiuwenswarm_example.png)
 
+## Headless / One-Shot Execution (`jiuwenswarm-process`)
+
+For scripts, scheduled jobs, or embedding JiuwenSwarm inside a host application without running Gateway or AgentServer, invoke `jiuwenswarm-process` directly. Each invocation owns a single in-process Runtime lifecycle and exits when the task finishes:
+
+```bash
+# Non-interactive one-shot execution via JSON file or stdin
+jiuwenswarm-process --run-json request.json
+jiuwenswarm-process --run-json - < request.json
+```
+
+Unlike `jiuwenswarm chat` (which connects to a running Gateway), `jiuwenswarm-process` does not require `jiuwenswarm-start` and supports per-run `permissions.tools` (`allow` / `ask` / `deny`), `output_schema` structured JSON validation, `max_turns`, `max_budget_usd`, and `--session` resume.
+
+- Machine JSON/JSONL contract: [One-shot Process CLI](Process_CLI_Machine.md)
+- CLI model flags: [Model Connection Flags](Process_CLI_Model.md)
+- Python / TypeScript thin host SDKs: [Process SDKs](../../sdks/README.md)
+
 ## Session Management
 
 Click the "+" button below to clear the current session and start a new one:
