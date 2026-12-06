@@ -51,6 +51,7 @@ from jiuwenswarm.common.client.agent_http_bridge import (
 _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
+from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -594,8 +595,10 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     # Set only in desktop mode, where the office add-in routes exist.
     office_addins: OfficeAddins | None = None
     _OFFICE_ADDINS_PATH = "/desktop-api/office-addins"
-    # The login the desktop window's latest /ws handshake carried; task panes borrow it.
-    desktop_login_session = ""
+    # The desktop window's login and the task panes' connections that borrow it.
+    pane_logins = PaneLogins()
+    # The desktop window's gateway connection; its other sockets (code mode's git watch) carry no login.
+    _GATEWAY_WS_PATHS = frozenset({"/ws", "/ws/gateway"})
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
@@ -1059,6 +1062,9 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.log_error("proxy ws rejected origin: %s", self.headers.get("Origin"))
             self.send_error(403, "ws origin not allowed")
             return
+        if self._pane_suite() == "wps" and self.office_addins is not None and not self.office_addins.registered("wps"):
+            self.send_error(403, "the WPS add-in is removed")
+            return
         parsed = urlparse(target or self.ws_target)
         if parsed.scheme not in ("ws", "wss", "http", "https"):
             self.send_error(500, "ws proxy target must be ws/wss/http/https")
@@ -1387,18 +1393,38 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
 
         The gateway reads the login from the handshake. Signing in gives it to the desktop window, but a task pane
         runs in the Office or WPS app's own browser and never has it, so its conversations would lack the signed-in
-        account's models. The desktop window's handshakes record their login here, and those of the panes borrow
-        it. A pane connected before the sign-in keeps no login until it reconnects.
+        account's models. The desktop window's gateway connection records its login, and the panes borrow it.
         """
-        listener_origin = getattr(self.server, "pane_origin", None)
         own_login = self._handshake_login()
+        if self._is_desktop_window_handshake():
+            if urlparse(self.path).path in self._GATEWAY_WS_PATHS:
+                self.pane_logins.desktop_login(own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else "")
+            return ""
+        suite = self._pane_suite()
+        if suite is None:
+            return ""
+        return self.pane_logins.open_pane(self.connection, suite, borrow=not own_login)
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:
+            self.pane_logins.close_pane(self.connection)
+
+    def _is_desktop_window_handshake(self) -> bool:
+        return getattr(self.server, "pane_origin", None) is None and bool(self.headers.get("Origin")) and (
+            self._is_this_machines_page()
+        )
+
+    def _pane_suite(self) -> PaneSuite | None:
+        """The suite of the task pane making this request: by the Office listener it came to, or the WPS origin."""
         origin = self.headers.get("Origin")
-        if listener_origin is None and origin and self._is_this_machines_page():
-            type(self).desktop_login_session = own_login if _AUTH_SESSION_PATTERN.fullmatch(own_login) else ""
-            return ""
-        if own_login or not origin or origin != (listener_origin or self._wps_pane_origin()):
-            return ""
-        return type(self).desktop_login_session
+        listener_origin = getattr(self.server, "pane_origin", None)
+        if not origin or self._is_desktop_window_handshake():
+            return None
+        if listener_origin is not None:
+            return "office" if origin == listener_origin else None
+        return "wps" if origin == self._wps_pane_origin() else None
 
     def _wps_pane_origin(self) -> str | None:
         """The origin of a WPS task pane: this desktop server's own, over a loopback name.
@@ -1444,8 +1470,13 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         match (self.command, route.split("/")):
             case ("GET", [""]):
                 self._write_json(200, {"suites": {name: asdict(status) for name, status in addins.status().items()}})
-            case ("POST", ["", suite, "install" | "remove" as action]) if same_origin and suite in addins.suites:
-                self._write_json(200, asdict(addins.install(suite) if action == "install" else addins.remove(suite)))
+            case ("POST", ["", suite, "install"]) if same_origin and suite in addins.suites:
+                self._write_json(200, asdict(addins.install(suite)))
+            case ("POST", ["", suite, "remove"]) if same_origin and suite in addins.suites:
+                status = addins.remove(suite)
+                if not addins.registered(suite):
+                    self.pane_logins.end_panes(suite)
+                self._write_json(200, asdict(status))
             case _:
                 self._write_json(404, {"error": "not_found"})
         return True
