@@ -123,6 +123,7 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
+| [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
@@ -1497,6 +1498,14 @@ generated: true
 | [B_20261204_1054_worker-fingerprint-retirement-restart](bugfix/jiuwenswarm/server/supervisor/B_20261204_1054_worker-fingerprint-retirement-restart.md) | B | Worker 指纹变化后退役完成仍阻断重启 | 刘瑜 | 无独立 D：修复现有常驻 Worker 替换路径，不改变进程归属验证、IPC 协议或最终关闭的成功标准，无独立设计。 |
 | [B_20261204_2243_worker-lease-release-race](bugfix/jiuwenswarm/server/supervisor/B_20261204_2243_worker-lease-release-race.md) | B | 强制结束 Worker 后立即检查生命周期租约导致替换偶发失败 | zzhang-fr | 无独立 D：只把退役后的租约检查从单次尝试改为在原有截止时间内轮询，不改变进程归属验证、IPC 协议或关闭成功标准，无独立设计。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
+
+<a id="module-jiuwenswarm-server-utils"></a>
+
+## jiuwenswarm/server/utils
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261204_1840_diff-git-output-utf8-decoding](bugfix/jiuwenswarm/server/utils/B_20261204_1840_diff-git-output-utf8-decoding.md) | B | DiffService 的 git 输出严格 UTF-8 解码导致变更信息丢失 | openjiuwen_ai | 无独立 D：局部修复对齐同文件与 project_git.py 既有的 errors="replace" 约定，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-worker"></a>
 
