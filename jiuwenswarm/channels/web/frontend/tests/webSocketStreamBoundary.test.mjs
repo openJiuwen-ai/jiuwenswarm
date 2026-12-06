@@ -977,3 +977,41 @@ for (const activity of ['member', 'task']) {
     } finally { await connection.dispose(); }
   });
 }
+
+
+test('retired Team Smart close consumes only its explicit session and card identity', async (context) => {
+  const first = 'smart-retirement-first';
+  const second = 'smart-retirement-other';
+  const connection = await mountConnection(context, [first, second]);
+  const store = () => useChatStore.getState();
+  const smart = (id) => ({ request_id: id, source: 'permission_interrupt', questions: [{ card_id: id }] });
+  const old = smart('smart-old');
+  const newer = smart('smart-new');
+  const ordinary = { request_id: 'ordinary', source: 'ask_user_interrupt', questions: [{ question: 'Keep?' }] };
+  const legacy = { request_id: 'legacy', source: 'permission_interrupt', questions: [{ question: 'Approve?' }] };
+  const close = { session_id: first, source: 'permission_interrupt', team_smart_permission_retired: true,
+    question_request_ids: ['smart-old'] };
+  try {
+    act(() => {
+      for (const question of [old, newer, ordinary, legacy]) store().enqueuePendingQuestion(first, question);
+      store().enqueuePendingQuestion(second, old);
+    });
+    const ids = (sessionId) => connection.runtime(sessionId).pendingQuestions.map((item) => item.request_id);
+    for (const invalid of [
+      { ...close, session_id: undefined }, { ...close, session_id: '' },
+      { ...close, question_request_ids: [] }, { ...close, question_request_ids: [' ', null] },
+      { ...close, source: 'ask_user_interrupt' }, { ...close, team_smart_permission_retired: false },
+    ]) {
+      connection.receive('team.permission.retired', invalid);
+      assert.deepEqual(ids(first), ['smart-old', 'smart-new', 'ordinary', 'legacy']);
+    }
+    connection.receive('team.permission.retired', close);
+    connection.receive('team.permission.retired', close); // Idempotent and safe when delayed past a new card.
+    assert.deepEqual(ids(first), ['smart-new', 'ordinary', 'legacy']);
+    assert.deepEqual(ids(second), ['smart-old']);
+    connection.receive('team.permission.retired', { ...close, question_request_ids: ['ordinary', 'legacy'] });
+    assert.deepEqual(ids(first), ['smart-new', 'ordinary', 'legacy']);
+  } finally {
+    await connection.dispose();
+  }
+});
