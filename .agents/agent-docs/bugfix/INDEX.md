@@ -169,6 +169,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261124_2040_sandbox-idle-reaper-busy-guard](jiuwenbox/server/B_20261124_2040_sandbox-idle-reaper-busy-guard.md) | B | 沙箱空闲回收补齐忙状态判定与在途操作保护 | Xiangju Zhu | 无独立 D：针对 jiuwenbox SandboxManager 空闲回收判定与活跃时间戳更新的最小修复，不修改对外 HTTP 协议与默认 TTL 配置，无独立设计文档。 |
+| [B_20261203_2353_lite-cidr-allowlist](jiuwenbox/server/B_20261203_2353_lite-cidr-allowlist.md) | B | Lite runtime 的 allowed_ips 网段不再被截成网络地址，公网 IPv6 单主机不再被静默丢弃 | yuanyujie1993 | 无独立 D：针对 LiteRuntime 出网 allow-list 映射的最小修复，沿用该文件既有的创建期 fail-closed 约定，不改对外 HTTP 协议、policy 模型与默认 process runtime。 |
 
 <a id="module-jiuwenswarm"></a>
 

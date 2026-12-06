@@ -29,6 +29,7 @@ from pathlib import Path
 
 import yaml
 
+from jiuwenbox.enclio._address import public_ip
 from jiuwenbox.enclio._policy import compile_plan, snapshot_deployment
 from jiuwenbox.enclio import (
     CommandRequest,
@@ -486,7 +487,7 @@ def _domain_is_blocked(domain: str, blocked: object) -> bool:
 
 
 def _ip_is_blocked(address: str, blocked: object) -> bool:
-    """Whether an IPv4 host is covered by any blocked_ips CIDR."""
+    """Whether an IP host is covered by any blocked_ips CIDR."""
     try:
         addr = ipaddress.ip_address(address)
     except ValueError:
@@ -498,6 +499,54 @@ def _ip_is_blocked(address: str, blocked: object) -> bool:
                 return True
         except ValueError:
             continue
+    return False
+
+
+def _ip_endpoint_address(entry: str, blocked: object) -> str | None:
+    """Engine endpoint address for one allowed_ips entry, or None to drop it.
+
+    The engine admits only exact single-host endpoints (public IPv4 or IPv6).
+    A single-address entry (IPv4 /32, IPv6 /128 or a bare address) maps to
+    that host. A multi-address range is kept as CIDR text so check_deployment
+    rejects it at create: truncating it to its network address would silently
+    allow the wrong host, and expanding it does not fit the 256-endpoint cap.
+    """
+    try:
+        network = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return None  # unparseable allow entry must not become an allow endpoint
+    if network.network_address.is_unspecified:
+        return None  # 0.0.0.0 / :: (and their ranges) have always been ignored
+    if network.version == 6 and not _is_public_ip(str(network.network_address)):
+        return None  # non-public IPv6 entries have always been ignored
+    if network.num_addresses > 1:
+        if _network_is_blocked(network, blocked):
+            return None  # the whole range is denied: nothing left to allow
+        return str(network)
+    address = str(network.network_address)
+    if _ip_is_blocked(address, blocked):
+        return None
+    return address
+
+
+def _is_public_ip(address: str) -> bool:
+    """Whether the engine accepts this address as a public IP endpoint."""
+    try:
+        public_ip(address)
+    except ValueError:
+        return False
+    return True
+
+
+def _network_is_blocked(network: ipaddress.IPv4Network | ipaddress.IPv6Network, blocked: object) -> bool:
+    """Whether a whole allowed range lies inside one blocked_ips CIDR."""
+    for rule in blocked or ():  # type: ignore[operator]
+        try:
+            rule_network = ipaddress.ip_network(str(rule), strict=False)
+        except ValueError:
+            continue
+        if network.version == rule_network.version and network.subnet_of(rule_network):
+            return True
     return False
 
 
@@ -522,10 +571,8 @@ def _endpoints_from_egress(spec: SecurityPolicy) -> tuple[Endpoint, ...]:
             continue
         out.extend(Endpoint(kind="dns", address=str(domain), port=p) for p in ports)
     for cidr in egress.allowed_ips or ():
-        address = str(cidr).split("/", 1)[0]
-        if ":" in address or address in ("0.0.0.0", "::"):
-            continue  # engine endpoints are IPv4 hosts
-        if _ip_is_blocked(address, egress.blocked_ips):
+        address = _ip_endpoint_address(str(cidr), egress.blocked_ips)
+        if address is None:
             continue
         out.extend(Endpoint(kind="ip", address=address, port=p) for p in ports)
     if len(out) > 256:
@@ -607,6 +654,15 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
             "set network.egress.allowed_domains/allowed_ips, or use mode: host "
             "to share the host network without control"
         )
+    # allowed_ips ranges are kept as CIDR text by _endpoints_from_egress; the
+    # engine matches exact hosts only, so refuse them here with a clear reason.
+    for ep in policy.network.endpoints:
+        if ep.kind == "ip" and "/" in ep.address:
+            raise PolicyValidationError(
+                f"Lite policy cannot be compiled: allowed_ips entry {ep.address!r} is a "
+                "CIDR range; Lite isolated egress accepts only single-host public IPs "
+                "(IPv4 /32 or IPv6 /128), so list each host explicitly"
+            )
     # P1: the adapter must never hand the engine a policy it will reject on
     # every run. The engine's endpoint() only accepts public IPv4 hosts and
     # multi-label DNS names; private IPs, single-label and wildcard names
@@ -619,8 +675,9 @@ def check_deployment(policy: SandboxPolicy, deployment: Deployment) -> None:
     except ValueError as exc:
         raise PolicyValidationError(
             f"Lite policy cannot be compiled by the engine: {exc}; "
-            "isolated egress endpoints must be public IPv4 hosts or "
-            "multi-label DNS names (no private IP, no wildcard, no single-label)"
+            "isolated egress endpoints must be public single-host IPs "
+            "(IPv4 /32 or IPv6 /128, no CIDR range) or multi-label DNS names "
+            "(no private IP, no wildcard, no single-label)"
         ) from exc
     if not policy.limits.is_empty():
         # Fail at create, not at first exec (codex #4): a READY sandbox that
