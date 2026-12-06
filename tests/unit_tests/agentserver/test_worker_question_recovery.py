@@ -347,3 +347,41 @@ async def test_persistent_team_recovery_does_not_replay_an_answered_question(rec
     finally:
         finish.set()
         await root.aclose()
+
+
+async def test_retired_smart_card_is_filtered_from_pending_snapshot_and_old_replay_frames(recovery, monkeypatch):
+    from unittest.mock import Mock
+    from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+
+    recovery.runtime._session_runtime_lifecycle = TeamSessionLifecycleAdapter(recovery.coordinator, Mock())
+    monkeypatch.setattr("jiuwenswarm.runtime.team_session_lifecycle.send_runtime_push", AsyncMock(return_value=True))
+    finish = asyncio.Event()
+    dispatch = "smart-retirement-replay"
+    recovery.bridge.events.register(request("smart-root", mode="team"), dispatch)
+
+    async def producer(_context):
+        yield "smart-old"
+        yield "smart-live"
+        await finish.wait()
+
+    stream = recovery.coordinator.run_team_stream(
+        "warm", "smart-root", SessionWorkKind.TEAM_REQUEST, producer,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        interaction_ids=lambda value: frozenset({value}), channel_id="web",
+    )
+    try:
+        assert await anext(stream) == "smart-old"
+        owner = recovery.coordinator.snapshot_session("warm").executions[-1]
+        recovery.append(dispatch, question("smart-old", execution_id=owner.execution_id,
+                                          questions=[{"card_id": "smart-old"}]))
+        assert await anext(stream) == "smart-live"
+        recovery.append(dispatch, question("smart-live", execution_id=owner.execution_id,
+                                          questions=[{"card_id": "smart-live"}]))
+        assert await recovery.runtime.retire_member_permission_card("warm", 1, "smart-old")
+        snapshot, questions, _ = await recovery.subscribe(after=0)
+        assert [item["request_id"] for item in questions] == ["smart-live"]
+        assert {item["request_id"] for record in snapshot["dispatches"]
+                for item in record["pending_interactions"]} <= {"smart-live"}
+    finally:
+        finish.set()
+        await stream.aclose()
