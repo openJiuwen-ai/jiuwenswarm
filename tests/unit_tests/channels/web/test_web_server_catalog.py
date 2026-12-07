@@ -2,13 +2,125 @@
 
 """Regression tests for the enterprise user-plane read boundary."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import URL, insert, update
 from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.websockets import WebSocketDisconnect
 
 from jiuwenswarm.channels.web.enterprise_backend import Settings, _target, create_app
 from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User, _matches_agent_rule
+
+
+@pytest.fixture
+def gateway_proxy_app(monkeypatch, tmp_path):
+    from openjiuwen_runtime.foundation.security import link_profile
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(Catalog, "resolve", AsyncMock(
+        return_value=SimpleNamespace(gateway_http="http://gateway.example:19000"),
+    ))
+
+    def identity(request):
+        assert request.url.path == "/v1/auth/user-session"
+        return httpx.Response(200, json={"user_id": "alice", "orgs": []})
+
+    async_client = httpx.AsyncClient
+    identity_transport = httpx.MockTransport(identity)
+
+    def make_client(**kwargs):
+        kwargs.setdefault("transport", identity_transport)
+        return async_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    gateway = Mock(return_value=httpx.Response(
+        200, headers={"Content-Type": "text/event-stream"}, stream=httpx.ByteStream(b"data: ok\n\n"),
+    ))
+    link = SimpleNamespace(
+        endpoint=Mock(return_value="https://gateway.example:19000"),
+        headers=Mock(return_value={
+            "X-Jiuwenswarm-Mtls-Binding-Id": "trusted",
+            "X-Jiuwenswarm-Mtls-Binding-Epoch": "7",
+        }),
+        client_kwargs=Mock(return_value={"transport": httpx.MockTransport(gateway)}),
+    )
+    load = Mock(return_value=link)
+    monkeypatch.setattr(link_profile, "load_service_identity", load)
+    settings = Settings(
+        database=URL.create("sqlite+aiosqlite", database=str(tmp_path / "gateway-proxy.db")),
+        schema=None, identity="https://identity.example", manager="", default_http="", default_ws="",
+    )
+    return SimpleNamespace(
+        create=lambda: create_app(settings), load=load, link=link, gateway=gateway, client=async_client,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "link", "upstream"])
+async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_proxy_app, failure):
+    from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
+
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
+    setup = gateway_proxy_app
+    if failure == "link":
+        setup.link.endpoint.side_effect = LinkProfileError("unknown endpoint")
+    if failure == "upstream":
+        setup.gateway.side_effect = httpx.ConnectError("upstream unavailable")
+    app = setup.create()
+    setup.load.assert_called_once_with("web-server")
+    async with (
+        app.router.lifespan_context(app),
+        setup.client(transport=httpx.ASGITransport(app=app), base_url="https://web.example") as client,
+    ):
+        response = await client.get("/gateway-api/v1/events/stream?scope=alice", headers=[
+            ("Authorization", "Bearer fixture"),
+            ("X-Jiuwenswarm-Mtls-Binding-Id", "untrusted-1"),
+            ("x-jiuwenswarm-mtls-binding-id", "untrusted-2"),
+            ("X-Jiuwenswarm-Mtls-Binding-Epoch", "0"),
+        ])
+
+    setup.link.endpoint.assert_called_once_with("http://gateway.example:19000", role="gateway")
+    setup.link.client_kwargs.assert_called_once_with(role="gateway")
+    if failure == "link":
+        assert response.status_code == 502
+        assert response.json()["detail"] == "gateway link binding unavailable"
+        setup.gateway.assert_not_called()
+    elif failure == "upstream":
+        assert response.status_code == 502
+        assert response.json()["detail"] == "upstream unavailable"
+    else:
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "text/event-stream"
+        assert response.text == "data: ok\n\n"
+        request = setup.gateway.call_args.args[0]
+        assert str(request.url) == "https://gateway.example:19000/api/v1/events/stream?scope=alice"
+        assert request.headers.get_list("x-jiuwenswarm-mtls-binding-id") == ["trusted"]
+        assert request.headers.get_list("x-jiuwenswarm-mtls-binding-epoch") == ["7"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "path", "reason"),
+    [
+        ("enforce", "/ws", "Enterprise mTLS requires HTTP/SSE"),
+        ("enforce", "/ws/git", "Enterprise mTLS requires HTTP/SSE"),
+        ("off", "/ws", ""),
+    ],
+)
+def test_gateway_websocket_policy(monkeypatch, gateway_proxy_app, mode, path, reason):
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mode)
+    app = gateway_proxy_app.create()
+    with TestClient(app) as client, pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(path):
+            pytest.fail("unauthenticated WebSocket was accepted")
+
+    assert closed.value.code == 1008
+    assert closed.value.reason == reason
+    assert gateway_proxy_app.load.call_count == (1 if mode == "enforce" else 0)
+    gateway_proxy_app.gateway.assert_not_called()
 
 
 def test_app_web_exports_enterprise_backend(monkeypatch):
