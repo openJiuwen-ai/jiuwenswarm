@@ -54,6 +54,10 @@ async def test_incomplete_shutdown_requires_released_lifetime_lease(monkeypatch,
                                           deadline=time.monotonic() + 1)
         if lease_held:
             assert not isinstance(caught.value, lifecycle.WorkerShutdownIncomplete)
+            # The held lease must not hide why the Worker shutdown was incomplete.
+            assert {
+                "forced": "forced to exit", "incomplete": "save failed", "missing_ack": "without a shutdown acknowledgement",
+            }[failure] in str(caught.value)
         assert wait_exit.await_count == (2 if failure == "forced" else 1)
         assert process.kill.call_count == (1 if failure == "forced" else 0)
     finally:
@@ -104,6 +108,75 @@ async def test_retirement_waits_for_lifetime_lease_after_observed_exit(monkeypat
     finally:
         release.cancel()
         await asyncio.gather(release, return_exceptions=True)
+        lease.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["forced", "incomplete", "missing_ack"])
+async def test_lifetime_lease_released_shortly_after_exit_is_awaited(monkeypatch, tmp_path, failure):
+    # A killed multi-threaded Worker can look exited before its last thread closes the lease fd.
+    path = str(tmp_path / "worker")
+    process = SimpleNamespace(pid=123, kill=Mock(), children=Mock(return_value=[]))
+    monkeypatch.setattr(lifecycle, "worker_process", lambda *_args, **_kwargs: (process, 1.0))
+    monkeypatch.setattr(lifecycle, "_alive", lambda *_args: True)
+    monkeypatch.setattr(lifecycle, "_wait_exit",
+                        AsyncMock(side_effect=[TimeoutError(), None] if failure == "forced" else [None]))
+    peer = SimpleNamespace(send=AsyncMock(), recv=AsyncMock())
+    if failure == "missing_ack":
+        peer.recv.side_effect = asyncio.IncompleteReadError(b"", 1)
+    else:
+        peer.recv.return_value = {"kind": "shutdown.done", "ok": failure != "incomplete", "error": "save failed"}
+    lease = FileLock(path + ".owner.lock", timeout=0, thread_local=False)
+    lease.acquire()
+    asyncio.get_running_loop().call_later(.1, lease.release)
+    try:
+        message = {
+            "forced": "forced to exit", "incomplete": "save failed", "missing_ack": "without a shutdown acknowledgement",
+        }[failure]
+        with pytest.raises(lifecycle.WorkerShutdownIncomplete, match=message):
+            await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION}, path,
+                                          deadline=time.monotonic() + 1)
+        # The lock file itself is free, not just this test's handle.
+        with FileLock(path + ".owner.lock", timeout=0, thread_local=False):
+            pass
+    finally:
+        lease.release()
+
+
+@pytest.mark.asyncio
+async def test_clean_retirement_waits_for_lease_released_after_exit(tmp_path, monkeypatch):
+    path = str(tmp_path / "worker")
+    process = SimpleNamespace(pid=123, kill=Mock(), children=Mock(return_value=[]))
+    monkeypatch.setattr(lifecycle, "worker_process", lambda *_args, **_kwargs: (process, 1.0))
+    monkeypatch.setattr(lifecycle, "_wait_exit", AsyncMock(return_value=None))
+    peer = SimpleNamespace(send=AsyncMock(), recv=AsyncMock(return_value={"kind": "shutdown.done", "ok": True}))
+    lease = FileLock(path + ".owner.lock", timeout=0, thread_local=False)
+    lease.acquire()
+    asyncio.get_running_loop().call_later(.1, lease.release)
+    try:
+        outcome = await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION}, path,
+                                                deadline=time.monotonic() + 1)
+        assert outcome == {"kind": "shutdown.done", "ok": True}
+        process.kill.assert_not_called()
+    finally:
+        lease.release()
+
+
+@pytest.mark.asyncio
+async def test_clean_retirement_reports_lease_still_held_at_deadline(tmp_path, monkeypatch):
+    path = str(tmp_path / "worker")
+    process = SimpleNamespace(pid=123, kill=Mock(), children=Mock(return_value=[]))
+    monkeypatch.setattr(lifecycle, "worker_process", lambda *_args, **_kwargs: (process, 1.0))
+    monkeypatch.setattr(lifecycle, "_wait_exit", AsyncMock(return_value=None))
+    peer = SimpleNamespace(send=AsyncMock(), recv=AsyncMock(return_value={"kind": "shutdown.done", "ok": True}))
+    lease = FileLock(path + ".owner.lock", timeout=0, thread_local=False)
+    lease.acquire()
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            await lifecycle.retire_worker(peer, {"kind": "hello", "protocol": PROTOCOL_VERSION}, path,
+                                          deadline=time.monotonic() + .2)
+        assert str(caught.value) == "Worker IPC lifetime lease is still held"
+    finally:
         lease.release()
 
 

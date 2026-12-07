@@ -568,6 +568,9 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         or str(leader_raw.get("display_name", "")).strip()
         or "TeamLeader"
     )
+    # A third-party harness leader names one of external_cli_agents; core
+    # validates the pairing, so only blank values are dropped here.
+    cli_agent = str(leader_raw.get("cli_agent") or "").strip() or None
     return {
         "goal": normalize_team_goal(leader_raw.get("goal"), path="leader.goal")
         if team_raw.get("dispatch_mode") == "scheduled" else None,
@@ -575,6 +578,7 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         "display_name": leader_raw.get("display_name", "Team Leader"),
         "name": leader_name,
         "persona": leader_raw.get("persona", "天才项目管理专家"),
+        "cli_agent": cli_agent,
     }
 
 
@@ -758,7 +762,7 @@ def load_team_spec_dict(
 
         if "goal" not in LeaderSpec.model_fields or "member_goal" not in TeamAgentSpec.model_fields:
             raise ValueError("Team Goal requires an updated openjiuwen dependency")
-        if spec_dict["leader"]["goal"] is not None and (team_raw.get("leader") or {}).get("cli_agent"):
+        if spec_dict["leader"]["goal"] is not None and spec_dict["leader"]["cli_agent"]:
             raise ValueError("leader.goal is not supported for a CLI leader")
 
     spec_dict["agents"] = agents

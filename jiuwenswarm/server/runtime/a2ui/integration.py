@@ -155,6 +155,64 @@ def validate_a2ui_config_update(
     return True, {config_key: _to_bool(value)}, ""
 
 
+def _is_enterprise_edition() -> bool:
+    """管理面下发的 A2UI 只在企业版生效。个人版不挂请求级快照。"""
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    return is_enterprise()
+
+
+def _adapter_config(adapter: Any) -> dict[str, Any] | None:
+    cache = getattr(adapter, "_config_base_cache", None)
+    return cache if isinstance(cache, dict) else None
+
+
+def begin_enterprise_a2ui(adapter: Any):
+    """企业版本轮开始：挂上当前 Agent 快照。个人版返回 None，不改读源。
+
+    返回值交给 :func:`end_enterprise_a2ui`。本轮中途用
+    :func:`refresh_enterprise_a2ui` 就地更新，不要再 begin 一次。
+    """
+    if not _is_enterprise_edition():
+        return None
+    from jiuwenswarm.server.runtime.a2ui.config import begin_a2ui_snapshot
+
+    return begin_a2ui_snapshot(_adapter_config(adapter))
+
+
+def refresh_enterprise_a2ui(adapter: Any):
+    """企业版本轮中途（reconcile / Team resolve 之后）就地更新同一份快照。
+
+    个人版直接返回。若本轮还没有快照，则新开一份并返回，调用方需要 end。
+    """
+    if not _is_enterprise_edition():
+        return None
+    from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_snapshot
+
+    return refresh_a2ui_snapshot(_adapter_config(adapter))
+
+
+def use_enterprise_a2ui_config(config: dict[str, Any] | None):
+    """Team 路径：已有本轮快照则就地更新（返回 None）；否则新开一份。
+
+    个人版始终返回 None，继续读进程 yaml。
+    """
+    if not _is_enterprise_edition():
+        return None
+    from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_snapshot
+
+    return refresh_a2ui_snapshot(config if isinstance(config, dict) else None)
+
+
+def end_enterprise_a2ui(snapshot: Any) -> None:
+    """结束 begin / use 返回的快照。None（个人版或只是就地更新）为空操作。"""
+    if snapshot is None:
+        return
+    from jiuwenswarm.server.runtime.a2ui.config import end_a2ui_snapshot
+
+    end_a2ui_snapshot(snapshot)
+
+
 __all__ = [
     "apply_non_web_text_fallback_to_payload",
     "build_user_prompt_if_a2ui_event",
@@ -162,6 +220,10 @@ __all__ = [
     "get_a2ui_config_payload",
     "get_default_a2ui_config_payload",
     "is_a2ui_channel",
+    "begin_enterprise_a2ui",
+    "end_enterprise_a2ui",
+    "refresh_enterprise_a2ui",
+    "use_enterprise_a2ui_config",
     "TeamA2UIBlockBuffer",
     "validate_a2ui_config_update",
 ]

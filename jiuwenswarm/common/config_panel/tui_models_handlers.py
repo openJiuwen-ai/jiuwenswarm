@@ -64,6 +64,8 @@ from jiuwenswarm.common.context_window import (
     parse_positive_int,
 )
 from jiuwenswarm.common.model_config_validation import (
+    MODEL_TIMEOUT_FIELDS,
+    invalid_model_execution_fields,
     probe_model_connection,
     vendor_provider_error,
 )
@@ -87,6 +89,11 @@ logger = logging.getLogger(__name__)
 
 class ModelOpError(Exception):
     """模型操作校验失败：在 update_config 事务内抛出，事务外转成 RPC 错误响应。"""
+
+
+def _model_execution_error(client: dict[str, Any], request: dict[str, Any]) -> str:
+    errors = invalid_model_execution_fields(client, request)
+    return ", ".join(f"{section}.{key} {reason}" for (section, key), reason in errors.items())
 
 
 def _vendor_provider_error(client_cfg: dict) -> str | None:
@@ -1204,6 +1211,9 @@ async def command_model_handler(
     if action == "add_model":
         target = str(params.get("target", "")).strip()
         configs = params.get("config", {})
+        if not isinstance(configs, dict):
+            await channel.send_response(ws, req_id, ok=False, error="config must be object")
+            return
         if not target:
             await channel.send_response(
                 ws, req_id, ok=False, error="Target model name (target) is required"
@@ -1211,8 +1221,7 @@ async def command_model_handler(
             return
         client_cfg = {}
         model_config_obj = configs.get("model_config_obj", {})
-        if not isinstance(model_config_obj, dict):
-            model_config_obj = {}
+        model_config_obj = dict(model_config_obj) if isinstance(model_config_obj, dict) else {}
         key_map = {
             "model": "model_name",
             "model_name": "model_name",
@@ -1247,6 +1256,9 @@ async def command_model_handler(
             mapped_k = key_map.get(str(k).lower(), str(k))
             if mapped_k == "model_config_obj":
                 continue
+            if mapped_k == "max_tokens":
+                model_config_obj["max_tokens"] = v
+                continue
             if mapped_k == "reasoning_level":
                 if str(v).strip():
                     model_config_obj["reasoning_level"] = str(v).strip()
@@ -1265,6 +1277,12 @@ async def command_model_handler(
             client_cfg["verify_ssl"] = False
         if "timeout" not in client_cfg:
             client_cfg["timeout"] = 1800
+        execution_error = _model_execution_error(client_cfg, model_config_obj)
+        if execution_error:
+            await channel.send_response(ws, req_id, ok=False, error=execution_error)
+            return
+        if model_config_obj.get("max_tokens") is None:
+            model_config_obj.pop("max_tokens", None)
         # target 作为 model_name 的回退：若未通过 model= 参数指定，则以 target 为准
         if not client_cfg.get("model_name"):
             client_cfg["model_name"] = target
@@ -1472,6 +1490,11 @@ async def command_model_handler(
                 if not isinstance(_model_cfg_obj, dict):
                     _model_cfg_obj = {}
                     _entry["model_config_obj"] = _model_cfg_obj
+                client_updates = {}
+                request_updates = {}
+                supplied_request = configs.get("model_config_obj")
+                if isinstance(supplied_request, dict) and "max_tokens" in supplied_request:
+                    request_updates["max_tokens"] = supplied_request["max_tokens"]
                 for k, v in configs.items():
                     mapped_k = key_map.get(str(k).lower(), str(k))
                     if mapped_k == "alias":
@@ -1487,6 +1510,8 @@ async def command_model_handler(
                             _model_cfg_obj.pop("reasoning_level", None)
                     elif mapped_k == "model_config_obj":
                         continue
+                    elif mapped_k == "max_tokens":
+                        request_updates["max_tokens"] = v
                     elif mapped_k == "vendor_key":
                         _vendor = str(v).strip()
                         if _vendor:
@@ -1495,6 +1520,17 @@ async def command_model_handler(
                             _client_cfg.pop("vendor_key", None)
                     else:
                         _client_cfg[mapped_k] = v
+                        if mapped_k in MODEL_TIMEOUT_FIELDS:
+                            client_updates[mapped_k] = v
+                execution_error = _model_execution_error(client_updates, request_updates)
+                if execution_error:
+                    raise ModelOpError(execution_error)
+                if "max_tokens" in request_updates:
+                    max_tokens = request_updates["max_tokens"]
+                    if max_tokens is None:
+                        _model_cfg_obj.pop("max_tokens", None)
+                    else:
+                        _model_cfg_obj["max_tokens"] = max_tokens
                 _vendor_error = _vendor_provider_error(_client_cfg)
                 if _vendor_error:
                     raise ModelOpError(_vendor_error)

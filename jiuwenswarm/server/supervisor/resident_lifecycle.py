@@ -141,21 +141,6 @@ async def _wait_exit(process: psutil.Process, created: ProcessIdentity, deadline
         await asyncio.sleep(min(.025, max(.001, deadline - time.monotonic())))
 
 
-async def _wait_lifetime_lease_release(socket_path: str, deadline: float) -> None:
-    lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
-    while True:
-        try:
-            lease.acquire()
-        except Timeout as exc:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError("Worker IPC lifetime lease is still held") from exc
-            await asyncio.sleep(min(.025, remaining))
-        else:
-            lease.release()
-            return
-
-
 # Windows process access rights.
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -410,9 +395,25 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
             incomplete = "Worker exited without a shutdown acknowledgement"
     # The Worker releases this lifetime lease before exit. Hold the startup
     # lock in the caller until the replacement has also passed HELLO validation.
-    # Exit observation can precede the final lease release. Keep the original
-    # retirement deadline and refuse replacement if the lease remains held.
-    await _wait_lifetime_lease_release(socket_path, deadline)
+    # A killed multi-threaded Worker can look exited (zombie leader) before its
+    # last thread closes the lease fd, so poll until the same deadline.
+    lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
+    while True:
+        try:
+            lease.acquire()
+            lease.release()
+            break
+        except Timeout as exc:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(min(.01, remaining))
+                continue
+            # Keep the generic RuntimeError so callers still refuse replacement, but
+            # retain the shutdown failure (for example a forced exit) for operators.
+            reason = "Worker IPC lifetime lease is still held"
+            if incomplete is not None:
+                reason = f"{reason}; {incomplete}"
+            raise RuntimeError(reason) from exc
     if incomplete is not None:
         raise WorkerShutdownIncomplete(incomplete) from error
     return outcome or {"kind": "shutdown.done", "ok": True, "legacy": True}

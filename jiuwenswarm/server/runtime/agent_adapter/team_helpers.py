@@ -148,6 +148,8 @@ _SESSION_TEAM_DISPATCH_MODE_KEY = "session_team_dispatch_mode"
 _TEAM_DISPATCH_MODES = frozenset({"autonomous", "scheduled"})
 _SESSION_TEAM_BOOTSTRAP_MODE_KEY = "session_team_bootstrap_mode"
 _TEAM_BOOTSTRAP_MODES = frozenset({"leader", "framework"})
+_SESSION_TEAM_ENABLE_HITT_KEY = "session_team_enable_hitt"
+_SESSION_TEAM_LEADER_HARNESS_KEY = "session_team_leader_harness"
 
 _TEAM_CREATE_KINDS = {
     RunActionKind.CREATE.value,
@@ -1474,6 +1476,130 @@ def _resolve_session_team_bootstrap_mode(
     return _coerce_team_bootstrap_mode(metadata.get(_SESSION_TEAM_BOOTSTRAP_MODE_KEY))
 
 
+def _coerce_team_enable_hitt(value: Any) -> bool | None:
+    """Return ``value`` when it is a real boolean, else None.
+
+    Truthy strings are not accepted: the switch must be an explicit choice.
+    """
+    return value if isinstance(value, bool) else None
+
+
+def persist_session_team_enable_hitt(session_id: str, enable_hitt: bool) -> None:
+    """Persist the session-level Human-in-the-Team switch to session metadata.
+
+    Same shape as ``persist_session_team_bootstrap_mode``: synchronous
+    single-field merge, no-op on read failure, so a refreshed page and a
+    recovered team see the value the team was built with.
+    """
+    from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata, _enqueue_write
+    metadata = _read_metadata(session_id, cache_bust=True)
+    if not metadata.get("session_id"):
+        logger.warning(
+            "[TeamHelpers] skipping session_team_enable_hitt persist: "
+            "failed to read session metadata (session_id=%s)",
+            session_id,
+        )
+        return
+    metadata[_SESSION_TEAM_ENABLE_HITT_KEY] = enable_hitt
+    _enqueue_write(
+        session_id,
+        metadata,
+        sync_write=True,
+        merge_fields=frozenset({_SESSION_TEAM_ENABLE_HITT_KEY}),
+    )
+
+
+def _resolve_session_team_enable_hitt(
+    params: dict | None,
+    *,
+    session_id: str,
+) -> bool | None:
+    """Resolve the session-level Human-in-the-Team switch: params > persisted > unset.
+
+    ``None`` means "not specified" and the team config's ``enable_hitt``
+    stands, exactly like ``_resolve_session_team_bootstrap_mode``.
+    """
+    if params is not None:
+        requested = _coerce_team_enable_hitt(params.get("team_enable_hitt"))
+        if requested is not None:
+            return requested
+    from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata
+    metadata = _read_metadata(session_id, cache_bust=True)
+    return _coerce_team_enable_hitt(metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY))
+
+
+def _coerce_team_leader_harness(value: Any) -> str | None:
+    """Return ``value`` as a known leader harness, else None."""
+    from jiuwenswarm.common.team_leader_harness import normalize_leader_harness
+
+    return normalize_leader_harness(value)
+
+
+def persist_session_team_leader_harness(session_id: str, leader_harness: str) -> None:
+    """Persist the session-level leader harness to session metadata.
+
+    Same shape as ``persist_session_team_bootstrap_mode``: synchronous
+    single-field merge, no-op on read failure. The stored value is the harness
+    the team was built with, so a refreshed page shows it and a cold rebuild
+    keeps the leader where it was.
+    """
+    from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata, _enqueue_write
+    metadata = _read_metadata(session_id, cache_bust=True)
+    if not metadata.get("session_id"):
+        logger.warning(
+            "[TeamHelpers] skipping session_team_leader_harness persist: "
+            "failed to read session metadata (session_id=%s)",
+            session_id,
+        )
+        return
+    metadata[_SESSION_TEAM_LEADER_HARNESS_KEY] = leader_harness
+    _enqueue_write(
+        session_id,
+        metadata,
+        sync_write=True,
+        merge_fields=frozenset({_SESSION_TEAM_LEADER_HARNESS_KEY}),
+    )
+
+
+def _resolve_session_team_leader_harness(
+    params: dict | None,
+    *,
+    session_id: str,
+) -> str | None:
+    """Resolve the session-level leader harness.
+
+    Before the session's team exists: params > persisted > unset. Once the
+    team is built (``team_name`` is in metadata) the persisted harness wins:
+    the leader keeps the harness it was built with, because a native leader's
+    conversation and a third-party leader's thread cannot be carried across.
+    A different requested value is logged and ignored; the user starts a new
+    conversation to use another harness. ``None`` keeps the team config's
+    ``leader.cli_agent``.
+    """
+    from jiuwenswarm.common.team_leader_harness import normalize_leader_harness
+    from jiuwenswarm.server.runtime.session.session_metadata import _read_metadata
+
+    requested = (
+        normalize_leader_harness(params.get("team_leader_harness"))
+        if params is not None
+        else None
+    )
+    metadata = _read_metadata(session_id, cache_bust=True)
+    persisted = normalize_leader_harness(metadata.get(_SESSION_TEAM_LEADER_HARNESS_KEY))
+    team_built = bool(str(metadata.get("team_name") or "").strip())
+    if team_built and persisted is not None:
+        if requested is not None and requested != persisted:
+            logger.warning(
+                "[TeamHelpers] leader harness is fixed once the team is built; "
+                "ignoring requested=%s, keeping=%s (session_id=%s)",
+                requested,
+                persisted,
+                session_id,
+            )
+        return persisted
+    return requested if requested is not None else persisted
+
+
 def _framework_bootstrap_will_build(session_id: str) -> bool:
     """True when a framework bootstrap is about to materialize the Team.
 
@@ -2575,6 +2701,18 @@ _ROSTER_MUTATING_TOOLS = frozenset({
     "spawn_bridge_agent",
     "spawn_expert",
 })
+
+
+def _bare_tool_name(tool_name: str) -> str:
+    """Strip the MCP namespace a third-party harness shows a team tool under.
+
+    A leader on Claude Code calls ``spawn_teammate`` as
+    ``mcp__<server>__spawn_teammate`` and one on Codex as
+    ``mcp__<server>.spawn_teammate``; a native leader uses the bare name.
+    """
+    if not tool_name.startswith("mcp__"):
+        return tool_name
+    return tool_name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
 
 
 async def _read_team_roster(
@@ -3902,6 +4040,8 @@ async def _start_team_stream_round(
             "agent_group_name": metadata.get("agent_group_name"),
             "dispatch_mode": metadata.get("session_team_dispatch_mode"),
             "bootstrap_mode": metadata.get("session_team_bootstrap_mode"),
+            "enable_hitt": metadata.get(_SESSION_TEAM_ENABLE_HITT_KEY),
+            "leader_harness": metadata.get(_SESSION_TEAM_LEADER_HARNESS_KEY),
             "hide_dm": hide_dm,
         }
         recovery_token = await asyncio.to_thread(
@@ -3983,6 +4123,8 @@ async def recover_interrupted_team(
             agent_group_name=recipe.get("agent_group_name"),
             dispatch_mode=recipe.get("dispatch_mode"),
             bootstrap_mode=recipe.get("bootstrap_mode"),
+            enable_hitt=_coerce_team_enable_hitt(recipe.get("enable_hitt")),
+            leader_harness=_coerce_team_leader_harness(recipe.get("leader_harness")),
             swarmflow_config=_resolve_session_swarmflow_config(
                 None, get_config(), session_id=session_id, project_dir=recipe.get("project_dir"),
             ),
@@ -4425,6 +4567,7 @@ async def _process_team_message_stream(
     query = turn.text
     private_group_heartbeat = _is_group_heartbeat_request(request)
     npc_team = (getattr(request, "trusted_runtime_binding", None) or {}).get("app_role_team") is True
+    _a2ui_turn = None
     try:
         if npc_team:
             if not isinstance(query, str) or not query.strip():
@@ -4970,9 +5113,13 @@ async def _process_team_message_stream(
         # 集群会把空 provider 交给 ModelClientConfig，报 181000。
         from jiuwenswarm.common.team_mcp_auth import team_mcp_turn_from_config, team_mcp_worker
         from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
+        from jiuwenswarm.server.runtime.a2ui.integration import use_enterprise_a2ui_config
 
         resolved_config = await resolve_agent_config(get_config(), request=request)
         team_runtime_config = resolved_config.config
+        # 企业版：Leader/Teammate 共用这份 Agent 快照。外层流式已经 begin 时只就地更新；
+        # 个人版 use 返回 None，继续读进程 yaml。
+        _a2ui_turn = use_enterprise_a2ui_config(team_runtime_config)
         mcp_turn = team_mcp_turn_from_config(
             resolved_config, request_metadata, tenant_key=TenantContext.current_tenant_key(),
         )
@@ -4987,6 +5134,14 @@ async def _process_team_message_stream(
             session_id=session_id,
         )
         team_bootstrap_mode = _resolve_session_team_bootstrap_mode(
+            params_obj if isinstance(params_obj, dict) else None,
+            session_id=session_id,
+        )
+        team_enable_hitt = _resolve_session_team_enable_hitt(
+            params_obj if isinstance(params_obj, dict) else None,
+            session_id=session_id,
+        )
+        team_leader_harness = _resolve_session_team_leader_harness(
             params_obj if isinstance(params_obj, dict) else None,
             session_id=session_id,
         )
@@ -5007,9 +5162,11 @@ async def _process_team_message_stream(
             swarmflow_config=swarmflow_config,
             dispatch_mode=team_dispatch_mode,
             bootstrap_mode=team_bootstrap_mode,
+            enable_hitt=team_enable_hitt,
             model_selection=runtime_model_selection,
             config_base=team_runtime_config,
             request=request,
+            leader_harness=team_leader_harness,
         )
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
@@ -5156,6 +5313,18 @@ async def _process_team_message_stream(
             and _coerce_team_bootstrap_mode(params_obj.get("team_bootstrap_mode")) is not None
         ):
             persist_session_team_bootstrap_mode(session_id, team_spec.bootstrap_mode)
+        if (
+            isinstance(params_obj, dict)
+            and _coerce_team_enable_hitt(params_obj.get("team_enable_hitt")) is not None
+        ):
+            persist_session_team_enable_hitt(session_id, bool(team_spec.enable_hitt))
+        if team_leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import leader_harness_from_cli_agent
+
+            effective_leader_harness = leader_harness_from_cli_agent(team_spec.leader.cli_agent)
+            stored_metadata = get_session_metadata(session_id, cache_bust=True)
+            if stored_metadata.get(_SESSION_TEAM_LEADER_HARNESS_KEY) != effective_leader_harness:
+                persist_session_team_leader_harness(session_id, effective_leader_harness)
         if team_skill_names is not None:
             await _apply_team_skill_selection(
                 team_manager=team_manager,
@@ -6007,6 +6176,9 @@ async def _process_team_message_stream(
         _schedule_unstarted_organization_close(session_id, recorded_organization_plan_id)
         raise
     finally:
+        from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+
+        end_enterprise_a2ui(_a2ui_turn)
         if not stream_kept_lease:
             await _release_team_create_off_loop(enterprise_create_lease)
         if request_queue is not None:
@@ -6991,7 +7163,7 @@ async def _consume_stream_with_query(
                 elif (
                     is_leader
                     and parsed.get("event_type") == "chat.tool_result"
-                    and str(parsed.get("tool_name") or "") in _ROSTER_MUTATING_TOOLS
+                    and _bare_tool_name(str(parsed.get("tool_name") or "")) in _ROSTER_MUTATING_TOOLS
                 ):
                     # The leader just added members. They exist in the database
                     # but stay silent until something starts them, so announce

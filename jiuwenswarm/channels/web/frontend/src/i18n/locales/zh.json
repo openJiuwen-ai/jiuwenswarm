@@ -2222,6 +2222,18 @@
       }
     },
     "memberTasksTitle": "{{member}} 执行的任务",
+    "memberChat": {
+      "title": "与 {{member}} 的对话",
+      "chatMode": "对话模式",
+      "listMode": "任务视图",
+      "switchToChat": "切换为对话模式",
+      "switchToList": "切换回任务聚合视图",
+      "placeholder": "给 {{member}} 发消息…",
+      "hint": "消息以你的身份直接发给 {{member}}，相当于在团队里 @{{member}}",
+      "send": "发送",
+      "empty": "还没有和 {{member}} 相关的对话",
+      "unreachable": "{{member}} 已离队，无法接收消息"
+    },
     "memberTasks": "Ta的任务",
     "noProcessData": "暂无该成员的执行过程数据",
     "collapseView": "收起视图",
@@ -6537,6 +6549,9 @@
       "title": "登录华为账号",
       "subtitle": "登录后即可使用账号提供的模型，无需配置 API Key。",
       "accountTitle": "华为账号",
+      "openidLabel": "OpenID",
+      "openidCopy": "复制",
+      "openidCopied": "已复制",
       "reasonModel": "该模型需要登录华为账号后使用。",
       "reasonExpired": "登录已过期，请重新登录。",
       "login": "登录",
@@ -6943,6 +6958,22 @@
     "toggleLabel": "启动即建队",
     "toggleHint": "开启后会话一开始由系统建好一个通用团队，Leader 直接按任务创建成员，无需先调用 build_team",
     "readonlyHint": "团队已启动，建队方式不可修改"
+  },
+  "teamLeaderHarness": {
+    "label": "Leader 引擎",
+    "toggleHint": "选择本次对话团队 Leader 运行的 harness：Jiuwen 为原生，Claude / Codex 需先在设置「智能体 → 三方 Agent」中启用；首条消息建队后固定",
+    "readonlyHint": "团队已启动，Leader 引擎不可修改；如需更换请新建对话",
+    "unavailableHint": "未在设置「智能体 → 三方 Agent」中启用",
+    "options": {
+      "jiuwen": "Jiuwen",
+      "claude": "Claude",
+      "codex": "Codex"
+    }
+  },
+  "teamHitt": {
+    "toggleLabel": "人类成员",
+    "toggleHint": "开启后 Leader 可以把人类成员拉进团队协作；关闭后团队只有 AI 成员",
+    "readonlyHint": "团队已启动，人类成员开关不可修改"
   },
   "swarmflow": {
     "statusPlanned": "已规划",

@@ -76,6 +76,8 @@ export const useExpertTeamBatchStore = create<BatchState>((set, get) => ({
           session_id: target, agent_group_names: current.selected,
           team_dispatch_mode: useSessionStore.getState().runtimes[target]?.teamDispatchMode,
           team_bootstrap_mode: useSessionStore.getState().runtimes[target]?.teamBootstrapMode,
+          team_enable_hitt: useSessionStore.getState().runtimes[target]?.teamEnableHitt,
+          team_leader_harness: useSessionStore.getState().runtimes[target]?.teamLeaderHarness,
           enable_swarmflow: useSessionStore.getState().runtimes[target]?.enableSwarmflow,
           swarmflow_budget: useSessionStore.getState().runtimes[target]?.swarmflowBudget,
         },

@@ -273,3 +273,23 @@ class ChatSendParams(TypedDict, total=False):
     ``team_dispatch_mode``; absent keeps the session's persisted value (first
     request falls back to the team config's ``bootstrap_mode``).
     """
+
+    team_leader_harness: NotRequired[Literal["jiuwen", "claude", "codex"]]
+    """Session-level harness the Team leader runs on (``LeaderSpec.cli_agent``).
+
+    ``"jiuwen"`` is the native DeepAgent leader; ``"claude"`` / ``"codex"``
+    run the leader on that third-party harness, which must be enabled under
+    the team's ``external_cli_agents``. Fixed once the session's team is
+    built: a later different value is ignored and the leader keeps its
+    harness. Absent keeps the session's persisted value (first request falls
+    back to the team config's ``leader.cli_agent``).
+    """
+
+    team_enable_hitt: NotRequired[bool]
+    """Session-level Human-in-the-Team switch (``TeamAgentSpec.enable_hitt``).
+
+    True opens the HITT capability ceiling so the leader may bring human
+    members into the team; False forbids it. Fixed once the session's team is
+    built, like ``team_dispatch_mode``; absent keeps the session's persisted
+    value (first request falls back to the team config's ``enable_hitt``).
+    """
