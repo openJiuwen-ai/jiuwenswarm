@@ -653,6 +653,33 @@ test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#675
   }
 });
 
+test('a disabled uploaded custom agent keeps the installed/disabled state (#6753)', async () => {
+  // 自定义（上传）agent 的 reference_version/builtin_path 恒为空（后端只对
+  // claude/codex 提供），builtinComplete 恒为 false——但 custom 卡片的状态行
+  // 由 statusText(displayResult) 驱动（探测状态），不消费 showNotInstalled，
+  // 所以禁用+探测 ok 显示 statusOk；!custom 守卫防御未来 custom 卡片引入
+  // showNotInstalled 消费时重蹈"未安装误判"（#6753 检视）。
+  const customAgent = { name: 'opencode', version: '0.1.0', summary: 'OpenCode', has_cli: true };
+  const env = await mountCliSection(
+    { external_cli_agent_opencode_enabled: 'false' },
+    (agent) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: '/uploaded/opencode-cli', version: '1.0.0',
+    }),
+    { customAgents: [customAgent] },
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('opencode', 'statusOk');
+    const sw = document.querySelector(
+      '[data-testid="settings-panel-external-cli-agent-toggle"][data-variant="opencode"]',
+    );
+    assert.ok(sw, 'opencode toggle');
+    assert.equal(sw.getAttribute('aria-checked'), 'false', 'custom 禁用态显示 OFF');
+  } finally {
+    env.cleanup();
+  }
+});
+
 test('external CLI status labels prioritize detection and installation over disabled or missing', async () => {
   const pending = [];
   const onDetect = (agent) => new Promise((resolve) => {
