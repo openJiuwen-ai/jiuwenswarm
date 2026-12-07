@@ -7038,7 +7038,6 @@
     "closeTag": "关闭动态工作流",
     "closeTagDisabled": "会话进行中，无法关闭",
     "readonlyHint": "团队已启动，动态工作流不可修改",
-    "forbiddenHint": "管理员已禁用动态工作流",
     "configTitle": "动态工作流配置",
     "configReadonlyHint": "会话已开启，配置不可修改",
     "budgetPanelTitle": "SwarmFlow 预算",

@@ -2626,7 +2626,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
-          enable_swarmflow: Boolean(sessionRt?.enableSwarmflow),
+          // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
+          // 省略字段，后端按 会话持久化 > 企业 default_enabled > config.yaml
+          // 兜底——无条件携带会把「未表态」编码成显式 false，占住 params 优先
+          // 档，企业 default_enabled 永远轮不到（与下方 teamDispatchMode 等
+          // 「未设置不发送」字段同一模式）。
+          ...(sessionRt?.swarmflowTouched
+            ? { enable_swarmflow: Boolean(sessionRt?.enableSwarmflow) }
+            : {}),
           ...(sessionRt?.enableSwarmflow && sessionRt.swarmflowBudget != null
             ? { swarmflow_budget: sessionRt.swarmflowBudget }
             : {}),

@@ -3246,3 +3246,38 @@ test('team mode Stop pauses the queue instead of sending the next prompt', async
     await c.dispose();
   }
 });
+
+test('chat.send omits enable_swarmflow until the user touches the toggle', async (context) => {
+  const c = await mount(context);
+  try {
+    // 直接走主 sendMessage 路径：queue + click 在 processing 态下是 steer
+    // 重放（sessionInput.sendQueuedTaskInput），那条路径本就不带 swarmflow 字段。
+    const sending = c.api().sendMessage('plain message', c.sid);
+    await c.flush();
+    const req = c.requests()[0];
+    assert.equal(req.method, 'chat.send');
+    // 未表态：省略 enable_swarmflow，后端按 persisted > 企业 default_enabled > config.yaml 兜底。
+    assert.equal(req.params.enable_swarmflow, undefined);
+    c.receive('runtime.accepted', { request_id: req.id });
+    await c.flush();
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('chat.send carries enable_swarmflow once the user touched the toggle', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => useSessionStore.getState().setSwarmflowTouched(c.sid, true));
+    act(() => useSessionStore.getState().setSwarmflowActive(c.sid, true));
+    const sending = c.api().sendMessage('message after touching the toggle', c.sid);
+    await c.flush();
+    const req = c.requests()[0];
+    assert.equal(req.method, 'chat.send');
+    assert.equal(req.params.enable_swarmflow, true);
+    c.receive('runtime.accepted', { request_id: req.id });
+    await c.flush();
+  } finally {
+    await c.dispose();
+  }
+});
