@@ -45,7 +45,12 @@ def _expand(raw_follow_up_options=None) -> list[dict]:
 
 
 def test_revise_template_matches_frontend_twostep_contract():
-    """契约来源：packages/web/src/components/AskUserQuestionCard.tsx detectTwostepMode。"""
+    """契约来源在 relay-claw 仓库（OfficeClaw web 前端，不在本仓）：
+    packages/web/src/components/AskUserQuestionCard.tsx 的 detectTwostepMode。
+    前端按纯结构识别两步卡：第 1 题的选项 label 是后续各题 header 的前缀，
+    且题数 = 第 1 题选项数 + 1；满足时拆成「方向卡 + 细化卡」两张卡，
+    细化卡只展示用户所选大类对应的那道题。
+    """
     questions = _expand()
 
     assert len(questions) == 1 + len(CATEGORY_LABELS)

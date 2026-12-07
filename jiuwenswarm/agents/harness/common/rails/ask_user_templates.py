@@ -239,7 +239,11 @@ _TEMPLATE_DESCRIPTIONS = {
 def template_input_properties(
     templates: Mapping[str, AskUserTemplate], language: str = "cn"
 ) -> dict[str, Any]:
-    """返回要并入 ask_user input_params.properties 的两个参数；无模板时返回空字典。"""
+    """返回要并入 ask_user input_params.properties 的两个参数；无模板时返回空字典。
+
+    follow_up_options 的 properties 只按第一个模板的大类生成，当前仅支持单模板。
+    引入第二个模板时需改为按 template_id 分别声明。
+    """
     if not templates:
         return {}
     texts = _TEMPLATE_DESCRIPTIONS["en" if language == "en" else "cn"]
