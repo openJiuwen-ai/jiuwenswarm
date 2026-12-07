@@ -1,0 +1,430 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Retire abandoned native teammate approvals before the SDK starts them."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from copy import deepcopy
+import hashlib
+import json
+import logging
+from types import SimpleNamespace
+from typing import Any
+
+from openjiuwen.agent_teams.context import reset_session_id, set_session_id
+from openjiuwen.agent_teams.schema.team import TeamRole
+from openjiuwen.agent_teams.spawn.shared_resources import get_shared_db
+from openjiuwen.core.context_engine import ContextEngine
+from openjiuwen.core.session.agent import create_agent_session
+from openjiuwen.core.session.agent_team import create_agent_team_session
+from openjiuwen.core.session.checkpointer import CheckpointerFactory
+from openjiuwen.core.session.checkpointer.inmemory import InMemoryCheckpointer
+from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointer
+from openjiuwen.core.session.internal.agent_team import AgentTeamSession as NativeTeamSession
+from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
+from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+from sqlalchemy.exc import SQLAlchemyError
+
+from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import TOOL_PERMISSION_CONTEXT
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import ToolInvocationKeyV1
+from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+    TeamSmartPermissionSession, _TeamPermissionBase,
+)
+from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
+    _SUPERSEDED, discard_restored_permission_batch,
+    unanswered_permission_batch,
+)
+from jiuwenswarm.server.runtime.session.context_snapshot import (
+    SNAPSHOT_KEY,
+    bind_recovery_boundary,
+    load_checkpoint_snapshot,
+    save_context_snapshot,
+)
+
+logger = logging.getLogger(__name__)
+_OWNER = f"{_TeamPermissionBase.__module__}.{_TeamPermissionBase.__qualname__}"
+CUTOVER_KEY = "jiuwenswarm_team_permission_cutover_v1"
+PROOF_KEY = "jiuwenswarm_team_permission_cutover_proof_v1"
+
+MemberBatches = Mapping[str, tuple[str, Sequence[ToolInvocationKeyV1]]]
+
+
+async def prepare_team_permission_recovery(
+    manager, session_id: str, team_name: str, team_spec, request_id: str,
+) -> TeamSmartPermissionSession | None:
+    """Run inside startup ownership before registering a replacement stream."""
+    get_session = getattr(manager, "get_smart_permission_session", None)
+    get_paused = getattr(manager, "get_paused_smart_permission_session", None)
+
+    def current_state() -> Any:
+        live = get_session(session_id) if callable(get_session) else None
+        return get_paused(session_id) if live is None and callable(get_paused) else live
+
+    state = current_state()
+    has_cutover = isinstance(state, TeamSmartPermissionSession) and bool(state.cutover_members)
+    cold_complete = getattr(manager, "complete_cold_smart_permission_cutover", None)
+    if not has_cutover and callable(cold_complete):
+        manifest = await read_team_permission_cutover(session_id, team_name)
+        if manifest is not None and manifest["phase"] == "prepared":
+            await cold_complete(session_id, team_name, team_spec, manifest)
+    if not isinstance(state, TeamSmartPermissionSession) or state.team_name != team_name:
+        return None
+    if has_cutover:
+        await manager.complete_smart_permission_cutover(state, team_name, team_spec)
+        if current_state() is not state:
+            raise ValueError("team_permission_recovery_session_changed")
+        extras = getattr(getattr(team_spec, "build_context", None), "extras", {}) or {}
+        if (extras.get("swarm.team_smart_permission_session") is not state
+                and extras.get("swarm.team_ordinary_approval_specs") is not None):
+            state.close()
+            return None
+    if request_id not in state.request_ids or (state.paused_intent is None and not state.recover_checkpoints):
+        return None
+    if any(handle is None or handle.is_alive for handle in state.paused_handles):
+        raise ValueError("team_permission_recovery_waiting_for_previous_member")
+    if not has_cutover:
+        await retire_abandoned_teammate_approvals(state, team_spec)
+    if current_state() is not state:
+        raise ValueError("team_permission_recovery_session_changed")
+    # Keep the original pause witness throughout all persistence checks.
+    state.invalidate_pause_completion()
+    if state.paused_intent is None:
+        state.recover_checkpoints = False
+        return None
+    state.activate_paused_intent(request_id, deepcopy(TOOL_PERMISSION_CONTEXT.get()))
+    return state
+
+
+def _is_retirable_batch(interruption: Any, member_id: str) -> bool:
+    entries = getattr(interruption, "interrupted_tools", {})
+    for call_id, entry in entries.items():
+        request = entry.interrupt_requests.get(call_id)
+        if request is None or len(entry.interrupt_requests) != 1:
+            return False
+        if request.interrupt_owner != _OWNER or request.interrupt_kind != "permission":
+            return False
+        if entry.is_sub_agent or entry.carried_answers or entry.paused_call != entry.tool_call:
+            return False
+        metadata = request.metadata
+        if not metadata or metadata.get("team_member_id") != member_id:
+            return False
+        if not metadata.get("auto_permission_manual") or not metadata.get("tool_invocation_key"):
+            return False
+    return not getattr(interruption, "deferred_tool_images", ()) and bool(entries)
+
+
+async def _delivered_answers(db, team_name: str, member_name: str, leader_name: str) -> set[str]:
+    delivered = set()
+    for mail in await db.message.get_messages(
+        team_name, member_name, unread_only=False, from_member_name=leader_name,
+    ):
+        if mail.protocol != "json":
+            continue
+        try:
+            payload = json.loads(mail.content)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("type") == "tool_approval_result":
+            call_id = payload.get("tool_call_id")
+            if isinstance(call_id, str):
+                delivered.add(call_id)
+    return delivered
+
+
+async def _read_roster_cards(db, team_name, team, *, require_all=False, assert_owner=None):
+    if not team.leader_member_name:
+        raise ValueError("team_permission_recovery_team_unavailable")
+    roster = await db.member.get_team_members(team_name)
+    if assert_owner is not None:
+        assert_owner()
+    native = [member for member in roster if member.role in (TeamRole.LEADER, TeamRole.TEAMMATE)]
+    if require_all and (not native or any(not member.agent_card for member in native)):
+        raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+    return [(member, AgentCard.model_validate_json(member.agent_card)) for member in native if member.agent_card]
+
+
+async def retire_abandoned_teammate_approvals(state, team_spec) -> None:
+    """Use the same member checkpoint and context boundary as SDK startup."""
+    session_id, team_name = state.session_id, state.team_name
+    token = set_session_id(session_id)
+    try:
+        db = get_shared_db(team_spec.resolve_db_config())
+        await db.initialize()
+        team = await db.team.get_team(team_name)
+        if team is None:
+            # Core can stop a Leader before BuildTeam creates any teammate rows.
+            _pending_create_leader(await _read_team_namespace(session_id, team_name), team_name)
+            return
+        cards = await _read_roster_cards(db, team_name, team)
+        counts = Counter(card.id for _, card in cards)
+        parent = create_agent_team_session(session_id=session_id)
+        await parent.pre_run()
+        for member, card in cards:
+            # SDK stores the leader's roster row as a teammate in autonomous Teams.
+            if member.role != TeamRole.TEAMMATE or member.member_name == team.leader_member_name:
+                continue
+            child = parent.create_agent_session(card=card, member_name=member.member_name, share_stream_writer=False)
+            await child.pre_run()
+            interruption = child.get_state(INTERRUPTION_KEY)
+            if interruption is None or not interruption.interrupted_tools:
+                continue
+            smart_calls = set()
+            for entry in interruption.interrupted_tools.values():
+                for call_id, request in entry.interrupt_requests.items():
+                    if request.interrupt_owner == _OWNER:
+                        smart_calls.add(call_id)
+            if not smart_calls:
+                continue
+            scope = state.members.get(card.id)
+            live_calls = set()
+            if scope is not None and state.paused_intent is None:
+                live_calls = {key.tool_call_id for key in scope.queue.snapshot_scope(root_session_id=session_id)}
+            delivered = await _delivered_answers(db, team_name, member.member_name, team.leader_member_name)
+            answerable = live_calls | delivered
+            if smart_calls <= answerable:
+                continue
+            if counts[card.id] != 1 or not _is_retirable_batch(interruption, card.id) or smart_calls & answerable:
+                raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+            await _retire_checkpoint(child, session_id)
+    finally:
+        reset_session_id(token)
+
+
+async def _retire_checkpoint(child, session_id: str) -> None:
+    await _discard_checkpoint(child, session_id)
+    logger.info("Retired abandoned Team member Smart approval batch")
+
+
+async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prepare_commit=None) -> None:
+    engine = ContextEngine()
+    for context_id in child.get_state("context") or ():
+        await engine.create_context(session=child, context_id=context_id)
+        if assert_owner is not None:
+            assert_owner()
+    context = engine.get_context(session_id=session_id)
+    if context is None:
+        raise ValueError("team_permission_recovery_context_unavailable")
+    wrapper = SimpleNamespace(loop_session=child, _loop_session=child,
+                              react_agent=SimpleNamespace(context_engine=engine))
+    if prepare_commit is None and (unanswered_permission_batch(wrapper, session_id, session_id) is None or any(
+        getattr(message, "tool_call_id", None) in child.get_state(INTERRUPTION_KEY).interrupted_tools
+        for message in context.get_messages() or ()
+    )):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    reference = child.get_state(SNAPSHOT_KEY)
+    if reference:
+        snapshot = await asyncio.to_thread(load_checkpoint_snapshot, session_id, reference)
+        if assert_owner is not None:
+            assert_owner()
+        if snapshot is None:
+            raise ValueError("team_permission_recovery_context_unavailable")
+        bind_recovery_boundary(context, snapshot.cursor, snapshot.covered_requests)
+    await discard_restored_permission_batch(wrapper, session_id, session_id)
+    if prepare_commit is None:
+        saved = await save_context_snapshot(context_engine=engine, session=child)
+    else:
+        assert_owner()
+        saved = await save_context_snapshot(context_engine=engine, session=child,
+                                            prepare_commit=prepare_commit)
+        assert_owner()
+    if not saved:
+        raise ValueError("team_permission_recovery_checkpoint_unavailable")
+
+
+def _digest(value: Any) -> str:
+    def encode(item: Any) -> Any:
+        dump = getattr(item, "model_dump", None)
+        if callable(dump):
+            return dump(mode="json")
+        raise TypeError("unsupported permission checkpoint value")
+
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=encode)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _checkpoint_reader(*, allow_memory: bool = False):
+    """Read the effective store with fresh native storage/step readers."""
+    from jiuwenswarm.runtime.context_checkpointer import ContextCheckpointer
+
+    writer = CheckpointerFactory.get_checkpointer()
+    delegate = writer.delegate if isinstance(writer, ContextCheckpointer) else writer
+    if isinstance(delegate, PersistenceCheckpointer):
+        # A new checkpointer has no writer _tracks baseline. KV reads create
+        # fresh SQL sessions against the exact effective backend, not a guessed
+        # path. Reusing the store avoids new engines, registration and DDL.
+        return PersistenceCheckpointer(delegate._kv_store)
+    if allow_memory and isinstance(delegate, InMemoryCheckpointer):
+        # Ordinary startup may prove absence in its actual in-memory Team
+        # store. Cutover writes still require independent persistent readback.
+        return delegate
+    raise ValueError("team_permission_recovery_persistent_reader_required")
+
+
+async def _read_member_state(session_id: str, agent_id: str, *, allow_memory: bool = False) -> dict[str, Any]:
+    from openjiuwen.core.session import Config
+    from openjiuwen.core.session.internal.agent import AgentSession
+
+    reader = _checkpoint_reader(allow_memory=allow_memory)
+    native = AgentSession(session_id=session_id, config=Config(), checkpointer=reader,
+                          card=AgentCard(id=agent_id, name=agent_id))
+    await reader.pre_agent_execute(native, None)
+    return deepcopy(native.state().get_global(None))
+
+
+async def _read_team_state(session_id: str) -> dict[str, Any]:
+    from openjiuwen.core.session import Config
+
+    reader = _checkpoint_reader(allow_memory=True)
+    native = NativeTeamSession(session_id=session_id, team_id="agent_team", config=Config(), checkpointer=reader)
+    await reader.pre_agent_team_execute(native, None)
+    return deepcopy(native.state().get_global(None))
+
+
+def _pending_create_leader(namespace: Mapping[str, Any], team_name: str) -> tuple[str, AgentCard]:
+    """Resolve only Core's persisted, not-yet-built leader checkpoint."""
+    from openjiuwen.agent_teams.runtime.metadata import (
+        TEAM_DB_STATE_KEY,
+        TEAM_DB_STATE_PENDING_CREATE,
+    )
+
+    context = namespace.get("context") or {}
+    spec = namespace.get("spec") or {}
+    member_name = context.get("member_name")
+    if (namespace.get(TEAM_DB_STATE_KEY) != TEAM_DB_STATE_PENDING_CREATE
+            or context.get("role") != TeamRole.LEADER.value
+            or spec.get("team_name") != team_name
+            or not isinstance(member_name, str) or not member_name):
+        raise ValueError("team_permission_recovery_team_unavailable")
+    # Match recover_from_session: the persisted role spec's card wins, then
+    # the Team/member fallback. Configurator uses this card for the native.
+    leader_spec = (spec.get("agents") or {}).get("leader")
+    if not isinstance(leader_spec, dict):
+        raise ValueError("team_permission_recovery_checkpoint_identity_missing")  # noqa: TRY004 - Invalid persisted checkpoint.
+    card = (AgentCard.model_validate(leader_spec["card"]) if leader_spec.get("card")
+            else AgentCard(id=f"{team_name}_{member_name}", name=member_name))
+    return member_name, card
+
+
+async def _read_team_namespace(session_id: str, team_name: str) -> dict[str, Any]:
+    from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+
+    values = await _read_team_state(session_id)
+    return read_team_namespace(SimpleNamespace(get_state=lambda key: values.get(key)), team_name) or {}
+
+
+async def read_team_permission_cutover(session_id: str, team_name: str) -> dict[str, Any] | None:
+    """Return a durable capsule for startup gating; never release quarantine."""
+    capsule = (await _read_team_state(session_id)).get(CUTOVER_KEY)
+    if capsule is None:
+        return None
+    if (isinstance(capsule, dict) and capsule.get("version") == 1
+            and capsule.get("session_id") == session_id and capsule.get("phase") == "completed"
+            and capsule.get("team_name") != team_name):
+        return None
+    if (not isinstance(capsule, dict) or capsule.get("version") != 1
+            or capsule.get("session_id") != session_id or capsule.get("team_name") != team_name
+            or not isinstance(capsule.get("cutover_id"), str) or not capsule["cutover_id"]
+            or not isinstance(capsule.get("leader_name"), str) or not capsule["leader_name"]
+            or not isinstance(capsule.get("members"), list) or not capsule["members"]
+            or capsule.get("phase") not in {"prepared", "completed"}):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    for member in capsule["members"]:
+        if (not isinstance(member, dict) or not all(isinstance(member.get(key), str) and member[key]
+                for key in ("member_id", "member_name", "checkpoint_agent_id", "before_digest"))
+                or not isinstance(member.get("keys"), list) or not member["keys"]
+                or not isinstance(member.get("mail"), list)):
+            raise ValueError("team_permission_recovery_manifest_invalid")
+        for key in member["keys"]:
+            ToolInvocationKeyV1.from_wire(key)
+        if any(not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key]
+                   for key in ("row_id", "digest")) for row in member["mail"]):
+            raise ValueError("team_permission_recovery_manifest_invalid")
+    if len({member["member_id"] for member in capsule["members"]}) != len(capsule["members"]):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    return capsule
+
+
+def _boundary(values: Mapping[str, Any]) -> str:
+    return _digest({"interruption": values.get(INTERRUPTION_KEY), "context": values.get("context"),
+                    "snapshot": values.get(SNAPSHOT_KEY)})
+
+
+def _state_values(child: Any) -> dict[str, Any]:
+    return {key: child.get_state(key) for key in (INTERRUPTION_KEY, "context", SNAPSHOT_KEY, PROOF_KEY)}
+
+
+def _validate_batch(values: Mapping[str, Any], session_id: str, member_id: str,
+                    keys: Sequence[ToolInvocationKeyV1]) -> None:
+    interruption = values.get(INTERRUPTION_KEY)
+    if not _is_retirable_batch(interruption, member_id):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    actual = []
+    for call_id, entry in interruption.interrupted_tools.items():
+        request = entry.interrupt_requests[call_id]
+        key = ToolInvocationKeyV1.from_wire(request.metadata["tool_invocation_key"])
+        if key.root_session_id != session_id or key.execution_session_id != session_id or key.tool_call_id != call_id:
+            raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+        actual.append(key)
+    wrapper = SimpleNamespace(_loop_session=SimpleNamespace(get_state=lambda key: values.get(key)))
+    if (unanswered_permission_batch(wrapper, session_id, session_id) is None
+            or len(actual) != len(keys) or set(actual) != set(keys)):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+
+
+def _pending_prebuild_leader_batch(
+    state: TeamSmartPermissionSession, entry: Any,
+) -> tuple[Any, tuple[ToolInvocationKeyV1, ...], str] | None:
+    if (not state.active or state.cutover_members or state.context is None
+            or state.paused_handles or len(state.members) != 1
+            or entry.current_session_id != state.session_id or entry.state != "running"):
+        return None
+    scope = next(iter(state.members.values()))
+    spawn = entry.agent.spawn_manager
+    if (scope.role != "leader" or scope.dispatch.lock.locked() or scope.dispatch.handoff is not None
+            or spawn.spawned_handles or spawn._spawning or any(not task.done() for task in spawn.recovery_tasks)
+            or any(task is not None and not task.done() for task in spawn._approval_recovery_attempts.values())):
+        return None
+    keys = scope.queue.snapshot_scope(root_session_id=state.session_id)
+    if not keys or any(key.request_id != state.context.request_id or (card := scope.queue.get(key)) is None
+                       or card.state != "pending" for key in keys):
+        return None
+    loop_session = scope.agent.loop_session
+    if loop_session.get_session_id() != state.session_id:
+        return None
+    interruption = loop_session.get_state(INTERRUPTION_KEY)
+    _validate_batch({INTERRUPTION_KEY: interruption}, state.session_id, scope.member_id, keys)
+    return scope, keys, _digest(interruption)
+
+
+async def freeze_prebuild_leader_approval(
+    state: TeamSmartPermissionSession, entry: Any, *, current: Callable[[], Awaitable[bool]],
+) -> None:
+    """Freeze a wholly unanswered Leader batch while the original Stop still owns it."""
+    try:
+        initial = _pending_prebuild_leader_batch(state, entry)
+        if initial is None:
+            return
+        scope, keys, digest = initial
+        token = set_session_id(state.session_id)
+        try:
+            if await scope.backend.db.team.get_team(state.team_name) is not None:
+                return
+            namespace = await _read_team_namespace(state.session_id, state.team_name)
+            member_name, card = _pending_create_leader(namespace, state.team_name)
+        finally:
+            reset_session_id(token)
+        if not await current():
+            return
+        latest = _pending_prebuild_leader_batch(state, entry)
+        if (latest is None or latest[0] is not scope or latest[1:] != (keys, digest)
+                or scope.member_id != card.id or scope.member_name != member_name
+                or scope.agent.loop_session.get_agent_id() != card.id):
+            return
+    except (AttributeError, KeyError, OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError):
+        # An unverified boundary must not turn a normal Stop into retirement.
+        logger.debug("Could not verify the unanswered pre-build Leader batch", exc_info=True)
+        return
+    state.freeze_cutover_member(scope)
