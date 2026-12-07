@@ -1057,19 +1057,25 @@ def test_electron_linux_branch_carries_verified_shell_behaviors() -> None:
     """壳的 linux 分支须齐备实机验证过的行为集,缺一即目标机静默回归。
 
     逐项依据(均为受限 Linux 桌面环境实机验证结论,mac/win 路径不受影响):
-    - Chromium 开关:disable-gpu / disable-dev-shm-usage / no-zygote,TMPDIR 落数据目录;
+    - Chromium 开关:disable-gpu / disable-dev-shm-usage / no-zygote,TMPDIR 落数据目录,
+      仅打包态生效(dev 需显式 JW_LINUX_DESKTOP_SWITCHES=1,NT-11864-002:这些是麒麟
+      目标环境结论,普通发行版 Linux dev 不该被连坐);
       且全文件不得以 appendSwitch 配 --disable-software-rasterizer(与 --disable-gpu
       同加则 Chromium 无渲染后端,窗口缩放不自适应);--no-sandbox 只能由启动器走命令行;
     - 图标解析 linux 取 logo.png(svg 兜底),托盘/窗口图标不再落到 ico/icns;
     - 叉号收托盘且 quitRequested 放行真退出(拦截与放行成对,安装器 kill/注销 SIGTERM 不被吞);
     - 托盘唤回防 X11 remap 首帧闪屏:零透明 show + 双 RAF 恢复不透明、250ms 兜底、已可见只 focus;
     - 单实例锁失败 linux 硬退出(app.quit() 异步,第二实例会整套启动并占端口组);
-    - 孤儿进程收割:进程树递归 + 命令行特征整族,且特征路以 recoverySessionId 认主,
-      避免误杀 Python 桌面 / dev 模式等同特征实例。
+    - 孤儿进程收割:进程树递归 + 命令行特征;特征路默认收窄到本服务标记(单服务终止
+      不得连坐兄弟服务,CR-11864-R2-001),整族按 session 收割仅限整机停机路径,
+      且特征路始终以 recoverySessionId 认主,避免误杀 Python 桌面 / dev 模式等同特征实例。
     """
     source = _read(MAIN_CJS)
 
-    switches_block = _balanced_braces_block(source, "if (process.platform === 'linux') {")
+    switches_block = _balanced_braces_block(
+        source,
+        "if (process.platform === 'linux' && (app.isPackaged || process.env.JW_LINUX_DESKTOP_SWITCHES === '1')) {",
+    )
     for switch in ("disable-gpu", "disable-dev-shm-usage", "no-zygote"):
         assert f"appendSwitch('{switch}')" in switches_block
     assert "disableHardwareAcceleration()" in switches_block
@@ -1104,10 +1110,59 @@ def test_electron_linux_branch_carries_verified_shell_behaviors() -> None:
     sweep_block = _balanced_braces_block(source, "function sweepLinuxServiceOrphans(")
     assert "'--extension-recovery-sidecar'" in sweep_block
     assert "recoverySessionId" in sweep_block
+    # CR-11864-R2-001:特征路默认收窄到 child.serviceFlag(本服务家族),整族按 session
+    # 收割(sessionWide)仅允许出现在整机停机路径;terminateService 是单服务 API
+    # (restartBackendServices / doctor 超时 / 服务异常退出清理复用),不得整族收割。
+    assert "function sweepLinuxServiceOrphans(child, sessionWide = false) {" in source
+    assert "child?.serviceFlag ? [child.serviceFlag] : []" in sweep_block
     terminate_block = _balanced_braces_block(source, "async function terminateService(")
     assert "sweepLinuxServiceOrphans(child)" in terminate_block
+    assert "sessionWide" not in terminate_block
+    stop_block = _balanced_braces_block(source, "function stopServices(")
+    assert "sweepLinuxServiceOrphans(null, /* sessionWide */ true)" in stop_block
     force_block = _balanced_braces_block(source, "function forceStopServices(")
-    assert "sweepLinuxServiceOrphans(child)" in force_block
+    assert "sweepLinuxServiceOrphans(null, /* sessionWide */ true)" in force_block
+    assert "sweepLinuxServiceOrphans(child)" not in force_block
+
+
+def test_linux_orphan_sweep_never_targets_sibling_services() -> None:
+    """CR-11864-R2-001 守护:终止单个服务不得误杀同 session 的兄弟服务。
+
+    recoverySessionId 注入全部五类服务,特征路若只按 session 整族匹配,旧实现挂在
+    terminateService finally 的收割会在 restartBackendServices(只停 gateway/agent)时
+    连带杀掉无自愈路径的 web/recovery,doctor 超时清理时杀掉全部正在启动的后端。
+    钉住收窄链条:spawnService 给 child 记录 serviceFlag(打包态)-> serviceCommand
+    与 sweep 特征路共享 PACKAGED_SERVICE_FLAGS 单一来源 -> restartBackendServices /
+    runStartupDoctor 自身不调 sweep,其 terminateService 只走 child 家族路径。
+    """
+    source = _read(MAIN_CJS)
+
+    spawn_block = _balanced_braces_block(source, "function spawnService(")
+    assert (
+        "child.serviceFlag = app.isPackaged ? PACKAGED_SERVICE_FLAGS[name] : undefined"
+        in spawn_block
+    )
+
+    command_block = _balanced_braces_block(source, "function serviceCommand(")
+    assert "PACKAGED_SERVICE_FLAGS[name]" in command_block
+
+    flags_block = _balanced_braces_block(source, "const PACKAGED_SERVICE_FLAGS = {")
+    for flag in (
+        "--desktop-run-web",
+        "--desktop-run-agent",
+        "--desktop-run-gateway",
+        "--desktop-run-worker-lifecycle",
+        "--extension-recovery-sidecar",
+    ):
+        assert f"'{flag}'" in flags_block
+
+    restart_block = _balanced_braces_block(source, "async function restartBackendServices(")
+    assert "sweepLinuxServiceOrphans" not in restart_block
+    assert "sessionWide" not in restart_block
+
+    doctor_block = _balanced_braces_block(source, "function runStartupDoctor(")
+    assert "serviceFlag" not in doctor_block
+    assert "terminateService(child)" in doctor_block
 
 
 # ─── Linux(麒麟)deb 打包链路(build-linux-deb.sh) ─────────────────────────────
@@ -1146,6 +1201,13 @@ def test_linux_deb_packaging_invariants() -> None:
     prerm_block = source[source.index("DEBIAN/prerm"):]
     postrm_block = source[source.index("DEBIAN/postrm"):source.index("DEBIAN/control")]
     assert "remove|purge" in prerm_block and "remove|purge" in postrm_block
+    # NT-11864-004:postrm 用 getent 枚举真实 HOME(自定义 HOME / root 图形会话不再
+    # 残留桌面入口),/home/* 仅作 getent 缺失时的 fallback。
+    assert "getent passwd | cut -d: -f6" in postrm_block
+
+    # NT-11864-003:自包含化的 PY_BASE 复用已解析且通过 >=3.13 校验的 PY_BIN,
+    # 不再单独探测 python3.13(只有 python3 的构建机上旧探测落到不存在的路径)。
+    assert 'PY_BASE="$(command -v "$PY_BIN")"' in source
 
     # WM class 三处一致:.desktop StartupWMClass、launch.sh --class、Package 名,
     # 不一致会导致任务栏双图标。

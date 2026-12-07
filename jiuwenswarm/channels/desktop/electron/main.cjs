@@ -157,7 +157,9 @@ if (cdpPort > 0) {
 // - /tmp 命名空间问题致子进程起不来：--no-zygote 且 TMPDIR 落用户数据目录；
 // - 打包删 chrome-sandbox 后 SUID sandbox 起不来：--no-sandbox 只能走命令行
 //   （Chromium 沙箱初始化早于 appendSwitch，在 JS 里加太晚），由启动器（launch.sh）传入，壳内不加。
-if (process.platform === 'linux') {
+// 仅打包态生效：以上开关是麒麟目标环境的实机结论，普通发行版上的 Linux dev 保留
+// 默认渲染与 zygote 行为；dev 需复现目标环境时显式设 JW_LINUX_DESKTOP_SWITCHES=1。
+if (process.platform === 'linux' && (app.isPackaged || process.env.JW_LINUX_DESKTOP_SWITCHES === '1')) {
   app.commandLine.appendSwitch('disable-gpu');
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -258,10 +260,19 @@ function logStreamFor(name) {
   return fd;
 }
 
+// 打包态各服务的命令行标记：serviceCommand 以此启动冻结后端，孤儿收割的特征路
+// 以此识别“该服务自身”的进程——单一来源，两处不得漂移。
+const PACKAGED_SERVICE_FLAGS = {
+  web: '--desktop-run-web',
+  agent: '--desktop-run-agent',
+  gateway: '--desktop-run-gateway',
+  lifecycle: '--desktop-run-worker-lifecycle',
+  recovery: '--extension-recovery-sidecar',
+};
+
 function serviceCommand(name, extraArgs = []) {
   if (app.isPackaged) {
-    const flags = { web: '--desktop-run-web', agent: '--desktop-run-agent', gateway: '--desktop-run-gateway', lifecycle: '--desktop-run-worker-lifecycle', recovery: '--extension-recovery-sidecar' };
-    const flag = flags[name];
+    const flag = PACKAGED_SERVICE_FLAGS[name];
     if (!flag) throw new Error(`Unknown service name: ${name}`);
     return { command: backendExecutable(), args: [flag, ...extraArgs] };
   }
@@ -394,6 +405,8 @@ function spawnService(name, ports, extraArgs = []) {
     shell: false,
   });
   child.spawnEnvironment = env;
+  // 打包态记录该服务自身的命令行标记，供孤儿收割特征路收窄到本服务家族。
+  child.serviceFlag = app.isPackaged ? PACKAGED_SERVICE_FLAGS[name] : undefined;
   serviceProcesses.set(name, child);
   child.once('exit', (code, signal) => {
     if (intentionallyStoppedProcesses.delete(child)) return;
@@ -1016,13 +1029,20 @@ function waitForServiceTreeExit(child, timeoutMs) {
 
 // Linux 孤儿进程收割：打包冻结主进程把服务 fork 给子进程后自己退出，兄弟分叉 setsid
 // 脱离进程组后 process.kill(-pid) 覆盖不到（fork 实机表现：孤儿持内存登录态，下次启动
-// 跳过登录页）。两路收割：沿 /proc 进程树从 child.pid 向下递归；按命令行特征
-// （上游既有 --desktop-run-* / --extension-recovery-sidecar）整族匹配。特征路要求
-// /proc environ 含本启动的 recoverySessionId，避免误杀 Python 桌面 / dev 模式等同样
-// 使用该特征串的其他实例；environ 读不到时宁漏杀不误杀。
-function sweepLinuxServiceOrphans(child) {
-  if (process.platform !== 'linux' || !child?.pid) return;
-  const signatures = ['--desktop-run-', '--extension-recovery-sidecar'];
+// 跳过登录页）。两路收割：沿 /proc 进程树从 child.pid 向下递归；按命令行特征匹配。
+// 特征路要求 /proc environ 含本启动的 recoverySessionId，避免误杀 Python 桌面 / dev
+// 模式等同样使用该特征串的其他实例；environ 读不到时宁漏杀不误杀。
+//
+// 作用域（CR-11864-R2-001）：默认只收割 child 自己的家族——特征路收紧到该服务自身的
+// 命令行标记（child.serviceFlag，spawnService 注入）。若按 session 整族匹配，单服务
+// 终止（restartBackendServices 只停 gateway/agent、doctor 超时、服务异常退出清理）
+// 会连带杀掉 web/recovery 等没有自愈路径的兄弟服务。整族按 session 收割（sessionWide=true）
+// 仅允许 stopServices/forceStopServices 整机停机路径使用。
+function sweepLinuxServiceOrphans(child, sessionWide = false) {
+  if (process.platform !== 'linux') return;
+  if (!sessionWide && !child?.pid) return;
+  const familySignatures = child?.serviceFlag ? [child.serviceFlag] : [];
+  const signatures = sessionWide ? ['--desktop-run-', '--extension-recovery-sidecar'] : familySignatures;
   const victims = new Set();
   const ppids = new Map();
   let entries = [];
@@ -1050,19 +1070,21 @@ function sweepLinuxServiceOrphans(child) {
       // environ 不可读（权限或 hidepid）：跳过该候选。
     }
   }
-  for (const [pid, ppid] of ppids) {
-    if (victims.has(pid)) continue;
-    let cursor = ppid;
-    for (let depth = 0; cursor && depth < 32; depth += 1) {
-      if (cursor === child.pid) {
-        victims.add(pid);
-        break;
+  if (child?.pid) {
+    for (const [pid, ppid] of ppids) {
+      if (victims.has(pid)) continue;
+      let cursor = ppid;
+      for (let depth = 0; cursor && depth < 32; depth += 1) {
+        if (cursor === child.pid) {
+          victims.add(pid);
+          break;
+        }
+        cursor = ppids.get(cursor) || 0;
       }
-      cursor = ppids.get(cursor) || 0;
     }
+    // child 本身由进程组信号负责，不重复杀。
+    victims.delete(child.pid);
   }
-  // child 本身由进程组信号负责，不重复杀。
-  victims.delete(child.pid);
   for (const pid of victims) {
     try {
       process.kill(pid, 'SIGKILL');
@@ -1105,6 +1127,7 @@ async function terminateService(child) {
     await terminateServiceTree(child);
   } finally {
     // 进程组信号成功也可能留下 setsid 逃逸的孤儿子树（linux 分支内判定，其他平台空转）。
+    // 单服务 API：只收割 child 自己的家族，不触碰共享同一 session 的兄弟服务。
     sweepLinuxServiceOrphans(child);
   }
 }
@@ -1158,6 +1181,8 @@ function stopServices() {
       }
     }
     serviceProcesses.clear();
+    // 整机停机兜底：按 session 整族再收割一次，覆盖逐 child 清理漏掉的 setsid 逃逸孤儿。
+    sweepLinuxServiceOrphans(null, /* sessionWide */ true);
     if (failure) throw failure;
   });
   return shutdownPromise;
@@ -1166,8 +1191,9 @@ function stopServices() {
 function forceStopServices() {
   for (const child of serviceProcesses.values()) {
     signalServiceTree(child, 'SIGKILL');
-    sweepLinuxServiceOrphans(child);
   }
+  // 整机停机：按 session 整族收割一次即可（linux 分支内判定，其他平台空转）。
+  sweepLinuxServiceOrphans(null, /* sessionWide */ true);
 }
 
 function requestShutdown(exitCode = 0) {
