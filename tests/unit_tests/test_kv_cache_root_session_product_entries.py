@@ -101,12 +101,27 @@ class _AgentServer(agent_ws_server_module.AgentWebSocketServer):
         return None
 
 
-def _patch_find_team_session_ids(monkeypatch, server) -> None:
+def _patch_team_delete_sessions(monkeypatch, server) -> None:
     async def _fake_find_team_session_ids(_team_name: str, *, sessions_root=None) -> list[str]:
         _ = sessions_root
         return list(server.team_session_ids)
 
     monkeypatch.setattr(team_module, "_find_team_session_ids", _fake_find_team_session_ids)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda session_id, **_: {
+            "team_name": "demo-team",
+            "runtime_team_name": f"demo-team-{session_id}",
+        },
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+        lambda: Mock(get=Mock(return_value=None)),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
+        Mock(),
+    )
 
 
 def _wire_response(response, *, response_id):
@@ -516,7 +531,7 @@ async def test_team_delete_delegates_terminal_kvc_to_agent_core(
         (sessions_root / session_id).mkdir(parents=True)
     server = _AgentServer()
     server.team_session_ids = ["team-root-1", "team-root-2"]
-    _patch_find_team_session_ids(monkeypatch, server)
+    _patch_team_delete_sessions(monkeypatch, server)
     ws = _WireWebSocket()
     calls: list[dict] = []
     stop_calls: list[str] = []
@@ -577,7 +592,7 @@ async def test_team_delete_keeps_original_stop_order_when_affinity_disabled(
     (sessions_root / "team-root").mkdir(parents=True)
     server = _AgentServer()
     server.team_session_ids = ["team-root"]
-    _patch_find_team_session_ids(monkeypatch, server)
+    _patch_team_delete_sessions(monkeypatch, server)
     ws = _WireWebSocket()
     stop_kwargs: list[dict] = []
 

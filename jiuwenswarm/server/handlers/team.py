@@ -298,6 +298,25 @@ async def _find_team_session_ids(
     return sorted(set(matched_session_ids))
 
 
+def _finish_team_catalog_delete(
+    *,
+    binding_store: Any,
+    entity_store: Any,
+    team_name: str,
+    deleted_session_ids: list[str],
+    preserve_catalog: bool = False,
+) -> None:
+    binding = binding_store.get(team_name)
+    if preserve_catalog or (
+        binding is not None and set(binding.session_ids).difference(deleted_session_ids)
+    ):
+        for session_id in deleted_session_ids:
+            binding_store.unbind_session(session_id=session_id, team_name=team_name)
+        return
+    entity_store.delete_team_directory(team_name)
+    binding_store.delete(team_name)
+
+
 def _active_team_session_map(
     *,
     sessions_root: str | Path | None = None,
@@ -978,7 +997,7 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
 
 
 async def handle_team_delete(ctx: RequestContext) -> None:
-    """Delete a team and all team sessions that persist that team."""
+    """Delete the caller's team sessions and remove an unused team catalog."""
     request = ctx.request
     from openjiuwen.core.runner import Runner
     from jiuwenswarm.agents.harness.team import (
@@ -1037,12 +1056,46 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                     team_name, memory_owner, deleting=True, sessions_root=sessions_root,
                 )
             )
-            team_session_ids = await _find_team_session_ids(
+            matched_session_ids = await _find_team_session_ids(
                 team_name,
                 sessions_root=sessions_root,
             )
+            user_id = _request_user_id(request)
+            team_session_ids: list[str] = []
+            protected_runtimes: set[str] = set()
+            runtime_sessions: dict[str, list[str]] = {}
+            for session_id in matched_session_ids:
+                metadata = get_session_metadata(
+                    session_id, enable_writeback=False, sessions_root=sessions_root,
+                )
+                session_team_name = str(metadata.get("team_name") or "").strip()
+                session_user_id = str(metadata.get("user_id") or "").strip() or None
+                runtime_name = resolve_session_runtime_team_name(metadata) or team_name
+                if session_team_name != team_name or session_user_id != user_id:
+                    if user_id is None and session_user_id is not None:
+                        raise TeamBindingStoreError(
+                            "Team has sessions with a known owner. Retry with the owner's identity.",
+                            code="CONFLICT",
+                        )
+                    protected_runtimes.add(runtime_name)
+                    continue
+                team_session_ids.append(session_id)
+                runtime_sessions.setdefault(runtime_name, []).append(session_id)
+
+            binding = binding_store.get(team_name)
+            unverified_bindings = binding is not None and bool(
+                set(binding.session_ids).difference(matched_session_ids)
+            )
+            if runtime_sessions.keys() & protected_runtimes or (
+                (protected_runtimes or unverified_bindings) and team_name in runtime_sessions
+            ):
+                # The core deletes the entire runtime, even when given a subset
+                # of its session IDs. Older sessions may share that runtime.
+                raise TeamBindingStoreError(
+                    "Team runtime is shared with sessions outside the deletion scope.",
+                    code="CONFLICT",
+                )
             if not team_session_ids:
-                binding = binding_store.get(team_name)
                 if binding is None and not entity_store.exists(team_name):
                     resp = AgentResponse(
                         request_id=request.request_id,
@@ -1082,8 +1135,13 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                             metadata=request.metadata,
                         )
                     else:
-                        entity_store.delete_team_directory(team_name)
-                        binding_store.delete(team_name)
+                        _finish_team_catalog_delete(
+                            binding_store=binding_store,
+                            entity_store=entity_store,
+                            team_name=team_name,
+                            deleted_session_ids=[],
+                            preserve_catalog=bool(protected_runtimes),
+                        )
                         resp = AgentResponse(
                             request_id=request.request_id,
                             channel_id=request.channel_id,
@@ -1145,19 +1203,6 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                             reason="team.delete: ",
                         )
 
-                    runtime_sessions: dict[str, list[str]] = {}
-                    for team_session_id in team_session_ids:
-                        metadata = get_session_metadata(
-                            team_session_id,
-                            sessions_root=sessions_root,
-                        )
-                        runtime_team_name = (
-                            resolve_session_runtime_team_name(metadata) or team_name
-                        )
-                        runtime_sessions.setdefault(runtime_team_name, []).append(
-                            team_session_id
-                        )
-
                     runtime_deleted = True
                     for runtime_team_name, runtime_session_ids in runtime_sessions.items():
                         try:
@@ -1193,6 +1238,7 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                         )
                     else:
                         failed_session_ids: list[str] = []
+                        deleted_session_ids: list[str] = []
                         for team_session_id in team_session_ids:
                             session_dir = resolve_session_subdir(
                                 team_session_id,
@@ -1222,8 +1268,11 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                                 team_session_id,
                                 sessions_root=sessions_root,
                             )
+                            deleted_session_ids.append(team_session_id)
 
                         if failed_session_ids:
+                            for session_id in deleted_session_ids:
+                                binding_store.unbind_session(session_id=session_id, team_name=team_name)
                             resp = AgentResponse(
                                 request_id=request.request_id,
                                 channel_id=request.channel_id,
@@ -1238,10 +1287,13 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                                 metadata=request.metadata,
                             )
                         else:
-                            # agent-core normally removes team_home; retry here
-                            # because it logs and suppresses cleanup failures.
-                            entity_store.delete_team_directory(team_name)
-                            binding_store.delete(team_name)
+                            _finish_team_catalog_delete(
+                                binding_store=binding_store,
+                                entity_store=entity_store,
+                                team_name=team_name,
+                                deleted_session_ids=deleted_session_ids,
+                                preserve_catalog=bool(protected_runtimes),
+                            )
                             resp = AgentResponse(
                                 request_id=request.request_id,
                                 channel_id=request.channel_id,

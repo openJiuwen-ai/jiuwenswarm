@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -467,6 +468,98 @@ def test_seed_never_waits_on_the_extraction_lock(agent_home, tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller", "runtime_a", "runtime_b", "deleted_sessions"),
+    [
+        ("bob", "runtime_a", "runtime_b", ["session_b"]),
+        ("carol", "runtime_a", "runtime_b", []),
+        (None, "runtime_a", "runtime_b", None),
+        ("bob", "legacy_runtime", "legacy_runtime", None),
+        ("bob", "runtime_a", "team_a", None),
+    ],
+)
+async def test_team_delete_isolates_sessions_and_shared_catalog(
+    agent_home, tmp_path, monkeypatch, caller, runtime_a, runtime_b, deleted_sessions,
+):
+    from jiuwenswarm.server.handlers import team as team_handlers
+    from jiuwenswarm.server.runtime.team_binding_store import TeamBindingStore
+    from jiuwenswarm.server.runtime.team_entity_store import TeamEntityStore
+
+    sessions_root = _sessions_root(tmp_path)
+    binding_store = TeamBindingStore(tmp_path / "bindings.json")
+    binding_store.create(team_name="team_a", template_id="preset")
+    entity_store = TeamEntityStore(agent_home / ".agent_teams")
+    entity_file = entity_store.entity_path("team_a")
+    entity_file.parent.mkdir(parents=True)
+    entity_file.write_text("shared catalog", encoding="utf-8")
+    for session_id, user_id, runtime_name in (
+        ("session_a", "alice", runtime_a),
+        ("session_b", "bob", runtime_b),
+        ("session_legacy", "", "runtime_legacy"),
+    ):
+        directory = sessions_root / session_id
+        directory.mkdir()
+        (directory / "metadata.json").write_text(json.dumps({
+            "mode": "team", "team_name": "team_a", "user_id": user_id,
+            "runtime_team_name": runtime_name,
+        }), encoding="utf-8")
+        (directory / "history.txt").write_text(user_id, encoding="utf-8")
+        binding_store.bind_session(team_name="team_a", session_id=session_id)
+    stop_runtime = AsyncMock()
+    delete_runtime = AsyncMock(return_value=True)
+    cleanup_memory = AsyncMock(return_value=scope.MEMORY_DELETE_ABSENT)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store", lambda: binding_store,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store", lambda: entity_store,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.kv_cache_hooks.stop_runtime_before_terminal_delete", stop_runtime,
+    )
+    monkeypatch.setattr("openjiuwen.core.runner.Runner.delete_agent_team", delete_runtime)
+    monkeypatch.setattr(team_handlers, "_sessions_dir_for_request", lambda _: sessions_root)
+    monkeypatch.setattr(team_handlers, "delete_shared_team_memory_dir", cleanup_memory)
+    monkeypatch.setattr(team_handlers, "encode_agent_response_for_wire", lambda response, **_: response)
+    ctx = MagicMock()
+    ctx.request = SimpleNamespace(
+        params={"team_name": "team_a", "mode": "team"},
+        metadata={"user_id": caller} if caller else {},
+        request_id="delete-team",
+        channel_id="officeclaw",
+    )
+    ctx.sink.send_wire = AsyncMock()
+    ctx.services.ensure_persistent_checkpointer_response = AsyncMock(return_value=None)
+
+    await team_handlers.handle_team_delete(ctx)
+
+    response = ctx.sink.send_wire.await_args.args[0]
+    if deleted_sessions is None:
+        assert response.ok is False
+        assert response.payload["code"] == "CONFLICT"
+        cleanup_memory.assert_not_awaited()
+    else:
+        assert response.ok is True
+        assert response.payload["session_ids"] == deleted_sessions
+        cleanup_memory.assert_awaited_once()
+    if deleted_sessions:
+        stop_runtime.assert_awaited_once()
+        assert stop_runtime.await_args.kwargs["session_id"] == "session_b"
+        delete_runtime.assert_awaited_once_with(
+            team_name=runtime_b, session_ids=["session_b"], force=True,
+        )
+    else:
+        stop_runtime.assert_not_awaited()
+        delete_runtime.assert_not_awaited()
+    remaining = binding_store.get("team_a").session_ids
+    assert set(remaining) == {"session_a", "session_b", "session_legacy"} - set(deleted_sessions or ())
+    assert entity_file.read_text(encoding="utf-8") == "shared catalog"
+    assert (sessions_root / "session_a" / "history.txt").read_text(encoding="utf-8") == "alice"
+    assert (sessions_root / "session_b").exists() is (not deleted_sessions)
+    assert (sessions_root / "session_legacy" / "history.txt").is_file()
+
+
+@pytest.mark.asyncio
 async def test_team_delete_handler_cleans_caller_shared_memory(tmp_path, monkeypatch):
     from jiuwenswarm.server.handlers import team as team_handlers
 
@@ -481,7 +574,7 @@ async def test_team_delete_handler_cleans_caller_shared_memory(tmp_path, monkeyp
     ctx.request = request
     ctx.sink.send_wire = AsyncMock()
     binding_store = MagicMock()
-    binding_store.get.return_value = SimpleNamespace(team_name="team_a")
+    binding_store.get.return_value = SimpleNamespace(team_name="team_a", session_ids=())
     entity_store = MagicMock()
     entity_store.exists.return_value = True
     order: list[str] = []
@@ -538,7 +631,7 @@ async def test_team_delete_handler_reports_memory_cleanup_failure(
     ctx.request = request
     ctx.sink.send_wire = AsyncMock()
     binding_store = MagicMock()
-    binding_store.get.return_value = SimpleNamespace(team_name="team_a")
+    binding_store.get.return_value = SimpleNamespace(team_name="team_a", session_ids=())
     entity_store = MagicMock()
     entity_store.exists.return_value = True
     cleanup = AsyncMock(return_value=scope.MEMORY_DELETE_FAILED)
@@ -971,7 +1064,7 @@ async def test_team_delete_can_retry_after_memory_cleanup_failure(
     ctx.request = request
     ctx.sink.send_wire = AsyncMock()
     binding_store = MagicMock()
-    binding_store.get.return_value = SimpleNamespace(team_name="team_a")
+    binding_store.get.return_value = SimpleNamespace(team_name="team_a", session_ids=())
     entity_store = MagicMock()
     entity_store.exists.return_value = True
     cleanup = AsyncMock(
@@ -1121,7 +1214,7 @@ async def test_team_delete_without_routing_identity(
     ctx.request = request
     ctx.sink.send_wire = AsyncMock()
     binding_store = MagicMock()
-    binding_store.get.return_value = SimpleNamespace(team_name="team_a")
+    binding_store.get.return_value = SimpleNamespace(team_name="team_a", session_ids=())
     entity_store = MagicMock()
     entity_store.exists.return_value = True
 
@@ -1243,6 +1336,9 @@ async def test_team_delete_fences_memory_load_and_reports_partial_cleanup(
     history = session_dir / "history.txt"
     history.write_text("history", encoding="utf-8")
     metadata = {"user_id": "u1"}
+    (session_dir / "metadata.json").write_text(json.dumps({
+        **metadata, "team_name": "team_a", "mode": "team", "runtime_team_name": "team_a_sess_1",
+    }), encoding="utf-8")
     monkeypatch.setattr(scope, "LIFECYCLE_LOAD_TIMEOUT_SECONDS", 0.05)
     arguments = {
         "session_id": "sess_1",

@@ -2687,6 +2687,10 @@ async def test_handle_team_delete_deletes_all_matching_team_sessions(monkeypatch
 
     class FakeBindingStore:
         @staticmethod
+        def get(_team_name: str):
+            return None
+
+        @staticmethod
         def delete(team_name: str):
             store_calls.append(("binding", team_name))
             return True
@@ -2808,6 +2812,10 @@ async def test_handle_team_delete_continues_other_runtimes_after_runner_exceptio
 
     class FakeBindingStore:
         @staticmethod
+        def get(_team_name: str):
+            return None
+
+        @staticmethod
         def delete(team_name: str):
             store_calls.append(("binding", team_name))
             return True
@@ -2910,6 +2918,10 @@ async def test_handle_team_delete_keeps_catalog_when_session_directory_delete_fa
 
     class FakeBindingStore:
         @staticmethod
+        def get(_team_name: str):
+            return None
+
+        @staticmethod
         def delete(team_name: str):
             store_calls.append(("binding", team_name))
             return True
@@ -2970,6 +2982,10 @@ async def test_handle_team_delete_keeps_catalog_when_session_directory_delete_fa
         "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
         lambda: FakeEntityStore(),
     )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *_args, **_kwargs: {"team_name": "jiuwen_team"},
+    )
     patch_find_team_session_ids(
         monkeypatch,
         lambda _team_name, **_kwargs: asyncio.sleep(0, result=["team_sess_001"])
@@ -3009,7 +3025,7 @@ async def test_handle_team_delete_without_sessions_skips_checkpointer_and_remove
         @staticmethod
         def get(team_name: str):
             assert team_name == "archived_team"
-            return object()
+            return types.SimpleNamespace(session_ids=())
 
         @staticmethod
         def delete(team_name: str):
@@ -3098,6 +3114,10 @@ async def test_handle_team_delete_with_sessions_requires_persistent_checkpointer
     monkeypatch.setattr(
         "openjiuwen.core.runner.Runner.delete_agent_team",
         fake_delete_agent_team,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *_args, **_kwargs: {"team_name": "jiuwen_team"},
     )
     patch_find_team_session_ids(monkeypatch, fake_find_team_session_ids)
 

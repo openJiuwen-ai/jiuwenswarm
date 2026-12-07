@@ -62,6 +62,7 @@
 - `team.delete` 在**停止运行时、删除会话目录之前**先调用 `delete_shared_team_memory_dir()`，只删除**当前调用者**的 tenant/user 命名空间；清理返回 `failed` 时立即返回 `DELETE_FAILED` 并保留 team entity / binding，不做任何不可逆删除，避免“记忆清理失败但历史已丢”；
 - `team.delete` 从查找会话到删除实体和绑定，持有团 + 租户 + 用户的生命周期文件锁。会话加载在线程池中最多等锁 2 秒，超时或文件系统异常时记录告警并沿用会话级记忆。删团遇到锁竞争时立即返回可重试错误。此锁跨进程生效，其他归属不互相阻塞；
 - 共享记忆的请求身份使用路由元数据 `metadata.user_id`。删团只按该请求身份定位命名空间；
+- 删团的会话停机、运行态清理和历史移除均按会话元数据中的 `user_id` 限定到当前调用者。其他账号或尚未确认归属的会话保留，团队仍有其他会话或绑定时只解除已删会话的绑定。若旧运行时覆盖多个归属，或清理旧运行时会移除仍在使用的共享团队目录，返回 `CONFLICT` 后保留现有数据。无请求身份时，仅保留完全无归属记录的旧团队删除流程；
 - 无请求身份的删团会在团与租户级的锁内检查共享记忆归属。曾为该租户分配共享记忆时，返回 `DELETE_FAILED`、`reason=TEAM_MEMORY_IDENTITY_REQUIRED` 和 `team_memory_deleted=false`，保留团队、会话和绑定供带身份重试。其他租户的记录不影响此检查；
 - 逻辑团名使用防碰撞编码：可读前缀（≤32 字符）+ 原始团名的**完整** SHA-256（base64url，43 字符）。core 的 `_safe_segment` 是损失性的（`team a` 与 `team_a` 都变成 `team_a`，中文都变成 `team`），不能直接用于目录身份；
 - 用户目录同样**始终**使用原始 user_id 的**完整** SHA-256（base64url，43 字符）作为键；短摘要存在碰撞面，且“仅清洗变化时追加”会让 `a/b` 与字面量 `a_b_<digest>` 碰撞；
@@ -175,6 +176,8 @@ PYTHONPATH=$PWD python -m pytest \
 GitCode !11650 审阅修复在 Linux 上通过 414 项相关测试，覆盖共享记忆、请求身份、会话元数据、AgentServer ACP、TeamManager、团队绑定与实体、会话创建、重置和解散；Windows 真机未验证。
 
 GitCode !11650 后续审阅修复在同一 Linux 环境通过 422 项相关测试，新增无身份删团、首次加载与删团竞争、代际状态损坏及取消删除时的文件锁验证。
+
+同租户删团隔离的审阅修复在 Linux 上通过 454 项相关测试。新增实际会话目录和绑定记录的回归，涵盖同团多账号、无归属会话、共享运行时冲突及共享团队记录保留。
 
 全量 `tests/unit_tests/agentserver`（两次）分别出现 2 / 4 个失败，失败集合不一致；单独运行这些失败用例均通过（例如 `test_w3_callback_fail_closed.py::test_active_skill_overlay_deny_stops_native_tool`、`test_subagent_ttse_consult.py::test_scripted_model_controls_consult_invocation`）。这些用例属于 skill 权限 / subagent 域，与本变更无调用关系，判断为仓库既有的用例顺序/全局状态抖动；未在干净基线复跑全量，交付说明保留该限制。
 
