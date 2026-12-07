@@ -1168,15 +1168,19 @@ def test_linux_deb_packaging_invariants() -> None:
 
     # core 的 POSIX 进程组守护以 wrap_posix_command 用 sys.executable 重入冻结体跑
     # _posix_command.py 再 exec 真实命令;冻结入口已早期分发该形态(上游
-    # _dispatch_core_posix_command + spec 落盘),但每条 shell 命令多一次后端
-    # bootloader 冷启动,麒麟 ARM 上开销不可接受。JW_START_NEW_SESSION=0 必须
-    # 只在麒麟生效(检测 /etc/kylin-release 或 os-release 含 kylin),非麒麟 Linux
-    # 保留守护的进程组整树杀语义;不得退回无条件 export。
+    # _dispatch_core_posix_command + spec 落盘)。守护必须保持默认开启:曾因担心
+    # 每条 shell 命令多一次 bootloader 冷启动而按麒麟条件式 export
+    # JW_START_NEW_SESSION=0,后在麒麟 V10 SP1 aarch64 装机冻结体实测重入仅
+    # 0.16~0.2s/次(2026-12-07,beta8),而关闭守护会让取消/超时只杀直接子进程、
+    # 残留孤儿孙进程树。负向钉桩:launch.sh 不得出现该开关(含麒麟条件式形态),
+    # 如需重新引入必须先实测开销并评估整树杀语义损失。
     launch_body = source.split("<< LAUNCHSH\n", 1)[1].split("\nLAUNCHSH", 1)[0]
-    assert 'if [ -f /etc/kylin-release ] || grep -qi kylin /etc/os-release 2>/dev/null; then' in launch_body
-    assert "export JW_START_NEW_SESSION=0" in launch_body
-    guardian_block = launch_body.split("/etc/kylin-release", 1)[1].split("fi", 1)[0]
-    assert "export JW_START_NEW_SESSION=0" in guardian_block
+    # 只钉可执行行:launch.sh 的说明注释允许提及变量名,不得出现真实 export/检测。
+    launch_code = "\n".join(
+        line for line in launch_body.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "JW_START_NEW_SESSION" not in launch_code
+    assert "kylin-release" not in launch_code
 
 
 def test_linux_frozen_entry_binds_bundled_node_runtime() -> None:

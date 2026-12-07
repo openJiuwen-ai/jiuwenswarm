@@ -380,13 +380,12 @@ export PATH="\$DIR/electron/resources/backend/runtime/node-runtime/bin:\$DIR/ele
 export LD_LIBRARY_PATH="\$DIR/electron/resources/backend/runtime/python-runtime/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 : "\${DISPLAY:=:0}"; export DISPLAY
 # core 的 POSIX 进程组守护（wrap_posix_command）以 sys.executable 重入冻结体跑
-# _posix_command.py 再 exec 真实命令。冻结入口已早期分发该形态（上游
-# _dispatch_core_posix_command），但每条 shell 命令都要多一次后端 bootloader
-# 冷启动，麒麟 ARM 上开销不可接受，仅麒麟关闭守护走标准 subprocess 直执；
-# 非麒麟 Linux 保留守护（取消/超时可整组杀进程树）。
-if [ -f /etc/kylin-release ] || grep -qi kylin /etc/os-release 2>/dev/null; then
-    export JW_START_NEW_SESSION=0
-fi
+# _posix_command.py 再 exec 真实命令；冻结入口早期分发该形态（上游
+# _dispatch_core_posix_command）。守护保持默认开启，不要设置
+# JW_START_NEW_SESSION=0 关闭它：关闭后取消/超时只杀直接子进程，/bin/sh -c
+# 的孙进程树会残留孤儿。重入开销已在麒麟 V10 SP1 aarch64 装机冻结体实测
+# （2026-12-07，beta8）：守护形态端到端 0.16~0.2s/次（页缓存热），onedir
+# 无解压、入口早期分发不引导整个 app，相对会话墙钟可忽略。
 # 麒麟 V10 的显示缩放做在 X11 层（会话 Xft.dpi，Qt/GTK 均被会话固定走 X11）；
 # Electron 在 Wayland 会话默认选原生 Wayland，只认合成器输出缩放（麒麟配的是
 # 1），整界面会按 1 倍渲染在高分屏上、过小。强制走 XWayland，与系统其余应用
