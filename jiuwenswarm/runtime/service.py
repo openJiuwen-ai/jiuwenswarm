@@ -242,7 +242,9 @@ async def _stop_runner_for_exit(stop: Any) -> Any:
     task = asyncio.create_task(stop())
     done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_TIMEOUT_SECONDS)
     if task not in done:
-        await asyncio.to_thread(_reap_owned_subprocesses_for_exit)
+        # The default executor may already be full of wait() calls. Reap on
+        # this thread so those calls can return.
+        _reap_owned_subprocesses_for_exit()
         done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_REAP_TIMEOUT_SECONDS)
     if task not in done:
         task.cancel()

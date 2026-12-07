@@ -386,12 +386,14 @@ async def _close_worker(
         logger.error(
             "[Worker] dispatch still running after shutdown timeout; skipping runtime shutdown"
         )
-        await asyncio.to_thread(_reap_owned_subprocesses)
+        _reap_owned_subprocesses()
         raise WorkerForceExit("dispatch still running")
     # Dispatch has finished. Stop only subprocesses this Worker registered
     # (stdio MCP, mailbox and CLI logins) so their wait() calls can return.
-    # Application-market and sandbox processes keep their own stop paths.
-    await asyncio.to_thread(_reap_owned_subprocesses)
+    # Do this on the event-loop thread: a saturated default executor must not
+    # postpone shutdown. Application-market and sandbox processes keep their
+    # own stop paths.
+    _reap_owned_subprocesses()
     # An interrupted cold import can need more than the old per-stage cap.
     # Let it finish within the same total deadline before closing its Runtime.
     load_limit = total_timeout if load_timeout is None else load_timeout

@@ -23,6 +23,14 @@ def _clear_owned_registry():
             owned._OWNED.update(previous)
 
 
+def test_patched_popen_factory_does_not_raise(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: None)
+    owned.register_popen(SimpleNamespace(pid=9), process_group=False, label="dingtalk")
+    assert owned.stop_owned_process(9) is False
+
+
 def test_non_popen_registration_is_ignored():
     owned.register_popen(SimpleNamespace(pid=5), process_group=False, label="mail")
     assert owned.stop_owned_process(5) is False

@@ -37,18 +37,31 @@ class _Owned:
     killer: Callable[[], None] | None
 
 
-def register_popen(process: object, *, process_group: bool, label: str) -> None:
-    """Register a ``Popen`` this process just created. Other objects are ignored."""
+def is_tracked_popen(process: object) -> bool:
+    """Return whether *process* is a real ``Popen`` from this interpreter.
+
+    Tests replace ``subprocess.Popen`` with a plain function. ``isinstance``
+    cannot take that function, and those stand-ins are not processes we spawned.
+    """
     import subprocess
 
-    if not isinstance(process, subprocess.Popen):
+    popen_type = subprocess.Popen
+    if not isinstance(popen_type, type):
+        return False
+    return isinstance(process, popen_type)
+
+
+def register_popen(process: object, *, process_group: bool, label: str) -> None:
+    """Register a ``Popen`` this process just created. Other objects are ignored."""
+    if not is_tracked_popen(process):
         return
     register_spawned_pid(process.pid, process_group=process_group, label=label)
 
 
 def register_spawned_pid(pid: int, *, process_group: bool, label: str) -> None:
     """Register a pid this process just spawned, after its start identity is known."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid():
+    checked = _positive_pid(pid)
+    if checked is None or checked == os.getpid():
         return
     try:
         identity = read_process_identity(pid)
@@ -64,9 +77,10 @@ def register_owned_killer(pid: int, killer: Callable[[], None], *, label: str) -
     Sandbox logins are not children of this process. Their pid must not be
     passed to the host process table.
     """
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+    checked = _positive_pid(pid)
+    if checked is None:
         return
-    _store(_Owned(pid=pid, identity=None, process_group=False, label=label, killer=killer))
+    _store(_Owned(pid=checked, identity=None, process_group=False, label=label, killer=killer))
 
 
 def forget_owned_process(pid: int) -> None:
@@ -123,6 +137,14 @@ def terminate_children(process: object) -> None:
             kill()
         except (psutil.Error, OSError):
             continue
+
+
+def _positive_pid(pid: object) -> int | None:
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        return None
+    if pid <= 0:
+        return None
+    return pid
 
 
 def _store(owned: _Owned) -> None:

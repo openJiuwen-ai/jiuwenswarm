@@ -60,10 +60,10 @@ _AUTH_URL_WAIT_DOMAIN_S = 120.0
 
 def _track_auth_proc(proc: Any) -> None:
     """Remember a login process so Worker exit can stop it."""
-    from jiuwenswarm.common.owned_subprocess import register_owned_killer, register_popen
+    from jiuwenswarm.common.owned_subprocess import is_tracked_popen, register_owned_killer, register_popen
 
     pid = getattr(proc, "pid", None)
-    if isinstance(proc, subprocess.Popen):
+    if is_tracked_popen(proc):
         register_popen(proc, process_group=False, label="mcp-cli-auth")
         return
     if isinstance(pid, int) and not isinstance(pid, bool) and callable(getattr(proc, "kill", None)):
