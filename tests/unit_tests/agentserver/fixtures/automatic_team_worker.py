@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import time
 
 
 def configure() -> None:
@@ -37,6 +38,15 @@ def configure() -> None:
 
         def tool_provider(_params, _context):
             async def step(number: int) -> str:
+                # Emulate a genuinely stalled business loop: the blocked Worker
+                # cannot process Supervisor disconnect (or SIGTERM), so
+                # retirement has to force-kill it. Only the first Worker stalls;
+                # the replacement sees the marker and completes normally.
+                if number == 2 and os.environ.get("TEAM_TEST_STALL_STEP") == "2":
+                    marker = root / "stall-step-2"
+                    if not marker.exists():
+                        marker.write_text(str(os.getpid()), encoding="utf-8")
+                        time.sleep(600)
                 result = {"step": number, "pid": os.getpid()}
                 if leader_goal:
                     leader = manager.get_team_agent("original")

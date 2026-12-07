@@ -515,11 +515,14 @@ async def test_catch_up_hung_group_times_out_and_advances_cursor_to_other_groups
     monkeypatch.setattr(module, "resolve_group_backend", resolve_backend)
     monkeypatch.setattr(module, "SCAN_TIME_BUDGET_SECONDS", 0.05)
     try:
-        await asyncio.wait_for(bridge.catch_up(), timeout=1.0)
+        await asyncio.wait_for(bridge.catch_up(), timeout=10.0)
         assert manager.accept_swarmchat_message.await_count == 0
 
         # Cursor must advance past the hung group so other groups still recover on the next pass.
-        await asyncio.wait_for(bridge.catch_up(), timeout=1.0)
+        # Give the healthy group a realistic budget: a loaded CI host cannot finish its group read
+        # and watermark write within the 50 ms the hung group needs for a fast timeout.
+        monkeypatch.setattr(module, "SCAN_TIME_BUDGET_SECONDS", 2.0)
+        await asyncio.wait_for(bridge.catch_up(), timeout=10.0)
         good_backend.register_host_managed_inbound.assert_awaited_once()
         assert manager.accept_swarmchat_message.await_count == 1
     finally:

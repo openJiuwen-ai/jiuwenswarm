@@ -10968,3 +10968,24 @@ def test_resolve_request_language_undetectable_falls_back_to_preference_chain(
         lambda: "en",
     )
     assert team_helpers._resolve_request_language(request) == "en"
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "spawn_teammate",
+        "mcp__openjiuwen-team__spawn_teammate",
+        "mcp__openjiuwen_team.spawn_teammate",
+    ],
+)
+def test_roster_tool_is_recognized_under_an_mcp_namespace(tool_name):
+    """A third-party harness leader calls the roster tools by their MCP-qualified name."""
+    from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _ROSTER_MUTATING_TOOLS, _bare_tool_name
+
+    assert _bare_tool_name(tool_name) in _ROSTER_MUTATING_TOOLS
+
+
+def test_bare_tool_name_keeps_non_mcp_names():
+    from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _bare_tool_name
+
+    assert _bare_tool_name("team.spawn_teammate") == "team.spawn_teammate"

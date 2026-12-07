@@ -104,8 +104,12 @@ test('uses signed download URLs without decoding them into local file paths', ()
 
   const taskResource = { path: 'agent/workspace/report.xlsx' };
   assert.equal(artifactDownloadUrl(taskResource), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx');
-  assert.equal(artifactBinaryPreviewUrl(taskResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx');
+  assert.equal(artifactBinaryPreviewUrl(taskResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx&inline=1');
   assert.equal(artifactTextPreviewUrl(taskResource, 'https://example.test'), '/file-api/file-content?path=agent%2Fworkspace%2Freport.xlsx&encoding=auto');
+
+  // HTML 产物走 path 分支（企业版 raw-file）也必须显式带 inline=1 以触发内联渲染。
+  const htmlResource = { path: 'agent/workspace/report.html' };
+  assert.equal(artifactBinaryPreviewUrl(htmlResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.html&inline=1');
 });
 
 test('builds exact virtual-axis offsets including hidden rows', () => {

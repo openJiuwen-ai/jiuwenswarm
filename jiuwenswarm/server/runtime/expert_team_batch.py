@@ -64,8 +64,10 @@ async def _prepare_owner(
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config, _resolve_session_team_dispatch_mode,
         _resolve_session_team_bootstrap_mode, _resolve_session_team_enable_hitt,
+        _resolve_session_team_leader_harness,
     )
     from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.team_leader_harness import leader_harness_from_cli_agent
     from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
     owner_group = str(metadata.get("agent_group_name") or "").strip()
@@ -80,6 +82,7 @@ async def _prepare_owner(
     dispatch_mode = await asyncio.to_thread(_resolve_session_team_dispatch_mode, params, session_id=session_id)
     bootstrap_mode = await asyncio.to_thread(_resolve_session_team_bootstrap_mode, params, session_id=session_id)
     enable_hitt = await asyncio.to_thread(_resolve_session_team_enable_hitt, params, session_id=session_id)
+    leader_harness = await asyncio.to_thread(_resolve_session_team_leader_harness, params, session_id=session_id)
     # Resolve the request-scoped config exactly like chat.send does. Enterprise
     # deployments deliver models through Gateway templates, so the raw
     # AgentServer config leaves ${MODEL_PROVIDER} empty and owner creation fails.
@@ -105,6 +108,7 @@ async def _prepare_owner(
         swarmflow_config=swarmflow_config,
         config_base=config_base,
         request=request,
+        leader_harness=leader_harness,
     )
     if owner_id and spec.team_name != owner_id:
         raise ValueError("owner team identity changed during recovery")
@@ -131,6 +135,7 @@ async def _prepare_owner(
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         persist_session_team_bootstrap_mode, persist_session_team_dispatch_mode,
         persist_session_team_enable_hitt, persist_session_swarmflow_config,
+        persist_session_team_leader_harness,
     )
 
     await team_manager.prepare_runtime_activation(session_id, spec.team_name)
@@ -169,6 +174,8 @@ async def _prepare_owner(
             persist_session_team_dispatch_mode(session_id, spec.dispatch_mode)
             persist_session_team_bootstrap_mode(session_id, spec.bootstrap_mode)
             persist_session_team_enable_hitt(session_id, bool(spec.enable_hitt))
+            if leader_harness is not None:
+                persist_session_team_leader_harness(session_id, leader_harness_from_cli_agent(spec.leader.cli_agent))
             # 落盘用户意图（门禁/封顶之前），企业策略放开后旧会话可自动跟随。
             persist_session_swarmflow_config(session_id, {
                 "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),

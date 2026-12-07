@@ -20,6 +20,8 @@ from .schemas import (
     REACT_SLOT,
     SOURCE_CONFIG_ENTITY_TABLE,
     SOURCE_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
     SLOT_ENTITY_TABLE,
     TemplateRefSlot,
 )
@@ -38,6 +40,9 @@ def _resolve_slot_storage(slot: str) -> tuple[str, str]:
     if slot == SOURCE_CONFIG_SLOT:
         # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
         return SOURCE_CONFIG_ENTITY_TABLE, "template_id"
+    if slot == A2UI_SLOT:
+        # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+        return A2UI_ENTITY_TABLE, "template_id"
     try:
         slot_key = TemplateRefSlot(slot)
     except ValueError as exc:

@@ -199,6 +199,7 @@ import {
   resetHostPanelSignals,
 } from '../features/webui';
 import { clearConversationPluginPanelTabs } from '../features/webui/react/pluginPanelTabsStore';
+import { isTeamRosterToolName } from './teamRosterTools';
 
 const WS_RECONNECT_EVENT = 'jiuwenclaw:ws-reconnect-request';
 const TEAM_CONNECTION_GRACE_MS = 5000;
@@ -741,17 +742,6 @@ const HEARTBEAT_MUTATION_TOOL_NAMES = new Set([
   'heartbeat_cancel_run',
 ]);
 
-/** 这些 Tool 成功后名册会新增成员（成员此时还没被启动）。后端会补发
- * `team.member.registered`，但那一帧一旦丢掉，右侧团队栏会一直空着，直到
- * 有人 @ 起某个成员或整页刷新。所以成功后主动对齐一次名册。 */
-const TEAM_ROSTER_TOOL_NAMES = new Set([
-  'build_team',
-  'spawn_teammate',
-  'spawn_human_agent',
-  'spawn_bridge_agent',
-  'spawn_expert',
-]);
-
 type PendingMemberActivity = { status?: string; execution_status?: string; timestamp: number };
 
 // The task card's title/content are now sourced solely from the backend
@@ -991,6 +981,18 @@ function getTeamPayloadMemberName(payload: Record<string, unknown>): string | un
 function eventTimestampMs(payload: Record<string, unknown>): number {
   const parsed = parseTimestampToMs(payload.timestamp);
   return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+/**
+ * 成员执行事件的时间：带 output_phase_id 的帧由后端把 timestamp 改写为 completed_at（秒），
+ * 两者都没有时才退回到达时刻。
+ */
+function memberEventTimestampMs(payload: Record<string, unknown>): number {
+  for (const value of [payload.timestamp, payload.completed_at]) {
+    const parsed = parseTimestampToMs(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
 }
 
 function stableEventId(...parts: unknown[]): string {
@@ -2641,6 +2643,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(sessionRt?.teamEnableHitt !== undefined
             ? { team_enable_hitt: sessionRt.teamEnableHitt }
             : {}),
+          // Leader harness：同样只在显式值存在时下发；团队建好后后端以持久化值为准。
+          ...(sessionRt?.teamLeaderHarness !== undefined
+            ? { team_leader_harness: sessionRt.teamLeaderHarness }
+            : {}),
         }, {
           // 登记乐观 user 气泡的单号：runtime.accepted 到达时按单号回填服务端权威
           // 时间戳（见 optimisticUserBubblesRef 注释与 runtime.accepted 处理器）。
@@ -3516,9 +3522,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         id,
         member_id: memberId,
         kind: 'final',
-        timestamp: eventTimestampMs(payload),
+        timestamp: memberEventTimestampMs(payload),
         title: t('team.process.execution.final'),
         content: foldEnterpriseStreamText(existingContent, content),
+        ...(isReplayedFrame(payload) ? { replayed: true } : {}),
       });
     },
     [getOrCreateTeamMemberOutputEventId, t]
@@ -4398,7 +4405,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
           const memberId = getTeamPayloadMemberName(payload);
           if (memberId) {
-            const timestamp = eventTimestampMs(payload);
+            const timestamp = memberEventTimestampMs(payload);
             const outputEventId = takeTeamMemberOutputEventId(payload, memberId);
             if (!content.trim()) {
               return;
@@ -4410,6 +4417,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               timestamp,
               title: t('team.process.execution.final'),
               content,
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
             });
           }
           return;
@@ -5120,7 +5128,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const memberId = getTeamPayloadMemberName(payload) || toolCall.memberName;
           if (memberId) {
             teamToolCallMemberRef.current.set(toolCall.id, memberId);
-            const timestamp = eventTimestampMs(payload);
+            const timestamp = memberEventTimestampMs(payload);
             useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
               id: stableEventId('tool-call', payload.session_id, memberId, toolCall.id, timestamp),
               member_id: memberId,
@@ -5131,6 +5139,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               tool_name: toolCall.name,
               tool_call_id: toolCall.id,
               tool_arguments: toolCall.arguments,
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
             });
           }
           return;
@@ -5231,7 +5240,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         // 名册类 Tool 成功后成员已落库但还没启动，后端补发的
         // team.member.registered 一旦丢掉，右侧团队栏会一直是空的。
         // 这里主动对齐一次名册；请求期间到达的成员事件优先。
-        if (toolResult.success && TEAM_ROSTER_TOOL_NAMES.has(toolResult.toolName)) {
+        if (toolResult.success && isTeamRosterToolName(toolResult.toolName)) {
           void reconcileTeamMembersFromSnapshot(sessionId);
         }
         if (isHiddenTeamTeammateMessagePayload(currentMode ?? 'agent', payload)) {
@@ -5239,7 +5248,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
             getTeamPayloadMemberName(payload) ||
             (toolResult.toolCallId ? teamToolCallMemberRef.current.get(toolResult.toolCallId) : undefined);
           if (memberId) {
-            const timestamp = eventTimestampMs(payload);
+            const timestamp = memberEventTimestampMs(payload);
             useSessionStore.getState().addTeamMemberExecutionEvent(sessionId, {
               id: stableEventId('tool-result', payload.session_id, memberId, toolResult.toolCallId, timestamp),
               member_id: memberId,
@@ -5253,6 +5262,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
               ...(toolResult.toolName === 'send_message' ? {
                 tool_output: toolResultPayload.raw_output ?? toolResultPayload.rawOutput ?? toolResultPayload.result,
               } : {}),
+              ...(isReplayedFrame(payload) ? { replayed: true } : {}),
             });
           }
           if (shutdownMemberId) {
