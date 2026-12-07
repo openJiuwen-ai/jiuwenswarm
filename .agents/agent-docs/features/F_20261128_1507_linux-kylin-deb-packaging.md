@@ -153,24 +153,24 @@ gateway 引用并强制入 spec**（带退化守卫），以后上游新增 hand
 ## 已知遗留（本次未做）
 
 原遗留 1（合并后真机复验）、2（麒麟关闭守护的进程树杀语义）、3（麒麟检测标记复核）已由
-D 块关闭（beta8 复验通过；条件式删除，守护回归；标记实测事实已记录）；守护模式验收已由
-无界面探针等价完成（见验证节）。当前遗留：
-
-1. **以最终脚本的完整构建复验（发版前动作）**：当前麒麟装机实例是 beta8 原地补丁产物
-   （功能与 e11d7f462 新模板等价，装机文件残留 4 行过时的中文注释头，备份留存），新模板
-   未经完整构建装机验证；模板 diff 由契约测试 + `bash -n` 钉住等价性，发版构建自然覆盖。
-2. **`-u` 无缓冲语义未完全兑现**：Linux 下 stdout 被 PIPE 捕获时为块缓冲，`-c` 代码流式输出
+D 块关闭；守护模式无界面探针验收与 beta9 完整构建复验 + GUI 验收（见验证节）已关闭原
+「以最终脚本的完整构建复验」项。当前遗留：
+1. **`-u` 无缓冲语义未完全兑现**：Linux 下 stdout 被 PIPE 捕获时为块缓冲，`-c` 代码流式输出
    按块到达，超时被 kill 时尾部输出会丢（正常退出无损）。可在剥开关时记录 `-u` 并
    `reconfigure(line_buffering=True)`。
-3. **TUI 原生二进制与 office-addin 未捆绑**：macOS 链路会用 bun 构建 `jiuwenswarm-tui` 并
+2. **TUI 原生二进制与 office-addin 未捆绑**：macOS 链路会用 bun 构建 `jiuwenswarm-tui` 并
    打进 .app；deb 链路本次未做（与原麒麟链路一致）。若社区需要 TUI 通道或 Office 加载项，
    需另补 linux 构建步。
-4. **Python 运行时自包含的脆弱点**：路线 A 依赖构建机 `/usr/local/lib/python3.13` 与
+3. **Python 运行时自包含的脆弱点**：路线 A 依赖构建机 `/usr/local/lib/python3.13` 与
    `libpython3.13.so.1.0` 在位；缺失时脚本仅 WARN，产物在目标机可能静默退回系统 Python。
    路线 B（预建 venv 直拷）为兜底。vendor 准备见 `scripts/linux/README.md`。
-5. **extension 扫描契约测试的覆盖面**：`test_spec_bundles_path_loaded_gateway_handlers`
+4. **extension 扫描契约测试的覆盖面**：`test_spec_bundles_path_loaded_gateway_handlers`
    只扫 `*/extension.py` 入口（与 loader `ENTRY_FILENAME` 约定一致）；若未来某 extension
    从子模块懒导入 gateway 会漏扫（当前全仓无此形态）。
+5. **VERSION 覆盖构建的应用内版本戳不联动**：`VERSION=` 只作用于 deb control 与 Electron
+   package.json；应用内「关于/更新」的版本来自 `pyproject.toml`，经 `uv sync --locked`
+   冻结进 dist-info，构建期无法联动改写。默认构建（不传 VERSION）三处一致，仅覆盖
+   VERSION 的测试构建有差异（beta9 实测：deb 为 0.2.9.beta9、应用内显示 0.2.9b5）。
 
 ## 验证
 
@@ -211,4 +211,16 @@ D 块关闭（beta8 复验通过；条件式删除，守护回归；标记实测
   `-c` 模拟副作用通过。GUI 应用级验收未做：探针已等价覆盖 spawn/杀树机制，core 内部
   接线由版本锁定与上游单测（`test_frozen_core_posix_command.py`、
   `test_command_tools_posix_windows.py`）覆盖。
-- **未做**（见遗留 1）：以最终脚本的完整构建装机复验（发版前动作）。
+- **完整构建复验 + GUI 验收**（2026-12-07，麒麟机，基线 4e29b84d1，代码与 e11d7f462
+  一致；麒麟侧契约测试合跑 60/60）：`VERSION=0.2.9.beta9` + `ELECTRON_MIRROR` 全链路
+  exit 0，产出 `jiuwenswarm_0.2.9.beta9_arm64.deb`（774,395,260 B，control 元数据核对
+  通过）；staging 装机前直测：launch.sh 可执行行无开关残留（负向钉桩过）、冻结探针
+  SPEECH_OK / REA_OK、`-c` 真打印、cffi shim 确认被排除。双击 aptdaemon 自 beta8 补丁
+  实例升级安装成功：装机 launch.sh 与构建产物逐字节一致（1962 B），后端 environ 开关
+  计数 0（守护默认开启），gateway ws 流量正常，用户数据保留（模型配置、16 个会话、
+  .env 变量）；守护重入装机实测 156/198/159 ms，与前轮 0.16~0.2s 吻合。**GUI 验收
+  三项全过**：`sleep 60` 中途取消后全系统零孤儿（无 sleep 进程、无 `-I -S` 重入残留、
+  无 ppid=1 的 sh）且应用自身 5 个后端进程未受误伤（整树杀实证）；bash 工具
+  mkdir/echo/cat 真执行、文件真落盘（属主/时间戳吻合）；历史会话与模型配置界面正常。
+  化妆性限制：应用内「关于/更新」显示 pyproject 旧版本戳（见遗留 5，仅 VERSION 覆盖
+  构建有此差异）。
