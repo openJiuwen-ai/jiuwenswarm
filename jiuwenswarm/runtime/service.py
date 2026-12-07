@@ -2164,21 +2164,27 @@ class AgentRuntime:
                                 background=False,
                             ),
                         )
-                    return await self._session_coordinator.run_unary(
-                        request.session_id or "default",
-                        request.request_id,
-                        work_kind,
-                        lambda: self._invoke_started(
-                            request,
-                            trigger_hook=trigger_hook,
-                            on_control_event=on_control_event,
-                            agent_execution=_agent_execution,
-                        ),
-                        interaction_ids=asked_interaction_ids,
-                        team=team_details,
-                        control_outcome=team_control_result,
-                        permission_delivery=team_permission_delivery(request) if team_details is not None else None,
-                    )
+                    try:
+                        return await self._session_coordinator.run_unary(
+                            request.session_id or "default",
+                            request.request_id,
+                            work_kind,
+                            lambda: self._invoke_started(
+                                request,
+                                trigger_hook=trigger_hook,
+                                on_control_event=on_control_event,
+                                agent_execution=_agent_execution,
+                            ),
+                            interaction_ids=asked_interaction_ids,
+                            team=team_details,
+                            control_outcome=team_control_result,
+                            permission_delivery=team_permission_delivery(request) if team_details is not None else None,
+                        )
+                    finally:
+                        if work_kind is SessionWorkKind.TEAM_CONTROL:
+                            await self._release_unawaited_interactions(
+                                request.session_id or "default", self._answered_interaction_ids(request),
+                            )
                 return await self._invoke_started(
                     request,
                     trigger_hook=trigger_hook,
@@ -2252,7 +2258,8 @@ class AgentRuntime:
                 )
                 admission_started = True
             if interaction_answer:
-                await self._clear_answered_interactions(request)
+                if self.session_work_kind(request) is not SessionWorkKind.TEAM_CONTROL:
+                    await self._clear_answered_interactions(request)
             else:
                 await self._drop_superseded_interactions(request)
             if stateless:
@@ -2815,20 +2822,27 @@ class AgentRuntime:
                         ),
                     )
 
-                    def team_operation(
+                    async def team_operation(
                         context: TeamExecutionContext,
                     ) -> AsyncIterator[RuntimeEvent]:
+                        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _discarded_team_permission_id
+
                         metadata = dict(request.metadata or {})
                         metadata[TEAM_EXECUTION_CONTEXT_METADATA_KEY] = context
                         contextual_request = replace(request, metadata=metadata)
-                        return self._stream_started(
-                            contextual_request,
-                            trigger_hook=trigger_hook,
-                            on_control_event=on_control_event,
-                            background=background,
-                            on_agent_ready=on_agent_ready,
-                            agent_execution=_agent_execution,
-                        )
+                        async with aclosing(self._stream_started(
+                            contextual_request, trigger_hook=trigger_hook,
+                            on_control_event=on_control_event, background=background,
+                            on_agent_ready=on_agent_ready, agent_execution=_agent_execution,
+                        )) as events:
+                            async for event in events:
+                                discarded_id = _discarded_team_permission_id(event)
+                                if discarded_id is not None:
+                                    await self._release_unawaited_interactions(
+                                        context.session.session_id, (discarded_id,),
+                                    )
+                                    continue
+                                yield event
 
                     stream = self._session_coordinator.run_team_stream(
                         request.session_id or "default",
@@ -2918,6 +2932,10 @@ class AgentRuntime:
                         cause=ExecutionCancelCause.CONSUMER_CLOSED,
                     )
                 await stream.aclose()
+                if work_kind is SessionWorkKind.TEAM_CONTROL:
+                    await self._release_unawaited_interactions(
+                        request.session_id or "default", self._answered_interaction_ids(request),
+                    )
                 from jiuwenswarm.server.runtime.session.session_receipts import finish_request
 
                 finish_request(request)
@@ -2998,7 +3016,8 @@ class AgentRuntime:
                 )
                 admission_started = True
             if interaction_answer:
-                await self._clear_answered_interactions(request)
+                if self.session_work_kind(request) is not SessionWorkKind.TEAM_CONTROL:
+                    await self._clear_answered_interactions(request)
             else:
                 await self._drop_superseded_interactions(request)
             if stateless:

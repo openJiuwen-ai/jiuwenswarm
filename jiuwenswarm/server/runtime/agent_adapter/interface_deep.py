@@ -19856,6 +19856,7 @@ class JiuWenSwarmDeepAdapter:
                 await self._handle_memory_rail_by_config(mode)
 
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                TEAM_PREPARED_TURN_KEY,
                 bind_team_heartbeat_service,
                 process_team_message_stream,
                 reset_team_heartbeat_service,
@@ -19912,7 +19913,7 @@ class JiuWenSwarmDeepAdapter:
                 language=self._resolve_runtime_language(),
             )
             if rewrite_turn_text:
-                inputs[TEAM_USER_TURN_KEY] = team_turn.with_text(inputs["query"])
+                inputs[TEAM_PREPARED_TURN_KEY] = team_turn.with_text(inputs["query"])
                 inputs["query"] = rendered_query
             if image_tool_fallback_notice is not None:
                 yield AgentResponseChunk(
