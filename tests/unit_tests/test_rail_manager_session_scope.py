@@ -13,8 +13,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import json
-
 import pytest
 
 import jiuwenswarm.agents.harness.common.plugins.rail_manager as rail_manager_module
