@@ -53,6 +53,26 @@ async def test_query_consumption_needs_no_outer_extra_or_permission_carrier(admi
 
 
 @pytest.mark.asyncio
+async def test_query_replaces_its_replayed_copy_without_dropping_an_older_identical_message(admission):
+    from jiuwenswarm.agents.harness.common.session_ops_service import _build_context_messages_from_history
+
+    a = admission
+    restored, _ = _build_context_messages_from_history([
+        {"role": "user", "channel_id": "web", "request_id": "older", "content": "你好"},
+        {"role": "assistant", "event_type": "chat.final", "content": "你好，有什么可以帮你？"},
+        {"role": "user", "channel_id": "web", "request_id": "current", "content": "你好"},
+    ])
+    a.ctx.context.set_messages(restored)
+    a.ctx.inputs.parts[:] = ["wrapped current query"]
+
+    await a.guard.on_user_message(a.ctx)
+
+    assert a.ctx.context.get_messages() == restored[:-1]
+    assert a.ctx.inputs.parts == ["wrapped current query"]
+    assert a.ctx.context.history_recovery_covered == {"current"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("request_id", [None, 123, [], "", " ", "x" * 257])
 async def test_invalid_request_identity_never_enters_snapshot_coverage(admission, request_id):
     a = admission

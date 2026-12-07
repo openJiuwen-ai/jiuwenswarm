@@ -71,16 +71,19 @@ class HostMemoryContext:
     team_binding: Mapping[str, str] | None = None
     team_enabled: Callable[[], bool] | None = None
     team_agent: str = ""
+    unified_memory_prompt: bool = False
 
 
 def host_memory_context(
     config: dict[str, Any], *, agent_name: str | None, project_dir: str | None,
     sdk_media_globals: Callable[[dict[str, Any]], dict[str, Any]],
+    unified_memory_prompt: bool = False,
 ) -> HostMemoryContext:
     scope = get_jiuwen_memory_scope(config)
     return HostMemoryContext(
         agent_name, project_dir, lambda: _build_security_provider(scope["org"], scope["user"]),
         sdk_media_globals,
+        unified_memory_prompt=unified_memory_prompt,
     )
 
 
