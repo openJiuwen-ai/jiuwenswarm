@@ -16,7 +16,8 @@ from urllib.request import url2pathname
 def environment_identity() -> str:
     """Detect package installs and editable SDK changes, including same-version upgrades."""
     digest = hashlib.sha256()
-    digest.update(f"{sys.implementation.name}:{sys.version_info[:3]}:{sys.prefix}".encode())
+    environment = os.path.normcase(str(Path(sys.prefix).resolve()))
+    digest.update(f"{sys.implementation.name}:{sys.version_info[:3]}:{environment}".encode())
     observations = []
     for distribution in importlib.metadata.distributions():
         metadata = distribution.read_text("METADATA") or distribution.read_text("PKG-INFO") or ""

@@ -229,6 +229,8 @@ interface ChatPanelProps {
   onToggleHeartbeatPanel?: () => void;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
+  ptcEnabled?: boolean;
+  ptcRequiresFullAccess?: boolean;
   /** Goal（持续目标）控制，见 GoalBar 组件 */
   onSetGoal?: (sessionId: string, objective: string) => void | Promise<void>;
   onPauseGoal?: (sessionId: string) => void | Promise<void>;
@@ -1228,6 +1230,8 @@ export const ChatPanel = React.memo(function ChatPanel({
   onToggleHeartbeatPanel,
   permissionProfile,
   onSavePermission,
+  ptcEnabled = false,
+  ptcRequiresFullAccess = true,
   onSetGoal,
   onPauseGoal,
   onResumeGoal,
@@ -2680,6 +2684,8 @@ export const ChatPanel = React.memo(function ChatPanel({
                   onAgentGroupIdentityChange={handleTeamGroupIdentityChange}
                   permissionProfile={permissionProfile}
                   onSavePermission={onSavePermission}
+                  ptcEnabled={ptcEnabled}
+                  ptcRequiresFullAccess={ptcRequiresFullAccess}
                   onSetGoal={onSetGoal}
                   onPauseGoal={onPauseGoal}
                   onResumeGoal={onResumeGoal}
@@ -2804,6 +2810,8 @@ export const ChatPanel = React.memo(function ChatPanel({
             onAgentGroupIdentityChange={handleTeamGroupIdentityChange}
             permissionProfile={permissionProfile}
             onSavePermission={onSavePermission}
+            ptcEnabled={ptcEnabled}
+            ptcRequiresFullAccess={ptcRequiresFullAccess}
             onSetGoal={onSetGoal}
             onPauseGoal={onPauseGoal}
             onResumeGoal={onResumeGoal}

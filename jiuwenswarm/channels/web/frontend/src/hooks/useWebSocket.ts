@@ -77,10 +77,12 @@ import {
 } from '../stores';
 import {
   isPlanWireMode,
+  isPtcAgentMode,
   isTeamAgentMode,
   resolvePlanWireMode,
   stripPlanSuffix,
 } from '../features/planMode/wireMode';
+import { usePtcStore } from '../features/ptc/ptcStore';
 import { PLAN_ENTRY_SOURCE_PLAN_TOGGLE } from '../features/planMode/planEntrySource';
 import { flushPendingGoalObjectiveBubble } from '../features/goalPendingObjectiveBubble';
 import { normalizeTaskEvent } from '../stores/teamTaskNormalize';
@@ -930,6 +932,7 @@ interface PendingContextCompressionStart {
 function normalizeAgentMode(rawMode: unknown): AgentMode {
   if (typeof rawMode !== 'string') return 'agent';
   if (isTeamAgentMode(rawMode)) return 'team';
+  if (isPtcAgentMode(rawMode)) return 'ptc';
   // 后端 session.mode 可能是新命名 `agent.{work|code}.plan`，先剥掉 plan 后缀
   // 再归一化（旧 `team.plan.*` / `team.code.*` 已被上面的 isTeamAgentMode 拦截）。
   const normalized = stripPlanSuffix(rawMode.trim().toLowerCase());
@@ -5098,6 +5101,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (toolCall.name) {
           emitToolCallSignal(sessionId, toolCall.name);
         }
+        if (toolCall.id && (toolCall.name === 'run_code' || toolCall.name === 'wait_code')) {
+          usePtcStore.getState().registerToolCall(
+            sessionId,
+            toolCall.id,
+            toolCall.name,
+            toolCall.arguments,
+          );
+        }
         if (toolCall.name === 'subagent_spawn') {
           const spawnedSubagentType = typeof toolCall.arguments.subagent_type === 'string'
             ? toolCall.arguments.subagent_type.trim()
@@ -5190,6 +5201,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const toolResult = normalizeToolResultPayload(payload);
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
+        if (toolResult.toolCallId && typeof toolResult.result === 'string') {
+          usePtcStore.getState().applyToolResult(sessionId, toolResult.toolCallId, toolResult.result);
+        }
         const pendingSubagentQuery = toolResult.toolCallId
           ? pendingSubagentQueryRef.current.get(toolResult.toolCallId)
           : undefined;
@@ -6500,6 +6514,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (pendingAssignment) {
           pendingSubagentAssignmentRef.current.delete(event.subagent.subagent_id);
         }
+      }),
+      webClient.on('chat.ptc_activity', ({ payload }) => {
+        const sessionId = resolveEventSessionId(payload, 'chat.ptc_activity');
+        if (!sessionId) return;
+        usePtcStore.getState().applyActivity(sessionId, payload);
       }),
       webClient.on('chat.subagent_activity', ({ payload }) => {
         const event = normalizeSubagentActivityEvent(payload);

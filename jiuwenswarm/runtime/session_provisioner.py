@@ -853,6 +853,12 @@ class RuntimeSessionProvisioner:
             )
             canonical_mode = resolved.canonical_mode
             is_swarm = provision_input.is_swarm or resolved.is_team
+            from jiuwenswarm.agents.harness.ptc.config import validate_ptc_request_gate
+
+            ptc_gate_failure = validate_ptc_request_gate(canonical_mode)
+            if ptc_gate_failure is not None:
+                gate_code, gate_message = ptc_gate_failure
+                raise SessionProvisionError(gate_message, code=gate_code)
             if execution_profile == APP_ROLE_PROFILE and is_swarm:
                 from agent_gateway.common.mode_matrix import NEW_TEAM_CODE_NORMAL, NEW_TEAM_WORK_NORMAL
                 from openjiuwen.agent_teams.constants import RESERVED_MEMBER_NAMES

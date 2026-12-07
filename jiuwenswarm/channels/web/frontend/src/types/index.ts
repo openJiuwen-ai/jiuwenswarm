@@ -93,8 +93,9 @@ export type AgentMode =
   // 旧 UI 基础模式（localStorage 兼容期保留）
   | 'agent'
   | 'team'
+  | 'ptc'
   | 'auto_harness'
-  // 新三段命名 canonical（与 TUI ClientMode 对齐，前端 normalizeAgentMode 仍归一到基础三态）
+  // 新三段命名 canonical（与 TUI ClientMode 对齐，前端 normalizeAgentMode 仍归一到基础态）
   | 'agent.work.normal'
   | 'agent.work.plan'
   | 'agent.code.normal'
@@ -102,7 +103,11 @@ export type AgentMode =
   | 'team.work.normal'
   | 'team.work.plan'
   | 'team.code.normal'
-  | 'team.code.plan';
+  | 'team.code.plan'
+  | 'ptc.work.normal'
+  | 'ptc.work.plan'
+  | 'ptc.code.normal'
+  | 'ptc.code.plan';
 export type SessionStatus = 'active' | 'paused' | 'completed' | 'interrupted' | 'processing' | 'idle';
 export type Permission = 'default' | 'automatic' | 'full_access';
 

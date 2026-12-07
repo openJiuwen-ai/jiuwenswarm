@@ -1941,11 +1941,19 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         return self._get_management_requests()._get_skilldev_service()
 
-    def _ensure_adapter(self, *, mode: str = "agent") -> AgentAdapter:
+    def _ensure_adapter(
+        self,
+        *,
+        mode: str = "agent",
+        sub_mode: str | None = None,
+    ) -> AgentAdapter:
         """确保 adapter 已初始化，如果未初始化则根据环境变量和 mode 创建."""
         if self._adapter is None:
             self._sdk_name = resolve_sdk_choice()
-            self._adapter = create_adapter(self._sdk_name, mode=mode)
+            if mode == "ptc":
+                self._adapter = create_adapter(self._sdk_name, mode=mode, sub_mode=sub_mode)
+            else:
+                self._adapter = create_adapter(self._sdk_name, mode=mode)
             hook_setter = getattr(self._adapter, "set_hook_services", None)
             if callable(hook_setter):
                 hook_setter(self._get_hook_services())
@@ -2082,7 +2090,10 @@ class JiuWenSwarm:
             if agent_definition is not None or mode == "minimal"
             else None
         )
-        adapter = self._ensure_adapter(mode=mode)
+        if mode == "ptc":
+            adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
+        else:
+            adapter = self._ensure_adapter(mode=mode)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)

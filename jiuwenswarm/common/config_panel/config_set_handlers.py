@@ -2134,6 +2134,15 @@ async def config_get_handler(
         resolved = get_config()
         models_cfg = resolved.get("models") or {}
         payload["enable_free_models"] = "true" if models_cfg.get("enable_free_models", False) else "false"
+        from jiuwenswarm.common.ptc_config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload["ptc_enabled"] = "true" if is_ptc_enabled(resolved) else "false"
+        payload["ptc_requires_full_access"] = (
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false"
+        )
         from jiuwenswarm.common.design_generation_selection import saved_generation_config
 
         payload.update(saved_generation_config())
@@ -2143,6 +2152,8 @@ async def config_get_handler(
         payload.setdefault("context_engine_enabled", "false")
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
+        payload.setdefault("ptc_enabled", "false")
+        payload.setdefault("ptc_requires_full_access", "true")
         payload.setdefault("rea_enabled", "true")
         payload.setdefault("rsi_enabled", "true")
         payload.setdefault("cua_agent_enabled", "true" if is_cua_agent_enabled(None) else "false")

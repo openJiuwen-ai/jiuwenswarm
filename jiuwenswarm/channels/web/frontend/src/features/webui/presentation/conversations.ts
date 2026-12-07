@@ -27,7 +27,7 @@ export function presentationConversations(
   sessions: readonly Session[], runtimes: Readonly<Record<string, ChatRuntime>>, newTitle: string,
   identifyReply: (reply: object | null) => number | null = () => null,
 ): PresentationConversation[] {
-  const metadata = new Map(sessions.filter((session) => ['agent', 'team'].includes(normalizeAgentMode(session.mode)))
+  const metadata = new Map(sessions.filter((session) => ['agent', 'team', 'ptc'].includes(normalizeAgentMode(session.mode)))
     .map((session) => [session.session_id, session]));
   return ['new', ...metadata.keys()].map((key) => {
     const runtime = runtimes[key];

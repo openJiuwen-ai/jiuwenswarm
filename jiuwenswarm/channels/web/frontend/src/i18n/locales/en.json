@@ -2855,11 +2855,46 @@
     "historyLoadMore": "Load more history",
     "continuedFromChat": "Continued from chat",
     "openSourceChat": "Open source chat",
+    "ptc": {
+      "disabledBanner": "PTC mode is currently disabled. Existing PTC sessions remain read-only.",
+      "disabledNotice": "PTC mode is disabled. Enable JIUWENSWARM_PTC_ENABLED or switch to another mode to send messages.",
+      "requiresFullAccessBanner": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector below before sending.",
+      "requiresFullAccessNotice": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector.",
+      "status": {
+        "running": "Running",
+        "yielded": "Running (yielded)",
+        "waitingApproval": "Waiting Approval",
+        "completed": "Completed",
+        "failed": "Failed",
+        "timedOut": "Timed Out",
+        "cancelled": "Cancelled",
+        "interrupted": "Interrupted (server restart)"
+      },
+      "subcall": {
+        "running": "Running",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "rejected": "Rejected",
+        "aborted": "Aborted"
+      },
+      "card": {
+        "defaultTitle": "PTC Script Run",
+        "subcallCount": "{{count}} sub-calls",
+        "scriptSection": "JavaScript Script",
+        "timelineSection": "Sub-call Timeline ({{count}})",
+        "outputSection": "Console & Return Output",
+        "argumentsLabel": "Arguments",
+        "resultLabel": "Result",
+        "spilledOutputHint": "Full output saved to: {{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "Cluster",
         "clusterDesc": "Deep reasoning, complex tasks, long-running workflows",
-        "singleAgent": "Agent"
+        "singleAgent": "Agent",
+        "ptc": "PTC Mode",
+        "ptcDesc": "Batch multi-step tool calls and local aggregation in an isolated JS runtime"
       },
       "permission": {
         "default": "Default",

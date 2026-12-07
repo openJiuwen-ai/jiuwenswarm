@@ -154,10 +154,6 @@ def _run_worker() -> int:
     parser.add_argument("--stub-exit-on-request", action="store_true")
     parser.add_argument("--identity-from-parent", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not args.stub:
-        from jiuwenswarm.server.worker.early_import import start_early_import
-
-        start_early_import()
     from jiuwenswarm.server.ipc.session import FRONT_LOOPBACK, runtime_ipc_mode
 
     mode = runtime_ipc_mode()
@@ -172,6 +168,11 @@ def _run_worker() -> int:
 
         payload = read_launch_payload()
         code_identity_value = payload["code_identity"]
+    if not args.stub:
+        from jiuwenswarm.server.worker.early_import import start_early_import
+
+        start_early_import()
+    if args.identity_from_parent:
         if mode == FRONT_LOOPBACK:
             from jiuwenswarm.server.ipc.loopback import FrontConnectSessionSource, LoopbackParameters
 
