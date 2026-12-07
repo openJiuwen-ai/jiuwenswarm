@@ -199,7 +199,7 @@ test('saving an edited path validates it with a throwaway detect before committi
     'utf8',
   );
 
-  assert.match(sectionSource, /const probe = await detect\(cliAgent, requestedPath, false\)/);
+  assert.match(sectionSource, /const probe = await detect\(cliAgent, requestedPath, false, \{ clearError: true \}\)/);
   assert.match(sectionSource, /if \(!probe \|\| \(probe\.status !== 'ok' && probe\.status !== 'warning'\)\)/);
   assert.match(
     sectionSource,
@@ -333,8 +333,8 @@ test('an explicit detect or save prunes stale path-history entries through the b
     /\(result\.status === 'ok' \|\| result\.status === 'warning'\) && options\?\.cleanupHistory/,
   );
   assert.match(sectionSource, /onCleanupPathHistories\?\.\(cliAgent, result\.path \|\| ''\)/);
-  assert.match(sectionSource, /detect\(cliAgent, cliPath, useBuiltin, \{ cleanupHistory: true \}\)/);
-  assert.match(sectionSource, /detect\(cliAgent, requestedPath, false, \{ cleanupHistory: true \}\)/);
+  assert.match(sectionSource, /detect\(cliAgent, cliPath, useBuiltin, \{ cleanupHistory: true, clearError: true \}\)/);
+  assert.match(sectionSource, /detect\(cliAgent, requestedPath, false, \{ cleanupHistory: true, clearError: true \}\)/);
   // The settings module owns the cleanup: it validates history entries on
   // disk and hands only the confirmed misses to the backend prune, which
   // drops them from the on-disk history (never the whole key).
@@ -343,6 +343,14 @@ test('an explicit detect or save prunes stale path-history entries through the b
   // Only a confirmed miss evicts an entry; unreadable (null) stays put.
   assert.match(settingsSource, /const removePaths = histories\.filter\(\(path\) => !knownGood\.includes\(path\) && results\[path\] === false\);/);
   assert.match(settingsSource, /await onPruneExternalCliPathHistories\(cliAgent, removePaths\);/);
+  // The prune survivors must still contain every entry this snapshot did not
+  // ask to remove; a server-side snapshot from another config file (split
+  // gateway deployment) would erase still-valid addresses — skip instead.
+  assert.match(settingsSource, /const prunedSet = new Set\(next\);/);
+  assert.match(
+    settingsSource,
+    /histories\.some\(\(path\) => !removePaths\.includes\(path\) && !prunedSet\.has\(path\)\)/,
+  );
   assert.match(settingsSource, /onCleanupPathHistories=\{cleanupPersistedPathHistories\}/);
   // The service contract exposes the backend batch validator (three-valued)
   // and the server-side prune used by the cleanup.
@@ -362,14 +370,43 @@ test('a saved cli_path change appends the previous path to the local history', (
     'utf8',
   );
 
-  // persistUpdates mirrors the backend append so the dropdown offers the
+  // persistUpdates mirrors the backend merge so the dropdown offers the
   // replaced path immediately, without waiting for a config reload.
   assert.match(settingsSource, /const EXTERNAL_CLI_PATH_HISTORY_LIMIT = 10;/);
   assert.match(settingsSource, /if \(!oldPath \|\| oldPath === newPath\) continue;/);
-  assert.match(settingsSource, /historyPatch\[historyKey\] = JSON\.stringify\(/);
-  assert.match(settingsSource, /\[\.\.\.history, oldPath\]\.slice\(-EXTERNAL_CLI_PATH_HISTORY_LIMIT\)/);
+  assert.match(settingsSource, /historyPatch\[historyKey\] = JSON\.stringify\(next\);/);
+  // The replaced path moves to the tail (newest last): resolveEnabledChoice
+  // probes the tail first, so re-selecting an old address must refresh its
+  // position or the restart restore picks a stale entry (#6753).
+  assert.match(
+    settingsSource,
+    /\[\.\.\.history\.filter\(\(path\) => path !== oldPath\), oldPath\]\.slice\(\s*-EXTERNAL_CLI_PATH_HISTORY_LIMIT,\s*\)/,
+  );
   // The mirrored history reaches savedValues, draftValues, and the config store.
   assert.match(settingsSource, /for \(const \[key, value\] of Object\.entries\(historyPatch\)\) \{\s*next\[key\] = value;\s*\}/);
+});
+
+test('disabling moves the preserved path to the history tail even when already recorded', () => {
+  const settingsSource = readFileSync(
+    new URL('../src/features/settings/modules/agent/ExternalCliAgentsSettings.tsx', import.meta.url),
+    'utf8',
+  );
+  const sectionSource = readFileSync(
+    new URL('../src/components/ExternalCliAgentsSection.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // The disable flow must keep the "tail = most recent" invariant for the
+  // same address too: a dedup-only skip leaves a stale position behind and
+  // the restart restore then picks the wrong entry (#6753 关闭重启后恢复旧地址).
+  assert.match(
+    settingsSource,
+    /const next = \[\.\.\.history\.filter\(\(path\) => path !== preservedPath\), preservedPath\]\.slice\(\s*-EXTERNAL_CLI_PATH_HISTORY_LIMIT,\s*\)/,
+  );
+  assert.match(settingsSource, /if \(JSON\.stringify\(next\) !== JSON\.stringify\(history\)\) \{\s*updates\[historyKey\] = JSON\.stringify\(next\);\s*\}/);
+  // The disable commit carries the preserved path (enabled=false) that feeds
+  // the move-to-end merge above.
+  assert.match(sectionSource, /await commit\(cliAgent, \{ enabled: false, useBuiltin, cliPath: requestedPath \}\);/);
 });
 
 test('the replay save hands its pre-save path to the server-side prune cleanup', () => {
@@ -737,6 +774,9 @@ test('the detection hint distinguishes PATH lookup from executable validation', 
   // 自动落闸只依据持久化快照决策与提交，不持久化未保存的草稿路径（!10406）。
   assert.match(section, /probedPersistedChoice/);
   assert.match(section, /await commit\(cliAgent, \{\s+enabled: false,\s+useBuiltin: persistedValues\[useBuiltinKey\] === 'true',/);
+  // 落闸后不用顶部成功弹窗，改在卡片内下方红字提醒无法启用该地址。
+  assert.match(section, /unableEnableDeletedPath/);
+  assert.match(section, /unableEnableDeletedBuiltin/);
 });
 
 test('a confirmed miss on the persisted path auto-disables the agent', async () => {
@@ -750,21 +790,48 @@ test('a confirmed miss on the persisted path auto-disables the agent', async () 
     external_cli_agent_codex_cli_path: '/local/codex',
   };
   let available = true;
-  const env = await mountCliSection(initial, async (agent, cliPath) => ({
+  const env = await mountCliSection(initial, async (agent, cliPath, useBuiltin) => ({
     cli_agent: agent,
-    status: available ? 'warning' : 'missing',
-    path: available ? (cliPath || '/local/codex') : '',
-    version: available ? '0.163.0' : '',
+    // 落闸后的自动探测以禁用兜底的内置模式（useBuiltin=true）跑：内置 CLI
+    // 完好时返回 ok——回归场景正是这个 ok 曾把落闸红字清掉（#6753）。
+    status: available ? 'warning' : (useBuiltin ? 'ok' : 'missing'),
+    path: available ? (cliPath || '/local/codex') : (useBuiltin ? '/bundled/codex' : ''),
+    version: available ? '0.163.0' : (useBuiltin ? '0.144.4' : ''),
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
-    reference_version: available ? '0.163.0' : '',
+    reference_version: available || useBuiltin ? '0.163.0' : '',
   }), { persistedValues: initial });
   try {
     await env.click('[data-testid="settings-panel-external-cli-agent-detect-btn"][data-variant="codex"]');
+    // 第一次点击探测可用：顶部成功弹窗出现，3 秒后自动消失。等它消失，
+    // 既验证自动消失，也为落闸断言清场（否则会把上一次成功提示误判为
+    // 落闸后仍弹窗）。
+    assert.ok(document.querySelector('[data-testid="settings-external-cli-toast"]'), 'passing detect toasts');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 3200)));
+    // 元素存在性断言一律用 assert.ok：失败的 assert.equal(element, null) 会在
+    // 错误消息里无限深度 inspect react fiber 图（百 MB 级字符串），把进程拖到
+    // OOM（RangeError）而不是干净失败。
+    assert.ok(!document.querySelector('[data-testid="settings-external-cli-toast"]'), 'success toast auto-dismisses');
     available = false;
     await env.click('[data-testid="settings-panel-external-cli-agent-detect-btn"][data-variant="codex"]');
     assert.deepEqual(env.commits.at(-1), ['codex', {
       enabled: false, useBuiltin: false, cliPath: '/local/codex',
     }]);
+    // 落闸提示在卡片内下方红字呈现（t 桩返回 key），不再弹顶部成功提示。
+    const cardError = document.querySelector(
+      '[data-testid="settings-panel-external-cli-agent-error"][data-variant="codex"]',
+    );
+    assert.ok(cardError, 'in-card error hint should render');
+    assert.match(cardError.textContent, /unableEnableDeletedPath/);
+    assert.ok(!document.querySelector('[data-testid="settings-external-cli-toast"]'), 'gate path must not toast');
+    // 落闸提交的配置回显（enabled 变化）会触发自动探测重跑（400ms 防抖），
+    // 且探测以禁用兜底的内置模式跑出 ok：自动探测不得清落闸红字，否则提醒
+    // 一闪而过（#6753）。
+    await env.render({ ...initial, external_cli_agent_codex_enabled: 'false' });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1200)));
+    assert.ok(
+      document.querySelector('[data-testid="settings-panel-external-cli-agent-error"][data-variant="codex"]'),
+      'gate error hint survives the follow-up auto detect',
+    );
   } finally {
     env.cleanup();
   }

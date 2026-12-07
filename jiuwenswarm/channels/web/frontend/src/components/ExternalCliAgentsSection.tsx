@@ -494,7 +494,7 @@ export function ExternalCliAgentsSection({
       cliAgent: ExternalCliAgentKind,
       cliPath?: string,
       useBuiltin?: boolean,
-      options?: { cleanupHistory?: boolean },
+      options?: { cleanupHistory?: boolean; clearError?: boolean },
     ): Promise<ExternalCliDetectResult | undefined> => {
       if (!onDetect) return undefined;
       const requestId = (detectRequestIdsRef.current[cliAgent] ?? 0) + 1;
@@ -504,7 +504,13 @@ export function ExternalCliAgentsSection({
         const result = await onDetect(cliAgent, cliPath, useBuiltin);
         if (detectRequestIdsRef.current[cliAgent] !== requestId) return undefined;
         updateResults(cliAgent, result);
-        setAgentError(cliAgent, '');
+        // 仅显式用户操作（手动检测、编辑保存、开关切换）才清除既有错误提示：
+        // 自动探测不得静默改写 UI 错误状态——落闸红字（无法启用已删除地址）
+        // 曾被落闸提交触发的自动探测（禁用兜底以内置模式探测出 ok）清掉，
+        // 提醒一闪而过（#6753）。
+        if (options?.clearError && (result.status === 'ok' || result.status === 'warning')) {
+          setAgentError(cliAgent, '');
+        }
         if ((result.status === 'ok' || result.status === 'warning') && options?.cleanupHistory) {
           // Fire-and-forget: a failed cleanup keeps the history as-is and the
           // next explicit action retries it.
@@ -550,7 +556,7 @@ export function ExternalCliAgentsSection({
     async (cliAgent: ExternalCliAgentKind, cliPath?: string, useBuiltin?: boolean) => {
       // Manual button click: an explicit user action, so stale history
       // entries may be pruned once the probe settles.
-      const result = await detect(cliAgent, cliPath, useBuiltin, { cleanupHistory: true });
+      const result = await detect(cliAgent, cliPath, useBuiltin, { cleanupHistory: true, clearError: true });
       if (result?.status === 'ok' || result?.status === 'warning') {
         showHint(t('config.externalCli.detectSucceeded'));
         return;
@@ -578,7 +584,16 @@ export function ExternalCliAgentsSection({
             useBuiltin: persistedValues[useBuiltinKey] === 'true',
             cliPath: persistedValues[cliPathKey] ?? '',
           });
-          showHint(t('config.externalCli.savedHint'));
+          // 检测确认持久化的可执行文件已被删除：不用顶部成功弹窗，改在
+          // 卡片内下方红字提醒"无法启用该地址"（该状态由本次检测的落闸
+          // 保存直接导致，需要在发生地就地提醒）。
+          const persistedPath = (persistedValues[cliPathKey] ?? '').trim();
+          setAgentError(
+            cliAgent,
+            persistedPath
+              ? t('config.externalCli.unableEnableDeletedPath', { path: persistedPath })
+              : t('config.externalCli.unableEnableDeletedBuiltin'),
+          );
         } catch (error) {
           setAgentError(cliAgent, error instanceof Error ? error.message : String(error));
         }
@@ -657,7 +672,7 @@ export function ExternalCliAgentsSection({
         const currentPath = draftValues[cliPathKey] || '';
         changeCliPath(cliAgent, cliPathKey, selectedPath);
         if (selectedPath === currentPath) {
-          await detect(cliAgent, selectedPath);
+          await detect(cliAgent, selectedPath, undefined, { clearError: true });
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -838,7 +853,7 @@ export function ExternalCliAgentsSection({
           // refreshed alongside the validation probe — otherwise enabling
           // after a page reload leaves the card showing "not installed" until
           // the next auto-detect tick.
-          const probe = await detect(cliAgent, requestedPath, false);
+          const probe = await detect(cliAgent, requestedPath, false, { clearError: true });
           if (!probe || (probe.status !== 'ok' && probe.status !== 'warning')) {
             if (probe) {
               // Got a result but validation failed: restore the previous
@@ -903,7 +918,7 @@ export function ExternalCliAgentsSection({
       // "installed" state even if the just-probed result gets wiped meanwhile;
       // `detect` releases the held flag when it settles. The save is an
       // explicit user action, so it also prunes stale history entries.
-      void detect(cliAgent, requestedPath, false, { cleanupHistory: true });
+      void detect(cliAgent, requestedPath, false, { cleanupHistory: true, clearError: true });
       showHint(t('config.externalCli.savedHint'));
       return true;
     },
@@ -940,7 +955,7 @@ export function ExternalCliAgentsSection({
           // Refresh the detect result synchronously so the card never flashes
           // "not installed" after enabling (e.g. right after a page reload,
           // before the auto-detect timer has fired).
-          void detect(cliAgent, '', true);
+          void detect(cliAgent, '', true, { clearError: true });
           return;
         }
         await validateAndCommitPath(cliAgent, requestedPath);
