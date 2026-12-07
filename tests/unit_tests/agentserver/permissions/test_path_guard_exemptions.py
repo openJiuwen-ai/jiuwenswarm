@@ -1,11 +1,13 @@
 """The path guard preserves explicit rules and exempts listed skill reads."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from openjiuwen.harness.security.permission_engine.models import PermissionLevel
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
+from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
 SHELL = ["bash", "powershell", "mcp_exec_command", "create_terminal"]
 
@@ -66,6 +68,23 @@ async def test_redirect_to_dev_null_keeps_the_default_question(guard):
     assert await _level(guard, "bash", {"command": "ls >/dev/null 2>&1"}) == PermissionLevel.ASK
 
 
+async def test_every_other_question_is_kept(guard):
+    guard.rail.set_skill_read_roots(lambda: [str(guard.skills)])
+    asked = [
+        ("write_file", {"file_path": str(guard.skill / "new.md"), "content": "x"}),
+        ("bash", {"command": f"python3 {guard.skill}/scripts/run.py"}),
+        ("read_file", {"file_path": str(guard.config)}),
+        ("read_file", {"file_path": f"{guard.skill}/../../../config/config.yaml"}),
+        ("read_file", {"file_path": str(guard.skill / "linked.yaml")}),
+        ("bash", {"command": f"ls > {guard.tmp / 'out.txt'}"}),
+        ("bash", {"command": f"cat {guard.guide} {guard.config}"}),
+        ("bash", {"command": "cat /dev/null"}),
+    ]
+    for tool, args in asked:
+        assert await _level(guard, tool, args) == PermissionLevel.ASK, (tool, args)
+    assert await _level(guard, "read_file", {"file_path": str(guard.skill / ".env.local")}) != PermissionLevel.ASK
+
+
 def _with_rules(defaults=None, paths=()) -> dict:
     permissions = _permissions()
     if defaults:
@@ -103,3 +122,107 @@ async def test_a_deny_on_dev_null_is_kept(guard):
     guard.rail.update_config(_with_rules(paths=[{"path": "/dev/null", "match": "prefix", "write": "deny"}]))
 
     assert await _level(guard, "bash", {"command": "ls 2>/dev/null"}) == PermissionLevel.DENY
+
+
+async def test_exemption_survives_a_config_update(guard):
+    guard.rail.set_skill_read_roots(lambda: [str(guard.skills)])
+    guard.rail.update_config(_permissions())
+
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+
+
+async def test_roots_are_read_when_the_guard_asks(guard):
+    roots: list[str] = []
+    guard.rail.set_skill_read_roots(lambda: roots)
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ASK
+
+    roots.append(str(guard.skills))
+
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+
+
+def test_smart_mode_path_guard_skips_reads_under_listed_skill_folder(guard):
+    # Smart mode evaluates paths with the wrapped manual rail's engine; the skill
+    # folders reach its path guard through the Smart rail.
+    rail = build_permission_rail(
+        {"permissions": {**_permissions(), "mode": "auto"}}, session_id="guard-auto",
+        workspace_root=guard.work, enable_auto_permission=True,
+    )
+    path_guard = rail.base_rail._engine._file_guard  # pylint: disable=protected-access
+
+    def answer(path: Path) -> PermissionLevel | None:
+        result = path_guard.evaluate("read_file", {"file_path": str(path)})
+        return None if result is None else result.permission
+
+    secret = answer(guard.skill / ".env.local")
+    assert answer(guard.guide) == PermissionLevel.ASK
+
+    rail.set_skill_read_roots(lambda: [str(guard.skills)])
+
+    assert answer(guard.guide) is None
+    assert secret is not None and answer(guard.skill / ".env.local") == secret
+
+
+async def test_a_skill_folder_link_is_checked_against_its_current_target(guard):
+    # The listed folder is a link. After it points at another target under the
+    # same name, the old target asks again and the new one is exempt.
+    old, new = guard.tmp / "skills-old", guard.tmp / "skills-new"
+    for target in (old, new):
+        (target / "s").mkdir(parents=True)
+        (target / "s" / "SKILL.md").write_text("x\n")
+    link = guard.tmp / "skills-link"
+    link.symlink_to(old, target_is_directory=True)
+    guard.rail.set_skill_read_roots(lambda: [str(link)])
+
+    assert await _level(guard, "read_file", {"file_path": str(link / "s" / "SKILL.md")}) == PermissionLevel.ALLOW
+    assert await _level(guard, "read_file", {"file_path": str(old / "s" / "SKILL.md")}) == PermissionLevel.ALLOW
+
+    link.unlink()
+    link.symlink_to(new, target_is_directory=True)
+
+    assert await _level(guard, "read_file", {"file_path": str(old / "s" / "SKILL.md")}) == PermissionLevel.ASK
+    assert await _level(guard, "read_file", {"file_path": str(link / "s" / "SKILL.md")}) == PermissionLevel.ALLOW
+    assert await _level(guard, "read_file", {"file_path": str(new / "s" / "SKILL.md")}) == PermissionLevel.ALLOW
+
+
+def test_adapter_lists_the_skill_rail_folders():
+    adapter = SimpleNamespace(_skill_rail=SimpleNamespace(skills_dir=["/a/skills", Path("/b/skills")]))
+    assert JiuWenSwarmDeepAdapter._skill_read_roots(adapter) == ["/a/skills", "/b/skills"]
+    assert JiuWenSwarmDeepAdapter._skill_read_roots(SimpleNamespace(_skill_rail=None)) == []
+
+    bound = []
+    rail = SimpleNamespace(set_skill_read_roots=bound.append)
+    adapter = SimpleNamespace(_permission_rail=rail, _skill_read_roots=lambda: [])
+    JiuWenSwarmDeepAdapter._bind_skill_read_roots(adapter)
+    assert bound == [adapter._skill_read_roots]
+
+
+async def test_team_skill_roots_follow_current_member_visibility(guard):
+    from openjiuwen.agent_teams.rails.team_skill_use_rail import TeamSkillUseRail
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _TeamPermissionBindingRail
+
+    member_only = guard.skill.parent / "hidden"
+    member_only.mkdir()
+    hidden_file = member_only / "reference.txt"
+    hidden_file.write_text("hidden\n", encoding="utf-8")
+    for skill in (guard.skill, member_only):
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {skill.name}\ndescription: Test Skill\n---\nDetails\n", encoding="utf-8",
+        )
+
+    disabled = {"hidden"}
+    skill_rail = TeamSkillUseRail(
+        skills_dir=str(guard.skill.parent),
+        visibility_provider=lambda: (set(), disabled.copy()),
+        include_tools=False,
+    )
+    agent = SimpleNamespace(find_rails_by_type=lambda types: [skill_rail] if isinstance(skill_rail, types) else [])
+    binding = _TeamPermissionBindingRail(SimpleNamespace(agent=agent))
+    guard.rail.set_skill_read_roots(binding._visible_skill_read_roots)
+
+    await skill_rail.reload_skills()
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+    assert await _level(guard, "read_file", {"file_path": str(hidden_file)}) == PermissionLevel.ASK
+    disabled.add(guard.skill.name)
+    await skill_rail.reload_skills()
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ASK
