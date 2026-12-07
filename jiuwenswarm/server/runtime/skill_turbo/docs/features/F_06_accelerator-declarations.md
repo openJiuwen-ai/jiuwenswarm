@@ -54,6 +54,8 @@ node_artifact_store 新增任务/技能/段命名空间，保留独立 legacy �
 
 segment_inputs 提供唯一异步装配与 finalize；文件 stat/hash、路径及 schema 检查均有界 offload。五层优先级、非None显式参数、未知/保留参数拒绝、严格 producer、hard/soft 分级均生效。手改文件读取当前内容并告警；删除使来源不再可信。只提交声明内、小于等于2048字节且有限 JSON 的事实，产物遵循 glob 与 handoff 边界；partial 逐事实 verified，不把存在的文件当业务成功证据。
 
+2026-12-03 修订：上述单事实2048字节上限已按 [B_23](../bugfix/B_23_large-json-facts-return-parity.md) 移除，当前契约见 [[S_10]] N13。有限 JSON、声明、来源、schema、路径及逐事实验证继续有效；本段保留第三步实施时的历史口径。
+
 实现细化：finalize 必须取得装配时的 initial_inputs 快照，以区分真实的新输入产出与未变化的旧值；这样重跑缺输出时不会再次验证旧事实。失效提交带独立 token，不增加完成 revision/run；record_segment 只对实际结束记录 +1，暂停/取消不计完成。上游重跑结果披露 fact_updated_by，下游最新记录、消费的旧 revision 和文件均保留，不自动重算。
 
 第三步验证命令：

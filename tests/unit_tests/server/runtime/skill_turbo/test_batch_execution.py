@@ -130,6 +130,60 @@ async def test_batch_continues_after_inheriting_verified_falsy_exclusive_fact(ba
     assert all(batch_fixture.calls[stage] == 1 for stage in ('prep', 'outline', 'generate'))
 
 
+@pytest.mark.parametrize('exit_mode', ['complete', 'failed', 'cancelled', 'paused'])
+async def test_batch_cache_is_shared_only_until_this_call_exits(batch_fixture, monkeypatch, exit_mode):
+    import asyncio
+    from jiuwenswarm.server.runtime.skill_turbo.executor import SkillTurboExecutor
+
+    references, visits = [], []
+    bind = SkillTurboExecutor._bind_node_callbacks
+
+    def observe(executor, root):
+        bind(executor, root)
+        cache = root.batch_runtime_cache
+        assert cache is not None
+        assert root.sub_plans[0].batch_runtime_cache is cache
+        assert 'batch_runtime_cache' not in executor._execution_inputs
+        references.append(cache)
+        visits.append(list(cache.get('stages', [])))
+        cache.setdefault('stages', []).append(root.plan_name)
+
+    monkeypatch.setattr(SkillTurboExecutor, '_bind_node_callbacks', observe)
+    items = None
+    if exit_mode == 'failed':
+        batch_fixture.control['outline'] = {'status': 'failed'}
+    elif exit_mode == 'cancelled':
+        batch_fixture.control['outline'] = {'error': asyncio.CancelledError()}
+    elif exit_mode == 'paused':
+        items = [{'id': 'prep'}, {'id': 'outline', 'params': {'pause': True}}]
+
+    if exit_mode in {'cancelled', 'paused'}:
+        with pytest.raises(asyncio.CancelledError if exit_mode == 'cancelled' else AbortError):
+            await batch_fixture.run(items)
+    else:
+        result, _ = await batch_fixture.run(items)
+        assert result['status'] == ('failed' if exit_mode == 'failed' else 'ok'), result
+    assert len(references) >= 2
+    assert all(cache is references[0] for cache in references)
+    assert visits[:2] == [[], ['root_prep']]
+    assert references[0] == {}
+
+    if exit_mode == 'paused':
+        checkpoint = await batch_fixture.state()
+        assert 'batch_runtime_cache' not in json.dumps(checkpoint)
+        resumed, _ = await batch_fixture.run(items, resume_ctx=checkpoint, user_input={'Review outline?': 'yes'})
+        assert resumed['status'] == 'ok', resumed
+        assert references[-1] is not references[0] and references[-1] == {}
+        assert visits[-1] == []
+    else:
+        batch_fixture.control.clear()
+        before = len(references)
+        again, _ = await batch_fixture.run([{'id': 'prep', 'force': True}, {'id': 'outline'}])
+        assert again['status'] == 'ok', again
+        assert references[before] is not references[0] and references[before] == {}
+        assert visits[before] == []
+
+
 @pytest.mark.parametrize('items', [[], [{'id':'prep'}] * 9, [{'id':'prep'}, {'id':'prep'}],
     [{'id':'outline'}, {'id':'prep'}], [{'id':'__full__'}], [{'id':'unknown'}],
     [{'id':'prep', 'force':'false'}], [{'id':'prep','skill':'other'}], [{'id':'prep','params':[]}], [None]])

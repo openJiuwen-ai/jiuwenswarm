@@ -1848,9 +1848,19 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     SKILL_TURBO_OUTER_TODO_COMPLETED_BEFORE_EXTRA_KEY
                 )
             from jiuwenswarm.server.runtime.skill_turbo.execution_contract import restore_turn
+            from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+                get_subagent_parent_session,
+            )
+            from jiuwenswarm.server.runtime.skill_turbo.resume_context import skill_state_identity
+            execution_session = getattr(session, '_parent', session)
+            parent_session = get_subagent_parent_session()
+            # 内层隔离会话没有原请求；同一身份的工具仍从外层 owner 恢复并传递归属。
+            if parent_session is not None and execution_session is not None and (
+                    skill_state_identity(parent_session) == skill_state_identity(execution_session)):
+                execution_session = parent_session
             execution_turn = None
             try:
-                execution_turn = await restore_turn(session, self._skill_turbo_request_metadata)
+                execution_turn = await restore_turn(execution_session, self._skill_turbo_request_metadata)
             except Exception:
                 logger.warning("[StreamEventRail] restore execution contract failed", exc_info=True)
             bind_skill_turbo_context(
@@ -1858,7 +1868,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 execution_turn=execution_turn,
                 adapter=self._skill_turbo_adapter,
                 request_metadata=self._skill_turbo_request_metadata,
-                parent_session=session,
+                parent_session=execution_session,
                 resume_answers=_resume_answers,
                 outer_todo_active=_outer_todo_active,
                 outer_todo_pending=_outer_todo_pending,
