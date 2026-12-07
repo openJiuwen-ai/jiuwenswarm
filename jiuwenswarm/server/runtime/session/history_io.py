@@ -2,7 +2,31 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Coroutine
 from typing import Any, Callable
+
+
+async def drain_accepted_operation(
+    operation: Coroutine[Any, Any, Any],
+    *,
+    on_cancel: Callable[[], None] | None = None,
+) -> Any:
+    """Notify the owner of cancellation while draining its accepted operation."""
+    task = asyncio.create_task(operation)
+    cancelled = None
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError as exc:
+            if task.cancelled():
+                raise
+            if cancelled is None and on_cancel is not None:
+                on_cancel()
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
+    return result
 
 
 async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -31,19 +55,7 @@ async def run_history_io(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> A
             kwargs["wait_for_write"] = True
         return await asyncio.to_thread(fn, *args, **kwargs)
 
-    task = asyncio.create_task(operation())
-    cancelled = None
-    while True:
-        try:
-            result = await asyncio.shield(task)
-            break
-        except asyncio.CancelledError as exc:
-            if task.cancelled():
-                raise
-            cancelled = exc
-    if cancelled is not None:
-        raise cancelled
-    return result
+    return await drain_accepted_operation(operation())
 
 
 def stream_chunk_writes_history(chunk: Any) -> bool:

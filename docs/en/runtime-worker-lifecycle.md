@@ -131,6 +131,12 @@ When debug service identity cannot be verified, an explicit `--legacy-worker-pid
 
 develop also sends the optional native `process_started` marker to tolerate clock-correction differences between observers. If that API is unavailable, the marker is null and valid ticks remain usable. It cannot replace the creation time or ticks required by protocol 2, or relax legacy timestamp identity checks. Comparable ticks still take priority.
 
+## Stream closure and history persistence
+
+Closing or cancelling a request stream stops its producer and releases its output subscription before flushing pending history. Cancellation during an accepted history write immediately signals the producer to stop while the write continues to drain in order. Repeated cancellation also waits for cleanup already in progress. A slow history write therefore cannot retain the departed Team waiter in the broadcast path and delay terminal delivery or round release.
+
+The request saving history may still wait if disk I/O never returns. Subscription cleanup and persistent Team execution retain separate lifecycles; other valid subscriptions keep their existing routing and backpressure rules.
+
 ## Automatic continuation of persistent Teams
 
 Normal persistent Teams record execution intent in the existing Session lifecycle resource when work starts. After a Worker exits, its replacement Runtime acquires only orphaned intents for its own deployment that should still execute. No browser connection or user “continue” message is required. Historical busy rows alone never authorize recovery.

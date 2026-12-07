@@ -68,12 +68,17 @@ class ExecutionDriver:
             finally:
                 self.done.set()
 
+    def request_stop(self) -> None:
+        """Stop accepting output without interrupting an already running cleanup."""
+        task = self._task
+        if task is not None and not task.done() and not task.cancelling():
+            task.cancel()
+
     async def close(self) -> None:
         task = self._task
         if task is None:
             return
-        if not task.done():
-            task.cancel()
+        self.request_stop()
         cancellation = None
         while True:
             try:

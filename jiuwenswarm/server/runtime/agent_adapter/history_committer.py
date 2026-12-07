@@ -4,13 +4,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import logging
 import time
 from typing import Any, Awaitable, Callable
 
 from jiuwenswarm.agents.harness.common.recommendation.prompt_suggestion import USER_INTERACTION_EVENTS
+from jiuwenswarm.server.runtime.session.history_io import drain_accepted_operation
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,10 @@ class HistoryCommitter:
         resolve_final_timestamp: Callable,
         inherit_request_source: bool = True,
         history_user_extra: Callable | None = None,
+        on_cancel: Callable[[], None] | None = None,
     ) -> None:
         self._history_user_extra = history_user_extra
+        self._on_cancel = on_cancel
         self.params = params
         self.session_id = session_id
         self.request_id = request_id
@@ -187,23 +189,11 @@ class HistoryCommitter:
             accepted()
             self._pending_write = None
 
-        await self._drain_accepted(commit())
+        await self._drain_accepted(commit(), on_cancel=self._on_cancel)
 
     @staticmethod
-    async def _drain_accepted(operation):
-        boundary = asyncio.create_task(operation)
-        cancelled = None
-        while True:
-            try:
-                result = await asyncio.shield(boundary)
-                break
-            except asyncio.CancelledError as exc:
-                if boundary.cancelled():
-                    raise
-                cancelled = exc
-        if cancelled is not None:
-            raise cancelled
-        return result
+    async def _drain_accepted(operation, *, on_cancel: Callable[[], None] | None = None):
+        return await drain_accepted_operation(operation, on_cancel=on_cancel)
 
     async def _commit_record(self, record, accepted=lambda: None):
         await self.retry_pending_writes()
@@ -410,7 +400,7 @@ class HistoryCommitter:
         """
         if self._input_written(payload):
             return
-        await self._drain_accepted(self._commit_input_boundary(payload))
+        await self._drain_accepted(self._commit_input_boundary(payload), on_cancel=self._on_cancel)
 
     async def persist_undelivered_inputs(self, held: list[dict[str, Any]]) -> None:
         """Write the supplemental inputs the stream accepted and did not write.
@@ -422,7 +412,10 @@ class HistoryCommitter:
         batch is one drained operation: a cancellation that arrives during it
         waits for every input to be written, in order, and is raised afterwards.
         """
-        await self._drain_accepted(self._commit_input_batch([*self.unwritten_inputs.values(), *held]))
+        await self._drain_accepted(
+            self._commit_input_batch([*self.unwritten_inputs.values(), *held]),
+            on_cancel=self._on_cancel,
+        )
 
     async def _commit_input_batch(self, payloads: list[dict[str, Any]]) -> None:
         for payload in payloads:

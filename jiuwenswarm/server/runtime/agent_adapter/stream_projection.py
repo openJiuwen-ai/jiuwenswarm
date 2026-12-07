@@ -16,6 +16,7 @@ from jiuwenswarm.common.schema.agent import AgentResponseChunk
 from jiuwenswarm.common.schema.message import EventType
 from jiuwenswarm.common.chat_final import ensure_final_mode_inplace
 from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
+from jiuwenswarm.server.runtime.session.history_io import drain_accepted_operation
 
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class StreamResponsePipeline:
             decorate_heartbeat=self.ports.with_heartbeat_history_metadata,
             decorate_cross_session=self.ports.with_cross_session_history_metadata,
             resolve_final_timestamp=self.ports.resolve_final_record_timestamp,
+            on_cancel=self.driver.request_stop,
         )
 
         self.repair_call = getattr(self.adapter, "repair_model_response", None)
@@ -148,7 +150,7 @@ class StreamResponsePipeline:
             )
             or {}
         )
-        await self.ports.run_history_io(
+        await self._run_history_io(
             self.ports.append_history_record,
             wait_for_write=True,
             session_id=self.session_id,
@@ -221,6 +223,12 @@ class StreamResponsePipeline:
             take_undelivered_input_boundaries(self.adapter, self.rid)
         )
 
+    async def _run_history_io(self, fn, *args, **kwargs):
+        return await drain_accepted_operation(
+            self.ports.run_history_io(fn, *args, **kwargs),
+            on_cancel=self.driver.request_stop,
+        )
+
     async def run(self) -> AsyncIterator[AgentResponseChunk]:
         self.driver.start()
         application_terminal = None
@@ -235,54 +243,54 @@ class StreamResponsePipeline:
                         continue
                     yield chunk
         finally:
-            try:
-                await self.history_committer.persist_team_member_pending()
-                # proactive 请求：流结束时把缓存的话术轮 final 补落（带 source/rec_id）。
-                # 流里的非空 final 都被延迟到此刻按序落盘，只有最后一个非工具轮 final
-                # （=推荐话术）带 proactive 标记，其余（工具轮总结/延续轮）为普通气泡。
-                if (
-                    self.is_proactive_request
-                    and self.proactive_pending_final is not None
-                ):
-                    await self._persist_proactive_final_record(
-                        content=str(self.proactive_pending_final["content"]),
-                        payload=self.proactive_pending_final["payload"],
-                        marked=True,
-                    )
-                # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
-                # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
-                # 消失，和实时看到的不是一回事。非 Goal 流不进这里。
-                if self.history_committer.saw_goal_stream_output:
-                    await self.history_committer.persist_pending_final_text()
-                else:
-                    # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
-                    # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
-                    # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
-                    # 不该当 chat.final 写进历史。
-                    await self.history_committer.persist_pending_reasoning()
-            finally:
-                # The adapter producer owns RuntimeOutputStream.  Cancelling and
-                # awaiting it releases the runtime output lease and aborts the
-                # in-flight round when the outer WebSocket consumer disappears.
-                unfinished_a2ui_tasks = [
-                    task
-                    for task in self.projector.team_a2ui_tasks.values()
-                    if not task.done()
-                ]
-                for task in unfinished_a2ui_tasks:
-                    task.cancel()
-                if unfinished_a2ui_tasks:
-                    await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
-                try:
-                    await self.driver.close()
-                finally:
-                    # Once the producer has stopped, nothing more is accepted.
-                    await self._persist_undelivered_inputs()
+            await drain_accepted_operation(self._close(), on_cancel=self.driver.request_stop)
 
         self.driver.raise_if_cancelled()
         async with aclosing(self._finish(application_terminal)) as stream:
             async for chunk in stream:
                 yield chunk
+
+    async def _close(self) -> None:
+        # Detach output before durable writes: a full Team waiter must not keep
+        # terminal broadcast and round admission waiting on a departed consumer.
+        self.driver.request_stop()
+        unfinished_a2ui_tasks = [
+            task for task in self.projector.team_a2ui_tasks.values() if not task.done()
+        ]
+        for task in unfinished_a2ui_tasks:
+            task.cancel()
+        try:
+            await self.driver.close()
+        finally:
+            try:
+                if unfinished_a2ui_tasks:
+                    await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
+            finally:
+                await self._flush_history()
+
+    async def _flush_history(self) -> None:
+        try:
+            await self.history_committer.persist_team_member_pending()
+            # Only the last cached proactive speech receives its source/rec_id.
+            if (
+                self.is_proactive_request
+                and self.proactive_pending_final is not None
+            ):
+                await self._persist_proactive_final_record(
+                    content=str(self.proactive_pending_final["content"]),
+                    payload=self.proactive_pending_final["payload"],
+                    marked=True,
+                )
+            # A live Goal may close this subscription without a final boundary.
+            if self.history_committer.saw_goal_stream_output:
+                await self.history_committer.persist_pending_final_text()
+            else:
+                # Preserve trailing reasoning, but do not turn an interrupted
+                # non-Goal answer into a completed final message.
+                await self.history_committer.persist_pending_reasoning()
+        finally:
+            # The stopped producer can no longer accept supplemental inputs.
+            await self._persist_undelivered_inputs()
 
     async def _consume(self) -> AsyncIterator[AgentResponseChunk]:
         _yielded_from_queue = 0
@@ -380,7 +388,7 @@ class StreamResponsePipeline:
                 }
                 if error_type:
                     error_payload["error_type"] = error_type
-                await self.ports.run_history_io(
+                await self._run_history_io(
                     self.ports.append_history_record,
                     wait_for_write=True,
                     session_id=self.session_id,
@@ -481,7 +489,7 @@ class StreamResponsePipeline:
             if not should_record and et == EventType.TEAM_MESSAGE.value:
                 should_record = True
             if et == "context.compression_state":
-                await self.ports.run_history_io(
+                await self._run_history_io(
                     self.ports.append_compact_history_from_payload,
                     payload=data.payload,
                     session_id=self.session_id,
@@ -732,7 +740,7 @@ class StreamResponsePipeline:
                     ),
                     extra_fields=extra_fields,
                 )
-                await self.ports.run_history_io(
+                await self._run_history_io(
                     self.ports.append_history_record,
                     wait_for_write=True,
                     session_id=self.session_id,
@@ -780,7 +788,7 @@ class StreamResponsePipeline:
         if not should_record and et == EventType.TEAM_MESSAGE.value:
             should_record = True
         if et == "context.compression_state":
-            await self.ports.run_history_io(
+            await self._run_history_io(
                 self.ports.append_compact_history_from_payload,
                 payload=data,
                 session_id=self.session_id,
@@ -996,7 +1004,7 @@ class StreamResponsePipeline:
                 ),
                 extra_fields=extra_fields,
             )
-            await self.ports.run_history_io(
+            await self._run_history_io(
                 self.ports.append_history_record,
                 wait_for_write=True,
                 session_id=self.session_id,
@@ -1051,7 +1059,7 @@ class StreamResponsePipeline:
             ):
                 if key in self.request.params:
                     history_metadata[key] = self.request.params[key]
-            await self.ports.run_history_io(
+            await self._run_history_io(
                 self.ports.append_history_record,
                 wait_for_write=True,
                 session_id=self.session_id,
