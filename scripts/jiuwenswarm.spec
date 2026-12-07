@@ -357,6 +357,11 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     # namespace package never referenced from the entry point graph, so collect
     # the handler here to pull in its jiuwenswarm.common.rea_* dependency closure.
     "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
+    # The speech extension (ASR/TTS registration, upstream video-duplex
+    # refactor) is loaded from physical files by path the same way and lazily
+    # imports this handler in bind_web_channel; without it the frozen gateway
+    # crashes at startup with ModuleNotFoundError.
+    "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
     "jiuwenswarm.server.jiuwenmate.agent_mail_local_provider",
     "jiuwenswarm.server.jiuwenmate.dingtalk_cli_local_provider",
     # Full-duplex Python sources load by path, outside the static import graph.
@@ -408,6 +413,15 @@ excludes = [
     "setuptools",
     "_distutils_hack",
     "distutils",
+    # cffi's build-time-only distutils shim (lazy function-level imports from
+    # ffiplatform/recompiler/api; runtime compilation is dead code in frozen
+    # apps). Its multiple `from distutils ...` statements crash analysis when
+    # distutils is excluded: the first marks ExcludedModule('distutils'), the
+    # second re-enters head-package resolution through PyInstaller's distutils
+    # alias hook, raising 'Target module "distutils" already imported as
+    # "ExcludedModule"'. Excluding the shim removes the only distutils importer
+    # from the graph while keeping the setuptools-family startup opt-out intact.
+    "cffi._shimmed_dist_utils",
     "pkg_resources",
     # External CLI SDKs and their native executables are optional runtimes.
     # Frozen Windows builds install verified wheels under the application directory on demand.

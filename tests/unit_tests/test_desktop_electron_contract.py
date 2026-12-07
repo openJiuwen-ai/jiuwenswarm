@@ -1214,3 +1214,46 @@ def test_frozen_entry_emulates_python_reinvocation() -> None:
     spec = _read(JIUWENSWARM_SPEC)
     for helper in ("_posix_command.py", "_capacity_commit.py", "local_markdown.py"):
         assert helper in spec, f"{helper} must be bundled as data for frozen re-invocation"
+
+
+def test_spec_excludes_cffi_distutils_shim() -> None:
+    """distutils 被排除时,cffi 的 distutils shim 必须一并排除,否则分析必崩。
+
+    上游启动性能优化把 setuptools/_distutils_hack/distutils/pkg_resources 排除,
+    但 cffi/_shimmed_dist_utils.py 有多条 `from distutils ...` 语句:第一条把
+    distutils 记成 ExcludedModule,第二条经 head 包重解析再进 PyInstaller 的
+    distutils 别名钩子,抛 'Target module "distutils" already imported as
+    "ExcludedModule"',Linux 构建在分析阶段直接失败(Windows 构建环境无
+    setuptools 时别名钩子提前返回,可能侥幸不崩)。该 shim 只服务 cffi 运行时
+    编译(ffiplatform/recompiler 的函数级懒 import),冻结包内是死代码,
+    排除后上游的启动优化在三个平台都保持原样。
+    """
+    spec = _read(JIUWENSWARM_SPEC)
+    assert '"distutils"' in spec, "upstream setuptools-family startup opt-out must stay"
+    assert '"cffi._shimmed_dist_utils"' in spec
+
+
+def test_spec_bundles_path_loaded_gateway_handlers() -> None:
+    """物理路径加载的 extension 懒 import 的 gateway handler 必须在 spec 显式收集。
+
+    extension loader 从磁盘打开 jiuwenswarm/extensions/*/extension.py,
+    PyInstaller 静态分析看不到其中的懒 import;jiuwenswarm.gateway 又不被
+    入口 import 图引用,漏收的 handler 会让冻结体 gateway 启动即崩
+    ModuleNotFoundError(bug #15:上游新增 speech extension 未同步 spec;
+    rea_setup_handlers 为同一形态的 bug #9)。本测试自动扫描全部 extension,
+    上游以后新增 handler 会先在这里报错,而不是烧一轮完整构建才发现。
+    """
+    pattern = re.compile(r"(?:from|import)\s+(jiuwenswarm\.gateway\.[\w.]+)")
+    handlers: set[str] = set()
+    for extension_py in sorted((REPO_ROOT / "jiuwenswarm" / "extensions").glob("*/extension.py")):
+        handlers.update(pattern.findall(extension_py.read_text(encoding="utf-8")))
+    # 防止 glob/正则退化导致空集合静默通过:两个已知 handler 必须被扫到。
+    assert "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers" in handlers
+    assert "jiuwenswarm.gateway.channel_manager.web.speech_handlers" in handlers
+
+    spec = _read(JIUWENSWARM_SPEC)
+    for handler in sorted(handlers):
+        assert f'"{handler}"' in spec, (
+            f"{handler} is lazily imported from a path-loaded extension; "
+            "add it to spec hiddenimports or the frozen gateway crashes at startup"
+        )
