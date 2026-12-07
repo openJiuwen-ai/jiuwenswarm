@@ -1435,6 +1435,8 @@ def _contains_a2ui_marker(value: Any) -> bool:
 _A2UI_STREAM_PROBE_WINDOW = 512
 _A2UI_STREAM_PARTIAL_MARKERS = (
     "<a2ui-json>",
+    "```a2ui-json",
+    "```a2ui",
     "beginRendering",
     "surfaceUpdate",
     "dataModelUpdate",
@@ -1513,10 +1515,12 @@ def _looks_like_partial_a2ui_marker(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
     tail = value[-_A2UI_STREAM_PROBE_WINDOW:]
+    if _A2UI_STREAM_FENCE_START_RE.search(tail) is not None:
+        return True
     recent_lines = tail.splitlines()[-3:] or [tail]
     for line in recent_lines:
         candidate = line.strip().lstrip("[{,").strip().lstrip('"')
-        match = re.match(r"<?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
+        match = re.match(r"(?:```|<)?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
         if match is None:
             continue
         token = match.group(0)
@@ -1543,6 +1547,9 @@ _A2UI_STREAM_PROTOCOL_START_RE = re.compile(
     r"(?im)^(?P<marker>[ \t]*(?:[\[{,][ \t]*)*\"?"
     r"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)\"?[ \t]*(?::|$))"
 )
+_A2UI_STREAM_FENCE_START_RE = re.compile(
+    r"(?im)^(?P<marker>[ \t]*```(?:a2ui-json|a2ui)(?:\s|$))"
+)
 
 
 def _recent_line_offsets(value: str) -> list[tuple[int, str]]:
@@ -1564,9 +1571,11 @@ def _a2ui_marker_start(value: Any) -> int | None:
         return None
 
     tag_index = value.find("<a2ui-json")
+    fence_match = _A2UI_STREAM_FENCE_START_RE.search(value)
+    fence_index = fence_match.start("marker") if fence_match is not None else -1
     protocol_match = _A2UI_STREAM_PROTOCOL_START_RE.search(value)
     protocol_index = protocol_match.start("marker") if protocol_match is not None else -1
-    indexes = [index for index in (tag_index, protocol_index) if index >= 0]
+    indexes = [index for index in (tag_index, fence_index, protocol_index) if index >= 0]
     if indexes:
         return min(indexes)
 
@@ -1576,7 +1585,7 @@ def _a2ui_marker_start(value: Any) -> int | None:
             continue
         leading = len(line) - len(line.lstrip())
         candidate = stripped_line.lstrip("[{,").strip().lstrip('"')
-        match = re.match(r"<?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
+        match = re.match(r"(?:```|<)?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
         if match is None:
             continue
         token = match.group(0)

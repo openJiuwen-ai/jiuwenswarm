@@ -105,6 +105,10 @@ function stripLeadingOrphanedA2UIFenceTail(text: string): string {
   return text.replace(/^\s*(?:[}\]]\s*)+```[ \t]*/, '');
 }
 
+function stripTrailingOpenA2UIFence(text: string): string {
+  return text.replace(/(?:^|\r?\n)[ \t]*```(?:a2ui-json|a2ui)[ \t]*(?:\r?\n[\s\S]*)?$/i, '');
+}
+
 function findNextFencedA2UIBlock(content: string, cursor: number): FencedA2UIBlock | null {
   const fencePattern = /```(?:json|a2ui|a2ui-json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/gi;
   fencePattern.lastIndex = cursor;
@@ -260,10 +264,12 @@ export function parseA2UIContent(
 
     sawA2UIBlock = true;
     if (blockStart > cursor) {
-      const textBeforeBlock = stripLeadingOrphanedA2UIFenceTail(
+      const rawBeforeBlock = stripLeadingOrphanedA2UIFenceTail(
         content.slice(cursor, blockStart)
       );
-      if (textBeforeBlock.trim()) {
+      const textBeforeBlock = useFence
+        ? rawBeforeBlock
+        : stripTrailingOpenA2UIFence(rawBeforeBlock);
         parts.push({ kind: 'text', text: textBeforeBlock });
       }
     }

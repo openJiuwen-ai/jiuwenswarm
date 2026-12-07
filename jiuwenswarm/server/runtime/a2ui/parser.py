@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any
 
 from a2ui.parser.parser import parse_response as parse_tagged_response
@@ -16,6 +17,10 @@ from jiuwenswarm.server.runtime.a2ui.types import A2UIResponsePart
 
 _A2UI_MESSAGE_KEYS = frozenset(
     {"beginRendering", "surfaceUpdate", "dataModelUpdate", "deleteSurface"}
+)
+_FENCED_A2UI_BLOCK_RE = re.compile(
+    r"```(?:json|a2ui|a2ui-json)?[ \t]*\r?\n([\s\S]*?)\r?\n```",
+    re.IGNORECASE,
 )
 
 
@@ -89,6 +94,32 @@ def parse_jsonl(text: str) -> list[dict[str, Any]] | None:
     return messages
 
 
+def parse_fenced_blocks(text: str) -> list[A2UIResponsePart] | None:
+    """Parse markdown fenced A2UI blocks (e.g. ```a2ui-json ... ```) when present."""
+    if "```" not in text:
+        return None
+    parts: list[A2UIResponsePart] = []
+    pos = 0
+    found_a2ui = False
+    for match in _FENCED_A2UI_BLOCK_RE.finditer(text):
+        body = match.group(1)
+        messages = parse_jsonl(body) or parse_raw_json(body)
+        if messages is None:
+            continue
+        found_a2ui = True
+        prefix = text[pos:match.start()].strip()
+        if prefix:
+            parts.append(A2UIResponsePart(kind="text", text=prefix))
+        parts.append(A2UIResponsePart(kind="a2ui", messages=messages))
+        pos = match.end()
+    if not found_a2ui:
+        return None
+    suffix = text[pos:].strip()
+    if suffix:
+        parts.append(A2UIResponsePart(kind="text", text=suffix))
+    return parts
+
+
 def parse_a2ui_response(content: str) -> list[A2UIResponsePart]:
     text = content or ""
     if not text.strip():
@@ -101,6 +132,11 @@ def parse_a2ui_response(content: str) -> list[A2UIResponsePart]:
     raw_json_messages = parse_raw_json(text)
     if raw_json_messages is not None:
         return [A2UIResponsePart(kind="a2ui", messages=raw_json_messages)]
+
+    if A2UI_OPEN_TAG not in text:
+        fenced_parts = parse_fenced_blocks(text)
+        if fenced_parts is not None:
+            return fenced_parts
 
     parts: list[A2UIResponsePart] = []
     for part in parse_tagged_response(text):
@@ -115,7 +151,12 @@ def parse_a2ui_response(content: str) -> list[A2UIResponsePart]:
 
 def may_contain_a2ui_content(content: str) -> bool:
     text = content or ""
-    return A2UI_OPEN_TAG in text or parse_jsonl(text) is not None or parse_raw_json(text) is not None
+    return (
+        A2UI_OPEN_TAG in text
+        or parse_jsonl(text) is not None
+        or parse_raw_json(text) is not None
+        or parse_fenced_blocks(text) is not None
+    )
 
 
 __all__ = [
@@ -123,6 +164,7 @@ __all__ = [
     "iter_tagged_block_bodies",
     "may_contain_a2ui_content",
     "parse_a2ui_response",
+    "parse_fenced_blocks",
     "parse_jsonl",
     "parse_raw_json",
     "strip_tagged_a2ui_blocks",
