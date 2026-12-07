@@ -13,6 +13,7 @@
 - 导出资产 payload: 普通下载字段 + purpose=asset_export，下载端点按 purpose 强制校验 exp
 - 受管资产令牌额外绑定: asset_id, size, digest, name
 - 密钥来源: 环境变量 JIUWENSWARM_FILE_DOWNLOAD_SECRET 或自动生成并写入共享文件
+- 密钥文件超过 4096 个字符（去除首尾空白前）时会重新生成密钥，旧令牌随密钥轮换失效
 """
 
 from __future__ import annotations
@@ -71,7 +72,9 @@ def _load_or_create_secret() -> str:
     try:
         with secret_file.open(encoding="utf-8") as handle:
             contents = handle.read(_MAX_SECRET_FILE_CHARS + 1)
-        if len(contents) <= _MAX_SECRET_FILE_CHARS:
+        if len(contents) > _MAX_SECRET_FILE_CHARS:
+            logger.warning("[WebFileDownload] 密钥文件超过 %d 个字符，将重新生成密钥", _MAX_SECRET_FILE_CHARS)
+        else:
             existing = contents.strip()
             if len(existing) >= 32:
                 return existing
