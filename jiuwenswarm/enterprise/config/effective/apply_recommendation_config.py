@@ -18,7 +18,12 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_recommendation_config_row(enterprise: Any | None) -> dict[str, Any] | None:
-    """取出企业生效快照上首个启用的 recommendation 模板行。"""
+    """取出 recommendation 单值槽位的唯一模板行。
+
+    管理面 ``template_ref.recommendation`` 至多一条引用；加载侧也会截断多余 id。
+    若快照仍出现多行（脏数据/单测直注入），只认第 0 行；该行 ``enabled=False``
+    则视为无模板（不往后扫描）。
+    """
     entities = (
         getattr(enterprise, "recommendation", None) if enterprise is not None else None
     )
@@ -26,8 +31,8 @@ def resolve_recommendation_config_row(enterprise: Any | None) -> dict[str, Any] 
         return None
     if isinstance(entities, (list, tuple)) and len(entities) > 1:
         logger.warning(
-            "[enterprise_recommendation_config] multiple recommendation templates "
-            "configured, only the first one takes effect: ids=%s",
+            "[enterprise_recommendation_config] single-value recommendation slot "
+            "has multiple templates, only the first one takes effect: ids=%s",
             [
                 entity.get("template_id")
                 for entity in entities

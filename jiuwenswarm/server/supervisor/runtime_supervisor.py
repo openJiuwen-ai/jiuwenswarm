@@ -1946,7 +1946,8 @@ class RuntimeSupervisor:
             return None
         return ws, send_lock
 
-    def _publish_http_server_push(self, payload: dict[str, Any], request_id: str) -> bool:
+    @staticmethod
+    def _publish_http_server_push(payload: dict[str, Any], request_id: str) -> bool:
         """把事后推送放进 Front 的 HttpPushHub。没有 SSE 订阅者时不算送达。"""
         from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
 

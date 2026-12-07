@@ -45,6 +45,25 @@ def test_resolve_recommendation_config_row() -> None:
         "topic_enabled": True,
     }
     assert resolve_recommendation_config_row(_enterprise(recommendation=[disabled])) is None
+    # 单值槽位：多行只认第 0 行；第 0 行停用不往后找
+    second = {
+        "template_id": "rec-2",
+        "enabled": True,
+        "topic_enabled": True,
+        "prompt_enabled": True,
+    }
+    assert (
+        resolve_recommendation_config_row(
+            _enterprise(recommendation=[row, second])
+        )
+        == row
+    )
+    assert (
+        resolve_recommendation_config_row(
+            _enterprise(recommendation=[disabled, second])
+        )
+        is None
+    )
 
 
 def test_apply_row_overrides_yaml_and_strips_model_config() -> None:

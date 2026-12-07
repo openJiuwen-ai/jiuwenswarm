@@ -415,3 +415,20 @@ async def test_load_swarmflow_unconfigured_returns_none(monkeypatch) -> None:
     assert result is not None
     assert result.swarmflow is None
     assert result.swarmflow_load_failed is False
+
+
+def test_literal_slot_map_truncates_single_value_slots() -> None:
+    """高级配置 / A2UI / 推荐为单值槽位，多引用时只保留首条。"""
+    out = loader._literal_slot_template_id_map(
+        {
+            "advanced_config": ["ac1", "ac2"],
+            "a2ui": ["ui1", "ui2"],
+            "recommendation": ["rec1", "rec2"],
+            "mcp": ["m1", "m2"],
+        }
+    )
+    assert out["advanced_config"] == ["ac1"]
+    assert out["a2ui"] == ["ui1"]
+    assert out["recommendation"] == ["rec1"]
+    # 多值槽位保持原样
+    assert out["mcp"] == ["m1", "m2"]

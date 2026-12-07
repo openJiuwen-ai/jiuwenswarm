@@ -422,11 +422,34 @@ async def _fetch_agent_template_row(template_id: str, *, refresh: bool = False) 
     return await _agent_template_cache.get_or_fetch(f"at:{tid}", _load)
 
 
+# 与 Manager ``SINGLE_VALUE_TEMPLATE_REF_SLOTS`` 对齐：高级配置 / A2UI / 推荐
+# 每个槽位至多一条 template_id；异常多引用时只保留首条，避免后续 apply 误读。
+_SINGLE_VALUE_TEMPLATE_REF_SLOTS = frozenset(
+    {
+        ADVANCED_CONFIG_SLOT,
+        A2UI_SLOT,
+        RECOMMENDATION_SLOT,
+    }
+)
+
+
 def _literal_slot_template_id_map(
     refs: dict[str, list[str]],
 ) -> dict[str, list[str]]:
-    """A2A 策略仅接受一个字面 policy_id，其余槽位保持原引用。"""
+    """A2A 策略仅接受一个字面 policy_id；单值槽位多引用时截断为首条。"""
     slot_template_id_map = dict(refs)
+    for slot in _SINGLE_VALUE_TEMPLATE_REF_SLOTS:
+        slot_refs = slot_template_id_map.get(slot)
+        if not isinstance(slot_refs, list) or len(slot_refs) <= 1:
+            continue
+        logger.warning(
+            "[enterprise_config] single-value template_ref slot %r has %d refs, "
+            "only the first takes effect: refs=%s",
+            slot,
+            len(slot_refs),
+            slot_refs,
+        )
+        slot_template_id_map[slot] = slot_refs[:1]
     policy_refs = slot_template_id_map.get(TemplateRefSlot.A2A_ACCESS_POLICY)
     if policy_refs is None:
         return slot_template_id_map
