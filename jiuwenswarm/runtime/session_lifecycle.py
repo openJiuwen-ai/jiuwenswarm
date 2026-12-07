@@ -14,6 +14,7 @@ from jiuwenswarm.runtime.session.model import (
     SessionLifecycleContext,
 )
 
+
 class SessionKind(str, Enum):
     """Stable business kind used by lifecycle participants."""
 
