@@ -32,12 +32,6 @@ from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
 
 @pytest_asyncio.fixture(name="bash_tool")
 async def bash_tool_fixture(tmp_path, monkeypatch):
-    from jiuwenswarm.agents.harness.common.tools import background_notifier
-
-    async def _no_notification(task) -> None:
-        return None
-
-    monkeypatch.setattr(background_notifier, "_deliver_notification", _no_notification)
     await Runner.start()
     card_id = "test_background_execution_e2e_op"
     card = SysOperationCard(
@@ -97,13 +91,15 @@ async def test_background_execution_output_and_kill(bash_tool) -> None:
     assert os.path.isdir(os.path.dirname(data["stderr_path"]))
 
     first = await _wait_for_output(task_id, "bg-out")
-    assert first["status"] in {"background", "running", "exited"}
+    # On a slow environment the whole command (incl. sleep) may finish before
+    # the first read lands; _refresh_status then reports "completed".
+    assert first["status"] in {"background", "running", "exited", "completed"}
     assert first["stdout_path"] == data["stdout_path"]
     assert first["stderr_path"] == data["stderr_path"]
 
     second = await _wait_for_output(task_id, "bg-done")
-    assert second["status"] in {"background", "running", "exited"}
-    assert second["eof"] is True or second["status"] == "exited"
+    assert second["status"] in {"background", "running", "exited", "completed"}
+    assert second["eof"] is True or second["status"] in {"exited", "completed"}
 
     task = get_background_task(task_id, session_id="default")
     assert task is not None
@@ -113,7 +109,9 @@ async def test_background_execution_output_and_kill(bash_tool) -> None:
 
     kill_result = json.loads(await _bash_kill_impl(task_id))
     assert kill_result["task_id"] == task_id
-    assert kill_result["status"] in {"killed", "exited"}
+    # "completed" covers the slow-environment case where the command already
+    # finished on its own before the kill arrives.
+    assert kill_result["status"] in {"killed", "exited", "completed"}
 
 
 @pytest.mark.asyncio

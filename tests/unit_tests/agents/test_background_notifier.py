@@ -16,6 +16,10 @@ from jiuwenswarm.agents.harness.common.tools.background_tasks import (
     list_background_tasks,
     register_background_task,
     reset_background_tasks,
+    update_background_task,
+)
+from jiuwenswarm.agents.harness.common.rails.background_notification_rail import (
+    collect_session_task_context,
 )
 
 
@@ -88,13 +92,13 @@ def test_build_notification_contains_task_and_output_files() -> None:
 async def test_watch_task_does_not_push_or_wake_model(monkeypatch) -> None:
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
     _task("cmd_watch", proc.pid)
-    pushed: list[BackgroundTask] = []
+    rendered: list[str] = []
 
-    async def _push(task: BackgroundTask, text: str) -> None:
-        pushed.append(task)
+    def _record_build(task: BackgroundTask) -> str:
+        rendered.append(task.task_id)
+        return ""
 
-    monkeypatch.setattr(background_notifier, "_send_frontend_notification", _push, raising=False)
-    monkeypatch.setattr(background_notifier, "_send_agent_notification", _push, raising=False)
+    monkeypatch.setattr(background_notifier, "build_notification", _record_build)
 
     await background_notifier._watch_task("cmd_watch", poll_interval=0.05)
     proc.wait(timeout=5)
@@ -102,8 +106,11 @@ async def test_watch_task_does_not_push_or_wake_model(monkeypatch) -> None:
     task = get_background_task("cmd_watch")
     assert task is not None
     assert task.status in {"completed", "exited"}
-    assert task.notified is True
-    assert pushed == []
+    # The watcher only updates registry status. Notification rendering and
+    # delivery belong to BackgroundTaskNotificationRail (per-model-call
+    # injection), so the monitor never touches them.
+    assert rendered == []
+    assert task.notified is False
 
 
 @pytest.mark.asyncio
@@ -128,18 +135,17 @@ async def test_watch_task_skips_killed_task(monkeypatch) -> None:
         proc.wait(timeout=5)
 
 
-@pytest.mark.asyncio
-async def test_deliver_notification_is_idempotent(monkeypatch) -> None:
-    task = _task("cmd_once", 123)
-    task.notified = True
-    pushed: list[BackgroundTask] = []
+def test_collect_notifications_stop_after_consumption() -> None:
+    """Notifications repeat per model call until consumed, then stop."""
+    task = _task("cmd_once", 123, status="completed")
 
-    async def _push(item: BackgroundTask, text: str) -> None:
-        pushed.append(item)
+    notifications, reminder = collect_session_task_context(task.session_id)
+    assert len(notifications) == 1
+    assert reminder is None
+    assert get_background_task("cmd_once").notified is True
 
-    monkeypatch.setattr(background_notifier, "_send_frontend_notification", _push, raising=False)
-    monkeypatch.setattr(background_notifier, "_send_agent_notification", _push, raising=False)
-
-    await background_notifier._deliver_notification(task)
-
-    assert pushed == []
+    # Model consumed the output -> no further delivery.
+    update_background_task("cmd_once", read=True)
+    notifications, reminder = collect_session_task_context(task.session_id)
+    assert notifications == []
+    assert reminder is None
