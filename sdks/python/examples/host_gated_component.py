@@ -12,11 +12,12 @@ component inside a deterministic host:
 
 from __future__ import annotations
 
+import ast
 import asyncio
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 import json
 import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from jiuwenswarm_sdk import Client
@@ -54,8 +55,59 @@ class GateOutcome:
     status: str
 
 
+_ALLOWED_FUNCS = frozenset({"cs_rank", "ts_mean", "ts_std"})
+_ALLOWED_VARS = frozenset({"ret", "rel_ret"})
+_ALLOWED_AST_NODES = (
+    ast.Expression,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Call,
+    ast.Name,
+    ast.Constant,
+    ast.Load,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.UAdd,
+    ast.USub,
+)
+
+
+def _validate_expression(expr: str) -> list[str]:
+    """Fail-closed allowlist check for arithmetic expressions over approved names."""
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return ["expression is not a valid arithmetic expression"]
+
+    call_funcs = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    unknown: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_AST_NODES):
+            return [f"expression uses disallowed syntax: {type(node).__name__}"]
+        if isinstance(node, ast.Constant) and (
+            isinstance(node.value, bool) or not isinstance(node.value, (int, float))
+        ):
+            return ["expression constants must be numeric"]
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name):
+                return ["expression call target must be a function name"]
+            if node.func.id not in _ALLOWED_FUNCS:
+                unknown.add(node.func.id)
+        elif (
+            isinstance(node, ast.Name)
+            and node not in call_funcs
+            and node.id not in _ALLOWED_VARS
+        ):
+            unknown.add(node.id)
+    if unknown:
+        return [f"expression uses unexpected identifiers: {sorted(unknown)}"]
+    return []
+
+
 def default_invariant_check(payload: Any) -> list[str]:
-    """Verify required fields and reject unsafe expressions independently of the model."""
+    """Verify required fields and allowlisted expressions independently of the model."""
     if not isinstance(payload, dict):
         return ["output must be a JSON object"]
     errors: list[str] = []
@@ -66,8 +118,8 @@ def default_invariant_check(payload: Any) -> list[str]:
         errors.append("hypothesis must be a string with at least 5 characters")
     if not isinstance(expr, str) or len(expr.strip()) < 3:
         errors.append("expression must be a non-empty string")
-    elif "adjusted_close" in expr or "__import__" in expr:
-        errors.append("expression contains a forbidden look-ahead or unsafe token")
+    else:
+        errors.extend(_validate_expression(expr))
     if type(horizon) is not int or not (1 <= horizon <= 60):
         errors.append("horizon_days must be an integer in [1, 60]")
     return errors

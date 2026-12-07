@@ -5,10 +5,9 @@
 from __future__ import annotations
 
 import importlib.util
-import json
-from pathlib import Path
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -127,7 +126,31 @@ async def test_host_gated_component_rejects_forbidden_lookahead_token(tmp_path):
     )
     assert outcome.accepted is False
     assert outcome.payload is None
-    assert any("look-ahead" in err for err in outcome.errors)
+    assert any("unexpected identifiers" in err and "adjusted_close" in err for err in outcome.errors)
+
+
+@pytest.mark.parametrize(
+    "bad_expression",
+    [
+        "cs_rank(adjustedClose)",
+        "cs_rank(adjusted_ close)",
+        "getattr(__builtins__, '__import__')('os')",
+        "ret.__class__",
+        "ret(5)",
+        "cs_rank + 1",
+        "cs_rank(ret, axis=0)",
+    ],
+)
+def test_default_invariant_check_rejects_non_allowlisted_expressions(bad_expression):
+    mod = _load_example()
+    errors = mod.default_invariant_check(
+        {
+            "hypothesis": "Signal attempting to bypass allowlist.",
+            "expression": bad_expression,
+            "horizon_days": 5,
+        }
+    )
+    assert errors
 
 
 @pytest.mark.asyncio
