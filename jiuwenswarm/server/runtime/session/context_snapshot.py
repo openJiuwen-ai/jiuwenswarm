@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -346,14 +347,16 @@ def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
 
 
 async def save_context_snapshot(*, context_engine: Any, session: Any,
-                                 consumed_request_ids: set[str] | None = None) -> bool:
+                                 consumed_request_ids: set[str] | None = None,
+                                 finish_agent_steps: bool = False,
+                                 prepare_commit: Callable[[], None] | None = None) -> bool:
     """Commit the actual window and its consumed boundary with native HITL state."""
     session_id = str(session.get_session_id())
     context = context_engine.get_context(session_id=session_id)
     if context is None:
         return False
     from jiuwenswarm.runtime.context_checkpointer import (
-        bind_context_checkpoint, context_checkpoint_lock, prepared_context_checkpoint,
+        ContextCheckpointer, bind_context_checkpoint, context_checkpoint_lock, prepared_context_checkpoint,
     )
 
     binding = bind_context_checkpoint(context_engine, session)
@@ -370,6 +373,22 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
             states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
             session.update_state({"context": None})
             session.update_state({"context": states})
+            if prepare_commit is not None:
+                prepare_commit()
+            if finish_agent_steps:
+                # Only the stopped, wholly aborted round may be finalized here.
+                # Its final step must include the prepared snapshot and proof.
+                native = session._inner
+                checkpointer = native.checkpointer()
+                if isinstance(checkpointer, ContextCheckpointer):
+                    # Checkpointer's inherited no-op masks __getattr__ here.
+                    # Finalize only this explicitly aborted round on the actual
+                    # delegate, without changing ordinary wrapper step behavior.
+                    await checkpointer.delegate.end_agent_steps(native, interrupted=False)
+                else:
+                    await session.end_agent_steps(interrupted=False)
+                if prepare_commit is not None:
+                    prepare_commit()
             with prepared_context_checkpoint(binding):
                 await session.commit()
         except BaseException:
