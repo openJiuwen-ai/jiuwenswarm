@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_CHECKPOINT_TYPE = "persistence"
+SUPPORTED_CHECKPOINT_TYPES: frozenset[str] = frozenset(
+    {"persistence", "jsonl", "in_memory"}
+)
 
 
 def _safe_get_config() -> dict[str, Any]:
@@ -39,6 +42,13 @@ def _safe_get_config() -> dict[str, Any]:
         )
         return {}
     return cfg if isinstance(cfg, dict) else {}
+
+
+def _is_valid_tenant_segment(segment: str) -> bool:
+    """Return True when a tenant path segment is non-empty and free of separators."""
+    if not segment or segment in (".", ".."):
+        return False
+    return "/" not in segment and "\\" not in segment
 
 
 def _parse_positive_int_env(env_name: str) -> int | None:
@@ -65,23 +75,32 @@ def get_configured_checkpoint_type(config: dict[str, Any] | None = None) -> str:
 
     Orthogonality with ``CHECKPOINT_DB_TYPE``:
         - ``CHECKPOINT_TYPE`` / ``checkpointer.type`` selects the top-level
-          checkpointer backend family (``persistence`` | ``jsonl`` | ``redis`` |
-          ``in_memory``).
+          checkpointer backend family (``persistence`` | ``jsonl`` |
+          ``in_memory``). Unsupported backend names fail fast with
+          ``ValueError``.
         - ``CHECKPOINT_DB_TYPE`` selects the SQL engine *inside*
           ``type="persistence"`` (``sqlite`` | ``mysql`` | ``postgresql``) and is
           strictly ignored when ``type="jsonl"`` (or any non-persistence type).
     """
     env_type = os.getenv("CHECKPOINT_TYPE", "").strip().lower()
     if env_type:
-        return env_type
-    cfg = config if config is not None else _safe_get_config()
-    cp_section = cfg.get("checkpointer") if isinstance(cfg, dict) else None
-    yaml_type = (
-        str(cp_section.get("type", "") or "").strip().lower()
-        if isinstance(cp_section, dict)
-        else ""
-    )
-    return yaml_type or DEFAULT_CHECKPOINT_TYPE
+        resolved = env_type
+    else:
+        cfg = config if config is not None else _safe_get_config()
+        cp_section = cfg.get("checkpointer") if isinstance(cfg, dict) else None
+        yaml_type = (
+            str(cp_section.get("type", "") or "").strip().lower()
+            if isinstance(cp_section, dict)
+            else ""
+        )
+        resolved = yaml_type or DEFAULT_CHECKPOINT_TYPE
+    if resolved not in SUPPORTED_CHECKPOINT_TYPES:
+        supported = ", ".join(sorted(SUPPORTED_CHECKPOINT_TYPES))
+        raise ValueError(
+            f"Unsupported checkpointer type {resolved!r}; "
+            f"supported types: {supported}"
+        )
+    return resolved
 
 
 def build_checkpointer_conf(
@@ -123,7 +142,9 @@ def build_checkpointer_conf(
                 service_id, agent_id = tenant_scope
                 svc = str(service_id).strip()
                 aid = str(agent_id).strip()
-                if not svc or not aid or "/" in svc or "\\" in svc or "/" in aid or "\\" in aid or svc in (".", "..") or aid in (".", ".."):
+                if not _is_valid_tenant_segment(svc) or not _is_valid_tenant_segment(
+                    aid
+                ):
                     raise ValueError(
                         f"Invalid tenant_scope for jsonl checkpointer: {tenant_scope!r}"
                     )
@@ -150,7 +171,7 @@ def build_checkpointer_conf(
             "db_path": f"{base_dir}/checkpoint",
         }
 
-    # redis / in_memory / future registered backends: pass through YAML conf as-is.
+    # in_memory / other supported backends: pass through YAML conf as-is.
     return yaml_conf
 
 

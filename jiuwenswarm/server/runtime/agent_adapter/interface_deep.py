@@ -5211,6 +5211,12 @@ class JiuWenSwarmDeepAdapter:
                     checkpoint_type,
                     format_checkpointer_log_target(checkpoint_type, conf),
                 )
+            except ValueError as exc:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] invalid checkpointer configuration: %s",
+                    exc,
+                )
+                raise
             except Exception as exc:
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] fail to setup checkpoint due to: %s",

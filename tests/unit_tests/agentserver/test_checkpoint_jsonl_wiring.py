@@ -135,6 +135,65 @@ def test_get_configured_checkpoint_type_priority(monkeypatch: pytest.MonkeyPatch
     )
 
 
+def test_get_configured_checkpoint_type_rejects_unsupported_backends(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    with pytest.raises(ValueError, match=r"Unsupported checkpointer type 'redis'.*jsonl"):
+        checkpoint_db.get_configured_checkpoint_type(
+            config={"checkpointer": {"type": "redis"}}
+        )
+
+    monkeypatch.setenv("CHECKPOINT_TYPE", "redis")
+    with pytest.raises(ValueError, match=r"Unsupported checkpointer type 'redis'"):
+        checkpoint_db.get_configured_checkpoint_type(config={})
+
+    monkeypatch.setenv("CHECKPOINT_TYPE", "unknown_backend")
+    with pytest.raises(
+        ValueError, match=r"Unsupported checkpointer type 'unknown_backend'"
+    ):
+        checkpoint_db.get_configured_checkpoint_type(config={})
+
+
+@pytest.mark.asyncio
+async def test_set_checkpoint_propagates_value_error_without_shared_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    shared_called = False
+
+    async def _fail_if_fallback_called():
+        nonlocal shared_called
+        shared_called = True
+        raise AssertionError("ensure_persistent_checkpointer must not be called on ValueError")
+
+    monkeypatch.setattr(iface, "ensure_persistent_checkpointer", _fail_if_fallback_called)
+
+    # 1. Invalid env var (CHECKPOINT_JSONL_MAX_SEGMENT_BYTES) must fail fast, not fall back.
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.setenv("CHECKPOINT_JSONL_MAX_SEGMENT_BYTES", "not-an-int")
+    adapter_bad_env = _make_adapter(
+        user_workspace_dir=tmp_path / "ws1",
+        service_id="svc_a",
+        agent_id="agent_a",
+    )
+    with pytest.raises(ValueError, match="CHECKPOINT_JSONL_MAX_SEGMENT_BYTES"):
+        await adapter_bad_env.set_checkpoint()
+    assert shared_called is False
+    assert adapter_bad_env._checkpointer is None
+
+    # 2. Invalid tenant_scope must fail fast rather than silently writing to shared root.
+    monkeypatch.delenv("CHECKPOINT_JSONL_MAX_SEGMENT_BYTES")
+    monkeypatch.setenv("CHECKPOINT_JSONL_ROOT", str(tmp_path / "override_root"))
+    adapter_bad_tenant = _make_adapter(
+        user_workspace_dir=tmp_path / "ws2",
+        service_id="../escape",
+        agent_id="agent_a",
+    )
+    with pytest.raises(ValueError, match="path syntax"):
+        await adapter_bad_tenant.set_checkpoint()
+    assert shared_called is False
+    assert adapter_bad_tenant._checkpointer is None
+
+
 def test_build_checkpointer_conf_jsonl_whitelist_and_env_overrides(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):

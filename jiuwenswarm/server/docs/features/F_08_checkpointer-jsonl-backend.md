@@ -20,7 +20,7 @@
 
 1. **统一配置解析与构造收口于 `checkpoint_db.py`**：
    - 新增 `get_configured_checkpoint_type(config=None)`，解析优先级为 `CHECKPOINT_TYPE` 环境变量 > `config.yaml:checkpointer.type` > 默认 `"persistence"`。
-   - 明确 `CHECKPOINT_TYPE`（选择后端大类：`persistence` / `jsonl` / `redis` / `in_memory`）与 `CHECKPOINT_DB_TYPE`（仅在 `type=="persistence"` 内部选择 `sqlite` / `mysql` / `postgresql`）严格正交；当 `type=="jsonl"` 时完全忽略 `CHECKPOINT_DB_TYPE`。
+   - 明确 `CHECKPOINT_TYPE`（选择后端大类：`persistence` / `jsonl` / `in_memory`，未支持类型在入口 fail-fast 抛 `ValueError`）与 `CHECKPOINT_DB_TYPE`（仅在 `type=="persistence"` 内部选择 `sqlite` / `mysql` / `postgresql`）严格正交；当 `type=="jsonl"` 时完全忽略 `CHECKPOINT_DB_TYPE`。
    - 新增 `build_checkpointer_conf(checkpoint_type, default_checkpoint_dir, *, tenant_scope=None, config=None)` 与 `attach_enterprise_db_client_if_needed(...)`，两处装配入口共用同一套解析和构造逻辑，彻底消除重复拼接与 `PersistenceCheckpointerProvider()` 硬编码。
 2. **严格遵守 `jsonl` 6 键白名单与路径防嵌套 / 多租户隔离**：
    - `type="jsonl"` 分支仅透传 `root`、`max_segment_bytes`、`max_segment_events`、`fsync`、`max_open_handles`、`idle_timeout_seconds`，绝不注入 `db_type` / `db_path` / `db_client` 等 `persistence` 专属键。
