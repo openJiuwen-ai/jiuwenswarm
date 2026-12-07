@@ -176,6 +176,10 @@ def register_workspace_web_methods(channel: Any, *, agent_client: Any) -> None:
             start_usage_reconciler()
         except Exception:  # noqa: BLE001
             logger.debug("[workspace] usage reconciler start skipped", exc_info=True)
+    else:
+        logger.info(
+            "[workspace] enterprise gateway skips usage reconciler (owned by AgentServer)"
+        )
 
     def _resolve_ac() -> Any:
         if callable(agent_client):
