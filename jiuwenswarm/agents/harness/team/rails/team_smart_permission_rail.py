@@ -483,3 +483,179 @@ class TeamSmartPermissionSession:
         self.context = apply_ask_user_resume(prepared)
         self.revision += 1
         self.request_ids = [*self.request_ids, request_id][-ROOT_INTENT_MAX_TURNS:]
+
+
+@dataclass
+class _MemberScope:
+    session: TeamSmartPermissionSession
+    member_id: str
+    member_name: str
+    role: str
+    backend: Any
+    operation: Any
+    cap: dict[str, str]
+    queue: RootPermissionQueue
+    dispatch: Any
+    agent: Any = None
+    group: Any = None
+    wrappers: tuple[Any, ...] = ()
+    verified: bool = False
+    claimed: asyncio.Event = field(default_factory=asyncio.Event)
+    resume_extra: dict[str, Any] | None = None
+    operation_mode: Any = field(init=False)
+    call_bindings: dict[Any, dict[str, Any]] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self) -> None:
+        self.operation_mode = self.operation.mode
+
+    def check(self, revision: int | None = None) -> None:
+        if not self.session.active or self.session.members.get(self.member_id) is not self:
+            _stop("member_binding_invalid")
+        if self.session.context is None or self.agent is None:
+            _stop("member_binding_invalid")
+        if self.backend.team_name != self.session.team_name or self.backend.member_name != self.member_name:
+            _stop("team_identity_changed")
+        if self.operation.mode != self.operation_mode:
+            _stop("execution_provider_changed")
+        if revision is not None and revision != self.session.revision:
+            _stop("intent_revision_changed")
+
+    def level(self, name: str) -> str:
+        return self.cap.get(normalize_permission_tool_name(name), "allow")
+
+    def check_binding(self, binding: dict, name: str) -> None:
+        self.check(binding["revision"])
+        card, target = self.tool_binding(name)
+        if card is not binding["target"][0] or target is not binding["target"][1]:
+            _stop("tool_target_changed")
+
+    def check_card(self, card: Any) -> dict:
+        self.check(card.request.metadata.get("team_intent_revision"))
+        binding = self.call_bindings.get(card.key)
+        if binding is None:
+            _stop("retained_execution_binding_missing")
+        self.check_binding(binding, card.tool_name)
+        return binding
+
+    def tool_binding(self, name: str) -> tuple[Any, Any]:
+        from openjiuwen.core.foundation.tool import Tool, ToolCard, is_client_tool
+        from openjiuwen.core.runner import Runner
+        card = self.agent.react_agent.ability_manager.get(name)
+        if not isinstance(card, ToolCard) or card.name != name:
+            _stop("server_tool_binding_required")
+        if is_client_tool(card):
+            return card, None
+        target = Runner.resource_mgr.get_tool(card.id, session=None)
+        if not isinstance(target, Tool) or target.card is not card:
+            _stop("tool_target_unverified")
+        return card, target
+
+    def prune_bindings(self) -> None:
+        live = set(self.queue.snapshot_scope(root_session_id=self.session.session_id))
+        self.call_bindings = {key: value for key, value in self.call_bindings.items() if key in live}
+
+    def freeze(self, ctx: Any, name: str, args: dict[str, Any]) -> None:
+        self.check()
+        binding = getattr(ctx, _BINDING, None)
+        if not isinstance(binding, dict):
+            _stop("call_binding_missing")
+        self.check(binding["revision"])
+        key = tool_invocation_key_from_context(ctx)
+        clarification = root_nonpermission_resume_from_context(ctx)
+        ordinary_question = clarification is not None and name == "ask_user"
+        if not ordinary_question and (key is None or key.tool_call_id != getattr(ctx.inputs.tool_call, "id", "")):
+            _stop("queue_binding_invalid")
+        incoming = _resume_input(ctx, getattr(ctx.inputs.tool_call, "id", ""))
+        if (incoming is not _UNBOUND and root_permission_resume_from_context(ctx) is None
+                and not ordinary_question):
+            _stop("answer_not_claimed")
+        signature = (name, approval_arguments_digest(extract_call_goal(args)[1]))
+        if binding.get("action") not in (None, signature):
+            _stop("call_arguments_changed")
+        binding["action"] = signature
+
+
+class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
+    def __init__(self, base_rail: Any, workspace_root: Any, *, scope: _MemberScope) -> None:
+        super().__init__(base_rail, workspace_root=workspace_root)
+        self.scope = scope
+
+    async def permits_written_client_allow(self, invocation: Any) -> bool:
+        if self.scope.level(invocation.tool_name) != "allow":
+            return False
+        return await super().permits_written_client_allow(invocation)
+
+    async def evaluate(self, invocation: Any, *, scene_approval_is_final: bool = False) -> Any:
+        args = self._parse_tool_args(invocation.tool_call, invocation.tool_args)
+        self.scope.freeze(invocation.ctx, invocation.tool_name, args)
+        result = await super().evaluate(invocation, scene_approval_is_final=scene_approval_is_final)
+        member_level = self.scope.level(invocation.tool_name)
+        level = stricter_permission_level(result.level, member_level)
+        _, execution_args = extract_call_goal(args)
+        expected = _COORDINATION_TOOLS.get(invocation.tool_name)
+        if expected is None:
+            return replace(result, level=level)
+        _, tool = getattr(invocation.ctx, _BINDING)["target"]
+        # A subclass can replace execution, so only the registered implementation qualifies.
+        exact_tool = type(tool) is expected  # pylint: disable=huawei-unidiomatic-typecheck
+        if not exact_tool or not self._has_team_binding(tool, expected):
+            return replace(result, level=level)
+        eligible = self._fast_coordination_action(expected, execution_args)
+        display = _coordination_display(invocation.tool_name, execution_args, eligible, member_level)
+        return replace(result, level=level, action_display=display, bound_internal_action=(
+            eligible and level == "ask" and member_level == "allow"
+        ))
+
+    def _has_team_binding(self, tool: Any, expected: type) -> bool:
+        backend = self.scope.backend
+        if expected in (ViewTaskToolV2, ClaimTaskTool, VerifyTaskTool):
+            return tool.task_manager is backend.task_manager
+        if expected in (TaskCreateTool, UpdateTaskTool):
+            return tool.agent_team is backend and tool.task_manager is backend.task_manager
+        # The pinned SDK has no public accessors for these executor bindings.
+        if expected is SendMessageTool:
+            # pylint: disable-next=protected-access
+            return tool._team is backend and tool.message_manager is backend.message_manager
+        if expected in (AsyncTasksListTool, AsyncTaskOutputTool, AsyncTaskCancelTool):
+            # pylint: disable-next=protected-access
+            return isinstance(self.scope.agent, NativeHarness) and tool._parent_agent is self.scope.agent
+        if expected in (ViewExpertsTool, ViewExpertGroupsTool, SpawnExpertTool):
+            catalog = get_process_expert_catalog()
+            # Catalog subclasses may change which experts are resolved.
+            exact_catalog = type(catalog) is JiuwenExpertCatalog  # pylint: disable=huawei-unidiomatic-typecheck
+            if not exact_catalog:
+                return False
+            if expected is SpawnExpertTool:
+                # pylint: disable-next=protected-access
+                same_catalog = tool.team is backend and tool._resolver._catalog is catalog
+                return same_catalog and not backend.external_cli_kinds()
+            return tool._catalog is catalog  # pylint: disable=protected-access
+        if expected is WorkspaceMetaTool:
+            return tool._ws is backend._workspace_manager  # pylint: disable=protected-access
+        return tool.team is backend
+
+    def _fast_coordination_action(self, expected: type, args: dict[str, Any]) -> bool:
+        if expected is UpdateTaskTool:
+            task_id = args.get("task_id")
+            if not isinstance(task_id, str) or task_id.strip() in ("", "*"):
+                return False
+            if args.keys() <= _TASK_EDIT_FIELDS:
+                return any(isinstance(args.get(field), str) and args[field] for field in ("title", "content"))
+            deps = args.get("add_blocked_by")
+            return (args.keys() <= {"task_id", "add_blocked_by", "change_note"}
+                    and isinstance(deps, list) and bool(deps)
+                    and all(isinstance(dep, str) and dep.strip() for dep in deps))
+        if expected is SendMessageTool:
+            return _is_named_team_message(args)
+        if expected is WorkspaceMetaTool:
+            action = args.get("action")
+            if action != "history":
+                return action == "locks"
+            # Read the live manager just verified against the SDK executor.
+            workspace = self.scope.backend._workspace_manager  # pylint: disable=protected-access
+            return workspace.mode == WorkspaceMode.LOCAL
+        if expected is ShutdownMemberTool:
+            member = args.get("member_name")
+            return (args.get("force", False) is False and isinstance(member, str)
+                    and bool(member.strip()) and member != self.scope.backend.leader_member_name)
+        return True
