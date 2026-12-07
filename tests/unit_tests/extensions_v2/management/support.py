@@ -4,12 +4,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from zipfile import ZipFile
 
 from openjiuwen.core.events import Event, ExtensionEventBus
+
+
+async def wait_for_state(ready: Callable[[], bool], description: str, *, timeout: float = 30.0) -> None:
+    """Wait for a visible result without taking ownership of the worker task."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not ready():
+        if loop.time() >= deadline:
+            raise AssertionError(f"Timed out after {timeout:g}s waiting for {description}")
+        await asyncio.sleep(0.1)
 
 
 EMPTY_EXTENSION = """\

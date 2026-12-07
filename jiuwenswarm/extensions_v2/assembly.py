@@ -63,6 +63,9 @@ async def install_extensions(server: Any = None) -> ExtensionAssembly | None:
             settings = await asyncio.to_thread(resolve_install_report_settings)
             store_dir = await asyncio.to_thread(resolve_store_dir)
             state_dir = await asyncio.to_thread(resolve_state_dir)
+            from agent_gateway.common.extension_workspace import prepare_copied_extension_workspace
+
+            await asyncio.to_thread(prepare_copied_extension_workspace, install_dir, report_path)
         except Exception:  # noqa: BLE001 - a broken install layout disables extensions, not the server
             logger.exception("[ExtensionsV2] extension assembly is unavailable")
             return None
@@ -307,6 +310,8 @@ async def _activate_installed(
         await manager.load_installed()
     except Exception:  # noqa: BLE001 - one bad package must not disable the rest
         logger.exception("[ExtensionsV2] failed to activate installed packages")
+    if manager.startup_pending:
+        return
     try:
         from jiuwenswarm.extensions_v2.management import containers
 

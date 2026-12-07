@@ -40,8 +40,8 @@ from openjiuwen.core.extension.bundle import (
     read_bundle_spec,
 )
 from openjiuwen.core.extension.errors import operation_error
-from openjiuwen.core.extension.manifest import parse_manifest_mapping
-from openjiuwen.core.extension.package_manager import PackageManager
+from openjiuwen.core.extension.manifest import load_manifest, parse_manifest_mapping
+from openjiuwen.core.extension.package_manager import PackageManager, _assert_no_symlinks
 from openjiuwen.core.extension.versions import specifier_matches
 
 from jiuwenswarm.common.version import get_runtime_version
@@ -83,6 +83,8 @@ class ContainerOutcome:
     members: list[dict[str, Any]]
     overall_status: str
     error: str = ""
+    conflict_pending: bool = False
+    conflict_operation_id: str = ""
 
     def projection(self) -> dict[str, Any]:
         return {
@@ -108,6 +110,7 @@ async def install_sources(
     require_all_members: bool = False,
     discard_on_failure: bool = True,
     reject_installed: bool = False,
+    resume: bool = False,
 ) -> list[ContainerOutcome]:
     """Materialize every source, then load this host's members.
 
@@ -115,6 +118,13 @@ async def install_sources(
     installed; uploaded archives set it so the same package is not accepted twice.
     """
 
+    if not resume:
+        pending = await preflight_conflicts(
+            manager, sources, origin=origin, asset_id=asset_id, version=version,
+            preempt=preempt, reject_installed=reject_installed, discard_on_failure=discard_on_failure,
+        )
+        if pending is not None:
+            return pending
     await asyncio.to_thread(reject_batch_cycles, Path(manager.install_dir), store, sources)
     outcomes: list[ContainerOutcome] = []
     for source in sources:
@@ -125,9 +135,90 @@ async def install_sources(
                 require_all_members=require_all_members,
                 discard_on_failure=discard_on_failure,
                 reject_installed=reject_installed,
+                resume=resume,
             )
         )
     return outcomes
+
+
+async def preflight_conflicts(
+    manager: Any, sources: Sequence[Path], *, origin: str, asset_id: str, version: str,
+    preempt: bool, reject_installed: bool, discard_on_failure: bool,
+    origins: Mapping[Path, tuple[str, str]] | None = None,
+    workflow: str = "container",
+) -> list[ContainerOutcome] | None:
+    """Validate source identity and let Core diagnose before any store mutation."""
+    preflight = getattr(manager, "preflight_containers", None)
+    if preflight is None:
+        return None
+    manager.require_install_ready()
+    opened_sources: list[_Opened] = []
+    prepared: list[tuple[Path, Sequence[tuple[Any, Path]], dict[str, str]]] = []
+    projections: list[tuple[str, str, str]] = []
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    try:
+        for source in sources:
+            try:
+                opened = await asyncio.to_thread(_open_source, Path(source))
+                opened_sources.append(opened)
+                root = opened.root
+                document = read_bundle_json(root)
+                if document is None:
+                    return None
+                if is_bundle_document(document):
+                    spec = read_bundle_spec(root, validate_dependencies=False, conflict_detection=True)
+                    # The container has no on/off switch. Its own host constraint
+                    # is an installation prerequisite, independent of members.
+                    ensure_stored_host_requirement(root, spec.bundle_id)
+                    _reject_bundle_identity_conflicts(store, spec)
+                    if reject_installed and store.get_bundle(spec.bundle_id, spec.version) is not None:
+                        return None
+                    members = tuple((load_manifest(member.root, require_domain=True), member.root)
+                                    for member in spec.members)
+                    projections.append((spec.bundle_id, spec.version, "bundle"))
+                else:
+                    manifest = load_manifest(root, require_domain=True)
+                    if store.get_bundle(manifest.package_id) is not None:
+                        return None
+                    _reject_domain_conflict(store, manifest.package_id, manifest.domain or "")
+                    _reject_digest_conflict(
+                        store, manifest.package_id, manifest.version, _package_digest(root),
+                    )
+                    if reject_installed and store.get(manifest.package_id, manifest.version) is not None:
+                        return None
+                    members = ((manifest, root),)
+                    projections.append((manifest.package_id, manifest.version, "package"))
+                if version and projections[-1][1] != version:
+                    return None
+                if any(manifest.domain not in _KNOWN_DOMAINS for manifest, _ in members):
+                    return None
+                source_origin, source_asset = origin, asset_id
+                if origins:
+                    source_origin, source_asset = origins.get(Path(source), (origin, asset_id))
+                prepared.append((root, members, {
+                    "workflow": workflow, "origin": source_origin,
+                    "asset_id": source_asset, "version": version,
+                    "preempt": str(preempt).lower(),
+                    "reject_installed": str(reject_installed).lower(),
+                    "discard_on_failure": str(discard_on_failure).lower(),
+                }))
+            except ExtensionFailure:
+                # Invalid candidates follow the ordinary installation failure path.
+                return None
+        operation_ids = await preflight(prepared)
+        if not operation_ids:
+            return None
+        outcomes = []
+        for (package_id, source_version, kind), operation_id in zip(projections, operation_ids, strict=True):
+            outcomes.append(ContainerOutcome(
+                container_id=package_id, version=source_version, kind=kind,
+                reports=[], members=[], overall_status="pending", conflict_pending=True,
+                conflict_operation_id=operation_id,
+            ))
+        return outcomes
+    finally:
+        for opened in opened_sources:
+            await asyncio.to_thread(opened.close)
 
 
 async def _install_one(
@@ -143,6 +234,7 @@ async def _install_one(
     require_all_members: bool = False,
     discard_on_failure: bool = True,
     reject_installed: bool = False,
+    resume: bool = False,
 ) -> ContainerOutcome:
     opened = await asyncio.to_thread(_open_source, source)
     try:
@@ -170,6 +262,7 @@ async def _install_one(
         return await _install_single(
             manager, store, root, document, origin=origin, asset_id=asset_id, timeout=timeout,
             require_all_members=require_all_members,
+            resume=resume,
         )
     finally:
         await asyncio.to_thread(opened.close)
@@ -215,7 +308,7 @@ async def _install_bundle(
     discard_on_failure: bool = False,
     reject_installed: bool = False,
 ) -> ContainerOutcome:
-    spec = await asyncio.to_thread(read_bundle_spec, root)
+    spec = await asyncio.to_thread(read_bundle_spec, root, conflict_detection=True)
     unknown = sorted({member.domain for member in spec.members} - _KNOWN_DOMAINS)
     if unknown:
         raise ExtensionFailure(
@@ -440,6 +533,8 @@ async def _activate_bundle_member(
     """Activate, stand by or defer one member according to the package-id claim."""
 
     package_id = member.package_id
+    if not member.enable:
+        return _success_report(package_id), True
     claim = store.active_instance(package_id)
     exact_active = (
         claim is not None
@@ -555,7 +650,12 @@ async def _wait_gateway_member(
     while time.monotonic() < deadline:
         record = store.get_bundle_member(spec.bundle_id, spec.version, package_id)
         if record is None:
-            break
+            # A concurrent replacement of the shared state can look like a
+            # missing member on Windows. Confirm once before rolling back.
+            await asyncio.sleep(min(_GATEWAY_MEMBER_POLL, max(0.0, deadline - time.monotonic())))
+            record = store.get_bundle_member(spec.bundle_id, spec.version, package_id)
+            if record is None:
+                break
         if record.active and record.status == "active":
             return _success_report(package_id), True
         if record.status == "failed":
@@ -659,6 +759,7 @@ async def _install_single(
     asset_id: str,
     timeout: float,
     require_all_members: bool = False,
+    resume: bool = False,
 ) -> ContainerOutcome:
     manifest = parse_manifest_mapping(document, root, require_domain=True)
     package_id = manifest.package_id
@@ -669,12 +770,13 @@ async def _install_single(
             StatusCode.EXTENSION_DOMAIN_MISMATCH,
             reason=f"unsupported package domain: {domain}",
         )
-    if domain == DOMAIN_GATEWAY:
+    if manifest.enable and domain == DOMAIN_GATEWAY:
         # AgentServer copies go through Core's resolve step, which applies the
         # same rule; Gateway copies skip it and would otherwise load unchecked.
         _ensure_host_requirement(package_id, manifest.requires_host)
     requires = tuple((item.package_id, item.version) for item in manifest.requires_packages)
-    _reject_single_cycle(package_id, requires, store, Path(manager.install_dir))
+    if manifest.enable:
+        _reject_single_cycle(package_id, requires, store, Path(manager.install_dir))
     if store.get_bundle(package_id) is not None:
         raise ExtensionFailure(
             StatusCode.EXTENSION_PACKAGE_EXISTS,
@@ -726,7 +828,7 @@ async def _install_single(
             overall_status="enabled",
         )
     same_version = claim is not None and claim.version == version
-    if not same_owner and same_version:
+    if not same_owner and same_version and manifest.enable:
         # An identical version owned by another instance stays a soft standby
         # record: the copy is installed and enabled but never loaded twice.
         await _store_standby_single(
@@ -740,6 +842,20 @@ async def _install_single(
             reports=[_success_report(package_id)],
             members=[_standalone_member_state(store, package_id, version, domain)],
             overall_status="partial",
+        )
+
+    if not manifest.enable:
+        await _store_standby_single(
+            manager, store, root, package_id, version,
+            domain=domain, origin=origin, asset_id=asset_id, status="disabled", digest=digest,
+        )
+        await asyncio.to_thread(store.mark, package_id, version=version, enabled=False,
+                                active=False, status="disabled")
+        return ContainerOutcome(
+            container_id=package_id, version=version, kind="package",
+            reports=[_success_report(package_id)],
+            members=[_standalone_member_state(store, package_id, version, domain)],
+            overall_status="disabled",
         )
 
     state = _dependency_state(requires, store)
@@ -796,7 +912,10 @@ async def _install_single(
                 await asyncio.to_thread(accept, package_id, version)
             reports = [await manager.enable_version(package_id, version)]
         else:
-            reports = list(await manager.install([root]))
+            if resume and hasattr(manager, "install_preflighted_source"):
+                reports = list(await manager.install_preflighted_source(root))
+            else:
+                reports = list(await manager.install([root]))
         ok = bool(reports) and getattr(reports[0], "status", "") == "SUCCESS"
         if not ok:
             await asyncio.to_thread(
@@ -934,6 +1053,9 @@ def _write_enable_flag(root: Path, enabled: bool) -> None:
 
 async def recover_containers(manager: Any) -> None:
     """Reconcile container member instances with what this process actually loaded."""
+
+    if getattr(manager, "startup_pending", False):
+        return
 
     store = ExtensionInstallState.for_install_dir(manager.install_dir)
     install_dir = Path(manager.install_dir)
@@ -1096,7 +1218,7 @@ def register_active_managed_roots(manager: Any) -> None:
         if not record.active:
             continue
         for member in record.member_records:
-            if member.domain != DOMAIN_AGENT_SERVER or not member.active:
+            if member.domain not in _KNOWN_DOMAINS or not member.active:
                 continue
             claim = store.active_instance(member.package_id)
             if not _claim_owns_member(claim, record, member):
@@ -1108,7 +1230,10 @@ def register_active_managed_roots(manager: Any) -> None:
             if not root.is_dir():
                 continue
             try:
-                register(member.package_id, member.version, root)
+                if member.domain == DOMAIN_AGENT_SERVER:
+                    register(member.package_id, member.version, root)
+                else:
+                    manager.register_peer_startup_root(member.package_id, member.version, root)
             except Exception:  # noqa: BLE001 - one bad member must not block startup
                 logger.warning(
                     "[ExtensionsV2] managed root %s@%s could not be registered",
@@ -1130,7 +1255,9 @@ async def uninstall_container(
 
     _cancel_retry(f"{record.bundle_id}@{record.version}")
     if record.active or any(member.active for member in record.member_records):
-        await _deactivate_bundle_members(manager, store, record)
+        failure = await _deactivate_bundle_members(manager, store, record)
+        if failure is not None:
+            return {"reports": [failure], "bundle": _container_projection(record, store)}
     for member in record.member_records:
         await promote_same_version_standby(
             manager, store, member.package_id, member.version,
@@ -1141,11 +1268,13 @@ async def uninstall_container(
         # post-response sync (or at startup) after the runtime is idle.
         await _tombstone_bundle_version(store, record.bundle_id, record.version)
         return {"reports": [_success_report(record.bundle_id)], "bundle": None}
+    root = bundle_version_dir(manager.install_dir, record.bundle_id, record.version)
+    if root.exists():
+        if root.is_symlink() or root.resolve().parent.parent != Path(manager.install_dir).resolve():
+            raise ValueError("Invalid managed bundle directory")
+        await asyncio.to_thread(shutil.rmtree, root)
     await asyncio.to_thread(store.remove_bundle_members, record.bundle_id, record.version)
     await asyncio.to_thread(store.remove_bundle, record.bundle_id, record.version)
-    await asyncio.to_thread(
-        _remove_directory, bundle_version_dir(manager.install_dir, record.bundle_id, record.version),
-    )
     bundle_dir = Path(manager.install_dir) / record.bundle_id
     if bundle_dir.is_dir() and not any(bundle_dir.iterdir()):
         await asyncio.to_thread(_remove_directory, bundle_dir)
@@ -1192,17 +1321,49 @@ async def apply_container_action(
         # version goes through the same atomic activation as a fresh install.
         if not record.active or bundle_overall_status(current, store) != "enabled":
             root = bundle_version_dir(install_dir, record.bundle_id, record.version)
-            spec = await asyncio.to_thread(read_bundle_spec, root)
-            outcome = await _install_bundle(
-                manager, store, root, origin=record.origin, asset_id=record.asset_id,
-                timeout=_retry_timeout(), preempt=True,
-                require_all_members=require_all_members,
-            )
+            # Preflight a temporary copy with all members enabled. The installed
+            # manifests remain unchanged while the user chooses how to resolve it.
+            with tempfile.TemporaryDirectory(prefix="extension-enable-") as temporary:
+                candidate = Path(temporary) / "bundle"
+                await asyncio.to_thread(_assert_no_symlinks, root)
+                await asyncio.to_thread(shutil.copytree, root, candidate)
+                candidate_spec = read_bundle_spec(candidate, validate_dependencies=False, conflict_detection=True)
+                for member in candidate_spec.members:
+                    await asyncio.to_thread(_write_enable_flag, member.root, True)
+                pending = await preflight_conflicts(
+                    manager, [candidate], origin=record.origin, asset_id=record.asset_id,
+                    version=record.version, preempt=True, reject_installed=False,
+                    discard_on_failure=False, workflow="enable_bundle",
+                )
+                if pending is not None:
+                    return {"reports": [], "pending_conflict": True}
+            # Disabling active AgentServer members persists enable=false in
+            # their manifests. A bundle enable targets every member, so turn
+            # those managed copies back on before validating dependencies.
+            member_roots = [root / member.path for member in candidate_spec.members]
+            previous_flags = [load_manifest(path, require_domain=True).enable for path in member_roots]
+            for path in member_roots:
+                await asyncio.to_thread(_write_enable_flag, path, True)
+            try:
+                outcome = await _install_bundle(
+                    manager, store, root, origin=record.origin, asset_id=record.asset_id,
+                    timeout=_retry_timeout(), preempt=True,
+                    require_all_members=require_all_members,
+                )
+            except Exception:
+                for path, was_enabled in zip(member_roots, previous_flags):
+                    await asyncio.to_thread(_write_enable_flag, path, was_enabled)
+                raise
+            if outcome.overall_status == "failed":
+                for path, was_enabled in zip(member_roots, previous_flags):
+                    await asyncio.to_thread(_write_enable_flag, path, was_enabled)
             return {"reports": list(outcome.reports), "bundle": outcome.projection()}
         return {"reports": [_success_report(record.bundle_id)], "bundle": _container_projection(current, store)}
     if action == "set_enabled" and enable is False:
         if record.active or any(member.active for member in record.member_records):
-            await _deactivate_bundle_members(manager, store, record)
+            failure = await _deactivate_bundle_members(manager, store, record)
+            if failure is not None:
+                return {"reports": [failure], "bundle": _container_projection(record, store)}
         await asyncio.to_thread(_refresh_bundle_statuses, store, record.bundle_id)
         for member in record.member_records:
             await promote_same_version_standby(
@@ -1275,7 +1436,7 @@ def bundle_overall_status(record: ExtensionBundleRecord | None, store: Extension
         return "enabled"
     if failed and enabled == 0:
         return "failed"
-    if pending or standby or failed:
+    if any((enabled, pending, standby, failed)):
         return "partial"
     if installed == total:
         return "disabled"
@@ -1323,7 +1484,34 @@ def _dependency_state(requires: Sequence[tuple[str, str]], store: ExtensionInsta
     return "waiting" if waiting else "ready"
 
 
-async def _notify_ui(package_ids: Sequence[str]) -> None:
+async def resume_bundle_enable(manager: Any, store: ExtensionInstallState, candidate: Path) -> list[str]:
+    """Apply the selected member flags and restore the installed flags if activation fails."""
+    spec = read_bundle_spec(candidate, validate_dependencies=False, conflict_detection=True)
+    record = store.get_bundle(spec.bundle_id, spec.version)
+    if record is None:
+        raise ValueError("The bundle awaiting activation is no longer available.")
+    installed = bundle_version_dir(manager.install_dir, spec.bundle_id, spec.version)
+    flags = []
+    for member in spec.members:
+        target = installed / member.path
+        flags.append((target, load_manifest(target).enable))
+    try:
+        for member, (target, _) in zip(spec.members, flags, strict=True):
+            set_manifest_enable(target, load_manifest(member.root).enable)
+        outcome = await _install_bundle(
+            manager, store, installed, origin=record.origin, asset_id=record.asset_id,
+            timeout=_retry_timeout(), preempt=True,
+        )
+        if outcome.overall_status == "failed":
+            raise ValueError("The bundle could not be enabled after resolving its conflict.")
+    except BaseException:
+        for target, enabled in flags:
+            set_manifest_enable(target, enabled)
+        raise
+    return [member.package_id for member in spec.members]
+
+
+async def notify_ui(package_ids: Sequence[str]) -> None:
     """Refresh mounted WebUI slots after a background member load."""
 
     if not package_ids:
@@ -1418,7 +1606,7 @@ def _schedule_bundle_retry(manager: Any, spec: BundleSpec, timeout: float) -> No
                         manager, store, spec, member, root, timeout=timeout, preempt=False,
                     )
                     if outcome is not None and outcome[1]:
-                        await _notify_ui([member.package_id])
+                        await notify_ui([member.package_id])
                 await asyncio.to_thread(refresh_container_status, store, spec.bundle_id, spec.version)
                 if not waiting:
                     return
@@ -1504,7 +1692,7 @@ def _schedule_single_retry(
                         domain=DOMAIN_AGENT_SERVER, origin="user", asset_id="",
                         install_path=str(root),
                     )
-                    await _notify_ui([package_id])
+                    await notify_ui([package_id])
                 else:
                     await asyncio.to_thread(
                         _mark_failed, store, package_id, version,
@@ -1961,20 +2149,24 @@ async def _deactivate_bundle_members(
     manager: Any,
     store: ExtensionInstallState,
     record: ExtensionBundleRecord,
-) -> None:
+) -> ActivationReport | None:
     """Disable every member instance of one bundle version, keeping all roots."""
 
     _cancel_retry(f"{record.bundle_id}@{record.version}")
-    for member in record.member_records:
+    # Stop dependents first. A failed release must leave its registration
+    # and files intact, especially when the user requested an uninstall.
+    remaining = {member.package_id: member for member in record.member_records}
+    while remaining:
+        required: set[str] = set()
+        for active in manager.active_packages():
+            if active.package_id in remaining:
+                required.update(requirement.package_id for requirement in active.requires_packages)
+        key = next((key for key in remaining if key not in required), next(iter(remaining)))
+        member = remaining.pop(key)
         if member.active and member.domain == DOMAIN_AGENT_SERVER:
-            try:
-                await manager.disable_version(member.package_id, member.version)
-            except Exception:  # noqa: BLE001 - one member must not block the switch
-                logger.warning(
-                    "[ExtensionsV2] member %s could not be disabled",
-                    member.package_id,
-                    exc_info=True,
-                )
+            report = await manager.disable_version(member.package_id, member.version)
+            if report.status != "SUCCESS":
+                return report
         unregister = getattr(manager, "unregister_managed_root", None)
         if unregister is not None and member.root:
             await asyncio.to_thread(
@@ -1994,6 +2186,7 @@ async def _deactivate_bundle_members(
         await asyncio.to_thread(
             store.upsert_bundle, replace(current, status="disabled", active=False),
         )
+    return None
 
 
 def _active_identical_member(
@@ -2289,7 +2482,7 @@ def _reject_host_version_mismatch(bundle_root: Path, spec: BundleSpec) -> None:
     """
 
     targets = [(Path(bundle_root), spec.bundle_id)]
-    targets.extend((member.root, member.package_id) for member in spec.members)
+    targets.extend((member.root, member.package_id) for member in spec.members if member.enable)
     for root, package_id in targets:
         ensure_stored_host_requirement(root, package_id)
 
@@ -2342,10 +2535,10 @@ def reject_batch_cycles(
             if document is None:
                 continue
             if is_bundle_document(document):
-                spec = read_bundle_spec(opened.root)
+                spec = read_bundle_spec(opened.root, conflict_detection=True)
                 for member in spec.members:
                     pending.setdefault(member.package_id, set()).update(
-                        dependency for dependency, _ in member.requires
+                            dependency for dependency, _ in member.requires if member.enable
                     )
                 continue
             manifest = parse_manifest_mapping(document, opened.root, require_domain=True)
@@ -2354,7 +2547,7 @@ def reject_batch_cycles(
         finally:
             opened.close()
         pending.setdefault(manifest.package_id, set()).update(
-            dependency.package_id for dependency in manifest.requires_packages
+                dependency.package_id for dependency in manifest.requires_packages if manifest.enable
         )
     for package_id in pending:
         seen: set[str] = set()

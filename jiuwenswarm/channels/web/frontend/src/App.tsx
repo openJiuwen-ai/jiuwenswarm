@@ -99,6 +99,7 @@ import {
   type SettingsNavigationTarget,
 } from './features/settings/settingsNavigation';
 import { ConnectorMarketPanel } from './components/ConnectorMarket';
+import { SystemPluginConflictModal } from './components/ConnectorMarket/SystemPluginConflictModal';
 import { LoginDialog } from './components/LoginDialog';
 import { DesignerPage } from './features/designer/components/DesignerPage';
 import { createDesignerConversation, submitDesignComposer } from './features/designer/designerEntry';
@@ -6564,6 +6565,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
 
       {/* 全局命令式 toast 渲染出口（toast.open） */}
       <ToastStack />
+      <SystemPluginConflictModal isConnected={isConnected} />
 
       {saveToastVisible && (
         <div className="app-toast-wrapper app-toast-wrapper--top-center" data-testid="app-save-toast">

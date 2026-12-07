@@ -12,8 +12,10 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
+from agent_gateway.common.extension_conflicts import ConflictChoiceError, conflict_failure_message
 from openjiuwen.core.extension import ActivationReport, ExtensionFailure
-from openjiuwen.core.extension.bundle import bundle_version_dir, is_bundle_document
+from openjiuwen.core.extension.bundle import bundle_version_dir, is_bundle_document, read_bundle_spec
+from openjiuwen.core.extension.conflicts import EnableConflictPendingError, StartupConflictPendingError
 from openjiuwen.core.extension.data.json_values import valid_package_id
 from openjiuwen.core.extension.errors import OperationError
 from openjiuwen.core.extension.management import QueryResult
@@ -108,6 +110,10 @@ class _Request:
     sort_by: str = ""
     order: str = "desc"
     installed: bool | None = None
+    conflicts_only: bool = False
+    issue_id: str = ""
+    locale: str = "zh"
+    conflict_action: str = "disable"
 
 
 class PackageManagementAdapter(GatewayAdapter):
@@ -137,22 +143,20 @@ class PackageManagementAdapter(GatewayAdapter):
 
         manager = get_extension_manager()
         if manager is None or not manager.initialized:
+            if parsed.conflicts_only or parsed.issue_id:
+                message = conflict_failure_message(parsed.locale, query=parsed.conflicts_only)
+                return _error_response(request, message, code=None)
             return _error_response(request, "V2 package manager is unavailable", code=CODE_MANAGER_NOT_INITIALIZED)
 
         try:
             require_all_members = _require_all_members(request)
             payload = await _dispatch(manager, method, parsed, require_all_members=require_all_members)
-        except PackageNotFound as exc:
-            return _error_response(request, f"package {exc} not found", code=_PACKAGE_NOT_FOUND)
-        except HubNotFoundError as exc:
-            return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
-        except ValueError as exc:
-            return _error_response(request, str(exc), code="INVALID_PARAMS")
-        except ExtensionFailure as exc:
-            return await _failed_request(request, manager, parsed.package_id, exc.message, code=exc.status.name)
-        except Exception:  # noqa: BLE001 - keep management failures at the request boundary
-            logger.exception("[ExtensionsV2] management request failed: %s", method)
-            return await _failed_request(request, manager, parsed.package_id, "V2 package management failed")
+        except (StartupConflictPendingError, EnableConflictPendingError) as exc:
+            return _error_response(request, exc.message(parsed.locale), code=None)
+        except ConflictChoiceError as exc:
+            return _error_response(request, str(exc), code=None)
+        except Exception as exc:  # noqa: BLE001 - keep management failures at the request boundary
+            return await _dispatch_failure(request, manager, method, parsed, exc)
         should_notify = method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value) or (
             method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value and parsed.enable is True
         )
@@ -181,6 +185,39 @@ class PackageManagementAdapter(GatewayAdapter):
             return _error_response(request, "Could not encode V2 package management result")
 
 
+async def _dispatch_failure(
+    request: AgentRequest,
+    manager: ExtensionManager,
+    method: str,
+    parsed: _Request,
+    exc: Exception,
+) -> AgentResponse:
+    """Keep actionable errors while hiding internal conflict details from the client."""
+    disabling = method == ReqMethod.EXTENSIONS_V2_SET_ENABLED.value and parsed.enable is False
+    if disabling and isinstance(exc, ExtensionFailure) and exc.status.name == "EXTENSION_PACKAGE_IN_USE":
+        dependent = exc.params.get("dependents")
+        if dependent:
+            message = (
+                f"Disable {dependent} first. It is using this plugin." if parsed.locale == "en"
+                else f"请先关闭「{dependent}」，它正在使用此插件。"
+            )
+            return _error_response(request, message, code=None)
+    if parsed.conflicts_only or parsed.issue_id:
+        logger.warning("[ExtensionsV2] conflict request failed: %s", method, exc_info=True)
+        message = conflict_failure_message(parsed.locale, query=parsed.conflicts_only)
+        return _error_response(request, message, code=None)
+    if isinstance(exc, PackageNotFound):
+        return _error_response(request, f"package {exc} not found", code=_PACKAGE_NOT_FOUND)
+    if isinstance(exc, HubNotFoundError):
+        return _error_response(request, str(exc), code=_PACKAGE_NOT_FOUND)
+    if isinstance(exc, ValueError):
+        return _error_response(request, str(exc), code="INVALID_PARAMS")
+    if isinstance(exc, ExtensionFailure):
+        return await _failed_request(request, manager, parsed.package_id, exc.message, code=exc.status.name)
+    logger.exception("[ExtensionsV2] management request failed: %s", method)
+    return await _failed_request(request, manager, parsed.package_id, "V2 package management failed")
+
+
 async def _dispatch(
     manager: ExtensionManager,
     method: str,
@@ -188,7 +225,18 @@ async def _dispatch(
     *,
     require_all_members: bool = False,
 ) -> dict[str, Any]:
+    if parsed.conflicts_only:
+        return {
+            "conflicts": await manager.conflict_snapshot(parsed.locale),
+            "cancelled_operations": manager.cancelled_conflict_operations(),
+        }
+    if parsed.issue_id:
+        return await manager.resolve_conflict(
+            parsed.issue_id, parsed.package_id, parsed.locale, action=parsed.conflict_action,
+        )
     if method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value):
+        if not parsed.inspect:
+            manager.require_install_ready()
         # A manual delete leaves ledger rows and loaded instances behind; clear
         # them so the same id can be installed again without a restart.
         await _reconcile_missing_copies(manager)
@@ -343,8 +391,7 @@ async def _dispatch(
             return {"tree": list_package_files(entry.root)}
         return read_package_file(entry.root, parsed.path)
     if method == ReqMethod.EXTENSIONS_V2_IMPORT.value and parsed.inspect:
-        package_id = await asyncio.to_thread(_inspect_import_package, parsed.paths[0])
-        return {"package_id": package_id}
+        return await asyncio.to_thread(_inspect_import_package, parsed.paths[0])
     if method in (ReqMethod.EXTENSIONS_V2_INSTALL.value, ReqMethod.EXTENSIONS_V2_IMPORT.value):
         install_dir = resolve_install_dir()
         store = ExtensionInstallState.for_install_dir(install_dir)
@@ -374,6 +421,16 @@ async def _dispatch(
             "reports": reports,
             "installed_packages": _installed_packages(manager, reports),
         }
+        if any(outcome.conflict_pending for outcome in outcomes):
+            payload["pending_conflict"] = True
+            payload["pending_package_ids"] = [
+                outcome.container_id for outcome in outcomes if outcome.conflict_pending
+            ]
+            payload["pending_packages"] = [
+                {"package_id": outcome.container_id, "version": outcome.version,
+                 "operation_id": outcome.conflict_operation_id}
+                for outcome in outcomes if outcome.conflict_pending
+            ]
         if len(outcomes) == 1:
             payload["bundle"] = outcomes[0].projection()
         elif outcomes:
@@ -475,6 +532,9 @@ async def _dispatch(
         if parsed.version:
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
+        if parsed.enable is True:
+            if await manager.preflight_standalone(parsed.package_id, record):
+                return {"reports": [], "pending_conflict": True}
         if record is not None and record.domain == DOMAIN_GATEWAY:
             if parsed.enable is True:
                 _ensure_gateway_host_requirement(record)
@@ -486,6 +546,10 @@ async def _dispatch(
                     )
                 )
             else:
+                # Gateway releases its handlers after the ledger changes. Check
+                # the shared report first so a refused stop cannot hide a live copy.
+                if record.active:
+                    await manager.registry.context.install_report.check_disable(parsed.package_id, record.version)
                 store.disable_instance(
                     parsed.package_id, kind="standalone", version=record.version,
                 )
@@ -505,22 +569,18 @@ async def _dispatch(
             # A bundle member currently owns the id; an explicit enable of the
             # standalone takes it over instead of leaving the runtime and the
             # claim disagreeing about which copy runs.
-            try:
-                await manager.disable_version(parsed.package_id, claim.version)
-            except Exception:  # noqa: BLE001 - the target load decides the result
-                logger.warning(
-                    "[ExtensionsV2] %s could not be released for the standalone",
-                    parsed.package_id,
-                    exc_info=True,
-                )
-        report = await manager.set_enabled(parsed.package_id, parsed.enable is True)
+            if record is None:
+                raise PackageNotFound(parsed.package_id)
+            released = await manager.disable_version(parsed.package_id, claim.version)
+            if released.status != "SUCCESS":
+                return {"reports": [released]}
+            manager.unregister_managed_root(parsed.package_id, claim.version)
+        report = await manager.set_enabled(
+            parsed.package_id, parsed.enable is True, version=record.version if record else "",
+        )
         if report.status == "SUCCESS":
-            if record is not None and record.install_path and record.domain != DOMAIN_GATEWAY:
-                await asyncio.to_thread(
-                    containers.set_manifest_enable,
-                    Path(record.install_path),
-                    parsed.enable is True,
-                )
+            # Core has already written the selected managed copy. A stale
+            # ledger path must never cause a second write to another version.
             if parsed.enable is True:
                 version = _active_version(manager, parsed.package_id)
                 if version:
@@ -541,9 +601,10 @@ async def _dispatch(
                     store.disable_instance(
                         parsed.package_id, kind="standalone", version=active_version,
                     )
-                await containers.promote_same_version_standby(
-                    manager, store, parsed.package_id, active_version or record.version,
-                )
+                if active_version or record is not None:
+                    await containers.promote_same_version_standby(
+                        manager, store, parsed.package_id, active_version or record.version,
+                    )
         return {"reports": [report]}
     return {"state": _agentserver_query_result(await manager.query(parsed.package_id or None))}
 
@@ -593,6 +654,7 @@ async def _install_package_containers(
     examples_dir = resolve_examples_dir()
     outcomes: list[containers.ContainerOutcome] = []
     temps: list[tempfile.TemporaryDirectory[str]] = []
+    reenabled: dict[Path, list[Path]] = {}
     try:
         resolved = [
             await _resolve_container_source(
@@ -600,7 +662,29 @@ async def _install_package_containers(
             )
             for requested_id in parsed.package_ids
         ]
-        containers.reject_batch_cycles(install_dir, store, [item.source for item in resolved])
+        # Selecting an installed version is an explicit enable request. Restore
+        # its old flag if preflight stages the request or activation fails.
+        for item in resolved:
+            source = item.source
+            if source.is_dir() and source.resolve().is_relative_to(install_dir.resolve()):
+                document = containers.read_bundle_json(source)
+                if document is None:
+                    continue
+                roots = [source]
+                if containers.is_bundle_document(document):
+                    spec = containers.read_bundle_spec(source, validate_dependencies=False, conflict_detection=True)
+                    roots = [member.root for member in spec.members]
+                for root in roots:
+                    if not containers.load_manifest(root, require_domain=True).enable:
+                        reenabled.setdefault(source, []).append(root)
+                        containers.set_manifest_enable(root, True)
+        pending = await containers.preflight_conflicts(
+            manager, [item.source for item in resolved], origin="user", asset_id="",
+            version=parsed.version, preempt=False, reject_installed=False, discard_on_failure=True,
+            origins={item.source: (item.origin, item.asset_id) for item in resolved},
+        )
+        if pending is not None:
+            return pending
         for item in resolved:
             outcomes.extend(
                 await containers.install_sources(
@@ -612,10 +696,16 @@ async def _install_package_containers(
                     version=parsed.version,
                     timeout=_dependency_timeout(),
                     require_all_members=require_all_members,
+                    resume=True,
                 )
             )
             _stamp_market_update_time(store, item)
+            if outcomes[-1].overall_status not in {"failed", "disabled"} and item.source in reenabled:
+                reenabled.pop(item.source)
     finally:
+        for roots in reenabled.values():
+            for root in roots:
+                containers.set_manifest_enable(root, False)
         for temporary in temps:
             temporary.cleanup()
     return outcomes
@@ -841,7 +931,10 @@ async def _batch_set_enabled(
             )
             item_reports = list(payload.get("reports") or ())
             reports.extend(item_reports)
-            results.append(_batch_result(package_id, item_reports))
+            if payload.get("pending_conflict"):
+                results.append({"package_id": package_id, "ok": True, "skipped": True, "pending_conflict": True})
+            else:
+                results.append(_batch_result(package_id, item_reports))
         except Exception as exc:  # noqa: BLE001 - one item must not stop the batch
             results.append(_batch_failure(package_id, exc))
     return {"reports": reports, "results": results}
@@ -1066,13 +1159,23 @@ def _installed_packages(
     ]
 
 
-def _inspect_import_package(path: Path) -> str | None:
+def _inspect_import_package(path: Path) -> dict[str, str | bool | None]:
     try:
         with PackageManager(path.parent).open_source(path) as opened:
-            return opened.manifest.package_id
+            manifest = opened.manifest
+            enabled = manifest.enable
+            if manifest.is_bundle:
+                # Bundle roots have no switch. Only members can start on import.
+                try:
+                    spec = read_bundle_spec(opened.root, validate_dependencies=False, conflict_detection=True)
+                except ExtensionFailure:
+                    # Keep routing malformed bundles to the system importer for its validation error.
+                    return {"package_id": manifest.package_id, "enabled": False}
+                enabled = any(member.enable for member in spec.members)
+            return {"package_id": manifest.package_id, "enabled": enabled}
     except ExtensionFailure:
         # The regular import still owns validation and error reporting.
-        return None
+        return {"package_id": None}
 
 
 def _parse_request(method: object, params: object) -> _Request:
@@ -1083,17 +1186,19 @@ def _parse_request(method: object, params: object) -> _Request:
 
     if method == ReqMethod.EXTENSIONS_V2_IMPORT.value:
         inspect = params.get("inspect", False)
-        if set(params) - {"path", "inspect"} or "path" not in params or not isinstance(inspect, bool):
+        if set(params) - {"path", "inspect", "locale"} or "path" not in params or not isinstance(inspect, bool):
             raise ValueError("import requires one absolute ZIP path")
-        return _Request(paths=tuple(_zip_paths([params["path"]])), inspect=inspect)
+        return _Request(paths=tuple(_zip_paths([params["path"]])), inspect=inspect, locale=_locale(params))
 
     if method == ReqMethod.EXTENSIONS_V2_INSTALL.value:
-        if set(params) == {"paths"}:
-            return _Request(paths=tuple(_zip_paths(params["paths"])))
-        if set(params) in ({"package_ids"}, {"package_ids", "version"}):
+        keys = set(params) - {"locale"}
+        if keys == {"paths"}:
+            return _Request(paths=tuple(_zip_paths(params["paths"])), locale=_locale(params))
+        if keys in ({"package_ids"}, {"package_ids", "version"}):
             return _Request(
                 package_ids=tuple(_package_ids(params["package_ids"])),
                 version=_version(params.get("version", "")),
+                locale=_locale(params),
             )
         raise ValueError("install requires paths or package_ids with an optional version")
 
@@ -1173,15 +1278,28 @@ def _parse_request(method: object, params: object) -> _Request:
             if not isinstance(enable, bool):
                 raise ValueError("enable must be a boolean")
             return _Request(package_ids=tuple(_package_ids(params["package_ids"])), enable=enable)
-        if set(params) - {"package_id", "enable", "version"} or "package_id" not in params:
+        allowed = {"package_id", "enable", "version", "issue_id", "locale", "conflict_action"}
+        if set(params) - allowed or "package_id" not in params:
             raise ValueError("set enabled requires package_id, enable and an optional version")
         enable = params.get("enable")
         if not isinstance(enable, bool):
             raise ValueError("enable must be a boolean")
+        issue_id = params.get("issue_id", "")
+        if issue_id and (enable or not isinstance(issue_id, str)):
+            raise ValueError("conflict resolution requires enable=false and an issue_id")
+        locale = params.get("locale", "zh")
+        if locale not in {"zh", "en"}:
+            raise ValueError("locale must be zh or en")
+        conflict_action = params.get("conflict_action", "disable")
+        if conflict_action not in {"disable", "uninstall"} or ("conflict_action" in params and not issue_id):
+            raise ValueError("conflict_action requires an issue_id and must be disable or uninstall")
         return _Request(
             package_id=_package_id(params["package_id"]),
             enable=enable,
             version=_version(params.get("version")),
+            issue_id=issue_id,
+            locale=locale,
+            conflict_action=conflict_action,
         )
 
     if method == ReqMethod.EXTENSIONS_V2_RELOAD.value:
@@ -1204,6 +1322,13 @@ def _parse_request(method: object, params: object) -> _Request:
             version=_version(params.get("version")),
         )
 
+    if method == ReqMethod.EXTENSIONS_V2_QUERY.value and params.get("conflicts") is True:
+        if set(params) - {"conflicts", "locale"}:
+            raise ValueError("conflict query accepts conflicts and locale only")
+        locale = params.get("locale", "zh")
+        if locale not in {"zh", "en"}:
+            raise ValueError("locale must be zh or en")
+        return _Request(conflicts_only=True, locale=locale)
     if set(params) - {"package_id"}:
         raise ValueError("only package_id is accepted")
     if method == ReqMethod.EXTENSIONS_V2_QUERY.value and "package_id" not in params:
@@ -1283,6 +1408,13 @@ def _catalog_sort(value: object) -> str:
     return value
 
 
+def _locale(params: dict[str, Any]) -> str:
+    locale = params.get("locale", "zh")
+    if locale not in ("zh", "en"):
+        raise ValueError("locale must be zh or en")
+    return locale
+
+
 def _version(value: object) -> str:
     if value is None:
         return ""
@@ -1332,10 +1464,12 @@ def _error_response(
     request: AgentRequest,
     error: str,
     *,
-    code: str = "INTERNAL_ERROR",
+    code: str | None = "INTERNAL_ERROR",
     extra: dict[str, Any] | None = None,
 ) -> AgentResponse:
-    response = build_error_response(request, error, code=code, extra=extra)
+    response = build_error_response(request, error, code=code or "", extra=extra)
+    if code is None:
+        response.payload.pop("code", None)
     response.agent_ref = request.agent_ref
     return response
 
