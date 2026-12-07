@@ -6759,6 +6759,7 @@ class JiuWenSwarmDeepAdapter:
         )
         changed = False
         failed_names: set[str] = set()
+        skipped_names: set[str] = set()
         # Add: in needed but not yet self-loaded.
         for name in needed_set - selected:
             try:
@@ -6766,6 +6767,19 @@ class JiuWenSwarmDeepAdapter:
                 selected.add(name)
                 changed = True
             except Exception as exc:  # noqa: BLE001
+                if (
+                    enterprise_names is not None
+                    and name in enterprise_names
+                    and get_mcp_server_config(name) is None
+                ):
+                    # 企业模板 MCP 不可达：跳过该工具，保留健康工具继续回答。
+                    # 本地同名条目优先——上一条件不成立时仍按原规则抛错。
+                    skipped_names.add(name)
+                    logger.warning(
+                        "Enterprise MCP '%s' unavailable; skipping for this turn: %s",
+                        name, mask_sensitive(str(exc) or repr(exc)),
+                    )
+                    continue
                 failed_names.add(name)
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] reconcile add '%s' failed: %s",
@@ -6804,13 +6818,19 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] refresh_skill_rails after "
                     "reconcile failed: %s", exc,
                 )
-        if failed_names:
+        if failed_names or skipped_names:
             # A construction-time MCP hint may put unavailable bundled Skills in
             # the immutable appendix. Keep the live-session freeze, but do not
             # persist that optimistic snapshot after a transient registration
             # failure. A restored profile remains the authoritative state.
             child.discard_transient_skill_retrieval_session_profile()
+        if failed_names:
             raise RuntimeError("Requested MCP capability unavailable: " + ", ".join(sorted(failed_names)))
+        if skipped_names:
+            logger.warning(
+                "Enterprise MCP unavailable; continuing chat session_id=%s request_id=%s mcp_names=%s",
+                session_id, getattr(execution_request, "request_id", None), sorted(skipped_names),
+            )
 
     def _start_mcp_prewarm(self) -> None:
         """后台预热 connected MCP 的进程级连接缓存（仅 web root adapter）。
