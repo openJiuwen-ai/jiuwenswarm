@@ -428,3 +428,289 @@ async def freeze_prebuild_leader_approval(
         logger.debug("Could not verify the unanswered pre-build Leader batch", exc_info=True)
         return
     state.freeze_cutover_member(scope)
+
+
+def _mail_digest(mail: Any) -> str:
+    return _digest({"team_name": mail.team_name, "from": mail.from_member_name,
+                    "to": mail.to_member_name, "protocol": mail.protocol,
+                    "broadcast": mail.broadcast, "content": mail.content})
+
+
+async def _batch_mail(db: Any, team_name: str, member_name: str,
+                      leader_name: str, keys: Sequence[ToolInvocationKeyV1]) -> list[Any]:
+    from openjiuwen.agent_teams.tools.message_manager import (
+        parse_approval_message,
+        validate_approval_payload,
+    )
+
+    call_ids = {key.tool_call_id for key in keys}
+    rows = await db.message.get_messages(team_name, member_name, unread_only=False, from_member_name=leader_name)
+    matches = []
+    for row in rows:
+        payload = parse_approval_message(row)
+        approval = validate_approval_payload(payload) if payload is not None else None
+        if (approval is not None and approval["tool_call_id"] in call_ids
+                and row.team_name == team_name and row.to_member_name == member_name
+                and row.from_member_name == leader_name and not row.broadcast):
+            matches.append(row)
+    return matches
+
+
+async def _save_capsule(capsule: dict[str, Any], assert_owner: Callable[[], None]) -> None:
+    parent = create_agent_team_session(session_id=capsule["session_id"])
+    await parent.pre_run()
+    assert_owner()
+    current = parent.get_state(CUTOVER_KEY)
+    if current is not None and (not isinstance(current, dict)
+                               or (current.get("cutover_id") != capsule["cutover_id"]
+                                   and current.get("phase") != "completed")):
+        raise ValueError("team_permission_recovery_owner_changed")
+    # Native state updates merge mappings; replace this finite capsule outright.
+    parent.update_state({CUTOVER_KEY: None})
+    parent.update_state({CUTOVER_KEY: deepcopy(capsule)})
+    await parent.commit()
+    assert_owner()
+    saved = await read_team_permission_cutover(capsule["session_id"], capsule["team_name"])
+    assert_owner()
+    if saved != capsule:
+        raise ValueError("team_permission_recovery_manifest_unconfirmed")
+
+
+async def _freeze_cutover(session_id: str, team_name: str, team_spec: Any,
+                          batches: MemberBatches, cutover_id: str,
+                          assert_owner: Callable[[], None]) -> dict[str, Any]:
+    db = get_shared_db(team_spec.resolve_db_config())
+    await db.initialize()
+    assert_owner()
+    team = await db.team.get_team(team_name)
+    assert_owner()
+    if team is None:
+        namespace = await _read_team_namespace(session_id, team_name)
+        assert_owner()
+        leader_name, leader_card = _pending_create_leader(namespace, team_name)
+        if set(batches) != {leader_card.id} or batches[leader_card.id][0] != leader_card.id:
+            raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+        names = {leader_card.id: leader_name}
+    else:
+        leader_name = team.leader_member_name
+        cards = await _read_roster_cards(db, team_name, team, assert_owner=assert_owner)
+        if len({card.id for _, card in cards}) != len(cards):
+            raise ValueError("team_permission_recovery_member_unavailable")
+        names = {card.id: member.member_name for member, card in cards}
+    members = []
+    for member_id, (agent_id, keys) in batches.items():
+        member_name = names.get(member_id)
+        if not member_name:
+            raise ValueError("team_permission_recovery_member_unavailable")
+        values = await _read_member_state(session_id, agent_id)
+        assert_owner()
+        _validate_batch(values, session_id, member_id, keys)
+        rows = []
+        if member_name != leader_name:
+            rows = await _batch_mail(db, team_name, member_name, leader_name, keys)
+            assert_owner()
+        members.append({"member_id": member_id, "member_name": member_name,
+                        "checkpoint_agent_id": agent_id, "keys": [key.to_wire() for key in keys],
+                        "before_digest": _boundary(values),
+                        "mail": [{"row_id": row.message_id, "digest": _mail_digest(row)} for row in rows]})
+    capsule = {"version": 1, "cutover_id": cutover_id, "session_id": session_id, "team_name": team_name,
+               "leader_name": leader_name, "phase": "prepared", "members": members}
+    if len(json.dumps(capsule).encode()) > 16 * 1024 * 1024:
+        raise ValueError("team_permission_recovery_manifest_too_large")
+    await _save_capsule(capsule, assert_owner)
+    return capsule
+
+
+async def _verify_cleaned(capsule: Mapping[str, Any], member: Mapping[str, Any],
+                           values: Mapping[str, Any]) -> bool:
+    proof = values.get(PROOF_KEY)
+    if proof is None:
+        return False
+    expected = {"version": 1, "cutover_id": capsule["cutover_id"], "session_id": capsule["session_id"],
+                "team_name": capsule["team_name"], "member_digest": _digest(member), "phase": "cleaned"}
+    if not isinstance(proof, dict) or any(proof.get(key) != value for key, value in expected.items()):
+        # A completed earlier operation is harmless only while the exact new
+        # interruption still exists; the caller must verify its frozen boundary.
+        return False
+    if (values.get(INTERRUPTION_KEY) is not None
+            or proof.get("context_digest") != _digest(values.get("context"))
+            or proof.get("snapshot") != values.get(SNAPSHOT_KEY)):
+        raise ValueError("team_permission_recovery_proof_invalid")
+    snapshot = await asyncio.to_thread(load_checkpoint_snapshot, capsule["session_id"], proof["snapshot"])
+    if snapshot is None or _digest(snapshot.contexts) != proof["context_digest"]:
+        raise ValueError("team_permission_recovery_proof_invalid")
+    # Validate the terminal assistant/tool tail independently, including the
+    # actual synthetic result. Historical reuse of a call id is not a receipt.
+    call_ids = {key["tool_call_id"] for key in member["keys"]}
+    for state in snapshot.contexts.values():
+        tail = state.get("messages", ())[-(len(call_ids) + 1):]
+        if len(tail) != len(call_ids) + 1:
+            continue
+        assistant, *results = tail
+        calls = getattr(assistant, "tool_calls", None) or ()
+        if len(calls) != len(call_ids) or {call.id for call in calls} != call_ids:
+            continue
+        if {getattr(result, "tool_call_id", None) for result in results
+                if getattr(result, "role", None) == "tool" and result.content == _SUPERSEDED} == call_ids:
+            return True
+    raise ValueError("team_permission_recovery_proof_invalid")
+
+
+async def _clean_member(capsule: dict[str, Any], member: dict[str, Any], assert_owner: Callable[[], None]) -> None:
+    session_id, agent_id = capsule["session_id"], member["checkpoint_agent_id"]
+    values = await _read_member_state(session_id, agent_id)
+    assert_owner()
+    if await _verify_cleaned(capsule, member, values):
+        assert_owner()
+        return
+    assert_owner()
+    if _boundary(values) != member["before_digest"]:
+        raise ValueError("team_permission_recovery_checkpoint_changed")
+    keys = tuple(ToolInvocationKeyV1.from_wire(key) for key in member["keys"])
+    _validate_batch(values, session_id, member["member_id"], keys)
+    child = create_agent_session(session_id=session_id, card=AgentCard(id=agent_id, name=agent_id))
+    await child.pre_run()
+    assert_owner()
+    if _boundary(_state_values(child)) != member["before_digest"]:
+        raise ValueError("team_permission_recovery_checkpoint_changed")
+
+    def prepare_commit() -> None:
+        assert_owner()
+        proof = {"version": 1, "cutover_id": capsule["cutover_id"], "session_id": session_id,
+                 "team_name": capsule["team_name"], "member_digest": _digest(member), "phase": "cleaned",
+                 "context_digest": _digest(child.get_state("context")), "snapshot": deepcopy(child.get_state(SNAPSHOT_KEY))}
+        child.update_state({PROOF_KEY: None})
+        child.update_state({PROOF_KEY: proof})
+
+    await _discard_checkpoint(child, session_id, assert_owner=assert_owner, prepare_commit=prepare_commit)
+    values = await _read_member_state(session_id, agent_id)
+    assert_owner()
+    if not await _verify_cleaned(capsule, member, values):
+        raise ValueError("team_permission_recovery_checkpoint_unconfirmed")
+    assert_owner()
+
+
+async def complete_team_permission_cutover(*, session_id: str, team_name: str, team_spec: Any,
+                                           batches: MemberBatches, cutover_id: str,
+                                           assert_owner: Callable[[], None]) -> dict[str, Any]:
+    """Persist exact stopped-batch retirement; caller owns teardown and queues.
+
+    The caller holds startup/lifecycle ownership and has drained the original
+    protected delivery tasks, producer, consumers, and captured member handles.
+    Cold callers must separately prove there is no live original runtime.
+    """
+    assert_owner()
+    agents = [agent_id for agent_id, _ in batches.values()]
+    if any(not isinstance(agent_id, str) or not agent_id for agent_id in agents):
+        raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+    if not cutover_id or not batches or len(set(agents)) != len(agents):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    all_keys = [key for _, keys in batches.values() for key in keys]
+    if any(not isinstance(key, ToolInvocationKeyV1) for key in all_keys):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    if (any(not keys for _, keys in batches.values()) or len(set(all_keys)) != len(all_keys)
+            or any(key.root_session_id != session_id or key.execution_session_id != session_id for key in all_keys)
+            or len({key.invocation_id for key in all_keys}) != len(all_keys)):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    token = set_session_id(session_id)
+    try:
+        capsule = await read_team_permission_cutover(session_id, team_name)
+        assert_owner()
+        if capsule is None or (capsule["cutover_id"] != cutover_id and capsule["phase"] == "completed"):
+            capsule = await _freeze_cutover(session_id, team_name, team_spec, batches, cutover_id, assert_owner)
+        expected = {member_id: (agent_id, set(keys)) for member_id, (agent_id, keys) in batches.items()}
+        actual = {member["member_id"]: (member["checkpoint_agent_id"],
+                                      {ToolInvocationKeyV1.from_wire(key) for key in member["keys"]})
+                  for member in capsule["members"]}
+        if capsule["cutover_id"] != cutover_id or actual != expected:
+            raise ValueError("team_permission_recovery_owner_changed")
+        for member in capsule["members"]:
+            await _clean_member(capsule, member, assert_owner)
+            assert_owner()
+        db = get_shared_db(team_spec.resolve_db_config())
+        await db.initialize()
+        assert_owner()
+        for member in capsule["members"]:
+            if member["member_name"] == capsule["leader_name"]:
+                if member["mail"]:
+                    raise ValueError("team_permission_recovery_manifest_invalid")
+                continue
+            keys = tuple(ToolInvocationKeyV1.from_wire(key) for key in member["keys"])
+            rows = await _batch_mail(db, team_name, member["member_name"], capsule["leader_name"], keys)
+            assert_owner()
+            frozen = {item["row_id"]: item["digest"] for item in member["mail"]}
+            if {row.message_id: _mail_digest(row) for row in rows} != frozen:
+                raise ValueError("team_permission_recovery_mail_changed")
+            for row in rows:
+                if not row.is_read:
+                    marked = await db.message.mark_message_read(row.message_id, member["member_name"])
+                    assert_owner()
+                    if not marked:
+                        raise ValueError("team_permission_recovery_mail_unconfirmed")
+            rows = await _batch_mail(db, team_name, member["member_name"], capsule["leader_name"], keys)
+            assert_owner()
+            if ({row.message_id: _mail_digest(row) for row in rows} != frozen
+                    or any(not row.is_read for row in rows)):
+                raise ValueError("team_permission_recovery_mail_unconfirmed")
+        if capsule["phase"] != "completed":
+            capsule = {**capsule, "phase": "completed"}
+            await _save_capsule(capsule, assert_owner)
+        return capsule
+    finally:
+        reset_session_id(token)
+
+
+async def assert_no_smart_interruption_for_ordinary_start(session_id: str, team_name: str, team_spec: Any) -> None:
+    """Do not drop Smart guards over a pre-manifest or newer old interruption.
+
+    This read-only gate is restricted to ordinary recovery of a persisted Smart
+    Team. It never creates cleanup ownership or upgrades a historical answer.
+    """
+    extras = getattr(getattr(team_spec, "build_context", None), "extras", {}) or {}
+    if (extras.get("swarm.team_smart_permission_session") is not None
+            or "swarm.team_ordinary_approval_specs" not in extras):
+        return
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+
+    namespace = await _read_team_namespace(session_id, team_name)
+    stored_spec = namespace.get("spec") or {}
+    stored_agents = stored_spec.get("agents") or {}
+    leader_spec = stored_agents.get("leader") or {}
+    if not any(rail.get("type") == TEAM_PERMISSION and (rail.get("params") or {}).get("team_smart") is True
+               for rail in leader_spec.get("rails") or ()):
+        return
+    token = set_session_id(session_id)
+    try:
+        db = get_shared_db(team_spec.resolve_db_config())
+        await db.initialize()
+        team = await db.team.get_team(team_name)
+        if team is None:
+            _, leader_card = _pending_create_leader(namespace, team_name)
+            cards = [leader_card]
+        else:
+            roster_cards = await _read_roster_cards(db, team_name, team, require_all=True)
+            if len({card.id for _, card in roster_cards}) != len(roster_cards):
+                raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+            leaders = [card for member, card in roster_cards if member.member_name == team.leader_member_name]
+            leader_card = leader_spec.get("card")
+            expected_leader_id = (AgentCard.model_validate(leader_card).id if leader_card
+                                  else f"{team_name}_{team.leader_member_name}")
+            if len(leaders) != 1 or leaders[0].id != expected_leader_id:
+                raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+            cards = [card for _, card in roster_cards]
+        for card in cards:
+            state = await _read_member_state(session_id, card.id, allow_memory=True)
+            interruption = state.get(INTERRUPTION_KEY)
+            if interruption is None:
+                continue
+            entries = getattr(interruption, "interrupted_tools", None)
+            if not isinstance(entries, Mapping):
+                raise ValueError("team_permission_recovery_checkpoint_identity_missing")  # noqa: TRY004 - Invalid persisted checkpoint.
+            for entry in entries.values():
+                requests = getattr(entry, "interrupt_requests", None)
+                if not isinstance(requests, Mapping):
+                    raise ValueError("team_permission_recovery_checkpoint_identity_missing")  # noqa: TRY004 - Invalid persisted checkpoint.
+                if any(getattr(request, "interrupt_owner", None) == _OWNER for request in requests.values()):
+                    raise ValueError("team_permission_recovery_uncleared_smart_interruption")
+    finally:
+        reset_session_id(token)
