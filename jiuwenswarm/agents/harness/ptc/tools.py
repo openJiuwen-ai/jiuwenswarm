@@ -111,7 +111,10 @@ def build_wait_code_input_params(*, language: str = "en", profile: str = "work")
                 "description": (
                     "可选续等时间片（毫秒，默认 30000，范围 1000–120000）；terminate=true 时忽略。"
                     if zh
-                    else "Optional wait slice in ms (default 30000, clamped to 1000–120000); ignored when terminate=true."
+                    else (
+                        "Optional wait slice in ms (default 30000, clamped to 1000–120000); "
+                        "ignored when terminate=true."
+                    )
                 ),
             },
             "terminate": {
@@ -119,7 +122,10 @@ def build_wait_code_input_params(*, language: str = "en", profile: str = "work")
                 "description": (
                     "设为 true 立即终止脚本并返回截至中止前的增量输出（默认 false）。"
                     if zh
-                    else "Set true to stop the running script immediately and return output collected so far (default false)."
+                    else (
+                        "Set true to stop the running script immediately and return output collected so far "
+                        "(default false)."
+                    )
                 ),
             },
         },

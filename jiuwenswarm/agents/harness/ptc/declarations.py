@@ -281,7 +281,13 @@ def _json_schema_to_ts(schema: Mapping[str, Any] | Any, *, depth: int = 0) -> st
             if isinstance(prop_schema, Mapping) and "default" in prop_schema:
                 default_val = prop_schema["default"]
                 if isinstance(default_val, (str, int, float, bool)):
-                    default_note = f" // default {default_val!r}" if isinstance(default_val, str) else f" // default {str(default_val).lower() if isinstance(default_val, bool) else default_val}"
+                    if isinstance(default_val, str):
+                        default_note = f" // default {default_val!r}"
+                    else:
+                        rendered_default = (
+                            str(default_val).lower() if isinstance(default_val, bool) else default_val
+                        )
+                        default_note = f" // default {rendered_default}"
             lines.append(f"{indent}{key_str}{opt}: {prop_ts};{default_note}")
         lines.append(f"{closing_indent}}}")
         return "\n".join(lines)

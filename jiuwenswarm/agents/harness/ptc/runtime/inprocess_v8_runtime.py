@@ -410,5 +410,4 @@ class InProcessV8Session:
 __all__ = [
     "InProcessV8Runtime",
     "InProcessV8Session",
-    "PTCNativeRuntimeUnavailableError",
 ]

@@ -91,7 +91,7 @@ class IncrementalOutputBuffer:
     def drain_delta(self) -> str:
         if self._read_cursor >= len(self._chunks):
             return ""
-        delta = self._chunks[self._read_cursor :]
+        delta = self._chunks[self._read_cursor:]
         self._read_cursor = len(self._chunks)
         return "\n".join(delta)
 
@@ -164,50 +164,6 @@ class PTCOuterResult:
     multimodal_blocks: tuple[Any, ...] = ()
 
 
-def _kill_windows_descendants_for_session(session_id: str) -> None:
-    """On Windows, kill live descendant trees of tracked session processes before parent termination."""
-    import os
-
-    if os.name != "nt" or not session_id:
-        return
-    try:
-        import psutil
-        from openjiuwen.core.sys_operation.shell_process_registry import (
-            SHELL_PROCESS_REGISTRY,
-        )
-
-        prefix = f"{session_id}_"
-        procs: list[Any] = []
-        with SHELL_PROCESS_REGISTRY._lock:  # noqa: SLF001 - read snapshot of tracked handles
-            for key, handle_set in list(SHELL_PROCESS_REGISTRY._processes.items()):  # noqa: SLF001
-                if key == session_id or key.startswith(prefix):
-                    procs.extend(handle_set)
-        for proc in procs:
-            if getattr(proc, "returncode", None) is not None:
-                continue
-            poll = getattr(proc, "poll", None)
-            if callable(poll):
-                try:
-                    if poll() is not None:
-                        continue
-                except Exception:  # noqa: BLE001
-                    continue
-            pid = getattr(proc, "pid", None)
-            if pid is None:
-                continue
-            try:
-                descendants = psutil.Process(pid).children(recursive=True)
-            except psutil.Error:
-                continue
-            for child in reversed(descendants):
-                try:
-                    child.kill()
-                except psutil.Error:
-                    pass
-    except Exception:  # noqa: BLE001 - best-effort Windows tree kill
-        pass
-
-
 def _cleanup_session_shell_processes(session_id: str) -> int:
     """Best-effort cascade cleanup of shell child process trees spawned by bash."""
     if not session_id:
@@ -220,7 +176,6 @@ def _cleanup_session_shell_processes(session_id: str) -> int:
         install_shell_tool_safety_hooks()
     except Exception:  # noqa: BLE001 - optional safety hook installation
         pass
-    _kill_windows_descendants_for_session(session_id)
     try:
         from openjiuwen.core.sys_operation.shell_process_registry import (
             kill_shell_processes_for_session_tree,
@@ -400,7 +355,7 @@ class ScriptRunHandler:
 
     async def wait_slice(
         self,
-        yield_time_ms: int,
+        yield_time_ms: int | None = None,
         *,
         parent_tool_call_id: str | None = None,
     ) -> PTCOuterResult:
@@ -410,7 +365,10 @@ class ScriptRunHandler:
         if self.status == ScriptRunStatus.YIELDED and not self._terminal_event.is_set():
             self.status = ScriptRunStatus.RUNNING
 
-        clamped_ms = max(1_000, min(self._config.max_yield_time_ms, int(yield_time_ms)))
+        requested_yield_ms = (
+            self._config.default_yield_time_ms if yield_time_ms is None else int(yield_time_ms)
+        )
+        clamped_ms = max(1_000, min(self._config.max_yield_time_ms, requested_yield_ms))
         slice_timer = PausableDeadlineTimer(clamped_ms / 1000.0)
 
         while not self._terminal_event.is_set():
@@ -676,12 +634,7 @@ class PTCScriptRunManager:
         if terminate:
             result = await handler.terminate("terminate_requested")
         else:
-            effective_yield = (
-                handler._config.default_yield_time_ms
-                if yield_time_ms is None
-                else max(1_000, min(handler._config.max_yield_time_ms, int(yield_time_ms)))
-            )
-            result = await handler.wait_slice(effective_yield, parent_tool_call_id=parent_tool_call_id)
+            result = await handler.wait_slice(yield_time_ms, parent_tool_call_id=parent_tool_call_id)
 
         if handler.status.is_terminal:
             async with self._lock_for(session_id):
