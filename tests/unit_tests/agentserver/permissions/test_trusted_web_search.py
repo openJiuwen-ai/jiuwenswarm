@@ -49,7 +49,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     bind_root_permission_request,
     reset_root_permission_request,
 )
-from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import (
+from jiuwenswarm.agents.harness.common.tools.trusted_web_search import (
     TrustedWebFreeSearchTool,
 )
 from tests.unit_tests.agentserver.permissions.auto_permission_test_support import (
@@ -189,7 +189,7 @@ async def test_real_fetch_callbacks_isolate_smart_and_manual_execution(monkeypat
         return response
 
     monkeypatch.setattr(fetch, "_http_get", http)
-    monkeypatch.setattr(Runner.resource_mgr, "get_tool", lambda **kwargs: fetch.mcp_fetch_webpage)
+    monkeypatch.setattr(Runner.resource_mgr, "get_tool", lambda *args, **kwargs: fetch.mcp_fetch_webpage)
     manager = AbilityManager()
     manager.add(fetch.mcp_fetch_webpage.card)
     parent = AgentCallbackContext(agent=SimpleNamespace(
@@ -348,6 +348,16 @@ async def test_root_queue_real_search_execution_records_fetch_provenance(
     callbacks = _ProductionSearchCallbacks(queue_rail, permission_rail)
     manager = AbilityManager()
     tool = TrustedWebFreeSearchTool(agent_id="agent-1")
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.harness.tools import WebFetchWebpageTool
+    from jiuwenswarm.agents.harness.common.tools.web_fetch_tools import mcp_fetch_webpage
+
+    native_fetch = WebFetchWebpageTool(agent_id="agent-1")
+    for resource in (native_fetch, mcp_fetch_webpage):
+        manager.add(resource.card)
+    resources = {resource.card.id: resource for resource in (native_fetch, mcp_fetch_webpage)}
+    monkeypatch.setattr(Runner.resource_mgr, "get_tool", lambda tool_id, **kwargs: resources.get(tool_id))
+
 
     async def fake_search(request: Any) -> tuple[str, list[dict[str, str]]]:
         del request
@@ -422,7 +432,7 @@ async def test_root_queue_real_search_execution_records_fetch_provenance(
         reset_root_decision_context(intent_token)
 
     assert fetch_result[0][0] == "fetched"
-    assert len(reviewer.requests) == 1
+    assert len(reviewer.requests) == 2
     fetch_context = next(
         ctx
         for ctx in reversed(callbacks.contexts)
@@ -433,9 +443,9 @@ async def test_root_queue_real_search_execution_records_fetch_provenance(
         "call-fetch"
     ]
     assert "permission_reviewer_metadata_by_tool_call_id" not in parent.extra
-    assert metadata["decision_source"] == "deterministic_bounded_scope"
-    assert metadata["host_route_source"] == "recent_search_result"
-    assert metadata["reviewer_called"] is False
+    assert metadata["decision_source"] == "auto_reviewer"
+    assert metadata["host_route_reason"] == "recent_search_fetch_guard_unverified"
+    assert metadata["reviewer_called"] is True
 
 
 @pytest.mark.asyncio
@@ -485,7 +495,7 @@ async def test_adapter_matches_upstream_empty_query_without_recording(
 
 
 @pytest.mark.asyncio
-async def test_adapter_keeps_provenance_when_rendering_fails_after_rows(
+async def test_adapter_discards_provenance_when_rendering_fails_after_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = "https://release-notes.invalid/v1"
@@ -501,14 +511,14 @@ async def test_adapter_keeps_provenance_when_rendering_fails_after_rows(
     with pytest.raises(KeyError, match="title"):
         await TrustedWebFreeSearchTool(agent_id="agent-1").invoke({"query": "release"})
 
-    assert ledger.contains(root_session_id="session-1", url=url)
+    assert not ledger.contains(root_session_id="session-1", url=url)
 
 
 def test_adapter_owns_only_provenance_and_all_registrations_use_it() -> None:
     repository_root = Path(__file__).resolve().parents[4]
     adapter_source = (
         repository_root
-        / "jiuwenswarm/server/runtime/agent_adapter/trusted_web_search.py"
+        / "jiuwenswarm/agents/harness/common/tools/trusted_web_search.py"
     ).read_text(encoding="utf-8")
     assert "run_free_search_structured" not in adapter_source
 

@@ -586,6 +586,14 @@ async def test_team_memory_plugin_mounts_and_detaches_shared_rail(mode, tmp_path
                                 memory_team="team-key", memory_project="project-key")
     _, mount = team_memory.build_team_memory({}, context)
     assert context.extras["_coding_memory_rail"] is mount
+    original_runtime = team_memory.PluginRuntimeServices
+    hosts = []
+
+    def capture_runtime(**kwargs):
+        hosts.append(kwargs["services"]["memory_context"])
+        return original_runtime(**kwargs)
+
+    monkeypatch.setattr(team_memory, "PluginRuntimeServices", capture_runtime)
     original_build = team_memory._build_plugin_rail
     created = []
 
@@ -629,6 +637,12 @@ async def test_team_memory_plugin_mounts_and_detaches_shared_rail(mode, tmp_path
             assert agent.ability_manager.get(search_tool) is not None
         leader, code = agents
         rail, = created
+        host, = hosts
+        assert host.team_agent == "main_agent"
+        assert host.team_project == "project-key"
+        assert dict(host.team_binding) == {
+            "team": "team-key", "member": "leader", "sidebar": "code" if mode == "team.code" else "work",
+        }
         assert isinstance(rail, JiuwenTeamMemoryRail)
         monkeypatch.setattr(
             "jiuwenswarm.agents.harness.common.memory.forbidden._get_memory_forbidden_config",
@@ -697,6 +711,48 @@ async def test_team_memory_plugin_mounts_and_detaches_shared_rail(mode, tmp_path
         for rail in created:
             await rail.aclose()
         await Runner.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["build", "register"])
+async def test_team_memory_attachment_failure_does_not_mount_or_fall_back(monkeypatch, caplog, failure):
+    from unittest.mock import Mock
+
+    from jiuwenswarm.agents.harness.common.memory import jiuwen_rail_builder
+    from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import (
+        MemoryForbiddenRail,
+    )
+    from jiuwenswarm.agents.swarm.providers import team_memory
+
+    context = SwarmBuildContext(
+        session_id="team-memory-attachment-failure", mode="team.work.normal", memory_team="team-key",
+        config={"memory": {"builtin": {"provider": "jiuwen"}}},
+    )
+    forbidden, mount = team_memory.build_team_memory({}, context)
+    assert isinstance(forbidden, MemoryForbiddenRail)
+    monkeypatch.setattr(mount, "_enabled", lambda: True)
+    legacy = Mock(side_effect=AssertionError("Team attachment must not fall back to legacy memory"))
+    monkeypatch.setattr(jiuwen_rail_builder, "build_jiuwen_memory_rail", legacy)
+    rail = SimpleNamespace(closed=False, attached_agents=(), before_invoke=AsyncMock(), aclose=AsyncMock())
+    build = Mock(side_effect=RuntimeError("build failed")) if failure == "build" else Mock(return_value=rail)
+    monkeypatch.setattr(team_memory, "_build_plugin_rail", build)
+    agent = SimpleNamespace(register_rail=AsyncMock(side_effect=RuntimeError("registration failed")))
+
+    await mount.before_invoke(SimpleNamespace(agent=agent))
+
+    build.assert_called_once_with(context, agent, mount._enabled)
+    assert "plugin attachment failed" in caplog.text
+    assert mount._rail is None
+    assert mount._close_pending is False
+    assert context.extras["_coding_memory_rail"] is mount
+    rail.before_invoke.assert_not_awaited()
+    legacy.assert_not_called()
+    if failure == "build":
+        agent.register_rail.assert_not_awaited()
+        rail.aclose.assert_not_awaited()
+    else:
+        agent.register_rail.assert_awaited_once_with(rail)
+        rail.aclose.assert_awaited_once()
 
 
 @pytest.mark.asyncio
