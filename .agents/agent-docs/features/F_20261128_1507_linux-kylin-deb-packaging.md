@@ -161,8 +161,24 @@ gateway 引用并强制入 spec**（带退化守卫），以后上游新增 hand
   真实 HOME（覆盖自定义 HOME 与 root 图形会话），缺 getent 时 `/home/*` 兜底；生成体
   已过 `sh -n`。postinst 布点仍按图形会话用户解析，清理范围自此为布点范围超集。
 
+同轮处置 CI 全量 UT（33302 例）唯一失败与静态检查两条未解决项（均为本分支引入）：
+
+- **CI 失败 `test_plugin_only_modules_belong_to_the_installed_external_gateway`**：
+  85eb578b8 把仓内命名空间模块 `jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers`
+  加进 `PLUGIN_ONLY_MODULES`，未同步归属守护测试（断言清单全部以 `agent_gateway.` 开头）。
+  修复为拆分清单：`PLUGIN_ONLY_MODULES`（外部 agent-gateway 发行版）/
+  `LAZY_NAMESPACE_MODULES`（仓内 PEP 420 命名空间懒导入）/ `VERIFIED_MODULES`（校验
+  入口 = 两者之和），两类模块的归属守护测试各自独立断言。
+- **静态检查 G.VAR.03（严重，`jiuwenswarm_exe_entry.py:612`）**：`_run_inline_code`
+  函数级 `import traceback` 遮蔽模块级导入 → 删除内层 import，直接用模块级。
+- **静态检查 G.LOG.02（一般，`jiuwenswarm_exe_entry.py:827`）**：兜底留痕用 `print` →
+  改 `sys.stderr.write` + `flush`。不改用 logging：冻结入口早于日志装配，且留痕必须
+  直写 stderr 供父进程 PIPE 捕获；消息串契约不变（契约测试仍钉
+  "unhandled frozen re-invocation"）。
+
 本地验证：`node --check` main.cjs、`bash -n` 两脚本、postrm 生成体 `sh -n`、
-契约 + scripts 套件 119 passed / 15 skipped（含新增兄弟服务守护测试）。
+契约 + scripts + gateway bundle 套件 128 passed / 15 skipped（含新增兄弟服务守护与
+清单归属测试）。
 
 ## 与设计评估的偏差（关键）
 
