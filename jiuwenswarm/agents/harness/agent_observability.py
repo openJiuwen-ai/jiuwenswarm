@@ -326,6 +326,7 @@ def _open_legacy_agent_run_span(
         JIUWENCLAW_APP_ID,
         JIUWENCLAW_CHANNEL_ID,
         JIUWENCLAW_DOMAIN_ID,
+        JIUWENCLAW_MODE,
         JIUWENCLAW_REQUEST_ID,
         JIUWENCLAW_SESSION_ID,
         JIUWENCLAW_USER_ID,
@@ -364,6 +365,8 @@ def _open_legacy_agent_run_span(
             JIUWENCLAW_SESSION_ID: session_id or "",
             JIUWENCLAW_REQUEST_ID: request_id or "",
             JIUWENCLAW_CHANNEL_ID: channel_id or "",
+            JIUWENCLAW_MODE: mode or "",
+            # Legacy key kept for compatibility with existing dashboards.
             "jiuwenswarm.mode": mode or "",
         }
         for primary, alias, value in (
