@@ -632,6 +632,25 @@ test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#675
   } finally {
     envManaged.cleanup();
   }
+  // 场景三：用户刻意配置的本地路径（禁用时保留在 cli_path 里）——探测结果
+  // 的 path 是本地地址、与托管路径不等，但不算"未安装"：本地 CLI 可用，
+  // 禁用后显示"已关闭"，不得引导重装内置包（#6753 检视）。
+  const envLocal = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false', external_cli_agent_codex_cli_path: 'D:\\claude.exe' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: 'D:\\claude.exe', version: '2.1.0',
+      reference_version: '2.1.0', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('codex', 'disabled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '已配置本地路径的禁用态开关应可点');
+  } finally {
+    envLocal.cleanup();
+  }
 });
 
 test('external CLI status labels prioritize detection and installation over disabled or missing', async () => {

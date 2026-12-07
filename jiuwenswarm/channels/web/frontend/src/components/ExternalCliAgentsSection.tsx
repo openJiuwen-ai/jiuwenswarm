@@ -1246,10 +1246,15 @@ export function ExternalCliAgentsSection({
         const builtinComplete = Boolean(
           result?.reference_version?.trim() && result?.path && result?.path === result?.builtin_path,
         );
+        // 但用户刻意配置的本地路径（禁用时保留在 cli_path 里）不算未安装：
+        // 本地 CLI 可用，禁用后显示"已关闭"而不是引导重装内置包——探测结果
+        // 的 path 是本地地址、与托管路径不等，不能证明内置缺失（#6753 检视）。
+        const configuredLocalPath = Boolean((draftValues[cliPathKey] ?? '').trim());
         // 未启用而内置不完整时，即便启用尝试的 PATH 兜底探测命中了外部 codex，
         // 也按"未安装"呈现（状态行 + 一键安装提示框）引导安装，而不是"已关闭"——
         // 已关闭是已安装态（#6753）。
-        const showNotInstalled = !installed || (!enabled && !builtinComplete);
+        const showNotInstalled = !installed
+          || (!enabled && !builtinComplete && !configuredLocalPath);
         const installStatus = installStatuses?.[cliAgent];
         // This agent's own dependency install is running: only its card goes
         // busy, other agents' cards stay fully usable (installs are per-agent).

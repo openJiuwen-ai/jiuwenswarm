@@ -1135,6 +1135,7 @@ _GATEWAY_OWNED_CONFIG_PATHS = (
     ("models", "login_model_settings"),
     ("modes", "team", "jiuwen_team", "swarmflow_budget"),
     ("modes", "team", "jiuwen_team", "external_cli_path_histories"),
+    ("modes", "team", "jiuwen_team", "external_cli_disabled_modes"),
 )
 
 
