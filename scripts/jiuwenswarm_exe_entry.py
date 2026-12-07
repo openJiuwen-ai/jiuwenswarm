@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import ctypes
+import logging
 import subprocess
 import traceback
 from pathlib import Path
@@ -822,10 +823,12 @@ def _dispatch() -> int | None:
         # 其他有参数的情况：未识别的重入形态。退出码保持 0 兼容旧行为，但必须在
         # stderr 留痕——静默空转比报错难排查得多（bash 工具冻结态假成功即被
         # 本分支吞掉：空输出、退出码 0、命令未执行）。冻结入口早于日志装配，
-        # 留痕直写 stderr（G.LOG.02：不用 print，也不能依赖 logging handler）。
+        # logging.error 经 lastResort handler 落 stderr 且为纯消息文本
+        # （实测与原 print 字节一致），父进程 PIPE 仍可捕获（G.LOG.02）。
         try:
-            sys.stderr.write(f"[entry] unhandled frozen re-invocation: {sys.argv[1:]!r}\n")
-            sys.stderr.flush()
+            logging.getLogger(__name__).error(
+                "[entry] unhandled frozen re-invocation: %r", sys.argv[1:]
+            )
         except Exception:
             pass
         return 0
