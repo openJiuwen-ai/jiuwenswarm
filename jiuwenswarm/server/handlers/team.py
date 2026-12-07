@@ -1105,6 +1105,12 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                         payload={"error": "team not found", "code": "NOT_FOUND"},
                         metadata=request.metadata,
                     )
+                elif has_sessions_outside_scope:
+                    raise TeamBindingStoreError(
+                        "Team still has sessions with different or unverified ownership. "
+                        "No caller-owned sessions can be deleted.",
+                        code="CONFLICT",
+                    )
                 else:
                     try:
                         memory_result = await delete_shared_team_memory_dir(
@@ -1141,7 +1147,6 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                             entity_store=entity_store,
                             team_name=team_name,
                             deleted_session_ids=[],
-                            preserve_catalog=bool(protected_runtimes),
                         )
                         resp = AgentResponse(
                             request_id=request.request_id,

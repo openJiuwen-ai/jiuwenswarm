@@ -472,7 +472,7 @@ def test_seed_never_waits_on_the_extraction_lock(agent_home, tmp_path, monkeypat
     ("caller", "runtime_a", "runtime_b", "deleted_sessions"),
     [
         ("bob", "runtime_a", "runtime_b", ["session_b"]),
-        ("carol", "runtime_a", "runtime_b", []),
+        ("carol", "runtime_a", "runtime_b", None),
         (None, "runtime_a", "runtime_b", None),
         ("bob", "legacy_runtime", "legacy_runtime", None),
         ("bob", "runtime_a", "team_a", None),
@@ -557,6 +557,70 @@ async def test_team_delete_isolates_sessions_and_shared_catalog(
     assert (sessions_root / "session_a" / "history.txt").read_text(encoding="utf-8") == "alice"
     assert (sessions_root / "session_b").exists() is (not deleted_sessions)
     assert (sessions_root / "session_legacy" / "history.txt").is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_session_exists", [True, False])
+async def test_team_delete_keeps_memory_when_session_ownership_cannot_be_verified(
+    agent_home, tmp_path, monkeypatch, legacy_session_exists,
+):
+    from jiuwenswarm.server.handlers import team as team_handlers
+    from jiuwenswarm.server.runtime.team_binding_store import TeamBindingStore
+    from jiuwenswarm.server.runtime.team_entity_store import TeamEntityStore
+
+    sessions_root = _sessions_root(tmp_path)
+    binding_store = TeamBindingStore(tmp_path / "bindings.json")
+    binding_store.create(team_name="team_a", template_id="preset")
+    binding_store.bind_session(team_name="team_a", session_id="session_legacy")
+    entity_store = TeamEntityStore(agent_home / ".agent_teams")
+    entity_file = entity_store.entity_path("team_a")
+    entity_file.parent.mkdir(parents=True)
+    entity_file.write_text("shared catalog", encoding="utf-8")
+    legacy_dir = sessions_root / "session_legacy"
+    if legacy_session_exists:
+        legacy_dir.mkdir()
+        (legacy_dir / "metadata.json").write_text(json.dumps({
+            "mode": "team", "team_name": "team_a", "user_id": "",
+        }), encoding="utf-8")
+        (legacy_dir / "history.txt").write_text("legacy history", encoding="utf-8")
+    tenant_token = scope._tenant_token(sessions_root)
+    user_token = scope._user_token("owner")
+    memory_dir = scope.shared_team_memory_dir("team_a", tenant_token, user_token)
+    assert memory_dir is not None
+    memory_dir.mkdir(parents=True)
+    memory_file = memory_dir / scope.TEAM_MEMORY_FILENAME
+    memory_file.write_text("shared memory", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store", lambda: binding_store,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store", lambda: entity_store,
+    )
+    monkeypatch.setattr(team_handlers, "_sessions_dir_for_request", lambda _: sessions_root)
+    monkeypatch.setattr(team_handlers, "encode_agent_response_for_wire", lambda response, **_: response)
+    ctx = MagicMock()
+    ctx.request = SimpleNamespace(
+        params={"team_name": "team_a", "mode": "team"},
+        metadata={"user_id": "owner"},
+        request_id="delete-team",
+        channel_id="officeclaw",
+    )
+    ctx.sink.send_wire = AsyncMock()
+
+    await team_handlers.handle_team_delete(ctx)
+
+    ctx.sink.send_wire.assert_awaited_once()
+    response = ctx.sink.send_wire.await_args.args[0]
+    assert response.ok is False
+    assert response.payload["code"] == "CONFLICT"
+    assert "ownership" in response.payload["error"]
+    assert binding_store.get("team_a").session_ids == ("session_legacy",)
+    assert entity_file.read_text(encoding="utf-8") == "shared catalog"
+    assert scope.shared_team_memory_dir("team_a", tenant_token, user_token) == memory_dir
+    assert memory_file.read_text(encoding="utf-8") == "shared memory"
+    if legacy_session_exists:
+        assert (legacy_dir / "history.txt").read_text(encoding="utf-8") == "legacy history"
 
 
 @pytest.mark.asyncio
@@ -1123,6 +1187,7 @@ async def test_with_sessions_delete_checks_memory_before_history(tmp_path):
     ctx.sink.send_wire = AsyncMock()
     ctx.services.ensure_persistent_checkpointer_response = AsyncMock(return_value=None)
     binding_store = MagicMock()
+    binding_store.get.return_value = SimpleNamespace(session_ids=("sess_1",))
     entity_store = MagicMock()
     cleanup = AsyncMock(return_value=scope.MEMORY_DELETE_FAILED)
     stop_runtime = AsyncMock()
@@ -1144,7 +1209,7 @@ async def test_with_sessions_delete_checks_memory_before_history(tmp_path):
         return_value=entity_store,
     ), patch(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
-        return_value={"team_name": "team_a"},
+        return_value={"team_name": "team_a", "user_id": "u1"},
     ), patch(
         "jiuwenswarm.server.runtime.session.session_metadata."
         "resolve_session_runtime_team_name",
@@ -1167,6 +1232,7 @@ async def test_with_sessions_delete_checks_memory_before_history(tmp_path):
 
     assert captured["resp"].ok is False
     assert captured["resp"].payload["reason"] == "TEAM_MEMORY_DELETE_FAILED"
+    ctx.services.ensure_persistent_checkpointer_response.assert_awaited_once_with(request)
     cleanup.assert_awaited_once()
     # The failure-prone step must run before stopping runtimes or deleting
     # conversation history.
