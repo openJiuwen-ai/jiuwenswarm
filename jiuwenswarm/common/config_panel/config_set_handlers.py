@@ -47,6 +47,7 @@ from jiuwenswarm.common.config import (
     DEFAULT_TEAM_MEMBER_MESSAGING_ENABLED,
     DEFAULT_TEAM_TASK_VERIFICATION_ENABLED,
     EXTERNAL_CLI_AGENTS_CONFIG_PATH,
+    EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH,
     SWARMFLOW_BUDGET_CONFIG_PATH,
     SWARMFLOW_ENABLED_CONFIG_PATH,
     SWARMFLOW_WORKTREE_CONFIG_PATH,
@@ -67,6 +68,7 @@ from jiuwenswarm.common.config import (
     update_default_model_provider_in_config,
     update_enable_free_models_in_config,
     update_external_cli_agents_in_config,
+    update_external_cli_disabled_modes_in_config,
     update_external_cli_path_histories_in_config,
     update_kv_cache_affinity_enabled_in_config,
     update_memory_forbidden_description_in_config,
@@ -1321,11 +1323,65 @@ def external_cli_path_histories_from_switches(raw: dict[str, Any], params: dict[
             old_path = str(current.get(cli_path_key, "") or "").strip()
             _, _, new_path = external_cli_agent_effective_state(cli_agent, current, params)
             # Switching to the built-in CLI reports an empty new path; the
-            # replaced custom path must still land in the history.
-            if old_path and old_path != new_path and old_path not in history:
-                history = [*history, old_path]
+            # replaced custom path must still land in the history. An entry
+            # that is already recorded moves to the tail instead of staying
+            # put: the list is chronological (newest last) and the frontend
+            # restore probes the tail first, so re-selecting an old address
+            # must refresh its position or the restart restore picks a stale
+            # entry (#6753).
+            if old_path and old_path != new_path:
+                history = [*[path for path in history if path != old_path], old_path]
         if history:
             merged[cli_agent] = history
+    return merged
+
+
+def external_cli_disabled_modes_from_switches(
+    raw: dict[str, Any],
+    current: dict[str, str],
+    params: dict[str, Any],
+    agents: list[dict[str, Any]],
+) -> dict[str, bool]:
+    """Merge the preserved builtin intent of disabled agents for this save.
+
+    Disabled agents keep no ``external_cli_agents`` entry, so their
+    ``use_builtin`` choice must be recorded when a save disables one and
+    dropped when it comes back; otherwise re-enabling after a reload falls
+    back to the path history's local CLI instead of the built-in CLI (#6753).
+    Only builtin disables are recorded — a custom-path disable is already
+    recoverable through the path history.
+    """
+    persisted: Any = raw
+    for segment in EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH:
+        persisted = persisted.get(segment) if isinstance(persisted, dict) else None
+    merged: dict[str, bool] = {}
+    supported = set(external_cli_agent_kinds())
+    if isinstance(persisted, dict):
+        for name, flag in persisted.items():
+            # flag 归一：手编 yaml 的字符串 "false" 不得按 truthy 当作内置意图
+            # 继承；已卸载/不再支持的 agent 的死键顺手剔除（#6753 检视）。
+            if isinstance(name, str) and name.strip() in supported and parse_config_switch_bool(flag):
+                merged[name.strip()] = True
+    now_enabled = {
+        str(item.get("cli_agent") or "").strip()
+        for item in agents
+        if isinstance(item, dict) and str(item.get("cli_agent") or "").strip()
+    }
+    for name in now_enabled:
+        merged.pop(name, None)
+    for cli_agent in external_cli_agent_kinds():
+        if cli_agent in now_enabled:
+            continue
+        enabled_key = external_cli_agent_key(cli_agent, "enabled")
+        if enabled_key not in params:
+            continue  # Untouched by this save: keep its existing record.
+        if parse_config_switch_bool(params[enabled_key]):
+            continue
+        _, use_builtin_now, _ = external_cli_agent_effective_state(cli_agent, current, params)
+        if use_builtin_now:
+            merged[cli_agent] = True
+        else:
+            merged.pop(cli_agent, None)
     return merged
 
 
@@ -1760,6 +1816,14 @@ def apply_config_payload(
                     )
                     update_external_cli_path_histories_in_config(
                         external_cli_path_histories_from_switches(raw, params)
+                    )
+                    update_external_cli_disabled_modes_in_config(
+                        external_cli_disabled_modes_from_switches(
+                            raw,
+                            flatten_external_cli_agents_for_config_panel(raw),
+                            params,
+                            external_cli_agents,
+                        )
                     )
                     refresh_external_cli_builtin_models(
                         external_cli_agents,
