@@ -1111,13 +1111,17 @@ export function AgentManagementPanel({
     onUseGroupPrompt?.(item.name, prompt);
   };
 
-  const handleInstallGroup = async (id: string) => {
+  const handleInstallGroup = async (id: string, displayName: string) => {
     markBusy(id);
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
       announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
+      // 专家团安装成功反馈：右上角浅绿底成功 toast（与专家安装/创建/删除成功提示同一风格）。
+      // 展示名由调用方（GroupCard/AgentGroupDetailPage）直接传入，不再从 refs 反查；
+      // 安装失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.installSuccess', { name: displayName }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
     } finally {
