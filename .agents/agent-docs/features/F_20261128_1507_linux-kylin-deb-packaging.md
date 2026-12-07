@@ -75,35 +75,16 @@ design_note: 依据仓外内部打包迁移评估落地；该评估含受限环�
 
 **C 块（麒麟 V10 SP1 aarch64 真机验证修复轮，2026-12-05 续写）**——真机全流程跑通
 `build-linux-deb.sh`（exit 0，产出 `jiuwenswarm_<version>_arm64.deb`）过程中修复的确定性问题，
-每项均有实机复现与验证：
+每项均有实机复现与验证。修复细节以各提交 body 为唯一权威来源，此处只留结论与索引：
 
-- **打包链路阻断项**：删除对不存在的 `scripts/write_build_info.py` 的调用（build metadata 由
-  spec 内 `write_build_metadata` 自产）；`npm ci` 后补 electron `install.js` 兜底（新版 electron
-  npm 包不带 postinstall，与 macOS 链路同款）；Linux verifier 清单剔除
-  `verify_computer_use_bundle.py`（CUA 原生驱动无 Linux 实现，冻结态 `cua_config` 对 linux
-  返回 `unsupported_platform`，必失败）；捆绑 Node 装 `@playwright/cli` 时前置 `node-runtime/bin`
-  到 PATH（否则 npm 全局 prefix 跟随构建机 Node）；`dpkg-deb -c | head` 补 `|| true`（SIGPIPE 在
-  pipefail 下把成功构建标成失败）；Key paths grep 修复 `\$INSTALL_DIR` 转义与 DEBIAN/ 分支；
-  vendor 目录命名 aarch64→arm64（对齐 `dpkg --print-architecture` 与 `build-runtimes.sh`
-  归一化）；README 补 `ELECTRON_MIRROR` 说明；`.gitignore` 忽略 Linux vendor 运行时。
-- **主二进制重命名**：Electron `app.isPackaged` 以二进制 basename ≠ "electron" 判定打包态；
-  保持原名则壳跳过 loopback CDP 端口分配、启动即抛 "must be started through launch.cjs"。
-  staged 二进制重命名为 `$BUILD_DISPLAY_NAME`（WorkSwarm），launch.sh / chmod / Key paths 同步。
-- **rea_setup 冻结缺失**：该 Gateway 扩展按路径加载并在 `bind_web_channel` 内懒导入
-  `jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers`；`jiuwenswarm.gateway` 是 PEP 420
-  命名空间包，PyInstaller 不可见 → spec 增 hiddenimport，verifier 清单同步（缺模块构建期即失败）。
-- **Wayland 图标别名**：合成器按 app_id（= package.json name）匹配 `<app_id>.desktop` 取图标；
-  安装 `NoDisplay=true` 别名入口，`ELECTRON_APP_NAME` 单一来源派生，不写 StartupWMClass。
-- **显示缩放**：麒麟把缩放做在 X11 层（会话 Xft.dpi），原生 Wayland ozone 只认合成器输出缩放
-  （麒麟配 1）→ 整界面 1 倍渲染过小。launch.sh 强制 `--ozone-platform=x11`（纯 X11 会话无副作用）。
-- **bash 工具冻结态假成功**（本轮最深的一处）：core 的 POSIX 进程组守护以
-  `[sys.executable, -I, -S, _posix_command.py, ...]` 重入冻结体，而冻结态 sys.executable 是后端
-  二进制、辅助脚本不落盘 → 每条 shell 命令变成"后端自启 + 静默 exit 0"（空输出、无副作用）。
-  同根因还覆盖 exec_cli `[exe, -u, -c, code]`、code_graph 预载、personal_context
-  `[exe, helper.py]` 三类重入。修复：exe 入口剥除无操作解释器开关（`-u/-I/-S` 等）、新增 `-c`
-  模拟分支（先于 .py 扫描判定）、未识别形态 stderr 留痕（退出码保持 0 兼容）；spec 将
-  `_posix_command.py` 与 personal_context 两个 helper 按包内相对路径落盘（runpy 分支要求文件
-  真实存在，`with_name` 相邻引用可命中）。
+| 修复 | 一句话结论 | 提交 |
+|---|---|---|
+| 打包链路阻断项 | 幻影脚本调用、electron postinstall 兜底、verifier 剔 CUA、npm 全局 prefix 前置 PATH、SIGPIPE 假失败、Key paths 转义、vendor arm64 命名等九项 | c81c841db |
+| 主二进制重命名 | `app.isPackaged` 以 basename ≠ "electron" 判定打包态，保持原名壳拒绝启动；staged 重命名 WorkSwarm | e0b3cc8b3 |
+| rea_setup 冻结缺失 | PEP 420 命名空间包懒导入对 PyInstaller 不可见 → hiddenimport + verifier 构建期校验 | 85eb578b8 |
+| Wayland 图标别名 | 合成器按 app_id 匹配 `<app_id>.desktop` 取图标 → NoDisplay 别名入口 | 2b68ab1de |
+| 显示缩放 | 麒麟缩放做在 X11 层（Xft.dpi），原生 Wayland ozone 按 1 倍渲染过小 → 强制 `--ozone-platform=x11` | 3a5319465 |
+| bash 工具冻结态假成功 | 守护以 sys.executable 重入冻结体、helper 不落盘 → 每条命令静默 exit 0；同根因覆盖守护 / exec_cli `-c` / code_graph / personal_context 四类重入 → 剥无操作开关 + `-c` 模拟 + 未识别形态 stderr 留痕 + spec 落盘 helper | 9781202dc、70ca80ceb |
 
 **C 块与上游 !11561 的撞车裁决**（合并 `upstream/develop` 488 提交时）：上游 `383600e82`
 用早期分发 `_dispatch_core_posix_command()`（严格校验 `-I -S` 与 `_MEIPASS` 路径，失败写启动
@@ -116,10 +97,35 @@ design_note: 依据仓外内部打包迁移评估落地；该评估含受限环�
 - `_run_inline_code` 的 SystemExit 改为原样上抛（不再显式捕获）：与真实 `python -c` 退出语义
   一致（int 保值、None 为 0、str 打印后为 1），同时满足上游入口契约（exe_entry 不得引用
   SystemExit 名，`test_exe_startup_error_reporting` 钉住 import 期安全）。
-- `JW_START_NEW_SESSION=0` 从无条件改为**仅麒麟生效**（launch.sh 检测 `/etc/kylin-release`
-  或 os-release 含 kylin）：合并后守护在冻结态已可用，关闭理由变为"每条 shell 命令多一次
-  后端 bootloader 冷启动，麒麟 ARM 上开销不可接受"；非麒麟 Linux 保留守护的进程组整树杀语义。
-  契约测试钉住条件式形态，禁止退回无条件 export。
+- `JW_START_NEW_SESSION=0` 从无条件改为仅麒麟生效（1d8375560）：合并后守护在冻结态已可用，
+  关闭理由从"命令假成功"变为"每条 shell 命令多一次后端 bootloader 冷启动，麒麟 ARM 上开销
+  不可接受"。**该性能判断后被 D 块真机实测证伪，条件式已整体删除**（见下）。
+
+**D 块（合并后真机复验与守护语义回归，2026-12-07 续写）**——上游合并带进的两个冻结缺口在
+beta8 真机构建中暴露并修复（e21d71a3c）：cffi `_shimmed_dist_utils`（8 处函数级
+`from distutils` 懒导入）撞上上游 distutils 排除令 PyInstaller 分析必崩 → 排除出图（仅
+编译期路径引用，冻结态为死代码）；speech extension（上游 video-duplex 重构新增）按路径加载
+懒导入 `speech_handlers` → hiddenimport，且契约测试升级为**自动扫描全部 extension.py 的
+gateway 引用并强制入 spec**（带退化守卫），以后上游新增 handler 先在测试报错而不是烧一轮
+构建。修复后 beta8 在麒麟 V10 SP1 aarch64 双击安装验收通过，bash 工具正常。
+
+真机只读探针（beta8 装机）同时推翻了麒麟条件式的保留依据：
+
+- **检测事实**：`/etc/kylin-release` 在桌面版 V10 SP1（2503）上**不存在**，条件式全靠
+  os-release 含 kylin 命中兜底；`uname -r`（5.10.97-34-9000c）无 `.ky10.`，第三标记加固
+  方案不成立。后端进程 `/proc/<pid>/environ` 确认 `JW_START_NEW_SESSION=0` 在位，即该轮
+  验收走的是直执路径。
+- **开销实测**：守护形态 `[exe, -I, -S, _posix_command.py, ...]` 在装机冻结二进制上端到端
+  探针通过（exit 0，0.16~0.2s/次，页缓存热；`-c` 代理同量级）。onedir 无解压、入口早期
+  分发不引导整个 app，首跑冷缓存估 ≤1s——"麒麟 ARM 开销不可接受"被证伪。
+- **决策**：删除 kylin 条件式（e11d7f462），守护在全部 Linux 恢复默认开启，换回取消/超时
+  进程组整树杀语义；契约测试转负向钉桩（launch.sh 可执行行不得再出现该开关或 kylin 检测，
+  重新引入须先实测开销并评估整树杀损失）。JW 语义演变全程：坏了关掉（9781202dc 无条件）→
+  上游修好分发、理由转性能取舍（1d8375560 仅麒麟）→ 实测证伪性能顾虑 → 删除回归守护
+  （e11d7f462）。
+- **上游观察（本仓不动作）**：core `_posix_command.py` 用 `os.execv`，不查 PATH，
+  `wrap_posix_command` 若传裸命令名会失败；真实 bash 工具走 `/bin/sh -c` 绝对路径无实际
+  风险，该语义契约在 core 侧，本仓钉不了，仅记录。
 
 ## 与设计评估的偏差（关键）
 
@@ -146,45 +152,54 @@ design_note: 依据仓外内部打包迁移评估落地；该评估含受限环�
 
 ## 已知遗留（本次未做）
 
-1. **合并后未真机复验**：原「未冒烟」遗留已由 C 块真机验证关闭（2026-12-05，麒麟 V10 SP1
-   aarch64 构建 exit 0 + 双击安装验收）。但合并 `upstream/develop`（488 提交，含
-   `pyproject.toml`/`uv.lock` 更新）与其后两个修复提交之后，**尚未在麒麟真机重新构建复验**；
-   构建机须先 `uv sync` 再跑全链路。
-2. **麒麟关闭守护的进程树杀语义**：`JW_START_NEW_SESSION=0`（仅麒麟）后走标准 subprocess，
-   取消/超时只杀直接子进程，`/bin/sh -c` 的孙进程树可能残留孤儿。上游早期分发已让守护在
-   冻结态可用，若麒麟实测冷启动开销可接受，可移除该开关换回整树杀。
-3. **麒麟检测标记待真机复核**：launch.sh 用 `/etc/kylin-release` 存在或 os-release 含 kylin
-   判定；需在目标机确认标记实际在位（`uname -r` 的 `.ky10.` 可作第三标记加固）。
-4. **`-u` 无缓冲语义未完全兑现**：Linux 下 stdout 被 PIPE 捕获时为块缓冲，`-c` 代码流式输出
+原遗留 1（合并后真机复验）、2（麒麟关闭守护的进程树杀语义）、3（麒麟检测标记复核）已由
+D 块关闭（beta8 复验通过；条件式删除，守护回归；标记实测事实已记录）。当前遗留：
+
+1. **守护模式应用级验收未做**：e11d7f462 只改 launch.sh 模板，验收计划在麒麟机原地补丁
+   `/opt/jiuwenswarm/launch.sh`（删条件式三行）+ 重启应用完成：bash 工具真输出/真副作用、
+   带子进程的命令中途取消无孤儿残留、code 工具（exec_cli）正常。以最终脚本完整构建的
+   装机产物未复验（模板 diff 仅数行，契约测试 + `bash -n` 保证产物等价）。
+2. **`-u` 无缓冲语义未完全兑现**：Linux 下 stdout 被 PIPE 捕获时为块缓冲，`-c` 代码流式输出
    按块到达，超时被 kill 时尾部输出会丢（正常退出无损）。可在剥开关时记录 `-u` 并
    `reconfigure(line_buffering=True)`。
-5. **TUI 原生二进制与 office-addin 未捆绑**：macOS 链路会用 bun 构建 `jiuwenswarm-tui` 并
+3. **TUI 原生二进制与 office-addin 未捆绑**：macOS 链路会用 bun 构建 `jiuwenswarm-tui` 并
    打进 .app；deb 链路本次未做（与原麒麟链路一致）。若社区需要 TUI 通道或 Office 加载项，
    需另补 linux 构建步。
-6. **Python 运行时自包含的脆弱点**：路线 A 依赖构建机 `/usr/local/lib/python3.13` 与
+4. **Python 运行时自包含的脆弱点**：路线 A 依赖构建机 `/usr/local/lib/python3.13` 与
    `libpython3.13.so.1.0` 在位；缺失时脚本仅 WARN，产物在目标机可能静默退回系统 Python。
    路线 B（预建 venv 直拷）为兜底。vendor 准备见 `scripts/linux/README.md`。
+5. **extension 扫描契约测试的覆盖面**：`test_spec_bundles_path_loaded_gateway_handlers`
+   只扫 `*/extension.py` 入口（与 loader `ENTRY_FILENAME` 约定一致）；若未来某 extension
+   从子模块懒导入 gateway 会漏扫（当前全仓无此形态）。
 
 ## 验证
 
 - `node --check jiuwenswarm/channels/desktop/electron/main.cjs`：通过。
 - `bash -n scripts/build-linux-deb.sh`：语法通过；脚本已 `chmod +x`（含 `install-python313.sh`）。
-- `tests/unit_tests/test_desktop_electron_contract.py`：初版 47 passed；C 块后 **48 passed**，
-  含新增 `test_electron_linux_branch_carries_verified_shell_behaviors`、
-  `test_linux_deb_packaging_invariants`（ozone/图标别名/麒麟条件式守护开关钉桩）、
+- `tests/unit_tests/test_desktop_electron_contract.py`：初版 47 passed；C 块后 48 passed；
+  D 块后 **50 passed**，新增 `test_electron_linux_branch_carries_verified_shell_behaviors`、
+  `test_linux_deb_packaging_invariants`（ozone/图标别名/守护开关钉桩，e11d7f462 后转
+  负向：launch.sh 可执行行不得出现 `JW_START_NEW_SESSION` 或 kylin 检测）、
   `test_linux_frozen_entry_binds_bundled_node_runtime`、
-  `test_frozen_entry_emulates_python_reinvocation`（重入形态覆盖与分发顺序钉桩），
-  并把 `build-linux-deb.sh` 纳入「运行时绑定单一来源」共享模块测试。
+  `test_frozen_entry_emulates_python_reinvocation`（重入形态覆盖与分发顺序钉桩）、
+  `test_spec_excludes_cffi_distutils_shim`、
+  `test_spec_bundles_path_loaded_gateway_handlers`（自动扫描全部 extension.py 的 gateway
+  引用强制入 spec，带退化守卫），并把 `build-linux-deb.sh` 纳入「运行时绑定单一来源」
+  共享模块测试。
 - 合并上游后：`test_desktop_electron_contract.py` + 上游
   `test_frozen_core_posix_command.py` + `test_exe_startup_error_reporting.py`
-  共 **66 passed**；`node --check main.cjs`、`py_compile` 冻结入口与 spec 均通过。
+  共 **68 passed**；`node --check main.cjs`、`bash -n build-linux-deb.sh`、`py_compile`
+  冻结入口与 spec 均通过。
 - **真机验证**（2026-12-05，麒麟 V10 SP1 aarch64）：`build-linux-deb.sh` 全链路 exit 0，
   产出 `jiuwenswarm_0.2.9.beta5_arm64.deb`；`dpkg-deb -I/-c` 核对元数据、root/root 属主与
   关键路径；目标机双击安装、图标/菜单启动、登录进前端验收通过；C 块各修复项均实机复现后修复。
+- **合并后真机复验**（2026-12-07，同机）：beta8（含 e21d71a3c 两个冻结缺口修复）构建、
+  双击安装、启动验收通过，bash 工具正常（当时 JW 开关生效、走直执路径）；守护形态探针在
+  装机冻结体端到端通过（exit 0，0.16~0.2s/次），据此删除麒麟条件式（e11d7f462，见 D 块）。
 - `jiuwenswarm_exe_entry.py` AST 解析通过（linux 分支不破坏冻结入口）。
 - 红线自检：对全部新增/改动文件跑客户定制串 `grep -riE`（覆盖客户品牌名、客户专属安装/数据
   目录、业务包族、定制登录态与安全护栏项、旧包清理与定制卸载 GUI 等敏感 token），**零命中**。
   本文档亦不复现这些 token，避免自身成为命中源。
 - postinst 的 `[ -z "$uid" ] || [ "$uid" = "0" ] && return 0` 在 `set -e` 下的 AND-OR 行为
   已用 sh/dash/bash 实测：合法 uid 继续、空/0 提前 return、整脚本 exit=0，不触发中途退出。
-- **未做**（见遗留 1）：合并 `upstream/develop` 与两个修复提交之后的麒麟真机重新构建复验。
+- **未做**（见遗留 1）：守护回归（e11d7f462）后的应用级验收与以最终脚本的完整构建复验。
