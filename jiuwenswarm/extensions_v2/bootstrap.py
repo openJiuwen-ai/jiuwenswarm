@@ -16,6 +16,7 @@ from jiuwenswarm.extensions_v2.event_types.session_end import register_session_e
 from jiuwenswarm.extensions_v2.event_types.session_history import register_session_history_events
 from jiuwenswarm.extensions_v2.event_types.session_start import register_session_start_event
 from jiuwenswarm.extensions_v2.event_types.session_queries import register_session_query_events
+from jiuwenswarm.extensions_v2.event_types.session_state import register_session_state_event
 from jiuwenswarm.extensions_v2.event_types.session_receive import register_session_receive_event
 from jiuwenswarm.extensions_v2.event_types.session_compact import register_session_compact_event
 from jiuwenswarm.extensions_v2.event_types.session_authorize import register_session_authorize_event
@@ -27,13 +28,16 @@ from jiuwenswarm.extensions_v2.handler_ops.session_ops import SessionFileService
 
 if TYPE_CHECKING:
     from openjiuwen.core.events import ExtensionEventBus
+    from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 
     from jiuwenswarm.extensions_v2.webui.runtime import WebUIRuntime
 
 logger = logging.getLogger(__name__)
 
 
-def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
+def register_event_types(
+    bus: ExtensionEventBus, webui: WebUIRuntime, *, state_reader: SessionStateReader | None = None,
+) -> None:
     """Register event types and their CORE handlers."""
 
     webui.register_event_types(bus)
@@ -46,6 +50,7 @@ def register_event_types(bus: ExtensionEventBus, webui: WebUIRuntime) -> None:
     register_session_attach_event(bus)
     register_session_detach_event(bus)
     register_session_query_events(bus)
+    register_session_state_event(bus, reader=state_reader)
     register_session_send_event(bus)
     register_session_receive_event(bus)
     register_session_compact_event(bus)

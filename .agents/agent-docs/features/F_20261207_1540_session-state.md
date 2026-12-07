@@ -1,0 +1,224 @@
+---
+id: F_20261207_1540_session-state
+title: session.state / ops.session.state 会话运行状态只读查询
+type: F
+author: 刘瑜
+author_email: liuyu524@huawei.com
+modules:
+  - jiuwenswarm/extensions_v2
+  - jiuwenswarm/server/runtime/session
+files:
+  - jiuwenswarm/extensions_v2/event_types/session_state.py
+  - jiuwenswarm/extensions_v2/event_handlers/session_state.py
+  - jiuwenswarm/extensions_v2/handler_ops/session_ops.py
+  - jiuwenswarm/extensions_v2/query_dispatch.py
+  - jiuwenswarm/extensions_v2/assembly.py
+  - jiuwenswarm/server/runtime/session/query_state.py
+  - examples/extensions_v2/session_state/extension.py
+  - tests/unit_tests/extensions_v2/test_session_state.py
+designs: []
+design_note: 用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。
+---
+
+# session.state / ops.session.state 特性说明
+
+| 项 | 值 |
+| --- | --- |
+| 创建日期 | 2026-12-07 |
+| 实施范围 | AgentServer 会话运行状态查询；不包含会话标签 |
+| 主责规约 | [S_22_session-state](../specs/jiuwenswarm/extensions_v2/S_22_session-state.md) |
+| 公共查询链 | [S_08](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md) |
+| 对比基线 | 官方 develop `6ce732dfc5602b206b5dc237281e7acb7e8859ba` |
+
+## 1. 范围、状态与依据
+
+新增无参异步方法 `ops.session.state()` 及同名查询事件 `session.state`，读取当前 Handler 绑定会话在当前宿主中的运行快照。用户可以从已有业务事件的 Handler 调用，不必修改 Adapter 或自行收集 SessionContext。查询不会开始一次模型执行，也不会为查询装载 Agent、创建会话目录或补写 metadata。
+
+方案来自用户确认的《会话状态查询方案.html》。沿用现有七项查询的 Ops → EventBus → USER → BUILTIN → CORE 机制；Core、Gateway、协议及依赖版本均不修改。`session.state` 是本项目新增契约，字段采用本仓已有 Runtime 枚举，不宣称是 Claude Mods 原封不动的同名 API。它是主动查询，不是状态变化通知。
+
+## 2. 能力说明与状态口径
+
+状态事实源是已有 `AgentRuntime.get_session_snapshot(session_id)` → `RuntimeSessionCoordinator.snapshot_session(session_id)`。平台服务把不可变快照投影为公开字典，不维护第二份状态机。当前宿主可以保留 `closed` 快照，因此 `loaded=true` 表示快照存在，不表示 Agent 一定正在工作。
+
+| 查询情况 | Ops 返回 | 含义与消费方式 |
+| --- | --- | --- |
+| 会话存在、当前宿主有快照 | 完整状态对象 | 查看 state；要判断排队、执行或等待输入，继续查看 executions |
+| 会话存在、当前宿主没有快照 | loaded=false 的对象 | generation/state 为 None，executions 为 []；不能据此判断其他 Worker 的运行状态 |
+| 会话不存在，或已被生命周期标记为删除/归档 | None | 当前租户活动会话不可读；不要显示为 ready |
+| Runtime 服务缺失或读取失败 | 异常 | 不用 loaded=false 或 None 掩盖基础设施错误 |
+
+Session 的四种状态：`ready` 为当前没有活跃执行；`active` 为有排队、执行或等待中的工作；`quiescing` 为正在收束该代次、停止接受新工作；`closed` 为该代次已关闭。`ready` 也可能带保留的已完成 execution，并不要求 executions 为空。
+
+Execution 状态沿用平台的 `queued`、`running`、`waiting_for_control`、`waiting_for_input`、`succeeded`、`failed`、`cancelled`。`waiting_for_control` 表示等待审批、问题回答等控制输入；`waiting_for_input` 表示保留的持久执行等待下一轮输入。后二者与整个 Session 是否 active 是不同层次。
+
+## 3. 事件契约
+
+### 3.1 触发点与完整调用链
+
+```text
+Worker 启动装配
+  → assembly 注入 SessionStateReader；读取既有 server._runtime，绝不调用可能创建 Runtime 的入口
+  → 注册 session.state 的输入/输出校验、匹配函数及 session_state_core
+  → ops.build：CORE 创建 Builder，BUILTIN 登记 session.state 方法代理
+  → 后续每个 Handler 的 Ops 由 Core Builder.build 绑定当前 SessionContext 和包身份
+
+用户在会话 A 输入 /session_state（示例包已安装）
+  → 原有斜杠命令业务入口确认 A，构造并传入可信 SessionContext(A)
+  → dispatch_server_run_command → bus.trigger(server.run_command, context_A)
+  → 示例包 on_command 收到本次 Ops，await ops.session.state()
+  → Builder 登记的方法代理把当前 Ops 交给 session_query_method
+  → dispatch_session_query：读取 ops.session_context，检查空参数、调用域与重入
+  → await bus.trigger(Event("session.state", {}), context_A)
+  → USER on_query：可以记录、拒绝或修改返回视图；默认 await next_handler(event)
+  → 共享 BUILTIN：计时、继续 next，返回独立数据副本
+  → CORE session_state_core：取得绑定上下文，await reader.read(context_A)
+  → 已有 AgentRuntime.get_session_snapshot(A) → coordinator.snapshot_session(A)
+  → 在线程中只读确认当前租户的会话目录、生命周期和 metadata 身份
+  → 校验快照 session_id/代次/channel，投影公开字段，返回 {"value": 状态或 None}
+  → 逐层返回 BUILTIN / USER
+  → 查询代理校验最终结构和目标会话，解包 value，返回独立字典或 None
+  → 外层 on_command 把 JSON 放入 ServerRunCommandResult.text，原命令链返回
+```
+
+只有显式调用 Ops 才开始查询链。外层也可以是 `session.attach`、`context.usage.updated` 或其他已提供有效会话上下文的事件。这里的示例不需要 UI 渲染。普通函数可以接收 Handler 传入的 Ops，再 await 查询；普通函数没有 Ops 时，EventBus 不会替它猜测目标会话。
+
+### 3.2 输入字段：填写什么、谁提供
+
+```python
+state = await ops.session.state()             # 插件调用：没有参数
+Event("session.state", {})                    # 代理生成：输入为空 Mapping
+await bus.trigger(event, trusted_context)     # 平台已有业务入口提供上下文
+```
+
+| 字段 / 位置 | 类型 / 默认值 | 准确含义与作用 | 应该填写什么 / 示例 | 用户能否修改 |
+| --- | --- | --- | --- | --- |
+| Ops 方法参数 | 无 | 查询本次 Handler 已绑定的会话 | 直接 state()；不填写 session_id、channel、state 或 generation | 不接受额外参数 |
+| event.event_input | 空 Mapping；必有 | 同名查询事件的公开输入 | {}；不能在这里传另一个会话或目标状态 | 只能保持空映射 |
+| ops.session_context | Core 只读属性 | 当前 Handler 的会话身份入口；不是一个 await 方法，不负责收集上下文 | 平台提供，插件直接使用本次 Ops | 不可重新绑定 |
+| context.session_id | str；必须有效 | 平台确认的当前会话 ID，CORE 用它查快照和活动目录 | 例如 session-a；由已有命令/业务入口传入 | 不作为插件参数 |
+| context.metadata.channel_id / user_id | 平台可选的身份资料 | 存在且 metadata 也有对应值时，校验与落盘身份一致 | 例如 web / alice；不可把用户 payload 当成可信身份 | 不可改写可信绑定 |
+| 当前 TenantContext | 平台请求作用域 | 决定已有路径解析器读取哪个租户的活动会话目录；随 to_thread 传递 | 宿主在业务边界绑定，插件不填写 | 不由查询参数选择 |
+
+session_id 缺失或非法会失败，不会降级查询“默认会话”。有会话 ID 不代表请求已获访问授权；本入口依赖平台在业务边界确认并绑定真实目标，保留现有租户路径与归属校验。
+
+### 3.3 输出字段：代表什么、如何消费
+
+事件成功分支只含 `value`，拒绝分支只含 `deny`；二者不能并存。Ops 自动解包 value，调用者直接读取 `state["loaded"]`，不要再读取 `state["value"]`。
+
+| 输出字段 | 类型 / 必填性 | 准确含义与作用 | 内容与消费示例 |
+| --- | --- | --- | --- |
+| value | Event 层；对象或 null | 查询事件统一封装，Ops 返回里面的对象或 None | {"value": {...}}；查询不到为 {"value": null} |
+| value.session_id | str；对象内必有 | 实际查询的绑定会话 ID，最终代理校验不能改成另一个目标 | session-a；不是 execution_id |
+| value.loaded | bool；必有 | 当前宿主是否持有该会话 Runtime 快照 | true 才有 generation/state；false 不表示其他 Worker 也未加载 |
+| value.generation | int>=1 或 null；必有 | 当前 Runtime 中会话实例的代次 | 关闭再登记可能由 1 到 2；不是持久版本或跨 Worker 全局编号 |
+| value.state | 四种 Session 枚举之一或 null；必有 | 该代次整体运行生命周期状态 | active；未加载时必须 null |
+| value.executions | 数组；必有 | 当前快照仍保留的执行记录，只返回公开身份与状态 | [] 为无记录；既可有活跃任务，也可有保留的终态记录，不是全量历史 |
+| value.executions[].execution_id | 非空 str；每项必有且不重复 | 一次执行的稳定标识，用于区分同会话的多个执行 | execution-1；不是 session_id，也不暴露 request_id |
+| value.executions[].state | 七种 Execution 枚举之一；每项必有 | 这一条执行当前状态 | waiting_for_input；可用于展示“等待输入” |
+| deny | Event 拒绝分支；非空 str，去空白后 1～512 字符 | USER 明确限制本次查询的原因，Ops 转为 SessionQueryDenied | STATE_DISABLED；不返回虚假的空闲对象 |
+
+Ops 返回示例：
+
+```json
+{
+  "session_id": "session-a",
+  "loaded": true,
+  "generation": 2,
+  "state": "active",
+  "executions": [
+    {"execution_id": "execution-1", "state": "waiting_for_input"}
+  ]
+}
+```
+
+已有但未加载的完整对象：
+
+```json
+{"session_id":"session-a","loaded":false,"generation":null,"state":null,"executions":[]}
+```
+
+不存在的会话：Ops 返回 Python `None`，序列化为 JSON `null`。不返回 Agent、Task、工具、异常堆栈、请求正文、用户资料或完整 metadata。所有结果是调用时视图；读取 Runtime 后检查磁盘身份，不承诺跨内存和磁盘的事务快照，后续状态可以立即变化。
+
+### 3.4 USER / BUILTIN / CORE 分工与订阅
+
+| 层 | 默认职责 | 扩展可以做什么 |
+| --- | --- | --- |
+| USER | 平台不自动添加用户策略，安装包订阅后执行 | next 前记录查询、返回 deny；next 后检查或返回合法视图。修改只影响返回数据，不能控制实际会话 |
+| BUILTIN | 复用共享查询观察器，计时并继续 next，返回独立副本 | 本特性不增加另一套策略或状态缓存 |
+| CORE | 校验可信绑定、调用注入的 reader、包装 value | 使用现有 Runtime 查询事实；不启动 Agent、不持久化状态、不主动推送 |
+
+```python
+def register(self, registrar):
+    registrar.register_event_handler("session.state", self.on_state, {}, "user")
+
+async def on_state(self, event, ops, next_handler):
+    # 在同名查询 Handler 内取默认值用 next，不能再次调用 ops.session.state()。
+    result = await next_handler(event)
+    return result
+```
+
+## 4. 方法契约
+
+### 4.1 ops.session.state()
+
+```python
+async def read_current_state(ops):
+    view = await ops.session.state()
+    if view is None:
+        return {"exists": False}
+    return {"loaded": view["loaded"], "state": view["state"]}
+```
+
+`read_current_state` 是普通辅助函数，不是新 Ops。由已有业务 Handler 把本次 Ops 传进来即可。Builder 在启动时登记能力目录，Core 在实际调用每个 Handler 前用包身份和本次 SessionContext 创建 Ops；没有在 Ops 里缓存一份全局会话状态。
+
+### 4.2 错误与可改写边界
+
+| 错误 | 触发条件 | 调用者如何处理 |
+| --- | --- | --- |
+| RuntimeError | 当前 Handler 没有绑定 SessionContext | 改用平台支持且提供会话的入口，不自己猜 ID |
+| TypeError | 给 state 传额外参数，或事件输入不是空映射 | 删除参数；查询目标来自绑定上下文 |
+| SessionHistoryError | 绑定的会话 ID 非法 | 平台修复入口身份，不触碰目标目录 |
+| STATE_UNAVAILABLE | 宿主没有注入 reader 或现有 Runtime 不可用 | 视为服务不可用，不视为会话未加载 |
+| STATE_ACCESS_DENIED | 路径越界，或可信上下文归属与 metadata 不一致 | 保持现有访问边界；不重试为其他会话 |
+| STATE_BINDING_MISMATCH | metadata/Runtime/execution 的会话或代次不一致 | 平台绑定或快照异常，不消费混合结果 |
+| STATE_READ_FAILED | metadata 损坏/读取失败，或快照结构不合法 | 保留失败，错误不包含内部路径和堆栈 |
+| DENIED | USER 返回合法 deny | 捕获 SessionQueryDenied，按 reason 处理 |
+| INVALID_QUERY_RESULT | 最终返回结构不合法，或 USER 试图换 session_id | 丢弃结果；不让其他会话视图冒充当前目标 |
+| QUERY_REENTRANT / QUERY_DEPTH_EXCEEDED | 活跃查询中重入同一会话同一查询，或超过共享深度 16 | 使用 next 取得默认值，避免 Ops 循环调用 |
+
+带 code 的错误沿用 SessionQueryError。取消继续传播，不返回成功空值。USER 普通抛错/无效输出遵循既有 Core 隔离规则，可能回落默认 CORE；明确拒绝必须返回合法 deny，不能依靠抛错阻止查询。
+
+## 5. 接入与兼容方案
+
+实现入口：`handler_ops/session_ops.py` 登记代理；`event_types/session_state.py` 定义并注册契约；`event_handlers/session_state.py` 包装默认读取；业务读取位于 `server/runtime/session/query_state.py`，不把 Runtime 业务放入 event_types。
+
+assembly 注入 reader，其闭包每次读取宿主已有 `_runtime.get_session_snapshot`。该只读接口和 Snapshot 类型在 develop 已存在；不引入未合入 Core 符号，不修改 EventBus 公共接口或依赖 pin。平台必须在拥有 Runtime 的同一事件循环调用；磁盘身份读取放入 `asyncio.to_thread`，避免阻塞 Runtime 循环并保留现有 TenantContext。
+
+目录确认复用原 `resolve_session_dir(create=False)` 和生命周期可见性，读取 metadata 原文，不调用会触发历史推断/补写的迁移入口。历史目录存在但没有 metadata 时可识别为已有会话，不强制迁移。没有 cwd、model 或用量快照也可以查询。新增能力不改变原七项查询、跨会话发送、生命周期事件或会话列表接口。
+
+可安装示例源码位于 `examples/extensions_v2/session_state/`；四个文件放在 ZIP 根目录，通过现有 `extensions.v2.install` 安装。安装后向目标会话发送 `/session_state`，`server.run_command` 的 USER Handler 显式调用 Ops，返回 JSON。示例不自动安装，不修改 UI。
+
+## 6. 验收与未决问题
+
+2026-12-07：Windows / Python 3.11，使用当前 develop 声明的 Core `15aacd524a42f900a2836484e63cbec7f7fb6d72`、Gateway `1055ba2991c6aa5be523735e6c5a6f2630456bc6`、Protocol `15146004031aa4b8328b944491d6c3b8473bcfea`、Runtime foundation `70548ece15a0080da705237ae5900883678f1940` 源码。没有更新依赖声明。
+
+实际验收使用真实 Registry、包安装/卸载、共享 Builder、EventBus、AgentRuntime 和 RuntimeSessionCoordinator；执行工作为可控异步函数，传输宿主为测试替身。验证范围包括 ready/active/等待控制/等待输入/完成/关闭/重新登记代次/收束、多执行与两会话隔离、已有未加载与缺失、身份和损坏数据错误、拒绝与递归限制、取消恢复、真实 ZIP 示例经过斜杠命令分发入口返回 JSON。独立校验 metadata 未改写、未知会话目录未创建、Runtime initializer 未执行。
+
+定向验收与回归 **121 项通过，无失败或跳过**，覆盖新增 state 及现有查询、Ops、assembly、run_command 消费者。正常开发环境的等价命令：
+
+```bash
+python -m pytest tests/unit_tests/extensions_v2/test_session_state.py tests/unit_tests/extensions_v2/test_session_query_events.py tests/unit_tests/extensions_v2/test_session_ops.py tests/unit_tests/extensions_v2/test_assembly.py tests/unit_tests/extensions_v2/test_server_run_command.py -q -o addopts= --asyncio-mode=auto -o log_cli=false
+```
+
+本次实际由隔离启动脚本设置上述依赖源码路径后执行同一组 pytest 用例，结果为 `121 passed in 34.52s`。日志及 JUnit XML 位于本地 `artifacts/session-state-development-20261207/pytest.log`、`pytest.xml`；完整环境命令保存在该验收目录，未把机器私有路径或测试数据提交到仓库。
+
+此证据不代表浏览器、跨进程完整 Worker/Front、真实模型、企业部署或远端 CI 验收；没有改动这些执行链。Windows 测试数据根使用隔离目录和非管理员 NTFS Junction，未改变生产路径迁移逻辑。代码、依赖或装配发生实质变化时须重验受影响路径；后续纯文档修订不作为新业务验收。
+
+## 7. 参考资料
+
+- [当前规约 S_22](../specs/jiuwenswarm/extensions_v2/S_22_session-state.md)
+- [公共查询规约 S_08](../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md)
+- [既有 session.append 文档格式](../../../jiuwenswarm/extensions_v2/docs/features/F_16_session-append.md)
+- [示例插件 README](../../../examples/extensions_v2/session_state/README.md)
+- [真实查询与包安装测试](../../../tests/unit_tests/extensions_v2/test_session_state.py)
+- `jiuwenswarm/runtime/service.py` 的 get_session_snapshot 与 `runtime/session/coordinator.py` 的 snapshot_session：已存在的只读事实源。
