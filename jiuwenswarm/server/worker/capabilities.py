@@ -97,4 +97,8 @@ async def start_optional_preparation(
             await prepare_teammate()
         except Exception as exc:  # noqa: BLE001
             logger.warning("[Worker] teammate bootstrap daemon start failed: %s", exc)
-    runtime.spawn(_prime_default_web_session(server), name="default-web-session-prewarm")
+    get_manager = getattr(server, "get_agent_manager", None)
+    manager = get_manager() if callable(get_manager) else None
+    pool = getattr(manager, "warm_pool", None)
+    if not runtime.stop_event.is_set() and getattr(pool, "defaults_to_web_work", False):
+        runtime.spawn(_prime_default_web_session(server), name="default-web-session-prewarm")
