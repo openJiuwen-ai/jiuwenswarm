@@ -142,8 +142,41 @@ export function contextCompressionTerminalText(
   if (status === 'failed' || status === 'error') {
     return t('chat.contextCompressionFailed');
   }
-  if ((status === 'unchanged' || status === 'skipped') && reason === 'busy') {
+  if ((status === 'unchanged' || status === 'skipped') && (reason?.trim().toLowerCase() ?? '') === 'busy') {
     return t('chat.contextCompressionBusy');
   }
   return null;
+}
+
+/**
+ * Localized header title for the team-member context compression bar.
+ *
+ * Keeps the panel title aligned with the body status across running, failed,
+ * busy-skipped (`unchanged`/`skipped` with `reason === 'busy'`), paused,
+ * cancelled, and completed states so a busy skip does not fall back to the
+ * completed title.
+ */
+export function contextCompressionTeamTitle(
+  t: (key: string, options?: Record<string, unknown>) => string,
+  status: string | undefined,
+  reason?: string,
+  completedCount?: number,
+): string {
+  if (status === 'running') {
+    return t('team.contextCompression.running');
+  }
+  if (status === 'failed' || status === 'error') {
+    return t('team.contextCompression.failed');
+  }
+  const normalizedReason = reason?.trim().toLowerCase() ?? '';
+  if ((status === 'unchanged' || status === 'skipped') && normalizedReason === 'busy') {
+    return t('team.contextCompression.busy');
+  }
+  if (status === 'paused') {
+    return t('team.contextCompression.paused');
+  }
+  if (status === 'cancelled') {
+    return t('team.contextCompression.cancelled');
+  }
+  return t('team.contextCompression.completed', { count: completedCount || 1 });
 }
