@@ -6,11 +6,22 @@
  * 加载历史不代表执行已结束，后续直播帧继续交给现有聊天处理；
  * 历史（或已完成的回复）已经覆盖的回放帧不再重复上屏。
  *
- * 切走页面时不能停订：后台继续盯 lastRunSessionId，直到 processing 结束，
+ * 切走页面时不能停订：后台继续盯 lastRunSessionId，直到整趟结束，
  * 否则侧边栏会一直转圈，蓝点也标不上。
+ * 整趟结束后要停订，人还在看这个会话也一样。结果已经画在页面上，
+ * 接着聊天、点允许之后的续写都不走这条连接。空挂着会让 Redis 订阅干等，
+ * 超过读超时就被记成故障。
  *
  * 重要：live_bus 会回放近一段帧。后台已订过再点进会话、或 effect 重建订阅时，
  * 若不去重就会把同一份终稿画两遍。用跨订阅的 live_seq + 终稿正文去重挡住。
+ * 终态帧（processing=false / error）不受 live_seq 拦截：漏掉一次就再也停不下
+ * 「任务执行 Xs」。但已见过的终态帧只用于收尾，不再重复注入——chat.error
+ * 重复上屏会多出一条错误气泡。
+ *
+ * 前台停订只能认「第一次见到的终态」：回放旧终态若也 abort，同一会话紧接着的
+ * 新 run 会彻底收不到帧。后台仍可用回放终态确认收尾。下一趟定时任务是新
+ * 会话号，由 App 的 sessionId / lastRunSessionId 变化订新的 /live；不要靠
+ * isProcessing 闪灯重建，中间段 chat.final 会误拆还在说的连接。
  */
 import { isEnterprise } from '../../edition';
 import { consumeSseBuffer, sseFrameToWsEvent } from '../../services/webHttpClient';
@@ -192,10 +203,16 @@ function isCronLiveSettledEvent(eventName: string, payload: Record<string, unkno
 
 export type WatchCronExecutionOptions = {
   /**
-   * 后台盯梢：收到 processing=false / error 后停订，避免切走页面后无限重连。
-   * 当前正在看的会话不要开：人还在页上时保持重连。
+   * 收到 processing=false / error 后停订。
+   * 人还在页上也要停：空挂着没有新内容，只会把 Redis 订阅留到读超时。
+   * 任务还在跑、连接中途断了，循环仍会重连。
    */
   stopOnSettled?: boolean;
+  /**
+   * 已见过的终态回放是否也触发停订。
+   * 后台默认 true（确认收尾即可关）；前台必须 false，否则旧终态回放会误杀新 run。
+   */
+  stopOnReplaySettle?: boolean;
   /** develop：统一会话未必是 cron_ 前缀，靠 cron_id 元数据放行。 */
   hasCronMetadata?: boolean;
 };
@@ -218,6 +235,8 @@ export function watchCronExecutionSession(
     return () => undefined;
   }
   const stopOnSettled = Boolean(opts.stopOnSettled);
+  // 未显式传入时保持旧行为（后台/单测：回放终态也可收尾停订）。
+  const stopOnReplaySettle = opts.stopOnReplaySettle !== false;
   const controller = new AbortController();
   let stopped = false;
   const seenSequences = new Set<number>();
@@ -261,32 +280,32 @@ export function watchCronExecutionSession(
               cron && typeof cron === 'object' && (cron as { is_placeholder?: boolean }).is_placeholder,
             );
             if (isPlaceholder) continue;
+            const settleEvent = isCronLiveSettledEvent(event.event, event.payload);
             const sequence = event.payload.live_seq;
             if (typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence > 0) {
-              // 模块级去重：订阅重建 / 点进会话时回放不会再画一遍
-              if (!rememberLiveSeq(sessionId, sequence)) continue;
+              // 模块级去重：订阅重建 / 点进会话时回放不会把同一帧再画一遍。
+              // 终态帧不能因为「已见过」被整帧丢掉，否则新的订阅者再也停不下
+              // 「任务执行 Xs」；但也不要再次上屏：重复注入 chat.error 会多出错误气泡。
+              const fresh = rememberLiveSeq(sessionId, sequence);
+              if (!fresh && !settleEvent) continue;
               if (sequence > lastLiveSequence) lastLiveSequence = sequence;
               seenSequences.add(sequence);
+              if (!fresh) {
+                // 已见终态：后台可借回放确认收尾；前台只跳过上屏，不停订。
+                if (stopOnSettled && stopOnReplaySettle && settleEvent) settled = true;
+                continue;
+              }
             }
             const runtime = useChatStore.getState().getRuntime(sessionId);
-            // A restored timeline already contains the initial backlog. New
-            // frames and unseen reconnect frames must still reach the renderer.
+            // 第一次订上时的回放：历史里已有的正文不要再画一遍。
+            // 不要按 request_id 把「已定稿的一小段」当成整轮结束——工具边界的
+            // chat.final 会把气泡标成写完，同一 request 后半段的直播 delta
+            // 还会被丢掉，页面就停在半句话上（刷新才完整）。
+            // 去重靠 live_seq、正文已展示的 final，以及下面的首次回放过滤。
             const replayingInitialBacklog = event.payload.live_replay === true
               && Boolean(runtime?.historyPagerMeta) && !resuming;
-            // Only frames that identify themselves with the completed reply's
-            // request (or output phase) are treated as duplicates; untagged
-            // frames are new output and must pass.
-            const requestKey = event.payload.request_id || event.payload.output_phase_id || "";
-            const hasCompletedReply = Boolean(requestKey) && Boolean(runtime?.historyPagerMeta)
-              && Boolean(runtime?.messages.some((message) =>
-                message.role === 'assistant' && !message.isStreaming && !message.toolCall && !message.toolResult
-                && Boolean(message.content.trim())
-                && (event.payload.request_id
-                  ? message.outputOrder?.requestId === event.payload.request_id
-                  : message.outputPhaseId === event.payload.output_phase_id),
-              ));
-            if (replayingInitialBacklog || hasCompletedReply) {
-              if (event.event === 'chat.final' && replayingInitialBacklog) {
+            if (replayingInitialBacklog) {
+              if (event.event === 'chat.final') {
                 const content = normalizeFinalContent(event.payload).trim();
                 if (content && runtime?.messages.some(message =>
                   message.role === 'assistant' && message.content.trim() === content,
@@ -306,7 +325,7 @@ export function watchCronExecutionSession(
             }
             ensureCronMetaOnSettle(sessionId, event.event, event.payload);
             webClient.injectEvent(event);
-            if (stopOnSettled && isCronLiveSettledEvent(event.event, event.payload)) {
+            if (stopOnSettled && settleEvent) {
               settled = true;
             }
           }
@@ -335,7 +354,8 @@ export function watchCronExecutionSession(
 
 /**
  * 同时盯多个 cron 执行会话：当前打开的 + 立即执行记下的后台会话。
- * 后台会话在收尾后停订；前台会话保持原样（人还在看就继续重连）。
+ * 整趟结束后都停订，包括人正在看的那个；前台不认旧终态回放为停订条件。
+ * 任务进行中断线仍会重连。
  */
 export function watchCronExecutionSessions(
   sessionIds: string[],
@@ -345,7 +365,9 @@ export function watchCronExecutionSessions(
   const unique = [...new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean))];
   const stoppers = unique.map((id) =>
     watchCronExecutionSession(id, {
-      stopOnSettled: id !== foregroundSessionId,
+      stopOnSettled: true,
+      // 前台：仅新鲜终态停订；后台：回放终态也可停。
+      stopOnReplaySettle: id !== foregroundSessionId,
       // 后台会话来自 lastRun / active_session_id，已是 cron 执行会话（未必 cron_ 前缀）
       hasCronMetadata:
         id === foregroundSessionId ? foregroundHasCronMetadata : true,

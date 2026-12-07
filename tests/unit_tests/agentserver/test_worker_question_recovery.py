@@ -245,9 +245,13 @@ async def test_evicted_question_frames_keep_all_pending_snapshot_fallbacks(recov
 
 
 @pytest.mark.parametrize("retained", [0, 2048])
-async def test_claim_failure_keeps_question_snapshot_retry(recovery, retained):
+@pytest.mark.parametrize("quiet_round", [False, True])
+async def test_claim_failure_keeps_question_snapshot_retry(recovery, retained, quiet_round):
     recovery.bridge.events._max_events = retained
     dispatch, execution = await recovery.root(["A", "B"])
+    if quiet_round:
+        recovery.append(dispatch, {"event_type": "chat.processing_status",
+                                   "is_processing": False, "is_complete": True})
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def reject():
@@ -271,6 +275,13 @@ async def test_claim_failure_keeps_question_snapshot_retry(recovery, retained):
     assert recovery.runtime.recoverable_control("warm", "A", execution) is not None
     snapshot, _, _ = await recovery.subscribe()
     assert {q["request_id"] for d in snapshot["dispatches"] for q in d["pending_interactions"]} == {"A", "B"}
+    await recovery.answer("A", ["B"])
+    await recovery.answer("B")
+    snapshot, questions, _ = await recovery.subscribe()
+    assert not questions
+    assert all(not d["pending_interactions"] for d in snapshot["dispatches"])
+    assert not recovery.bridge.events.records[dispatch].interactions
+    recovery.bridge.events.register(request("root"), "replacement-after-successful-answer")
 
 
 @pytest.mark.parametrize("fault", [None, "failure", "cancel"])

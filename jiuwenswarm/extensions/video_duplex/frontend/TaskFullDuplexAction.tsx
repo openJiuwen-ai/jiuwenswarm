@@ -4,6 +4,7 @@ import {
   LoaderCircle,
   Mic,
   MicOff,
+  Monitor,
   MonitorOff,
   Volume2,
   VolumeX,
@@ -25,6 +26,7 @@ import {
   useTaskFullDuplexRuntime,
   toggleTaskDuplexMicrophone,
   toggleTaskDuplexSpeaker,
+  startTaskDuplexScreenSharing,
   stopTaskDuplexScreenSharing,
   clearTaskFullDuplexError,
 } from './taskFullDuplexRuntimeStore';
@@ -87,10 +89,9 @@ export function TaskFullDuplexAction({
 
   const beginSession = useCallback(
     async () => {
-      const readySessionId = await ensureSession('');
-      if (readySessionId) await startTaskFullDuplex(readySessionId);
+      if (sessionId) await startTaskFullDuplex(sessionId, ensureSession);
     },
-    [ensureSession],
+    [sessionId, ensureSession],
   );
 
   const handleClick = useCallback(async () => {
@@ -324,7 +325,18 @@ export function TaskFullDuplexControls() {
                   >
                     <MonitorOff aria-hidden />
                   </button>
-                ) : null}
+                ) : (
+                  <button
+                    type="button"
+                    onClick={startTaskDuplexScreenSharing}
+                    disabled={state !== 'active'}
+                    aria-label={t('chat.duplexControls.startSharing')}
+                    title={t('chat.duplexControls.startSharing')}
+                    data-testid="chat-panel-duplex-start-sharing"
+                  >
+                    <Monitor aria-hidden />
+                  </button>
+                )}
               </div>
             </div>,
             document.body,

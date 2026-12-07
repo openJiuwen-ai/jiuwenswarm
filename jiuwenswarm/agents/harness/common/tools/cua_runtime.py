@@ -12,6 +12,8 @@ import weakref
 from filelock import FileLock, Timeout as FileLockTimeout
 from mcp.types import CallToolResult, TextContent
 
+from jiuwenswarm.common.cua_config import cua_repl_unavailable_reason
+
 
 class DesktopLane:
     def __init__(self):
@@ -37,6 +39,10 @@ def desktop_lane() -> DesktopLane:
 
 
 def _prepare_native_driver() -> None:
+    reason = cua_repl_unavailable_reason()
+    if reason:
+        raise RuntimeError(f"Computer Use native backend is unavailable ({reason}).")
+
     from computer_use.paths import native_driver, repository_root
     from computer_use_native_tools.native import build_native
 
@@ -62,6 +68,7 @@ class ReplRuntime:
         # Align the embedded REPL with the host's single-step desktop tools.
         os.environ.setdefault("COMPUTER_USE_DESKTOP", "exclusive")
         self.session = session
+        self._banner = None
         self.call_lock = asyncio.Lock()
         self.close_task = None
         self.closing = False
@@ -91,7 +98,11 @@ class ReplRuntime:
                                 "No REPL code was executed."
                             )
                             return CallToolResult(isError=True, content=[TextContent(type="text", text=message)])
-                    self.session = ExecutionSession()
+                    if sys.platform == "win32":
+                        from computer_use_mcp.windows_banner import DEFAULT_AGENT_DISPLAY_NAME, WindowsExecutionBanner
+
+                        self._banner = WindowsExecutionBanner(DEFAULT_AGENT_DISPLAY_NAME)
+                    self.session = ExecutionSession(banner=self._banner)
                 # No retained-history capability is advertised: reads stay full.
                 result = await self.session.execute(code, title=title.strip() or None)
                 return CallToolResult.model_validate(result)
@@ -106,11 +117,15 @@ class ReplRuntime:
 
     async def _close(self):
         try:
-            if self.session is not None:
-                result = await self.session.close()
-                if result.get("isError"):
-                    detail = "\n".join(part["text"] for part in result["content"] if part["type"] == "text")
-                    raise RuntimeError(detail or "The engine could not confirm native cleanup.")
+            try:
+                if self.session is not None:
+                    result = await self.session.close()
+                    if result.get("isError"):
+                        detail = "\n".join(part["text"] for part in result["content"] if part["type"] == "text")
+                        raise RuntimeError(detail or "The engine could not confirm native cleanup.")
+            finally:
+                if self._banner is not None:
+                    await self._banner.close()
         except Exception as error:
             self.cleanup_error = str(error) or type(error).__name__
             desktop_lane().blocker = self.cleanup_error

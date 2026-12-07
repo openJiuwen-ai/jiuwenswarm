@@ -13,8 +13,8 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import logging
-import math
 import sys
+from collections.abc import Collection
 from typing import Any
 
 from agent_gateway.common.mode_matrix import is_plan_mode, is_team_mode
@@ -28,14 +28,13 @@ from jiuwenswarm.runtime.session_provisioner import (
 )
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
+from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from jiuwenswarm.server.runtime.session.session_history import (
     HistorySnapshotChanged,
     InvalidHistoryCursor,
     append_history_record,
     enqueue_history_request_completion,
-    history_exists,
     is_valid_session_id,
-    load_history_records,
     read_history_cursor_page,
     wait_for_history_receipt,
 )
@@ -48,23 +47,12 @@ from jiuwenswarm.server.runtime.session.session_metadata import (
 )
 from jiuwenswarm.server.wire_truncate import (
     _HISTORY_PAGE_SIZE,
-    _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES,
+    history_assistant_event_is_restorable,
     _sanitize_history_record_for_wire,
     split_history_record_for_stream,
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _active_plan_sessions():
-    """本进程里进过计划模式的会话。
-
-    计划模式就是先想清楚再改代码。这份名单仍放在服务器模块里，
-    换一轮服务器时会换成新的那一份，所以每次用都重新去拿。
-    """
-    import jiuwenswarm.server.agent_ws_server as ws_server
-
-    return ws_server.get_plan_active_sessions()
 
 
 def _session_switch_locks():
@@ -110,6 +98,25 @@ async def _send_chunk(ctx: RequestContext, chunk: AgentResponseChunk, sequence: 
 
 async def handle_history_get(ctx: RequestContext) -> None:
     """读取历史。流式请求一片一片回，普通请求整页回。"""
+    params = ctx.request.params if isinstance(ctx.request.params, dict) else {}
+    if "artifact_sha256" in params:
+        from jiuwenswarm.server.runtime.session.history_artifacts import read_artifact_chunk
+
+        session_id = params.get("session_id") or ctx.request.session_id
+        try:
+            if ctx.request.is_stream or not is_valid_session_id(session_id):
+                raise ValueError("Artifact retrieval requires a valid session and unary request")
+            payload = await run_history_io(
+                read_artifact_chunk, session_id, params["artifact_sha256"],
+                offset=params.get("offset", 0), max_bytes=params.get("max_bytes", 65536),
+            )
+            response = AgentResponse(request_id=ctx.request.request_id, channel_id=ctx.request.channel_id,
+                                     ok=True, payload=payload)
+        except (OSError, ValueError, TypeError) as exc:
+            response = AgentResponse(request_id=ctx.request.request_id, channel_id=ctx.request.channel_id,
+                                     ok=False, payload={"code": "HISTORY_ARTIFACT_FAILED", "error": str(exc)})
+        await ctx.sink.send_response(response)
+        return
     if ctx.request.is_stream:
         await handle_history_get_stream(ctx)
     else:
@@ -147,7 +154,7 @@ def _is_restorable_history_record(record: Any) -> bool:
     event_type = record.get("event_type")
     if not event_type:
         return has_content
-    return event_type in _HISTORY_RESTORABLE_ASSISTANT_EVENT_TYPES
+    return history_assistant_event_is_restorable(record)
 
 
 def _todo_snapshot_session_fields(session_id: str) -> dict[str, str | None]:
@@ -173,6 +180,7 @@ def _combine_session_in_plan(
     live_plan_mode: str | None,
     session_id: str,
     metadata_mode: Any,
+    active_plan_sessions: Collection[str],
 ) -> bool:
     """Combine live agent plan_mode, in-process marker, and metadata.mode.
 
@@ -182,12 +190,12 @@ def _combine_session_in_plan(
     ``normal`` plan_mode and would falsely report not-in-plan.
     """
     if is_team_mode(metadata_mode):
-        if session_id in _active_plan_sessions():
+        if session_id in active_plan_sessions:
             return True
         return is_plan_mode(metadata_mode)
     if isinstance(live_plan_mode, str) and live_plan_mode.strip():
         return live_plan_mode.strip() == "plan"
-    if session_id in _active_plan_sessions():
+    if session_id in active_plan_sessions:
         return True
     return is_plan_mode(metadata_mode)
 
@@ -285,6 +293,7 @@ async def handle_session_plan_status(ctx: RequestContext) -> None:
                 live_plan_mode=live_plan_mode,
                 session_id=sid,
                 metadata_mode=metadata_mode,
+                active_plan_sessions=services.execution_runtime().plan_controller.active_sessions,
             )
             resp = AgentResponse(
                 request_id=request.request_id,
@@ -390,9 +399,23 @@ async def _handle_session_lifecycle_action(
         results = []
         for sid in ids:
             try:
-                results.append(
-                    await service.session(sid, action, request.channel_id or "")
-                )
+                result = await service.session(sid, action, request.channel_id or "")
+                if (
+                    action == "delete"
+                    and isinstance(result, dict)
+                    and result.get("ok", True)
+                ):
+                    try:
+                        from jiuwenswarm.enterprise.team.session_cleanup import (
+                            purge_team_for_deleted_session,
+                        )
+
+                        from jiuwenswarm.infrastructure.db.team_store_actor import run_team_store
+
+                        await run_team_store(purge_team_for_deleted_session, session_id=sid)
+                    except Exception:
+                        logger.exception("team quota purge after session.delete failed")
+                results.append(result)
             except lc.LifecycleError as exc:
                 results.append(
                     dict(
@@ -1164,11 +1187,17 @@ async def handle_history_get_page(ctx: RequestContext) -> None:
     session_id = params.get("session_id")
     page_idx = _coerce_query_int(params.get("page_idx"))
     subagent_id = params.get("subagent_id")
-    data = get_conversation_history(
-        session_id=session_id,
-        page_idx=page_idx,
-        subagent_id=subagent_id if isinstance(subagent_id, str) else None,
-    )
+    try:
+        data = await run_history_io(
+            get_conversation_history, session_id=session_id, page_idx=page_idx,
+            subagent_id=subagent_id if isinstance(subagent_id, str) else None,
+        )
+    except HistoryReplayError as exc:
+        await ctx.sink.send_response(AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id, ok=False,
+            payload={"error": str(exc), "code": exc.code},
+        ))
+        return
     if data is None:
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1243,11 +1272,13 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
                 page_idx=page_idx,
                 subagent_id=subagent_id if isinstance(subagent_id, str) else None,
             )
-    except (InvalidHistoryCursor, HistorySnapshotChanged) as exc:
+    except (InvalidHistoryCursor, HistorySnapshotChanged, HistoryReplayError) as exc:
         error_code = (
-            "HISTORY_SNAPSHOT_CHANGED"
-            if isinstance(exc, HistorySnapshotChanged)
-            else "INVALID_HISTORY_CURSOR"
+            exc.code if isinstance(exc, HistoryReplayError) else (
+                "HISTORY_SNAPSHOT_CHANGED"
+                if isinstance(exc, HistorySnapshotChanged)
+                else "INVALID_HISTORY_CURSOR"
+            )
         )
         error_chunk = AgentResponseChunk(
             request_id=request.request_id,
@@ -1499,72 +1530,9 @@ def get_conversation_history(
     *,
     subagent_id: str | None = None,
 ) -> dict[str, Any] | None:
-    # 按照 session_id 和分页消息获取历史记录
-    if not isinstance(session_id, str) or not session_id.strip():
-        return None
-    if not isinstance(page_idx, int) or page_idx <= 0:
-        return None
+    from jiuwenswarm.server.control.history_service import load_history_page
 
-    normalized_session_id = session_id.strip()
-    normalized_subagent_id = (
-        subagent_id.strip() if isinstance(subagent_id, str) and subagent_id.strip() else None
-    )
-    if normalized_subagent_id:
-        if not history_exists(normalized_session_id, subagent_id=normalized_subagent_id):
-            return {
-                "messages": [],
-                "total_pages": 1,
-                "page_idx": page_idx,
-                "subagent_id": normalized_subagent_id,
-            }
-    elif not history_exists(normalized_session_id):
-        return None
-    try:
-        raw = load_history_records(
-            normalized_session_id,
-            subagent_id=normalized_subagent_id,
-        )
-    except Exception:
-        return None
-    if not isinstance(raw, list):
-        return None
-
-    page_size = _HISTORY_PAGE_SIZE
-    restorable = [
-        item for item in raw
-        if _is_restorable_history_record(item)
-    ]
-    total = len(restorable)
-    total_pages = max(1, math.ceil(total / page_size))
-    if page_idx > total_pages:
-        return None
-
-    ordered = list(reversed(restorable))
-    start = (page_idx - 1) * page_size
-    end = start + page_size
-    # 不在此处 sanitize：split_history_record_for_stream（在 handle_history_get_stream
-    # 里调）需要拿到原文 content 才能正确切片；先 sanitize 会把 content 砍到 16KB，
-    # 切片器拿到的就只剩 16KB，分片就失去意义。
-    page_messages = list(ordered[start:end])
-    logger.debug(
-        "[history.get] session_id=%s subagent_id=%s page_idx=%s "
-        "raw_total=%s restorable_total=%s total_pages=%s returned=%s",
-        normalized_session_id,
-        normalized_subagent_id or "",
-        page_idx,
-        len(raw),
-        total,
-        total_pages,
-        len(page_messages),
-    )
-    result = {
-        "messages": page_messages,
-        "total_pages": total_pages,
-        "page_idx": page_idx,
-    }
-    if normalized_subagent_id:
-        result["subagent_id"] = normalized_subagent_id
-    return result
+    return load_history_page(session_id, page_idx, subagent_id=subagent_id)
 
 
 def get_conversation_history_cursor(
@@ -1596,3 +1564,173 @@ def get_conversation_history_cursor(
         result["subagent_id"] = normalized_subagent_id
     return result
 
+# ---------------------------------------------------------------------------
+# Session default equipment (web): global default MCP set for fresh sessions
+# ---------------------------------------------------------------------------
+
+
+class EquipmentDefaultsError(ValueError):
+    """Validation failure for the default-equipment write path.
+
+    Callers translate it to a ``BAD_REQUEST`` response (all current raise
+    sites are input-validation failures); kept as a distinct subclass so the
+    write path can distinguish validation errors from other ValueErrors.
+    """
+
+
+async def read_session_equipment_defaults_payload() -> dict[str, Any]:
+    """Assemble the effective default-equipment view (shared WS/HTTP core).
+
+    Consumed by ``handle_session_equipment_defaults_get`` (dispatch.py HTTP
+    route) and by ``JiuWenSwarm._handle_session_equipment_defaults_request``
+    (WS chat wire, see ``agent_adapter/interface.py``). The default
+    equipment's single source of truth is the ``is_default`` flag on
+    state.json MCP records. Returns the live effective list, the
+    runtime-flagged set, and the flagged-but-not-live subset (``unavailable``)
+    so the settings UI can warn about dropped connections.
+    """
+    from jiuwenswarm.common.config import get_default_equipment_mcp_names
+    from jiuwenswarm.server.runtime.mcp.state_store import (
+        list_default_flagged_mcps,
+    )
+
+    effective = await asyncio.to_thread(get_default_equipment_mcp_names)
+    flagged = await asyncio.to_thread(list_default_flagged_mcps)
+    live = set(effective)
+    unavailable = sorted(name for name in flagged if name not in live)
+    return {
+        "type": "session_equipment_defaults",
+        "mcp": effective,
+        "runtime": flagged,
+        "unavailable": unavailable,
+    }
+
+
+async def apply_session_equipment_defaults_payload(params: dict) -> dict[str, Any]:
+    """Validate and atomically replace the runtime default set (WS/HTTP core).
+
+    ``params.mcp`` is the full desired default list (state.json ``is_default``
+    flags are replaced atomically). A name may only be added to the list when
+    it has a live (connected/connecting) state.json record — a new default
+    entry for a disconnected MCP would silently no-op at restore time, so
+    reject it here where the user can see the error. A name that already
+    carries the flag may stay while disconnected: restore skips it until it
+    reconnects, and the settings UI echoes the flagged set back on every
+    write, so rejecting it would lock the whole list. The response is
+    assembled by ``read_session_equipment_defaults_payload`` after the write,
+    so SET and GET return the same post-write view (including
+    ``unavailable``).
+    """
+    raw = params.get("mcp")
+    if not isinstance(raw, list):
+        raise EquipmentDefaultsError("mcp (list of names) is required")
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise EquipmentDefaultsError("mcp entries must be strings")
+        name = item.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+
+    from jiuwenswarm.server.runtime.mcp.state_store import (
+        get_mcp_record,
+        list_default_flagged_mcps,
+        replace_default_mcps,
+    )
+
+    flagged = set(await asyncio.to_thread(list_default_flagged_mcps))
+    invalid: list[str] = []
+    for name in names:
+        rec = await asyncio.to_thread(get_mcp_record, name)
+        if not isinstance(rec, dict):
+            invalid.append(f"{name} (not installed)")
+            continue
+        if rec.get("state") not in ("connected", "connecting") and name not in flagged:
+            invalid.append(f"{name} (state={rec.get('state')})")
+    if invalid:
+        raise EquipmentDefaultsError(
+            "default mcps must be connected first: " + ", ".join(invalid)
+        )
+
+    await asyncio.to_thread(replace_default_mcps, names)
+    return await read_session_equipment_defaults_payload()
+
+
+async def handle_session_equipment_defaults_get(ctx: RequestContext) -> None:
+    """Handle ``session_equipment.defaults.get`` (dispatch.py HTTP route).
+
+    Thin wrapper: the shared core lives in ``read_session_equipment_defaults_payload``.
+    """
+    request = ctx.request
+    try:
+        payload = await read_session_equipment_defaults_payload()
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=payload,
+            metadata=request.metadata,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "[AgentWebSocketServer] session_equipment.defaults.get failed: %s", exc,
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "INTERNAL"},
+            metadata=request.metadata,
+        )
+    await ctx.sink.send_response(resp)
+
+
+async def handle_session_equipment_defaults_set(ctx: RequestContext) -> None:
+    """Handle ``session_equipment.defaults.set`` (dispatch.py HTTP route).
+
+    Thin wrapper over ``apply_session_equipment_defaults_payload``: PUT
+    semantics, connection validation, preset layer untouched. Error codes
+    match the shared core (KeyError → MCP_NOT_FOUND, ValueError → BAD_REQUEST).
+    """
+    request = ctx.request
+    params = request.params if isinstance(request.params, dict) else {}
+    try:
+        payload = await apply_session_equipment_defaults_payload(params)
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=True,
+            payload=payload,
+            metadata=request.metadata,
+        )
+    except KeyError as exc:
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "MCP_NOT_FOUND"},
+            metadata=request.metadata,
+        )
+    except ValueError as exc:
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "BAD_REQUEST"},
+            metadata=request.metadata,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception(
+            "[AgentWebSocketServer] session_equipment.defaults.set failed: %s", exc,
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"error": str(exc), "code": "INTERNAL"},
+            metadata=request.metadata,
+        )
+    await ctx.sink.send_response(resp)

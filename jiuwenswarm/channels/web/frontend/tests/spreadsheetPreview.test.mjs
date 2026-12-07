@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 
 import {
   artifactBinaryPreviewUrl,
@@ -251,6 +252,19 @@ test('keeps a formula visible when the workbook has no cached result', async () 
   assert.equal(parsed.sheets[0].rows[0].cells[0].text, '=NOW()');
 });
 
+test('renders the error code when a formula caches an error result', async () => {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Errors');
+  sheet.getCell('A1').value = { formula: '1/0', result: { error: '#DIV/0!' } };
+  sheet.getCell('B1').value = { error: '#DIV/0!' };
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const cells = parsed.sheets[0].rows[0].cells;
+
+  assert.deepEqual(cells.map(cell => cell.text), ['#DIV/0!', '#DIV/0!']);
+  assert.equal(cells[0].formula, '1/0');
+});
+
 test('applies common conditional-formatting rules without recalculating formulas', async () => {
   const source = new ExcelJS.Workbook();
   const sheet = source.addWorksheet('Conditional formatting');
@@ -309,4 +323,30 @@ test('keeps spreadsheet preview messages complete in Chinese and English', async
     assert.match(locale.artifacts.spreadsheetTooLarge, /\{\{size\}\}/);
     assert.match(locale.artifacts.spreadsheetTableLabel, /\{\{sheet\}\}/);
   }
+});
+
+async function windowsPackagedWorkbook(buffer) {
+  const source = await JSZip.loadAsync(buffer);
+  const archive = new JSZip();
+  for (const entry of Object.values(source.files)) {
+    if (entry.dir) continue;
+    archive.file(entry.name.replace(/\//g, '\\'), await entry.async('uint8array'));
+  }
+  return archive.generateAsync({ type: 'arraybuffer' });
+}
+
+test('opens a workbook whose ZIP entries use the Windows path separator', async () => {
+  // Windows PowerShell 5.1's Compress-Archive stores `xl\workbook.xml`, which
+  // ExcelJS looks up by exact name.
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Data');
+  sheet.getCell('A1').value = 'Windows packaged';
+  sheet.getCell('B2').value = 42;
+
+  const parsed = await parseSpreadsheetWorkbook(await windowsPackagedWorkbook(await source.xlsx.writeBuffer()));
+  assert.equal(parsed.sheets.length, 1);
+  assert.equal(parsed.sheets[0].name, 'Data');
+  const cells = new Map(parsed.sheets[0].rows.flatMap(row => row.cells.map(cell => [`${cell.row}:${cell.column}`, cell])));
+  assert.equal(cells.get('1:1').text, 'Windows packaged');
+  assert.equal(cells.get('2:2').text, '42');
 });

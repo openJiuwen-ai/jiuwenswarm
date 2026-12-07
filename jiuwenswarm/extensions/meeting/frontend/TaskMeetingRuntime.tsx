@@ -7,7 +7,7 @@ import { webClient } from '../../../channels/web/frontend/src/services/webClient
 import { useSessionStore } from '../../../channels/web/frontend/src/stores/sessionStore';
 import { rememberGroupChatInput } from '../../../channels/web/frontend/src/features/groupChatInput';
 import { toast } from '../../../channels/web/frontend/src/components/ui/Toast/toastStore';
-import { MeetingSession, type MeetingContext } from './meetingRuntime';
+import { MeetingSession } from './meetingRuntime';
 import { meetingErrorDetails, publishMeeting, registerMeetingController, useMeetingSnapshot } from './taskMeetingStore';
 
 type ServerMeeting = {
@@ -89,34 +89,16 @@ export function TaskMeetingRuntime({ sessionId }: ApplicationPluginTaskRuntimePr
   const mounted = useRef(true);
   const visibleSession = useRef(sessionId);
   visibleSession.current = sessionId;
-  const roster = useSessionStore((state) => state.runtimes[sessionId || '']);
-
-  const context = useCallback(
-    (id: string): MeetingContext => {
+  const speakerName = useCallback(
+    (id: string, speaker?: string): string => {
       const runtime = useSessionStore.getState().getRuntime(id);
       const leader = runtime?.teamLeaderMemberIds[0] || 'team_leader';
-      return {
-        leader,
-        members: [
-          {
-            member_name: leader,
-            display_name:
-              resolveTeamLeaderDisplayName(runtime?.teamLeaderIdentity, i18n.language) || t('meeting.leader'),
-          },
-          ...(runtime?.teamMembers || [])
-            .filter(
-              (member) =>
-                member.member_id !== leader &&
-                member.role !== 'human_agent' &&
-                member.status.toLowerCase() !== 'shutdown' &&
-                !member.workflow_run_id,
-            )
-            .map((member) => ({
-              member_name: member.member_id,
-              display_name: member.name || member.member_id,
-            })),
-        ],
-      };
+      if (speaker === leader) {
+        return resolveTeamLeaderDisplayName(runtime?.teamLeaderIdentity, i18n.language) || t('meeting.leader');
+      }
+      const member = runtime?.teamMembers.find((entry) => entry.member_id === speaker &&
+        entry.role !== 'human_agent' && entry.status.toLowerCase() !== 'shutdown' && !entry.workflow_run_id);
+      return member?.name || speaker || '';
     },
     [i18n.language, t],
   );
@@ -275,8 +257,7 @@ export function TaskMeetingRuntime({ sessionId }: ApplicationPluginTaskRuntimePr
       if (webClient.getState() !== 'ready') throw new Error('disconnected');
       const startupId = crypto.randomUUID();
       const cancellation = new AbortController();
-      const meeting: MeetingSession = new MeetingSession(webClient, id, context(id), {
-        line: () => {}, // Task handlers already own the conversation timeline.
+      const meeting: MeetingSession = new MeetingSession(webClient, id, {
         error: (code, detail) => {
           if (current.current?.meeting === meeting) current.current.error = code;
           if (
@@ -292,7 +273,7 @@ export function TaskMeetingRuntime({ sessionId }: ApplicationPluginTaskRuntimePr
         },
         playback: (playback, member, voice) => {
           if (current.current?.meeting !== meeting || cancellation.signal.aborted) return;
-          const speaker = context(id).members.find((item) => item.member_name === member)?.display_name || member || '';
+          const speaker = speakerName(id, member);
           publishMeeting({ playback, speaker, voice: voice || '' });
         },
         addressedMembers: (names) => {
@@ -353,7 +334,7 @@ export function TaskMeetingRuntime({ sessionId }: ApplicationPluginTaskRuntimePr
         if (!active.cancelled && current.current !== active) throw error;
       }
     },
-    [context, enabled, endServer, t],
+    [speakerName, enabled, endServer, t],
   );
 
   useEffect(
@@ -481,8 +462,5 @@ export function TaskMeetingRuntime({ sessionId }: ApplicationPluginTaskRuntimePr
       offState();
     };
   }, [enabled, sessionId, start]);
-  useEffect(() => {
-    if (current.current) current.current.meeting.context = context(current.current.sessionId);
-  }, [roster, context]);
   return null;
 }

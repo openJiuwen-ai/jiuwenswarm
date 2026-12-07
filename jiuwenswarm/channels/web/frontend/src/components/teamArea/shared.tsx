@@ -1,8 +1,8 @@
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Pause } from 'lucide-react';
 import { conversationKey } from '../../stores/chatStore';
 import { selectedExpertTeamId } from '../../features/teamOrganization/conversation';
 import i18n from '../../i18n';
-import { ParsedTeamEvent, parseTeamEventMessage } from '../ChatPanel/teamEventUtils';
+import { ParsedTeamEvent, parseTeamEventMessage, mergeUniqueMessages } from '../ChatPanel/teamEventUtils';
 import type { Message, TodoItem } from '../../types';
 import type { ReactNode } from 'react';
 import { useChatStore } from '../../stores/chatStore';
@@ -63,6 +63,7 @@ export interface MemberTask {
   title: string;
   detail: string;
   status: TaskStatus;
+  progressFrozen?: boolean;
   assignee?: string;
   updatedAt?: number | string | null;
   source: 'snapshot' | 'todo' | 'event';
@@ -78,6 +79,7 @@ export interface ProcessItem {
   title: string;
   subtitle?: string;
   status: TaskStatus | 'execution' | 'message';
+  progressFrozen?: boolean;
   kind?: TeamMemberExecutionEvent['kind'];
   event?: ParsedTeamEvent;
   execution?: TeamMemberExecutionEvent;
@@ -344,10 +346,15 @@ export const getMemberStatusKey = (member: TeamMember): string => {
   const status = normalizeMemberRuntimeState(member);
   if (status.includes('execut') || status.includes('running') || status.includes('busy') || status.includes('working')) return 'running';
   if (status.includes('ready') || status.includes('idle')) return 'idle';
+  // PAUSED 是持久化团队两轮之间的 idle 态（后端 MemberStatus.PAUSED），归到 idle 避免落到 unknown。
+  if (status.includes('paused')) return 'idle';
   if (status.includes('restart')) return 'restarting';
+  // STARTING 是 UNSTARTED→READY 的过渡态（后端 MemberStatus.STARTING），RESTARTING 已被上面的 'restart' 匹配走。
+  if (status.includes('starting')) return 'restarting';
   // 休眠成员已退场但仍在名册上，被点名即可唤醒，不能归到 shutdown。
   if (status.includes('dormant')) return 'dormant';
-  if (status.includes('shutdown') || status.includes('down')) return 'shutdown';
+  // STOPPED 是外部 stop_team 拆掉 runtime 但 team 仍 live（后端 MemberStatus.STOPPED），与 SHUTDOWN 同属退场态。
+  if (status.includes('stopped') || status.includes('shutdown') || status.includes('down')) return 'shutdown';
   if (status.includes('error') || status.includes('fail')) return 'error';
   if (status.includes('unstarted')) return 'unstarted';
   return 'unknown';
@@ -423,11 +430,18 @@ const buildTaskDetail = ({ title, content, fallback }: { title: string; content?
 };
 
 /** 与 CompactTaskList / SubagentStatusIcon 共用同一套状态图标（frame-time / spinner / success / warning-circle）。 */
-export function StatusIcon({ status }: { status: TaskStatus }) {
+export function StatusIcon({ status, frozen = false }: { status: TaskStatus; frozen?: boolean }) {
   if (status === 'completed') {
     return <StatusSuccessIcon className="h-4 w-4 shrink-0 text-[var(--color-team-status-completed-icon)]" />;
   }
   if (status === 'in_progress') {
+    if (frozen) {
+      return (
+        <span data-testid="team-area-task-status-icon" data-variant="paused" title={i18n.t('team.taskEvents.paused')}>
+          <Pause className="h-4 w-4 shrink-0 text-text-meta" aria-hidden="true" />
+        </span>
+      );
+    }
     return <LoadingSpinner />;
   }
   if (status === 'cancelled') {
@@ -452,6 +466,7 @@ export function buildTaskMap(
   teamTasks: SessionTeamTask[] = [],
 ): MemberTask[] {
   const taskMap = new Map<string, MemberTask>();
+  const progressByTaskId = new Map(teamTasks.map(task => [task.task_id, task.progress_frozen]));
 
   todos.forEach(todo => {
     if (todo.claimedBy !== memberId) return;
@@ -505,7 +520,11 @@ export function buildTaskMap(
     });
   });
 
-  return Array.from(taskMap.values()).sort((a, b) => {
+  // Events supply historical ownership/status; the current task owns its presentation freeze.
+  return Array.from(taskMap.values()).map(task => ({
+    ...task,
+    progressFrozen: progressByTaskId.get(task.id),
+  })).sort((a, b) => {
     const statusOrder: Record<TaskStatus, number> = {
       in_progress: 0,
       pending: 1,
@@ -542,14 +561,16 @@ export function buildProcessItems(
         title: getTaskEventTitle(event),
         subtitle: relatedTask?.title || event.title || event.content || event.task_id,
         status: normalizeTaskStatus(event.status, event.type),
+        progressFrozen: relatedTask?.progressFrozen,
         raw: event,
       };
     });
 
-  const messageItems = messages
+  const messageItems = mergeUniqueMessages(messages)
     .map((message): ProcessItem | null => {
       const event = parseTeamEventMessage(message);
-      if (!event) return null;
+      // Main-chat delivery copies are presentation only, not new team messages.
+      if (!event || event.isDisplayProjection) return null;
       if (event.fromMember !== memberId && event.toMember !== memberId) return null;
       const timestamp = event.timestamp || Date.parse(message.timestamp) || Date.now();
       const target = event.isBroadcast

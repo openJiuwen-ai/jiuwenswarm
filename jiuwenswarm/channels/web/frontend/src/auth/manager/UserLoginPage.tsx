@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import logoIcon from '/logo.svg';
+import { useWorkSwarmLogo } from '../../features/webui/react/appearanceBrand';
+import { toast } from '../../components/ui/Toast/toastStore';
+import { ToastStack } from '../../components/ui/Toast/Toast';
 import { Button } from '../../components/ui/Button/Button';
-import { clearActiveUserCluster, clearManagerTokens, getManagerAccessToken, getManagerRefreshToken } from './authSession';
+import { clearActiveUserCluster, clearManagerTokens, EXPIRED_NOTICE_KEY, getManagerAccessToken, getManagerRefreshToken } from './authSession';
 import {
   beginBrowserLogin, consumeBrowserCallback, consumeLogoutCallback,
   consumeSilentCallback, endBrowserSession, rememberBrowserSession,
 } from './federation';
 import { AuthApi, type FederationConnection } from './userLogin';
-import { resolveApiUrl } from '../../utils/env';
 import { userWebPaths } from './userWebPaths';
 import './userLogin.css';
 
 export function UserLoginPage() {
   const { i18n, t } = useTranslation();
+  const logo = useWorkSwarmLogo(true);
   const isZh = i18n.language.startsWith('zh');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -21,6 +23,22 @@ export function UserLoginPage() {
   const [busy, setBusy] = useState(false);
   const [connections, setConnections] = useState<FederationConnection[]>([]);
   const started = useRef(false);
+  const [showExpired, setShowExpired] = useState(() => sessionStorage.getItem(EXPIRED_NOTICE_KEY) === '1');
+
+  useEffect(() => {
+    if (!showExpired) return;
+    sessionStorage.removeItem(EXPIRED_NOTICE_KEY);
+    const key = toast.open({
+      id: 'login-expired', content: t('userLogin.expired'), variant: 'warning',
+      duration: 0, closable: false, testId: 'auth-expired-notice',
+    });
+    const dismiss = () => setShowExpired(false);
+    document.addEventListener('click', dismiss, true);
+    return () => {
+      document.removeEventListener('click', dismiss, true);
+      toast.close(key);
+    };
+  }, [showExpired, t]);
 
   useEffect(() => {
     if (started.current) return;
@@ -44,7 +62,7 @@ export function UserLoginPage() {
         if (route === '/auth/federation/logout') {
           const refresh = getManagerRefreshToken();
           if (refresh) {
-            await fetch(resolveApiUrl('/idp/v1/auth/logout'), {
+            await fetch('/idp/v1/auth/logout', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ refresh_token: refresh }),
@@ -105,6 +123,7 @@ export function UserLoginPage() {
 
   return (
     <main className="user-login" data-testid="user-login-page">
+      <ToastStack />
       <form className="user-login-card" onSubmit={signIn}>
         <div className="user-login-language" role="group" aria-label={t('userLogin.language')}>
           <Button
@@ -127,7 +146,7 @@ export function UserLoginPage() {
           </Button>
         </div>
         <div className="user-login-title">
-          <img src={logoIcon} alt="JiuwenSwarm" />
+          <img src={logo.src} onError={logo.onError} alt="WorkSwarm" />
           <h1>{t('userLogin.title')}</h1>
         </div>
         <label htmlFor="user-login-username">{t('userLogin.username')}</label>

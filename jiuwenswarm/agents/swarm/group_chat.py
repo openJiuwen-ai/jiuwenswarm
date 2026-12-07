@@ -24,7 +24,6 @@ from openjiuwen.agent_teams.schema.team import (
     TeamMemberSpec,
     TeamRole,
 )
-from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
 from openjiuwen.core.foundation.tool import Tool, ToolCard, ToolOutput
 from openjiuwen.core.runner import Runner
 from openjiuwen.harness.resources import load_agent_template_package
@@ -88,6 +87,7 @@ def assemble_group_members(spec, members: list[dict]) -> None:
     from jiuwenswarm.agents.swarm.assembly import (
         _apply_agent_group,
         _merge_team_prompt,
+        template_external_cli_config,
     )
     from openjiuwen.agent_teams.experts import compose_template_member, load_agent_group_package_bundle
     from jiuwenswarm.server.runtime.extension_package_manager import (
@@ -116,6 +116,17 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             raise ValueError("group member_name must be valid and unique")
         names.add(name)
         kind, definition = item.get("kind"), item.get("id")
+        if kind == "colleague":
+            # Identity comes from the saved roster. Availability is checked when the
+            # colleague joins and before each execution, so a disabled or deleted
+            # colleague never prevents the rest of the group from starting.
+            member = TeamMemberSpec(
+                member_name=name, display_name=item.get("display_name") or name,
+                desc=item.get("description") or "AI colleague", prompt="",
+                role_type=TeamRole.HOST_MANAGED,
+            )
+            prepared.append((name, None, member))
+            continue
         if kind == "agent_template":
             template = load_agent_template_package(
                 resolve_agent_template_dir(definition) / "manifest.json"
@@ -168,11 +179,14 @@ def assemble_group_members(spec, members: list[dict]) -> None:
                 "Call run_team when the expert team should do it. That call resumes the same instance "
                 "and loads the context from its earlier child task. "
                 "Results are posted automatically; do not post or submit them twice. "
-                "If the same message mentions multiple expert teams, call run_team and do not reply. "
-                "That call joins your bound instance to one shared Team Organization. "
-                "Only the Owner posts the group reply. A teammate proxy and its expert-team instance "
-                "must not call group_send_message or send_file for that message. "
-                "Use group_send_message only when this message mentions you alone. "
+                "For a message mentioning only multiple expert teams, the first mentioned team is the Owner. "
+                "An unmentioned message may also be assigned to several expert teams with a named Owner; "
+                "it follows the same rules. "
+                "Only the Owner decides: ordinary conversation uses group_send_message; "
+                "substantive work uses run_team; "
+                "missing requirements use ask_user. A mention alone does not require an organization task. "
+                "Other proxies wait until the Owner accepts a task, then each calls run_team for that message. "
+                "Only the Owner posts the group's reply. "
                 "Do not build the outer group.",
             )
         member_params = dict(
@@ -181,7 +195,7 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             desc=template.agent_card.description or "",
             prompt=prompt,
         )
-        external = external_cli_agent_spec_from_template(template)
+        external = template_external_cli_config(spec, template)
         member = (
             ExternalCliMemberSpec(**member_params, external_cli=external)
             if external is not None
@@ -195,7 +209,8 @@ def assemble_group_members(spec, members: list[dict]) -> None:
             install_execution_policy(agent)
         prepared.append((name, agent, member))
     for name, agent, member in prepared:
-        spec.agents[name] = agent
+        if agent is not None:
+            spec.agents[name] = agent
         spec.predefined_members = [*spec.predefined_members, member]
     spec.metadata = {**spec.metadata, "group_members": members}
     spec.team_mode = "hybrid"
@@ -274,7 +289,7 @@ def track_leader_reply(chunk, reply: list[str]) -> None:
     if getattr(role, "value", role) != TeamRole.LEADER.value:
         return
     chunk_type, payload = getattr(chunk, "type", None), chunk.payload
-    if chunk_type in {"tool_call", "tool_result"}:
+    if chunk_type in {"tool_call", "tool_result"} or payload.get("retrying"):
         reply.clear()
     elif chunk_type == "llm_output" and not payload.get("retrying"):
         content = payload.get("content")
@@ -430,6 +445,45 @@ class CompleteTeamRun(_GroupTool):
         return ToolOutput(success=True, data={"submitted": True})
 
 
+def _sync_child_model_config(child: TeamAgentSpec, backend) -> None:
+    """Sync private expert-team model pool from the live outer group runtime.
+
+    A group's compiled child_spec may be captured before the user picks a model
+    or model group in an empty group (or during live member addition). Aligning
+    with the outer group's active model pool keeps private teams consistent.
+    """
+    outer = getattr(backend, "group_chat_spec", None)
+    outer_pool = getattr(outer, "model_pool", None) if outer is not None else None
+    if not outer_pool:
+        return
+    outer_strategy = getattr(outer, "model_pool_strategy", None)
+    is_group_pool = (
+        (callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool())
+        or outer_strategy == "intelli_router"
+    )
+    if is_group_pool:
+        target_model = "*"
+    elif len(outer_pool) == 1 and getattr(outer_pool[0], "model_name", None):
+        target_model = outer_pool[0].model_name
+    else:
+        return
+    child.model_pool = [
+        entry.model_copy(deep=True) if hasattr(entry, "model_copy") else entry
+        for entry in outer_pool
+    ]
+    if outer_strategy:
+        child.model_pool_strategy = outer_strategy
+    if is_group_pool:
+        child.model_router = None
+        child.model_intelli_router = None
+    if getattr(child, "leader", None) is not None:
+        child.leader.model_name = target_model
+    for member in child.predefined_members or []:
+        role_type = getattr(member, "role_type", None)
+        if role_type != TeamRole.EXTERNAL_CLI and getattr(role_type, "value", role_type) != "external_cli":
+            member.model_name = target_model
+
+
 class RunTeam(_GroupTool):
     def __init__(self, backend, context, child_spec: dict):
         super().__init__(
@@ -476,6 +530,11 @@ class RunTeam(_GroupTool):
         if turn is not None and turn.route == "organization":
             if action == "cancel":
                 return ToolOutput(success=False, error="one expert team cannot cancel a Team Organization")
+            from jiuwenswarm.agents.swarm.group_route import activate
+
+            result = await activate(self.context.session_id, turn.client_message_id, self.backend)
+            if result is not None:
+                return result
             return await self._invoke_bound_organization(turn.client_message_id)
         if action in {"update", "cancel"}:
             return await self._adjust({**inputs, "action": action})
@@ -923,6 +982,7 @@ class RunTeam(_GroupTool):
 
         if not state.get("result"):
             child = TeamAgentSpec.model_validate(self.child_spec)
+            _sync_child_model_config(child, self.backend)
             team_key = execution.get("private_team_key", key) if execution is not None else key
             child.team_name = f"group-expert-{team_key[:24]}"
             child_session = f"group-run-{team_key[:32]}"
@@ -934,6 +994,24 @@ class RunTeam(_GroupTool):
                     }
                 )
             # Build fresh host context for the private team, not the proxy's workspace.
+            from jiuwenswarm.agents.swarm.config import resolve_team_config
+            from jiuwenswarm.enterprise.config.config_provider import ConfigSource, resolve_config_source
+
+            config_base = getattr(self.context, "config", None)
+            needs_enterprise_snapshot = (
+                resolve_config_source() == ConfigSource.ENTERPRISE
+                and not getattr(self.context, "config_is_enterprise_snapshot", False)
+            )
+            if config_base is None or needs_enterprise_snapshot:
+                config_base = await resolve_team_config(
+                    self.context.session_id,
+                    request_metadata=getattr(self.context, "request_metadata", None),
+                )
+            child_metadata = dict(getattr(self.context, "request_metadata", None) or {})
+            # The roster belongs to the public group, not its private worker.
+            # Keep routing identity without assembling the outer members again.
+            child_metadata.pop("group_members", None)
+            child_metadata["mode"] = self.context.mode
             enrich_team_spec_for_swarm(
                 child,
                 session_id=child_session,
@@ -942,7 +1020,8 @@ class RunTeam(_GroupTool):
                 trusted_dirs=self.context.trusted_dirs,
                 user_id=self.context.user_id,
                 channel_id=self.context.channel_id,
-                request_metadata={"mode": self.context.mode},
+                request_metadata=child_metadata,
+                config_base=config_base,
             )
             child.agents["leader"].tools = [
                 *(child.agents["leader"].tools or []),
@@ -1054,6 +1133,10 @@ class RunTeam(_GroupTool):
                     text = "".join(leader_reply).strip()
                     if not text or future.done():
                         return False
+                    # Some providers return this interruption sentinel as normal
+                    # model text instead of a structured failure frame.
+                    if text.endswith("[Request interrupted by an unexpected error]"):
+                        raise RuntimeError("expert-team response was interrupted by an unexpected error")
                     logger.info("Private team finished without complete_team_run; using its last reply")
                     run = _private_runs.get(team_key, {})
                     attachments = with_output_files(run.get("outputs_dir"), [], since=run.get("started_at"))
@@ -1098,6 +1181,14 @@ class RunTeam(_GroupTool):
                         if getattr(chunk, "type", None) in {"llm_output", "tool_call", "tool_result"}:
                             leave_idle()
                         payload = getattr(chunk, "payload", None)
+                        # Core task_failed uses a typed CustomSchema payload.
+                        # Check it before the dictionary-only progress path.
+                        payload_type = (
+                            payload.get("type") if isinstance(payload, dict)
+                            else getattr(payload, "type", None)
+                        )
+                        if payload_type == "task_failed":
+                            raise RuntimeError("expert-team execution failed")
                         if not isinstance(payload, dict):
                             continue
                         track_leader_reply(chunk, leader_reply)

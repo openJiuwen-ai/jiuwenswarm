@@ -3,7 +3,7 @@ import { webClient } from '../../services/webClient';
 import { useChatStore, useSessionStore } from '../../stores';
 import { defaultGroupChatInput, isRememberedGroupChat } from '../groupChatInput';
 import { isTeamAgentMode } from '../planMode/wireMode';
-import { hasMeetingAudioOwner } from '../teamMeeting/playbackOwnership';
+import { hasMeetingInput } from '../teamMeeting/input';
 import type { ChatSendOptions } from '../../types';
 import { VoiceStreamingSession } from './streamingSession';
 import { publishVoiceStreaming, registerVoiceStreaming } from './streamingStore';
@@ -40,7 +40,7 @@ export function VoiceStreamingRuntime({
       const runtime = useSessionStore.getState().getRuntime(id);
       const inGroup = isTeamAgentMode(runtime?.mode) && isRememberedGroupChat(id);
       const privateLeader = inGroup && routingMode === 'leader';
-      if (privateLeader && !hasMeetingAudioOwner(id)) throw new Error('privateLeaderUnavailable');
+      if (privateLeader && !hasMeetingInput(id)) throw new Error('privateLeaderUnavailable');
       const stream = new VoiceStreamingSession(webClient, id, {
         state: (state) => {
           if (current.current?.stream === stream) publishVoiceStreaming({ state });
@@ -52,9 +52,16 @@ export function VoiceStreamingRuntime({
             useChatStore.getState().activeSessionId !== id
           )
             return;
+          const groupNow = isRememberedGroupChat(id) && isTeamAgentMode(useSessionStore.getState().getRuntime(id)?.mode);
+          if ((routingMode === 'leader' && groupNow !== inGroup) || (privateLeader && !hasMeetingInput(id))) {
+            current.current.failed = true;
+            publishVoiceStreaming({ error: 'privateLeaderUnavailable' });
+            stop();
+            return;
+          }
           publishVoiceStreaming({ transcript: text });
           const sent = await sender.current(text, {
-            groupChat: inGroup && !privateLeader ? defaultGroupChatInput(id) : null,
+            groupChat: groupNow && !privateLeader ? defaultGroupChatInput(id) : null,
             ...(privateLeader ? { meetingLeaderSessionId: id } : {}),
             onRequestId: (requestId) => {
               const active = current.current;

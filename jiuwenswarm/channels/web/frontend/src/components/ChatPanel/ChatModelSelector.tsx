@@ -18,10 +18,11 @@ import {
   useSessionStore,
 } from '../../stores/sessionStore';
 import type { ModelSelection } from '../../types';
-import ModelPicker from '../ModelPicker';
+import ModelPicker, { type ModelPickerPresentation } from '../ModelPicker';
 import { isEnterprise } from '../../edition';
 import { useTeamSelectorStore } from '../../stores/teamSelectorStore';
 import { useTeamOrganizationUiEnabled } from '../../features/teamOrganization/featureConfig';
+import { selectConversationModel } from '../../multi-session/state/modelSelectionActions';
 
 function openModelSettings(): void {
   requestSettingsModule('models');
@@ -42,6 +43,8 @@ export default function ChatModelSelector({
   includeModelGroups: modelGroupsOverride,
   testIdPrefix = 'chat-panel-model-selector',
   allowModelGroups = true,
+  pickerPresentation,
+  showWhenEmpty = false,
 }: {
   disabled?: boolean;
   /** Blocks picking another model while keeping the deleted-model fallback
@@ -57,8 +60,12 @@ export default function ChatModelSelector({
   allowModelGroups?: boolean;
   includeModelGroups?: boolean;
   testIdPrefix?: string;
+  pickerPresentation?: ModelPickerPresentation;
+  showWhenEmpty?: boolean;
 }): JSX.Element | null {
-  const disabled = disabledByParent || isEnterprise();
+  // 企业版允许在 Agent 模板下发的多默认模型间切换；仍禁止「添加模型」改配置。
+  const disabled = disabledByParent;
+  const enterpriseLocked = isEnterprise();
   const { t } = useTranslation();
   const models = useSessionStore((state) => state.chatAvailableModels);
   const modelGroups = useSessionStore((state) => state.availableModelGroups);
@@ -91,7 +98,11 @@ export default function ChatModelSelector({
   const collaborationEnabled = useMultiModelCollaborationEnabled();
   const singleAgent = supportsMultiModelCollaboration(mode, cronId);
   const groupsAllowed = allowModelGroups && modelGroupsOverride !== false && !cronId;
-  const includeModelGroups = groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
+  // Feature gate for this release: hide model group selection in chat model pickers.
+  // Flip back to true when re-enabling the feature.
+  const allowModelGroupPicker = false;
+  const includeModelGroups =
+    allowModelGroupPicker && groupsAllowed && (modelGroupsOverride ?? (!singleAgent || collaborationEnabled));
   const selectableGroups = groupsAllowed ? modelGroups : [];
   const groupBlocked = isConversationModelGroupBlocked({
     mode,
@@ -161,23 +172,18 @@ export default function ChatModelSelector({
       : healedSelection;
   const hasSelectableGroup =
     includeModelGroups && selectableGroups.some((group) => group.enabled !== false && Boolean(group.model_group_id));
-  if (!selected && !pickerSelection && models.length === 0 && !hasSelectableGroup && !singleAgent) return null;
+  if (!showWhenEmpty && !selected && !pickerSelection && models.length === 0 && !hasSelectableGroup && !singleAgent) return null;
 
   const persistSelection = async (next: ModelSelection) => {
     if (selectedChildTeam) return;
     if (!boundSessionId || disabled || pickLocked || useChatStore.getState().getRuntime(boundSessionId)?.isProcessing) return;
     setSelectionError('');
-    setSelectedModelSelection(boundSessionId, next);
-    if (boundSessionId === NEW_CONVERSATION_ID) return;
     try {
-      await webRequest('session.selection.set', {
-        session_id: boundSessionId,
-        model_selection: next,
-      });
+      await selectConversationModel(boundSessionId, next);
     } catch (error) {
-      setSelectionError(
-        error instanceof Error && error.message ? error.message : t('chat.modelSelector.selectionFailed'),
-      );
+      const code = error instanceof Error ? error.message : '';
+      setSelectionError(['CONVERSATION_BUSY', 'MODEL_UNAVAILABLE', 'TARGET_INACTIVE'].includes(code)
+        ? t(`chat.modelSelector.errors.${code}`) : code || t('chat.modelSelector.selectionFailed'));
     }
   };
 
@@ -185,6 +191,7 @@ export default function ChatModelSelector({
     <div className="chat-model-selector" data-testid={`${testIdPrefix}-wrap`}
       title={pickLocked ? lockedTitle : undefined} data-locked={pickLocked || undefined}>
       <ModelPicker
+        {...pickerPresentation}
         testIdPrefix={testIdPrefix}
         value={selectedChildTeam?.execution_model_name ?? selected?.model_name ?? selectedModelName}
         selection={selectedChildTeam?.execution_model_selection ?? pickerSelection}
@@ -200,7 +207,7 @@ export default function ChatModelSelector({
           void persistSelection(next);
         }}
         disabled={disabled || pickLocked || Boolean(selectedChildTeam)}
-        onAddModel={disabled || pickLocked ? undefined : openModelSettings}
+        onAddModel={disabled || pickLocked || enterpriseLocked ? undefined : openModelSettings}
       />
       {selectionError ? (
         <div className="chat-model-selector__error" role="alert" data-testid={`${testIdPrefix}-error`}>

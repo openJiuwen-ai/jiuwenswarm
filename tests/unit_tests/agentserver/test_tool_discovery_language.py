@@ -46,6 +46,122 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
 )
 
 
+@pytest.mark.parametrize("mode, sub_mode, config, expected", [
+    ("agent", None, {}, "en"),
+    ("agent.work.normal", None, {"preferred_language": "zh"}, "en"),
+    ("agent.work.plan", None, {"preferred_language": "en", "work_runtime_language": "zh"}, "cn"),
+    ("agent", None, {"work_runtime_language": "en"}, "en"),
+    ("agent", None, {"work_runtime_language": "invalid"}, "en"),
+    ("team.work.normal", None, {"preferred_language": "zh", "work_runtime_language": "en"}, "cn"),
+    ("agent", "auto_harness", {"preferred_language": "zh"}, "cn"),
+])
+def test_work_runtime_language_is_independent_of_ui_language(monkeypatch, mode, sub_mode, config, expected):
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    adapter._session_instance_sub_mode = sub_mode
+    assert adapter._resolve_runtime_language() == expected
+
+
+@pytest.mark.parametrize("mode", ["agent", "agent.plan", "agent.work.normal", "agent.work.plan"])
+@pytest.mark.parametrize("ui,runtime,normalized,busy", [
+    ("zh", "en", "cn", "仍在处理"),
+    ("en", "zh", "en", "still processing another request"),
+])
+def test_work_user_messages_follow_ui_while_model_language_is_independent(
+    monkeypatch, mode, ui, runtime, normalized, busy,
+):
+    config = {
+        "preferred_language": ui,
+        "work_runtime_language": runtime,
+        "execution_guard": {"circuit_breaker": {"enabled": True}},
+    }
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config", lambda: config,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    assert adapter._resolve_runtime_language() == ("cn" if runtime == "zh" else "en")
+    assert adapter._input_guard_language() == normalized
+    assert busy in adapter._output_busy_payload()["error"]
+    assert adapter._resolve_user_facing_runtime_language() == normalized
+    assert adapter._build_structured_ask_user_rail()._language == normalized
+    assert adapter._build_circuit_breaker_rail()._language == normalized
+
+
+def test_permission_group_receives_user_facing_language(monkeypatch):
+    from unittest.mock import Mock
+    import jiuwenswarm.server.runtime.agent_adapter.interface_deep as module
+
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = {"preferred_language": "zh", "work_runtime_language": "en"}
+    adapter._session_instance_mode = "agent.work.normal"
+    group = SimpleNamespace(stream_event_rail=None)
+    builder = Mock(return_value=group)
+    monkeypatch.setattr(module, "build_permission_group", builder)
+    adapter._build_session_permission_group(
+        {}, smart=False, installed_permissions=None, model_name="model", workspace_root=None, prepare_only=True,
+    )
+    assert builder.call_args.kwargs["language"] == "cn"
+    assert adapter._resolve_runtime_language() == "en"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, runtime, ui, goal_rule, progress_rule", [
+    ("agent.work.normal", None, "zh", "请用中文写", "Write progress updates"),
+    ("agent.work.plan", "zh", "en", "in English", "用中文编写执行进度"),
+    ("team.work.normal", "en", "en", "in English", None),
+    ("agent.code.normal", "zh", "zh", "请用中文写", None),
+])
+async def test_tool_goals_follow_ui_and_work_progress_follows_runtime(
+    monkeypatch, mode, runtime, ui, goal_rule, progress_rule,
+):
+    config = {"preferred_language": ui, "work_runtime_language": runtime}
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
+        lambda: ui,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_config",
+        lambda: config,
+    )
+    adapter = JiuwenSwarmCodeAdapter() if mode == "agent.code.normal" else JiuWenSwarmDeepAdapter()
+    adapter._config_base_cache = config
+    adapter._session_instance_mode = mode
+    rail = adapter._build_stream_event_rail()
+    assert rail is not None
+    rail.init(SimpleNamespace(system_prompt_builder=SimpleNamespace(language=adapter._resolve_runtime_language())))
+    names = ("bash", "task_tool", "subagent_spawn", "subagent_send_input")
+    tools = [ToolInfo(name=name, parameters={"type": "object", "properties": {}}) for name in names]
+    ctx = SimpleNamespace(
+        context=SimpleNamespace(get_messages=list),
+        inputs=SimpleNamespace(tools=tools),
+    )
+
+    await rail._fix_incomplete_tool_context(ctx)
+
+    goals = [tool.parameters["properties"]["call_goal"] for tool in ctx.inputs.tools]
+    assert all(goal_rule in goal["description"] and goal["type"] == "string" for goal in goals)
+    assert all(tool.parameters["properties"] == {} for tool in tools)
+    if progress_rule:
+        prompt = adapter._build_identity_prompt()
+        assert progress_rule in prompt
+        assert "current UI language" in prompt or "当前界面语言" in prompt
+        assert "tool call purposes in English" not in prompt
+        assert "待办标题和工具调用目的" not in prompt
+        assert adapter._resolve_user_facing_prompt_language() == ui
+        assert adapter._resolve_cua_card_language() == ("cn" if ui == "zh" else "en")
+    else:
+        prompt = adapter._build_identity_prompt()
+        assert "Write progress updates" not in prompt
+        assert "用中文编写执行进度" not in prompt
+
+
 @pytest.fixture(params=[
     pytest.param((JiuwenSwarmCodeAdapter, "en", False), id="code-bundled"),
     pytest.param((JiuwenSwarmCodeAdapter, "en", True), id="code-catalogue"),
@@ -59,7 +175,8 @@ async def registered_discovery(request, monkeypatch, tmp_path):
     adapter_type, language, optimized = request.param
     session_id = tmp_path.name
     config = {
-        "preferred_language": "zh" if language == "cn" else "en",
+        "preferred_language": "en" if language == "cn" else "zh",
+        "work_runtime_language": "zh" if language == "cn" else "en",
         "progressive_tool_enabled": True,
         "progressive_tool_optimize": optimized,
     }

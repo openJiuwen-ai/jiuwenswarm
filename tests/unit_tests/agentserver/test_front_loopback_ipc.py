@@ -285,6 +285,10 @@ async def test_auth_connection_limit_logs_once_and_preserves_credentials(monkeyp
 
 
 async def test_stopping_during_auth_reclaims_worker_and_listener(monkeypatch, harmony_runtime):
+    from jiuwenswarm.server.supervisor.identity import code_identity
+
+    # Observe authentication after computing the real dependency fingerprint.
+    await asyncio.to_thread(code_identity)
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", "front_loopback")
     monkeypatch.setattr(worker_process, "build_worker_command", lambda *args, **kwargs:
                         [sys.executable, "-c", "import time; time.sleep(20)"])
@@ -341,7 +345,7 @@ async def test_attached_service_drains_dispatch_before_runtime_shutdown(monkeypa
             events.append("dispatch")
             await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
                                       "body": {"event_type": "chat.delta", "content": "first"}}))
-            from jiuwenswarm.common.e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+            from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 
             await ws.send(json.dumps({"request_id": request.request_id, "is_stream": True,
                                       "metadata": {E2A_WIRE_SERVER_PUSH_KEY: True},
@@ -355,7 +359,7 @@ async def test_attached_service_drains_dispatch_before_runtime_shutdown(monkeypa
         async def shutdown(self):
             events.append("runtime-shutdown")
 
-    async def load(_host, _port, _signals, dispatcher, loaded):
+    async def load(_host, _port, _signals, dispatcher, loaded, trace_state=None):
         runtime = Runtime()
         loaded["runtime"] = runtime
         await dispatcher.bind_runtime(runtime)
@@ -371,6 +375,9 @@ async def test_attached_service_drains_dispatch_before_runtime_shutdown(monkeypa
         await listener.close()
         hello = await conn.recv()
         assert hello["generation"] == parameters.generation
+        from jiuwenswarm.server.ipc.startup import startup_acceptance
+
+        await conn.send(startup_acceptance(hello))
         while (await conn.recv())["kind"] != "readiness":
             pass
         accepted = AgentRequest(request_id="chat", channel_id="web", session_id="session",
@@ -505,8 +512,17 @@ async def test_real_supervisor_restarts_with_fresh_credentials_and_reaps_worker(
             await process.stop()
 
 
-@pytest.mark.parametrize("failure", ["spawn", "exit-before-auth", "hello", "hello-generation", "gateway-attach"])
-async def test_failed_startup_reclaims_listener_stream_and_process(monkeypatch, tmp_path, failure, harmony_runtime):
+@pytest.mark.parametrize("failure,startup_delay", [
+    pytest.param("spawn", 0, id="spawn"),
+    pytest.param("exit-before-auth", 0, id="exit-before-auth"),
+    pytest.param("hello", 0, id="hello"),
+    pytest.param("hello", 10, id="hello-slow-start"),
+    pytest.param("hello-generation", 0, id="hello-generation"),
+    pytest.param("gateway-attach", 0, id="gateway-attach"),
+])
+async def test_failed_startup_reclaims_listener_stream_and_process(
+    monkeypatch, tmp_path, failure, startup_delay, harmony_runtime,
+):
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_IPC", "front_loopback")
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[3]))
     launches = []
@@ -521,13 +537,19 @@ async def test_failed_startup_reclaims_listener_stream_and_process(monkeypatch, 
 
     async def spawn(process):
         processes.append(process)
+        await asyncio.sleep(startup_delay)
         await original_spawn(process)
 
     monkeypatch.setattr(FrontLoopbackListener, "launch_payload", record)
     monkeypatch.setattr(worker_process.WorkerProcess, "spawn", spawn)
     if failure == "spawn":
+        original_popen = worker_process.subprocess.Popen
+
         def fail_popen(*args, **kwargs):
-            raise OSError("injected spawn failure")
+            if "jiuwenswarm.server.worker.main" in args[0]:
+                raise OSError("injected spawn failure")
+            return original_popen(*args, **kwargs)
+
         monkeypatch.setattr(worker_process.subprocess, "Popen", fail_popen)
     elif failure == "exit-before-auth":
         monkeypatch.setattr(worker_process, "build_worker_command", lambda *args, **kwargs:
@@ -551,12 +573,15 @@ async def test_failed_startup_reclaims_listener_stream_and_process(monkeypatch, 
             supervisor._conn.send = AsyncMock(side_effect=ConnectionError("injected gateway attach failure"))
 
         monkeypatch.setattr(RuntimeSupervisor, "_start_side_tasks", fail_gateway_send)
-    supervisor = RuntimeSupervisor(Readiness(), stub=True, connect_timeout=3, max_restarts=0)
+    # Allow cold interpreter startup before exercising the intended failure.
+    # The outer deadline also includes protocol rejection and process reaping.
+    supervisor = RuntimeSupervisor(Readiness(), stub=True, connect_timeout=15, max_restarts=0)
     if failure == "gateway-attach":
         supervisor._gateway_ws = object()
     try:
-        with pytest.raises(RuntimeError):
-            await asyncio.wait_for(supervisor.run_until_ipc_ready(), 8)
+        expected_error = {"hello": "protocol mismatch", "hello-generation": "generation mismatch"}.get(failure)
+        with pytest.raises(RuntimeError, match=expected_error):
+            await asyncio.wait_for(supervisor.run_until_ipc_ready(), 30)
         assert launches
         for process in processes:
             assert await process.wait(timeout=1) is not None
@@ -641,7 +666,11 @@ async def test_default_native_transport_survives_front_restart(monkeypatch, tmp_
         assert not second.owns_process
         await second.stop()
         conn = await connect_with_retry(path, timeout=5)
-        assert (await asyncio.wait_for(conn.recv(), 5))["kind"] == "hello"
+        hello = await asyncio.wait_for(conn.recv(), 5)
+        assert hello["kind"] == "hello"
+        from jiuwenswarm.server.ipc.startup import startup_acceptance
+
+        await conn.send(startup_acceptance(hello))
         assert (await asyncio.wait_for(conn.recv(), 5))["kind"] == "readiness"
         await conn.send({"kind": "shutdown"})
         try:

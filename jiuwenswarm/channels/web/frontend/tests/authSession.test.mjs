@@ -20,6 +20,7 @@ globalThis.localStorage = {
 };
 globalThis.sessionStorage = {
   getItem: (key) => sessionValues.get(key) ?? null,
+  setItem: (key, value) => sessionValues.set(key, value),
   removeItem: (key) => sessionValues.delete(key),
 };
 globalThis.document = {
@@ -120,6 +121,8 @@ test('concurrent 401 responses share one refresh and retry with the rotated acce
 test('a failed refresh clears the session and redirects to the login page', async () => {
   reset();
   setManagerTokens('expired-access', 'expired-refresh');
+  sessionStorage.setItem('openjiuwen_oidc_user_storage_key', 'oidc.user:issuer:portal');
+  sessionStorage.setItem('oidc.user:issuer:portal', 'cached-external-session');
   let refreshCalls = 0;
   globalThis.fetch = async (input) => {
     if (String(input) === '/idp/v1/auth/refresh?surface=user') {
@@ -133,6 +136,8 @@ test('a failed refresh clears the session and redirects to the login page', asyn
 
   assert.equal(response.status, 401);
   assert.equal(refreshCalls, 1);
+  assert.equal(sessionStorage.getItem('openjiuwen_login_expired'), '1');
+  assert.equal(sessionStorage.getItem('oidc.user:issuer:portal'), null);
   assert.equal(getManagerAccessToken(), null);
   assert.equal(getManagerRefreshToken(), null);
   assert.match(cookie, /Max-Age=0/);
@@ -167,17 +172,17 @@ test('the retried request is sent only once even when it also returns 401', asyn
   assert.deepEqual(redirects, []);
 });
 
-test('login redirect keeps the portal prefix and honors an explicit entry URL', () => {
+test('login redirect uses the user origin root and honors an explicit entry URL', () => {
   reset();
   setManagerTokens('access', 'refresh');
   window.location.pathname = '/portal/chat/session-1';
   assert.equal(redirectToManagerLogin(), true);
-  assert.deepEqual(redirects, ['/portal/auth']);
+  assert.deepEqual(redirects, ['/auth']);
 
   setManagerTokens('access', 'refresh');
   window.__JIUWEN_LOGIN_ENTRY_URL__ = 'https://portal.example.test/sign-in';
   assert.equal(redirectToManagerLogin(), true);
-  assert.deepEqual(redirects, ['/portal/auth', 'https://portal.example.test/sign-in']);
+  assert.deepEqual(redirects, ['/auth', 'https://portal.example.test/sign-in']);
 });
 
 test('clearing tokens removes both local values and expires the access cookie', () => {
@@ -212,12 +217,12 @@ test('requests synchronize externally written tokens to the cookie and include c
 });
 
 for (const prefix of ['', '/portal/']) {
-  test(`refresh uses the API prefix ${JSON.stringify(prefix)} and includes credentials on every attempt`, async () => {
+  test(`refresh ignores legacy prefix ${JSON.stringify(prefix)} and includes credentials on every attempt`, async () => {
     reset();
     const session = await loadAuthSession(prefix);
     session.setManagerTokens('old-access', 'refresh');
     const calls = [];
-    const refreshPath = `${prefix.replace(/\/+$/, '')}/idp/v1/auth/refresh?surface=user`;
+    const refreshPath = '/idp/v1/auth/refresh?surface=user';
     globalThis.fetch = async (input, init) => {
       calls.push({ path: String(input), credentials: init.credentials });
       if (String(input) === refreshPath) {
@@ -237,3 +242,42 @@ for (const prefix of ['', '/portal/']) {
     assert.deepEqual(redirects, []);
   });
 }
+
+test('a temporary renewal outage preserves the login for the next request', async () => {
+  reset();
+  setManagerTokens('old-access', 'refresh');
+  globalThis.fetch = async (input) => new Response('', {
+    status: String(input).includes('/auth/refresh') ? 503 : 401,
+  });
+  await assert.rejects(managerAuthenticatedFetch('/idp/v1/auth/me'), /temporarily unavailable/);
+  assert.equal(getManagerRefreshToken(), 'refresh');
+  assert.deepEqual(redirects, []);
+  assert.equal(sessionStorage.getItem('openjiuwen_login_expired'), null);
+});
+
+test('a chat 401 cannot replay a user token that expired during platform refresh', async (t) => {
+  reset();
+  setManagerTokens('old-platform', 'old-refresh');
+  const exp = 1700000000;
+  const token = 'h.' + Buffer.from(JSON.stringify({ exp })).toString('base64url') + '.s';
+  values.set('openjiuwen_federation', JSON.stringify({ user_id: 'user-a', token_type: 'Bearer', access_token: token }));
+  const clock = t.mock.method(Date, 'now', () => (exp - 1) * 1000);
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    if (url === '/gateway-api/v1/chat/completions') {
+      sent.push(new Headers(init.headers).get('X-User-Token'));
+      return new Response(null, { status: 401 });
+    }
+    if (url.startsWith('/idp/v1/auth/refresh')) {
+      clock.mock.mockImplementation(() => exp * 1000);
+      return Response.json({ access_token: 'new-platform', refresh_token: 'new-refresh' });
+    }
+    return new Response(null, { status: 204 });
+  };
+  await assert.rejects(managerAuthenticatedFetch('/gateway-api/v1/chat/completions', {
+    method: 'POST', headers: { 'X-User-Id': 'user-a', 'X-User-Token': 'Bearer ' + token },
+  }), { name: 'AbortError' });
+  assert.deepEqual(sent, ['Bearer ' + token]);
+  assert.deepEqual(redirects, ['/auth']);
+  assert.equal(sessionValues.get('openjiuwen_login_expired'), '1');
+});

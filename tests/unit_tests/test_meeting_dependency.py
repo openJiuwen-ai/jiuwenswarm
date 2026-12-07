@@ -1,18 +1,19 @@
-"""Smoke coverage for the installed SDK API required by AgentServer startup."""
+"""Smoke coverage for the SDK and protocol APIs required by meeting startup."""
 
 import subprocess
 import sys
 from pathlib import Path
 
 
-def test_installed_sdk_supports_agentserver_meeting_imports() -> None:
+def test_installed_sdk_supports_worker_and_gateway_meeting_imports() -> None:
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer; "
+            "from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost; "
+            "from jiuwenswarm.extensions.meeting.gateway_binding import MeetingGatewayBinding; "
             "from openjiuwen.agent_teams.meeting import MeetingCoordinator, MeetingRoute, MeetingState; "
-            "print('agentserver meeting imports ready')",
+            "print('worker and gateway meeting imports ready')",
         ],
         cwd=Path(__file__).resolve().parents[2],
         capture_output=True,
@@ -22,4 +23,4 @@ def test_installed_sdk_supports_agentserver_meeting_imports() -> None:
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "agentserver meeting imports ready" in result.stdout
+    assert "worker and gateway meeting imports ready" in result.stdout

@@ -1,12 +1,25 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from openjiuwen.core.foundation.llm import UserMessage
 
-from jiuwenswarm.extensions.video_duplex.backend import conversation_context as sync
+from jiuwenswarm.server.runtime.session import conversation_context as sync
 from jiuwenswarm.extensions.video_duplex.backend.tasks.service import TaskService
+
+
+@pytest.fixture(autouse=True)
+def voice_history_reader(monkeypatch, tmp_path):
+    """Keep speech/context tests independent of the bounded reader's disk suite."""
+    from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayBatch, HistoryReplayCursor
+
+    def read(sid, *, is_restorable, **_kwargs):
+        records = [row for row in sync.session_history.load_history_records(sid) if is_restorable(row)]
+        cursor = HistoryReplayCursor(tmp_path / "history.jsonl", 0, (0, 0, 0, 0, 0), 0)
+        return HistoryReplayBatch(records, cursor, cursor, 0)
+
+    monkeypatch.setattr(sync.session_history, "read_session_history_replay", read)
 
 
 async def test_voice_history_filters_result_echoes_and_blank_or_non_text_records(monkeypatch):
@@ -23,13 +36,11 @@ async def test_voice_history_filters_result_echoes_and_blank_or_non_text_records
     assert await sync.load_voice_history("chat") == [records[0]]
 
 
-async def test_voice_history_never_reads_unflushed_records(monkeypatch):
-    monkeypatch.setattr(sync.session_history, "flush_pending_writes", lambda **_: False)
-    read = AsyncMock()
-    monkeypatch.setattr(sync.session_history, "load_history_records", read)
-    with pytest.raises(RuntimeError, match="still saving"):
-        await sync.load_voice_history("chat")
-    read.assert_not_called()
+async def test_voice_history_does_not_wait_for_global_writes(monkeypatch):
+    monkeypatch.setattr(sync.session_history, "flush_pending_writes",
+                        lambda **_: pytest.fail("Voice reads must not flush other sessions"))
+    monkeypatch.setattr(sync.session_history, "load_history_records", lambda _: [])
+    assert await sync.load_voice_history("chat") == []
 
 
 def test_saved_chat_tasks_share_session_but_have_distinct_execution_ids():
@@ -75,6 +86,11 @@ async def test_live_context_imports_speech_once_and_skips_task_ui_duplicates(mon
     await sync.sync_conversation_context(agent, "web-chat")
     await sync.sync_conversation_context(agent, "web-chat")
     assert [m.content for m in messages] == ["old text", "我叫小明", "你好，小明"]
+    # Compaction must not reimport accepted rows still ahead of the durable cursor.
+    messages[:] = messages[:1]
+    await sync.sync_conversation_context(agent, "web-chat")
+    await sync.sync_conversation_context(agent, "web-chat")
+    assert [m.content for m in messages] == ["old text"]
     # A warm-restored message is already consumed and must not be imported twice.
     restored = SimpleNamespace(get_messages=lambda: [UserMessage(
         content="我叫小明", metadata={sync.HISTORY_ID: "voice-user"})], add_messages=AsyncMock())
@@ -117,3 +133,84 @@ async def test_imported_speech_survives_next_react_context_initialization(monkey
     ]
     await sync.sync_conversation_context(agent, "web-chat")
     assert len(restored.get_messages()) == 3
+
+
+async def test_foreign_cursor_on_context_is_treated_as_absent(monkeypatch, tmp_path):
+    """陌生游标/陌生去重集合按"无游标、未建集合"处理，全量重读而非拒绝请求.
+
+    回归背景：``getattr(context, "duplex_history_cursor", None)`` 在 context 被
+    测试替身替换时会返回非 None 的陌生对象，原样传入 read_history_replay 后
+    在 _check_cursor 必抛 HISTORY_RESTORE_CHANGED，把整条非流式请求打挂。
+    模块 autouse 夹具会把 cursor 参数吞进 ``**_kwargs``，因此这里改用记录型
+    替身锁定契约：送入 read_history_replay 的 cursor 必须已被守卫降级为 None。
+    """
+    from jiuwenswarm.server.runtime.session.history_replay import (
+        HistoryReplayBatch,
+        HistoryReplayCursor,
+    )
+
+    records = [
+        dict(id="voice-user", channel_id="video_duplex", role="user", content="语音输入"),
+    ]
+    messages = []
+    context = SimpleNamespace(
+        get_messages=lambda: messages,
+        add_messages=AsyncMock(side_effect=messages.append),
+        duplex_history_cursor={"path": "not-a-real-cursor"},
+        duplex_history_ids={"stale": "id"},
+    )
+    agent = SimpleNamespace(react_agent=SimpleNamespace(
+        context_engine=SimpleNamespace(
+            get_context=lambda **_: context, save_contexts=AsyncMock(),
+        ),
+    ), _interaction_session=SimpleNamespace(get_session_id=lambda: "web-chat"))
+    monkeypatch.setattr(sync.session_history, "flush_pending_writes", lambda **_: True)
+    received = {}
+
+    def read(sid, *, is_restorable, cursor=None, **_kwargs):
+        received["cursor"] = cursor
+        kept = [row for row in records if is_restorable(row)]
+        real = HistoryReplayCursor(tmp_path / "history.jsonl", 0, (0, 0, 0, 0, 0), 0)
+        return HistoryReplayBatch(kept, real, real, 0)
+
+    monkeypatch.setattr(sync.session_history, "read_session_history_replay", read)
+
+    await sync.sync_conversation_context(agent, "web-chat")
+
+    # 守卫契约：陌生游标在进入 read_history_replay 前被降级为 None
+    assert received["cursor"] is None
+    # 语音记录按全量重读导入
+    assert [m.content for m in messages] == ["语音输入"]
+    # 重读完成后游标与去重集合都被替换为真实类型
+    assert isinstance(context.duplex_history_cursor, HistoryReplayCursor)
+    assert isinstance(context.duplex_history_ids, set)
+
+
+async def test_mock_agent_magic_attributes_do_not_fail_the_sync(monkeypatch, tmp_path):
+    """MagicMock 自动填充的 agent（!10206 新增用例形态）不再整条请求失败.
+
+    MagicMock 的魔术属性使 ``get_context()`` 返回 truthy mock、
+    ``getattr(context, "duplex_history_cursor", None)`` 返回 mock 游标；
+    同样以记录型替身锁定契约：假游标必须在进入 read_history_replay 前被
+    守卫降级为 None（autouse 夹具吞掉 cursor 参数，无法检出守卫回退）。
+    """
+    from jiuwenswarm.server.runtime.session.history_replay import (
+        HistoryReplayBatch,
+        HistoryReplayCursor,
+    )
+
+    monkeypatch.setattr(sync.session_history, "flush_pending_writes", lambda **_: True)
+    received = {}
+
+    def read(sid, *, is_restorable, cursor=None, **_kwargs):
+        received["cursor"] = cursor
+        real = HistoryReplayCursor(tmp_path / "history.jsonl", 0, (0, 0, 0, 0, 0), 0)
+        return HistoryReplayBatch([], real, real, 0)
+
+    monkeypatch.setattr(sync.session_history, "read_session_history_replay", read)
+    agent = MagicMock()
+
+    await sync.sync_conversation_context(agent, "web-chat")
+
+    # MagicMock 属性链上的假游标同样被降级为 None
+    assert received["cursor"] is None

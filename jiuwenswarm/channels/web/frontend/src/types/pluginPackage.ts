@@ -18,10 +18,10 @@
 // （返回 unknown method，属预期内——后端只有接口文档、代码还没写），类型先按文档对齐，真实联调
 // 等后端 ready。
 
-export interface LocalizedText {
-  zh: string;
-  en: string;
-}
+import type { LocalizedText } from './localized';
+
+export type { LocalizedText } from './localized';
+export { localizedText } from './localized';
 
 export type PluginPackageSource = 'local' | 'builtin' | 'hub';
 
@@ -43,6 +43,7 @@ export interface PluginPackageSummary {
   avatar?: string;
   /** 是否已安装；未登记时后端按目录存在视为 true。 */
   installed: boolean;
+  defaultEnabled?: boolean;
   /**
    * 插件依赖的 connector（MCP）是否就绪；v2 §3.1 list/show 都下发。`connected` 才能
    * chat.send（§1.3 硬拒绝），装了但未连接走"已装重连"（§1.6.4）。
@@ -57,7 +58,15 @@ export interface PluginCapabilityRef {
   displayDescription: LocalizedText;
 }
 
+export interface MemoryPluginAccess {
+  mode: 'http';
+  managed_http: ManagedMemoryHttpStatus;
+}
+
+export type ManagedMemoryHttpStatus = { running: false } | { running: true; base_url: string };
+
 export interface PluginPackageDetail extends PluginPackageSummary {
+  memoryAccess?: MemoryPluginAccess;
   version?: string;
   details?: string;
   tags: LocalizedText[];
@@ -71,13 +80,7 @@ export interface PluginPackageDetail extends PluginPackageSummary {
    */
   pendingConnectors?: string[];
   /**
-   * 2026-08-21 后端新增：manifest 里的 quick_inputs（双语示例问法），仅 show 有——跟 MCP 侧
-   * ConnectorDetail.examples 是同一个"详情页试试这样用"概念，但插件这边沿用包文案的双语对象
-   * 惯例（同 displayName/tags），不是 MCP 那边的纯字符串数组，渲染时要过 localizedText()。
+   * 本地 manifest 为双语对象，Hub profile 为纯字符串；渲染时统一过 localizedText()。
    */
-  quickInputs?: LocalizedText[];
-}
-
-export function localizedText(value: LocalizedText, language: string): string {
-  return language.startsWith('zh') ? value.zh : value.en;
+  quickInputs?: Array<LocalizedText | string>;
 }

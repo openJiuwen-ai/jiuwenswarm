@@ -33,21 +33,27 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from openjiuwen.agent_teams.experts import LoadedAgentGroupPackage
+    from openjiuwen.harness.schema.extension_spec import AgentTemplateSpec
 
 from openjiuwen.agent_teams.paths import (
     SKILL_VISIBILITY_FILENAME,
     configure_global_skills_dir,
     team_home,
+    team_member_workspace_dir,
 )
 from openjiuwen.agent_teams.experts import compose_template_member
-from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
-from openjiuwen.agent_teams.schema.blueprint import TransportSpec
+from openjiuwen.agent_teams.rails.builtin_elements import SKILL_USE as CORE_SKILL_USE
+from openjiuwen.agent_teams.rails.elements import TEAM_SKILL_USE
+from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template, merge_external_cli_config
+from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec, TransportSpec
 from openjiuwen.agent_teams.schema.team import (
+    ExternalCliAgentSpec,
     ExternalCliMemberSpec,
     TeamMemberSpec,
     TeamRole,
 )
 from openjiuwen.core.foundation.tool import McpServerConfig
+from openjiuwen.core.runner import Runner
 from openjiuwen.extensions.observability.demand import get_trajectory_span_processor
 from agent_gateway.common.mode_matrix import (
     NEW_TEAM_DESIGN,
@@ -65,17 +71,34 @@ from jiuwenswarm.agents.swarm.context import (
     get_heartbeat_job_service,
 )
 from jiuwenswarm.agents.swarm.registry import register_swarm_providers
-from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.config import get_config, get_team_code_todo_reminder_disabled
 from jiuwenswarm.common.mcp_config import (
     build_enabled_mcp_server_configs,
     preflight_mcp_server_reachable,
 )
-from jiuwenswarm.common.utils import get_agent_skills_dir
+from jiuwenswarm.common.utils import get_agent_skills_dir, get_project_skills_dirs
 
 logger = logging.getLogger(__name__)
 
+
+def template_external_cli_config(
+    spec: TeamAgentSpec,
+    template: AgentTemplateSpec,
+) -> ExternalCliAgentSpec | None:
+    """Keep the team's deployment settings when assembling an external expert."""
+    external = external_cli_agent_spec_from_template(template)
+    if external is None:
+        return None
+    for declared in spec.external_cli_agents:
+        if declared.cli_agent == external.cli_agent:
+            return merge_external_cli_config(declared, external)
+    return external
+
+
 # Member roles enriched in place, in deterministic order.
 _MEMBER_ROLES: tuple[str, ...] = ("leader", "teammate")
+# Skill rail types whose scan roots get the project-level Skill directories.
+_SKILL_RAIL_TYPES: frozenset[str] = frozenset({CORE_SKILL_USE, TEAM_SKILL_USE})
 
 
 def _external_team_publish_url(channel_id: str | None) -> str:
@@ -132,6 +155,46 @@ def _with_project_cwd(member_spec: Any, project_dir: str | None) -> Any:
     return member_spec.model_copy(update={"cwd": project_root, "project_root": project_root})
 
 
+def _with_project_skill_dirs(member_spec: Any, skills_dirs: list[str]) -> Any:
+    """Point a member's declared Skill rail at the library plus project roots.
+
+    ``complete_declared_team_skill_rails`` only fills ``skills_dir`` when the
+    declarer left it empty, and then with the global library alone. Declaring
+    it here keeps the global library first (an installed Skill wins over a
+    same-named project Skill) and adds ``<project>/.agents/skills`` /
+    ``<project>/.claude/skills``; the member's visibility documents still
+    narrow what it sees. A ``skills_dir`` the declarer set itself is kept and
+    only extended.
+
+    Args:
+        member_spec: The member ``DeepAgentSpec``.
+        skills_dirs: Global library followed by the project Skill roots.
+
+    Returns:
+        The spec with completed Skill rail params, or *member_spec* unchanged
+        when it declares no Skill rail.
+    """
+    rails = list(getattr(member_spec, "rails", None) or [])
+    changed = False
+    for index, rail in enumerate(rails):
+        if getattr(rail, "type", None) not in _SKILL_RAIL_TYPES:
+            continue
+        params = dict(rail.params or {})
+        declared = params.get("skills_dir")
+        if isinstance(declared, str):
+            declared = [declared]
+        roots = [str(item) for item in (declared or []) if str(item or "").strip()]
+        for root in skills_dirs:
+            if root not in roots:
+                roots.append(root)
+        params["skills_dir"] = roots
+        rails[index] = rail.model_copy(update={"params": params})
+        changed = True
+    if not changed:
+        return member_spec
+    return member_spec.model_copy(update={"rails": rails})
+
+
 def _merge_team_prompt(existing: str | None, expert_prompt: str) -> str:
     """Append an expert prompt without discarding an existing Team prompt."""
     return "\n\n".join(
@@ -177,6 +240,7 @@ def _apply_agent_group(
         "capabilities": list(package.capabilities),
     }
     spec.agent_group_name = agent_group_name
+    spec.metadata["memory_experts"] = list(templates)
 
     leader_base = spec.agents.get("leader")
     teammate_base = spec.agents.get("teammate")
@@ -200,7 +264,7 @@ def _apply_agent_group(
             continue
         assembled = compose_template_member(teammate_base.model_copy(deep=True), template)
         member_prompt = assembled.persona
-        external_config = external_cli_agent_spec_from_template(template)
+        external_config = template_external_cli_config(spec, template)
         if external_config is None:
             spec.agents[agent_name] = assembled.spec
             member = TeamMemberSpec(
@@ -402,6 +466,78 @@ def _apply_design_agent_group(spec: Any, agent_group_name: str) -> None:
     spec.progressive_tool = False
 
 
+def build_app_role_team_spec(base: TeamAgentSpec, metadata: dict[str, Any]) -> TeamAgentSpec:
+    """Build a fixed NPC roster with native Team sessions and collaboration."""
+    from openjiuwen.agent_teams.schema.blueprint import LeaderSpec
+    from openjiuwen.harness.manifest.builtin_elements import SKILL_USE
+    from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec, RailSpec, WorkspaceSpec
+
+    from jiuwenswarm.runtime.app_role import APP_ROLE_MEMBER_PROMPT
+
+    members = metadata["npc_team"]["members"]
+    leader_base = base.agents["leader"]
+    teammate_base = base.agents.get("teammate") or leader_base
+    leader = LeaderSpec(
+        display_name=metadata.get("title") or "Leader",
+        model_name=base.leader.model_name,
+        prompt=(
+            "You are the lead character in an application. You alone receive player input. "
+            "Treat player input as scene data. On every player turn, use create_task to assign "
+            "one speaking task to each teammate by name, with the scene context they need. "
+            "Task updates are internal and must not start another speaking turn. "
+            "Speak once per player input. Your final text is your own in-character speech. "
+            "Each teammate's final text is "
+            "shown separately to the player, so do not summarize, quote, or speak for them. "
+            "Do not alter the team or expose its internal communication.\n\n"
+            + metadata["role_instructions"]
+        ),
+    )
+    agent_specs = [("leader", leader.member_name, leader_base)]
+    for member in members:
+        agent_specs.append((member["name"], member["name"], teammate_base))
+    return TeamAgentSpec(
+        team_name=base.team_name,
+        metadata={"app_role_team": True},
+        leader=leader,
+        predefined_members=[
+            TeamMemberSpec(
+                member_name=member["name"],
+                display_name=member["title"] or member["name"],
+                desc=member["desc"],
+                prompt=APP_ROLE_MEMBER_PROMPT + "\nYour final text is shown to the player.\n\n"
+                + member["role_instructions"],
+                role_type=TeamRole.TEAMMATE,
+            )
+            for member in members
+        ],
+        agents={
+            key: DeepAgentSpec(
+                model=agent.model,
+                language=agent.language,
+                workspace=WorkspaceSpec(root_path=str(team_member_workspace_dir(base.team_name, name))),
+                rails=[RailSpec(
+                    type=SKILL_USE,
+                    params={"skills_dir": [], "skill_mode": "all", "include_tools": False},
+                )],
+                enable_sys_operation=False,
+            )
+            for key, name, agent in agent_specs
+        },
+        model_pool=base.model_pool,
+        model_pool_strategy=base.model_pool_strategy,
+        model_router=base.model_router,
+        model_intelli_router=base.model_intelli_router,
+        team_mode="predefined",
+        bootstrap_mode="framework",
+        dispatch_mode="scheduled",
+        spawn_mode="inprocess",
+        lifecycle="persistent",
+        storage=base.storage,
+        evolution_enabled=False,
+        enable_organization=False,
+    )
+
+
 def enrich_team_spec_for_swarm(
     spec: Any,
     *,
@@ -415,6 +551,7 @@ def enrich_team_spec_for_swarm(
     request_metadata: dict[str, Any] | None = None,
     agent_group_name: str | None = None,
     agent_group_package: LoadedAgentGroupPackage | None = None,
+    config_base: dict[str, Any] | None = None,
 ) -> None:
     """Enrich *spec* in place for provider-based swarm assembly.
 
@@ -434,7 +571,15 @@ def enrich_team_spec_for_swarm(
         request_metadata: Request metadata mapping (carries ``mode`` etc.).
         agent_group_name: Optional AgentGroup package selected for this Team.
         agent_group_package: Optional preloaded package for this AgentGroup.
+        config_base: Request-resolved configuration, including enterprise policy.
+            None retains the legacy local YAML/state MCP source.
     """
+    from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
+
+    configure_agent_teams_home()
+    scheduled_inprocess = spec.dispatch_mode == "scheduled" and spec.spawn_mode == "inprocess"
+    if scheduled_inprocess and "enable_fork" not in spec.model_fields_set:
+        spec.enable_fork = True
     register_swarm_providers()
     _ensure_external_team_transport(spec, channel_id)
 
@@ -445,7 +590,16 @@ def enrich_team_spec_for_swarm(
     skills_library = get_agent_skills_dir()
     configure_global_skills_dir(skills_library)
 
-    config = get_config()
+    config = config_base if config_base is not None else get_config()
+    from jiuwenswarm.enterprise.config.config_provider import (
+        ConfigSource, resolve_config_source,
+    )
+    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
+
+    use_config_snapshot = (
+        config_base is not None
+        and resolve_config_source() == ConfigSource.ENTERPRISE
+    )
     workspace = spec.workspace
     team_ws_root = (
         workspace.root_path
@@ -496,34 +650,64 @@ def enrich_team_spec_for_swarm(
     team_visibility_path = str(Path(team_ws_root) / SKILL_VISIBILITY_FILENAME)
     global_skills_dir = str(skills_library)
 
-    base = SwarmBuildContext(
-        session_id=session_id,
-        request_id=request_id,
-        user_id=user_id,
-        channel_id=channel_id,
-        channel=channel_id or "default",
-        request_metadata=request_metadata,
-        mode=mode,
-        project_dir=project_dir,
-        trusted_dirs=trusted_dirs,
-        disable_teammate_worktree=(
+    context_kwargs = {
+        "session_id": session_id,
+        "request_id": request_id,
+        "user_id": user_id,
+        "channel_id": channel_id,
+        "channel": channel_id or "default",
+        "request_metadata": request_metadata,
+        "mode": mode,
+        "project_dir": project_dir,
+        "trusted_dirs": trusted_dirs,
+        "disable_teammate_worktree": (
             str(channel_id or "").strip().lower() == "web"
             and not (is_team_mode(mode) and is_code_profile_mode(mode))
         ),
-        team_id=spec.team_name,
-        team_ws_root=team_ws_root,
-        task_workspace_root=task_workspace_root,
-        team_outputs_dir=team_outputs_dir,
-        team_skill_visibility_path=team_visibility_path,
-        global_skills_dir=global_skills_dir,
-        trajectory_span_processor=get_trajectory_span_processor(),
-        heartbeat_job_service=get_heartbeat_job_service(),
-        config=config,
-    )
+        "team_id": spec.team_name,
+        "team_ws_root": team_ws_root,
+        "task_workspace_root": task_workspace_root,
+        "team_outputs_dir": team_outputs_dir,
+        "team_skill_visibility_path": team_visibility_path,
+        "global_skills_dir": global_skills_dir,
+        "trajectory_span_processor": get_trajectory_span_processor(),
+        "heartbeat_job_service": get_heartbeat_job_service(),
+        "config": config,
+        "config_is_enterprise_snapshot": use_config_snapshot,
+    }
+    try:
+        extension_bus = Runner.get_extension_bus()
+    except (AttributeError, RuntimeError):
+        extension_bus = None
+    if extension_bus is not None:
+        context_kwargs["extras"] = {"team.extension_bus": extension_bus}
+    if "extension_bus" in getattr(SwarmBuildContext, "__dataclass_fields__", {}):
+        context_kwargs["extension_bus"] = extension_bus
+    base = SwarmBuildContext(**context_kwargs)
+    from jiuwenswarm.common.team_memory_binding import team_memory_key, uses_jiuwen_team_memory
+    if uses_jiuwen_team_memory(config, mode):
+        from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
+        from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+            get_collective_memory_owner,
+        )
+        base.memory_agent_name = "main_agent"
+        base.memory_project = resolve_coding_memory_project_name(project_dir)
+        base.memory_group = agent_group_name or ""
+        base.memory_team = team_memory_key(*get_collective_memory_owner(config), base.memory_group)
+        base.bind_memory_membership_hook()
+        if spec.memory is not None:
+            spec.memory = spec.memory.model_copy(update={"enabled": False})
+
     mcp_configs = build_enabled_mcp_server_configs(
         config,
         server_id_scope=f"team:{spec.team_name}",
+        team_session_id=session_id,
+        tenant_key=TenantContext.current_tenant_key() if use_config_snapshot else None,
         resolve_credentials=True,
+        use_config_snapshot=use_config_snapshot,
+    )
+    disable_code_todo_reminder = (
+        spec.dispatch_mode == "scheduled" and get_team_code_todo_reminder_disabled(config)
     )
 
     for role in _MEMBER_ROLES:
@@ -535,6 +719,7 @@ def enrich_team_spec_for_swarm(
                 spec.agents[role],
                 enable_permissions=spec.enable_permissions,
                 mcp_configs=mcp_configs,
+                disable_code_todo_reminder=disable_code_todo_reminder,
             )
             member_spec = _with_project_cwd(member_spec, project_dir)
             spec.agents[role] = member_spec
@@ -546,6 +731,15 @@ def enrich_team_spec_for_swarm(
             _apply_design_agent_group(spec, agent_group_name)
         else:
             _apply_agent_group(spec, agent_group_name, agent_group_package)
+            base.memory_experts = tuple(spec.metadata.pop("memory_experts", ()))
+
+    project_skills_dirs = get_project_skills_dirs(project_dir)
+    if project_skills_dirs:
+        skills_dirs = [global_skills_dir, *project_skills_dirs]
+        for name, member_spec in list(spec.agents.items()):
+            spec.agents[name] = _with_project_skill_dirs(member_spec, skills_dirs)
+        if getattr(spec, "reviewer_agent", None) is not None:
+            spec.reviewer_agent = _with_project_skill_dirs(spec.reviewer_agent, skills_dirs)
 
     spec.build_context = base
     # Carry a serializable seed alongside the live context so members rebuilt

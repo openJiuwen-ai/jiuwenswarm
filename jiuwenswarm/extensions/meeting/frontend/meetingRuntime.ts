@@ -2,16 +2,12 @@ import { claimMeetingAudio } from '../../../channels/web/frontend/src/features/t
 import { registerMeetingInput } from '../../../channels/web/frontend/src/features/teamMeeting/input';
 import { onTtsStop, requestTtsStop } from '../../../channels/web/frontend/src/utils/ttsControl';
 
-export type MeetingMember = { member_name: string; display_name: string };
-export type MeetingContext = { leader: string; members: MeetingMember[] };
 type Payload = Record<string, unknown>;
 export interface Transport {
   request<T = unknown>(method: string, params?: Payload, options?: { timeoutMs?: number }): Promise<T>;
   on(event: string, handler: (event: { payload: Payload }) => void): () => void;
   onStateChange(handler: (state: string) => void): () => void;
 }
-export type MeetingLine = { id: string; speaker: string; text: string };
-
 export type PlaybackState = 'idle' | 'loading' | 'playing' | 'paused' | 'failed';
 type Speech = Payload & {
   session_id: string;
@@ -67,9 +63,7 @@ export class MeetingSession {
   constructor(
     private transport: Transport,
     private sessionId: string,
-    public context: MeetingContext,
     private callbacks: {
-      line: (line: MeetingLine) => void;
       error: (code: string, detail?: string) => void;
       ended: () => void;
       playback?: (state: PlaybackState, speaker?: string, voice?: string) => void;
@@ -234,11 +228,6 @@ export class MeetingSession {
           return;
         }
         this.currentSpeech = attempt;
-        this.callbacks.line({
-          id: speech.source_message_id ?? speech.request_id,
-          speaker: speech.speaker_id,
-          text: speech.chunks.join(''),
-        });
         try {
           for (let index = 0; index < speech.chunk_count; index++) {
             if (!this.active || this.paused || epoch !== this.playbackEpoch) return;

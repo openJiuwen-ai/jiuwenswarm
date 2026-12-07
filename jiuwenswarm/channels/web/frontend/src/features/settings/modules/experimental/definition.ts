@@ -1,11 +1,12 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
 import { settingsNavigationIcons } from '../../../../assets/settings';
 import type { SettingsModuleDefinition } from '../../registry/types';
 import {
   A2UISetting,
   ExternalCliCustomAgentsItem,
+  REASetting,
   RSISetting,
-  TaskAsrSetting,
-  TaskFullDuplexSetting,
   TrajectoryDiagnosisSetting,
 } from './ExperimentalSettings';
 import { CollaborationVerifierInterval } from './MultiModelCollaborationSettings';
@@ -32,7 +33,7 @@ export const experimentalModule: SettingsModuleDefinition = {
       titleKey: 'settingsPanel.experimental.tts',
       exclusiveEditing: true,
       items: [
-        { id: 'tts-provider', component: 'select', key: 'tts_provider', options: ttsProviderOptions, configure: TtsProviderConfiguration },
+        { id: 'tts-provider', component: 'select', key: 'tts_provider', options: ttsProviderOptions, configureSelection: TtsProviderConfiguration },
         { id: 'tts-api-base', component: 'input', key: 'tts_api_base', required: true },
         { id: 'tts-api-key', component: 'input', key: 'tts_api_key', inputType: 'password', required: true },
         { id: 'tts-model', component: 'select', key: 'tts_model', options: ttsModelOptions, buildUpdates: ttsModelUpdates },
@@ -44,7 +45,6 @@ export const experimentalModule: SettingsModuleDefinition = {
       id: 'asr',
       titleKey: 'settingsPanel.experimental.taskAsr',
       items: [
-        { id: 'task-asr-enabled', component: 'custom', render: TaskAsrSetting },
         { id: 'voice-input-routing', component: 'select', source: 'local', key: 'voice_input_routing', options: [
           { value: 'leader', labelKey: 'voiceStreaming.routing.leader' },
           { value: 'none', labelKey: 'voiceStreaming.routing.none' },
@@ -52,11 +52,6 @@ export const experimentalModule: SettingsModuleDefinition = {
         { id: 'meeting-vad-start-threshold', component: 'input', key: 'meeting_vad_start_threshold' },
         { id: 'meeting-vad-start-frames', component: 'input', key: 'meeting_vad_start_frames' },
       ],
-    },
-    {
-      id: 'task-full-duplex',
-      titleKey: 'settingsPanel.experimental.taskFullDuplex',
-      items: [{ id: 'task-full-duplex-enabled', component: 'custom', render: TaskFullDuplexSetting }],
     },
     {
       id: 'external-cli-custom-agents',
@@ -67,6 +62,11 @@ export const experimentalModule: SettingsModuleDefinition = {
       id: 'rsi',
       titleKey: 'settingsPanel.experimental.rsi',
       items: [{ id: 'rsi-enabled', component: 'custom', render: RSISetting }],
+    },
+    {
+      id: 'rea',
+      titleKey: 'settingsPanel.experimental.rea',
+      items: [{ id: 'rea-enabled', component: 'custom', render: REASetting }],
     },
     {
       id: 'a2ui',
@@ -105,6 +105,8 @@ export const experimentalModule: SettingsModuleDefinition = {
           id: 'kv-cache-affinity-enabled',
           component: 'switch',
           key: 'kv_cache_affinity_enabled',
+          optimistic: false,
+          errorDisplay: 'toast',
         },
       ],
     },
@@ -126,9 +128,11 @@ export const experimentalModule: SettingsModuleDefinition = {
             disabled: 'when-parent-unchecked',
             uncheckWithParent: true,
             items: [
+              { id: 'team-leader-goal-enabled', component: 'switch', key: 'team_leader_goal_enabled' },
               { id: 'team-task-verification-enabled', component: 'switch', key: 'team_task_verification_enabled' },
               { id: 'team-member-messaging-enabled', component: 'switch', key: 'team_member_messaging_enabled' },
               { id: 'team-member-subtasks-enabled', component: 'switch', key: 'team_member_subtasks_enabled' },
+              { id: 'team-code-todo-reminder-disabled', component: 'switch', key: 'team_code_todo_reminder_disabled' },
             ],
           },
         },
@@ -173,6 +177,7 @@ export const experimentalModule: SettingsModuleDefinition = {
           component: 'switch',
           key: 'cua_agent_enabled',
           availableWhen: 'cua_backend_available',
+          unavailableReasonKey: 'cua_backend_unavailable_reason',
         },
       ],
     },

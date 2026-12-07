@@ -28,7 +28,13 @@ logger = logging.getLogger(__name__)
 
 
 def get_instances_yaml_path() -> Path:
-    """Return path to instances.yaml: ~/.jiuwenswarm/instances.yaml"""
+    """Return path to instances.yaml: ~/.jiuwenswarm/instances.yaml.
+
+    机器级多实例注册表，按 ``JIUWENSWARM_HOME`` 定位，不随实例的
+    ``JIUWENSWARM_DATA_DIR`` 漂移——因此不走 ``get_user_workspace_dir()``
+    （那会落到当前实例数据根下，破坏注册表的全机唯一性）。
+    profile 方案下该文件保持数据根原位（不迁移、不建软链）。
+    """
     return get_user_home() / ".jiuwenswarm" / "instances.yaml"
 
 
@@ -202,6 +208,8 @@ def load_instances_yaml() -> dict:
     """
     path = get_instances_yaml_path()
     if not path.exists():
+        # 注册表尚不存在（新环境/未创建实例）：返回空注册表。
+        # profile 方案下该文件保持数据根原位，无分区前旧位置需要兜底。
         return {"instances": {}}
 
     # Read and parse YAML

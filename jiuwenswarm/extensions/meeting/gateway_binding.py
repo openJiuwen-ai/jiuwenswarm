@@ -10,7 +10,7 @@ from typing import Any
 
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from agent_gateway.routing.e2a_proxy import fetch_agent_unary, proxy_unary_request
-from openjiuwen_protocol.e2a.wire_codec import parse_agent_server_wire_chunk
+from e2a.wire_codec import parse_agent_server_wire_chunk
 
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.voice.input_stream import close_voice_input
@@ -28,7 +28,7 @@ class MeetingGatewayBinding:
         self.channel = channel
         self.agent_client = agent_client
         self._connections: set[Any] = set()
-        self._push_callback_attribute: str | None = None
+        self._push_callback_location = None
         self._previous_push_callback = None
         self._push_lock = asyncio.Lock()
 
@@ -50,15 +50,23 @@ class MeetingGatewayBinding:
 
     def _bind_playback_push(self) -> None:
         """Compose with the client's registered handler without changing Gateway."""
-        setter = getattr(self.agent_client, "set_server_push_handler", None)
-        # Gateway's WebSocket/runtime clients and routed clients store their
-        # registered callback under these names; its public setter replaces it.
-        for attribute in ("_on_server_push", "_push_handler"):
-            previous = getattr(self.agent_client, attribute, None)
+        client = self.agent_client
+        # Static clients wrap the callback with source information on the wire
+        # connection. Managed clients register it on both control and data paths.
+        static_connection = getattr(getattr(client, "_transport", None), "_connection", None)
+        locations = (
+            (client, "_on_server_push", client),
+            (client, "_push_handler", client),
+            (static_connection, "_on_server_push", static_connection),
+            (getattr(client, "_ws_pool", None), "_push_handler", client),
+        )
+        for owner, attribute, target in locations:
+            previous = getattr(owner, attribute, None)
             if previous == self._handle_server_push:
                 return
+            setter = getattr(target, "set_server_push_handler", None)
             if callable(setter) and callable(previous):
-                self._push_callback_attribute = attribute
+                self._push_callback_location = owner, attribute, setter
                 self._previous_push_callback = previous
                 setter(self._handle_server_push)
                 return
@@ -111,7 +119,7 @@ class MeetingGatewayBinding:
 
         await proxy_unary_request(
             channel=self.channel, agent_client=self.agent_client, ws=ws, req_id=req_id,
-            params=params, session_id=target, user_id=None, req_method=method, label=method.value,
+            params=params, session_id=target, user_id=None, req_method=method.value, label=method.value,
             drop_params=("_meeting_owner_id", "_meeting_transport_loss"),
             extra_params={"_meeting_owner_id": owner_id} if owner_id else None, on_done=on_done,
         )
@@ -132,7 +140,7 @@ class MeetingGatewayBinding:
         if transport_loss is not None:
             params["_meeting_transport_loss"] = transport_loss
         ok, payload = await fetch_agent_unary(
-            agent_client=self.agent_client, req_method=ReqMethod.MEETING_RELEASE, params=params,
+            agent_client=self.agent_client, req_method=ReqMethod.MEETING_RELEASE.value, params=params,
             session_id=session_id, user_id=None, channel_id=self.channel.channel_id,
             label="meeting.disconnect", timeout_seconds=5,
         )
@@ -157,8 +165,7 @@ class MeetingGatewayBinding:
 
     async def aclose(self) -> None:
         await asyncio.gather(*(self.disconnect(ws, ()) for ws in tuple(self._connections)))
-        if (
-            self._push_callback_attribute is not None
-            and getattr(self.agent_client, self._push_callback_attribute, None) == self._handle_server_push
-        ):
-            self.agent_client.set_server_push_handler(self._previous_push_callback)
+        if self._push_callback_location is not None:
+            owner, attribute, setter = self._push_callback_location
+            if getattr(owner, attribute) == self._handle_server_push:
+                setter(self._previous_push_callback)

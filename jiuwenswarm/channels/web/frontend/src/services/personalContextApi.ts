@@ -55,10 +55,28 @@ export type FetchRunProgress = {
   item_errors: FetchItemError[];
   omitted_item_errors: number;
   last_error: string | null;
+  /** 后端给出的一轮失败阶段标识：scan / fetch / pipeline / publish / config / state / timeout / unknown。 */
+  last_error_stage?: string | null;
+  /** 失败的业务错误码（如 154002），仅稳定数字码，不含内部原因文本。 */
+  last_error_code?: string | null;
   /** 本轮实际发布的 Context Markdown 节点（含目录说明）；旧历史缺字段表示未知。 */
   created_node_count?: number;
   updated_node_count?: number;
   no_new_content?: boolean;
+  capacity_maintenance?: {
+    status: 'succeeded' | 'over_limit' | 'failed';
+    limit_bytes?: number;
+    before_bytes?: number;
+    after_bytes?: number;
+    removed_count?: number;
+    oversized_count?: number;
+    reason?: string;
+  };
+  token_usage?: {
+    total_tokens: number | null;
+    has_estimate: boolean;
+    incomplete: boolean;
+  };
 };
 
 /** get_fetch_run_status 返回的单次运行记录；终端记录会保留 run_id 和起止时间。 */
@@ -178,11 +196,14 @@ export type FetchServicePatch = Partial<
 
 export type PersonalContextConfig = {
   configured: boolean;
+  /** Read-only host OS metadata. Older servers may omit it. */
+  host_platform?: string;
   /** 总开关（独立持久化）：控制两个子开关联动，子开关切换不影响它。 */
   master_enabled: boolean;
   collection_enabled: boolean;
   agent_use_enabled: boolean;
   strategy_profile: StrategyProfile;
+  max_context_size_mb: number;
   model_index: number | null;
   model_id: string | null;
   fetch_services: FetchServiceConfig[];
@@ -324,7 +345,7 @@ export const pcApi = {
   getConfig: () =>
     webRequest<PersonalContextConfig>('personal_context.runtime.get_config'),
 
-  patchConfig: (patch: { strategy_profile?: StrategyProfile }) =>
+  patchConfig: (patch: { strategy_profile?: StrategyProfile; max_context_size_mb?: number }) =>
     webRequest<PersonalContextConfig>(
       'personal_context.runtime.patch_config',
       { patch },

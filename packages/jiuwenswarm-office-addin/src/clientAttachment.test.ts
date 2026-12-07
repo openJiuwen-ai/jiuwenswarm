@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { attachDeclaration } from './appContract';
 import { ClientAttachment, type SessionId } from './clientAttachment';
+import { ClientToolDispatcher, type ClientToolResponse, type ClientToolRuntime } from './clientToolDispatcher';
 import type { DocumentId } from './documentIdentity';
 import { GatewayRequestError, type GatewayEvent, type JsonObject } from './gatewayClient';
 import { HostWriteQueue } from './hostWriteQueue';
-import { PowerPointToolDispatcher, type PresentationToolRuntime } from './powerPointToolDispatcher';
-import { presentationAttachDeclaration } from './presentationContract';
-import { PRESENTATION_TOOL_NAMES, type ClientToolResponse } from './presentationToolTypes';
+import { POWERPOINT, PRESENTATION_TOOL_NAMES } from './powerPointApp';
 import type { Timer } from './workerTimer';
 
 const DOCUMENT = '3f1c2a9e-7b4d-4e8a-9c21-5d6f7a8b9c0d' as DocumentId;
@@ -87,14 +87,14 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 
 describe('ClientAttachment', () => {
   let gateway: FakeGateway;
-  let runtime: { tools: typeof ALL_TOOLS; execute: ReturnType<typeof vi.fn<PresentationToolRuntime['execute']>> };
+  let runtime: { tools: typeof ALL_TOOLS; execute: ReturnType<typeof vi.fn<ClientToolRuntime['execute']>> };
   let displayName: string;
   let createSession: ReturnType<typeof vi.fn<() => Promise<SessionId>>>;
   let attachment: ClientAttachment;
   const attachmentWith = (renewTimer: Timer) => new ClientAttachment({
     gateway,
-    executor: new PowerPointToolDispatcher(runtime, new HostWriteQueue()),
-    declaration: async () => presentationAttachDeclaration(
+    executor: new ClientToolDispatcher(POWERPOINT, runtime, new HostWriteQueue()),
+    declaration: async () => attachDeclaration(POWERPOINT,
       { documentId: DOCUMENT, displayName, host: POWERPOINT_1_4, implemented: ALL_TOOLS }),
     createSession,
     renewTimer,
@@ -108,7 +108,7 @@ describe('ClientAttachment', () => {
     gateway.answer('chat.send', { accepted: true });
     runtime = {
       tools: ALL_TOOLS,
-      execute: vi.fn<PresentationToolRuntime['execute']>(async () => ({ ok: true, result: { slide_count: 3 } })),
+      execute: vi.fn<ClientToolRuntime['execute']>(async () => ({ ok: true, result: { slide_count: 3 } })),
     };
     displayName = 'Deck.pptx';
     createSession = vi.fn(async () => S2);
@@ -126,7 +126,7 @@ describe('ClientAttachment', () => {
 
     expect(gateway.sent('client.attach')).toEqual([{
       session_id: 's1',
-      resource: { key: DOCUMENT, display_name: 'Deck.pptx', kind: 'presentation', host_vendor: 'microsoft' },
+      resource: { key: DOCUMENT, display_name: 'Deck.pptx', kind: 'presentation', host_vendor: 'office' },
       capabilities: { supported_tools: ['read_presentation_context', 'list_slide_shapes', 'verify_slides'] },
     }]);
     expect(attachment.current()).toMatchObject({ kind: 'attached', sessionId: 's1', attachmentId: 'att_1' });
@@ -275,11 +275,11 @@ describe('ClientAttachment', () => {
     let reads = 0;
     attachment = new ClientAttachment({
       gateway,
-      executor: new PowerPointToolDispatcher(runtime, new HostWriteQueue()),
+      executor: new ClientToolDispatcher(POWERPOINT, runtime, new HostWriteQueue()),
       declaration: async () => {
         reads += 1;
         if (reads === 2) throw new Error('Office settings unavailable');
-        return presentationAttachDeclaration(
+        return attachDeclaration(POWERPOINT,
           { documentId: DOCUMENT, displayName, host: POWERPOINT_1_4, implemented: ALL_TOOLS });
       },
       createSession,
@@ -366,6 +366,7 @@ describe('ClientAttachment', () => {
     await settle();
     expect(runtime.execute).toHaveBeenCalledWith({ callId: 'call_7:target',
       toolName: 'read_presentation_context', input: {}, downloads: { oa_1: '/file-api/download?token=t' },
+      sessionId: 's1',
     });
     expect(gateway.sent('chat.send')).toEqual([]);
 
@@ -390,11 +391,36 @@ describe('ClientAttachment', () => {
     }]);
   });
 
+  it('names the picked model on the answers, so a signed-in account\'s model resumes with its credentials', async () => {
+    let model: string | undefined = 'GLM-5.2';
+    attachment = new ClientAttachment({
+      gateway,
+      executor: new ClientToolDispatcher(POWERPOINT, runtime, new HostWriteQueue()),
+      declaration: async () => attachDeclaration(POWERPOINT,
+        { documentId: DOCUMENT, displayName, host: POWERPOINT_1_4, implemented: ALL_TOOLS }),
+      createSession,
+      model: () => model,
+      renewTimer: pageTimer,
+    });
+    await attachment.start(S1);
+    gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1', request_id: 'call_1' }));
+    await settle();
+    model = undefined;
+    gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1', request_id: 'call_2' }));
+    gateway.emit('chat.processing_status', { session_id: 's1', is_processing: false });
+    await settle();
+
+    const [first, second] = gateway.sent('chat.send');
+    expect(first).toMatchObject({ source: 'client_tool_interrupt', model_name: 'GLM-5.2' });
+    expect(second).not.toHaveProperty('model_name');
+  });
+
   it('runs a call that streams and comes back with an attach once; hands on the pending questions', async () => {
     const events: GatewayEvent[] = [];
     attachment.onEvent(event => events.push(event));
     const question = { event_type: 'chat.ask_user_question', request_id: 'perm_1', source: 'permission_interrupt' };
-    gateway.answer('client.attach', attached(), attached({ pending: [toolRequest(), question] }));
+    // The reconnected socket takes the document from this pane's own lost one.
+    gateway.answer('client.attach', attached(), attached({ pending: [toolRequest(), question], took_over: true }));
     await attachment.start(S1);
     gateway.emit('chat.processing_status', { session_id: 's1', is_processing: true });
     gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1' }));
@@ -475,7 +501,7 @@ describe('ClientAttachment', () => {
     expect(gateway.sent('chat.send').map(send => [send.session_id, (send.answers as JsonObject[])
       .map(answer => answer.request_id)])).toEqual([['s2', ['call_2']]]);
 
-    attachment.cancelToolCalls();
+    attachment.cancelToolCalls(S2);
     gateway.answer('client.attach', attached({ pending: [toolRequest()] }));
     await attachment.attach(S1);
     await settle();
@@ -529,7 +555,7 @@ describe('ClientAttachment', () => {
     await attachment.start(S1);
     gateway.emit('chat.client_tool_request', toolRequest({ session_id: 's1' }));
     await settle();
-    attachment.cancelToolCalls();
+    attachment.cancelToolCalls(S1);
     finish({ ok: true, result: {} });
     gateway.emit('chat.processing_status', { session_id: 's1', is_processing: false });
     await settle();

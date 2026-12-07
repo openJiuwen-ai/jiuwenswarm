@@ -495,19 +495,16 @@ def is_user_reference_node(node: dict[str, Any] | None) -> bool:
 
 
 def is_uploaded_media_node(node: dict[str, Any] | None) -> bool:
-    """True when a canvas media node is backed by user-uploaded content."""
+    """Identify upload-mode media, including inputs awaiting their first file."""
     if not isinstance(node, dict):
         return False
     cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
     if is_user_reference_node(node):
         return True
-    if str(cfg.get("interaction_mode") or "").strip() != "upload":
-        return False
-    upload = cfg.get("upload") if isinstance(cfg.get("upload"), dict) else {}
-    output_ref = node.get("output_ref") if isinstance(node.get("output_ref"), dict) else {}
-    return bool(
-        str(upload.get("uri") or "").strip()
-        or str(output_ref.get("uri") or "").strip()
+    return str(cfg.get("interaction_mode") or "").strip() == "upload" and node.get("type") in (
+        NODE_TYPE_IMAGE,
+        NODE_TYPE_VIDEO,
+        NODE_TYPE_AUDIO,
     )
 
 

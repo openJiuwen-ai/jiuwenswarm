@@ -8,11 +8,19 @@ import asyncio
 import json
 from typing import Any
 
-from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
+from agent_gateway.common.mode_matrix import is_team_mode
+
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
+from jiuwenswarm.enterprise.edition import is_enterprise
+from jiuwenswarm.server.transports.sse_chat_deltas import ChatDeltaWindow, PendingDelta
 
 _PLAN_MODE_EXITED = "plan.mode_exited"
 # 客户端断开后没人再取帧。队列有上限，满了就等，避免一轮长聊天把内存堆满。
 _SSE_FRAME_QUEUE_LIMIT = 32
+# 短于网关对 Agent HTTP 流的 600 秒读超时。只在企业版 SSE 上发送。
+_SSE_KEEPALIVE_INTERVAL_SECONDS = 10.0
+_SSE_KEEPALIVE_COMMENT = ": keepalive\n\n"
+_SSE_KEEPALIVE_STOP_TIMEOUT_SECONDS = 1.0
 
 
 def response_to_dict(response: AgentResponse) -> dict[str, Any]:
@@ -57,7 +65,7 @@ def _annotate_model_error(payload: dict[str, Any], session_id: str | None) -> No
 
 
 class _QuietKeepalive:
-    """HTTP 没有长连接空闲块。这些方法留着，是为了流式处理函数能照常调用。"""
+    """个人版 HTTP 不发空闲注释。这些方法留着，是为了流式处理函数能照常调用。"""
 
     @staticmethod
     def start() -> None:
@@ -74,6 +82,61 @@ class _QuietKeepalive:
     @staticmethod
     async def stop() -> None:
         return None
+
+
+class _EnterpriseSseKeepalive(_QuietKeepalive):
+    """企业版队长流在 idle 后仍开着。空闲时写 SSE 注释，避免网关读超时。"""
+
+    def __init__(self, sink: "SSESink") -> None:
+        self._sink = sink
+        self._stop = asyncio.Event()
+        self._activity = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        if self._task is not None:
+            return
+        self._task = asyncio.create_task(self._run(), name="sse-keepalive")
+
+    def notify_activity(self, *, terminal: bool = False) -> None:
+        self._activity.set()
+        if terminal:
+            self._stop.set()
+
+    def signal_stop(self) -> None:
+        self._stop.set()
+        self._activity.set()
+
+    async def stop(self) -> None:
+        self.signal_stop()
+        task = self._task
+        self._task = None
+        if task is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=_SSE_KEEPALIVE_STOP_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                return
+
+    async def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(
+                    self._activity.wait(),
+                    timeout=_SSE_KEEPALIVE_INTERVAL_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                if self._stop.is_set():
+                    return
+                self._sink.offer_keepalive()
+                continue
+            self._activity.clear()
+            if self._stop.is_set():
+                return
 
 
 class UnaryHTTPSink:
@@ -99,37 +162,80 @@ class SSESink:
     """把每一片放进队列，路由按 SSE 往外推。"""
 
     def __init__(self) -> None:
-        self._queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=_SSE_FRAME_QUEUE_LIMIT)
+        self._deltas: ChatDeltaWindow | None = None
+        self._queue: asyncio.Queue[str | dict[str, Any] | PendingDelta | None] = asyncio.Queue(
+            maxsize=_SSE_FRAME_QUEUE_LIMIT,
+        )
+        self._next_sequence = 0
         self._closed = False
 
     async def send_response(self, response: AgentResponse) -> None:
+        if self._deltas is not None:
+            self._deltas.finish()
         await self._emit(response_to_dict(response))
         await self.close()
 
     async def send_chunk(self, chunk: AgentResponseChunk, *, sequence: int) -> bool:
         if self._closed:
             return False
-        await self._emit(chunk_to_dict(chunk, sequence=sequence))
+        frame = chunk_to_dict(chunk, sequence=sequence)
+        if self._deltas is None:
+            await self._emit(frame)
+        else:
+            outgoing = self._deltas.push(frame)
+            if outgoing is not None:
+                await self._queue.put(outgoing)
         if chunk.is_complete:
             await self.close()
         return True
 
-    @staticmethod
-    def open_stream_keepalive(request: Any) -> _QuietKeepalive:
-        return _QuietKeepalive()
+    def configure_chat(self, request: AgentRequest) -> None:
+        """Select batching after HTTP chat middleware has resolved team binding."""
+        if not is_enterprise():
+            return
+        params = request.params if isinstance(request.params, dict) else {}
+        metadata = request.metadata if isinstance(request.metadata, dict) else {}
+        if not (params.get("team") or is_team_mode(params.get("mode")) or is_team_mode(metadata.get("mode"))):
+            self._deltas = ChatDeltaWindow()
+
+    def open_stream_keepalive(self, request: Any) -> _QuietKeepalive:
+        if not is_enterprise():
+            return _QuietKeepalive()
+        return _EnterpriseSseKeepalive(self)
+
+    def offer_keepalive(self) -> None:
+        """队列满时丢掉这一拍，不挡住正在写入的真实 chunk。"""
+        if self._closed:
+            return
+        try:
+            self._queue.put_nowait(_SSE_KEEPALIVE_COMMENT)
+        except asyncio.QueueFull:
+            return
 
     async def frames(self):
-        while True:
+        """Number batched chat chunks in wire order, including control and file pushes."""
+        while not self._closed or not self._queue.empty():
             item = await self._queue.get()
             if item is None:
                 break
+            if isinstance(item, PendingDelta):
+                item = await item.read()
+            if isinstance(item, dict):
+                item["sequence"] = self._next_sequence
+                item = self._encode(item)
+            if item != _SSE_KEEPALIVE_COMMENT:
+                self._next_sequence += 1
             yield item
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        self._put_dropping_oldest(None)
+        if self._deltas is not None:
+            self._deltas.finish()
+        # A full queue already wakes the reader. Let it drain every data frame.
+        if self._queue.empty():
+            self._queue.put_nowait(None)
 
     def pending_frame_count(self) -> int:
         """还没被取走的帧数，含结束标记。"""
@@ -138,20 +244,12 @@ class SSESink:
     async def _emit(self, payload: dict[str, Any]) -> None:
         if self._closed:
             return
-        text = json.dumps(payload, ensure_ascii=False, default=str)
-        await self._queue.put(f"data: {text}\n\n")
+        await self._queue.put(self._encode(payload))
 
-    def _put_dropping_oldest(self, item: str | None) -> None:
-        """结束标记必须放进去。队列满时丢掉最旧的一帧，避免关流时卡死。"""
-        while True:
-            try:
-                self._queue.put_nowait(item)
-                return
-            except asyncio.QueueFull:
-                try:
-                    self._queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    continue
+    @staticmethod
+    def _encode(payload: dict[str, Any]) -> str:
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        return f"data: {text}\n\n"
 
 
 async def deliver_runtime_event(

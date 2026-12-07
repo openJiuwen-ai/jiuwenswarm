@@ -20,6 +20,7 @@ ROOT_INTENT_MAX_TURNS = 20
 ROOT_INTENT_MAX_TURN_CHARS = 8_000
 ROOT_INTENT_MAX_TOTAL_CHARS = 48_000
 AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE = "intent_input_too_large"
+AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED = "intent_history_not_recovered"
 AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED = "intent_history_window_truncated"
 
 
@@ -43,6 +44,7 @@ _BLOCK_REASONS = frozenset(
         "",
         AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE,
         AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED,
+        AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED,
     }
 )
 
@@ -416,7 +418,9 @@ _REQUIRED_ENVELOPE_KEYS = frozenset(
         "origin_kind",
     }
 )
-_OPTIONAL_ENVELOPE_KEYS = frozenset({"skills_to_use", "trusted_dirs", "timezone"})
+_OPTIONAL_ENVELOPE_KEYS = frozenset(
+    {"prompt_context", "skills_to_use", "trusted_dirs", "timezone"}
+)
 
 
 def extract_permission_user_content(rendered_prompt: Any) -> str | None:

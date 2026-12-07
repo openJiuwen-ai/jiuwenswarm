@@ -4,6 +4,10 @@
 
 Agent Team 是JiuwenSwarm 平台的核心协作功能，它让多个智能体（Agent）能够围绕同一目标形成协作团队，共同完成复杂任务。与单个 Agent 的能力增强不同，Agent Team 强调的是团队协作、分工执行和持续交付。
 
+团队成员通过发送消息工具向人类成员发送消息后，主对话按人类收件人分别展示内容并标明收件人。单播只展示给被点名的人类成员；多播同时包含人类和 AI 时，仅生成给人类收件人的展示；广播则为各个人类收件人分别展示。同一消息发给两个人类成员时会显示两份，各自标明收件人。
+
+企业版可将消息正文中 `team-workspace/artifacts/` 下的文件路径转换为文件卡片；个人版保留正文中的路径，不额外生成此类卡片。个人版通过正式文件消息发送的已有文件卡片保持不变。
+
 
 ---
 
@@ -199,6 +203,8 @@ Agent Team 模式是 JiuwenSwarm 平台的一种特殊协作模式，用户可�
 
 执行后，当前对话将进入 Agent Team 模式，Leader Agent 会自动接管任务协调。
 
+在「配置 → 实验特性 → 调度模式」下开启「禁用 Code Todo 提醒」，可以停止向使用调度模式的 Code 团队成员注入周期性 Todo 提醒。成员仍可使用 Todo 工具。该开关默认关闭，配置键为 `modes.team.jiuwen_team.disable_code_todo_reminder`。
+
 **在 Agent Team 模式下如何输入 Prompt**
 
 进入 Agent Team 模式后，用户输入 Prompt 的方式与普通对话类似，但建议注意以下几点以更好地帮助任务完成：
@@ -295,9 +301,35 @@ Agent Team 模式下，每个团队都有自己的双层记忆：成员各自的
 - 只能使用本机已安装的专家，对话中不会下载新包。
 - 会话绑定了某个专家团时，Leader 可以基于团内成员再拉起同类型的多个实例（如在 `clip` 之外再拉 `clip-2`），新成员与团队建立时的同名成员完全一致，即使之后包被升级也不受影响。
 - 运行在外部 CLI（Claude Code / Codex）上的专家，要求该 CLI 已为团队启用，与其他外部 CLI 成员相同。
+- 第三方专家继承团队的 CLI 执行路径、工作目录等部署配置，专家模板只补充技能及行为配置。自定义路径的检测会核对程序身份，Claude 与 Codex 的路径不能混用。配置修改后需重建团队以应用新的启动配置。
 - 已拉起的专家保持拉起时的版本：之后升级或卸载专家包，不影响团队里已有的成员。
 
-### 2.8 语音会议
+### 2.8 调度模式的领导目标驱动
+
+在「设置 → 实验特性 → 调度模式」下开启「领导目标驱动」。该子开关默认关闭，仅对调度模式及之后新建的团队生效；已绑定或运行中的团队继续使用原有配置快照。
+
+开启后，当前任务暂时结束但原始目标尚未达成时，领导会检查目标并按需组织后续工作。默认采用 `hybrid` 评估策略，最多自动续跑 **10 次**，不配置 token 预算。这与单次模型迭代次数、任务重试次数不同。达到目标阻塞条件时，页面结束本轮处理中状态并显示原因，可补充输入后继续。
+
+关闭调度模式会同时关闭、禁用并清除领导目标配置；重新开启调度模式不会自动恢复该子开关。自主模式即使在 YAML 或旧模板中包含 `leader.goal`，运行时也不会启用领导目标驱动。外部 CLI 领导不支持此配置。
+
+![调度模式中的领导目标驱动](../assets/images/team-leader-goal/zh-enabled.png)
+
+高级配置位于 `modes.team.<模板名>`（默认模板为 `jiuwen_team`）：
+
+```yaml
+dispatch_mode: scheduled
+leader:
+  goal:
+    strategy: hybrid
+    max_attempts: 10
+member_goal: null
+```
+
+启用轨迹诊断后，新采集的独立 Goal 模型评估会显示在领导轨迹下方的「Goal 评估」折叠区，可查看次数、模型结论、token、耗时和完整请求详情。Goal 唤起领导执行工作的轮次仍在领导执行轨迹中。旧轨迹缺少用途标记时保持原样展示。
+
+`leader.goal` 和 `member_goal` 缺省或为 `null` 表示关闭，`{}` 表示使用默认策略和次数。策略可选 `agent_report`、`transcript`、`hybrid`；次数支持正整数，显式 `null` 表示无次数上限。设置页只提供领导开关，保留已启用配置的手工策略及次数；成员策略仅支持 YAML/模板配置，默认关闭。当前配置不接受 `token_budget` 或其他未知策略字段。
+
+### 2.9 语音会议
 
 1. 在网页端打开**设置 → 实验功能**，开启**团队会议**。开启**为新团队启用会议**后，创建团队时会自动启动会议。
 2. 在语音合成设置中配置服务、地址、密钥、模型和默认音色。使用语音合成测试确认可以正常播放。
@@ -329,7 +361,7 @@ Leader Agent 接收目标后，分析任务：
 - 需要角色：行业分析师、竞争分析师、技术分析师、市场分析师、报告撰写专家
 - 执行计划：先调研，再分析，最后撰写
 
-![leader analysis](../assets/images/leader 分析需求.png)
+![leader analysis](../assets/images/leader分析需求.png)
 
 **Leader 组建团队**
 
@@ -340,7 +372,7 @@ Leader Agent 组建团队：
 - 市场分析师：负责市场前景预测
 - 报告撰写专家：负责报告整合与撰写
 
-![leader build teams](../assets/images/leader 组建团队.png)
+![leader build teams](../assets/images/leader组建团队.png)
 
 **Teammate Agent 执行**
 Teammate Agent 接收指派任务后，开始执行
@@ -354,7 +386,7 @@ Leader Agent 整合所有结果：
 - 整合最终报告
 - 向用户交付成果
 
-![Team execute tasks](../assets/images/leader 总结结果.png)
+![Team execute tasks](../assets/images/leader总结结果.png)
 
 ### 3.4 产出结果
 
@@ -364,7 +396,7 @@ Leader Agent 整合所有结果：
 - 技术趋势总结
 - 数据图表展示
 
-![Team execute tasks](../assets/images/team 结果.png)
+![Team execute tasks](../assets/images/team结果.png)
 
 
 ---

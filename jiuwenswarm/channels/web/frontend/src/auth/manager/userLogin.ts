@@ -1,5 +1,6 @@
-import { resolveApiUrl } from '../../utils/env';
 import { managerAuthenticatedFetch, setManagerTokens } from './authSession';
+
+import { beginFederatedSession } from './federationExpiry';
 
 export interface FederationConnection {
   connection_id: string;
@@ -19,13 +20,14 @@ export interface FederationConfiguration {
 interface TokenBundle {
   access_token: string;
   refresh_token: string;
+  federation_expires_at?: number;
   federation?: { connection_id: string; user_id: string; access_token: string; token_type: string };
 }
 
 const AUTH = '/idp/v1/auth';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(resolveApiUrl(AUTH + path), { credentials: 'same-origin', ...init });
+  const response = await fetch(AUTH + path, { credentials: 'same-origin', ...init });
   if (!response.ok) throw new Error(`Authentication request failed (${response.status})`);
   return response.json() as Promise<T>;
 }
@@ -38,7 +40,8 @@ function json(body: unknown, authorization?: string): RequestInit {
   };
 }
 
-function saveSession(bundle: TokenBundle): void {
+function saveSession(bundle: TokenBundle, externalToken?: string): void {
+  beginFederatedSession(externalToken || bundle.federation?.access_token, bundle.federation_expires_at);
   setManagerTokens(bundle.access_token, bundle.refresh_token);
   setFederationToken(bundle.federation);
 }
@@ -64,13 +67,13 @@ export const AuthApi = {
     return request(`/federation/${encodeURIComponent(connectionId)}/configuration?surface=user`);
   },
   beginFederatedLogin(connectionId: string): void {
-    window.location.assign(resolveApiUrl(`${AUTH}/federation/${encodeURIComponent(connectionId)}/login?surface=user`));
+    window.location.assign(`${AUTH}/federation/${encodeURIComponent(connectionId)}/login?surface=user`);
   },
   async confirmFederationToken(connectionId: string, token: string): Promise<void> {
     saveSession(await request<TokenBundle>(
       `/federation/${encodeURIComponent(connectionId)}/token-login?surface=user`,
       json({}, `Bearer ${token}`),
-    ));
+    ), token);
   },
   async exchangeFederationCode(code: string): Promise<void> {
     saveSession(await request<TokenBundle>('/federation/exchange?surface=user', json({ code })));
@@ -79,9 +82,10 @@ export const AuthApi = {
   },
   async refreshFederationHandoff(connectionId: string, token: string): Promise<TokenBundle['federation']> {
     const init = json({});
-    const response = await managerAuthenticatedFetch(resolveApiUrl(
+    const response = await managerAuthenticatedFetch(
       `${AUTH}/federation/${encodeURIComponent(connectionId)}/token-handoff`,
-    ), { ...init, headers: { ...init.headers, 'X-User-Token': `Bearer ${token}` } });
+      { ...init, headers: { ...init.headers, 'X-User-Token': `Bearer ${token}` } },
+    );
     if (!response.ok) throw new Error('Could not renew the external session');
     return response.json();
   },

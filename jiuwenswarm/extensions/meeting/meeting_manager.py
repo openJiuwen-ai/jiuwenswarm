@@ -1005,19 +1005,20 @@ def get_active_publication(session_id: str, team_name: str) -> MeetingPublicatio
 
 
 def private_group_leader_input(
-    session_id: str, backend: TeamBackend | None, text: str,
+    session_id: str, backend: TeamBackend | None, text: str, *, language: str = "en",
 ) -> GodViewMessage:
     """Create a private Team interaction only for the current group meeting."""
     from openjiuwen.agent_teams.interaction.payload import GodViewMessage
+    from jiuwenswarm.common.i18n import t
 
     if (
         backend is None
         or backend.conversation_mode != "group_chat"
         or get_active_publication(session_id, backend.team_name) is None
     ):
-        raise ValueError("Private Leader input requires an active group meeting")
+        raise ValueError(t("team.meeting.private_requires_group", language=language))
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("Private Leader input requires text")
+        raise ValueError(t("team.meeting.private_requires_text", language=language))
     return GodViewMessage(body=text)
 
 

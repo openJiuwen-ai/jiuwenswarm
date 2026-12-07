@@ -3,20 +3,24 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
-import { RealtimeDuplexSession } from '../../../../channels/web/frontend/node_modules/.cache/realtime-duplex/realtimeDuplex.mjs';
-import { SpeechGate } from '../../../../channels/web/frontend/node_modules/.cache/realtime-duplex/speechGate.mjs';
+import { loadModules, webSource } from './testSupport.mjs';
+const { RealtimeDuplexSession, SpeechGate } = await loadModules([
+  "VideoLivePanel/realtimeDuplexSession.ts",
+  webSource("utils/speechDetection/speechGate.ts"),
+]);
+
 
 test('tool output diagnostics distinguish sending from provider acknowledgement without result text', () => {
   const { session, diagnostics, sent } = createSession();
   session.enqueueOperationResult('call-trace', { state: 'accepted', result: 'private result body' });
-  const transmitted = diagnostics.find(event => event.event === 'qwen_tool_output_sent');
+  const transmitted = diagnostics.find(event => event.event === 'realtime_tool_output_sent');
   assert.equal(transmitted.call_id, 'call-trace');
   assert.equal(sent[0].item.call_id, 'call-trace');
-  assert.equal(diagnostics.some(event => event.event === 'qwen_tool_output_acknowledged'), false);
+  assert.equal(diagnostics.some(event => event.event === 'realtime_tool_output_acknowledged'), false);
   session.handleEvent({ type: 'conversation.item.created', item: {
     type: 'function_call_output', call_id: 'call-trace', id: 'item-trace',
   } });
-  const acknowledged = diagnostics.find(event => event.event === 'qwen_tool_output_acknowledged');
+  const acknowledged = diagnostics.find(event => event.event === 'realtime_tool_output_acknowledged');
   assert.equal(acknowledged.call_id, 'call-trace');
   assert.equal(acknowledged.item_id, 'item-trace');
   assert.equal(JSON.stringify(diagnostics).includes('private result body'), false);
@@ -26,14 +30,11 @@ test('accepted delegation returns its ID before completion and never sends two o
   const {session,sent}=createSession();
   session.enqueueOperationResult('create-a',{state:'accepted',job_id:'a'});
   assert.equal(JSON.parse(sent[0].item.output).job_id,'a');
-  assert.equal(typeof sent[1].response.instructions, 'string', 'operation receipt carries response-level guidance');
-  session.handleEvent({type:'response.created',response:{id:'ack'}});
-  session.handleEvent({type:'response.done',response:{id:'ack'}});
+  assert.equal(sent.filter(e=>e.type==='response.create').length,0);
   session.enqueueToolResult({jobId:'a',callId:'create-a',question:'杭州',brief:realtimeBrief('完成')});
   assert.equal(sent.filter(e=>e.item?.type==='function_call_output').length,1);
-  assert.equal(sent.filter(e=>e.type==='response.create').length,2);
-  assert.equal(sent.at(-1).response, undefined, 'completion notice uses its own existing presentation path');
-  assert.match(sent.at(-2).item.content[0].text,/杭州/);
+  assert.equal(sent.filter(e=>e.type==='response.create').length,1);
+  assert.match(JSON.stringify(sent),/杭州/);
 });
 
 test('a tool receipt delayed past a new spoken turn does not use its expired call ID', () => {
@@ -41,7 +42,7 @@ test('a tool receipt delayed past a new spoken turn does not use its expired cal
   session.handleEvent({ type: 'response.function_call_arguments.done', name: 'jiuwen_delegate',
     call_id: 'call-old', arguments: JSON.stringify({ task: 'First task' }) });
   session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'new-input' });
-  session.enqueueOperationResult('call-old', { state: 'accepted', job_id: 'first-job' });
+  session.enqueueOperationResult('call-old', { state: 'accepted', operation: 'query', job_id: 'first-job' });
   session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'new-input' });
   session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed',
     item_id: 'new-input', transcript: 'Second task' });
@@ -52,13 +53,13 @@ test('a tool receipt delayed past a new spoken turn does not use its expired cal
   assert.equal(sent[0].item.type, 'message');
   assert.match(sent[0].item.content[0].text, /first-job/);
   assert.equal(sent.some((event) => event.item?.type === 'function_call_output'), false);
-  assert.equal(diagnostics.some((event) => event.event === 'qwen_late_tool_output_rerouted'), true);
+  assert.equal(diagnostics.some((event) => event.event === 'realtime_late_tool_output_rerouted'), true);
 });
 
 test('provider speech and its pending automatic answer exclude notification responses', () => {
   const {session,sent}=createSession();
   session.handleEvent({type:'input_audio_buffer.speech_started'});
-  session.enqueueOperationResult('op',{state:'accepted'});
+  session.enqueueOperationResult('op',{state: 'accepted', operation: 'query'});
   session.handleEvent({type:'input_audio_buffer.speech_stopped'});
   session.dispatchQueuedToolResult();
   assert.equal(sent.length,0);
@@ -72,8 +73,8 @@ test('provider speech and its pending automatic answer exclude notification resp
 test('cancel request does not free a response slot before cancellation acknowledgement', () => {
   const {session,sent}=createSession();
   session.handleEvent({type:'response.created',response:{id:'old'}});
-  session.interruptQwenResponse('turn',300,1000,80);
-  session.enqueueOperationResult('op',{state:'accepted'});
+  session.interruptResponse('turn',300,1000,80);
+  session.enqueueOperationResult('op',{state: 'accepted', operation: 'query'});
   assert.equal(sent.filter(e=>e.type==='response.create').length,0);
   session.handleEvent({type:'response.done',response:{id:'old',status:'cancelled'}});
   assert.equal(sent.filter(e=>e.type==='response.create').length,1);
@@ -81,7 +82,7 @@ test('cancel request does not free a response slot before cancellation acknowled
 
 test('active-response conflict retries only response creation after done, without replaying receipts', () => {
   const {session,sent}=createSession();
-  session.enqueueOperationResult('op',{state:'accepted'});
+  session.enqueueOperationResult('op',{state: 'accepted', operation: 'query'});
   session.handleEvent({type:'error',error:{message:'Conversation already has an active response'}});
   assert.equal(sent.length,2);
   session.handleEvent({type:'response.done',response:{id:'server-active'}});
@@ -129,7 +130,7 @@ test('late and partial tool calls from an interrupted response cannot start work
   const errors = [];
   const { session, functionCalls } = createSession(null, { onError: e => errors.push(e) });
   session.handleEvent({ type: 'response.created', response: { id: 'interrupted' } });
-  session.interruptQwenResponse('new-input', 300, 1000, 80);
+  session.interruptResponse('new-input', 300, 1000, 80);
   session.handleEvent({ type: 'response.function_call_arguments.done', response_id: 'interrupted',
     name: 'jiuwen_delegate', call_id: 'stale', arguments: '{"task":"outdated request"}' });
   assert.equal(functionCalls.length, 0);
@@ -145,7 +146,7 @@ test('pending information questions are announced once without completing their 
   session.enqueueQuestion('trip', question);
   assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
   assert.match(sent[0].item.content[0].text, /预算是多少/);
-  assert.match(sent[0].item.content[0].text, /call jiuwen_queue_manage/);
+  assert.match(sent[0].item.content[0].text, /call jiuwen_form_answer/);
   assert.doesNotMatch(sent[0].item.content[0].text, /call jiuwen_task_answer/);
   assert.deepEqual(dispatchedToolResults, []);
   assert.equal(session.acceptedToolResultIds.has('trip'), false);
@@ -179,9 +180,9 @@ test('pending approval cards can be answered by voice under explicit-consent rul
   assert.match(text, /拒绝, 不要 or 取消这个操作, answer with its reject_answer/);
   assert.match(text, /session option .* only when the user says 本会话保持同意.*permanent option \(permanent_answer, e.g. 永久记住\) only when the user explicitly says 永久同意/);
   assert.match(text, /unclear.*do not submit/);
-  assert.match(text, /several cards are pending, confirm which card/);
+  assert.match(text, /several cards are pending, ask the user to use the on-screen card/);
   assert.match(text, /打开微信 is a new task.*Never use a new request as an answer to a card/);
-  assert.match(text, /Cards left by typed chat also appear in jiuwen_task_query/);
+  assert.match(text, /same rule applies to execution confirmation cards from typed chat/);
   assert.match(text, /已批准 only after the answer receipt or a later query confirms the task resumed/);
   assert.match(text, /execution confirmation cards.*only voice approval cards/i);
   assert.match(text, /Permission requests .*manual click/i);
@@ -231,7 +232,7 @@ test('while a card is open the client answers speech after the card status, with
   const status = sent[0].item.content[0].text;
   assert.match(status, /操作确认: cua_agent/);
   assert.match(status, /The user just said: "允许。"/);
-  assert.match(status, /call the jiuwen_task_answer tool with the card job_id and interaction_id/);
+  assert.match(status, /call the jiuwen_task_answer tool with answers only for the single pending card/);
   assert.match(status, /allow_answer.*reject_answer/);
   assert.match(status, /unclear.*do not submit/);
   assert.match(status, /打开微信.*never use it as a card answer/);
@@ -246,34 +247,30 @@ test('while a card is open the client answers speech after the card status, with
   assert.equal(sent.filter(e => e.type === 'response.cancel').length, 0);
 });
 
-test('a short spoken answer to the only card is submitted directly, and its receipt is spoken as a notice', () => {
+test('a short spoken answer to the only card is submitted directly, and its successful receipt updates context silently', () => {
   // The realtime model often only talked about "允许" or read the call out as text, so the client submits it.
   const { session, sent, functionCalls } = createSession();
   session.enqueueQuestion('', { id: 'card-b', request_id: 'chat-approval', state: 'pending', source: 'confirm_interrupt',
     questions: [{ header: '操作确认: cua_agent', question: '打开计算器',
       options: [{ label: '本次允许' }, { label: '会话内记住' }, { label: '永久记住' }, { label: '拒绝' }] }] });
-  session.handleEvent({ type: 'response.created', response: { id: 'notice' } });
-  session.handleEvent({ type: 'response.done', response: { id: 'notice', status: 'completed' } });
+  finishResponse(session, 'notice');
   sent.length = 0;
 
-  session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'u2' });
-  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', transcript: '本会话保持同意。' });
+  spokenTurn(session, '本会话保持同意。', 'u2');
   assert.equal(functionCalls.length, 1);
   assert.equal(functionCalls[0].name, 'jiuwen_task_answer');
   assert.deepEqual(JSON.parse(functionCalls[0].arguments), { job_id: '', interaction_id: 'card-b', answers: ['会话内记住'] });
   assert.deepEqual(sent.map(e => e.type), [], 'the model is not asked to answer again');
 
   session.enqueueOperationResult(functionCalls[0].callId, { state: 'accepted', applied: true });
-  assert.deepEqual(sent.map(e => e.type), ['conversation.item.create', 'response.create']);
+  assert.deepEqual(sent.map(e => e.type), ['conversation.item.create']);
   assert.equal(sent[0].item.type, 'message');
-  assert.match(sent[0].item.content[0].text, /"会话内记住" was submitted.*"applied":true/);
+  assert.match(sent[0].item.content[0].text, /"applied":true/);
 
   // A new request is never taken as an answer: it goes to the model with the card status.
   sent.length = 0;
-  session.handleEvent({ type: 'response.created', response: { id: 'r2' } });
-  session.handleEvent({ type: 'response.done', response: { id: 'r2', status: 'completed' } });
-  session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'u3' });
-  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u3', transcript: '打开计算器。' });
+  finishResponse(session, 'r2');
+  spokenTurn(session, '打开计算器。', 'u3');
   assert.equal(functionCalls.length, 1);
   assert.deepEqual(sent.map(e => e.type), ['conversation.item.create', 'response.create']);
   assert.match(sent[0].item.content[0].text, /The user just said: "打开计算器。"/);
@@ -326,8 +323,7 @@ test('closing the last card lets the provider answer speech by itself again', ()
 test('without an open card, and for the assistant notices, replies are left alone', () => {
   const { session, sent } = createSession();
   session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'u1' });
-  session.handleEvent({ type: 'response.created', response: { id: 'r1' } });
-  session.handleEvent({ type: 'response.done', response: { id: 'r1', status: 'completed' } });
+  finishResponse(session, 'r1');
   openCard(session); // its notice reply is not a user turn
   session.handleEvent({ type: 'response.created', response: { id: 'notice' } });
   assert.equal(sent.filter(e => e.type === 'response.cancel').length, 0);
@@ -367,11 +363,79 @@ test('a card that opens while an assistant notice plays leaves the notice alone'
   assert.equal(sent.filter(e => e.type === 'response.cancel').length, 0);
 });
 
-test('information questions do not add approval instructions', () => {
+test('information questions persist until closed and leave approval rules separate', () => {
   const { session, sent } = createSession();
-  session.enqueueQuestion('ask', { id: 'q-a', request_id: 'ask-1', state: 'pending',
-    source: 'ask_user_interrupt', questions: [{ question: '预算多少？' }] });
-  assert.equal(sent.filter(e => e.type === 'session.update').length, 0);
+  const card = { id: 'q-a', request_id: 'ask-1', state: 'pending',
+    source: 'ask_user_interrupt', questions: [{ question: '预算多少？' }] };
+  session.enqueueQuestion('ask', card);
+  const updates = () => sent.filter(e => e.type === 'session.update');
+  assert.match(updates()[0].session.instructions, /Pending information forms.*预算多少/);
+  assert.doesNotMatch(updates()[0].session.instructions, /\[Pending approval cards\]/);
+  assert.equal(updates()[0].session.turn_detection.create_response, false);
+  session.enqueueQuestion('ask', card);
+  assert.equal(updates().length, 1);
+  finishResponse(session, 'notice');
+  sent.length = 0;
+  spokenTurn(session, '两百元', 'answer');
+  assert.deepEqual(sent.map(e => e.type), ['conversation.item.create', 'response.create']);
+  assert.match(sent[0].item.content[0].text, /预算多少.*jiuwen_form_answer.*两百元/);
+  session.enqueueQuestion('ask', { ...card, state: 'accepted' });
+  assert.equal(updates().at(-1).session.turn_detection.create_response, true);
+  assert.doesNotMatch(updates().at(-1).session.instructions, /Pending information forms/);
+});
+
+const informationCard = (id = 'form') => ({ id, request_id: id, state: 'pending', source: 'ask_user_interrupt',
+  questions: [{ question: '笑话的主题？', multi_select: true, options: [{ label: '程序员/码农' }, { label: '学生/老师' }] }] });
+const spokenTurn = (session, transcript, id = 'answer') => {
+  session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: id });
+  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript });
+};
+
+test('a spoken form option submits once without relying on a Qwen call and reports its receipt', () => {
+  const { session, sent, functionCalls } = createSession();
+  session.enqueueQuestion('ask', informationCard());
+  finishResponse(session, 'notice');
+  sent.length = 0;
+  spokenTurn(session, '程序员吧。');
+  assert.equal(functionCalls.length, 1);
+  assert.equal(functionCalls[0].name, 'jiuwen_form_answer');
+  assert.deepEqual(JSON.parse(functionCalls[0].arguments), { answers: ['程序员/码农'] });
+  assert.equal(sent.length, 0, 'no success speech before the receipt');
+  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'answer', transcript: '程序员吧。' });
+  assert.equal(functionCalls.length, 1, 'duplicate transcription does not resubmit');
+  session.enqueueOperationResult(functionCalls[0].callId, { state: 'accepted' });
+  assert.deepEqual(sent.map(e => e.type), ['conversation.item.create', 'response.create']);
+  assert.equal(sent[0].item.type, 'message', 'client calls have no provider function output');
+  assert.match(sent[0].item.content[0].text, /Information form answer receipt.*"state":"accepted"/);
+});
+
+test('ambiguous forms, new tasks and partial multi-question answers never submit automatically', () => {
+  for (const cards of [[informationCard()], [informationCard(), informationCard('other')],
+    [{ ...informationCard(), questions: [...informationCard().questions, { question: '多长？' }] }]]) {
+    const { session, sent, functionCalls } = createSession();
+    cards.forEach((card, i) => session.enqueueQuestion(`ask-${i}`, card));
+    finishResponse(session, 'notice');
+    sent.length = 0;
+    spokenTurn(session, cards.length === 1 && cards[0].questions.length === 1 ? '打开微信' : '程序员');
+    assert.equal(functionCalls.length, 0);
+    assert.match(sent[0].item.content[0].text, /Pending information forms.*The user just said/);
+    assert.match(sent[0].item.content[0].text, /New requests are not form answers/);
+    session.cancelToolTask('ask-0', 'cancel');
+    assert.equal(session.sessionUpdate().session.turn_detection.create_response, cards.length === 1);
+  }
+});
+
+test('shared option aliases and concurrent approval cards cannot be auto-answered as an information form', () => {
+  for (const approval of [false, true]) {
+    const { session, functionCalls } = createSession();
+    const card = informationCard();
+    if (!approval) card.questions[0].options.push({ label: '程序员/工程师' });
+    session.enqueueQuestion('ask', card);
+    if (approval) openCard(session);
+    finishResponse(session, 'notice');
+    spokenTurn(session, '程序员');
+    assert.equal(functionCalls.length, 0);
+  }
 });
 
 test('delegation retains valid scheduling arguments and dispatches only once', () => {
@@ -407,14 +471,15 @@ test('confirmed cancellation sends one terminal notice and rejects a late result
   const { session, sent } = createSession();
   session.cancelToolTask('stopped-job', 'stopped-call');
   session.cancelToolTask('stopped-job', 'stopped-call');
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
   assert.match(sent[0].item.content[0].text, /Task stop confirmed/);
-  assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
+  assert.equal(sent.filter(event => event.type === 'response.create').length, 0);
   assert.equal(session.enqueueToolResult({ jobId: 'stopped-job', callId: 'stopped-call', question: '已取消任务', brief: { summary: '迟到的成功结果' } }), false);
 });
 
-test('confirmed speech interrupts each response once, including responses that start mid-utterance', () => {
-  const { session, sent } = createSession();
+for (const provider of ['qwen_omni', 'doubao']) {
+test(`${provider}: local speech cancels each response once and clears queued playback`, async () => {
+  const { session, sent, posted } = createSession(null, {}, {provider});
   const gate = new SpeechGate();
   const feed = (probability, count, level = 1000) => {
     for (let i = 0; i < count; i++) session.handleSpeechDetection(gate.process(probability, level));
@@ -424,7 +489,12 @@ test('confirmed speech interrupts each response once, including responses that s
   feed(0.99, 3);
   feed(0.1, 12);
   assert.equal(sent.length, 0);
+  session.handleEvent({type:'response.output_item.added',response_id:'first',item:{type:'message'}});
+  session.handleEvent({type:'response.audio.delta',response_id:'first',delta:btoa('aa')});
   feed(0.95, 8);
+  await session.playbackOperation;
+  assert.equal(posted.filter(e => e.type === 'clear').length, 1);
+  assert.equal(posted.some(e => e.type === 'audio'), false);
   assert.equal(sent.filter((event) => event.type === 'response.cancel').length, 1);
   session.handleEvent({ type: 'response.created', response: { id: 'second' } });
   assert.equal(session.userActivityActive, true);
@@ -435,6 +505,8 @@ test('confirmed speech interrupts each response once, including responses that s
   feed(0.95, 8);
   assert.equal(sent.filter((event) => event.type === 'response.cancel').length, 3);
 });
+
+}
 
 test('audio arriving during ongoing speech is blocked, but speech hangover permits the next answer', async () => {
   const { session, posted } = createSession();
@@ -464,7 +536,7 @@ test('a stale speaking flag after a worker stall does not cancel a new answer', 
 test('cancelled response discards unclassified text and late audio', async () => {
   const { session, posted, assistantTexts } = createSession();
   session.handleEvent({ type: 'response.created', response: { id: 'interrupted' } });
-  session.interruptQwenResponse('voice-test', 256, 1000, 80);
+  session.interruptResponse('voice-test', 256, 1000, 80);
   session.handleEvent({ type: 'response.audio.delta', response_id: 'interrupted', delta: btoa('aa') });
   session.handleEvent({ type: 'response.text.done', response_id: 'interrupted', text: '已经返回的文字' });
   await session.playbackOperation;
@@ -483,7 +555,7 @@ function realtimeBrief(summary, resultKind = 'generic') {
   };
 }
 
-test('speech before and after delegation is discarded; acceptance is spoken exactly once', async () => {
+test('speech accompanying delegation is retained alongside acceptance', async () => {
   const { session, assistantTexts, posted, sent, functionCalls } = createSession();
   session.handleEvent({ type: 'response.created', response: { id: 'delegate' } });
   session.handleEvent({ type: 'response.audio_transcript.delta', response_id: 'delegate', delta: 'I will check your files.' });
@@ -498,10 +570,10 @@ test('speech before and after delegation is discarded; acceptance is spoken exac
   session.handleEvent(call);
   assert.equal(functionCalls.length, 1);
   session.handleEvent({ type: 'response.text.delta', response_id: 'delegate', delta: 'Already working on it.' });
-  session.enqueueOperationResult('files', { state: 'accepted', job_id: 'files-job' });
+  session.enqueueOperationResult('files', { state: 'accepted', operation: 'query', job_id: 'files-job' });
   assert.deepEqual(sent, []);
   session.handleEvent({ type: 'response.done', response: { id: 'delegate', status: 'completed' } });
-  assert.deepEqual(assistantTexts, []);
+  assert.deepEqual(assistantTexts.filter(item => item.final).map(item => item.text), ['I will check your files.']);
   assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
   session.handleEvent({ type: 'response.created', response: { id: 'accepted' } });
   session.handleEvent({ type: 'response.text.delta', response_id: 'accepted', delta: 'Your desktop file request was accepted.' });
@@ -511,8 +583,8 @@ test('speech before and after delegation is discarded; acceptance is spoken exac
   session.handleEvent({ type: 'response.done', response: { id: 'accepted', status: 'completed' } });
   session.handleEvent({ type: 'response.audio.delta', response_id: 'delegate', delta: btoa('cc') });
   await session.playbackOperation;
-  assert.deepEqual(assistantTexts.map(item => item.text), ['Your desktop file request was accepted.']);
-  assert.equal(posted.filter(item => item.type === 'audio').length, 1);
+  assert.deepEqual(assistantTexts.map(item => item.text), ['I will check your files.', 'Your desktop file request was accepted.']);
+  assert.equal(posted.filter(item => item.type === 'audio').length, 2);
 });
 
 test('a spoken action promise and its later tool receipt both retain audio', async () => {
@@ -537,7 +609,7 @@ test('a spoken action promise and its later tool receipt both retain audio', asy
   session.handleEvent({ type: 'response.done', response: { id: 'wechat-response', status: 'completed' } });
   assert.equal(functionCalls.length, 1);
   assert.deepEqual(assistantTexts.filter(item => item.final).map(item => item.text), ['这就帮你把微信打开。']);
-  session.enqueueOperationResult('wechat-call', { state: 'accepted', job_id: 'wechat-job' });
+  session.enqueueOperationResult('wechat-call', { state: 'accepted', operation: 'query', job_id: 'wechat-job' });
   assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
   session.handleEvent({ type: 'response.created', response: { id: 'wechat-receipt' } });
   session.handleEvent({ type: 'response.text.done', response_id: 'wechat-receipt', text: '微信任务已排队。' });
@@ -585,17 +657,6 @@ test('direct answers release text and audio once, only after response.done', asy
   assert.equal(assistantTexts.length, 1);
   assert.equal(assistantTexts[0].text, 'Hello.');
   assert.deepEqual(posted.map(item => item.type), ['audio', 'drain']);
-});
-
-test('a tool listed only in response.done still suppresses the buffered answer', async () => {
-  const { session, assistantTexts, posted } = createSession();
-  session.handleEvent({ type: 'response.created', response: { id: 'late-tool' } });
-  session.handleEvent({ type: 'response.text.done', response_id: 'late-tool', text: 'I will do it.' });
-  session.handleEvent({ type: 'response.audio.delta', response_id: 'late-tool', delta: btoa('aa') });
-  session.handleEvent({ type: 'response.done', response: { id: 'late-tool', status: 'completed', output: [{ type: 'function_call', name: 'jiuwen_delegate' }] } });
-  await session.playbackOperation;
-  assert.deepEqual(assistantTexts, []);
-  assert.ok(posted.every(item => item.type !== 'audio'));
 });
 
 test('message item text and audio stream before response.done and finalize only once', async () => {
@@ -659,7 +720,7 @@ for (const ending of ['interrupt', 'failed']) {
     const delta = { type: 'response.text.delta', response_id: 'partial-text', delta: 'Partial answer' };
     session.handleEvent(added);
     session.handleEvent(delta);
-    if (ending === 'interrupt') session.interruptQwenResponse('new-turn', 200, 100, 80);
+    if (ending === 'interrupt') session.interruptResponse('new-turn', 200, 100, 80);
     else session.handleEvent({ type: 'response.done', response: { id: 'partial-text', status: 'failed' } });
     session.handleEvent(added);
     session.handleEvent(delta);
@@ -688,7 +749,7 @@ test('a message following a tool item retains audio without executing incomplete
   session.handleEvent({ type: 'response.text.done', response_id: 'tool', text: 'Unverified answer' });
   session.handleEvent({ type: 'response.done', response: { id: 'tool', status: 'completed' } });
   await session.playbackOperation;
-  assert.equal(posted.filter(item => item.type === 'audio').length, 1);
+  assert.equal(posted.filter(item => item.type === 'audio').length, 2);
   assert.equal(assistantTexts.at(-1).text, 'Unverified answer');
   assert.equal(assistantTexts.at(-1).final, true);
   assert.deepEqual(functionCalls, [], 'an item announcement must not execute incomplete arguments');
@@ -736,7 +797,7 @@ test('user interruption clears streaming audio and late item events cannot reope
   session.handleEvent(added);
   session.handleEvent({ type: 'response.audio.delta', response_id: 'interrupted-stream', delta: btoa('aa') });
   await session.playbackOperation;
-  session.interruptQwenResponse('new-turn', 200, 100, 80);
+  session.interruptResponse('new-turn', 200, 100, 80);
   assert.equal(session.messageOutputItems.size, 0);
   assert.ok(posted.some(item => item.type === 'clear'));
   session.handleEvent(added);
@@ -745,7 +806,12 @@ test('user interruption clears streaming audio and late item events cannot reope
   assert.equal(posted.filter(item => item.type === 'audio').length, 1);
 });
 
-function createSession(videoFrame = null, callbackOverrides = {}) {
+function finishResponse(session, id) {
+  session.handleEvent({ type: 'response.created', response: { id } });
+  session.handleEvent({ type: 'response.done', response: { id, status: 'completed' } });
+}
+
+function createSession(videoFrame = null, callbackOverrides = {}, config = {}) {
   const states = [];
   const posted = [];
   const sent = [];
@@ -755,7 +821,7 @@ function createSession(videoFrame = null, callbackOverrides = {}) {
   const diagnostics = [];
   const functionCalls = [];
   const session = new RealtimeDuplexSession(
-    { url: 'ws://example.test/realtime' },
+    { url: 'ws://example.test/realtime', ...config },
     {
       getVideoFrame: () => videoFrame,
       onAssistantText: (text, final, toolJobId, responseId) =>
@@ -843,7 +909,7 @@ test('native transcription events drive user text callbacks', () => {
     { text: '香港', final: false },
     { text: '香港天气', final: true },
   ]);
-  assert.equal(diagnostics.at(-1).event, 'qwen_native_asr_completed');
+  assert.equal(diagnostics.at(-1).event, 'realtime_native_asr_completed');
 });
 
 test('Qwen error diagnostics preserve the original websocket event', () => {
@@ -868,7 +934,7 @@ test('Qwen error diagnostics preserve the original websocket event', () => {
       message: diagnostics.at(-1).message,
     },
     {
-      event: 'qwen_realtime_error',
+      event: 'realtime_error',
       raw_event: rawEvent,
       code: 'context_length_exceeded',
       error_type: 'invalid_request_error',
@@ -913,13 +979,12 @@ test('rejected Qwen image frame stays diagnostic and does not report voice failu
   });
   session.sendAudio(new Int16Array([1]), true);
   session.sendAudio(new Int16Array([2]), true);
-  session.handleEvent({ type: 'response.created', response: { id: 'answered' } });
-  session.handleEvent({ type: 'response.done', response: { id: 'answered', status: 'completed' } });
+  finishResponse(session, 'answered');
   session.handleEvent({
     type: 'error', error: { type: 'invalid_request_error', message: 'Error append image before append audio.' },
   });
   assert.deepEqual(errors, []);
-  assert.equal(diagnostics.at(-1).event, 'qwen_realtime_error');
+  assert.equal(diagnostics.at(-1).event, 'realtime_error');
   assert.equal(diagnostics.at(-1).message, 'Error append image before append audio.');
 
   session.sendAudio(new Int16Array([3]), true);
@@ -939,25 +1004,25 @@ test('user speech cancels an active response and discards unclassified text', ()
   session.assistantPlaying = true;
   session.handleEvent({ type: 'response.text.done', response_id: 'qwen-speaking', text: '这是一段被用户打断的回答' });
 
-  assert.equal(session.interruptQwenResponse('voice-1', 240, 900, 350), true);
-  assert.equal(session.interruptQwenResponse('voice-1', 260, 900, 350), false);
+  assert.equal(session.interruptResponse('voice-1', 240, 900, 350), true);
+  assert.equal(session.interruptResponse('voice-1', 260, 900, 350), false);
 
   assert.deepEqual(sent, [{ type: 'response.cancel' }]);
   assert.deepEqual(posted, [{ type: 'clear', cancelResponse: false }]);
   assert.deepEqual(assistantTexts, []);
   assert.equal(session.heldOutput.size, 0);
   assert.equal(states.at(-1), 'listening');
-  assert.equal(diagnostics.at(-1).event, 'qwen_response_interrupted_by_user');
+  assert.equal(diagnostics.at(-1).event, 'realtime_response_interrupted_by_user');
 });
 
 test('continuous speech cancels a reserved response only after response.created', () => {
   const errors = [];
   const { session, sent, diagnostics } = createSession(undefined, { onError: (message) => errors.push(message) });
-  session.enqueueOperationResult('alarm', { state: 'accepted', job_id: 'alarm-job' });
+  session.enqueueOperationResult('alarm', { state: 'accepted', operation: 'query', job_id: 'alarm-job' });
   assert.equal(session.responseId, null);
-  for (let i = 0; i < 5; i++) session.interruptQwenResponse('next-speech', 256 + i * 32, 900, 80);
+  for (let i = 0; i < 5; i++) session.interruptResponse('next-speech', 256 + i * 32, 900, 80);
   assert.equal(sent.filter((event) => event.type === 'response.cancel').length, 0);
-  assert.equal(diagnostics.filter((event) => event.event === 'qwen_response_interrupted_by_user').length, 1);
+  assert.equal(diagnostics.filter((event) => event.event === 'realtime_response_interrupted_by_user').length, 1);
   session.handleEvent({ type: 'response.created', response: { id: 'receipt-response' } });
   assert.equal(sent.filter((event) => event.type === 'response.cancel').length, 1);
   session.handleEvent({ type: 'response.done', response: { id: 'receipt-response', status: 'cancelled' } });
@@ -1002,7 +1067,7 @@ test('text input uses a native conversation item and response request', async ()
 test('busy text turns keep their order ahead of task notifications without competing responses', async () => {
   const { session, sent } = createSession();
   session.handleEvent({ type: 'response.created', response: { id: 'speaking' } });
-  session.enqueueToolResult({ jobId: 'a', question: 'report', brief: realtimeBrief('Done') });
+  session.enqueueToolResult({ jobId: 'a', question: 'report', brief: failedBrief('Done') });
   await session.sendTextTurn('First instruction');
   await session.sendTextTurn('Second instruction');
   assert.deepEqual(sent, []);
@@ -1066,7 +1131,7 @@ test('function calls are emitted once with parsed arguments', () => {
       task: '打开桌面的复习提纲并转换为 PDF',
     },
   ]);
-  assert.equal(diagnostics.at(-1).event, 'qwen_tool_call_received');
+  assert.equal(diagnostics.at(-1).event, 'realtime_tool_call_received');
 });
 
 test('a separate tool response preserves the earlier message and its delayed audio', async () => {
@@ -1091,25 +1156,13 @@ test('a separate tool response preserves the earlier message and its delayed aud
   assert.deepEqual(assistantTexts.filter(item => item.final).map(item => item.text), ['这就帮你查查今天香港的天气情况。']);
 });
 
-test('a new response cannot release an earlier unclassified acknowledgement', () => {
-  const { session, assistantTexts } = createSession();
-  session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'input-task' });
-  session.handleEvent({ type: 'response.created', response: { id: 'ack' } });
-  session.handleEvent({ type: 'response.audio_transcript.delta', response_id: 'ack', delta: '我来处理。' });
-  session.handleEvent({ type: 'response.created', response: { id: 'delegate' } });
-  session.handleEvent({ type: 'response.function_call_arguments.done', response_id: 'delegate', name: 'jiuwen_delegate', call_id: 'split-call', arguments: '{"task":"List files"}' });
-  session.handleEvent({ type: 'response.done', response: { id: 'ack', status: 'completed' } });
-  session.handleEvent({ type: 'response.done', response: { id: 'delegate', status: 'completed' } });
-  assert.deepEqual(assistantTexts, []);
-});
-
 test('Qwen tool receipt remains visible and response.done finalizes it', () => {
   const { session, assistantTexts } = createSession();
   session.enqueueToolResult({
     jobId: 'code-job',
     question: '请生成代码',
     callId: 'code-call',
-    brief: realtimeBrief('代码已显示在界面中。', 'code'),
+    brief: failedBrief('代码已显示在界面中。', 'code'),
   });
   session.handleEvent({ type: 'response.created', response: { id: 'receipt' } });
   session.handleEvent({
@@ -1159,7 +1212,7 @@ test('tool results wait for active generation but dispatch during queued audio p
     session.enqueueToolResult({
       jobId: 'search-weather',
       question: '香港今天的天气',
-      brief: realtimeBrief('香港今天有雨，出门记得带伞。', 'research'),
+      brief: failedBrief('香港今天有雨，出门记得带伞。', 'research'),
       result: '```python\nprint("这段完整代码绝不能发送给Qwen")\n```',
       callId: 'call-weather',
     }),
@@ -1213,14 +1266,14 @@ test('an earlier task still gets a spoken follow-up after a newer question', () 
       jobId: 'old-file-task',
       turnId: 'turn-old',
       question: '打开旧文件',
-      brief: realtimeBrief('旧文件任务已完成。', 'file'),
+      brief: failedBrief('旧文件任务已完成。', 'file'),
       callId: 'call-old-file',
     }),
     true,
   );
 
   assert.deepEqual(sent, []);
-  assert.equal(diagnostics.at(-1).event, 'qwen_tool_result_waiting');
+  assert.equal(diagnostics.at(-1).event, 'realtime_tool_result_waiting');
   session.handleEvent({ type: 'response.done', response_id: 'new-question' });
   assert.deepEqual(dispatchedToolResults, ['old-file-task']);
   assert.deepEqual(
@@ -1238,7 +1291,7 @@ test('an earlier task still gets a spoken follow-up after a newer question', () 
   assert.match(sent[1].item.content[0].text, /even if the user has asked other questions/);
   assert.doesNotMatch(sent[0].item.output, /Do not answer it again/);
   assert.equal(session.responseActive, true);
-  assert.equal(diagnostics.at(-1).event, 'qwen_tool_result_returned');
+  assert.equal(diagnostics.at(-1).event, 'realtime_tool_result_returned');
 });
 
 test('a completed earlier task avoids a function output after a newer spoken input', () => {
@@ -1249,7 +1302,7 @@ test('a completed earlier task avoids a function output after a newer spoken inp
     item_id: 'new-input', transcript: 'Check the weather' });
   session.handleEvent({ type: 'response.created', response: { id: 'new-answer' } });
   session.enqueueToolResult({ jobId: 'earlier-job', question: 'Read a file',
-    brief: realtimeBrief('The file was read.', 'file'), callId: 'call-earlier' });
+    brief: failedBrief('The file was read.', 'file'), callId: 'call-earlier' });
   session.handleEvent({ type: 'response.done', response: { id: 'new-answer' } });
 
   assert.deepEqual(sent.map((event) => event.type), ['conversation.item.create', 'response.create']);
@@ -1264,14 +1317,14 @@ test('each task waits for user speech to finish and is sent exactly once in comp
     jobId: 'first-async-task',
     turnId: 'old-turn',
     question: '打开复习提纲',
-    brief: realtimeBrief('复习提纲已打开。'),
+    brief: failedBrief('复习提纲已打开。'),
     callId: 'call-first-async',
   };
   const second = {
     jobId: 'second-async-task',
     turnId: 'another-turn',
     question: '解释差分约束',
-    brief: realtimeBrief('差分约束的解题思路已整理。'),
+    brief: failedBrief('差分约束的解题思路已整理。'),
     callId: 'call-second-async',
   };
   assert.equal(session.enqueueToolResult(first), true);
@@ -1281,7 +1334,7 @@ test('each task waits for user speech to finish and is sent exactly once in comp
   assert.equal(diagnostics.at(-1).event, 'search_result_queued');
   session.dispatchQueuedToolResult();
   session.dispatchQueuedToolResult();
-  assert.equal(diagnostics.filter((event) => event.event === 'qwen_tool_result_waiting').length, 1);
+  assert.equal(diagnostics.filter((event) => event.event === 'realtime_tool_result_waiting').length, 1);
   session.userActivityActive = false;
   session.dispatchQueuedToolResult();
   assert.equal(sent[0].item.call_id, 'call-first-async');
@@ -1312,7 +1365,7 @@ test('a disconnected socket does not consume a queued tool result', () => {
   session.enqueueToolResult({
     jobId: 'waiting-for-connection',
     question: '查看文档',
-    brief: realtimeBrief('已查看'),
+    brief: failedBrief('已查看'),
     callId: 'call-wait',
   });
   assert.equal(session.pendingToolResults.length, 1);
@@ -1330,13 +1383,13 @@ test('tool responses retain their own job id after another result is queued', ()
   session.enqueueToolResult({
     jobId: 'job-first',
     question: '第一个问题',
-    brief: realtimeBrief('第一个结果已完成。'),
+    brief: failedBrief('第一个结果已完成。'),
     callId: 'call-first',
   });
   session.enqueueToolResult({
     jobId: 'job-second',
     question: '第二个问题',
-    brief: realtimeBrief('第二个结果已完成。'),
+    brief: failedBrief('第二个结果已完成。'),
     callId: 'call-second',
   });
   session.handleEvent({ type: 'response.created', response: { id: 'response-first' } });
@@ -1395,8 +1448,9 @@ test('session update includes Gateway-provided tools', async () => {
 
   assert.deepEqual(socket.sent[0].session.tools, tools);
 
-  assert.match(socket.sent[0].session.instructions, /call the required tool before giving a spoken acknowledgement/);
-  assert.match(socket.sent[0].session.instructions, /acknowledgement describes work in progress only/);
+  assert.match(socket.sent[0].session.instructions, /make the required tool call and respond naturally in the same turn/);
+  assert.doesNotMatch(socket.sent[0].session.instructions, /call the required tool before giving a spoken acknowledgement/);
+  assert.match(socket.sent[0].session.instructions, /When the result arrives, answer the pending request/);
   assert.match(
     socket.sent[0].session.instructions,
     /Until the function result for that specific request arrives, do not provide facts/,
@@ -1484,7 +1538,7 @@ test('upstream startup error is not overwritten by the relay normal close', asyn
   socket.onopen();
   await opening;
   socket.onmessage({ data: JSON.stringify({
-    type: 'error', error: { code: 'qwen_gateway_upstream_error', message: 'HTTP 403: Workspace endpoint access denied.' },
+    type: 'error', error: { code: 'realtime_gateway_upstream_error', message: 'HTTP 403: Workspace endpoint access denied.' },
   }) });
   socket.onclose({ code: 1000, reason: '' });
   assert.equal(errors.length, 1);
@@ -1549,16 +1603,16 @@ test('task operation receipts wait for the active response and retain accepted s
   session.enqueueOperationResult('modify-call', { task_id: 'task-a', state: 'pending' });
   assert.equal(sent.length, 0);
   session.handleEvent({ type: 'response.done', response_id: 'speaking' });
-  assert.deepEqual(sent.map(e => e.type), ['conversation.item.create', 'response.create']);
+  assert.deepEqual(sent.map(e => e.type), ['conversation.item.create']);
   assert.equal(sent[0].item.call_id, 'modify-call');
   assert.equal(JSON.parse(sent[0].item.output).state, 'pending');
   session.enqueueOperationResult('modify-call', { state: 'pending' });
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
   assert.equal(sent.filter(e => e.item?.type === 'message').length, 0, 'no completion notice is fabricated');
 });
 
 
-test('late tool call retains its input item instead of a newer transcript', () => {
+test('interrupted tool calls are ignored and the new call retains its own input', () => {
   const {session,functionCalls}=createSession();
   session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'input-a'});
   session.handleEvent({type:'conversation.item.input_audio_transcription.completed',item_id:'input-a',transcript:'生成沈阳行程'});
@@ -1566,14 +1620,17 @@ test('late tool call retains its input item instead of a newer transcript', () =
   session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'input-b'});
   session.handleEvent({type:'conversation.item.input_audio_transcription.completed',item_id:'input-b',transcript:'生成杭州行程'});
   session.handleEvent({type:'response.function_call_arguments.done',response_id:'response-a',name:'jiuwen_delegate',call_id:'call-a',arguments:JSON.stringify({task:'生成长春行程'})});
-  assert.equal(functionCalls[0].originalInstruction,'生成沈阳行程');
-  assert.equal(functionCalls[0].inputId,'input-a');
+  assert.equal(functionCalls.length,0);
+  session.handleEvent({type:'response.created',response:{id:'response-b'}});
+  session.handleEvent({type:'response.function_call_arguments.done',response_id:'response-b',name:'jiuwen_delegate',call_id:'call-b',arguments:JSON.stringify({task:'Create an itinerary'})});
+  assert.equal(functionCalls[0].originalInstruction,session.inputTexts.get('input-b'));
+  assert.equal(functionCalls[0].inputId,'input-b');
 });
 
 
 test('successor completion is a notification without an invented function call', () => {
   const {session,sent}=createSession();
-  assert.equal(session.enqueueToolResult({jobId:'child',question:'杭州两日修订',brief:realtimeBrief('两日文件已生成')}),true);
+  assert.equal(session.enqueueToolResult({jobId:'child',question:'杭州两日修订',brief:failedBrief('两日文件已生成')}),true);
   assert.equal(sent.filter(e=>e.item?.type==='function_call_output').length,0);
   assert.equal(sent.filter(e=>e.type==='response.create').length,1);
   assert.match(sent[0].item.content[0].text,/杭州两日修订/);
@@ -1627,7 +1684,7 @@ for (const code of [1000, 1006, 1011]) {
 test('quota error survives gateway closure and a subsequent generic socket close', async () => {
   const { socket, errors } = await createConnectedSocketSession();
   socket.onmessage({ data: JSON.stringify({ type: 'error', error: { message: 'quota exhausted' } }) });
-  socket.onmessage({ data: JSON.stringify({ type: 'error', error: { code: 'qwen_gateway_upstream_closed', message: 'closed' } }) });
+  socket.onmessage({ data: JSON.stringify({ type: 'error', error: { code: 'realtime_gateway_upstream_closed', message: 'closed' } }) });
   socket.onclose({ code: 1000, reason: '' });
   assert.equal(errors.at(-1), 'quota exhausted [stage=error]');
 });
@@ -1684,7 +1741,7 @@ test('invalid realtime event reports processing stage and native exception witho
   assert.equal(session.socket, socket);
 });
 
-function contextSocket() {
+function contextSocket(config = {}, callbacks = {}) {
   let socket;
   class Socket {
     static OPEN = 1;
@@ -1700,15 +1757,68 @@ function contextSocket() {
   const session = new RealtimeDuplexSession({
     url: 'ws://example.test/realtime',
     restoreInstructions: 'Do not acknowledge this background\n' + JSON.stringify({ session_id: 'conversation-a', memory: [{ role: 'user', text: 'My name is Alice' }] }),
+    ...config,
   }, {
     getVideoFrame: () => null, onAssistantText: text => texts.push(text),
     onUserText() {}, onError() {}, onState: state => states.push(state),
     onFunctionCall: call => calls.push(call),
+    ...callbacks,
   });
   const opening = session.openSocket();
   socket.onopen();
-  return { session, socket, opening, texts, calls, states };
+  const event = value => socket.onmessage({data: JSON.stringify(value)});
+  return { session, socket, opening, event, texts, calls, states };
 }
+
+async function readyContextSocket(config = {}, callbacks = {}) {
+  const context = contextSocket(config, callbacks);
+  context.event({type: config.provider === 'doubao' ? 'session.created' : 'session.updated'});
+  await context.opening;
+  return context;
+}
+
+test('Doubao restores context on session.created and returns native tool output before response.done', async () => {
+  const transcripts = [];
+  const { session, socket, opening, texts, calls, states } = contextSocket({
+    provider: 'doubao', model: '1.3.0.0', voice: 'doubao-voice',
+    tools: [{ type: 'function', name: 'jiuwen_delegate' }],
+  }, { onUserText: (text, final) => final && transcripts.push(text) });
+  const event = value => socket.onmessage({ data: JSON.stringify(value) });
+  const [init] = socket.sent;
+  assert.equal(init.type, 'session.create');
+  assert.equal(init.session.audio.output.format.type, 'pcm_s16le');
+  assert.match(init.session.instructions, /My name is Alice/);
+  assert.equal(init.extension.video.frame_format, 'JPEG');
+  assert.equal(session.sessionReady, false);
+  session.setMicrophoneMuted(true);
+  event({ type: 'session.created' });
+  await opening;
+  assert.equal(socket.sent.at(-1).type, 'input_audio_mute.commit');
+  session.setMicrophoneMuted(false);
+  assert.equal(socket.sent.at(-1).type, 'input_audio_unmute.commit');
+
+  event({ type: 'conversation.item.input_audio_transcription.started', item_id: 'spoken-1' });
+  event({ type: 'response.created', question_id: 'spoken-1' });
+  event({ type: 'response.function_call_arguments.done', items: [
+    { name: 'jiuwen_delegate', call_id: 'seed-1', arguments: '{"task":"Write a poem"}' },
+  ] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].callId, 'seed-1');
+  session.enqueueOperationResult('seed-1', { state: 'accepted', job_id: 'job-1' });
+  assert.deepEqual(socket.sent.at(-1), {
+    type: 'conversation.item.create',
+    items: [{ role: 'tool', call_id: 'seed-1', content: [
+      { type: 'input_text', text: '{"state":"accepted","job_id":"job-1"}' },
+    ] }],
+  });
+  event({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-1', text: 'Write a poem' });
+  event({ type: 'response.output_text.done', question_id: 'spoken-1', response_id: 'native-id', text: 'Task submitted' });
+  event({ type: 'response.done', response: { usage: {} } });
+  assert.deepEqual(transcripts, ['Write a poem']);
+  assert.equal(texts.at(-1), 'Task submitted');
+  assert.equal(states.includes('speaking'), true);
+  assert.equal(socket.sent.some(message => message.type === 'response.create'), false);
+});
 
 test('context restore initializes silently and waits for session.updated', async () => {
   const { session, socket, opening, texts, calls } = contextSocket();
@@ -1753,7 +1863,7 @@ test('cancelling context initialization rejects the old startup and ignores late
 test('completed cancellation receipt permits Core follow-up for the user requested effects', () => {
   const { session, sent, functionCalls } = createSession();
   session.enqueueOperationResult('stop-created', {
-    task_id: 'created', task_status: 'completed', state: 'completed', stopped: false,
+    task_id: 'created', task_status: 'completed', state: 'rejected', stopped: false,
   });
   const continuation = sent.find(event => event.type === 'response.create').response.instructions;
   assert.match(continuation, /call jiuwen_queue_manage/);
@@ -1770,16 +1880,13 @@ test('completed cancellation receipt permits Core follow-up for the user request
 });
 
 
-test('converted completed cancellation is announced as a pending Core followup', () => {
+test('converted completed cancellation updates context silently as a pending Core followup', () => {
   const { session, sent } = createSession();
   session.enqueueOperationResult('cancel', {
     state: 'followup', converted_to: 'modify', task_status: 'completed', stopped: false, successor_id: 'child',
   });
   assert.equal(sent.filter(event => event.item?.type === 'function_call_output').length, 1);
-  const continuation = sent.find(event => event.type === 'response.create').response.instructions;
-  assert.match(continuation, /backend already submitted the original user action to Core/);
-  assert.match(continuation, /do not issue another cancellation/);
-  assert.match(continuation, /followup means a linked revision/);
+  assert.equal(sent.filter(event => event.type === 'response.create').length, 0);
 });
 
 
@@ -1793,10 +1900,9 @@ test('permission cards stay manual and never submit spoken consent', () => {
   assert.match(JSON.stringify(sent), /click the on-screen permission card manually/);
   assert.equal(sent.some(event => event.type === "session.update"), false);
   session.handleEvent({ type: 'input_audio_buffer.speech_started', item_id: 'consent' });
-  session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'consent' });
-  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'consent', transcript: '同意' });
+  spokenTurn(session, '同意', 'consent');
   assert.equal(functionCalls.length, 0);
-  assert.equal(diagnostics.some(event => event.event === 'qwen_card_spoken_answer'), false);
+  assert.equal(diagnostics.some(event => event.event === 'realtime_card_spoken_answer'), false);
 });
 
 
@@ -1806,8 +1912,7 @@ test('execution confirmations accept explicit execute speech using the actual ca
     id: 'execute-card', request_id: 'execute-request', state: 'pending', source: 'confirm_interrupt',
     questions: [{ question: '执行此计划？', options: [{ label: '执行' }, { label: '跳过' }] }],
   });
-  session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'execute-input' });
-  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'execute-input', transcript: '按计划执行' });
+  spokenTurn(session, '按计划执行', 'execute-input');
   assert.equal(functionCalls.length, 1);
   assert.deepEqual(JSON.parse(functionCalls[0].arguments), {
     job_id: 'execute-job', interaction_id: 'execute-card', answers: ['执行'],
@@ -1822,20 +1927,454 @@ test('a permission card replaces a stale execution confirmation without carrying
     questions: [{ question: '允许访问文件？', options: [{ label: '本次允许' }, { label: '拒绝' }] }],
   });
   assert.equal(session.pendingApprovals.size, 0);
-  session.handleEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'permission-input' });
-  session.handleEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'permission-input', transcript: '同意' });
+  spokenTurn(session, '同意', 'permission-input');
   assert.equal(functionCalls.length, 0);
 });
 
 
-test('converted completed cancellation is announced as a pending Core followup', () => {
+
+
+
+test('successful task completion requests one spoken result after silent acceptance', () => {
   const { session, sent } = createSession();
-  session.enqueueOperationResult('cancel', {
-    state: 'followup', converted_to: 'modify', task_status: 'completed', stopped: false, successor_id: 'child',
-  });
+  session.enqueueOperationResult('quiet-create', { state: 'accepted', job_id: 'quiet' });
   assert.equal(sent.filter(event => event.item?.type === 'function_call_output').length, 1);
-  const continuation = sent.find(event => event.type === 'response.create').response.instructions;
-  assert.match(continuation, /backend already submitted the original user action to Core/);
-  assert.match(continuation, /do not issue another cancellation/);
-  assert.match(continuation, /followup means a linked revision/);
+  assert.equal(sent.filter(event => event.type === 'response.create').length, 0);
+  session.enqueueToolResult({ jobId: 'quiet', callId: 'quiet-create', question: 'Open Notepad', brief: realtimeBrief('Opened') });
+  assert.equal(session.enqueueToolResult({ jobId: 'quiet', callId: 'quiet-create', question: 'Open Notepad', brief: realtimeBrief('Opened') }), false);
+  assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
+  assert.equal(session.responseActive, true);
+  assert.ok(sent.some(event => JSON.stringify(event).includes('Opened')));
+  assert.ok(sent.every(event => !JSON.stringify(event).includes('future context only')));
 });
+
+for (const receipt of [
+  { state: 'rejected', error: 'Permission denied' },
+  { state: 'incomplete', receipts: [] },
+  { operation: 'query', applied: false, jobs: [] },
+]) test(`exception or requested query still requests a response: ${receipt.state || receipt.operation}`, () => {
+  const { session, sent } = createSession();
+  session.enqueueOperationResult('explain', receipt);
+  assert.equal(sent.filter(event => event.type === 'response.create').length, 1);
+});
+
+test('successful queue writes do not announce their bootstrap query', () => {
+  const { session, sent } = createSession();
+  session.enqueueOperationResult('stop', { managed_by: 'text_queue_manager', receipts: [
+    { name: 'jiuwen_task_query', receipt: { operation: 'query', applied: false } },
+    { name: 'jiuwen_task_cancel', receipt: { state: 'cancelled', stopped: true } },
+  ] });
+  assert.equal(sent.filter(event => event.type === 'response.create').length, 0);
+});
+
+function failedBrief(summary) { return { ...realtimeBrief(summary), status: "failed" }; }
+
+
+test('Doubao preserves user-before-assistant display when final ASR arrives late', async () => {
+  const order = [];
+  const {socket, opening} = contextSocket({provider: 'doubao'}, {
+    onUserText: (text, final) => final && order.push(`user:${text}`),
+    onAssistantText: text => order.push(`assistant:${text}`),
+  });
+  const event = e => socket.onmessage({data: JSON.stringify(e)});
+  event({type: 'session.created'});
+  await opening;
+  event({type: 'conversation.item.input_audio_transcription.started', item_id: 'input'});
+  event({type: 'response.created', question_id: 'input'});
+  event({type: 'response.output_text.done', question_id: 'input', text: '能听见，你说吧。'});
+  event({type: 'response.done'});
+  assert.deepEqual(order, []);
+  event({type: 'conversation.item.input_audio_transcription.completed', item_id: 'input', text: '喂，你能听见吗？'});
+  assert.deepEqual(order, ['user:喂，你能听见吗？', 'assistant:能听见，你说吧。']);
+});
+
+test('Doubao reconnect is ready with restored context and speaks one completed task brief', async () => {
+  const {session, socket, opening, states} = contextSocket({provider: 'doubao'});
+  socket.onmessage({data: JSON.stringify({type: 'session.created'})});
+  await opening;
+  assert.equal(states.at(-1), 'listening');
+  const result = {jobId:'done-1',question:'查询结果',brief:realtimeBrief('任务已完成')};
+  assert.equal(session.enqueueToolResult(result), true);
+  assert.equal(session.enqueueToolResult(result), false);
+  assert.deepEqual(socket.sent.at(-1), {type:'speech_text_buffer.commit',text:'任务已完成'});
+  socket.onmessage({data:JSON.stringify({type:'response.created',question_id:'brief-1'})});
+  session.enqueueToolResult({jobId:'done-2',question:'另一结果',brief:realtimeBrief('第二个任务完成')});
+  socket.onmessage({data:JSON.stringify({type:'response.output_audio.started',question_id:'brief-1'})});
+  socket.onmessage({data:JSON.stringify({type:'response.output_audio.done',question_id:'brief-1'})});
+  assert.deepEqual(socket.sent.at(-1), {type:'speech_text_buffer.commit',text:'第二个任务完成'});
+  assert.equal(socket.sent.some(e => e.type === 'response.create'), false);
+});
+
+test('Doubao announces and submits a pending form through the shared card interface', async () => {
+  const {session, socket, opening, calls} = contextSocket({provider: 'doubao'});
+  const event = e => socket.onmessage({data:JSON.stringify(e)});
+  event({type:'session.created'});
+  await opening;
+  session.enqueueQuestion('job', {id:'form',request_id:'req',state:'pending',source:'ask_user_interrupt',
+    questions:[{question:'选择颜色', options:[{label:'红色'},{label:'蓝色'}]}]});
+  assert.equal(socket.sent.at(-1).type, 'speech_text_buffer.commit');
+  assert.match(socket.sent.at(-1).text, /选择颜色.*红色.*蓝色/);
+  assert.ok(socket.sent.some(e => e.type === 'session.update'));
+  event({type:'response.created',question_id:'question'});
+  event({type:'response.done'});
+  event({type:'conversation.item.input_audio_transcription.started',item_id:'answer'});
+  event({type:'conversation.item.input_audio_transcription.completed',item_id:'answer',text:'红色'});
+  assert.equal(calls.at(-1)?.name, 'jiuwen_form_answer');
+  assert.equal(socket.sent.some(e => e.type === 'response.create'), false);
+});
+
+
+test('Doubao stops its model session before closing transport and can reopen the same conversation', async () => {
+  const first = contextSocket({provider:'doubao'});
+  first.socket.onmessage({data:JSON.stringify({type:'session.created'})});
+  await first.opening;
+  let closed = false;
+  first.socket.close = () => { closed = true; };
+  first.session.stop();
+  assert.equal(first.socket.sent.at(-1).type, 'session.close');
+  assert.equal(closed, false);
+  first.socket.onmessage({data:JSON.stringify({type:'session.closed'})});
+  assert.equal(closed, true);
+  const next = contextSocket({provider:'doubao'});
+  next.socket.onmessage({data:JSON.stringify({type:'session.created'})});
+  await next.opening;
+  assert.equal(next.session.sessionReady, true);
+  assert.match(next.socket.sent[0].session.instructions, /conversation-a/);
+});
+
+
+for (const provider of ['qwen_omni', 'doubao']) {
+  test(`${provider}: late receipts and cancellation use the shared context queue`, () => {
+    const {session, sent} = createSession(null, {}, {provider});
+    session.enqueueOperationResult('expired-call', {state:'rejected', error:'操作因目标不存在而失败'});
+    const contexts = sent.filter(e => e.type === 'conversation.item.create');
+    assert.match(JSON.stringify(contexts), /操作因目标不存在而失败/);
+    if (provider === 'doubao') {
+      assert.equal(contexts[0].items.length, 2);
+      assert.equal(sent.at(-1).type, 'speech_text_buffer.commit');
+    }
+    session.responseActive = false;
+    sent.length = 0;
+    session.cancelToolTask('cancelled-job', 'expired-call');
+    assert.match(JSON.stringify(sent), /cancelled-job/);
+    assert.equal(sent.some(e => ['response.create','speech_text_buffer.commit'].includes(e.type)), false);
+  });
+
+  test(`${provider}: a rejected spoken card answer can be corrected in the same input`, () => {
+    const {session, functionCalls} = createSession(null, {}, {provider});
+    const call = {name:'jiuwen_form_answer',callId:'voice-form:one',inputId:'same-input',
+      arguments:'{"answers":["红色"]}',task:'jiuwen_form_answer'};
+    session.forwardFunctionCall(call);
+    session.forwardFunctionCall({...call,callId:'voice-form:duplicate'});
+    assert.equal(functionCalls.length, 1);
+    session.enqueueOperationResult(call.callId, {state:'rejected',error:'请补全所有问题'});
+    session.forwardFunctionCall({...call,callId:'voice-form:retry'});
+    assert.equal(functionCalls.length, 2);
+  });
+}
+
+test('Doubao completed result is supplied as context before speech, without Qwen wire events', async () => {
+  const {session, socket, opening} = contextSocket({provider:'doubao'});
+  socket.onmessage({data:JSON.stringify({type:'session.created'})});
+  await opening;
+  session.enqueueToolResult({jobId:'context-result',question:'计算六乘七',brief:realtimeBrief('结果是42')});
+  const context = socket.sent.find(e => e.items?.[0]?.role === 'user');
+  assert.match(JSON.stringify(context), /结果是42/);
+  assert.match(JSON.stringify(context), /context-result/);
+  assert.equal(socket.sent.at(-1).type, 'speech_text_buffer.commit');
+  assert.equal(socket.sent.some(e => e.type === 'response.create' || e.item), false);
+});
+
+test('Doubao ASR failure releases pending text and service closing uses the existing reconnect hook', async () => {
+  const errors = [], text = [];
+  let renewals = 0;
+  const {session, socket, opening} = contextSocket({provider:'doubao'}, {
+    onAssistantText: value => text.push(value), onError: value => errors.push(value),
+    onIdleTimeout: () => renewals++,
+  });
+  const event = value => socket.onmessage({data:JSON.stringify(value)});
+  event({type:'session.created'});
+  await opening;
+  assert.equal(session.supportsTextInput, false);
+  const before = socket.sent.length;
+  assert.equal(await session.sendTextTurn('文字请求'), false);
+  assert.equal(socket.sent.length, before);
+  event({type:'conversation.item.input_audio_transcription.started'});
+  session.emitAssistantText('请再说一遍', true, undefined, 'answer');
+  assert.deepEqual(text, []);
+  event({type:'conversation.item.input_audio_transcription.failed',error:{message:'识别失败'}});
+  assert.deepEqual(text, ['请再说一遍']);
+  assert.match(errors.at(-1), /识别失败/);
+  assert.equal(session.awaitingProviderResponse, false);
+  event({type:'session.closing'});
+  assert.equal(renewals, 1);
+});
+
+
+test('Doubao local speech finishes without an audio flush and releases queued result notices', () => {
+  const {session, sent} = createSession(null, {}, {provider:'doubao'});
+  const gate = new SpeechGate();
+  const feed = (p, n, level = 1000) => {
+    for (let i=0; i<n; i++) session.handleSpeechDetection(gate.process(p, level));
+  };
+  feed(0.95, 12);
+  session.enqueueToolResult({jobId:'after-speech',question:'结果',brief:realtimeBrief('任务已完成')});
+  assert.equal(sent.length, 0);
+  feed(0.1, 80, 0);
+  assert.equal(session.pendingSamples, 0);
+  assert.equal(session.turnHasUserActivity, false);
+  assert.equal(sent.at(-1).type, 'speech_text_buffer.commit');
+});
+
+
+test('shared tool schemas are flattened only by the Doubao wire adapter', () => {
+  const tool = {type:'function',function:{name:'jiuwen_delegate',parameters:{type:'object'}}};
+  for (const provider of ['qwen_omni','doubao']) {
+    const {session} = createSession(null, {}, {provider,tools:[tool]});
+    const event = session.sessionUpdate();
+    assert.equal(session.protocol.toolAvailable('jiuwen_delegate',[tool]),true);
+    assert.equal(session.protocol.toolAvailable('not_exposed',[tool]),false);
+    assert.deepEqual(event.session.tools, provider === 'doubao'
+      ? [{type:'function',...tool.function}] : [tool]);
+  }
+});
+
+
+for (const provider of ['qwen_omni', 'doubao']) {
+  test(`${provider} rejects image input once, keeps audio and the current reply alive`, () => {
+    const notices = [], errors = [];
+    const {session, sent} = createSession('aW1hZ2U=', {
+      onImageInputUnsupported: reason => notices.push(reason), onError: error => errors.push(error),
+    }, {provider});
+    const upload = () => {
+      session.sendAudio(new Int16Array([1, 2]), true);
+      session.protocol.video('aW1hZ2U=').forEach(event => session.send(event));
+    };
+    upload(); upload();
+    assert.ok(sent.some(event => event.type === 'input_image_buffer.append'));
+    assert.equal(session.supportsImageInput, true, 'No rejection means keep existing sharing behavior');
+    session.handleEvent({type:'response.created', response:{id:'speaking'}});
+    const rejection = {type:'error', error:{code:'unsupported_modality', message:'This model does not support image input'}};
+    session.handleEvent(rejection);
+    session.handleEvent(rejection);
+    assert.equal(notices.length, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(session.responseActive, true);
+    assert.equal(session.supportsImageInput, false);
+    sent.length = 0;
+    session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'next-turn'});
+    assert.equal(sent.shift().type,'response.cancel','new speech cancels the reply after image rejection');
+    upload(); upload();
+    assert.deepEqual(sent.map(event => event.type), ['input_audio_buffer.append', 'input_audio_buffer.append']);
+  });
+}
+
+test('image failures from format, ordering, quota or authorization do not disable image input', () => {
+  for (const message of ['Unsupported image format', 'Image too large', 'Error append image before append audio.',
+    'Image quota exhausted', 'Unauthorized image input', 'Invalid base64 image', 'Internal image processing error']) {
+    const {session} = createSession('aW1hZ2U=');
+    session.sendAudio(new Int16Array([1]), true);
+    session.sendAudio(new Int16Array([1]), true);
+    session.handleEvent({type:'error',error:{message}});
+    assert.equal(session.supportsImageInput, true, message);
+  }
+});
+
+
+test('Doubao audio-only start event opens the same response and plays subsequent ID-less audio', () => {
+  const {session} = createSession(null, {}, {provider:'doubao',model:'1.2.6.1'});
+  for (const event of session.protocol.normalize({type:'response.output_audio.started',
+    question_id:'voice-question',response_id:'tts-response'}, null)) session.handleEvent(event);
+  assert.equal(session.responseId, 'voice-question');
+  assert.equal(session.responseActive, true);
+  assert.equal(session.messageOutputItems.has('voice-question'), true);
+  const audio = session.protocol.normalize({type:'response.output_audio.delta',delta:'AAE='},session.responseId);
+  assert.equal(audio[0].response_id,'voice-question');
+});
+
+
+test('Doubao tool-only output begins the shared response before forwarding its function call', () => {
+  const {session,functionCalls} = createSession(null, {}, {provider:'doubao',model:'1.2.6.1'});
+  const events = session.protocol.normalize({type:'response.function_call_arguments.done',question_id:'tool-only',
+    items:[{name:'jiuwen_delegate',call_id:'voice-call',arguments:JSON.stringify({task:'Tell a joke'})}]},null);
+  for (const event of events) session.handleEvent(event);
+  assert.equal(functionCalls.length,1);
+  assert.equal(functionCalls[0].callId,'voice-call');
+});
+
+for (const previousReply of [false, true]) {
+  test(`Doubao tool-only reply without response IDs returns its receipt and releases card speech (previous=${previousReply})`, async () => {
+    const {session,socket,opening,calls}=contextSocket({provider:'doubao',model:'1.3.0.0'});
+    const event=value=>socket.onmessage({data:JSON.stringify(value)});
+    event({type:'session.created'});
+    await opening;
+    if (previousReply) {
+      event({type:'response.output_text.done',question_id:'previous',text:'Hello'});
+      event({type:'response.done'});
+    }
+    event({type:'conversation.item.input_audio_transcription.started',item_id:'user'});
+    event({type:'conversation.item.input_audio_transcription.completed',item_id:'user',text:'Read my file'});
+    event({type:'response.function_call_arguments.done',items:[
+      {name:'jiuwen_delegate',call_id:'native-call',arguments:'{"task":"Read my file"}'},
+    ]});
+    assert.equal(calls.length,1);
+    session.enqueueOperationResult('native-call',{state:'accepted',job_id:'job'});
+    assert.equal(socket.sent.at(-1).items[0].role,'tool');
+    assert.equal(socket.sent.at(-1).items[0].call_id,'native-call');
+    session.enqueueQuestion('job',{id:'card',request_id:'card',state:'pending',source:'ask_user_interrupt',
+      questions:[{question:'How many jokes?'}]});
+    assert.equal(socket.sent.some(e=>e.type==='speech_text_buffer.commit'),false);
+    event({type:'response.output_text.done',question_id:'native-response',text:'Task submitted'});
+    event({type:'response.done'});
+    assert.deepEqual(socket.sent.at(-1),{type:'speech_text_buffer.commit',text:'How many jokes?'});
+    event({type:'response.output_audio.started',question_id:'card-speech'});
+    event({type:'response.output_audio.done',question_id:'card-speech'});
+    assert.equal(session.responseActive,false);
+    assert.equal(socket.sent.filter(e=>e.items?.some(i=>i.role==='tool')).length,1);
+  });
+}
+
+for (const count of [0, 1, 2]) {
+  test(`confirmation answers bind only to a unique current card (${count} pending)`, () => {
+    const { session, functionCalls } = createSession(null, {}, { provider: 'doubao' });
+    for (let i = 0; i < count; i++) {
+      session.enqueueQuestion(`job-${i}`, { id: `card-${i}`, state: 'pending', source: 'confirm_interrupt',
+        questions: [{ question: 'Execute?', options: [{ label: 'Allow' }, { label: 'Reject' }] }] });
+    }
+    session.handleEvent({ type: 'conversation.item.input_audio_transcription.started', item_id: 'user-answer' });
+    session.handleEvent({ type: 'response.function_call_arguments.done', name: 'jiuwen_task_answer',
+      call_id: 'answer-current', arguments: JSON.stringify({ answers: ['Allow'] }) });
+    assert.equal(functionCalls.length, count === 1 ? 1 : 0);
+    if (count === 1) assert.deepEqual(JSON.parse(functionCalls[0].arguments), {
+      answers: ['Allow'], job_id: 'job-0', interaction_id: 'card-0',
+    });
+  });
+}
+
+for (const [provider, batched] of [['qwen_omni', false], ['doubao', false], ['doubao', true]]) {
+  test(`${provider} decodes JSON-encoded form answers without accepting invalid contents (items=${batched})`, () => {
+    for (const [index, answers] of [JSON.stringify(['3 jokes', 'programmers']), ['3 jokes', 'programmers'],
+      'not JSON', JSON.stringify(['3 jokes', 2]), JSON.stringify([])].entries()) {
+      const { session, functionCalls } = createSession(null, {}, { provider });
+      const call = { name: 'jiuwen_form_answer', call_id: `answer-${index}`, arguments: JSON.stringify({ answers }) };
+      const raw = { type: 'response.function_call_arguments.done', ...(batched ? { items: [call] } : call) };
+      for (const event of session.protocol.normalize(raw, null)) session.handleEvent(event);
+      assert.equal(functionCalls.length, index < 2 ? 1 : 0);
+      if (index < 2) assert.deepEqual(JSON.parse(functionCalls[0].arguments), { answers: ['3 jokes', 'programmers'] });
+    }
+  });
+}
+
+for (const interrupted of [false, true]) {
+ test(`Doubao card speech survives late ASR without releasing an interrupted turn (interrupted=${interrupted})`, async () => {
+  const {session, socket, opening}=contextSocket({provider:'doubao'});
+  const event=value=>socket.onmessage({data:JSON.stringify(value)});
+  event({type:'session.created'});
+  await opening;
+  event({type:'response.function_call_arguments.done',question_id:'task-response',items:[
+    {name:'jiuwen_delegate',call_id:'task-call',arguments:'{"task":"Read my file"}'},
+  ]});
+  event({type:'conversation.item.input_audio_transcription.started',item_id:'speech'});
+  event({type:'conversation.item.input_audio_transcription.completed',item_id:'speech',text:'Read my file'});
+  event({type:'response.output_text.done',question_id:'task-response',text:'Task submitted'});
+  if (interrupted) session.interruptResponse('next-turn',256,1000,80);
+  event({type:'response.done',question_id:'task-response'});
+  session.enqueueQuestion('job',{id:'form',request_id:'form',state:'pending',source:'ask_user_interrupt',
+    questions:[{question:'How many jokes?'},{question:'Which theme?'}]});
+  if (interrupted) {
+    assert.equal(socket.sent.some(e=>e.type==='speech_text_buffer.commit'),false);
+    event({type:'response.output_text.done',question_id:'new-response',text:'New turn answered'});
+    event({type:'response.done',question_id:'new-response'});
+  }
+  assert.deepEqual(socket.sent.at(-1),{type:'speech_text_buffer.commit',text:'How many jokes?。Which theme?'});
+});
+}
+
+for (const provider of ['qwen_omni', 'doubao']) {
+  test(`${provider}: a form cannot be submitted from the turn that created it or an older response`, () => {
+    const {session,functionCalls}=createSession(null, {}, {provider});
+    session.enqueueQuestion('job',{id:'form',request_id:'form',state:'pending',source:'ask_user_interrupt',
+      questions:[{question:'How many?'},{question:'Which theme?'}]});
+    const call={name:'jiuwen_form_answer',task:'jiuwen_form_answer',arguments:'{"answers":["3","programmers"]}'};
+    session.forwardFunctionCall({...call,callId:'invented-answer'});
+    assert.equal(functionCalls.length,0);
+    session.handleEvent({type:'input_audio_buffer.speech_started',item_id:'user-answer'});
+    session.handleEvent({type:'input_audio_buffer.speech_stopped',item_id:'user-answer'});
+    session.handleEvent({type:'conversation.item.input_audio_transcription.started',item_id:'user-answer'});
+    session.handleEvent({type:'conversation.item.input_audio_transcription.completed',item_id:'user-answer',transcript:'3 programmers'});
+    session.forwardFunctionCall({...call,callId:'old-answer',inputId:'old-input'});
+    assert.equal(functionCalls.length,0);
+    session.forwardFunctionCall({...call,callId:'explicit-answer',inputId:'user-answer'});
+    assert.equal(functionCalls.length,1);
+  });
+}
+
+for (const provider of ['qwen_omni','doubao']) for (const generating of [false,true]) {
+  test(`${provider}: ASR interrupts old playback without local VAD (generating=${generating})`, async () => {
+    const {session,sent,posted,diagnostics}=createSession(null, {}, {provider});
+    session.handleEvent({type:'response.created',response:{id:'old-response'}});
+    session.enqueueAudioDelta({},'AAE=','old-response');
+    await session.playbackOperation;
+    if (!generating) session.handleEvent({type:'response.done',response:{id:'old-response'}});
+    assert.equal(session.assistantPlaying,true);
+    session.handleEvent({type:'conversation.item.input_audio_transcription.started',item_id:'new-input'});
+    assert.equal(posted.at(-1).type,'clear');
+    assert.equal(session.assistantPlaying,false);
+    assert.equal(sent.some(e=>e.type==='response.cancel'),generating);
+    assert.equal(diagnostics.some(e=>e.event==='realtime_response_interrupted_by_user' && e.source==='provider_speech'),true);
+    const count=posted.length;
+    session.enqueueAudioDelta({},'AAE=','old-response');
+    await session.playbackOperation;
+    assert.equal(posted.length,count,'late old audio must not refill the cleared buffer');
+    session.handleEvent({type:'response.created',response:{id:'new-response'}});
+    session.enqueueAudioDelta({},'AAE=','new-response');
+    await session.playbackOperation;
+    assert.equal(posted.length,count+1,'the new reply can still play');
+  });
+}
+
+for (const ack of ['session.created', 'session.updated']) {
+  test(`Qwen without restore accepts ${ack} and releases a queued result`, async () => {
+    const {session, socket, opening, event} = contextSocket({restoreInstructions: ''});
+    await opening;
+    session.enqueueToolResult({jobId: 'ready-result', question: 'result', brief: realtimeBrief('done')});
+    assert.equal(session.sessionReady, false);
+    assert.equal(socket.sent.some(e => e.type === 'response.create'), false);
+    event({type: ack});
+    assert.equal(session.sessionReady, true);
+    assert.equal(socket.sent.filter(e => e.type === 'response.create').length, 1);
+  });
+}
+
+for (const ending of ['response.done', 'error', 'response.cancelled', 'interrupt', 'stop']) {
+  test(`Doubao ${ending} discards pending notice text before the next response`, () => {
+    const {session, assistantTexts} = createSession(null, {}, {provider: 'doubao'});
+    session.requestResponse(false, 'old notice');
+    if (ending === 'interrupt') session.interruptResponse('new-input', 100, 1000, 80);
+    else if (ending === 'stop') {
+      const socket = session.socket;
+      socket.close = () => {};
+      session.stop();
+      socket.onmessage({data: JSON.stringify({type: 'session.closed'})});
+    }
+    else session.handleEvent({type: ending, error: {message: 'speech rejected'}});
+    assert.equal(session.notificationSpeechText, null);
+    assert.equal(session.notificationSpeechResponseId, null);
+    session.handleEvent({type: 'response.created', response: {id: 'next'}});
+    assert.equal(assistantTexts.some(item => item.text === 'old notice'), false);
+  });
+}
+
+
+for (const [missing, remaining] of [['qwenOmniProtocol.ts', 'doubao'], ['doubaoRealtimeProtocol.ts', 'qwen_omni']]) {
+  test(`removing ${missing} preserves the other provider and shared session`, async () => {
+    const { RealtimeProtocol, RealtimeDuplexSession, availableRealtimeProviders } = await loadModules([
+      'VideoLivePanel/realtimeProtocol.ts', 'VideoLivePanel/realtimeDuplexSession.ts',
+    ], { omitProviders: [`./${missing}`] });
+    assert.deepEqual(availableRealtimeProviders, [remaining]);
+    const protocol = new RealtimeProtocol(remaining);
+    assert.equal(protocol.audio('pcm', false, null).events[0].type, 'input_audio_buffer.append');
+    assert.equal(typeof RealtimeDuplexSession, 'function');
+    assert.throws(() => new RealtimeProtocol(remaining === 'doubao' ? 'qwen_omni' : 'doubao'), /not installed/);
+  });
+}

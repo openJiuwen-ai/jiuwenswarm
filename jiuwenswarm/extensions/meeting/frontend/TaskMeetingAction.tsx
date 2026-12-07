@@ -173,7 +173,7 @@ export function TaskMeetingAction({ fallback, sessionId }: ApplicationPluginTask
                   aria-label={t('meeting.controls.minimize')}
                   title={t('meeting.controls.minimize')}
                   icon={<ChevronDown size={16} />}
-                  data-testid="chat-panel-meeting-minimize"
+                  testId="chat-panel-meeting-minimize"
                 >
                   <span className="sr-only">{t('meeting.controls.minimize')}</span>
                 </DropdownMenuItem>
@@ -228,7 +228,7 @@ export function TaskMeetingAction({ fallback, sessionId }: ApplicationPluginTask
                     icon={<RotateCw size={18} />}
                     disabled={!teamReady}
                     onSelect={toggle}
-                    data-testid="chat-panel-meeting-retry-enable"
+                    testId="chat-panel-meeting-retry-enable"
                   >
                     {t('meeting.task.retryEnable')}
                   </DropdownMenuItem>
@@ -241,7 +241,7 @@ export function TaskMeetingAction({ fallback, sessionId }: ApplicationPluginTask
                     : status === 'failed' ? <X size={18} /> : <Square size={15} />}
                   disabled={status === 'closing'}
                   onSelect={status === 'failed' ? dismissFailure : stopMeeting}
-                  data-testid="chat-panel-meeting-layer-end"
+                  testId="chat-panel-meeting-layer-end"
                 >
                   {stopLabel}
                 </DropdownMenuItem>

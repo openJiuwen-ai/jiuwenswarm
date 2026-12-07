@@ -1,4 +1,5 @@
 import {
+  Session,
   WebConnectOptions,
   WebConnectionState,
   WebError,
@@ -15,25 +16,39 @@ import { readStoredSessionId } from './authClient';
 import i18n from '../i18n';
 import { appendRuntimeScopeQuery } from './runtimeScope';
 import { withExpertUiLanguage } from './expertUiLanguage';
+import { withSwarmChatSurface } from './swarmChatSurface';
 import { GoalRecord } from '../types/goal';
 import { createSessionEventGate } from './sessionEventGate';
 import { RuntimeResume } from './runtimeResume';
+import { useChatStore } from '../stores/chatStore';
+import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
+import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
+import { connectionRetryDelay } from './connectionRetry';
+
+type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
+type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
 
 type EventHandler = (event: WsEvent) => void;
 type TypedEventHandler<TPayload> = (event: WsEvent & { payload: TPayload }) => void;
 type StateHandler = (state: WebConnectionState) => void;
 
 interface PendingRequest {
+  control: boolean;
+  settled: Set<() => void>;
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
   timeoutId: number | undefined;
   awaitRuntimeAccepted: boolean;
+  awaitUserAnswerResult: boolean;
   awaitTeamInputAccepted: boolean;
 }
 
-const MAX_RECONNECT_ATTEMPTS = 5;
 const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 15000;
 const MAX_RECOVERY_ATTEMPTS = 3;
+const MIN_RECOVERY_RETRY_MS = 1000;
+
+const MAX_RECOVERY_RETRY_MS = 30_000;
 
 /** 暂停期间暂存、恢复后回放的流式事件 */
 export const PAUSABLE_STREAM_EVENTS = new Set([
@@ -48,6 +63,9 @@ export interface PauseBufferHook {
   isActive: () => boolean;
   onBuffer: (event: WsEvent) => void;
 }
+
+// 重连后等待适配器注入新声明的上限；超时后宿主会整页刷新，这里只需避免请求瞬间失败。
+const DECLARATION_WAIT_MS = 8000;
 
 const LEGACY_EVENT_MAP: Record<string, string> = {
   connection_ack: 'connection.ack',
@@ -81,6 +99,19 @@ function logDevWsTraffic(entry: DevWsLogEntry): void {
     return;
   }
 
+  const data = entry.data as Record<string, unknown> | null;
+  if (data && typeof data === 'object') {
+    if (data.event === 'client.operation') entry = { ...entry, data: { type: data.type, event: data.event } };
+    else if (data.type === 'res') entry = { ...entry, data: { type: data.type, id: data.id, ok: data.ok, code: data.code } };
+    else if (typeof data.event === 'string' && data.event.startsWith('webui.')) {
+      entry = { ...entry, data: { type: data.type, event: data.event } };
+    }
+    else if (data.method === 'webui.dispatch') entry = { ...entry, data: { type: data.type, id: data.id, method: data.method } };
+    else if ('request_context' in data) {
+      const { request_context: _context, ...safe } = data;
+      entry = { ...entry, data: safe };
+    }
+  }
   const body = {
     ...entry,
     at: new Date().toISOString(),
@@ -101,7 +132,35 @@ function logDevWsTraffic(entry: DevWsLogEntry): void {
 class WebClient {
   private readonly runtimeResume = new RuntimeResume();
   private resumeOwner = '';
+  private readonly resumeRequests = new Map<string, Promise<RuntimeRecoveryMetadata | undefined>>();
+  private readonly resumeRetryTimers = new Map<string, number>();
   private connectedOnce = false;
+  private connectionRetainers = 0;
+  retainConnection(): () => void {
+    this.connectionRetainers++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--this.connectionRetainers === 0) void this.disconnect();
+    };
+  }
+  constructor() {
+    browserClientCapabilities.setInvocationWaiter((id) => {
+      const pending = this.pending.get(id);
+      return pending ? new Promise<void>((resolve) => pending.settled.add(resolve)) : Promise.resolve();
+    });
+    browserClientCapabilities.subscribe(({ phase }) => {
+      if (phase !== 'changing') return;
+      for (const [id, pending] of this.pending) {
+        if (pending.control) continue;
+        window.clearTimeout(pending.timeoutId);
+        this.finishPending(id);
+        pending.reject(this.createWebError(i18n.t('network.requestAborted'), 'CONTEXT_CHANGED', id, false));
+      }
+    });
+  }
+  private startupStartedAt: number | null = null;
   private ws: WebSocket | null = null;
   private state: WebConnectionState = 'idle';
   private handlers = new Map<string, Set<EventHandler>>();
@@ -150,7 +209,13 @@ class WebClient {
     return this.sessionEventGate.suspend(sessionId);
   }
 
+  /** 丢弃已缓冲的会话事件，不再回放（用于账号切换后清理上一个账号的数据）。 */
+  discardSessionEvents(sessionId: string): void {
+    this.sessionEventGate.discard(sessionId);
+  }
+
   async connect(options: WebConnectOptions = {}): Promise<void> {
+    this.lastConnectOptions = options;
     if (this.ws?.readyState === WebSocket.OPEN) {
       return;
     }
@@ -158,7 +223,6 @@ class WebClient {
       return this.connectPromise;
     }
 
-    this.lastConnectOptions = options;
     const owner = resolveUserId() || '';
     if (owner !== this.resumeOwner) this.runtimeResume.clear();
     this.resumeOwner = owner;
@@ -166,6 +230,7 @@ class WebClient {
     this.updateState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
     const url = this.buildWsUrl(options);
+    if (this.startupStartedAt === null) this.startupStartedAt = performance.now();
 
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
@@ -180,7 +245,7 @@ class WebClient {
         }
         logDevWsTraffic({
           direction: 'lifecycle',
-          data: { event: 'open', url },
+          data: { event: 'open' },
         });
         this.reconnectAttempts = 0;
         this.updateState('ready');
@@ -226,6 +291,7 @@ class WebClient {
           },
         });
         this.ws = null;
+        this.clearExecutionRecovery();
         this.connectPromise = null;
         this.rejectAllPending(
           this.createWebError(
@@ -263,6 +329,7 @@ class WebClient {
   disconnect(reason = 'User disconnect'): Promise<void> {
     this.manualClose = true;
     this.clearReconnectTimer();
+    this.clearExecutionRecovery();
     this.rejectAllPending(this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false));
     const currentWs = this.ws;
     let closedPromise = Promise.resolve();
@@ -302,6 +369,7 @@ class WebClient {
     options: WebRequestOptions = {},
   ): Promise<T> {
     await this.ensureReady();
+    await this.waitForClientContext();
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw this.createWebError(i18n.t('network.connectionUnavailable'), 'WS_NOT_READY', undefined, true);
@@ -309,25 +377,35 @@ class WebClient {
 
     const id = this.generateRequestId();
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const message: WsRequest = {
+    const message: WsRequest = browserClientCapabilities.bindWebSocket({
       type: 'req',
       id,
       method,
-      params: withExpertUiLanguage(method, params),
+      params: withSwarmChatSurface(method, withExpertUiLanguage(method, params)),
       ...(options.isStream ? { is_stream: true } : {}),
-    };
+    });
+
+    // Extension management requests change the declarations themselves; aborting them as
+    // the change lands would report a false failure for a completed operation.
+    const control = method === 'webui.dispatch' || method.startsWith('extensions.v2.');
+
+    if (!control && browserClientCapabilities.isChanging()) {
+      throw this.createWebError(i18n.t('network.requestAborted'), 'CONTEXT_CHANGED', id, false);
+    }
 
     return new Promise<T>((resolve, reject) => {
       const timeoutId = timeoutMs === 0 ? undefined : window.setTimeout(() => {
-        this.pending.delete(id);
+        this.finishPending(id);
         reject(this.createWebError(i18n.t('network.requestTimeout'), 'REQUEST_TIMEOUT', id, true));
       }, timeoutMs);
 
       const pending: PendingRequest = {
+        control, settled: new Set(),
         resolve: (value) => resolve(value as T),
         reject,
         timeoutId,
         awaitRuntimeAccepted: options.awaitRuntimeAccepted === true,
+        awaitUserAnswerResult: method === 'chat.user_answer' && options.awaitUserAnswerResult === true,
         awaitTeamInputAccepted: options.awaitTeamInputAccepted === true,
       };
       this.pending.set(id, pending);
@@ -338,7 +416,7 @@ class WebClient {
             return;
           }
           window.clearTimeout(timeoutId);
-          this.pending.delete(id);
+          this.finishPending(id);
           reject(this.createWebError(i18n.t('network.requestAborted'), 'REQUEST_ABORTED', id, false));
         };
         if (options.signal.aborted) {
@@ -355,30 +433,44 @@ class WebClient {
       });
       try {
         options.onRequestId?.(id);
+        if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+          console.info('[WebClient] request.sent', JSON.stringify({
+            session_id: params?.session_id, request_id: id, method,
+            cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+            target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+            intent: params?.intent,
+          }));
+        }
         this.ws!.send(JSON.stringify(message));
       } catch (error) {
         window.clearTimeout(timeoutId);
-        this.pending.delete(id);
+        this.finishPending(id);
         reject(error);
       }
     }).then(async (value) => {
-      if (method === 'session.get_metadata' && !params?.runtime_resume && typeof params?.session_id === 'string') {
-        const runtime = (value as { runtime?: Record<string, unknown> } | null)?.runtime;
+      if (method === 'session.get_metadata' && !options.skipExecutionRecovery &&
+          !params?.runtime_resume && typeof params?.session_id === 'string') {
+        const metadata = value as RuntimeRecoveryMetadata | null;
+        const runtime = metadata?.runtime;
         if (
-          runtime?.recovery_pending === true ||
-          (runtime?.is_processing === true && typeof runtime.worker_instance === 'string')
+          metadata &&
+          (runtime?.recovery_pending === true ||
+            (runtime?.is_processing === true && typeof runtime.worker_instance === 'string') ||
+            (this.resumeRetryTimers.has(params.session_id) &&
+              runtime?.is_processing === false && runtime.history_required === true))
         ) {
-          // A freshly loaded page has no stream cursor yet. Reattach to the
-          // existing execution through its snapshot, never by sending input.
-          await this.resumeExecutions([
-            {
-              session_id: params.session_id,
-              runtime_resume: {
-                worker_instance: typeof runtime.worker_instance === 'string' ? runtime.worker_instance : '',
-                after: 0,
-              },
-            },
-          ]);
+          // Recovery applies a newer snapshot. Return that same metadata so the
+          // caller cannot overwrite it with the state from the initial query.
+          const recovered = await this.recoverSessionExecution(
+            params.session_id,
+            typeof runtime.worker_instance === 'string' ? runtime.worker_instance : '',
+            options.signal,
+          );
+          if (recovered) return recovered as T;
+
+          // Keep the session details. The first processing snapshot may already have been superseded.
+          const { status: _status, is_processing: _isProcessing, runtime: _runtime, ...session } = metadata;
+          return session as T;
         }
       }
       return value;
@@ -396,27 +488,33 @@ class WebClient {
   async sendFireAndForget(
     method: string,
     params?: Record<string, unknown>,
-    options: { isStream?: boolean } = {},
+    options: { isStream?: boolean; onRequestId?: (requestId: string) => void } = {},
   ): Promise<void> {
     await this.ensureReady();
+    await this.waitForClientContext();
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw this.createWebError(i18n.t('network.connectionUnavailable'), 'WS_NOT_READY', undefined, true);
     }
 
-    const message: WsRequest = {
+    const message: WsRequest = browserClientCapabilities.bindWebSocket({
       type: 'req',
       id: this.generateRequestId(),
       method,
-      params: params ?? {},
+      params: withSwarmChatSurface(method, params) ?? {},
       ...(options.isStream ? { is_stream: true } : {}),
-    };
+    });
+
+    if (browserClientCapabilities.isChanging()) {
+      throw this.createWebError(i18n.t('network.requestAborted'), 'CONTEXT_CHANGED', message.id, false);
+    }
 
     logDevWsTraffic({
       direction: 'outgoing',
       messageType: 'req',
       data: message,
     });
+    options.onRequestId?.(message.id);
     this.ws.send(JSON.stringify(message));
   }
 
@@ -424,7 +522,64 @@ class WebClient {
     if (this.ws?.readyState === WebSocket.OPEN && this.state === 'ready') {
       return;
     }
-    await this.connect(this.lastConnectOptions);
+    let timer: number | undefined;
+    const connecting = this.connect(this.lastConnectOptions);
+    const connectingWs = this.ws;
+    try {
+      await Promise.race([
+        connecting,
+        new Promise<void>((_, reject) => {
+          timer = window.setTimeout(() => {
+            if (this.ws === connectingWs) {
+              this.ws = null;
+              this.connectPromise = null;
+              if (connectingWs && connectingWs.readyState !== WebSocket.CLOSED) {
+                connectingWs.close(4000, 'connect timeout');
+              }
+              this.updateState('closed');
+            }
+            reject(
+              this.createWebError(
+                i18n.t('network.requestTimeout'),
+                'WS_CONNECT_TIMEOUT',
+                undefined,
+                true,
+              ),
+            );
+          }, DEFAULT_CONNECT_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    }
+  }
+
+  /**
+   * 重连后业务处于“等待新声明”的暂停状态：此时直接发请求会被
+   * CLIENT_DECLARATIONS_REQUIRED 判为失败，列表/设置页会短暂报错。
+   * 这里等适配器注入快照后再继续发送；超时仍无快照则由宿主整页刷新兜底。
+   */
+  private async waitForClientContext(): Promise<void> {
+    const host = browserClientCapabilities;
+    if (!host.isUnavailable()) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      let timerId = 0;
+      const finish = () => {
+        window.clearTimeout(timerId);
+        unsubscribe();
+        resolve();
+      };
+      const unsubscribe = host.subscribe((change) => {
+        if (change.phase === 'ready' && !host.isUnavailable()) {
+          finish();
+        }
+      });
+      timerId = window.setTimeout(finish, DECLARATION_WAIT_MS);
+    });
   }
 
   private handleIncoming(rawData: string): void {
@@ -434,7 +589,7 @@ class WebClient {
     } catch {
       logDevWsTraffic({
         direction: 'incoming',
-        data: { rawData, parse: 'failed' },
+        data: { parse: 'failed' },
       });
       return;
     }
@@ -443,7 +598,7 @@ class WebClient {
     if (!message) {
       logDevWsTraffic({
         direction: 'incoming',
-        data: { parsed, normalize: 'ignored' },
+        data: { normalize: 'ignored' },
       });
       return;
     }
@@ -458,6 +613,10 @@ class WebClient {
       this.resolvePending(message);
       return;
     }
+
+    if (!message.event.startsWith('connection.') && !message.event.startsWith('webui.')
+      && message.event !== 'client.operation' && message.event !== 'client.declarations'
+      && browserClientCapabilities.isUnavailable()) return;
 
     if (!this.runtimeResume.observe(message)) return;
     this.resolveRuntimeAcceptedPending(message);
@@ -517,31 +676,145 @@ class WebClient {
     return null;
   }
 
-  private async resumeExecutions(queries = this.runtimeResume.queries()): Promise<void> {
-    await Promise.all(queries.map((query) => this.resumeExecution(query)));
+  private async resumeExecutions(queries = this.runtimeResume.queries(), retryDelayMs = 0): Promise<void> {
+    await Promise.allSettled(queries.map((query) => this.resumeExecution(query, retryDelayMs)));
   }
 
-  private async resumeExecution(query: ReturnType<RuntimeResume['queries']>[number]): Promise<void> {
+  isRecoveringExecution(sessionId: string): boolean {
+    return this.resumeRequests.has(sessionId) || this.resumeRetryTimers.has(sessionId);
+  }
+
+  async reconcileIdleExecution(sessionId: string): Promise<void> {
+    const local = useChatStore.getState().getRuntime(sessionId);
+    if (!local?.foregroundIsProcessing) return;
     const socket = this.ws;
     const owner = this.resumeOwner;
-    for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS; attempt += 1) {
-      if (this.ws !== socket || this.resumeOwner !== owner || this.state !== 'ready') return;
+    const turnRevision = local.turnRevision;
+    const isCurrent = () => {
+      const current = useChatStore.getState().getRuntime(sessionId);
+      return this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
+        current?.turnRevision === turnRevision && current.foregroundIsProcessing &&
+        !this.isRecoveringExecution(sessionId);
+    };
+    if (!isCurrent()) return;
+
+    const readMetadata = () => this.request<RuntimeRecoveryMetadata>('session.get_metadata', {
+      session_id: sessionId,
+    }, { skipExecutionRecovery: true });
+    let metadata: RuntimeRecoveryMetadata;
+    try {
+      metadata = await readMetadata();
+    } catch (error) {
+      if ((error as WebError | undefined)?.code !== 'REQUEST_TIMEOUT') throw error;
+      if (!isCurrent()) return;
+      metadata = await readMetadata();
+    }
+    if (!isCurrent() || metadata?.runtime?.recovery_pending === true ||
+        metadata?.runtime?.is_processing !== false) return;
+    this.dispatchEvent({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: { session_id: sessionId, is_processing: false, runtime_recovery_revision: turnRevision },
+    });
+  }
+
+  private recoverSessionExecution(
+    sessionId: string,
+    workerInstance: string,
+    signal?: AbortSignal,
+  ): Promise<RuntimeRecoveryMetadata | undefined> {
+    if (signal?.aborted) return Promise.resolve(undefined);
+    const query = this.runtimeResume.queries().find((item) => item.session_id === sessionId) ?? {
+      session_id: sessionId,
+      runtime_resume: { worker_instance: workerInstance, after: 0 },
+    };
+    const recovery = this.resumeExecution(query);
+    if (!signal) return recovery;
+    // A caller can cancel its wait independently of the session's shared subscription.
+    return new Promise((resolve, reject) => {
+      const onAbort = () => resolve(undefined);
+      signal.addEventListener('abort', onAbort, { once: true });
+      void recovery.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+  }
+
+  private clearExecutionRecovery(): void {
+    for (const timer of this.resumeRetryTimers.values()) window.clearTimeout(timer);
+    this.resumeRetryTimers.clear();
+    this.resumeRequests.clear();
+  }
+
+  private resumeExecution(query: RuntimeResumeQuery, retryDelayMs = 0): Promise<RuntimeRecoveryMetadata | undefined> {
+    const sessionId = query.session_id;
+    const existing = this.resumeRequests.get(sessionId);
+    if (existing) return existing;
+    const timer = this.resumeRetryTimers.get(sessionId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      this.resumeRetryTimers.delete(sessionId);
+    }
+    const request = this.queryExecutionRecovery(query, retryDelayMs).finally(() => {
+      if (this.resumeRequests.get(sessionId) === request) this.resumeRequests.delete(sessionId);
+    });
+    this.resumeRequests.set(sessionId, request);
+    return request;
+  }
+
+  private async queryExecutionRecovery(
+    query: RuntimeResumeQuery,
+    retryDelayMs: number,
+  ): Promise<RuntimeRecoveryMetadata | undefined> {
+    const sessionId = query.session_id;
+    const socket = this.ws;
+    const owner = this.resumeOwner;
+    const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    const settlementEpoch = useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch ?? null;
+    const isCurrent = () =>
+      this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
+      (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
+    const shouldRetry = () =>
+      isCurrent() && useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing;
+    const retry = () => {
+      if (!shouldRetry()) return;
+      const delay = retryDelayMs === 0 ? MIN_RECOVERY_RETRY_MS : Math.min(retryDelayMs * 2, MAX_RECOVERY_RETRY_MS);
+      const timer = window.setTimeout(() => {
+        this.resumeRetryTimers.delete(sessionId);
+        if (!shouldRetry()) return;
+        const latest = this.runtimeResume.queries().find((item) => item.session_id === sessionId);
+        void this.resumeExecutions([latest ?? query], delay);
+      }, delay);
+      this.resumeRetryTimers.set(sessionId, timer);
+    };
+    const attempts = retryDelayMs === 0 ? MAX_RECOVERY_ATTEMPTS : 1;
+    for (let attempt = 0; ; attempt += 1) {
+      if (!isCurrent()) return;
       try {
-        const metadata = await this.request<{ runtime?: Record<string, unknown> }>('session.get_metadata', query, {
+        const metadata = await this.request<RuntimeRecoveryMetadata>('session.get_metadata', query, {
           timeoutMs: 10_000,
         });
-        if (this.ws !== socket || this.resumeOwner !== owner) return;
+        if (!isCurrent()) return;
         const runtime = metadata?.runtime;
-        if (!runtime) return;
+        if (!runtime) return metadata;
+        console.info('[WebClient] recovery.snapshot', JSON.stringify({
+          session_id: sessionId, turn_revision: turnRevision,
+          worker_instance: runtime.worker_instance, is_processing: runtime.is_processing,
+          recovery_pending: runtime.recovery_pending, history_required: runtime.history_required,
+          local_processing: useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing,
+          attempt, after: query.runtime_resume.after,
+        }));
         this.dispatchEvent({
           type: 'event',
           event: 'runtime.snapshot',
-          payload: { session_id: query.session_id, ...runtime },
+          payload: {
+            ...runtime, session_id: query.session_id,
+            runtime_recovery_revision: turnRevision,
+            runtime_recovery_settlement: settlementEpoch,
+          },
         });
         if (runtime.recovery_pending === true) {
           // An unfinished snapshot cannot clear a running task. Retry only the
           // metadata/cursor query, preserving the original accepted execution.
-          if (attempt + 1 < MAX_RECOVERY_ATTEMPTS) {
+          if (attempt + 1 < attempts) {
             const delay =
               typeof runtime.retry_after_ms === 'number' && Number.isFinite(runtime.retry_after_ms)
                 ? Math.max(100, Math.min(1000, runtime.retry_after_ms))
@@ -549,16 +822,36 @@ class WebClient {
             await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
             continue;
           }
-          return;
+          retry();
+          return metadata;
         }
+        const localRuntime = useChatStore.getState().getRuntime(sessionId);
+        const missingTerminal = runtime.is_processing === false && localRuntime?.foregroundIsProcessing === true;
+        const segments = localRuntime?.reasoningSegments;
+        const lastReasoning = segments?.[segments.length - 1];
         if (typeof runtime.is_processing === 'boolean') {
           this.dispatchEvent({
             type: 'event',
             event: 'chat.processing_status',
-            payload: { session_id: query.session_id, is_processing: runtime.is_processing },
+            payload: {
+              session_id: sessionId,
+              is_processing: runtime.is_processing,
+              runtime_recovery_revision: turnRevision,
+              ...(missingTerminal && lastReasoning && !lastReasoning.closed
+                ? { timestamp: lastReasoning.updatedAt }
+                : {}),
+            },
           });
         }
-        if (runtime.interrupted === true) {
+        const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
+        // A worker-instance mismatch invalidates the resume cursor and requires
+        // a history reload, but an idle session was not interrupted. Treat the
+        // snapshot as an execution failure only while work is still active.
+        if (shouldReportWorkerInterruption(
+          runtime.interrupted === true,
+          runtime.is_processing === true,
+          localRuntime?.foregroundIsProcessing === true,
+        )) {
           this.dispatchEvent({
             type: 'event',
             event: 'chat.error',
@@ -571,7 +864,6 @@ class WebClient {
           });
         }
         if (runtime.history_required === true) {
-          const dispatches = Array.isArray(runtime.dispatches) ? runtime.dispatches : [];
           for (const dispatch of dispatches) {
             const interactions = Array.isArray(dispatch.pending_interactions) ? dispatch.pending_interactions : [];
             for (const interaction of interactions) {
@@ -584,15 +876,22 @@ class WebClient {
               }
             }
           }
+        }
+        if (runtime.history_required === true || missingTerminal) {
+          console.info('[WebClient] history.refresh_requested', JSON.stringify({
+            session_id: sessionId, turn_revision: turnRevision,
+            reason: runtime.history_required === true ? 'replay_expired_or_worker_changed' : 'missing_terminal',
+            worker_instance: runtime.worker_instance,
+          }));
           this.dispatchEvent({
             type: 'event',
             event: 'runtime.history_required',
-            payload: { session_id: query.session_id },
+            payload: { session_id: sessionId },
           });
         }
-        return;
-      } catch {
-        // The next reconnect/history query reconciles state. Never retry chat.send.
+        return metadata;
+      } catch (error) {
+        if ((error as WebError | undefined)?.code === 'REQUEST_TIMEOUT') retry();
         return;
       }
     }
@@ -613,8 +912,12 @@ class WebClient {
     if (message.ok && (pending.awaitRuntimeAccepted || pending.awaitTeamInputAccepted)) {
       return;
     }
+    if (message.ok && pending.awaitUserAnswerResult &&
+      typeof this.normalizePayload(message.payload).resolved !== 'boolean') {
+      return;
+    }
     window.clearTimeout(pending.timeoutId);
-    this.pending.delete(message.id);
+    this.finishPending(message.id);
 
     if (message.ok) {
       pending.resolve(message.payload);
@@ -648,12 +951,13 @@ class WebClient {
       !pending ||
       (teamAccepted && !pending.awaitTeamInputAccepted) ||
       (runtimeAccepted && !pending.awaitRuntimeAccepted) ||
-      (!pending.awaitRuntimeAccepted && !pending.awaitTeamInputAccepted)
+      (!pending.awaitRuntimeAccepted && !pending.awaitTeamInputAccepted &&
+        !(message.event === 'chat.error' && pending.awaitUserAnswerResult))
     ) {
       return;
     }
     window.clearTimeout(pending.timeoutId);
-    this.pending.delete(requestId);
+    this.finishPending(requestId);
     if (teamAccepted || runtimeAccepted) {
       pending.resolve(message.payload);
       return;
@@ -687,14 +991,16 @@ class WebClient {
     this.reconnectAttempts += 1;
     this.updateState('reconnecting');
 
-    // 前 N 次使用指数退避，超过后改为固定间隔持续重试，后端恢复后能自动检测并恢复连接
-    const delay =
-      this.reconnectAttempts <= MAX_RECONNECT_ATTEMPTS
-        ? Math.min(1000 * 2 ** (this.reconnectAttempts - 1), 30000)
-        : 2000; // 每 2 秒持续尝试
+    const delay = connectionRetryDelay(
+      this.reconnectAttempts,
+      this.buildWsUrl(this.lastConnectOptions),
+      this.connectedOnce,
+      performance.now() - (this.startupStartedAt ?? performance.now()),
+    );
 
     this.reconnectTimer = window.setTimeout(() => {
-      void this.connect(this.lastConnectOptions);
+      // onclose schedules further attempts; automatic callers do not await them.
+      void this.connect(this.lastConnectOptions).catch(() => {});
     }, delay);
   }
 
@@ -706,15 +1012,27 @@ class WebClient {
   }
 
   private rejectAllPending(error: WebError): void {
-    this.pending.forEach((entry) => {
+    this.pending.forEach((entry, id) => {
       window.clearTimeout(entry.timeoutId);
+      this.finishPending(id);
       entry.reject(error);
     });
     this.pending.clear();
   }
 
+  private finishPending(id: string): void {
+    const pending = this.pending.get(id);
+    this.pending.delete(id);
+    pending?.settled.forEach((resolve) => resolve());
+  }
+
   private updateState(state: WebConnectionState): void {
     this.state = state;
+    // 重连成功后若始终收不到声明，由宿主在超时后整页刷新，避免导航请求永久被
+    // CLIENT_DECLARATIONS_REQUIRED 拦截；断开期间不启动该计时。
+    if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();
+    else browserClientCapabilities.clearDeclarationTimeout();
+    if (state === 'closed' || state === 'reconnecting') browserClientCapabilities.suspendConnection();
     this.stateHandlers.forEach((handler) => {
       handler(state);
     });
@@ -925,8 +1243,9 @@ export async function sendGoalStreamCommand(params: {
   mode?: string;
   modelName?: string | null;
   modelParams?: Record<string, unknown>;
+  onRequestId?: (requestId: string) => void;
 }): Promise<void> {
-  const { sessionId, action, objective, mode, modelName, modelParams } = params;
+  const { sessionId, action, objective, mode, modelName, modelParams, onRequestId } = params;
   const outgoingModel =
     modelParams && Object.keys(modelParams).length > 0
       ? modelParams
@@ -942,7 +1261,7 @@ export async function sendGoalStreamCommand(params: {
       ...(action === 'set' ? { objective, overwrite_confirmed: true } : {}),
       ...outgoingModel,
     },
-    { isStream: true },
+    { isStream: true, onRequestId },
   );
 }
 

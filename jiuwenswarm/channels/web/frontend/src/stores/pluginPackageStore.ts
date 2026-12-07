@@ -87,6 +87,15 @@ function persistLocalState(state: PersistedLocalState) {
   });
 }
 
+/** One install attempt's outcome. Callers must use this instead of the shared ``error``
+ *  field, which a concurrent failing action can overwrite while install awaits. */
+export type PluginInstallOutcome =
+  | { status: 'installed' }
+  | { status: 'pending'; pendingConnectors: string[] }
+  | { status: 'failed'; error: string }
+  | { status: 'replacement'; conflict: PluginReplacementConflict | null }
+  | { status: 'busy' };
+
 interface PluginPackageState {
   packages: PluginPackageSummary[];
   /** filter='local' 的独立结果，供 ExtensionPickerPanel.tsx 用（见文件头 2026-08-18 注释）。 */
@@ -99,6 +108,9 @@ interface PluginPackageState {
   // install 失败且带 pending_connectors 时记在这里，key 不存在/值为 undefined 表示没有待处理
   // 的续连（见文件头注释 §1.6.3）。
   installPendingMap: Record<string, string[] | undefined>;
+  // 本次上传刚导入、尚未安装成功的插件 id（仅内存）。filter=mine 不展示 installed=false 的
+  // 插件，连接续跑被取消/硬失败时必须靠这份标记回滚副本，见 discardImported。
+  importedIds: Record<string, boolean>;
   isLoading: boolean;
   error: string | null;
   /** v2 §3.6：卸载成功但包声明了 connector 依赖时，后端带的引导文案（原文透传，不是 i18n key）。 */
@@ -113,7 +125,7 @@ interface PluginPackageState {
   replacementRetries: Record<string, PluginInstallOptions | undefined>;
   cancelReplacement: () => void;
 
-  loadList: (filter?: 'builtin+hub' | 'mine', options?: { silent?: boolean }) => Promise<void>;
+  loadList: (filter?: 'builtin+hub' | 'mine', options?: { silent?: boolean; refresh?: boolean }) => Promise<boolean>;
   // 返回是否成功，供详情页在加载失败时保留当前导航状态。
   loadDetail: (id: string) => Promise<boolean>;
   create: (params: {
@@ -125,12 +137,14 @@ interface PluginPackageState {
   }) => Promise<boolean>;
   importLocal: (
     params: { path: string },
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
-  install: (id: string, options?: PluginInstallOptions) => Promise<void>;
+  ) => Promise<{ ok: true; pending: boolean } | { ok: false; error: string }>;
+  install: (id: string, options?: PluginInstallOptions) => Promise<PluginInstallOutcome>;
   uninstall: (id: string) => Promise<void>;
   deletePackage: (id: string) => Promise<boolean>;
   /** 组件层的连接续跑走完/用户取消后调用，清掉 installPendingMap[id]，不留残留状态。 */
   clearInstallPending: (id: string, preserveReplacement?: boolean) => void;
+  /** 回滚本次上传导入、但始终没安装成功的插件副本；仅对 importedIds 标记过的 id 生效。 */
+  discardImported: (id: string, options?: { silent?: boolean }) => Promise<void>;
   clearError: () => void;
   clearNotice: () => void;
   clearSuccess: () => void;
@@ -170,6 +184,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   installed: persistedInstalled,
   connectionStateMap: initialConnectionStates,
   installPendingMap: {},
+  importedIds: {},
   isLoading: false,
   error: null,
   noticeMessage: null,
@@ -188,10 +203,10 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
     const requestScope = catalogScope();
     if (!silent) set({ isLoading: true, error: null });
     try {
-      const freshPackages = await pluginPackagesApi.list(filter);
-      if (requestScope !== catalogScope()) return;
+      const freshPackages = await pluginPackagesApi.list(filter, '', { refresh: options?.refresh === true });
+      if (requestScope !== catalogScope()) return true;
       scheduleCatalogRefresh('pluginPackageStore.ts:' + seqKey, freshPackages.cache, () => { void get().loadList(filter, { silent: true }); }, () => listRequestSeq[seqKey] === mySeq);
-      if (listRequestSeq[seqKey] !== mySeq) return; // 已有更新的同桶调用发起过，这次结果作废
+      if (listRequestSeq[seqKey] !== mySeq) return true; // 已有更新的同桶调用发起过，这次结果作废
       const packages = freshPackages;
       set((state) => {
         // installed/connectionStateMap 是 packages+localPackages 两份列表的并集，合并写入而不是
@@ -211,13 +226,16 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
           connectionStateMap: nextConnectionStateMap,
         };
       });
+      return true;
     } catch (error) {
-      if (listRequestSeq[seqKey] !== mySeq) return;
-      if (silent) return;
-      set({
-        isLoading: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (listRequestSeq[seqKey] !== mySeq) return true;
+      if (!silent) {
+        set({
+          isLoading: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return false;
     }
   },
 
@@ -254,12 +272,29 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   },
 
   // 上传文件创建插件：对齐专家团 import + install。导入成功后立刻 install，再刷新「我的插件」。
+  // install 返回 pending_connectors 时插件尚未真正安装（连接续跑由 Market 页驱动），调用方
+  // 不能把这次导入当成功提示——否则会和续跑失败的错误同时弹出（用户 2026-12-03 反馈）。
+  // 同一原因，install 失败也要回滚刚导入的副本；pending 的中止回滚由 discardImported 负责，
+  // 两者都避免 installed=false 的包留在 local/ 占住 id、让用户重传时只得到 already exists。
   importLocal: async (params) => {
     try {
       const created = await pluginPackagesApi.importLocal(params);
-      if (created?.id) await get().install(created.id);
+      const id = created?.id;
+      if (!id) {
+        await usePluginPackageStore.getState().loadList('mine');
+        return { ok: true, pending: false };
+      }
+      set((state) => ({ importedIds: { ...state.importedIds, [id]: true } }));
+      const outcome = await get().install(id);
+      if (outcome.status === 'failed') {
+        // install() already wrote the message; surface it once, through the upload modal,
+        // and drop the imported copy so the id is free again.
+        get().clearError();
+        await get().discardImported(id, { silent: true });
+        return { ok: false, error: outcome.error };
+      }
       await usePluginPackageStore.getState().loadList('mine');
-      return { ok: true };
+      return { ok: true, pending: outcome.status === 'pending' };
     } catch (error) {
       return {
         ok: false,
@@ -285,7 +320,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   // scheduleQuickRefresh 一次真实 loadList('local') 兜底校准（同 connectorStore.ts 的
   // scheduleQuickRefresh，避免乐观值和后端真实状态长期不同步）。
   install: async (id: string, options: PluginInstallOptions = {}) => {
-    if (get().installingIds[id]) return;
+    if (get().installingIds[id]) return { status: 'busy' } as const;
     options = get().replacementRetries[id] ?? options;
     const card = get().packages.find((item) => item.id === id) ?? get().detailCache[id];
     if (card?.source === 'hub') options = { ...options, from_hub: true };
@@ -300,9 +335,12 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
       await pluginPackagesApi.install(id, options);
       set((state) => {
         const nextInstalled = { ...state.installed, [id]: true };
+        const nextImported = { ...state.importedIds };
+        delete nextImported[id];
         persistLocalState({ installed: nextInstalled });
         return {
           installed: nextInstalled,
+          importedIds: nextImported,
           installingIds: { ...state.installingIds, [id]: false },
           successMessage: successKey.pluginInstalled,
           connectionStateMap: { ...state.connectionStateMap, [id]: 'connected' },
@@ -312,6 +350,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
         };
       });
       scheduleQuickRefresh();
+      return { status: 'installed' } as const;
     } catch (error) {
       if (error instanceof PluginReplacementError) {
         set((state) => ({
@@ -322,7 +361,7 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
             error.code === 'PLUGIN_REPLACEMENT_BUSY' ? 'pluginReplacement.busy' : 'pluginReplacement.stale',
           ),
         }));
-        return;
+        return { status: 'replacement', conflict: error.conflict ?? null } as const;
       }
       if (error instanceof PluginInstallPendingError) {
         // Resume connector setup with the exact confirmation fingerprint.
@@ -331,13 +370,15 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
           installPendingMap: { ...state.installPendingMap, [id]: error.pendingConnectors },
           replacementRetries: { ...state.replacementRetries, [id]: options },
         }));
-        return;
+        return { status: 'pending', pendingConnectors: error.pendingConnectors } as const;
       }
+      const message = error instanceof Error ? error.message : String(error);
       set((state) => ({
         installingIds: { ...state.installingIds, [id]: false },
         replacementRetries: { ...state.replacementRetries, [id]: undefined },
-        error: error instanceof Error ? error.message : String(error),
+        error: message,
       }));
+      return { status: 'failed', error: message } as const;
     }
   },
 
@@ -398,6 +439,38 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
     } catch (error) {
       set({ busyId: null, error: error instanceof Error ? error.message : String(error) });
       return false;
+    }
+  },
+
+  // 撤销本次上传导入、但始终没安装成功的插件副本：连接续跑被用户取消/硬失败时，
+  // installPendingMap 只清名单，副本会以 installed=false 留在 local/（mine 不展示）并占住 id，
+  // 用户重传同一 zip 只会得到 already exists。仅对 importedIds 标记过的 id 生效，所以从卡片/
+  // 详情页发起、恰好中止的普通安装不会被误删。
+  discardImported: async (id, options) => {
+    if (!get().importedIds[id]) return;
+    set((state) => {
+      const nextImported = { ...state.importedIds };
+      delete nextImported[id];
+      return {
+        importedIds: nextImported,
+        installPendingMap: { ...state.installPendingMap, [id]: undefined },
+      };
+    });
+    try {
+      await pluginPackagesApi.uninstall(id);
+      set((state) => {
+        const nextInstalled = { ...state.installed, [id]: false };
+        persistLocalState({ installed: nextInstalled });
+        return {
+          installed: nextInstalled,
+          localPackages: state.localPackages.filter((item) => item.id !== id),
+        };
+      });
+      scheduleQuickRefresh();
+    } catch (error) {
+      if (!options?.silent) {
+        set({ error: error instanceof Error ? error.message : String(error) });
+      }
     }
   },
 

@@ -56,7 +56,7 @@ class GatewayPlaybackRoute:
 
     async def fetch(self, method, params):
         ok, payload = await fetch_agent_unary(
-            agent_client=self.agent_client(), req_method=method,
+            agent_client=self.agent_client(), req_method=method.value,
             params={**params, "_meeting_owner_id": self.owner_id},
             session_id=self.session_id, user_id=self.user_id,
             channel_id=self.channel.channel_id, label="meeting.playback", timeout_seconds=15,

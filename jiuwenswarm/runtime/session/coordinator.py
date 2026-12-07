@@ -130,7 +130,9 @@ class RuntimeSessionCoordinator:
         timeout_scope: asyncio.Timeout | None = None,
         timeout_error: str = "execution deadline exceeded",
         team: TeamExecutionDetails | None = None,
+        control_outcome: Callable[[T], bool | None] | None = None,
     ) -> T:
+        """Run owned work, retaining a Team question when its delivery is rejected."""
         record = self._require_open_session(session_id)
         team_target = None
         if work_kind is SessionWorkKind.TEAM_CONTROL and team is not None and team.control_id:
@@ -145,8 +147,11 @@ class RuntimeSessionCoordinator:
             wait_for_terminal=wait_for_terminal,
             timeout_scope=timeout_scope,
             timeout_error=timeout_error,
+            control_outcome=control_outcome,
         )
-        if team_target is not None:
+        if team_target is not None and handle.state not in {
+            SessionExecutionState.FAILED, SessionExecutionState.CANCELLED,
+        }:
             parent, control_id = team_target
             if parent.team is not None:
                 self._answered(parent, frozenset({control_id}), was_waiting=False)
@@ -197,6 +202,7 @@ class RuntimeSessionCoordinator:
         wait_for_terminal: bool = False,
         timeout_scope: asyncio.Timeout | None = None,
         timeout_error: str = "execution deadline exceeded",
+        control_outcome: Callable[[T], bool | None] | None = None,
     ) -> T:
         async def tracked() -> T:
             self._registry.mark_running(handle)
@@ -228,7 +234,19 @@ class RuntimeSessionCoordinator:
                         error=timeout_error,
                     )
                     raise TimeoutError(timeout_error)
-                if interaction_ids is not None:
+                if (
+                    handle.work_kind is SessionWorkKind.TEAM_CONTROL
+                    and control_outcome is not None
+                    and control_outcome(value) is False
+                ):
+                    self._registry.mark_terminal(
+                        handle, SessionExecutionState.FAILED,
+                        error="Team control delivery was rejected",
+                    )
+                    return value
+                if interaction_ids is not None and not (
+                    handle.team is not None and handle.team.observation_only
+                ):
                     self._registry.mark_awaiting_control(handle, interaction_ids(value))
                 if handle.waiting_control_ids:
                     self._registry.mark_waiting(handle)
@@ -350,6 +368,7 @@ class RuntimeSessionCoordinator:
                 SessionWorkKind.CONTROL_INPUT,
                 parent_execution_id=parent.execution_id,
             )
+            handle.answered_control_ids = frozenset(answered)
             parent_was_waiting = (
                 parent.state is SessionExecutionState.WAITING_FOR_CONTROL
             )
@@ -467,6 +486,30 @@ class RuntimeSessionCoordinator:
         waiting = frozenset().union(*(handle.waiting_control_ids for handle in handles))
         return waiting.difference(*(delivery.answered for delivery in record.deliveries.values()))
 
+    def answered_interaction(self, session_id: str, request_id: str) -> bool:
+        """Retire a control whose answer reached it outside control delivery.
+
+        ``unanswered_interactions`` reports what live executions wait on less what
+        a delivery in flight answers; only ``deliver_control`` retires that
+        bookkeeping. An answer arriving on another route must retire its own
+        entry, otherwise the paused question is reported as still unanswered and
+        re-sent to every client that binds the Session again.
+        """
+        control_id = str(request_id or "").strip()
+        record = self._sessions.get(session_id)
+        if not control_id or record is None or record.state is RuntimeSessionState.CLOSED:
+            return False
+        parent = self._control_parent(record, control_id)
+        if parent is None:
+            return False
+        self._answered(
+            parent,
+            frozenset({control_id}),
+            was_waiting=parent.state is SessionExecutionState.WAITING_FOR_CONTROL,
+        )
+        self._refresh_session_state(record)
+        return True
+
     def control_target_work_kind(
         self, session_id: str, request_id: str
     ) -> SessionWorkKind | None:
@@ -507,6 +550,7 @@ class RuntimeSessionCoordinator:
                 SessionWorkKind.CONTROL_INPUT,
                 parent_execution_id=parent.execution_id,
             )
+            handle.answered_control_ids = frozenset(answered)
             if parent_was_waiting:
                 self._registry.resume_waiting(parent)
             handle.task = asyncio.current_task()
@@ -610,10 +654,15 @@ class RuntimeSessionCoordinator:
         active = self._registry.select(
             session_id=session_id, generation=record.generation, active_only=True,
         )
-        if any(handle.waiting_control_ids for handle in active):
-            raise SessionInputRejectedError(
-                "session is waiting for an interaction answer; supplemental input was not sent"
-            )
+        for handle in active:
+            # Keep answered IDs for duplicate delivery and failure recovery,
+            # but do not mistake an in-flight resume for an unanswered card.
+            delivery = record.deliveries.get(handle.execution_id)
+            answered = delivery.answered if delivery is not None else frozenset()
+            if handle.waiting_control_ids - answered:
+                raise SessionInputRejectedError(
+                    "session is waiting for an interaction answer; supplemental input was not sent"
+                )
         parents = []
         for handle in active:
             if handle.state is not SessionExecutionState.RUNNING:
@@ -626,13 +675,23 @@ class RuntimeSessionCoordinator:
             parents.append(handle)
         if any(handle.cancellation_requested for handle in parents):
             raise SessionInputRejectedError("session execution is being cancelled")
-        parent = parents[-1] if parents else None
-        if expected_execution_id is not None and (
-            parent is None or parent.execution_id != expected_execution_id
-        ):
-            raise SessionInputTargetError(
-                "the targeted execution has ended or changed; supplemental input was not sent"
+        work_parents = [handle for handle in parents if handle.work_kind is not SessionWorkKind.CONTROL_INPUT]
+        candidates = work_parents or parents
+        parent = candidates[-1] if candidates else None
+        if expected_execution_id is not None:
+            target = next((handle for handle in parents if handle.execution_id == expected_execution_id), None)
+            # Web can still name the original task or name its resumed stream.
+            # A control target must belong to the current task, not another run.
+            resumes_parent = (
+                target is not None and parent is not None
+                and target.work_kind is SessionWorkKind.CONTROL_INPUT
+                and self._in_execution_lineage(target, parent.execution_id)
             )
+            if target is None or not (target is parent or resumes_parent):
+                raise SessionInputTargetError(
+                    "the targeted execution has ended or changed; supplemental input was not sent"
+                )
+            parent = target
         stream = self.run_stream(
             session_id, request_id,
             SessionWorkKind.SESSION_INPUT if parent else SessionWorkKind.CHAT_STREAM,
@@ -683,9 +742,16 @@ class RuntimeSessionCoordinator:
         *,
         details: TeamExecutionDetails,
         interaction_ids: Callable[[T], frozenset[str]] | None = None,
+        control_outcome: Callable[[T], bool | None] | None = None,
         channel_id: str = "default",
     ) -> AsyncIterator[T]:
-        """Run a Team stream with explicit Team execution ownership."""
+        """Run a Team stream with explicit Team execution ownership.
+
+        Args:
+            control_outcome: Classifies a Team control's delivery receipt.
+                True retires its question immediately; False retains it.
+                None uses normal completion when no receipt was observed.
+        """
         if work_kind not in _TEAM_WORK_KINDS:
             raise ValueError("non-Team work must use run_stream")
 
@@ -713,6 +779,7 @@ class RuntimeSessionCoordinator:
             interaction_ids=interaction_ids,
             channel_id=channel_id,
             team=details,
+            control_outcome=control_outcome,
         )
         async with aclosing(stream):
             async for item in stream:
@@ -732,6 +799,7 @@ class RuntimeSessionCoordinator:
         parent_execution_id: str | None = None,
         channel_id: str = "default",
         team: TeamExecutionDetails | None = None,
+        control_outcome: Callable[[T], bool | None] | None = None,
     ) -> AsyncIterator[T]:
         """Run the shared stream lifecycle for generic and Team entry points."""
         record = self._require_open_session(session_id)
@@ -753,14 +821,30 @@ class RuntimeSessionCoordinator:
             record.state = RuntimeSessionState.ACTIVE
             stream: AsyncIterator[T] | None = None
             terminal_item: _StreamItem | None = None
+            delivery_outcome: bool | None = None
+            target_answered = False
             try:
                 candidate = operation(handle)
                 stream = await candidate if inspect.isawaitable(candidate) else candidate
                 async for item in stream:
+                    if work_kind is SessionWorkKind.TEAM_CONTROL and control_outcome is not None:
+                        outcome = control_outcome(item)
+                        # An accepted answer stays delivered even if later work fails.
+                        if delivery_outcome is not True and outcome is not None:
+                            delivery_outcome = outcome
+                        if delivery_outcome is True and team_target is not None and not target_answered:
+                            parent, control_id = team_target
+                            if parent.team is not None:
+                                self._answered(parent, frozenset({control_id}), was_waiting=False)
+                                self._refresh_session_state(record)
+                            target_answered = True
                     control_ids = (
                         interaction_ids(item) if interaction_ids is not None else frozenset()
                     )
-                    if control_ids:
+                    # Observing a broadcast does not transfer its control ownership.
+                    if control_ids and not (
+                        handle.team is not None and handle.team.observation_only
+                    ):
                         self._registry.mark_awaiting_control(handle, control_ids)
                         self._refresh_control_gate(record)
                     await queue.put(_StreamItem(value=item))
@@ -776,11 +860,16 @@ class RuntimeSessionCoordinator:
                 )
                 terminal_item = _StreamItem(error=exc, done=True)
             else:
-                if team_target is not None:
+                if team_target is not None and not target_answered and delivery_outcome is not False:
                     parent, control_id = team_target
                     if parent.team is not None:
                         self._answered(parent, frozenset({control_id}), was_waiting=False)
-                if handle.waiting_control_ids:
+                if delivery_outcome is False:
+                    self._registry.mark_terminal(
+                        handle, SessionExecutionState.FAILED,
+                        error="Team control delivery was rejected",
+                    )
+                elif handle.waiting_control_ids:
                     self._registry.mark_waiting(handle)
                 else:
                     self._registry.mark_terminal(
@@ -1162,12 +1251,32 @@ class RuntimeSessionCoordinator:
         ):
             if handle.cancellation_requested or request_id not in handle.waiting_control_ids:
                 continue
-            if handle.state not in deliverable:
+            if handle.team is not None and handle.team.observation_only:
+                continue
+            # Team idle parks the response owner before its question is answered.
+            # The matching control must still retire that owner's pending ID.
+            parked_team_control = (
+                handle.state is SessionExecutionState.WAITING_FOR_INPUT
+                and handle.team is not None
+                and handle.team.waiter_kind is TeamWaiterKind.PERSISTENT
+            )
+            if handle.state not in deliverable and not parked_team_control:
                 continue
             parents.append(handle)
         if not parents:
             return None
-        return max(parents, key=lambda handle: handle.started_at or handle.created_at)
+        # A reissued interaction belongs to the nested continuation. Clock
+        # ticks can tie (notably on Windows), so ancestry must win over time.
+        selected = parents[0]
+        for candidate in parents[1:]:
+            if self._in_execution_lineage(candidate, selected.execution_id):
+                selected = candidate
+            elif not self._in_execution_lineage(selected, candidate.execution_id):
+                candidate_time = candidate.started_at or candidate.created_at
+                selected_time = selected.started_at or selected.created_at
+                if candidate_time > selected_time:
+                    selected = candidate
+        return selected
 
     def _control_target(
         self, record: _SessionRecord, answered: tuple[str, ...]

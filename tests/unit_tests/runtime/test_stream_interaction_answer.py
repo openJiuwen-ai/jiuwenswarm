@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import pytest_asyncio
 
 from jiuwenswarm.channels.process_cli.client import (
     InProcessRuntimeClient,
@@ -21,10 +22,7 @@ from jiuwenswarm.channels.process_cli.client import (
 )
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.runtime.agent_definition import (
-    RuntimeAgentDefinition,
-    RuntimeAgentExecution,
-)
+from jiuwenswarm.runtime.agent_definition import RuntimeAgentDefinition
 from jiuwenswarm.runtime.context import (
     get_current_runtime,
     reset_runtime_context,
@@ -106,7 +104,7 @@ def _execution(snapshot, request_id: str):
     raise AssertionError(f"missing execution for {request_id}")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def harness(monkeypatch: pytest.MonkeyPatch):
     async def original(request):
         yield _chunk(
@@ -175,6 +173,61 @@ async def harness(monkeypatch: pytest.MonkeyPatch):
 async def _seed_waiting(harness) -> None:
     events = await _collect(harness.runtime.stream(_request(), trigger_hook=False))
     assert [event.event_type for event in events] == ["chat.ask_user_question"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["web", "typed"])
+@pytest.mark.parametrize("binding", ["root", "control"])
+async def test_supplement_reaches_agent_while_approved_execution_continues(
+    harness: SimpleNamespace, route: str, binding: str,
+) -> None:
+    await _seed_waiting(harness)
+    resumed, release = asyncio.Event(), asyncio.Event()
+    inputs: list[AgentRequest] = []
+
+    async def delivered(request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
+        resumed.set()
+        yield _chunk(request, "chat.delta", content="approved task running")
+        await release.wait()
+        yield _chunk(request, "chat.final", content="original completed")
+
+    async def supplemental(request: AgentRequest) -> AsyncIterator[AgentResponseChunk]:
+        assert get_current_runtime() is harness.runtime
+        inputs.append(request)
+        yield _chunk(request, "runtime.accepted")
+
+    harness.agent.deliver_control_input = delivered
+    harness.agent.deliver_session_input = supplemental
+    harness.manager.get_agent_for_session_nowait = Mock(return_value=harness.agent)
+    answer = _answer()
+    answer_stream = (
+        harness.runtime.stream(answer.to_agent_request(), trigger_hook=False)
+        if route == "web" else harness.client.stream_interaction_answer(answer)
+    )
+    continuing = asyncio.create_task(_collect(answer_stream))
+    try:
+        await asyncio.wait_for(resumed.wait(), 2)
+        snapshot = harness.coordinator.snapshot_session(SESSION_ID)
+        root = _execution(snapshot, "root-request")
+        control = next(item for item in snapshot.executions if item.work_kind is SessionWorkKind.CONTROL_INPUT)
+        target = root.execution_id if binding == "root" else control.execution_id
+        request = _request()
+        request.request_id = "supplement"
+        request.params.update(query="additional instruction", input_mode="steer", expected_execution_id=target)
+        events = await _collect(harness.runtime.stream(request, trigger_hook=False))
+        assert [event.event_type for event in events] == ["runtime.accepted"]
+        assert events[0].payload["execution_id"] == target
+        assert inputs == [request]
+        assert not continuing.done()
+        snapshot = harness.coordinator.snapshot_session(SESSION_ID)
+        assert _execution(snapshot, "supplement").parent_execution_id == target
+        root = _execution(snapshot, "root-request")
+        assert root.state is SessionExecutionState.RUNNING
+        assert root.waiting_control_ids == {"question_1"}
+    finally:
+        release.set()
+        result = await continuing
+    assert result[-1].payload["content"] == "original completed"
 
 
 @pytest.mark.asyncio
@@ -300,6 +353,7 @@ async def test_overlapping_moa_resume_matches_web_progress_contract(
 ) -> None:
     from agent_gateway.channel_manager.web.web_connect import WebChannel
     from agent_gateway.message_handler.message_handler import MessageHandler
+    from tests._support.null_session_login_bindings import NullSessionLoginBindings
     from jiuwenswarm.server.runtime.moa_progress import MoaProgress
     from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
@@ -349,7 +403,10 @@ async def test_overlapping_moa_resume_matches_web_progress_contract(
     harness.agent.process_message_stream = original
     harness.agent.deliver_control_input = delivered
     monkeypatch.setattr(MessageHandler, "_instance", None)
-    handler = MessageHandler(SimpleNamespace(send_request_stream=send_request_stream))
+    handler = MessageHandler(
+        SimpleNamespace(send_request_stream=send_request_stream),
+        session_login_bindings=NullSessionLoginBindings(),
+    )
 
     def seed(request: AgentRequest) -> SimpleNamespace:
         rid = request.request_id
@@ -760,48 +817,88 @@ async def test_ordinary_typed_answer_preserves_compatibility_api(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["agent.work.plan", "agent.code.plan"])
+@pytest.mark.parametrize("waiting", [True, False], ids=["live-approval", "checkpoint-recovery"])
 async def test_plan_answer_keeps_custom_owner_and_stream_options(
-    harness, monkeypatch
+    harness, monkeypatch, mode: str, waiting: bool
 ) -> None:
-    owner = RuntimeAgentExecution(
-        definition=RuntimeAgentDefinition(name="custom_agent", instructions="Test."),
-        mode="agent.code.plan",
+    request = _request()
+    work_mode = "code" if mode == "agent.code.plan" else "work"
+    request.params.update(mode=mode, work_mode=work_mode)
+
+    async def original(request):
+        if waiting:
+            yield _chunk(
+                request, "chat.ask_user_question",
+                request_id="question_1", source="confirm_interrupt",
+            )
+        else:
+            yield _chunk(request, "chat.final", content="Ready")
+
+    harness.agent.process_message_stream = original
+    initial = await _collect(
+        harness.runtime.stream_agent(
+            request,
+            RuntimeAgentDefinition(name="custom_agent", instructions="Test."),
+            trigger_hook=False,
+        )
     )
-    monkeypatch.setattr(
-        harness.runtime, "_agent_execution_owner", Mock(return_value=owner)
+    assert [event.event_type for event in initial] == [
+        "chat.ask_user_question" if waiting else "chat.final"
+    ]
+    owner = harness.runtime._agent_execution_owner(request)
+    assert owner is not None
+    assert owner.definition.name == "custom_agent"
+    harness.runtime._prepare_chat_turn.reset_mock()
+    harness.runtime._plan_controller.ensure_state.reset_mock()
+    harness.runtime._plan_controller.ensure_state.return_value = SimpleNamespace(
+        events=[{"event_type": "plan.mode_entered"}]
     )
-    calls = []
+    borrowed = Mock(side_effect=lambda candidate: candidate)
+    monkeypatch.setattr(harness.manager, "borrow_agent_nowait", borrowed)
+    delivered = []
     closed = []
 
-    async def stream(request, **kwargs):
-        calls.append((request, kwargs))
+    async def resumed(request):
+        delivered.append(request)
         try:
-            yield RuntimeEvent.control(
-                request_id=request.request_id,
-                channel_id="process_cli",
-                session_id=SESSION_ID,
-                payload={"event_type": "chat.delta", "content": "resuming"},
-            )
+            yield _chunk(request, "chat.delta", content="resuming")
+            yield _chunk(request, "chat.final", content="Done")
         finally:
             closed.append(get_current_runtime())
 
-    monkeypatch.setattr(harness.runtime, "stream", stream)
+    if waiting:
+        harness.agent.deliver_control_input = resumed
+    else:
+        harness.agent.process_message_stream = resumed
     callback = AsyncMock()
+    answer = replace(
+        _answer(source="confirm_interrupt" if waiting else "ask_user_interrupt", mode=mode),
+        work_mode=work_mode,
+    )
     events = await _collect(
         harness.runtime.stream_interaction_answer(
-            _answer(source="confirm_interrupt", mode="agent.code.plan"),
+            answer,
             trigger_hook=False,
             on_control_event=callback,
         )
     )
-    assert [event.event_type for event in events] == ["chat.delta"]
-    request, kwargs = calls[0]
-    assert request.params["mode"] == "agent.code.plan"
-    assert kwargs == {
-        "trigger_hook": False,
-        "on_control_event": callback,
-        "_agent_execution": owner,
-    }
+    assert [event.event_type for event in events] == ["chat.delta", "chat.final"]
+    assert len(delivered) == 1
+    assert delivered[0].params["mode"] == mode
+    assert harness.runtime._agent_execution_owner(delivered[0]) is owner
+    if waiting:
+        borrowed.assert_called_once_with(harness.agent)
+        harness.runtime._prepare_chat_turn.assert_not_awaited()
+        harness.runtime._plan_controller.ensure_state.assert_not_awaited()
+        callback.assert_not_awaited()
+    else:
+        borrowed.assert_not_called()
+        harness.runtime._prepare_chat_turn.assert_awaited_once()
+        assert harness.runtime._prepare_chat_turn.await_args.kwargs["agent_execution"] is owner
+        callback.assert_awaited_once()
+        assert callback.await_args.args[0].event_type == "plan.mode_entered"
+    harness.runtime._trigger_before_chat_request_hook.assert_not_awaited()
     assert closed == [harness.runtime]
     assert get_current_runtime() is None
 
@@ -836,7 +933,8 @@ async def test_real_facade_control_wrapper_closes_retained_adapter_stream(
         _ensure_adapter=Mock(return_value=adapter),
         _adapter_mode_for_request=Mock(return_value="normal"),
         _session_manager=SimpleNamespace(get_session_id=Mock(return_value=SESSION_ID)),
-        _build_inputs=Mock(return_value=({}, "", False)),
+        _build_inputs_async=AsyncMock(return_value=({}, "", False)),
+        _persist_ask_user_answer_history=AsyncMock(),
         reconcile_session_mcp=AsyncMock(),
         _persist_control_chunk_to_history=AsyncMock(),
         _persist_pending_final_text_control=AsyncMock(),
@@ -847,7 +945,7 @@ async def test_real_facade_control_wrapper_closes_retained_adapter_stream(
             yield chunk
 
     facade._stream_control_input = _stream_control_input
-    monkeypatch.setattr(interface, "restore_chat_send_equipment_params", Mock())
+    monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(
         interface, "compute_chat_send_mcp_needed", Mock(return_value=False)
     )

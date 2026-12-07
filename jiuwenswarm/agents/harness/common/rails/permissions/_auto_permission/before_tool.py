@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
 from collections.abc import Mapping
 from typing import Any
 
@@ -51,6 +52,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.models
     ToolInvocation,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import NATIVE_PATH_ACCESS
+from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import ShellPathScope, shell_path_call
+from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_stream_metadata import (
+    peek_reviewer_tool_result_metadata,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_binding import resolve_tool_binding
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.readonly_tool_bindings import (
     trusted_readonly_binding,
@@ -104,6 +109,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     tool_invocation_key_from_context,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
+    ActionDisplay,
     DecisionRoute,
     ToolDecisionFacts,
     build_tool_decision_facts,
@@ -192,14 +198,17 @@ class AutoPermissionBeforeToolMixin:
                 capture(_resolve_session_id(invocation.ctx, kwargs))
                 if callable(capture) else nullcontext()
             )
-            with context:
-                return await self._before_tool_call_impl(*args, **kwargs)
+            with shell_path_call() as scope, context:
+                return await self._before_tool_call_impl(*args, shell_path_scope=scope, **kwargs)
         except asyncio.CancelledError:
             invocation = _extract_invocation(args, kwargs)
             key = tool_invocation_key_from_context(invocation.ctx)
             queue = optional_root_permission_queue()
             if key is not None and queue is not None:
                 queue.finish_active(key)
+            artifact_owner = getattr(self, "session_artifact_paths", None)
+            if artifact_owner is not None and key is not None:
+                artifact_owner.clear_pending(key)
             raise
         finally:
             NATIVE_PATH_ACCESS.reset(native_token)
@@ -218,7 +227,7 @@ class AutoPermissionBeforeToolMixin:
         written = self._written_permissions() if self._written_permissions is not None else self.permission_config
         tool_args = normalize_invocation_tool_args(invocation.tool_name, invocation.tool_args)
         level, _ = evaluate_tiered_policy(overlay_run_permissions(written), invocation.tool_name, tool_args)
-        if level == ALLOW_LEVEL and (await self.policy_evaluator.evaluate(invocation)).level != DENY_LEVEL:
+        if level == ALLOW_LEVEL and await self.policy_evaluator.permits_written_client_allow(invocation):
             return None
         return await self._call_base_rail(args, kwargs, invocation)
 
@@ -227,12 +236,18 @@ class AutoPermissionBeforeToolMixin:
         """Let a host adapter supply an SDK-attributed answer for this exact call."""
         return None
 
-    async def _before_tool_call_impl(self, *args: Any, **kwargs: Any) -> Any:
+    async def _before_tool_call_impl(
+        self, *args: Any, shell_path_scope: ShellPathScope | None = None, **kwargs: Any,
+    ) -> Any:
         """Evaluate auto-permission guards before delegating to the base rail."""
         clear_no_host_fallback()
         clear_send_file_execution_grant()
         clear_trusted_search_producer()
         invocation = _extract_invocation(args, kwargs)
+        artifact_key = tool_invocation_key_from_context(invocation.ctx)
+        artifact_owner = getattr(self, "session_artifact_paths", None)
+        if artifact_owner is not None and artifact_key is not None:
+            artifact_owner.clear_pending(artifact_key)
         if plan_hard_rejected(invocation.ctx):
             return None
         wrapper_resume = consume_permission_wrapper_resume(invocation.ctx)
@@ -264,11 +279,11 @@ class AutoPermissionBeforeToolMixin:
             invocation.tool_args
         )
         invocation = _repair_invocation_args_for_execution(invocation)
-        invocation, command_contract_error = (
-            _normalize_command_invocation_for_execution(invocation, kwargs)
+        invocation, command_contract_error = await _normalize_command_invocation_for_execution(
+            invocation, kwargs, shell_path_scope=shell_path_scope,
         )
         invocation, native_contract_error = _normalize_native_path_invocation_for_execution(
-            invocation, kwargs, workspace_root=self.workspace_root,
+            invocation, kwargs, workspace_root=self.native_workspace_root,
         )
         command_contract_error = command_contract_error or native_contract_error
         normalized_args = normalize_invocation_tool_args(
@@ -327,11 +342,12 @@ class AutoPermissionBeforeToolMixin:
             kwargs=kwargs,
         )
         native_answer = self._native_permission_answer(invocation.ctx, tool_call_id)
-        if native_answer is not None:
-            user_input = native_answer.value
-        manual_resume = invocation_resume is not None or native_answer is not None
         if invocation_resume is not None:
             request_id = invocation_resume.card.key.request_id
+            user_input = invocation_resume.user_input
+        elif native_answer is not None:
+            user_input = native_answer.value
+        manual_resume = invocation_resume is not None or native_answer is not None
 
         def runtime_result(
             result: Any,
@@ -395,21 +411,38 @@ class AutoPermissionBeforeToolMixin:
                         "final_reviewer_status": "approved",
                     },
                 )
+            if self.session_artifact_paths is not None and artifact_key is not None:
+                if result is None or classify_permission_result(result) == "allow":
+                    self.session_artifact_paths.stage(
+                        artifact_key, tool_name=facts.tool_name,
+                        tool_args=facts.untrusted_args, facts=facts, writer=self.artifact_writer,
+                    )
             if (
                 manual_resume
                 and decision_source == "manual_approval"
                 and classify_permission_result(result) == "allow"
             ):
+                approval_metadata = peek_reviewer_tool_result_metadata(
+                    getattr(invocation.ctx, "extra", None), tool_call_id=tool_call_id,
+                ) or {}
+                reason = (
+                    "manual_allow_once_remember_unavailable"
+                    if approval_metadata.get("reviewer_reason_code") == "manual_allow_once_remember_unavailable"
+                    else "manual_approval"
+                )
+                success_metadata = {
+                    "decision_source": "manual_approval",
+                    "reviewer_status": "approved",
+                    "final_reviewer_status": "approved",
+                }
+                if reason != "manual_approval":
+                    success_metadata["reviewer_reason_code"] = reason
                 self._record_reviewer_success_metadata(
                     invocation.ctx,
                     facts,
                     tool_call_id=tool_call_id,
-                    reason="manual_approval",
-                    metadata={
-                        "decision_source": "manual_approval",
-                        "reviewer_status": "approved",
-                        "final_reviewer_status": "approved",
-                    },
+                    reason=reason,
+                    metadata=success_metadata,
                 )
             self._emit_permission_result_observation(
                 facts,
@@ -432,6 +465,10 @@ class AutoPermissionBeforeToolMixin:
                 platform_trusted_root=self.platform_trusted_root,
                 original_args_were_valid_object=original_args_were_valid_object,
             )
+            if invocation_resume is not None and invocation_resume.card.request is not None:
+                display = ActionDisplay.from_permission_card(invocation_resume.card.request.metadata or {})
+                if display is not None:
+                    facts = replace(facts, action_display=display)
             no_host_fallback = requires_no_host_fallback(
                 facts.tool_name,
                 tool_category=facts.tool_category,
@@ -462,6 +499,8 @@ class AutoPermissionBeforeToolMixin:
             external_paths=policy_evaluation.external_paths,
             send_paths=send_paths,
         )
+        if policy_evaluation.action_display is not None:
+            facts = replace(facts, action_display=policy_evaluation.action_display)
         no_host_fallback = requires_no_host_fallback(
             facts.tool_name,
             tool_category=facts.tool_category,
@@ -735,6 +774,7 @@ class AutoPermissionBeforeToolMixin:
             facts,
             subagent_runtime_control_verified=subagent_runtime_control_verified,
             readonly_binding_verified=readonly_binding_verified,
+            bound_internal_action=policy_evaluation.bound_internal_action,
         ) is not None:
             self._record_reviewer_success_metadata(
                 invocation.ctx,

@@ -7,6 +7,10 @@ type Handler = (text: string) => Promise<InputPreparation | undefined>;
 
 const handlers = new Map<string, Handler>();
 
+export function hasMeetingInput(sessionId: string): boolean {
+  return handlers.has(sessionId);
+}
+
 export function registerMeetingInput(sessionId: string, handler: Handler): () => void {
   handlers.set(sessionId, handler);
   return () => {

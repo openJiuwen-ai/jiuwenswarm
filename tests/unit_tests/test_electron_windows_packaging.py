@@ -21,49 +21,52 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.skipif(sys.platform != "win32", reason="executes PowerShell installer discovery")
 @pytest.mark.parametrize("scenario, expected", [
-    ("existing", "compiler ready"),
+    ("existing7", "compiler ready"),
+    ("existing6", "compiler ready"),
     ("install", "compiler ready"),
-    ("missing", "winget is unavailable"),
-    ("failed", "winget exit code: 7"),
+    ("install-failed", "installation failed"),
     ("absent", "ISCC.exe was not found"),
 ])
-def test_inno_setup_bootstrap_fails_closed(tmp_path, scenario, expected):
+def test_inno_setup_bootstrap_reuses_shared_installer(tmp_path, scenario, expected):
     source = (ROOT / "scripts/build-electron-exe.ps1").read_text(encoding="utf-8")
-    start = source.index("$IsccPaths = @(")
-    fragment = source[start:source.index('Write-Host "Using ISCC: $Iscc"', start)]
-    assert "Invoke-WebRequest" not in fragment
-    assert "Start-Process" not in fragment
+    start = source.index("$Iscc = Resolve-InnoSetupCompiler")
+    # Payload construction has separate helpers and is not part of compiler discovery.
+    fragment = source[start:source.index("$PayloadRoot =", start)]
+    assert "Install-InnoSetup7" in fragment
     script = tmp_path / "bootstrap.ps1"
     script.write_text(
         "$ErrorActionPreference = 'Stop'\n"
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\n"
         f"$scenario = '{scenario}'\n"
-        "$script:installed = $scenario -eq 'existing'\n"
-        "$script:called = $false\n"
-        "function Test-Path { param($Path) return $script:installed }\n"
-        "function Get-Command {\n"
-        "param($Name, $CommandType, $ErrorAction)\n"
-        "if ($Name -eq 'winget' -and $scenario -ne 'missing') {\n"
-        "[pscustomobject]@{ Source = 'Invoke-TestWinget' }\n"
-        "}\n}\n"
-        "function Invoke-TestWinget {\n"
-        "$script:called = $true\n"
-        "$expected = 'install --id JRSoftware.InnoSetup --exact --version 6.7.1 --source winget --scope user --silent --disable-interactivity --accept-package-agreements --accept-source-agreements'\n"
-        "if (($args -join ' ') -cne $expected) { throw 'unexpected installer arguments' }\n"
-        "$script:installed = $scenario -ne 'absent'\n"
-        "$global:LASTEXITCODE = if ($scenario -eq 'failed') { 7 } else { 0 }\n"
-        "}\ntry {\n" + fragment +
+        "$script:installCalls = 0\n"
+        "function Resolve-InnoSetupCompiler {\n"
+        "if ($scenario -eq 'existing7') { return 'C:\\Program Files\\Inno Setup 7\\ISCC.exe' }\n"
+        "if ($scenario -eq 'existing6') { return 'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe' }\n"
+        "if (($scenario -eq 'install') -and ($script:installCalls -gt 0)) {\n"
+        "return 'C:\\Program Files\\Inno Setup 7\\ISCC.exe'\n"
+        "}\n"
+        "return $null\n"
+        "}\n"
+        "function Install-InnoSetup7 {\n"
+        "$script:installCalls++\n"
+        "if ($scenario -eq 'install-failed') { throw 'Inno Setup 7.1.1 installation failed (exit code 7).' }\n"
+        "}\n"
+        "function Test-InnoSetup7OrNewer { param($IsccPath) return $true }\n"
+        "try {\n" + fragment +
         "\nif (-not $Iscc) { throw 'missing compiler' }\n"
-        "if (($scenario -eq 'existing') -and $script:called) { throw 'unnecessary install' }\n"
-        "if (($scenario -eq 'install') -and -not $script:called) { throw 'installer not invoked' }\n"
+        "if (($scenario -eq 'existing7') -and ($Iscc -notmatch 'Inno Setup 7')) { throw 'did not prefer Inno Setup 7' }\n"
+        "if (($scenario -eq 'existing6') -and ($Iscc -notmatch 'Inno Setup 6')) { throw 'did not fall back to Inno Setup 6' }\n"
+        "if (($scenario -eq 'existing7' -or $scenario -eq 'existing6') -and $script:installCalls -ne 0) { throw 'unnecessary install' }\n"
+        "if (($scenario -eq 'install' -or $scenario -eq 'absent') -and $script:installCalls -ne 1) { throw 'installer not invoked once' }\n"
         "Write-Output 'compiler ready'\n"
-        "} catch { Write-Output $_; exit 1 }\n",
+        "} catch { Write-Output $_.Exception.Message; exit 1 }\n",
         encoding="utf-8",
     )
     result = subprocess.run(
         [shutil.which("pwsh") or "powershell", "-NoProfile", "-File", str(script)],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
-    assert result.returncode == (0 if scenario in {"existing", "install"} else 1), result.stdout + result.stderr
+    assert result.returncode == (0 if scenario in {"existing7", "existing6", "install"} else 1), result.stdout + result.stderr
     assert expected in result.stdout
 
 
@@ -102,18 +105,36 @@ def test_gateway_build_gate_runs_frozen_exe_and_stops_on_failure(tmp_path, exit_
 
 def test_only_legacy_admin_migration_waits_until_install_confirmation():
     source = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts/windows-cli-preservation.iss").read_text(encoding="utf-8")
+    helper = (ROOT / "scripts/preserve-windows-cli.ps1").read_text(encoding="utf-8")
     assert "function InitializeSetup" not in source
     prepare = source[source.index("function PrepareToInstall"):]
-    assert "RunLegacyAdminUninstaller(AdminUninstaller)" in prepare
+    assert prepare.index("GetLegacyAdminUninstaller(AdminUninstaller)") < prepare.index(
+        "RunLegacyAdminUninstaller(AdminUninstaller)"
+    )
     assert "GetLegacyUserUninstaller" not in source
     assert "UserUninstaller" not in source
     assert "Result := '';" in prepare
     assert "Result := False" not in prepare
+    confirmation = shared[shared.index("function NextButtonClick("):shared.index("procedure EnsureCliProgress;")]
+    assert confirmation.index("CurPageID <> wpReady") < confirmation.index("MB_YESNO) = IDYES")
+    assert "if Result then\n    ConfirmedLegacyUninstaller := ExePath" in confirmation
     admin = source[source.index("function RunLegacyAdminUninstaller("):source.index("function PrepareToInstall(")]
-    assert admin.index("ShellExec('runas', ExePath") < admin.index("WaitForLegacyAdminUninstall(ExePath)")
-    wait = source[source.index("function WaitForLegacyAdminUninstall("):source.index("function RunLegacyAdminUninstaller(")]
-    assert "LegacyAdminUninstallEntryExists()" in wait
-    assert "not FileExists(ExePath)" in wait
+    assert admin.index("CompareText(ExePath, ConfirmedLegacyUninstaller)") < admin.index("'Preserve'") < admin.index(
+        "RunBoundedLegacyUninstall(ExePath, LegacyUninstallSubkey, LegacyUninstallWowSubkey)"
+    )
+    wait = shared[
+        shared.index("function RunBoundedLegacyUninstall("):
+        shared.index("function RestoreWindowsCliConfiguration(")
+    ]
+    assert wait.index("'PreserveConfig', ExePath, NativeSubkey, WowSubkey") < wait.index("not FileExists(ExePath)")
+    assert "not RegKeyExists(HKLM, NativeSubkey)" in wait
+    assert "not RegKeyExists(HKLM, WowSubkey)" in wait
+    uninstall = helper[
+        helper.index("function Invoke-LegacyUninstaller("):
+        helper.index("function Assert-LegacyUninstallFinished(")
+    ]
+    assert uninstall.index("Start-Process -FilePath $Filename -Verb RunAs") < uninstall.index("$process.WaitForExit(")
 
 
 def test_legacy_user_upgrade_reuses_app_id_and_previous_install_location():
@@ -130,6 +151,7 @@ def test_legacy_user_upgrade_reuses_app_id_and_previous_install_location():
 def test_electron_upgrade_replaces_stale_resources_and_matches_legacy_close_policy():
     old = (ROOT / "scripts/installer.iss").read_text(encoding="utf-8")
     electron = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts/windows-cli-preservation.iss").read_text(encoding="utf-8")
     assert 'Type: filesandordirs; Name: "{app}\\resources"' in old
     for app_path in ("resources", "_internal", "runtime"):
         assert (
@@ -137,13 +159,26 @@ def test_electron_upgrade_replaces_stale_resources_and_matches_legacy_close_poli
             "Check: IsExistingPerUserInstallDir"
         ) in electron
     cleanup_check = electron[
-        electron.index("function IsExistingPerUserInstallDir("):
+        electron.index("function IsExistingPerUserInstallDir(): Boolean;\nbegin"):
         electron.index("function TryFallbackUninstaller(")
     ]
-    assert "TryRegUninstaller(HKCU" in cleanup_check
-    assert "'InstallLocation'" in cleanup_check
-    assert "ExpandConstant('{app}')" in cleanup_check
-    assert "HKLM" not in cleanup_check
+    assert "MatchesRegisteredPerUserInstall(LegacyUninstallSubkey, LegacyUninstallWowSubkey)" in cleanup_check
+    registration = shared[
+        shared.index("function TryRegisteredPerUserInstall("):
+        shared.index("function MatchesRegisteredPerUserInstall(")
+    ]
+    match = shared.split("function MatchesRegisteredPerUserInstall(", 1)[1].split("\nend;", 1)[0]
+    assert "RegQueryStringValue(HKCU, Subkey, 'UninstallString', Uninstaller)" in registration
+    assert "RegQueryStringValue(HKCU, Subkey, 'InstallLocation', InstallDir)" in registration
+    assert "FileExists(Uninstaller)" in registration
+    assert "ExtractFileDir(Uninstaller)" in registration
+    assert "HKLM" not in cleanup_check + registration + match
+    assert "TryRegisteredPerUserInstall(NativeSubkey, InstallDir)" in match
+    assert "TryRegisteredPerUserInstall(WowSubkey, InstallDir)" in match
+    assert (
+        "Result := CompareText(RemoveBackslashUnlessRoot(InstallDir),\n"
+        "    RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0;"
+    ) in match
     assert "CloseApplications=yes" in old and "CloseApplications=yes" in electron
 
 
@@ -163,6 +198,19 @@ def test_normal_upgrade_does_not_run_uninstall_config_cleanup():
     assert 'RunOnceId: "ResetExternalCliConfig"' in uninstall_run
     prepare = electron[electron.index("function PrepareToInstall"):]
     assert '--desktop-reset-external-cli-config' not in prepare
+
+
+def test_uninstall_takes_the_office_add_ins_back_out():
+    old = (ROOT / "scripts/installer.iss").read_text(encoding="utf-8")
+    electron = (ROOT / "scripts/installer-electron.iss").read_text(encoding="utf-8")
+    entry = (ROOT / "scripts/jiuwenswarm_exe_entry.py").read_text(encoding="utf-8")
+    for script in (old, electron):
+        uninstall_run = script[script.index("[UninstallRun]"):script.index("[Icons]")]
+        assert "--desktop-remove-office-addins" in uninstall_run
+        assert 'RunOnceId: "RemoveOfficeAddins"' in uninstall_run
+    prepare = electron[electron.index("function PrepareToInstall"):]
+    assert "--desktop-remove-office-addins" not in prepare
+    assert "_pop_flag(_DESKTOP_REMOVE_OFFICE_ADDINS)" in entry and "remove_all(get_user_workspace_dir())" in entry
 
 
 @pytest.mark.parametrize("receipt_state", ["ok", "missing", "pending", "failed"])

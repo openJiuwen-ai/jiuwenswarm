@@ -8,9 +8,12 @@ import {
   dropAnsweredAskUserQuestions,
   enqueuePendingQuestions,
   isAnsweredAskUserQuestion,
+  isQuestionAnswered,
+  isStaleSwarmflowHumanReply,
   markQuestionsAnswered,
   pendingQuestionIdentity,
   shouldClearPermissionQuestionsForLifecycleEvent,
+  swarmflowHumanQuestions,
 } from '../node_modules/.cache/pending-question-queue/pendingQuestionQueue.mjs';
 
 function permission(cardId, text = cardId) {
@@ -182,6 +185,19 @@ test('answered ask_user questions are recognised per session and dropped from th
   assert.deepEqual(dropAnsweredAskUserQuestions('session-a', [answered, pending]), [pending]);
 });
 
+test('history can query answered request ids without a source while live filtering stays source-specific', () => {
+  markQuestionsAnswered('history-source-query', ['answered-without-source']);
+  assert.equal(isQuestionAnswered('history-source-query', 'answered-without-source'), true);
+  assert.equal(isQuestionAnswered('other-source-query', 'answered-without-source'), false);
+  assert.equal(isQuestionAnswered('history-source-query', 'unknown'), false);
+  assert.equal(isAnsweredAskUserQuestion('history-source-query', {
+    request_id: 'answered-without-source', questions: [],
+  }), false);
+  assert.equal(isAnsweredAskUserQuestion('history-source-query', {
+    ...permission('source-query'), request_id: 'answered-without-source',
+  }), false);
+});
+
 test('answered request ids only filter ask_user questions', () => {
   markQuestionsAnswered('session-a', ['resume-request']);
   const card = permission('card-a');
@@ -210,4 +226,28 @@ test('a re-delivered question replaces the stored interrupt id', () => {
   const queue = enqueuePendingQuestions(enqueuePendingQuestions([], ask('a')), ask('b'));
   assert.equal(queue.length, 1);
   assert.equal(queue[0].interruptId, 'b');
+});
+
+test('not_active is recognised only on the reply receipt carrying ok:false', () => {
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', ok: false }), true);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active' }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', ok: true }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'not_active', success: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'gate_closed', ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 'Team is initializing, please try again later', ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({ error: 404, ok: false }), false);
+  assert.equal(isStaleSwarmflowHumanReply({}), false);
+});
+
+test('a stale swarmflow reply clears only swarmflow human cards', () => {
+  const human = {
+    request_id: 'swarmflow:wf_x:Ask:human:0',
+    source: 'swarmflow_human',
+    questions: [{ header: 'Confirmation', question: 'Continue?', options: [{ label: 'Yes' }] }],
+  };
+  const ask = askUser('call-keep');
+  const card = permission('card-keep');
+
+  assert.deepEqual(swarmflowHumanQuestions([human, ask, card]), [human]);
+  assert.deepEqual(swarmflowHumanQuestions([ask, card]), []);
 });

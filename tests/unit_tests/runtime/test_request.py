@@ -155,6 +155,27 @@ def _chat_request(request_id: str, session_id: str, params: dict) -> AgentReques
     )
 
 
+@pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.normal", "team.work.normal", "team.code.normal"])
+async def test_private_meeting_input_only_selects_team_adapters(mode, sessions_dir):
+    from jiuwenswarm.runtime.request import prepare_chat_turn
+
+    request = _chat_request("private", "session", {
+        "mode": mode,
+        "content": "Private question",
+        "meeting_private_leader": True,
+        "preferred_response_language": "en",
+    })
+    manager = SimpleNamespace(wait_for_session_prewarm=AsyncMock(), get_agent_for_request=AsyncMock())
+
+    if mode.startswith("team."):
+        await prepare_chat_turn(manager, request, "web", sync_metadata=False)
+        manager.get_agent_for_request.assert_awaited_once()
+    else:
+        with pytest.raises(ValueError, match="active group meeting"):
+            await prepare_chat_turn(manager, request, "web", sync_metadata=False)
+        manager.get_agent_for_request.assert_not_called()
+
+
 @pytest.mark.parametrize("sync_metadata", [False, True])
 @pytest.mark.parametrize(
     "stored_mode, requested_mode, expected_mode, manager_mode, sub_mode",

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from jiuwenswarm.server.jiuwenmate.agent_manager import AgentManager
 from jiuwenswarm.server.jiuwenmate.budget_repository import BudgetAccountRef, BudgetRepository
+from jiuwenswarm.server.jiuwenmate.dingtalk_cli_runtime import DingTalkCliRuntimeService
 from jiuwenswarm.server.jiuwenmate.execution_driver import outcome_of
 from jiuwenswarm.server.jiuwenmate.execution_models import AccessSnapshot, ConversationRef
 from jiuwenswarm.server.jiuwenmate.execution_repository import ExecutionRepository
@@ -156,6 +157,8 @@ class Host:
         self.budgets = BudgetRepository(db)
         self.core = FakeCore()
         self.service = FakeService(self.core, WorkspaceStore(tmp_path / "workspaces"))
+        # Keep scheduler tests independent of host DingTalk bindings.
+        manager_kwargs.setdefault("dingtalk_cli_runtime", DingTalkCliRuntimeService())
         self.manager = AgentManager(
             self.service,
             self.sessions,
@@ -511,9 +514,59 @@ async def test_direct_message_gets_search_port_without_group_trigger_preflight(h
     from jiuwenswarm.server.jiuwenmate.group_sharing_service import GuardedGroupChatPort
 
     assert isinstance(port, GuardedGroupChatPort)
-    assert isinstance(port._delegate, HostGroupChatPort)
-    assert port._delegate._search is not None and port._delegate._cursors is not None
+    assert port.scope[0] == NS
+    assert callable(port.search_content)
     assert trigger_calls == []
+
+
+@pytest.mark.parametrize("missing_im_dependency", ["groups", "group_archive"])
+async def test_swarmchat_keeps_its_history_port_without_im(tmp_path, monkeypatch, missing_im_dependency):
+    from unittest.mock import AsyncMock
+    from openjiuwen.agent_teams.schema.conversation import ConversationMessage
+    from jiuwenswarm.server.jiuwenmate import agent_manager, execution_driver
+    from jiuwenswarm.server.jiuwenmate.execution_models import RequestRouteSnapshot
+    from jiuwenswarm.server.jiuwenmate.swarmchat import membership, port
+    from jiuwenswarm.server.runtime.group_service import GroupService
+
+    def build_driver(**kwargs):
+        kwargs[missing_im_dependency] = None
+        return execution_driver.ExecutionDriver(**kwargs)
+
+    monkeypatch.setattr(agent_manager, "ExecutionDriver", build_driver)
+    colleague = SimpleNamespace(enabled=True, agent_id="mate_dev")
+    monkeypatch.setattr(FakeService, "get_colleague", lambda *_: colleague)
+    monkeypatch.setattr(FakeService, "get_config", lambda *_: colleague, raising=False)
+    monkeypatch.setattr(FakeService, "connection_of", lambda *_: None, raising=False)
+    group = {"group_id": "group", "name": "Research", "team_name": "team",
+             "user_id": ACCESS.principal_ref, "channel_id": "web", "members": []}
+    for module in (membership, port):
+        monkeypatch.setattr(module, "require_membership", lambda *_: (group, {}))
+    message = ConversationMessage(
+        message_id="trigger", team_name="team", session_id="group", client_message_id="client",
+        sender="user", sender_name="User", content="Fresh", timestamp=int(NOW.timestamp() * 1000),
+    )
+    read = AsyncMock(return_value=[message])
+    monkeypatch.setattr(GroupService, "public_messages", read)
+    host = Host(tmp_path)
+    await host.manager.start()
+    try:
+        host.core.release("Fresh")
+        session = host.sessions.resolve_session("local", "mate_dev", ConversationRef(
+            kind="swarm_group", channel="swarmchat", key="group",
+        ), now=NOW)
+        await host.scheduler.accept(
+            session, snapshot=host.service.snapshot("local", "mate_dev", "v1"), source_ref="swarmchat:trigger",
+            access=ACCESS, request_input=core.RequestInput(
+                kind="group_message", text="Stale", reply_target="group",
+                source=core.GroupMessage(message_id="trigger", sender_id="user", sender_name="User",
+                                         sender_kind="human", received_at=NOW, text="Stale"),
+            ), received_at=NOW, route_snapshot=RequestRouteSnapshot(channel="swarmchat", target_id="group"),
+        )
+        await settle(lambda: "Fresh" in host.core.ended)
+        assert isinstance(host.core.contexts["Fresh"].ports.group_chat, port.SwarmChatGroupChatPort)
+        read.assert_awaited_once_with("group", user_id=ACCESS.principal_ref, channel_id="web")
+    finally:
+        await host.manager.aclose()
 
 
 async def test_scheduled_execution_does_not_get_group_search_port(host):
@@ -573,8 +626,8 @@ async def test_group_message_keeps_current_trigger_preflight_and_search_port(hos
     from jiuwenswarm.server.jiuwenmate.group_sharing_service import GuardedGroupChatPort
 
     assert isinstance(port, GuardedGroupChatPort)
-    assert isinstance(port._delegate, HostGroupChatPort)
-    assert port._delegate._search is not None and port._delegate._cursors is not None
+    assert port.scope[0] == NS
+    assert callable(port.search_content)
     assert trigger_calls == ["group-trigger"]
     assert host.status(state) == ("ended", "completed")
 
@@ -913,3 +966,84 @@ async def test_a_genuinely_orphaned_dispatch_is_still_reported_not_running(host)
     view = await host.manager.request_view(NS, accepted.record.request_id)
     assert view.state.status == "dispatched"
     assert view.running is False
+
+
+@pytest.mark.parametrize('reason, expected', [('cancel', ('ended', 'cancelled')), ('stop', ('ended', 'stopped'))])
+async def test_scheduler_stop_during_image_download_cleans_cache_and_never_enters_core(host, monkeypatch, tmp_path, reason, expected):
+    import json
+    import httpx
+    from jiuwenswarm.server.jiuwenmate.media import feishu_inbound_media as media
+
+    stub_invocation_builder(monkeypatch)
+    started, cleaned = asyncio.Event(), asyncio.Event()
+    cache = tmp_path / 'private-media'
+    refs = ('feishu:attachment:group-image:img_one',)
+    message = {'message_id': 'group-image', 'chat_id': 'oc_group', 'msg_type': 'image',
+               'body': {'content': json.dumps({'image_key': 'img_one'})}}
+
+    async def serve(request):
+        if '/resources/' in request.url.path:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaned.set()
+        return httpx.Response(200, json={'code': 0, 'data': {'items': [message]}})
+
+    async def prepare(record, workspace):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+        scope = media.FeishuInboundImages(client, 'group-image', 'oc_group', refs, cache, owns_client=True)
+        await scope.prepare()
+        return scope
+
+    monkeypatch.setattr(media, 'prepare_feishu_images', prepare)
+    group = host.manager.group_chats.resolve(NS, 'feishu', 'oc_group', now=NOW)
+    trigger = core.GroupMessage(message_id='group-image', sender_id='user-1', sender_name='用户',
+                                sender_kind='human', received_at=NOW, text='看图片', attachment_refs=refs)
+    host.manager.group_chats.observe_access(NS, 'mate_dev', group.group_chat_id, 'app-mate-dev',
+                                           observed_at=NOW, source_ref='joined:group')
+    host.manager.group_archive.append(NS, group.group_chat_id, trigger, source_ref='image-event')
+    async def active(access, current_group):
+        return 'active'
+    host.manager.verify_group_membership = active
+    session = host.sessions.resolve_session(NS, 'mate_dev', ConversationRef.group(group.group_chat_id), now=NOW)
+    state, _ = await host.scheduler.accept(
+        session, snapshot=host.service.snapshot(NS, 'mate_dev', 'v1'), source_ref='feishu:group-image',
+        access=ACCESS, request_input=core.RequestInput(kind='group_message', text='看图片', source=trigger,
+                                                      attachment_refs=refs, reply_target='oc_group'), received_at=NOW)
+    # CI/xdist may delay the mock download past 2s before /resources is hit.
+    await asyncio.wait_for(started.wait(), 10)
+    await asyncio.wait_for(host.scheduler.abort(NS, state.record.request_id, reason), 10)
+    await host.scheduler.drain()
+    assert cleaned.is_set()
+    assert not list(cache.glob('feishu-media-*'))
+    assert host.core.started == []
+    assert host.status(state) == expected
+
+
+async def test_welink_execution_keeps_only_its_received_message_media(host):
+    from jiuwenswarm.server.jiuwenmate.execution_models import RequestRouteSnapshot
+    from jiuwenswarm.server.jiuwenmate.media.execution_media import SCOPE_KEY
+    from jiuwenswarm.server.jiuwenmate.welink_inbound import welink_media_directory
+
+    session = host.session(conversation='welink-media')
+    await host.scheduler.accept(
+        session, snapshot=host.service.snapshot(NS, 'mate_dev', 'v1'), source_ref='welink:msg:1',
+        access=ACCESS, request_input=core.RequestInput(kind='scheduled', text='WeLink 图片', reply_target='chat'),
+        route_snapshot=RequestRouteSnapshot(channel='welink', app_id='test-bot', target_id='chat', source_message_id='msg:1'),
+        received_at=NOW)
+    await settle(lambda: 'WeLink 图片' in host.core.started)
+    office = host.service.workspaces.path(NS, 'mate_dev')
+    directory = welink_media_directory(office, 'msg:1')
+    directory.mkdir(parents=True)
+    image = directory / 'photo.png'
+    image.write_bytes(b'image')
+    scope = host.core.contexts['WeLink 图片'].extras[SCOPE_KEY]
+    assert await scope.resolve(image.relative_to(office).as_posix()) == str(image)
+    other = welink_media_directory(office, 'other')
+    other.mkdir()
+    (other / 'photo.png').write_bytes(b'image')
+    with pytest.raises(ValueError):
+        await scope.resolve(str(other / 'photo.png'))
+    host.core.release('WeLink 图片')
+    await host.scheduler.drain()

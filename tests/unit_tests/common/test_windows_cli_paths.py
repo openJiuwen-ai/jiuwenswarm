@@ -2,10 +2,13 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +18,34 @@ from jiuwenswarm.common import windows_cli_paths as paths
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "preserve-windows-cli.ps1"
+
+
+def _append_probed_executable(path: Path, content: bytes) -> None:
+    """Wait for a temporary Windows image lock before mutating a test fixture."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            stream = path.open("ab")
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+        else:
+            with stream:
+                stream.write(content)
+            return
+
+
+def _inno_setup_compiler() -> Path | None:
+    candidates = [
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Inno Setup 7/ISCC.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Inno Setup 7/ISCC.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Inno Setup 7/ISCC.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Inno Setup 6/ISCC.exe",
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Inno Setup 6/ISCC.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Inno Setup 6/ISCC.exe",
+    ]
+    return next((path for path in candidates if path.is_file()), None)
 
 
 @pytest.fixture
@@ -180,7 +211,7 @@ def preservation_runner(tmp_path):
 $script:registry=[pscustomobject]@{value=$env:TEST_ORIGINAL_PATH}
 $script:registry | Add-Member ScriptMethod GetValue { param($n,$d,$o) $this.value }
 $script:registry | Add-Member ScriptMethod GetValueNames { @('Path') }
-$script:registry | Add-Member ScriptMethod GetValueKind { param($n) [Microsoft.Win32.RegistryValueKind]::ExpandString }
+$script:registry | Add-Member ScriptMethod GetValueKind { param($n) [Microsoft.Win32.RegistryValueKind]$env:TEST_PATH_KIND }
 $script:registry | Add-Member ScriptMethod SetValue { param($n,$v,$k) $this.value=$v; [IO.File]::WriteAllText($env:TEST_PATH_RESULT,$v) }
 $script:registry | Add-Member ScriptMethod Dispose { }
 """
@@ -192,18 +223,27 @@ $script:registry | Add-Member ScriptMethod Dispose { }
     script = tmp_path / "preserve.ps1"
     script.write_text(text, encoding="utf-8")
     data = tmp_path / "user data 测试"
-    report = tmp_path / "report.json"
     path_result = tmp_path / "user-path.txt"
 
-    def run(app, *, mode="Preserve", original_path="%USERPROFILE%\\tools;;C:\\existing;C:\\existing", data_dir=None, progress_path=None):
+    def run(app, *, mode="Preserve", original_path="%USERPROFILE%\\tools;;C:\\existing;C:\\existing",
+            data_dir=None, progress_path=None, report_name="report.json", replacing_electron_node=False,
+            prepare_overlay=False, bundled_node_layout=None, path_kind="ExpandString"):
+        report = tmp_path / report_name
         env = os.environ.copy()
         env.pop("PSModulePath", None)
         env["JIUWENSWARM_DATA_DIR"] = str(data_dir or data)
         env["TEST_ORIGINAL_PATH"] = original_path
+        env["TEST_PATH_KIND"] = path_kind
         env["TEST_PATH_RESULT"] = str(path_result)
         arguments = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-InstallDir", str(app), "-Mode", mode, "-ReportPath", str(report)]
         if progress_path is not None:
             arguments += ["-ProgressPath", str(progress_path)]
+        if replacing_electron_node:
+            arguments.append("-ReplacingElectronNode")
+        if prepare_overlay:
+            arguments.append("-PreparingElectronNodeOverlay")
+        if bundled_node_layout:
+            arguments += ["-BundledNodeLayout", bundled_node_layout]
         completed = subprocess.run(
             arguments,
             env=env, capture_output=True, text=True, errors="replace", timeout=60,
@@ -220,6 +260,8 @@ def _prefix(app, layout="runtime/node-runtime"):
     (prefix / "node.exe").write_bytes(b"fixture node")
     (prefix / "node_modules" / "npm" / "bin" / "npm-cli.js").write_text("npm fixture")
     (prefix / "node_modules" / "npm" / "bin" / "npx-cli.js").write_text("npx fixture")
+    (prefix / "node_modules/npm/lib").mkdir()
+    (prefix / "node_modules/npm/lib/cli.js").write_text("npm CLI implementation")
     (prefix / "node_modules" / "shared-dependency").mkdir()
     (prefix / "node_modules" / "shared-dependency" / "index.js").write_text("module.exports='dependency retained'")
     (prefix / "node_modules" / "@example" / "cli").mkdir(parents=True)
@@ -299,6 +341,40 @@ def test_upgrade_snapshot_rejects_invalid_ciphertext():
     assert error.value.winerror != 0
 
 
+def _run_frozen_restore(data):
+    entry = ROOT / "scripts" / "jiuwenswarm_exe_entry.py"
+    # Run in a fresh interpreter so the config import cannot reuse an initialized logger.
+    probe = """
+import runpy, sys
+import pywintypes  # The source interpreter uses the venv layout before emulating frozen mode.
+from pathlib import Path
+entry = sys.argv[1]
+sys.argv = [entry, "--desktop-restore-upgrade-config"]
+sys.frozen = True
+def guard(event, args):
+    if event == "import" and args[0] == "jiuwenswarm.common.windows_cli_paths":
+        raise AssertionError("restore initialized the npm runtime")
+    if event == "os.mkdir" and Path(args[0]).name in {".logs", "logs"}:
+        raise OSError(448, "restore touched an application log directory", args[0])
+sys.addaudithook(guard)
+runpy.run_path(entry, run_name="__main__")
+"""
+    env = {**os.environ, "JIUWENSWARM_DATA_DIR": str(data), "PYTHONPATH": str(ROOT)}
+    result = subprocess.run([sys.executable, "-c", probe, str(entry)], cwd=ROOT, env=env,
+                            capture_output=True, text=True, errors="replace", timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Setup child process")
+def test_frozen_restore_skips_app_bootstrap_and_log_directories(tmp_path):
+    marker = tmp_path / "agent" / "existing-session"
+    marker.parent.mkdir()
+    marker.write_bytes(b"legacy")
+    _run_frozen_restore(tmp_path)
+    assert marker.read_bytes() == b"legacy"
+    assert not (tmp_path / "profile" / "agent" / marker.name).exists()
+
+
 @pytest.mark.parametrize("concurrent_change", [False, True])
 def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_changes(tmp_path, preservation_runner, monkeypatch, concurrent_change):
     from jiuwenswarm.common import config, utils, windows_upgrade_config
@@ -318,6 +394,9 @@ def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_change
     assert preserved.returncode == 0, report.read_text(encoding="utf-8")
     pending = data / "runtime/upgrade-config/pending.json"
     assert "fixture-secret" not in pending.read_text(encoding="utf-8")
+    initialized, init_report, _, _ = preservation_runner(app, mode="Initialize")
+    assert initialized.returncode == 0, init_report.read_text(encoding="utf-8")
+    assert not init_report.with_suffix(".json.no-config-restore").exists()
     repeated, report, _, _ = preservation_runner(app, mode="PreserveConfig")
     assert repeated.returncode == 0, report.read_text(encoding="utf-8")
     # Exercise the real old backend reset operation, without launching an app.
@@ -331,7 +410,7 @@ def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_change
         assert config_file.read_bytes() == before
         assert pending.is_file()
     else:
-        windows_upgrade_config.restore_legacy_upgrade_config()
+        _run_frozen_restore(data)
         assert config.load_yaml_round_trip(config_file) == original
         assert "# preserve user comments" in config_file.read_text(encoding="utf-8")
         assert not pending.exists()
@@ -386,8 +465,11 @@ def test_settings_detect_and_enable_a_migrated_explicit_cli(windows_environment,
 
     def version(_agent, executable_path):
         probes.append(executable_path)
-        return "2.1.999", ""
+        return "2.1.999 (Claude Code)", ""
 
+    # SDK 门控桩：结果不依赖运行环境是否装了 claude_agent_sdk（!10678 检视）。
+    monkeypatch.setattr(handlers, "external_cli_reference_version", lambda _: "0.1.0")
+    monkeypatch.setattr(handlers, "missing_external_cli_sdk_modules", lambda _agent: [])
     monkeypatch.setattr(handlers, "run_external_cli_version_command", version)
     flat = handlers.flatten_external_cli_agents_for_config_panel(raw)
     assert flat["external_cli_agent_claude_cli_path"] == requested
@@ -911,7 +993,7 @@ def test_installers_preserve_before_delete_and_old_uninstall():
         assert 'Source: ' in source and 'preserve-windows-cli.ps1"; Flags: dontcopy' in source
         assert "PreserveWindowsCli(ExpandConstant('{app}'), 'Preserve')" in source
         assert "PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize')" in source
-        last_uninstall = source.index("if not ShellExec('runas'")
+        last_uninstall = source.index("Result := RunBoundedLegacyUninstall(")
         assert source.rfind("'Preserve')", 0, last_uninstall) > source.rfind("MsgBox(", 0, last_uninstall)
         assert 'Name: "{app}\\resources"' in source
         assert "ChangesEnvironment=yes" in source
@@ -920,8 +1002,8 @@ def test_installers_preserve_before_delete_and_old_uninstall():
 @pytest.mark.skipif(sys.platform != "win32", reason="requires the Windows installer compiler")
 @pytest.mark.parametrize("name", ["installer.iss", "installer-electron.iss"])
 def test_inno_compiles_preservation_hooks(tmp_path, monkeypatch, name):
-    compiler = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Inno Setup 6/ISCC.exe"
-    if not compiler.is_file():
+    compiler = _inno_setup_compiler()
+    if compiler is None:
         pytest.skip("Inno Setup is not installed")
     monkeypatch.setenv("PROCESSOR_ARCHITECTURE", "AMD64")
     import platform
@@ -932,6 +1014,9 @@ def test_inno_compiles_preservation_hooks(tmp_path, monkeypatch, name):
     scripts.mkdir(parents=True)
     for filename in (name, "windows-cli-preservation.iss", "preserve-windows-cli.ps1"):
         shutil.copyfile(ROOT / "scripts" / filename, scripts / filename)
+    license_dir = ROOT / "scripts" / "license"
+    if license_dir.is_dir():
+        shutil.copytree(license_dir, scripts / "license")
     icon = project / "jiuwenswarm/channels/web/frontend/public/logo.ico"
     icon.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "jiuwenswarm/channels/web/frontend/public/logo.ico", icon)
@@ -939,8 +1024,23 @@ def test_inno_compiles_preservation_hooks(tmp_path, monkeypatch, name):
         payload = project / "dist" / dist
         payload.mkdir(parents=True)
         (payload / "fixture.txt").write_text("compile-only fixture; never installed")
+    command = [str(compiler), "/Qp", f"/O{tmp_path / 'compiled'}", "/DBuildDisplayName=WorkSwarm",
+        "/DBuildVersion=0.0.0", "/DBuildExecutableNameWindows=workswarm.exe",
+        "/DBuildDistDirName=workswarm", "/DBuildSetupBaseName=issue5338-test"]
+    if name == "installer-electron.iss":
+        version = subprocess.run([str(compiler), "--version"], capture_output=True, text=True, errors="replace", timeout=15)
+        banner = version.stdout + "\n" + version.stderr
+        major = re.search(r"^\s*(\d+)\.|Inno Setup\s+(\d+)\b", banner, re.MULTILINE)
+        assert major, banner
+        if int(major.group(1) or major.group(2)) < 7:
+            missing = subprocess.run(
+                [*command, str(scripts / name)], cwd=scripts, capture_output=True, text=True, errors="replace", timeout=60,
+            )
+            assert missing.returncode != 0
+            assert "MaxPayloadRelativePath is required for Inno Setup 6" in missing.stdout + missing.stderr
+            command.append(f"/DMaxPayloadRelativePath={len('fixture.txt')}")
     result = subprocess.run(
-        [str(compiler), "/Qp", f"/O{tmp_path / 'compiled'}", "/DBuildDisplayName=WorkSwarm", "/DBuildVersion=0.0.0", "/DBuildExecutableNameWindows=workswarm.exe", "/DBuildDistDirName=workswarm", "/DBuildSetupBaseName=issue5338-test", str(scripts / name)],
+        [*command, str(scripts / name)],
         cwd=scripts, capture_output=True, text=True, errors="replace", timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -951,24 +1051,27 @@ def test_inno_compiles_preservation_hooks(tmp_path, monkeypatch, name):
 def test_absent_runtime_skips_file_inventory(tmp_path, preservation_runner, mode):
     script = preservation_runner.script
     script.write_text(script.read_text(encoding="utf-8").replace(
-        "function Inventory([string]$Root) {", "function Inventory([string]$Root) { throw 'unexpected inventory'"
+        "function Inventory([string]$Root, [switch]$Verify) {", "function Inventory([string]$Root, [switch]$Verify) { throw 'unexpected inventory'"
     ), encoding="utf-8")
     result, report, _, path_result = preservation_runner(tmp_path / "empty-app", mode=mode)
     assert result.returncode == 0, result.stderr + report.read_text()
     assert not path_result.exists()
+    if mode == "Initialize":
+        assert report.with_suffix(".json.no-config-restore").is_file()
 
 
-def test_bundled_node_only_initialization_uses_verified_digest(tmp_path, preservation_runner):
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_bundled_node_only_initialization_uses_verified_digest(tmp_path, preservation_runner, with_manifest):
     app = tmp_path / "app"
     source = app / "runtime/node-runtime"
-    (source / "node_modules/npm/bin").mkdir(parents=True)
-    for name in ("node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js"):
-        (source / name).write_bytes(name.encode())
+    _write_stock_node_fixture(source)
+    if with_manifest:
+        _describe_bundle(source, preservation_runner)
     script = preservation_runner.script
     trace = tmp_path / "inventory.txt"
     script.write_text(script.read_text(encoding="utf-8").replace(
-        "function Inventory([string]$Root) {",
-        "function Inventory([string]$Root) {\n[IO.File]::AppendAllText('" + str(trace) + "',$Root+[Environment]::NewLine)"
+        "function Inventory([string]$Root, [switch]$Verify) {",
+        "function Inventory([string]$Root, [switch]$Verify) {\n[IO.File]::AppendAllText('" + str(trace) + "',$Root+[Environment]::NewLine)"
     ), encoding="utf-8")
     result, report, root, _ = preservation_runner(app, mode="Initialize")
     assert result.returncode == 0, result.stderr + report.read_text()
@@ -976,14 +1079,21 @@ def test_bundled_node_only_initialization_uses_verified_digest(tmp_path, preserv
         if file.is_file():
             assert (root / "global" / file.relative_to(source)).read_bytes() == file.read_bytes()
     scans = trace.read_text().splitlines()
-    # The global copy is checked against the previously verified identity;
-    # no extra read of the published backup is needed for this comparison.
-    assert not any(str(root / "preserved") in scan and ".pending-" not in scan for scan in scans)
+    assert scans.count(str(source)) == (1 if with_manifest else 2)
+    assert sum(Path(scan).name.startswith(".global-pending-") for scan in scans) == 1
+    assert len(scans) == (2 if with_manifest else 3)
+    timings = json.loads(report.read_text(encoding="utf-8"))["timings"]
+    assert (timings["inventory_ms"] == 0) == with_manifest
+    assert timings["copy_ms"] > 0 and timings["verification_ms"] > 0
+    assert "verification_ms=" in Path(str(report) + ".timing").read_text(encoding="utf-8")
 
 
-def test_global_copy_corruption_is_rejected_against_original_digest(tmp_path, preservation_runner):
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_global_copy_corruption_is_rejected_against_original_digest(tmp_path, preservation_runner, with_manifest):
     app = tmp_path / "app"
     source = _prefix(app)
+    if with_manifest:
+        _describe_bundle(source, preservation_runner)
     script = preservation_runner.script
     script.write_text(script.read_text(encoding="utf-8").replace(
         "Copy-Tree $selected.source $stage",
@@ -993,16 +1103,92 @@ def test_global_copy_corruption_is_rejected_against_original_digest(tmp_path, pr
     assert result.returncode != 0
     assert "Managed npm prefix verification failed" in report.read_text()
     assert not (root / "global").exists()
+    assert not list(root.glob(".global-pending-*"))
     assert not path_result.exists()
     assert (source / "node.exe").read_bytes() == b"fixture node"
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_initialize_repairs_incomplete_global_prefix_and_keeps_user_packages(tmp_path, preservation_runner, interrupted):
+    app = tmp_path / "app"
+    source = _prefix(app)
+    _describe_bundle(source, preservation_runner)
+    result, report, root, _ = preservation_runner(app, mode="Initialize")
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    prefix = root / "global"
+    implementation = Path("node_modules/npm/lib/cli.js")
+    (prefix / implementation).unlink()
+    (prefix / "custom.cmd").write_text("user CLI")
+    previous = {file.relative_to(prefix): file.read_bytes() for file in prefix.rglob("*") if file.is_file()}
+
+    if interrupted:
+        script = preservation_runner.script
+        original_script = script.read_text(encoding="utf-8")
+        move = "try { [IO.Directory]::Move((Long-Path $stage),(Long-Path $globalPrefix)) }"
+        assert original_script.count(move) == 1
+        script.write_text(original_script.replace(move, move[:-1] + "; throw 'Interrupted after switching.' }"), encoding="utf-8")
+    result, report, _, user_path = preservation_runner(app, mode="Initialize", original_path=str(prefix))
+    if interrupted:
+        assert result.returncode != 0 and "Interrupted after switching." in report.read_text(encoding="utf-8")
+        script.write_text(original_script, encoding="utf-8")
+        result, report, _, _ = preservation_runner(app, mode="Initialize", original_path=user_path.read_text(encoding="utf-8"))
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    record, = (root / "preserved").glob("*/mapping.json")
+    backup = record.parent / "prefix"
+    active = Path(json.loads(record.read_text(encoding="utf-8"))["target"])
+    assert {file.relative_to(backup): file.read_bytes() for file in backup.rglob("*") if file.is_file()} == previous
+    assert (active / "custom.cmd").read_text() == "user CLI"
+    assert (prefix / implementation).read_bytes() == (source / implementation).read_bytes()
+    paths = user_path.read_text(encoding="utf-8").split(";")
+    assert paths.index(str(prefix)) < paths.index(str(active))
+
+
+def test_overlay_preserves_literal_directory_with_percent_variables(tmp_path, preservation_runner, monkeypatch):
+    monkeypatch.setenv("WORKSWARM_TEST_PATH", "expanded")
+    app = tmp_path / "%WORKSWARM_TEST_PATH%" / "app"
+    source = _stock_prefix(app)
+    other = _stock_prefix(tmp_path / "expanded" / "app")
+    (source / "literal.txt").write_text("actual installation")
+    (other / "decoy.txt").write_text("different directory")
+
+    result, report, _, path_result = preservation_runner(app, prepare_overlay=True, original_path=str(source), path_kind="String")
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    assert report.with_suffix(".json.node-overlay").read_text(encoding="utf-8") == str(source)
+    mapping, = json.loads(report.read_text(encoding="utf-8"))["mappings"]
+    assert (Path(mapping["backup"]) / "literal.txt").is_file()
+    assert not (Path(mapping["backup"]) / "decoy.txt").exists()
+    assert path_result.read_text(encoding="utf-8").split(";")[0] == mapping["target"]
+
+
+def test_python_initialize_uses_current_package_with_old_electron_layout(tmp_path, preservation_runner):
+    app = tmp_path / "app"
+    current = app / "runtime/node-runtime"
+    _write_stock_node_fixture(current)
+    previous = _stock_prefix(app)
+    (previous / "old-electron.txt").touch()
+    _describe_bundle(current, preservation_runner)
+    _describe_bundle(previous, preservation_runner)
+
+    result, report, root, _ = preservation_runner(app, mode="Initialize", bundled_node_layout="Python")
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    global_prefix = root / "global"
+    marker = json.loads((global_prefix / ".workswarm-prefix.json").read_text(encoding="utf-8"))
+    assert marker["source"] == str(current)
+    assert not (global_prefix / "old-electron.txt").exists()
+    assert len(list((root / "bundled-node").glob("*.json"))) == 1
+
+
 def _stock_prefix(app):
     source = app / "resources/backend/runtime/node-runtime"
-    (source / "node_modules/npm/bin").mkdir(parents=True)
-    for name in ("node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js"):
-        (source / name).write_bytes(name.encode())
+    _write_stock_node_fixture(source)
     return source
+
+
+def _write_stock_node_fixture(source):
+    (source / "node_modules/npm/bin").mkdir(parents=True)
+    (source / "node_modules/npm/lib").mkdir()
+    for name in ("node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js", "node_modules/npm/lib/cli.js"):
+        (source / name).write_bytes(name.encode())
 
 
 def _describe_bundle(source, runner):
@@ -1011,6 +1197,59 @@ def _describe_bundle(source, runner):
     manifest = Path(str(source) + ".manifest.json")
     shutil.copyfile(report, manifest)
     return manifest
+
+
+@pytest.mark.parametrize("change", [
+    "stock", "without-replacement", "same-size-edit", "late-file", "record-mismatch", "record-corrupt",
+])
+def test_029_bundle_fallback_only_skips_unchanged_unregistered_electron_tree(tmp_path, preservation_runner, change):
+    app = tmp_path / "app"
+    source = _stock_prefix(app)
+    digest = json.loads(_describe_bundle(source, preservation_runner).read_text(encoding="utf-8"))["digest"]
+    script = preservation_runner.script
+    text, replaced = re.subn(r"\$electron029Digest='[a-f0-9]{64}'", f"$electron029Digest='{digest}'", script.read_text(encoding="utf-8"))
+    assert replaced == 1
+    if change == "same-size-edit":
+        node = source / "node.exe"
+        old_stat = node.stat()
+        node.write_bytes(b"X" * old_stat.st_size)
+        os.utime(node, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    elif change == "late-file":
+        text = text.replace(
+            "$bundledChecks += $mapping",
+            "$bundledChecks += $mapping\n[IO.File]::WriteAllText((Join-Path $mapping.source 'late-cli'),'user data')",
+        )
+    has_record = change in {"record-mismatch", "record-corrupt"}
+    if has_record:
+        result, report, root, _ = preservation_runner(app, mode="Initialize")
+        assert result.returncode == 0, report.read_text(encoding="utf-8")
+        record_path, = (root / "bundled-node").glob("*.json")
+        old_record = json.loads(record_path.read_text(encoding="utf-8"))
+        old_record["digest"] = "0" * 64
+        record_path.write_text(json.dumps(old_record) if change == "record-mismatch" else "{", encoding="utf-8")
+    script.write_text(text, encoding="utf-8")
+
+    result, report, root, path_result = preservation_runner(app, replacing_electron_node=change != "without-replacement")
+
+    assert (root / "bundled-node").exists() == has_record
+    if change == "late-file":
+        assert result.returncode != 0 and "Source changed before cleanup" in report.read_text(encoding="utf-8")
+        assert (source / "late-cli").read_text(encoding="utf-8") == "user data"
+        assert not path_result.exists()
+        return
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    record = json.loads(report.read_text(encoding="utf-8"))
+    if change == "stock":
+        assert record["mappings"] == [] and len(record["unchanged_bundles"]) == 1
+        assert record["timings"]["copy_ms"] == 0
+        assert not list((root / "preserved").glob("*/manifest.json"))
+    else:
+        assert record["unchanged_bundles"] == [] and len(record["mappings"]) == 1
+        mapping = record["mappings"][0]
+        for original in source.rglob("*"):
+            if original.is_file():
+                for destination in (mapping["backup"], mapping["target"]):
+                    assert (Path(destination) / original.relative_to(source)).read_bytes() == original.read_bytes()
 
 
 def test_stock_upgrade_skips_recovery_copies_and_reuses_user_environment(tmp_path, preservation_runner):
@@ -1026,8 +1265,8 @@ def test_stock_upgrade_skips_recovery_copies_and_reuses_user_environment(tmp_pat
     # inventory any independently mutable user runtime or recovery directory.
     script = preservation_runner.script
     script.write_text(script.read_text(encoding="utf-8").replace(
-        "function Inventory([string]$Root) {",
-        "function Inventory([string]$Root) {\nif ($Root -ne '" + str(source) + "') { throw 'unexpected user environment inventory' }"
+        "function Inventory([string]$Root, [switch]$Verify) {",
+        "function Inventory([string]$Root, [switch]$Verify) {\nif ($Root -ne '" + str(source) + "') { throw 'unexpected user environment inventory' }"
     ), encoding="utf-8")
     result, report, _, _ = preservation_runner(app)
     assert result.returncode == 0, report.read_text(encoding="utf-8")
@@ -1037,7 +1276,7 @@ def test_stock_upgrade_skips_recovery_copies_and_reuses_user_environment(tmp_pat
     assert not (root / "installed").exists()
     # Existing managed npm initialization must not scan any file tree at all.
     script.write_text(script.read_text(encoding="utf-8").replace(
-        "function Inventory([string]$Root) {", "function Inventory([string]$Root) { throw 'unexpected initialization inventory'"
+        "function Inventory([string]$Root, [switch]$Verify) {", "function Inventory([string]$Root, [switch]$Verify) { throw 'unexpected initialization inventory'"
     ), encoding="utf-8")
     result, report, _, _ = preservation_runner(app, mode="Initialize")
     assert result.returncode == 0, report.read_text(encoding="utf-8")
@@ -1087,15 +1326,38 @@ def test_stock_fast_path_rechecks_late_user_changes_before_cleanup(tmp_path, pre
     assert (source / "late-cli").read_text(encoding="utf-8") == "user data"
 
 
-def test_initialize_rejects_changed_bundle_and_keeps_source(tmp_path, preservation_runner):
+@pytest.mark.parametrize("change_during_copy", [False, True])
+def test_initialize_rejects_changed_bundle_and_keeps_source(tmp_path, preservation_runner, change_during_copy):
     app = tmp_path / "app"
     source = _stock_prefix(app)
     _describe_bundle(source, preservation_runner)
-    (source / "user-file").write_text("must remain")
-    result, report, root, path_result = preservation_runner(app, mode="Initialize")
-    assert result.returncode != 0 and "differs from its package manifest" in report.read_text(encoding="utf-8")
-    assert (source / "user-file").read_text(encoding="utf-8") == "must remain"
-    assert not (root / "global").exists() and not path_result.exists()
+    user_file = source / "user-file"
+    untouched = tmp_path / "user data 测试/runtime/npm/.global-pending-existing"
+    untouched.mkdir(parents=True)
+    (untouched / "keep.txt").write_text("earlier failure")
+    if change_during_copy:
+        script = preservation_runner.script
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            "Copy-Tree $selected.source $stage",
+            "Copy-Tree $selected.source $stage\n[IO.File]::WriteAllText((Join-Path $selected.source 'user-file'),'must remain')",
+        ), encoding="utf-8")
+        diagnostic = "changed during initialization"
+    else:
+        user_file.write_text("must remain")
+        user_file.chmod(stat.S_IREAD)
+        diagnostic = "differs from its package manifest"
+    try:
+        for _ in range(1 if change_during_copy else 2):
+            result, report, root, path_result = preservation_runner(app, mode="Initialize")
+            assert result.returncode != 0 and diagnostic in report.read_text(encoding="utf-8")
+            assert user_file.read_text(encoding="utf-8") == "must remain"
+            assert not (root / "global").exists() and not path_result.exists()
+            assert list(root.glob(".global-pending-*")) == [untouched]
+            assert (untouched / "keep.txt").read_text() == "earlier failure"
+    finally:
+        if not change_during_copy:
+            assert not user_file.stat().st_mode & stat.S_IWRITE
+            user_file.chmod(stat.S_IWRITE)
 
 
 def test_initialize_leaves_migrated_sdk_and_recovery_files_untouched(tmp_path, preservation_runner):
@@ -1142,8 +1404,7 @@ def test_runtime_bundle_build_emits_identity_for_only_distributed_files(tmp_path
     if mutate_payload:
         # Signing changes PE bytes after copying; no certificate is needed to
         # exercise the identity boundary with an equivalent byte mutation.
-        with (bundled / "node.exe").open("ab") as payload:
-            payload.write(b"post-copy-signature-fixture")
+        _append_probed_executable(bundled / "node.exe", b"post-copy-signature-fixture")
     command = "Import-Module '" + str(module) + "'; Write-NodeRuntimeManifest -DistDir '" + str(dist) + "'"
     result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr
@@ -1163,3 +1424,225 @@ def test_bundle_identity_is_finalized_after_signed_and_unsigned_payloads(entrypo
     unsigned_branch = script.index("Skipping PE signing (unsigned local build).", signing)
     assert signing < unsigned_branch < finalizer < script.index("Building installer (Inno Setup)", finalizer)
     assert "}\n" in script[unsigned_branch:finalizer]
+
+
+def _windows_powershell() -> Path:
+    return Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+
+def test_device_path_probe_reports_existence_beyond_net_limits(tmp_path):
+    """The Win32 probe must see long directories that .NET normalization may hide."""
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    existing = tmp_path / ("probe-fixture-" + "y" * 240)
+    Path("\\\\?\\" + str(existing)).mkdir(parents=True)
+    missing = tmp_path / "definitely-absent"
+    extraction = """
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('{script}',[ref]$null,[ref]$null)
+$fn=$ast.FindAll({{ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Test-DevicePathExists' }},$true)
+if ($fn.Count -ne 1) {{ Write-Output ('EXTRACT-FAIL ' + $fn.Count); exit 1 }}
+Invoke-Expression $fn[0].Extent.Text
+$script:NativePathProbe=$null
+Write-Output ((Test-DevicePathExists '{long}').ToString() + '/' + (Test-DevicePathExists '{missing}').ToString())
+""".format(script=SCRIPT, long=existing, missing=missing)
+    result = subprocess.run(
+        [str(_windows_powershell()), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", extraction],
+        capture_output=True, text=True, errors="replace", timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "True/False"
+
+
+def test_degraded_runtime_aborts_on_existing_max_path_cli_root(tmp_path, preservation_runner):
+    """A legacy runtime must not mistake an existing boundary-length CLI root for absence.
+
+    Only the host-dependent link (the plain-path layer going blind) is simulated,
+    at the attribute read itself; the guard decision, the Win32 re-probe, and the
+    real 260-character directory all execute for real, so the protective abort is
+    exercised on every Windows host.
+    """
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    app = tmp_path / "app"
+    source = app / "runtime" / "node-runtime"
+    pad = 260 - len(str(source))
+    assert 0 < pad < 200, "unexpected tmp_path depth for the boundary fixture"
+    app = tmp_path / ("app" + "x" * pad)
+    source = app / "runtime" / "node-runtime"
+    assert len(str(source)) == 260
+    extended_source = Path("\\\\?\\" + str(source))
+    extended_source.mkdir(parents=True)
+    (extended_source / "node.exe").write_bytes(b"fixture node")
+    text = preservation_runner.script.read_text(encoding="utf-8")
+    probe_call = r"try { [void][IO.File]::GetAttributes('\\?\'+$env:SystemRoot) }"
+    assert text.count(probe_call) == 1
+    text = text.replace(probe_call, r"try { throw (New-Object ArgumentException('simulated legacy runtime rejects device paths')) }")
+    attribute_read = r"try { $attributes=[IO.File]::GetAttributes((Long-Path $Source)) }"
+    assert text.count(attribute_read) == 1
+    blind = r"try { if (-not $script:DevicePathSupported -and $Source.Length -ge 250) { throw (New-Object IO.DirectoryNotFoundException('simulated plain-path blindness')) }; $attributes=[IO.File]::GetAttributes((Long-Path $Source)) }"
+    text = text.replace(attribute_read, blind)
+    preservation_runner.script.write_text(text, encoding="utf-8")
+    completed, report, _, _ = preservation_runner(app)
+    assert completed.returncode != 0
+    # The outer catch writes the abort reason to the report file (not stderr).
+    report_text = report.read_text(encoding="utf-8")
+    assert "Existing CLI directory is unreachable through plain paths" in report_text
+    # Nothing was cleaned up: the unbacked-up CLI tree is still intact.
+    assert (extended_source / "node.exe").read_bytes() == b"fixture node"
+
+
+def test_device_path_probe_error_discrimination(tmp_path):
+    """Every probe decision branch is deterministic on a plain Windows host.
+
+    exists -> True (attribute read); missing leaf -> errno 2 -> False; missing
+    intermediate directory -> errno 3 -> False; invalid name syntax -> errno 123
+    (any non-2/3 error) -> conservative True so the guard aborts, never skips;
+    UNC form conversion executes; an unresolvable UNC host yields errno 53 (not 2/3) and keeps the conservative exists verdict.
+    The double call also exercises the compiled-handle reuse path.
+    """
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    existing = tmp_path / "exists-dir"
+    Path("\\\\?\\" + str(existing)).mkdir()
+    missing_leaf = tmp_path / "no-such-leaf"
+    missing_middle = tmp_path / "no-such-middle" / "nested"
+    invalid_syntax = "C:\\foo<bar"
+    dead_unc = "\\\\nonexistent-host-xyz.invalid\\share\\dir"
+    extraction = """
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('{script}',[ref]$null,[ref]$null)
+$fn=$ast.FindAll({{ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Test-DevicePathExists' }},$true)
+if ($fn.Count -ne 1) {{ Write-Output ('EXTRACT-FAIL ' + $fn.Count); exit 1 }}
+Invoke-Expression $fn[0].Extent.Text
+$script:NativePathProbe=$null
+Write-Output ((Test-DevicePathExists '{exists}').ToString() + '/' + (Test-DevicePathExists '{exists}').ToString())
+Write-Output (Test-DevicePathExists '{leaf}').ToString()
+Write-Output (Test-DevicePathExists '{middle}').ToString()
+Write-Output (Test-DevicePathExists '{syntax}').ToString()
+Write-Output (Test-DevicePathExists '{unc}').ToString()
+""".format(script=SCRIPT, exists=existing, leaf=missing_leaf, middle=missing_middle, syntax=invalid_syntax, unc=dead_unc)
+    result = subprocess.run(
+        [str(_windows_powershell()), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", extraction],
+        capture_output=True, text=True, errors="replace", timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-5:] == ["True/True", "False", "False", "True", "True"]
+
+
+def test_not_supported_probe_engages_degrade_and_skips_absent_dirs(tmp_path, preservation_runner):
+    """NotSupportedException engages plain-path degrade; first install stays healthy.
+
+    Exercises the second named catch, the Long-Path degrade branch, and both
+    guards' degrade-plus-absent outcomes (return $null / continue): absent CLI
+    and SDK directories must still be skipped so a fresh install succeeds.
+    """
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    app = tmp_path / "fresh install"
+    app.mkdir()
+    text = preservation_runner.script.read_text(encoding="utf-8")
+    probe_call = r"try { [void][IO.File]::GetAttributes('\\?\'+$env:SystemRoot) }"
+    assert text.count(probe_call) == 1
+    simulated = r"try { throw (New-Object NotSupportedException('simulated legacy runtime')) }"
+    text = text.replace(probe_call, simulated)
+    preservation_runner.script.write_text(text, encoding="utf-8")
+    completed, report, _, path_result = preservation_runner(app)
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["success"] is True
+    assert payload["mappings"] == []
+    assert payload["sdk_mappings"] == []
+    assert not path_result.exists()
+
+
+def test_unknown_probe_exception_keeps_device_paths_and_first_install(tmp_path, preservation_runner):
+    """Any other probe exception keeps the supported default; behavior unchanged.
+
+    Exercises the fallback catch: an IOException neither names a capability
+    verdict nor degrades anything, so a fresh install behaves exactly like the
+    unmodified script.
+    """
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    app = tmp_path / "fresh install"
+    app.mkdir()
+    text = preservation_runner.script.read_text(encoding="utf-8")
+    probe_call = r"try { [void][IO.File]::GetAttributes('\\?\'+$env:SystemRoot) }"
+    assert text.count(probe_call) == 1
+    simulated = r"try { throw (New-Object System.IO.IOException('simulated unknown failure')) }"
+    text = text.replace(probe_call, simulated)
+    preservation_runner.script.write_text(text, encoding="utf-8")
+    completed, report, _, path_result = preservation_runner(app)
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["success"] is True
+    assert payload["mappings"] == []
+    assert not path_result.exists()
+
+
+def test_degraded_runtime_aborts_on_existing_max_path_sdk_dir(tmp_path, preservation_runner):
+    """An existing boundary-length SDK directory must also abort, never vanish.
+
+    Both CLI candidates are genuinely absent (fresh install), so the Preserve
+    loop skips them for real; the SDK scan then meets its boundary-length
+    external-cli directory and must abort instead of dropping it silently.
+    """
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    app = tmp_path / "app"
+    sdk_source = app / "runtime" / "external-cli"
+    pad = 260 - len(str(sdk_source))
+    assert 0 < pad < 200, "unexpected tmp_path depth for the boundary fixture"
+    app = tmp_path / ("app" + "x" * pad)
+    sdk_source = app / "runtime" / "external-cli"
+    assert len(str(sdk_source)) == 260
+    extended_sdk = Path("\\\\?\\" + str(sdk_source))
+    extended_sdk.mkdir(parents=True)
+    text = preservation_runner.script.read_text(encoding="utf-8")
+    probe_call = r"try { [void][IO.File]::GetAttributes('\\?\'+$env:SystemRoot) }"
+    assert text.count(probe_call) == 1
+    text = text.replace(probe_call, r"try { throw (New-Object ArgumentException('simulated legacy runtime rejects device paths')) }")
+    attribute_read = r"try { $sdkAttributes=[IO.File]::GetAttributes((Long-Path $sdkSource)) }"
+    assert text.count(attribute_read) == 1
+    blind = r"try { if (-not $script:DevicePathSupported -and $sdkSource.Length -ge 250) { throw (New-Object IO.DirectoryNotFoundException('simulated plain-path blindness')) }; $sdkAttributes=[IO.File]::GetAttributes((Long-Path $sdkSource)) }"
+    text = text.replace(attribute_read, blind)
+    preservation_runner.script.write_text(text, encoding="utf-8")
+    completed, report, _, _ = preservation_runner(app)
+    assert completed.returncode != 0
+    report_text = report.read_text(encoding="utf-8")
+    assert "Existing SDK directory is unreachable through plain paths" in report_text
+    assert extended_sdk.exists()
+
+
+def test_degraded_initialize_aborts_on_existing_max_path_bundle(tmp_path, preservation_runner):
+    """Initialize must not report success while skipping an unreadable Node bundle.
+
+    Initialize runs before the Preserve loop and seeds the managed CLI from the
+    bundled runtime; a boundary-length bundle directory that the plain-path layer
+    cannot see must abort with an explicit report, never a success=true JSON.
+    """
+    if sys.platform != "win32":
+        pytest.skip("requires Windows PowerShell")
+    app = tmp_path / "app"
+    bundle = app / "runtime" / "node-runtime"
+    pad = 260 - len(str(bundle))
+    assert 0 < pad < 200, "unexpected tmp_path depth for the boundary fixture"
+    app = tmp_path / ("app" + "x" * pad)
+    bundle = app / "runtime" / "node-runtime"
+    assert len(str(bundle)) == 260
+    extended_bundle = Path("\\\\?\\" + str(bundle))
+    extended_bundle.mkdir(parents=True)
+    (extended_bundle / "node.exe").write_bytes(b"fixture node")
+    text = preservation_runner.script.read_text(encoding="utf-8")
+    probe_call = r"try { [void][IO.File]::GetAttributes('\\?\'+$env:SystemRoot) }"
+    assert text.count(probe_call) == 1
+    text = text.replace(probe_call, r"try { throw (New-Object ArgumentException('simulated legacy runtime rejects device paths')) }")
+    candidate_read = r"try { $candidateIsDirectory=(([IO.File]::GetAttributes((Long-Path $candidate)) -band [IO.FileAttributes]::Directory) -ne 0) }"
+    assert text.count(candidate_read) == 1
+    blind = r"try { if (-not $script:DevicePathSupported -and $candidate.Length -ge 250) { throw (New-Object IO.DirectoryNotFoundException('simulated plain-path blindness')) }; $candidateIsDirectory=(([IO.File]::GetAttributes((Long-Path $candidate)) -band [IO.FileAttributes]::Directory) -ne 0) }"
+    text = text.replace(candidate_read, blind)
+    preservation_runner.script.write_text(text, encoding="utf-8")
+    completed, report, _, _ = preservation_runner(app, mode="Initialize")
+    assert completed.returncode != 0
+    report_text = report.read_text(encoding="utf-8")
+    assert "Existing bundled Node runtime is unreachable through plain paths" in report_text
+    assert (extended_bundle / "node.exe").read_bytes() == b"fixture node"

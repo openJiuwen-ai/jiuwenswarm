@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+from types import SimpleNamespace
 
 from openjiuwen.agent_teams.harness.manifest import ElementKind, harness_element
 from openjiuwen.agent_teams.group_chat.tools import GroupSendMessageTool
@@ -41,9 +42,26 @@ _PROXY_DELIVERABLE_ERROR = (
 )
 # send_file_to_user emits a direct-chat file event that the group chat never shows.
 _GROUP_SEND_FILE_ERROR = (
-    "send_file_to_user does not reach the group chat. Post the final file with group_send_message, "
-    "passing your task's execution_id and the file in attachments as {name, path}. "
-    "If you have no execution_id, call start_group_task first."
+    "send_file_to_user does not reach the group chat, so the file was NOT delivered. "
+    "Post the file with group_send_message, passing your task's execution_id and the file in "
+    "attachments as {name, path}. If you have no execution_id, call start_group_task first. "
+    "Do not tell the user a file was sent until that call succeeds."
+)
+# The card must appear when work starts, not when its result is posted.
+_START_TASK_FIRST_TOOLS = frozenset({"write_file", "edit_file"})
+_START_TASK_FIRST_ERROR = (
+    "Producing a file is substantive work and no task is running. Call start_group_task first with a "
+    "short description of the work, then write the file and deliver it with group_send_message, "
+    "passing the returned execution_id and the file in attachments."
+)
+_ATTACHMENT_NEEDS_TASK_ERROR = (
+    "Attachments are delivered as a task result. Call start_group_task first, then repeat this "
+    "group_send_message with the returned execution_id."
+)
+# The model often pairs a rejected file delivery with a chat message claiming the file was sent.
+_UNDELIVERED_FILE_REPLY_ERROR = (
+    "Your file was not delivered, so this message was not posted. Send one group_send_message "
+    "that carries the file in attachments as {name, path} together with this text."
 )
 
 
@@ -95,6 +113,9 @@ TASK_RULES = (
     "For an assigned direct answer, use group_send_message with its execution_id without starting a task. "
     "Do not publish progress, reasoning or intermediate results to the group. "
     "Use group_send_message with execution_id, content and attachments for the final task result. "
+    "Producing a file is substantive work: call start_group_task before writing it, then deliver it in "
+    "group_send_message attachments with that execution_id. "
+    "Never say a file was sent before that call succeeds. "
     "An expert-team proxy delegates substantive team work through run_team. "
     "Call run_team to consult the private team context. It does not create a card until actual work starts. "
     "run_team returns immediately after accepting background work. Do not submit its result yourself. "
@@ -105,9 +126,13 @@ TASK_RULES = (
     "answer it yourself with group_send_message when one agent can do it, "
     "or call run_team when the expert team should do it. "
     "That run_team resumes the same instance and loads the context from its earlier child task. "
-    "When the same message mentions only multiple expert teams, call run_team for that message's own "
-    "Organization plan and do not reply to that message. Its requirements never update an older Organization. "
-    "Only the Owner posts that organization's reply; your expert-team instance never posts to the group. "
+    "When the same message mentions only multiple expert teams, the first mentioned team is the Owner. "
+    "An unmentioned message may also be assigned to several expert teams with a named Owner; "
+    "it follows the same rules. "
+    "The Owner chooses group_send_message for ordinary chat, run_team for substantive work, "
+    "or ask_user for missing requirements. Mere greetings or acknowledgements need no organization. "
+    "Other proxies wait for the Owner's task decision and then call run_team for that message. "
+    "Only the Owner posts that organization's reply. Requirements never update an older Organization. "
     "Only for messages not assigned their own Organization plan, decide later mentions by their meaning: "
     "a request about the organization's task is run_team action=update with the organization's execution_id; "
     "an unrelated task is a new run_team start; ordinary chat is a normal group_send_message reply. "
@@ -180,10 +205,17 @@ class GroupMessageTool(GroupSendMessageTool):
         self.card.description += (
             " For a final task result, supply execution_id and optional attachments; "
             "this publishes the result and completes that execution. "
-            "Without execution_id this is ordinary chat, requiring client_message_id."
+            "Without execution_id this is ordinary chat, requiring client_message_id; "
+            "attachments require an execution_id from start_group_task."
+            " Only for a pure multi-expert-team request, explicitly set organization_reply: "
+            "acknowledgement for an interim receipt (not posted; continue with ask_user or run_team), "
+            "or final_chat only for a complete conversational answer with no remaining question or work. "
+            "Promises to ask questions or start work are acknowledgements, never final_chat. "
+            "Omit this field for single experts, single teams, mixed mentions and execution results."
         )
         self.card.input_params["properties"].update({
             "execution_id": {"type": "string"},
+            "organization_reply": {"type": "string", "enum": ["acknowledgement", "final_chat"]},
             "attachments": {
                 "type": "array",
                 "items": {
@@ -203,6 +235,19 @@ class GroupMessageTool(GroupSendMessageTool):
 
         member_name = str(getattr(self.backend, "member_name", "") or "")
         message_id = await triggering_plan_id(self.backend, member_name)
+        from jiuwenswarm.agents.swarm.group_turn import current_group_turn
+        from jiuwenswarm.agents.swarm.group_route import ordinary_reply
+
+        turn = current_group_turn(self.context.session_id, member_name)
+        if turn is not None and turn.route == "unknown":
+            return ToolOutput(
+                success=False,
+                error="group_send_message requires an unambiguous triggering group message",
+            )
+        if turn is not None and turn.route == "organization":
+            result = await ordinary_reply(self, inputs, turn.client_message_id, super().invoke)
+            if result is not None:
+                return result
         blocked = group_reply_block_reason(
             self.context.session_id,
             member_name,
@@ -212,6 +257,8 @@ class GroupMessageTool(GroupSendMessageTool):
         if blocked:
             return ToolOutput(success=False, error=blocked)
         if "execution_id" not in inputs:
+            if inputs.get("attachments"):
+                return ToolOutput(success=False, error=_ATTACHMENT_NEEDS_TASK_ERROR)
             return await super().invoke(inputs, **kwargs)
         store = GroupExecutions(self.context.session_id)
         try:
@@ -239,6 +286,8 @@ class GroupTaskPolicyRail(DeepAgentRail):
         self.context = context
         # Set once run_team hands this turn's request to the private team; the group reply then comes from it.
         self._delegated = False
+        # Set when this model step tried a file delivery that cannot reach the group.
+        self._file_undelivered = False
 
     async def on_user_message(self, ctx):
         from jiuwenswarm.agents.swarm.group_turn import bind_consumed_group_turn
@@ -258,6 +307,15 @@ class GroupTaskPolicyRail(DeepAgentRail):
 
         turn = getattr(ctx, "extra", {}).get(TURN_KEY)
         if turn is not None and turn.route == "organization" and turn.client_message_id:
+            from jiuwenswarm.agents.swarm.group_route import candidate, set_status, owner_process_fields
+
+            item = candidate(self.context.session_id, turn.client_message_id)
+            if item is not None and item["owner_member"] == self.context.member_name and item["status"] == "pending":
+                await set_status(self.context.session_id, turn.client_message_id, "pending", expected={"pending"},
+                                 **owner_process_fields())
+            if item is not None and item["owner_member"] != self.context.member_name and item["status"] != "task":
+                return
+            ctx.extra.pop("swarm_group_route_waiting", None)
             note_organization_turn_started(
                 self.context.session_id, self.context.member_name, turn.client_message_id,
             )
@@ -266,12 +324,45 @@ class GroupTaskPolicyRail(DeepAgentRail):
         from openjiuwen.harness.prompts import PromptSection
         from jiuwenswarm.agents.swarm.group_turn import TURN_KEY
 
+        self._file_undelivered = False
+        turn = getattr(ctx, "extra", {}).get(TURN_KEY)
+        if turn is not None and turn.route == "unknown":
+            ctx.request_force_finish({"output": turn.error or "Cannot verify the triggering group message.",
+                                      "result_type": "error"})
+            return
+
         builder = getattr(ctx.agent, "system_prompt_builder", None)
         if builder is None:
             return
         builder.remove_section("group_current_organization_turn")
         turn = getattr(ctx, "extra", {}).get(TURN_KEY)
         if turn is None or turn.route != "organization":
+            return
+        from jiuwenswarm.agents.swarm.group_route import candidate
+
+        item = candidate(self.context.session_id, turn.client_message_id)
+        if item is not None and item["status"] != "task":
+            if item["owner_member"] != self.context.member_name or item["status"] in {"completed", "failed"}:
+                ctx.extra["swarm_group_route_waiting"] = True
+                ctx.request_force_finish({"output": "", "result_type": "answer"})
+                return
+            content = (
+                "Decide only this original multi-team message: "
+                + json.dumps({"client_message_id": turn.client_message_id, "teams": item["members"]},
+                             ensure_ascii=False)
+                + ". You are its Owner. No organization task exists yet. For greetings, acknowledgements, "
+                "or ordinary conversation, reply on behalf of these teams using group_send_message. "
+                "For substantive work, call run_team to create this message's organization. "
+                "If requirements need clarification, use ask_user first. Do not treat @mentions alone as a task. "
+                "Do not send an acknowledgement before asking or starting work. If you use group_send_message, "
+                "organization_reply=acknowledgement keeps this request open without posting. "
+                "Only organization_reply=final_chat ends a fully answered ordinary conversation; "
+                "never use it for a promise to ask_user or run_team later. "
+                "Other proxies are waiting for your decision; do not claim they have started."
+            )
+            builder.add_section(PromptSection(
+                name="group_current_organization_turn", content={"en": content, "cn": content}, priority=95,
+            ))
             return
         content = (
             "The current user message has its own Organization plan. Process only this message now: "
@@ -280,6 +371,9 @@ class GroupTaskPolicyRail(DeepAgentRail):
             "Call run_team to accept this plan. An update or continuation must not modify an older "
             "Organization; this plan will wait when its members are occupied."
         )
+        from jiuwenswarm.agents.swarm.group_route import admission_context
+
+        content += admission_context(self.context.session_id, turn.client_message_id, self.context.member_name)
         builder.add_section(PromptSection(
             name="group_current_organization_turn", content={"en": content, "cn": content}, priority=95,
         ))
@@ -294,11 +388,47 @@ class GroupTaskPolicyRail(DeepAgentRail):
             and not getattr(response, "tool_calls", None)
         ):
             restore_suspended_organization(ctx)
+            await self._deliver_pending_owner_answer(ctx)
+
+    async def _deliver_pending_owner_answer(self, ctx):
+        """Post an Owner's plain answer for a still-open multi-team request.
+
+        A first text reply is ordinary chat. It stays on this route only:
+        a run_team, ask_user, or group_send_message decision already made in
+        the turn is left untouched, and every other mention shape is too.
+        """
+        if getattr(self, "_organization_decision", False):
+            return
+        from jiuwenswarm.agents.swarm.group_route import candidate, ordinary_reply
+        from jiuwenswarm.agents.swarm.group_turn import TURN_KEY
+
+        turn = getattr(ctx, "extra", {}).get(TURN_KEY)
+        if turn is None or turn.route != "organization" or not turn.client_message_id:
+            return
+        if turn.member_name != self.context.member_name:
+            return
+        content = getattr(getattr(ctx, "inputs", None), "response", None)
+        content = getattr(content, "content", None)
+        if not isinstance(content, str) or not content.strip():
+            return
+        item = candidate(self.context.session_id, turn.client_message_id)
+        if item is None or item["status"] != "pending" or item["owner_member"] != self.context.member_name:
+            return
+        backend = get_team_backend(self.context)
+        if backend is None or getattr(backend, "conversation_mode", None) != "group_chat":
+            return
+        await ordinary_reply(
+            SimpleNamespace(backend=backend, context=self.context),
+            {"content": content, "organization_reply": "final_chat"},
+            turn.client_message_id,
+            GroupSendMessageTool(backend, lambda _: "").invoke,
+        )
 
     async def before_invoke(self, ctx):
         from openjiuwen.harness.prompts import PromptSection
 
         self._delegated = False
+        self._organization_decision = False
         group = read_group(self.context.session_id)
         if group is None:
             return
@@ -397,16 +527,33 @@ class GroupTaskPolicyRail(DeepAgentRail):
 
     async def before_tool_call(self, ctx):
         group = read_group(self.context.session_id)
-        if group is not None and ctx.inputs.tool_name == "run_team":
+        if group is not None:
             from jiuwenswarm.agents.swarm.group_org_bootstrap import note_organization_run_attempt
             from jiuwenswarm.agents.swarm.group_turn import TOKEN_KEY, TURN_KEY, bind_group_turn
 
             turn = ctx.extra.get(TURN_KEY)
-            if turn is not None and turn.route == "organization" and turn.client_message_id:
-                note_organization_run_attempt(
-                    self.context.session_id, self.context.member_name, turn.client_message_id,
+            if ctx.inputs.tool_name == "run_team" and turn is not None:
+                if turn.route == "organization" and turn.client_message_id:
+                    note_organization_run_attempt(
+                        self.context.session_id, self.context.member_name, turn.client_message_id,
+                    )
+            if turn is not None or ctx.inputs.tool_name == "run_team":
+                ctx.extra[TOKEN_KEY] = bind_group_turn(turn)
+            if turn is not None and turn.route == "unknown":
+                _reject_tool(ctx, turn.error or "Cannot verify the triggering group message.")
+                return
+            from jiuwenswarm.agents.swarm.group_route import candidate, block_reason, admission_block_reason
+
+            if turn is not None and turn.route == "organization":
+                item = candidate(self.context.session_id, turn.client_message_id)
+                blocked = block_reason(item, self.context.member_name, ctx.inputs.tool_name)
+                blocked = blocked or admission_block_reason(
+                    self.context.session_id, turn.client_message_id, self.context.member_name, ctx.inputs.tool_name,
                 )
-            ctx.extra[TOKEN_KEY] = bind_group_turn(turn)
+                if blocked:
+                    _reject_tool(ctx, blocked)
+                    return
+
         # Temporary mute: public-group leader role allocation is not designed
         # yet. Revisit once leader responsibilities are explicitly assigned.
         if (
@@ -433,8 +580,23 @@ class GroupTaskPolicyRail(DeepAgentRail):
             if member["kind"] == "agent_group" and ctx.inputs.tool_name in _PROXY_DELIVERABLE_TOOLS:
                 _reject_tool(ctx, _PROXY_DELIVERABLE_ERROR)
                 return
+            if (
+                member["kind"] == "agent_template"
+                and ctx.inputs.tool_name in _START_TASK_FIRST_TOOLS
+                and GroupExecutions(self.context.session_id).active(self.context.member_name) is None
+            ):
+                _reject_tool(ctx, _START_TASK_FIRST_ERROR)
+                return
             if ctx.inputs.tool_name == "send_file_to_user":
+                self._file_undelivered = True
                 _reject_tool(ctx, _GROUP_SEND_FILE_ERROR)
+                return
+            if (
+                self._file_undelivered
+                and ctx.inputs.tool_name == "group_send_message"
+                and not _tool_arguments(ctx).get("attachments")
+            ):
+                _reject_tool(ctx, _UNDELIVERED_FILE_REPLY_ERROR)
                 return
         if ctx.inputs.tool_name == "send_message":
             group = read_group(self.context.session_id)
@@ -461,7 +623,8 @@ class GroupTaskPolicyRail(DeepAgentRail):
         member_name = str(
             getattr(backend, "member_name", "") or self.context.member_name or ""
         )
-        message_id = await triggering_plan_id(backend, member_name)
+        message_id = (turn.client_message_id if turn is not None and turn.route == "organization"
+                      else await triggering_plan_id(backend, member_name))
         blocked = group_reply_block_reason(
             self.context.session_id,
             member_name,
@@ -471,6 +634,9 @@ class GroupTaskPolicyRail(DeepAgentRail):
         if blocked:
             _reject_tool(ctx, blocked)
             return
+        if turn is not None and turn.route == "organization":
+            if item is not None and item["status"] != "task":
+                return
         store = GroupExecutions(self.context.session_id)
         active = store.active(self.context.member_name)
         backend = get_team_backend(self.context)
@@ -498,13 +664,15 @@ class GroupTaskPolicyRail(DeepAgentRail):
 
     async def after_tool_call(self, ctx):
         self._reset_group_turn(ctx)
-        if ctx.inputs.tool_name in {"run_team", "group_send_message"}:
+        if ctx.inputs.tool_name in {"run_team", "group_send_message", "ask_user"}:
             from jiuwenswarm.agents.swarm.group_turn import restore_suspended_organization
 
             result = getattr(ctx.inputs, "tool_result", None)
             success = result.get("success") if isinstance(result, dict) else getattr(result, "success", False)
             if success is True:
-                restore_suspended_organization(ctx)
+                self._organization_decision = True
+                if ctx.inputs.tool_name in {"run_team", "group_send_message"}:
+                    restore_suspended_organization(ctx)
         if ctx.inputs.tool_name == "run_team":
             output = ctx.inputs.tool_result
             if isinstance(output, ToolOutput):
@@ -562,9 +730,20 @@ class GroupTaskPolicyRail(DeepAgentRail):
 
         if read_group(self.context.session_id) is None:
             return
+        if getattr(ctx, "extra", {}).pop("swarm_group_route_waiting", False):
+            return
         if GroupQuestions(self.context.session_id).pending(self.context.member_name):
             return
 
+        from jiuwenswarm.agents.swarm.group_turn import TURN_KEY
+        from jiuwenswarm.agents.swarm.group_route import candidate, set_status
+
+        turn = getattr(ctx, "extra", {}).get(TURN_KEY)
+        item = candidate(self.context.session_id, turn.client_message_id) if turn is not None else None
+        if item is not None and item["owner_member"] == self.context.member_name:
+            await set_status(self.context.session_id, turn.client_message_id, "failed",
+                             expected={"pending", "chat", "clarification"},
+                             error=turn.error if turn.route == "unknown" else "owner_turn_ended_without_reply")
         try:
             await finish_organization_member_turn(self.context.session_id, self.context.member_name)
         except Exception:

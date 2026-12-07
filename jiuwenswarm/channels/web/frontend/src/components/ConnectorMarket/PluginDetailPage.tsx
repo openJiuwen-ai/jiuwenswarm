@@ -143,6 +143,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
   }
 
   const title = localizedText(detail.displayName, i18n.language);
+  const memoryHttp = detail.memoryAccess?.managed_http;
   const linked = connectionState === 'connected';
   const installBusy = installing || storeBusy || installFlow.active;
 
@@ -233,18 +234,18 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
                   {uninstalling ? t('connectorMarket.card.uninstalling') : t('connectorMarket.card.uninstall')}
                 </button>
               )}
-              {installed && (
+              {(fromMy || installed) && onUse && (
                 <button
                   type="button"
                   className="detail-action detail-action--use"
                   onClick={handleUse}
-                  disabled={!linked || reconnectFlow.active}
+                  disabled={!installed || !linked || reconnectFlow.active}
                   data-testid="connector-market-plugin-detail-use"
                 >
                   {t('connectorMarket.card.use')}
                 </button>
               )}
-              {!installed && (
+              {!fromMy && !installed && (
                 <button
                   type="button"
                   className="detail-action detail-action--install"
@@ -292,6 +293,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             title={t('connectorMarket.confirmUninstall.title', { name: title })}
             message={t('connectorMarket.confirmUninstallPlugin.message')}
             confirmLabel={t('connectorMarket.card.uninstall')}
+            busy={uninstalling}
             onCancel={() => setConfirmUninstall(false)}
             onConfirm={handleUninstall}
           />
@@ -302,6 +304,17 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
           title={t('connectorMarket.detail.sections.basicInfo')}
         >
           <p>{localizedText(detail.displayDescription, i18n.language)}</p>
+          {memoryHttp && (
+            <div className="flex flex-col gap-1">
+              <strong>{t('connectorMarket.detail.memoryAccess.managedHttp')}</strong>
+              <div>
+                {t(memoryHttp.running
+                  ? 'connectorMarket.detail.memoryAccess.serviceRunning'
+                  : 'connectorMarket.detail.memoryAccess.serviceStopped')}
+              </div>
+              {memoryHttp.running && <div>{memoryHttp.base_url}</div>}
+            </div>
+          )}
         </DetailSection>
 
         {/* "试试这样用"——照抄 McpDetailPage.tsx 同款示例区，2026-08-21 后端 show 接口新增
@@ -316,11 +329,13 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
             title={t('connectorMarket.detail.sections.examples')}
           >
             <div className="detail-prompt-list" data-testid="connector-market-plugin-detail-examples">
-              {detail.quickInputs.map((quickInput) => {
+              {detail.quickInputs.map((quickInput, index) => {
                 const text = localizedText(quickInput, i18n.language);
+                if (!text) return null;
+                const key = `${text}-${index}`;
                 return onUseExample && linked ? (
                   <DetailPromptChip
-                    key={text}
+                    key={key}
                     text={text}
                     onClick={() => onUseExample(text, detail.runtimePackageName)}
                     testId="connector-market-plugin-detail-example"
@@ -328,7 +343,7 @@ export function PluginDetailPage({ id, onBack, fromMy, onDeleted, onUse, onUseEx
                   />
                 ) : (
                   <DetailPromptChip
-                    key={text}
+                    key={key}
                     text={text}
                     testId="connector-market-plugin-detail-example"
                     variant={text}

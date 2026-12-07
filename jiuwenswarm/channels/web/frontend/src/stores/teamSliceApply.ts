@@ -4,6 +4,7 @@
  * 输入形状与服务端 members/tasks/team_id 保持一致。
  */
 
+import { isEnterprise } from '../edition';
 import { useSessionStore } from './sessionStore';
 import { conversationKey } from './chatStore';
 import { useTeamSelectorStore } from './teamSelectorStore';
@@ -122,7 +123,13 @@ export function applyTeamSnapshotToSession(
   const mirroredMembers = (currentStore.getRuntime(sessionId)?.teamMembers ?? []).filter(
     (member) => member.workflow_run_id && !snapshotAllIds.has(member.member_id)
   );
-  currentStore.setTeamMembers(sessionId, [...mirroredMembers, ...members]);
+  const projectedMembers = [...mirroredMembers, ...members];
+  // 企业版只有在快照完全不含名册信息（members / departed 都为空）时才视为
+  // 「名册未知」，保留现有成员；全队已离队是明确的空名册，照常替换。
+  // 个人版仍按完整替换语义处理。
+  if (!isEnterprise() || allMembers.length > 0) {
+    currentStore.setTeamMembers(sessionId, projectedMembers);
+  }
   // teamDepartedMembers 同样不能全量替换：镜像 worker 离队后只活在这条投影里
   // （shutdown 事件写入，见 rememberDepartedTeamMember），快照不带它的身份记录，
   // 清掉后任务卡与 @ 提及会退化为裸 member_id。
@@ -130,5 +137,41 @@ export function applyTeamSnapshotToSession(
     (member) => member.workflow_run_id && !snapshotAllIds.has(member.member_id)
   );
   currentStore.setTeamDepartedMembers(sessionId, [...mirroredDeparted, ...departedMembers]);
-  currentStore.setTeamTasks(sessionId, tasks);
+  if (!isEnterprise()) {
+    currentStore.setTeamTasks(sessionId, tasks);
+    return;
+  }
+  if (projectedMembers.length === 0) {
+    // 空快照同时意味着「名单未知」，不能再据此清掉已有的任务板。
+    const knownMembers = currentStore.getRuntime(sessionId)?.teamMembers ?? [];
+    if (knownMembers.length === 0) {
+      currentStore.setTeamTasks(sessionId, []);
+    }
+    return;
+  }
+  if (tasks.length === 0) {
+    return;
+  }
+  const currentTasks = currentStore.getRuntime(sessionId)?.teamTasks ?? [];
+  currentStore.setTeamTasks(sessionId, mergeEnterpriseTeamTasks(currentTasks, tasks));
+}
+
+export function mergeEnterpriseTeamTasks(current: TeamTask[], incoming: TeamTask[]): TeamTask[] {
+  const byId = new Map(current.map((task) => [task.task_id, { ...task }]));
+  for (const task of incoming) {
+    const prev = byId.get(task.task_id);
+    if (!prev) {
+      byId.set(task.task_id, { ...task });
+      continue;
+    }
+    const next = { ...prev };
+    (Object.keys(task) as (keyof TeamTask)[]).forEach((key) => {
+      const value = task[key];
+      if (value !== undefined && value !== null && value !== '') {
+        (next as Record<string, unknown>)[key] = value;
+      }
+    });
+    byId.set(task.task_id, next);
+  }
+  return Array.from(byId.values());
 }

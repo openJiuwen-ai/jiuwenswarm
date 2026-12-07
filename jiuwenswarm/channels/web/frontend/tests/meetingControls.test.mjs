@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
+import { loadCallback } from './loadProductionCallback.mjs';
 
 await build({
   stdin: {
@@ -229,4 +230,98 @@ test('switching to a chat without a Team disables the same visible button', asyn
       await emit('meeting.state', { session_id: 'team-chat', state: 'idle', team_exists: true, enabled: false });
       assert.equal(button().disabled, true);
     });
+});
+
+test('private Leader input skips the public composer and settles the interruption once', async () => {
+  const transcript = 'A private follow-up';
+  let mode = 'team.code.normal';
+  let failure;
+  const errors = [];
+  const calls = [];
+  const privateRequestIds = new Set();
+  const sendMessage = loadCallback('hooks/useWebSocket.ts', 'sendMessage', {
+    useSessionStore: { getState: () => ({ sessions: [], getRuntime: () => ({ mode }) }) },
+    useChatStore: { getState: () => ({ getRuntime: () => undefined }) },
+    promptWaitsForModeSwitch: () => false,
+    resolveOutgoingMode: (_sessionId, currentMode) => currentMode,
+    isTeamAgentMode: value => value.startsWith('team.'),
+    t: key => key,
+    onErrorRef: { current: error => errors.push(error) },
+    privateMeetingRequestIdsRef: { current: privateRequestIds },
+    prepareMeetingInput: async (sessionId, text) => {
+      assert.equal(sessionId, 'team-chat');
+      assert.equal(text, transcript);
+      return {
+        interruptionId: 'meeting-interrupt',
+        admitted: async () => calls.push('admitted'),
+        rejected: async () => calls.push('rejected'),
+      };
+    },
+    request: async (method, params, options) => {
+      assert.equal(method, 'chat.send');
+      assert.deepEqual(params, {
+        session_id: 'team-chat', content: transcript, mode,
+        meeting_private_leader: true, meeting_interruption_id: 'meeting-interrupt',
+      });
+      assert.equal(options.awaitTeamInputAccepted, true);
+      calls.push(method);
+      options.onRequestId('private-request');
+      if (failure) throw failure;
+    },
+  });
+
+  const send = () => sendMessage(transcript, 'team-chat', [], { meetingLeaderSessionId: 'team-chat' });
+  assert.equal(await send(), true);
+  assert.deepEqual(calls, ['chat.send', 'admitted']);
+  assert.ok(privateRequestIds.has('private-request'));
+
+  failure = new Error('Team rejected the request');
+  assert.equal(await send(), false);
+  assert.deepEqual(calls, ['chat.send', 'admitted', 'chat.send', 'rejected']);
+  assert.deepEqual(errors, [failure.message]);
+
+  mode = 'agent.work.normal';
+  assert.equal(await send(), false);
+  assert.equal(calls.length, 4);
+});
+
+test('a microphone started before the group is known cannot send a private-intent transcript publicly', async () => {
+  const current = { current: null };
+  const sent = [];
+  const updates = [];
+  let group = false;
+  let ready = false;
+  const start = loadCallback('features/voice/VoiceStreamingRuntime.tsx', 'start', {
+    current,
+    stop: () => current.current?.stream.stop(),
+    useChatStore: { getState: () => ({ activeSessionId: 'team-chat' }) },
+    useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: 'team' }) }) },
+    webClient: { getState: () => 'ready' },
+    getVoiceInputRoutingMode: () => 'leader',
+    isTeamAgentMode: mode => mode === 'team',
+    isRememberedGroupChat: () => group,
+    hasMeetingInput: () => ready,
+    publishVoiceStreaming: update => updates.push(update),
+    sender: { current: async (text, options) => sent.push({ text, options }) },
+    VoiceStreamingSession: class {
+      constructor(_transport, _id, callbacks) { this.callbacks = callbacks; }
+      async start() {}
+      stop() { this.callbacks.ended(); }
+    },
+  });
+
+  await start('team-chat');
+  group = true;
+  await current.current.stream.callbacks.transcript('Do not publish this');
+  assert.deepEqual(sent, []);
+  assert.equal(updates.at(-2).error, 'privateLeaderUnavailable');
+  assert.equal(updates.at(-1).state, 'failed');
+
+  await assert.rejects(start('team-chat'), /privateLeaderUnavailable/);
+  ready = true;
+  await start('team-chat');
+  await current.current.stream.callbacks.transcript('Ask the Leader');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].options.meetingLeaderSessionId, 'team-chat');
+  assert.equal(sent[0].options.groupChat, null);
 });

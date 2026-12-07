@@ -61,10 +61,9 @@ async def _construct_runtime_server(
     its cleanup owner before a sibling preparation failure is propagated.
     """
     from openjiuwen.core.runner import Runner
-
     from agent_gateway.extensions.manager import ExtensionManager
     from agent_gateway.extensions.registry import ExtensionRegistry
-    from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+    from jiuwenswarm.server.worker.execution_host import WorkerExecutionHost
 
     extension_registry = ExtensionRegistry.create_instance(
         callback_framework=Runner.callback_framework,
@@ -75,7 +74,7 @@ async def _construct_runtime_server(
     telemetry.stage("extension_manager_created")
 
     def construct_server() -> Any:
-        return AgentWebSocketServer.get_instance(host=host, port=port)
+        return WorkerExecutionHost(host=host, port=port)
 
     async def load_extensions() -> None:
         # Shared adapter definitions install SDK compatibility patches. User
@@ -107,6 +106,12 @@ async def _construct_runtime_server(
         raise extensions
     if isinstance(execution_code, BaseException):
         raise execution_code
+    # Model migration decrypts credentials through the registered crypto
+    # extension. Join registration before migrating, and migrate before any
+    # Runtime consumer or Runner starts.
+    from jiuwenswarm.common.multimodal_store import initialize_multimodal_models
+
+    await asyncio.to_thread(initialize_multimodal_models)
     logger.info(
         "[Worker] 扩展加载完成，共 %d 个 (elapsed %.2fs)",
         len(extension_manager.list_extensions()), telemetry.elapsed,

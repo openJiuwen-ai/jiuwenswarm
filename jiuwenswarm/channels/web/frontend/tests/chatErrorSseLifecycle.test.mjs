@@ -27,7 +27,7 @@ const bundle = await build({
   write: false,
   platform: 'node',
   format: 'esm',
-  define: { 'import.meta.env.VITE_JIUWENSWARM_EDITION': '"personal"' },
+  define: { 'import.meta.env': JSON.stringify({ DEV: false, VITE_JIUWENSWARM_EDITION: 'personal' }) },
   plugins: [
     {
       name: 'browser-infrastructure',
@@ -109,6 +109,18 @@ for (const chunks of [[error + final + end], [error, final, end]]) {
     assert.equal(cancelled, true);
   });
 }
+
+test('enterprise idle end keeps reading the reply', async () => {
+  const idle = frame('chat.processing_status', { is_processing: false, idle: true });
+  const delta = frame('chat.delta', { content: 'still coming' });
+  const { events, cancelled } = await pump([idle, delta, end]);
+  assert.deepEqual(
+    events.map(e => e.event),
+    ['chat.processing_status', 'chat.delta', 'chat.processing_status'],
+  );
+  assert.equal(events[0].payload.idle, true);
+  assert.equal(cancelled, true);
+});
 
 test('error EOF emits exactly one scoped fallback, including an unterminated final frame', async () => {
   for (const chunks of [[error], [error, final.trimEnd()], [error.trimEnd()]]) {

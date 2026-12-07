@@ -24,6 +24,7 @@ from jiuwenswarm.server.control.responses import (
 from jiuwenswarm.server.runtime.session.session_history import load_history_records
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
+    SessionPinRejection,
     patch_session_metadata,
     get_all_sessions_metadata,
     get_session_metadata,
@@ -118,6 +119,35 @@ def _load_list(request: AgentRequest) -> AgentResponse:
 
 
 async def handle_get_metadata(request: AgentRequest) -> AgentResponse:
+    """Keep metadata file locks, disk reads and inference off the Front loop."""
+    from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError, validate_id
+
+    params = request.params if isinstance(request.params, dict) else {}
+    sid = params.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return build_error_response(request, "session_id is required", code="BAD_REQUEST")
+    try:
+        validate_id(sid)
+    except LifecycleError as exc:
+        return build_error_response(request, str(exc), code=exc.code)
+    return await run_control_query(partial(_load_metadata, request))
+
+
+def _guard_session_request(request: AgentRequest) -> AgentResponse | None:
+    from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError, guard
+
+    params = request.params if isinstance(request.params, dict) else {}
+    try:
+        guard(str(params.get("session_id") or request.session_id or ""))
+    except LifecycleError as exc:
+        return build_error_response(request, str(exc), code=exc.code)
+    return None
+
+
+def _load_metadata(request: AgentRequest) -> AgentResponse:
+    blocked = _guard_session_request(request)
+    if blocked is not None:
+        return blocked
     params = request.params if isinstance(request.params, dict) else {}
     sid = params.get("session_id")
     if not isinstance(sid, str) or not sid.strip():
@@ -127,6 +157,9 @@ async def handle_get_metadata(request: AgentRequest) -> AgentResponse:
     # 写盘副作用）；缺省 True 保持既有 web/TUI/video_duplex 调用方原行为。
     enable_writeback = params.get("enable_writeback", True)
     if not isinstance(enable_writeback, bool):
+        logger.warning(
+            "[session_repository] session.get_metadata enable_writeback must be boolean; using default True"
+        )
         enable_writeback = True
     try:
         meta = get_session_metadata(
@@ -137,7 +170,11 @@ async def handle_get_metadata(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     if not meta:
         return build_error_response(request, "session not found", code="NOT_FOUND")
-    return _ok(request, meta)
+    payload = dict(meta)
+    # Front control path is sync: only durable metadata.is_paused.
+    # Live Runner PAUSED OR stays on async session_adapter._handle_get_metadata.
+    payload["is_paused"] = meta.get("is_paused") is True
+    return _ok(request, payload)
 
 
 async def handle_pin(request: AgentRequest) -> AgentResponse:
@@ -151,6 +188,11 @@ async def handle_pin(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, "pinned must be boolean", code="BAD_REQUEST")
     try:
         result = await asyncio.to_thread(set_session_pinned, sid, raw_pinned)
+    except SessionPinRejection as exc:
+        # Pinning a cron session without job identity would make it vanish
+        # from every sidebar list; surface the refusal as a client error.
+        logger.info("[session_repository] session.pin rejected: %s", exc)
+        return build_error_response(request, str(exc), code=exc.code)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[session_repository] session.pin failed: %s", exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
@@ -167,13 +209,7 @@ async def handle_color_set(request: AgentRequest) -> AgentResponse:
         return build_error_response(request, "session_id is required", code="BAD_REQUEST")
     color = params.get("color")
     if color is None:
-        try:
-            metadata = get_session_metadata(target, cache_bust=True)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[session_repository] session.color_set query failed: %s", exc)
-            return build_error_response(request, str(exc), code="INTERNAL_ERROR")
-        accent_color = metadata.get("accent_color", "default") if metadata else "default"
-        return _ok(request, {"session_id": target, "accent_color": accent_color})
+        return await run_control_query(partial(_load_color, request, target))
     if str(color) not in _VALID_ACCENT_COLORS:
         return build_error_response(request, f"invalid color: {color}", code="BAD_REQUEST")
     try:
@@ -182,6 +218,19 @@ async def handle_color_set(request: AgentRequest) -> AgentResponse:
         logger.warning("[session_repository] session.color_set failed: %s", exc)
         return build_error_response(request, str(exc), code="INTERNAL_ERROR")
     return _ok(request, {"session_id": target, "accent_color": str(color)})
+
+
+def _load_color(request: AgentRequest, target: str) -> AgentResponse:
+    blocked = _guard_session_request(request)
+    if blocked is not None:
+        return blocked
+    try:
+        metadata = get_session_metadata(target, cache_bust=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[session_repository] session.color_set query failed: %s", exc)
+        return build_error_response(request, str(exc), code="INTERNAL_ERROR")
+    accent_color = metadata.get("accent_color", "default") if metadata else "default"
+    return _ok(request, {"session_id": target, "accent_color": accent_color})
 
 
 async def handle_preview(request: AgentRequest) -> AgentResponse:
@@ -196,9 +245,16 @@ async def handle_preview(request: AgentRequest) -> AgentResponse:
         minimum=1,
         maximum=_PREVIEW_COUNT_MAX,
     )
+    return await run_control_query(partial(_load_preview, request, target, preview_count))
+
+
+def _load_preview(request: AgentRequest, target: str, count: int) -> AgentResponse:
+    blocked = _guard_session_request(request)
+    if blocked is not None:
+        return blocked
     try:
         raw = load_history_records(target)
-        preview_messages = _build_preview_messages(raw, preview_count)
+        preview_messages = _build_preview_messages(raw, count)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[session_repository] session.preview read failed: %s", exc)
         preview_messages = []
@@ -211,20 +267,24 @@ async def handle_session_request(request: AgentRequest) -> AgentResponse:
         return build_error_response(
             request, f"unsupported control session method: {method}", code="BAD_REQUEST"
         )
+    if request.req_method == ReqMethod.SESSION_GET_METADATA:
+        return await handle_get_metadata(request)
+    if request.req_method == ReqMethod.SESSION_PREVIEW:
+        return await handle_preview(request)
+    params = request.params if isinstance(request.params, dict) else {}
+    if request.req_method == ReqMethod.SESSION_COLOR_SET and params.get("color") is None:
+        return await handle_color_set(request)
     if request.req_method != ReqMethod.SESSION_LIST:
         from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError, guard
 
-        params = request.params if isinstance(request.params, dict) else {}
         try:
-            guard(str(params.get("session_id") or request.session_id or ""))
+            await run_control_query(
+                partial(guard, str(params.get("session_id") or request.session_id or ""))
+            )
         except LifecycleError as exc:
             return build_error_response(request, str(exc), code=exc.code)
-    if request.req_method == ReqMethod.SESSION_GET_METADATA:
-        return await handle_get_metadata(request)
     if request.req_method == ReqMethod.SESSION_PIN:
         return await handle_pin(request)
     if request.req_method == ReqMethod.SESSION_COLOR_SET:
         return await handle_color_set(request)
-    if request.req_method == ReqMethod.SESSION_PREVIEW:
-        return await handle_preview(request)
     return await handle_list(request)

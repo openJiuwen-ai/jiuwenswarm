@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, call
 import pytest
 import pytest_asyncio
 from agent_gateway.routing.agent_client import WebSocketAgentServerClient
+from agent_gateway.southbound.orchestration.client import build_static_client
 
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.voice.config import TtsConfig
@@ -16,8 +17,8 @@ from jiuwenswarm.extensions.meeting.gateway_binding import MeetingGatewayBinding
 from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 
 
-@pytest_asyncio.fixture
-async def playback(monkeypatch):
+@pytest_asyncio.fixture(params=("websocket", "static"))
+async def playback(monkeypatch, request):
     methods = {}
     channel = SimpleNamespace(
         channel_id="web",
@@ -35,8 +36,13 @@ async def playback(monkeypatch):
     monkeypatch.setattr(gateway_playback.TtsSession, "start", AsyncMock())
     monkeypatch.setattr(gateway_playback.TtsSession, "synthesize", synthesize)
 
-    client = WebSocketAgentServerClient()
+    if request.param == "static":
+        client = build_static_client("ws://127.0.0.1:8765", shared_directory_layout=True)
+        push_receiver = client._transport._connection
+    else:
+        client = push_receiver = WebSocketAgentServerClient()
     client.set_server_push_handler(AsyncMock())
+    initial_push_handler = push_receiver._on_server_push
     binding = MeetingGatewayBinding(channel, client)
     binding.bind()
     ws = SimpleNamespace(
@@ -49,19 +55,19 @@ async def playback(monkeypatch):
         "playback_id": "playback-1",
     }
 
-    async def request(method: str, params: dict, *, connection=ws) -> dict:
+    async def rpc(method: str, params: dict, *, connection=ws) -> dict:
         channel.send_response.reset_mock()
         await methods[method](connection, "browser-request", params, identity["session_id"])
         channel.send_response.assert_awaited_once()
         return channel.send_response.await_args.kwargs
 
     try:
-        ready = await request("meeting.playback.ready", {"meeting_id": "meeting-1", "startup_id": "startup-1"})
+        ready = await rpc("meeting.playback.ready", {"meeting_id": "meeting-1", "startup_id": "startup-1"})
         assert ready["ok"], ready
         registration = fetch.await_args.kwargs
-        assert registration["req_method"] == ReqMethod.MEETING_PLAYBACK_READY
+        assert registration["req_method"] == ReqMethod.MEETING_PLAYBACK_READY.value
         chunks = ["First chunk.", "Second chunk."]
-        await client._on_server_push(build_server_push_wire({
+        await push_receiver._on_server_push(build_server_push_wire({
             "request_id": "ready-1", "channel_id": "web", "session_id": "session-1",
             "payload": {
                 **identity, "event_type": "meeting.playback", "event": "meeting.speech.ready",
@@ -72,12 +78,13 @@ async def playback(monkeypatch):
         channel.send_event.assert_awaited_once()
         fetch.reset_mock()
         yield SimpleNamespace(
-            request=request, identity=identity, fetch=fetch, synthesize=synthesize,
+            request=rpc, identity=identity, fetch=fetch, synthesize=synthesize,
             chunks=chunks, config=config, revision=registration["params"]["_tts_revision"],
         )
     finally:
         await gateway_playback.forget_playback_routes(ws, "session-1")
         await binding.aclose()
+        assert push_receiver._on_server_push is initial_push_handler
 
 
 @pytest.mark.asyncio
@@ -85,12 +92,12 @@ async def test_meeting_playback_completes_only_after_every_chunk_is_synthesized(
     receipt = {**playback.identity, "outcome": "completed", "completed_chunks": 2}
 
     async def agent_reply(*, req_method, params, **kwargs):
-        if req_method == ReqMethod.MEETING_SPEECH_GET:
+        if req_method == ReqMethod.MEETING_SPEECH_GET.value:
             return True, {
                 "text": playback.chunks[params["chunk_index"]], "voice": playback.config.voice,
                 "model": playback.config.model, "config_revision": playback.revision,
             }
-        assert req_method == ReqMethod.MEETING_PLAYBACK_RESULT
+        assert req_method == ReqMethod.MEETING_PLAYBACK_RESULT.value
         return True, {"accepted": True}
 
     playback.fetch.side_effect = agent_reply
@@ -109,11 +116,11 @@ async def test_meeting_playback_completes_only_after_every_chunk_is_synthesized(
 
     assert result == {"ok": True, "payload": {"accepted": True}}
     assert [entry.kwargs["req_method"] for entry in playback.fetch.await_args_list] == [
-        ReqMethod.MEETING_SPEECH_GET,
-        ReqMethod.MEETING_SPEECH_GET,
-        ReqMethod.MEETING_SPEECH_GET,
-        ReqMethod.MEETING_SPEECH_GET,
-        ReqMethod.MEETING_PLAYBACK_RESULT,
+        ReqMethod.MEETING_SPEECH_GET.value,
+        ReqMethod.MEETING_SPEECH_GET.value,
+        ReqMethod.MEETING_SPEECH_GET.value,
+        ReqMethod.MEETING_SPEECH_GET.value,
+        ReqMethod.MEETING_PLAYBACK_RESULT.value,
     ]
     assert playback.fetch.await_args.kwargs["params"] == {**receipt, "_meeting_owner_id": "owner-1"}
 

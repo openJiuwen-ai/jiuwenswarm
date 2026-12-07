@@ -713,6 +713,54 @@ def _attach_design_references(
     return attach_user_references_to_graph(graph, user_refs)
 
 
+def _design_chat_model_selection(params: dict[str, Any]):
+    """Return a single-model selection when the client sent a stable id.
+
+    Design does not use model groups. A missing or group selection stays unset
+    so the legacy name path is unchanged.
+    """
+    raw = params.get("model_selection")
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("type") != "model":
+        return None
+    from agent_gateway.common.model_selection import ModelSelection
+    from pydantic import ValidationError
+
+    try:
+        selection = ModelSelection.model_validate(raw)
+    except (ValidationError, ValueError):
+        return None
+    if selection.type != "model":
+        return None
+    selected_id = str(selection.id or "").strip()
+    if not selected_id:
+        return None
+    return selection
+
+
+def _persist_design_chat_model(session_id: str, params: dict[str, Any]) -> None:
+    """Store the stable id on the session so team rounds do not guess by name."""
+    selection = _design_chat_model_selection(params)
+    if selection is None:
+        return
+    from jiuwenswarm.common.model_selection_store import set_session_model_selection
+
+    set_session_model_selection(session_id, selection)
+
+
+def _design_graph_model_metadata(params: dict[str, Any]) -> dict[str, str]:
+    """Graph fields the director chain reads. ``model_id`` wins over a shared name."""
+    model_name = str(params.get("model_name") or "").strip()
+    selection = _design_chat_model_selection(params)
+    fields: dict[str, str] = {}
+    if model_name:
+        fields["model_name"] = model_name
+    if selection is not None:
+        fields["model_id"] = str(selection.id).strip()
+    return fields
+
+
 async def _create_design_workspace_once(
     request: AgentRequest,
     params: dict[str, Any],
@@ -751,6 +799,7 @@ async def _create_design_workspace_once(
             work_mode=DESIGN_WORK_MODE,
             agent_group_name=DESIGNER_AGENT_GROUP,
         )
+        _persist_design_chat_model(session_id, params)
         graph = normalize_execution_graph(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -764,7 +813,7 @@ async def _create_design_workspace_once(
                 "metadata": {
                     "session_id": session_id,
                     "work_mode": DESIGN_WORK_MODE,
-                    **({"model_name": model_name} if model_name else {}),
+                    **_design_graph_model_metadata(params),
                 },
             }
         )
@@ -793,6 +842,14 @@ async def _create_design_workspace_once(
             "messages": [],
         }, None, None
     except Exception as exc:  # noqa: BLE001
+        try:
+            from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+                WorkspaceQuotaExceeded as _workspace_quota_exceeded,
+            )
+        except Exception:  # noqa: BLE001
+            _workspace_quota_exceeded = ()  # type: ignore[misc, assignment]
+        if isinstance(exc, _workspace_quota_exceeded):
+            return None, "WORKSPACE_QUOTA_EXCEEDED", "WORKSPACE_QUOTA_EXCEEDED"
         logger.exception("Failed to create design workspace")
         return None, str(exc), "INTERNAL_ERROR"
     finally:
@@ -819,6 +876,7 @@ async def _create_design_workspace(
                 "prompt": prompt,
                 "references": params.get("references") or [],
                 "model_name": str(params.get("model_name") or "").strip(),
+                "model_id": _design_graph_model_metadata(params).get("model_id", ""),
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -891,18 +949,29 @@ def _create_design_session(
     existing = _design_sessions(project_id)
     title = _session_title(params.get("title"), f"画布 {len(existing) + 1}")
     session_id = f"design_{uuid.uuid4().hex}"
-    init_session_metadata(
-        session_id=session_id,
-        channel_id=request.channel_id or "web",
-        user_id=str(request.user_id or ""),
-        title=title,
-        mode="designer",
-        project_dir=str(project.project_dir or ""),
-        project_id=project_id,
-        persist_session=True,
-        work_mode=DESIGN_WORK_MODE,
-        agent_group_name=DESIGNER_AGENT_GROUP,
-    )
+    try:
+        init_session_metadata(
+            session_id=session_id,
+            channel_id=request.channel_id or "web",
+            user_id=str(request.user_id or ""),
+            title=title,
+            mode="designer",
+            project_dir=str(project.project_dir or ""),
+            project_id=project_id,
+            persist_session=True,
+            work_mode=DESIGN_WORK_MODE,
+            agent_group_name=DESIGNER_AGENT_GROUP,
+        )
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from jiuwenswarm.enterprise.capabilities.workspace.quota import (
+                WorkspaceQuotaExceeded as _workspace_quota_exceeded,
+            )
+        except Exception:  # noqa: BLE001
+            _workspace_quota_exceeded = ()  # type: ignore[misc, assignment]
+        if isinstance(exc, _workspace_quota_exceeded):
+            return None, "WORKSPACE_QUOTA_EXCEEDED", "WORKSPACE_QUOTA_EXCEEDED"
+        raise
     try:
         graph = normalize_execution_graph(
             {
@@ -967,20 +1036,25 @@ def _compose_design_session(
         return None, "design session already has a canvas", "CONFLICT"
     graph = dict(graph)
     metadata = dict(graph.get("metadata") or {})
-    model_name = str(params.get("model_name") or "").strip()
+    model_fields = _design_graph_model_metadata(params)
+    model_name = model_fields.get("model_name", "")
     if model_name:
         metadata["model_name"] = model_name
         # Team rounds resolve their chat model from the session, not the graph.
         # Persist the canvas's chosen model here as well, otherwise the leader
-        # turn (``chat.send(mode='team.design')`` carries no model_name) falls
-        # back to the configured default even though the canvas was created
-        # with another model selected.
+        # turn falls back to the configured default even though the canvas was
+        # created with another model selected.
         update_session_metadata(
             session_id=session_id,
             model=model_name,
             touch_last_message_at=False,
             sync_write=True,
         )
+    if model_fields.get("model_id"):
+        metadata["model_id"] = model_fields["model_id"]
+    # A shared model_name matches every custom row with that API id. The stable
+    # selection lets the team round pick the row the landing page selected.
+    _persist_design_chat_model(session_id, params)
     graph["metadata"] = metadata
     if prompt:
         graph["description"] = prompt
@@ -1108,8 +1182,12 @@ def _save_graph(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | No
     raw_graph = params.get("graph")
     if not isinstance(raw_graph, dict):
         return None, "graph is required", "BAD_REQUEST"
+    layout_only = params.get("layout_only") is True
     try:
         graph = normalize_execution_graph(raw_graph)
+        if layout_only:
+            saved = _store.save_graph(graph, layout_only=True)
+            return {"graph": dict(saved)}, None, None
         # The server-minted run id must survive client saves: the canvas's
         # in-memory graph predates the first trigger's mint, so its save
         # would wipe team_design_run_id and the next trigger would mint a
@@ -1261,9 +1339,18 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
     topological order). The run_id is the graph's lifelong identity, minted
     by the coordinator on first trigger.
     """
+    from jiuwenswarm.server.runtime.design.readiness import (
+        BAD_REQUEST,
+        UpstreamNotReadyError,
+        assert_partial_run_ready,
+    )
+
     graph_id = str(params.get("graph_id") or "").strip()
     run_id = str(params.get("run_id") or "").strip()
-    node_id = str(params.get("node_id") or "").strip()
+    raw_node_id = params.get("node_id")
+    node_id = str(raw_node_id or "").strip()
+    if isinstance(raw_node_id, str) and not node_id:
+        return None, "node_id must not be blank; omit it for a full run", BAD_REQUEST
     cascade = bool(params.get("cascade"))
     graph = _store.get_graph(graph_id) if graph_id else None
     if run_id:
@@ -1285,6 +1372,14 @@ def _start_run(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | Non
         node_ids = [node_id]
     elif cascade:
         return None, "cascade requires node_id", "BAD_REQUEST"
+    try:
+        # Shared with the leader tools: a partial trigger only reuses existing
+        # ancestor output, so refuse it before arming a failed run.
+        assert_partial_run_ready(
+            graph, _store, node_ids=node_ids, cascade=cascade
+        )
+    except UpstreamNotReadyError as exc:
+        return None, str(exc), exc.code
     contribution_warning = ""
     if not (node_id and _is_comfyui_target(graph, node_id)):
         try:
