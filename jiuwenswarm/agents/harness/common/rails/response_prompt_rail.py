@@ -40,19 +40,21 @@ class ResponsePromptRail(DeepAgentRail):
 
     def __init__(self) -> None:
         super().__init__()
+        self._agent = None
         self.system_prompt_builder = None
         self._runtime_channel: str | None = None
 
     def init(self, agent) -> None:
+        self._agent = agent
         self.system_prompt_builder = getattr(agent, "system_prompt_builder", None)
 
     def uninit(self, agent) -> None:
         if self.system_prompt_builder is not None:
-            self.system_prompt_builder.remove_section("response")
-            self.system_prompt_builder.remove_section("input")
-            self.system_prompt_builder.remove_section("output")
+            self.system_prompt_builder.remove_section("message_sources_and_authority")
+            self.system_prompt_builder.remove_section("response_delivery")
             self.system_prompt_builder.remove_section(LocalSectionName.A2UI)
         self.system_prompt_builder = None
+        self._agent = None
         self._runtime_channel = None
 
     def set_channel(self, channel: str | None) -> None:
@@ -81,24 +83,39 @@ class ResponsePromptRail(DeepAgentRail):
         if self.system_prompt_builder is None:
             return
 
+        from jiuwenswarm.server.runtime.a2ui.integration import is_a2ui_channel
+
         language = self.system_prompt_builder.language or "cn"
         channel = self._resolve_channel(ctx)
-        send_file_enabled = is_send_file_enabled(None, channel) if channel else True
+        send_file_enabled = False
         if channel:
             try:
                 from jiuwenswarm.common.config import get_config
 
-                send_file_enabled = is_send_file_enabled(get_config(), channel)
+                send_file_enabled = (
+                    is_send_file_enabled(get_config(), channel)
+                    and self._has_send_file_tool(ctx)
+                )
             except Exception:
                 logger.exception(
                     "Failed to resolve file delivery policy: channel=%s",
                     channel,
                 )
-        self.system_prompt_builder.remove_section("response")
-        self.system_prompt_builder.add_section(_input_prompt(language))
-        self.system_prompt_builder.add_section(
-            _output_prompt(language, send_file_enabled=send_file_enabled)
+        builder = self.system_prompt_builder
+        for name in ("response", "input", "output"):
+            builder.remove_section(name)
+        builder.add_section(_input_prompt(language))
+        output = _output_prompt(
+            language, send_file_enabled=send_file_enabled, render_svg=is_a2ui_channel(channel),
         )
+        find_rail = getattr(self._agent, "find_rail_by_name", None)
+        if builder.has_section("agent_role") and callable(find_rail) and find_rail("CodeAgentModeRail") is not None:
+            for lang in output.content:
+                output.content[lang] += (
+                    "\nText you output outside of tool use is displayed to the user as "
+                    "Github-flavored markdown in a terminal."
+                )
+        builder.add_section(output)
         self._sync_a2ui_prompt_section(
             channel,
             skip_a2ui=self._should_skip_a2ui(ctx),
@@ -111,6 +128,18 @@ class ResponsePromptRail(DeepAgentRail):
                 ),
             ),
         )
+
+    @staticmethod
+    def _has_send_file_tool(ctx: AgentCallbackContext) -> bool:
+        """Allow delivery when the host has registered the tool for this request."""
+        if ctx.extra.get("_finalizing_max_iterations"):
+            return False
+        tools = getattr(ctx.inputs, "tools", None) or ()
+        if any(getattr(tool, "name", None) == "send_file_to_user" for tool in tools):
+            return True
+        manager = getattr(ctx.agent, "ability_manager", None)
+        lookup = getattr(manager, "get", None)
+        return callable(lookup) and lookup("send_file_to_user") is not None
 
     def _should_skip_a2ui(self, ctx: AgentCallbackContext) -> bool:
         inputs = getattr(ctx, "inputs", None)
