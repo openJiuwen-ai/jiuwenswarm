@@ -20,7 +20,7 @@ async def test_ready_wait_fails_when_the_server_refuses_connections(monkeypatch)
 
     monkeypatch.setattr(perf_conf, "_probe_health", probe)
     with pytest.raises(pytest.fail.Exception, match="not accepting connections"):
-        await perf_conf._wait_until_server_ready(
+        await perf_conf.wait_until_server_ready(
             "unix:///tmp/jiuwenbox.sock",
             timeout_s=5.0,
             refused_timeout_s=0,
@@ -34,7 +34,7 @@ async def test_ready_wait_keeps_waiting_while_the_socket_is_missing(monkeypatch)
 
     monkeypatch.setattr(perf_conf, "_probe_health", probe)
     with pytest.raises(pytest.fail.Exception, match="did not become ready") as caught:
-        await perf_conf._wait_until_server_ready(
+        await perf_conf.wait_until_server_ready(
             "unix:///tmp/jiuwenbox.sock",
             timeout_s=0.15,
             refused_timeout_s=0,
@@ -53,7 +53,7 @@ async def test_ready_wait_treats_http_503_as_still_starting(monkeypatch) -> None
         return httpx.Response(200, text="ok")
 
     monkeypatch.setattr(perf_conf, "_probe_health", probe)
-    await perf_conf._wait_until_server_ready(
+    await perf_conf.wait_until_server_ready(
         "unix:///tmp/jiuwenbox.sock",
         timeout_s=2.0,
         refused_timeout_s=0,
