@@ -23,7 +23,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { AtSign, ChevronRight, CircleX, Infinity as InfinityIcon, ListChecks, Loader2, Lock, Mic, Pencil, Plus, Rocket, Settings, Square, SquarePlay, Workflow, X } from 'lucide-react';
+import { AtSign, ChevronRight, CircleX, Infinity as InfinityIcon, ListChecks, Loader2, Lock, Mic, Pencil, Plus, Rocket, Settings, Square, SquarePlay, UserRound, Workflow, X } from 'lucide-react';
 
 // import { stopAllTts } from '../../utils';
 import {
@@ -39,6 +39,12 @@ import { useMultiModelCollaborationEnabled } from '../../features/multiModelColl
 import { seedAgentCatalog, useAgentCatalogStore } from '../../stores/agentCatalogStore';
 import { getSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import { ExpertTeamBatchPicker } from './ExpertTeamBatchPicker';
+import { LeaderHarnessOption } from './LeaderHarnessOption';
+import {
+  resolveTeamLeaderHarness,
+  useTeamLeaderHarnessConfig,
+  type TeamLeaderHarness,
+} from '../../features/teamDispatch/leaderHarness';
 import { supportsPlanMode } from '../../features/planMode/wireMode';
 import { isReachableTeamMemberStatus } from '../../features/teamMemberDeparture';
 import { applyPlanToggle, evaluatePlanToggle } from '../../features/planMode/planModeGate';
@@ -185,6 +191,7 @@ import { resolveTeamGroupDisplayName } from '../../features/teamGroupIdentity';
 import {
   resolveTeamBootstrapMode,
   resolveTeamDispatchMode,
+  resolveTeamEnableHitt,
   useTeamScheduledDispatchEnabled,
 } from '../../features/teamDispatch/featureConfig';
 
@@ -1390,6 +1397,22 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     if (!activeSessionId || teamDispatchToggleDisabled) return;
     useSessionStore.getState().setTeamBootstrapMode(activeSessionId, next ? 'framework' : 'leader');
   };
+  // 人类成员（HITT）开关：团队按首条消息建好后不可再改，与调度模式同一把锁。
+  const sessionTeamEnableHitt = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamEnableHitt);
+  const teamEnableHitt = resolveTeamEnableHitt(sessionTeamEnableHitt);
+  const setTeamEnableHitt = (next: boolean) => {
+    if (!activeSessionId || teamDispatchToggleDisabled) return;
+    useSessionStore.getState().setTeamEnableHitt(activeSessionId, next);
+  };
+  // Leader harness（Jiuwen / Claude / Codex）：团队按首条消息建好后固定，与调度模式同一把锁。
+  // 运行中的 Leader 不会被换到另一个 harness，要换需新建对话。
+  const teamLeaderHarnessConfig = useTeamLeaderHarnessConfig();
+  const sessionTeamLeaderHarness = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamLeaderHarness);
+  const teamLeaderHarness = resolveTeamLeaderHarness(sessionTeamLeaderHarness, teamLeaderHarnessConfig);
+  const setTeamLeaderHarness = (next: TeamLeaderHarness) => {
+    if (!activeSessionId || teamDispatchToggleDisabled) return;
+    useSessionStore.getState().setTeamLeaderHarness(activeSessionId, next);
+  };
   const canUsePlanMenu = !enterprise && supportsPlanMode(mode);
   const planTagVisible = canUsePlanMenu && planActive;
   // 永续会话标记：只对真实会话展示（/persist 创建或后端会话列表带 persist_session 的会话），
@@ -1672,7 +1695,18 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     ])
       .then(([commandData, skillData]) => {
         const installedNames = buildInstalledSkillNames(skillData.plugins ?? []);
-        const availableSkills = filterEnabledMySkills(skillData.skills ?? [], installedNames);
+        // skills.list 的 frontmatter 标量字段可能被 YAML 写成 mapping/list（如坏数据技能），
+        // 渲染与搜索过滤双重兜底：先规整类型再过滤，避免非字符串字段触发 React #31。
+        const availableSkills = filterEnabledMySkills(
+          (skillData.skills ?? []).map((skill) => ({
+            ...skill,
+            name: typeof skill.name === 'string' ? skill.name : String(skill.name ?? ''),
+            display_name: typeof skill.display_name === 'string' ? skill.display_name : undefined,
+            description: typeof skill.description === 'string' ? skill.description : '',
+            source: typeof skill.source === 'string' ? skill.source : '',
+          })),
+          installedNames,
+        );
         setSlashCommands(commandData.commands ?? []);
         setSlashSkills(availableSkills);
         setSlashCatalogLoaded(true);
@@ -5224,6 +5258,37 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               checked={teamBootstrapFramework}
                               disabled={teamDispatchToggleDisabled}
                               onChange={setTeamBootstrapFramework}
+                            />
+                          </div>
+                        )}
+                        <LeaderHarnessOption
+                          visible={isTeamMode}
+                          value={teamLeaderHarness}
+                          config={teamLeaderHarnessConfig}
+                          disabled={teamDispatchToggleDisabled}
+                          onChange={setTeamLeaderHarness}
+                        />
+                        {isTeamMode && (
+                          <div
+                            className={cx(
+                              'chat-mode-select__option',
+                              teamDispatchToggleDisabled && 'chat-mode-select__option--disabled',
+                            )}
+                            role="menuitem"
+                            data-testid="chat-panel-input-attach-menu-team-hitt"
+                            title={t(teamDispatchToggleDisabled ? 'teamHitt.readonlyHint' : 'teamHitt.toggleHint')}
+                            onClick={() => setTeamEnableHitt(!teamEnableHitt)}
+                          >
+                            <span className="chat-mode-select__option-main">
+                              <span className="chat-mode-select__icon" aria-hidden="true">
+                                <UserRound className="w-4 h-4" />
+                              </span>
+                              <span className="chat-mode-select__label">{t('teamHitt.toggleLabel')}</span>
+                            </span>
+                            <Switch
+                              checked={teamEnableHitt}
+                              disabled={teamDispatchToggleDisabled}
+                              onChange={setTeamEnableHitt}
                             />
                           </div>
                         )}

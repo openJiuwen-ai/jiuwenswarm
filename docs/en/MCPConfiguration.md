@@ -62,6 +62,7 @@ The `servers` field is a YAML list. An omitted or blank value is treated as an e
 | `url` | string | Required for sse/streamable-http | Server URL |
 | `headers` | map | No | Request headers (e.g. Authorization) |
 | `timeout_s` | int | No | Request timeout in seconds |
+| `server_tls_verify` | bool | No | Verify the HTTPS certificate for this MCP server (default `true`). Set to `false` only for an explicit exception. The client then cannot authenticate the server. Applies to SSE and Streamable HTTP, including reconnection. The token endpoint uses its own `ssl_verify` setting. |
 
 ---
 

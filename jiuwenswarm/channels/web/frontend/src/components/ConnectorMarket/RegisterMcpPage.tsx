@@ -252,6 +252,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       const extras: Record<string, unknown> = {};
       if (detail.dynamicTokenUrl) extras.dynamic_token_url = detail.dynamicTokenUrl;
       if (typeof detail.sslVerify === 'boolean') extras.ssl_verify = detail.sslVerify;
+      if (typeof detail.serverTlsVerify === 'boolean') extras.server_tls_verify = detail.serverTlsVerify;
       if (Object.keys(extras).length > 0) setCustomConfig(customConfigFromExtras(extras));
     } else if (detail.transport === 'streamable-http' || detail.transport === 'sse') {
       // 单机版用户面保持原交互：远程一律按 streamable-http 展示。
@@ -347,6 +348,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
       registerParams.timeoutS = timeoutS.trim() ? Number(timeoutS.trim()) : null;
       registerParams.dynamicTokenUrl = dynamicTokenUrl || null;
       registerParams.sslVerify = typeof extras.ssl_verify === 'boolean' ? extras.ssl_verify : null;
+      registerParams.serverTlsVerify = typeof extras.server_tls_verify === 'boolean' ? extras.server_tls_verify : null;
     }
 
     setCreating(true);

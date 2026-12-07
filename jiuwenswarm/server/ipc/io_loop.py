@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Own socket transports on one process-local thread, separate from Runtime."""
+"""Own IPC transports on one process-local thread, separate from Runtime."""
 
 from __future__ import annotations
 

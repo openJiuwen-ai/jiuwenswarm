@@ -2350,9 +2350,11 @@ class TeamManager:
         swarmflow_config: dict | None = None,
         dispatch_mode: str | None = None,
         bootstrap_mode: str | None = None,
+        enable_hitt: bool | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
         config_base: dict[str, Any] | None = None,
         request: Any = None,
+        leader_harness: str | None = None,
     ) -> TeamAgentSpec:
         """Build a team spec via provider-based assembly (no parent DeepAgent).
 
@@ -2384,6 +2386,13 @@ class TeamManager:
                 ``"scheduled"`` and raises ``ValueError`` otherwise — the
                 combination is rejected here, at the request boundary, rather
                 than surfacing as a spec build failure later.
+            enable_hitt: Session-level Human-in-the-Team switch; None keeps the
+                team config's ``enable_hitt`` capability ceiling.
+            leader_harness: Session-level leader harness (``"jiuwen"`` /
+                ``"claude"`` / ``"codex"``); None keeps the team config's
+                ``leader.cli_agent``. Applied after the dispatch override, so a
+                third-party leader is checked against the effective leader goal;
+                an unusable choice raises ``ValueError``.
 
         Returns:
             The enriched ``TeamAgentSpec`` ready to build (``build_context`` set;
@@ -2526,6 +2535,12 @@ class TeamManager:
                 spec.worktree = None
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
+        if enable_hitt is not None:
+            spec.enable_hitt = enable_hitt
+        if leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "

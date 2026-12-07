@@ -395,12 +395,25 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
             incomplete = "Worker exited without a shutdown acknowledgement"
     # The Worker releases this lifetime lease before exit. Hold the startup
     # lock in the caller until the replacement has also passed HELLO validation.
+    # A killed multi-threaded Worker can look exited (zombie leader) before its
+    # last thread closes the lease fd, so poll until the same deadline.
     lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
-    try:
-        lease.acquire()
-        lease.release()
-    except Timeout as exc:
-        raise RuntimeError("Worker IPC lifetime lease is still held") from exc
+    while True:
+        try:
+            lease.acquire()
+            lease.release()
+            break
+        except Timeout as exc:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(min(.01, remaining))
+                continue
+            # Keep the generic RuntimeError so callers still refuse replacement, but
+            # retain the shutdown failure (for example a forced exit) for operators.
+            reason = "Worker IPC lifetime lease is still held"
+            if incomplete is not None:
+                reason = f"{reason}; {incomplete}"
+            raise RuntimeError(reason) from exc
     if incomplete is not None:
         raise WorkerShutdownIncomplete(incomplete) from error
     return outcome or {"kind": "shutdown.done", "ok": True, "legacy": True}

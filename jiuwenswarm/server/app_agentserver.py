@@ -341,11 +341,16 @@ async def _run(host: str, port: int) -> None:
         from jiuwenswarm.enterprise import is_enterprise
 
         if is_enterprise():
-            from jiuwenswarm.enterprise.capabilities.logging import (
+            from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
+                explicit_harness_log_level,
                 reload_logging_levels_from_gateway_db,
             )
 
             await reload_logging_levels_from_gateway_db()
+            # 首次装配在读库之前。只有合法 harness 才再装一次。
+            # 空列、无此列、冷加载失败和单机版都保留第一次的 YAML / INFO。
+            if explicit_harness_log_level() is not None:
+                _configure_openjiuwen_logging()
     except Exception:  # noqa: BLE001
         logger.warning(
             "[AgentServer] logging_config cold load skipped",

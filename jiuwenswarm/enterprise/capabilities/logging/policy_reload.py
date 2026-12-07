@@ -19,6 +19,44 @@ logger = logging.getLogger(__name__)
 # 冷加载只是启动早期的一次“尽力而为”读库；DB 抖动 / 网络分区不能让 front 端口
 # 监听与 worker 启动被无限期挂起（否则 k8s 就绪/存活探测失败会反复重启 Pod）。
 _LOGGING_CONFIG_READ_TIMEOUT = 5.0
+_LOG_LEVEL_NAMES = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "NOTSET"})
+# 冷加载读到 harness 列后为 True。无此列、无配置行或冷加载失败时保持 False。
+# 列在但值为空或非法时不覆盖 logging.yaml。不读取 agent_server。
+_harness_column_present = False
+_harness_log_level: str | None = None
+
+
+def harness_column_seen() -> bool:
+    """冷加载的 logging_config 行是否带有 ``harness`` 列。"""
+    return _harness_column_present
+
+
+def explicit_harness_log_level() -> str | None:
+    """用户写下的合法 harness 级别。列缺失、空值或非法值时为 None。"""
+    if not _harness_column_present:
+        return None
+    if _harness_log_level in _LOG_LEVEL_NAMES:
+        return _harness_log_level
+    return None
+
+
+def bound_harness_log_level() -> str:
+    """``harness`` 列上的 core 根级别。空值或非法值时为 INFO。"""
+    return explicit_harness_log_level() or "INFO"
+
+
+def _remember_harness_level(row: dict[str, Any]) -> None:
+    global _harness_column_present, _harness_log_level
+    if "harness" not in row:
+        return
+    _harness_column_present = True
+    raw = row.get("harness")
+    if isinstance(raw, str):
+        level = raw.strip().upper()
+        if level in _LOG_LEVEL_NAMES:
+            _harness_log_level = level
+            return
+    _harness_log_level = None
 
 
 async def reload_logging_levels_from_gateway_db() -> dict[str, Any] | None:
@@ -53,15 +91,18 @@ async def reload_logging_levels_from_gateway_db() -> dict[str, Any] | None:
     if not isinstance(row, dict) or not row:
         return None
     payload = _logging_config_row_to_dict(row)
+    # harness 不在 LOGGING_LEVEL_FIELDS 里，热更新 payload 不含它。
+    _remember_harness_level(row)
     apply_logging_config_payload(payload)
     logger.info(
         "[enterprise.logging] logging_config loaded from Gateway DB "
-        "level=%s console=%s gateway=%s channel=%s agent_server=%s full=%s",
+        "level=%s console=%s gateway=%s channel=%s agent_server=%s full=%s harness=%s",
         payload.get("level"),
         payload.get("console_level"),
         payload.get("gateway"),
         payload.get("channel"),
         payload.get("agent_server"),
         payload.get("full"),
+        row.get("harness"),
     )
     return payload

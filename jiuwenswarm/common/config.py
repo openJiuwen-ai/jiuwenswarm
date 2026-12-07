@@ -22,6 +22,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, PlainScalarString
 import yaml
 import portalocker
 
+from jiuwenswarm.common.context_window import parse_positive_int
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.kv_cache_affinity_config import (
     APPLICATION_KV_CACHE_CONFIG_KEY,
@@ -32,6 +33,12 @@ from jiuwenswarm.common.kv_cache_affinity_config import (
     validate_affinity_invariant,
     prepare_model_affinity_update,
     set_affinity_enabled,
+)
+from jiuwenswarm.common.model_config_validation import (
+    MODEL_TIMEOUT_FIELDS,
+    invalid_model_execution_fields,
+    is_valid_model_vision_config,
+    parse_model_bool,
 )
 from jiuwenswarm.common.observability_config import migrate_legacy_observability_config
 from jiuwenswarm.common.security.base_crypto import get_crypto_provider
@@ -214,11 +221,27 @@ def _normalize_config(config: dict[str, Any] | None) -> None:
         return
     models = config.get("models", {})
     if isinstance(models, dict):
-        for entry in models.values():
-            if isinstance(entry, dict):
-                mcc = entry.get("model_client_config")
-                if isinstance(mcc, dict) and "custom_headers" in mcc:
+        for source, value in models.items():
+            entries = value if source in ("defaults", "agentos") and isinstance(value, list) else [value]
+            for entry in entries:
+                mcc = entry.get("model_client_config") if isinstance(entry, dict) else None
+                if not isinstance(mcc, dict):
+                    continue
+                if "custom_headers" in mcc:
                     mcc["custom_headers"] = _parse_custom_headers(mcc["custom_headers"])
+                if source not in ("default", "defaults", "agentos"):
+                    continue
+                if mcc.get("supports_vision") is not None:
+                    supports_vision = parse_model_bool(mcc["supports_vision"])
+                    if supports_vision is None:
+                        mcc.pop("supports_vision")
+                    else:
+                        mcc["supports_vision"] = supports_vision
+                mco = entry.get("model_config_obj")
+                if isinstance(mco, dict):
+                    max_tokens = parse_positive_int(mco.get("max_tokens"))
+                    if max_tokens is not None:
+                        mco["max_tokens"] = max_tokens
 
     react = config.get("react", {})
     if isinstance(react, dict):
@@ -1451,6 +1474,15 @@ def update_trajectory_diagnosis_in_config(enabled: bool) -> None:
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 
+def update_team_message_delivery_in_config(enabled: bool) -> None:
+    """Persist the opt-in team message delivery switch."""
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    if "experimental" not in data or data["experimental"] is None:
+        data["experimental"] = {}
+    data["experimental"]["team_message_delivery_enabled"] = bool(enabled)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+
+
 def update_team_organization_ui_in_config(enabled: bool) -> None:
     """Persist the experimental Organization UI switch without changing runtime capabilities."""
     data = load_yaml_round_trip(CONFIG_YAML_PATH)
@@ -1863,7 +1895,7 @@ def _normalize_rule_severity_action(rule: dict[str, Any]) -> None:
         rule["action"] = act
 
 
-def _parse_custom_headers(value: str | dict | None) -> dict[str, Any] | None:
+def _parse_custom_headers(value: Any) -> dict[str, Any] | None:
     """解析 custom_headers 配置，支持 JSON 字符串格式或已解析的字典。
 
     Args:
@@ -1876,7 +1908,7 @@ def _parse_custom_headers(value: str | dict | None) -> dict[str, Any] | None:
         return None
     if isinstance(value, dict):
         return value
-    if not value or value.strip() == "":
+    if not isinstance(value, str) or not value.strip():
         return None
     try:
         result = json.loads(value)
@@ -1992,6 +2024,12 @@ def _recover_model_fields(entry: dict[str, Any]) -> bool:
             entry[key] = {}
             recovered = recovered or value is not None
     client = entry.get("model_client_config")
+    request = entry.get("model_config_obj")
+    for section, key in invalid_model_execution_fields(
+        client if isinstance(client, dict) else {}, request if isinstance(request, dict) else {},
+    ):
+        entry[section].pop(key)
+        recovered = True
     if isinstance(client, dict):
         for key in ("model_name", "api_base", "api_key", "client_provider"):
             value = client.get(key)
@@ -2001,6 +2039,9 @@ def _recover_model_fields(entry: dict[str, Any]) -> bool:
         headers = client.get("custom_headers")
         if headers is not None and not isinstance(headers, (str, dict)):
             client["custom_headers"] = {}
+            recovered = True
+        if not is_valid_model_vision_config(client.get("supports_vision")):
+            client.pop("supports_vision")
             recovered = True
     detail = entry.get("model_detail")
     if isinstance(detail, dict):
@@ -2100,7 +2141,8 @@ def get_agentos_models(config: dict[str, Any] | None = None) -> list[dict[str, A
             # model_name 为空 = 该条未配置，跳过不入缓存
             continue
         agentos_entry = deepcopy(agentos_block)
-        _recover_model_fields(agentos_entry)
+        if _recover_model_fields(agentos_entry):
+            logger.warning("Ignoring invalid fields in AgentOS model entry; edit config.yaml to repair it")
         agentos_entry["is_default"] = False
         # _source 注入到 model_config_obj 内部，仅供前端 is_agentos 置灰只读展示
         # （不再参与 context_window 出口判断——所有条目一视同仁）。context_window
@@ -2224,7 +2266,7 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
     if isinstance(saved.get("model_client_config"), dict):
         return saved
     mcc: dict[str, Any] = {}
-    mco: dict[str, Any] = {}
+    mco: dict[str, Any] = dict(saved.get("model_config_obj") or {})
     if "model_name" in saved:
         mcc["model_name"] = str(saved.pop("model_name") or "")
     if "api_base" in saved:
@@ -2234,8 +2276,9 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
     provider = str(saved.pop("model_provider", saved.pop("client_provider", "")) or "")
     if provider:
         mcc["client_provider"] = provider
-    if "timeout" in saved:
-        mcc["timeout"] = saved.pop("timeout")
+    for key in MODEL_TIMEOUT_FIELDS:
+        if key in saved:
+            mcc[key] = saved.pop(key)
     if "verify_ssl" in saved:
         mcc["verify_ssl"] = bool(saved.pop("verify_ssl"))
     for key in ("endpoint_profile", "vendor_key", "plan"):
@@ -2248,6 +2291,8 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
     # An empty string means "unset" (same as models.replace_all); float("") raises.
     if temp is not None and not (isinstance(temp, str) and not temp.strip()):
         mco["temperature"] = float(temp)
+    if "max_tokens" in saved:
+        mco["max_tokens"] = saved.pop("max_tokens")
     rl = saved.pop("reasoning_level", None)
     if rl is not None and str(rl).strip():
         mco["reasoning_level"] = str(rl).strip()
@@ -2343,9 +2388,9 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
     saved = _normalize_model_entry(entry)
     clear_temperature = _clears_temperature(entry)
     clear_max_tokens = (
-        isinstance(entry.get("model_config_obj"), dict)
-        and "max_tokens" in entry["model_config_obj"]
-        and entry["model_config_obj"]["max_tokens"] is None
+        isinstance(saved.get("model_config_obj"), dict)
+        and "max_tokens" in saved["model_config_obj"]
+        and saved["model_config_obj"]["max_tokens"] is None
     )
     model_config = saved.get("model_config_obj")
     if isinstance(model_config, dict) and "reasoning_level" in model_config:
@@ -2516,11 +2561,20 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
     only; see raw_api_key_by_model_id). Covers defaults/default/agentos so
     an agentos reference does not fall back to its resolved plaintext.
     """
+    return {
+        model_id: fields["api_key"]
+        for model_id, fields in raw_model_credential_references_by_id().items()
+        if "api_key" in fields
+    }
+
+
+def raw_model_credential_references_by_id() -> dict[str, dict[str, Any]]:
+    """Collect stored exec references so model responses never return their resolved values."""
     raw = get_config_raw()
     models = raw.get("models") if isinstance(raw, dict) else None
     if not isinstance(models, dict):
         return {}
-    result: dict[str, str] = {}
+    result: dict[str, dict[str, Any]] = {}
     for section in ("defaults", "default", "agentos"):
         entries = models.get(section)
         if isinstance(entries, dict):
@@ -2537,9 +2591,22 @@ def raw_api_keys_by_model_id() -> dict[str, str]:
             if not isinstance(client, dict):
                 continue
             model_id = str(entry.get("model_id") or "").strip()
-            key = str(client.get("api_key") or "")
-            if model_id and key.startswith(EXEC_PREFIX):
-                result[model_id] = key
+            if not model_id:
+                continue
+            fields: dict[str, Any] = {}
+            key = client.get("api_key")
+            if isinstance(key, str) and key.startswith(EXEC_PREFIX):
+                fields["api_key"] = key
+            headers = client.get("custom_headers")
+            if isinstance(headers, dict):
+                references = {
+                    name: value for name, value in headers.items()
+                    if isinstance(value, str) and value.startswith(EXEC_PREFIX)
+                }
+                if references:
+                    fields["custom_headers"] = references
+            if fields:
+                result[model_id] = fields
     return result
 
 

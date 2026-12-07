@@ -908,22 +908,28 @@ class RunTeam(_GroupTool):
         self, key: str, task: str, execution: dict, manager, *, after: asyncio.Task | None = None,
     ) -> None:
         from jiuwenswarm.server.runtime.group_execution import GroupExecutions
-        from jiuwenswarm.server.runtime.group_service import read_group
+        from jiuwenswarm.server.runtime.group_service import group_lock, read_group
 
         store = GroupExecutions(self.context.session_id)
         execution_id = execution["execution_id"]
         child_session = execution["team_session_id"]
+        current_task = asyncio.current_task()
         try:
             query = task
-            if after is not None:
+            while after is not None:
                 # asyncio.wait, unlike gather, does not cancel the earlier run when this one is cancelled.
                 await asyncio.wait({after})
-                from jiuwenswarm.server.runtime.group_service import group_lock
-
                 # The lock _adjust holds: an update to a queued run is either saved before this
                 # read and sent with the task, or sees the run as started and is delivered live.
                 async with group_lock(f"group-adjust-{execution['private_team_key']}"):
-                    manager.register_stream_task(child_session, asyncio.current_task())
+                    # A cancelled queued predecessor ends before the run ahead of it releases the
+                    # session, so keep waiting for whichever run still owns the session.
+                    owner = manager.get_stream_task(child_session)
+                    if owner is not None and owner is not current_task and not owner.done():
+                        after = owner
+                        continue
+                    after = None
+                    manager.register_stream_task(child_session, current_task)
                     _waiting_runs.discard(execution_id)
                     current = store.get(execution_id)
                     pending = [item["instruction"] for item in current.get("adjustments", []) if not item["delivered"]]
@@ -951,7 +957,6 @@ class RunTeam(_GroupTool):
                         self.backend, self.backend.member_name, str(exc), f"execution-error-{execution_id}",
                     )
         finally:
-            current_task = asyncio.current_task()
             if manager.get_stream_task(child_session) is current_task:
                 manager.pop_stream_task(child_session)
             if _execution_workers.get(execution_id) is current_task:

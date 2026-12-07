@@ -619,6 +619,7 @@ def get_mcp(name: str) -> dict[str, Any] | None:
         "timeout_s": rec.get("timeout_s"),
         "dynamic_token_url": rec.get("dynamic_token_url"),
         "ssl_verify": rec.get("ssl_verify"),
+        "server_tls_verify": rec.get("server_tls_verify"),
     }
 
 
@@ -888,7 +889,7 @@ def connect_mcp(name: str, *, install_only: bool = False) -> dict[str, Any]:
 
         for key in (
             "url", "headers", "command", "args", "env",
-            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify",
+            "timeout_s", "server_id_scope", "dynamic_token_url", "ssl_verify", "server_tls_verify",
         ):
             if key in rec:
                 mcp_entry[key] = rec[key]
@@ -1602,6 +1603,9 @@ def register_custom_mcp(name: str, config: dict[str, Any]) -> dict[str, Any]:
             entry["timeout_s"] = None
     if "dynamic_token_url" in config:
         entry["dynamic_token_url"] = str(config.get("dynamic_token_url") or "").strip() or None
+    if "server_tls_verify" in config:
+        verify = config["server_tls_verify"]
+        entry["server_tls_verify"] = verify if isinstance(verify, bool) else None
     if "ssl_verify" in config:
         ssl_verify = config.get("ssl_verify")
         entry["ssl_verify"] = bool(ssl_verify) if isinstance(ssl_verify, bool) else None

@@ -2,6 +2,28 @@
 
 A resident Worker keeps Runtime loaded across Front restarts for desktop and ordinary services. The application or service owner controls final shutdown. HarmonyOS defaults to `front_loopback`: its Worker exits when the Front disconnects and does not use resident endpoint election or reattachment. Both modes verify actual process exit at final shutdown.
 
+## IPC control traffic during business stalls
+
+Front and Worker schedule IPC heartbeats, receive credits, and delivery acknowledgements on an independent I/O loop. When both peers support receive credits, a full business handoff makes the sender wait for capacity; it does not stop the reader or its heartbeat responder. The handoff retains its 256-message / 64-MiB bounds and preserves message order. Receipt credits do not replace confirmation that a reply reached the Gateway.
+
+Before encoding, each connection limits ordinary pending sends to 256 producers and 64 MiB. Front also bounds admitted request count and payload weight. Overload returns `RUNTIME_QUEUE_FULL`; a request known to be unwritten does not restart the Worker or resubmit execution. These limits do not bound all process memory.
+
+The default receive window reserves eight messages and 1 MiB for cancellation/shutdown, leaving 248 messages and 63 MiB for ordinary sends. Front and transport send admission separately reserve eight producers and 1 MiB for cancellation, and the Worker retains bounded cancellation dispatch/record slots. Requests keep arrival order so cancellation cannot overtake an unregistered original request. Actual cancellation still runs on the Worker business loop and cannot execute immediately while that loop is blocked.
+
+A capacity wait closes its current IPC connection after 180 seconds without consumer progress or after a single send reaches its 600-second capacity-wait budget. Positive credits prove consumption; heartbeats and zero-credit grants cannot extend the wait. Timing and retirement remain on the independent I/O loop. Resident Workers retain accepted replayable output for reconnection; HarmonyOS Front-attached mode keeps its existing exit-on-disconnect behavior. Gateway forwarding still fails on queue overflow and retains its 10-second forwarding timeout.
+
+Windows named pipes, ordinary POSIX Unix sockets, and HarmonyOS loopback share this isolation. Loopback starts its persistent reader after the one-use authentication exchange. Process identity checks, Worker log routing, and each platform's reconnect or exit behavior retain their existing rules. Older peers without the optional capability retain their bounded receive-overload behavior.
+
+The transport timeout remains 30 seconds, and a continuously stalled Worker business loop can still be recovered after 180 seconds. Independent Python threads cannot answer when the whole process cannot schedule them or the transport is unavailable.
+
+Once a Worker reports its business-loop beat, buffered output and I/O-generated pings cannot erase stall context or prove business recovery. Older Workers without beat fields retain legacy liveness behavior. Failure, timeout, or cancellation after a native write begins closes that connection and renegotiates capacity, avoiding a duplicate credit refund when delivery is uncertain. Cancelling a capacity or write-lock wait before writing preserves the healthy connection.
+
+An accepted stream that finishes while disconnected remains recoverable in the same resident Worker until the Front consumes its completion and receives reclamation confirmation. Lost confirmations are retried after reconnecting; ordinary queries cannot reclaim the record early. Recovery keeps the original dispatch_id without repeating Runtime, model, or tool execution. Unknown requests, replaced Worker instances, and expired replay windows still fail explicitly.
+
+After the Front ends a request because its forwarding queue is full, forwarding times out, or sending fails, completion receipts use a separate coalesced sender. This sender bypasses the Gateway forwarding queue and retries missing confirmations over a healthy IPC connection, so completed records cannot permanently exhaust Worker admission capacity. Successful requests still wait for preceding output before acknowledging completion, and a later completion cannot change a failed result to success.
+
+The bounded completion-reply queue, sender, and native-write deadline also belong to the independent I/O loop. Waiting for business capacity or a shared business write lock does not count as a native-write timeout, and these replies do not prove business-loop recovery. Normal shutdown still drains replies within its existing budget.
+
 ## Startup and configuration readiness
 
 Front prepares control-plane configuration reads first. The Web application dismisses its loading-config notification after `config.get` succeeds for the current connection and the configuration is applied. Model discovery and execution resources can continue preparing; configuration readiness does not imply Agent execution readiness. Reconnection refreshes the configuration, and a failed read exposes an error and retry action.
@@ -29,7 +51,7 @@ When a HarmonyOS sandbox denies access to global `/proc/stat`, the Worker and Su
 
 Successful shutdown requires a successful acknowledgement and observed PID exit. Forced termination, missing acknowledgements, and negative acknowledgements report failure. Install helpers also require this update attempt's successful shutdown receipt before replacing backend files. Legacy peers without acknowledgement support use verified process exit as their compatibility condition.
 
-Replacing a resident Worker after a fingerprint mismatch requires validated process ownership, observed exit, and release of the IPC lifetime lease. Once these are confirmed, forced termination or a missing or unsuccessful acknowledgement produces a persistence warning and the Supervisor starts a new Worker. Unconfirmed ownership, exit, or lease release still blocks replacement. Final application shutdown and shutdown before an upgrade continue to require complete success, including validation of the shutdown result and installer receipt.
+Replacing a resident Worker after a fingerprint mismatch requires validated process ownership, observed exit, and release of the IPC lifetime lease. Once these are confirmed, forced termination or a missing or unsuccessful acknowledgement produces a persistence warning and the Supervisor starts a new Worker. Unconfirmed ownership, exit, or lease release still blocks replacement; a held-lease error still names the shutdown failure, such as forced termination or a missing or unsuccessful acknowledgement. Final application shutdown and shutdown before an upgrade continue to require complete success, including validation of the shutdown result and installer receipt.
 
 On macOS, both native desktop builds and wheel installations may observe clock drift when retiring an older Worker that reports only a wall-clock creation time. Shutdown may proceed over the existing Unix socket if the kernel reports the same peer PID and the usual deployment, user, executable, and socket checks pass.
 

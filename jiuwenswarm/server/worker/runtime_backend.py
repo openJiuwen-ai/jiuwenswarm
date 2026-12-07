@@ -17,6 +17,17 @@ from concurrent.futures import ThreadPoolExecutor
 logger = logging.getLogger(__name__)
 
 
+def _harness_root_level() -> str | None:
+    """冷加载记下合法 harness 时返回根级别。空列或无此列时返回 None，调用方再认 YAML。"""
+    try:
+        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
+            explicit_harness_log_level,
+        )
+    except Exception:  # noqa: BLE001 - 日志装配失败不能阻断 worker
+        return None
+    return explicit_harness_log_level()
+
+
 def _log_preparation_stage(stage: str, began: float) -> None:
     logger.info("[Worker] preparation stage=%s duration_ms=%.3f", stage,
                 (time.monotonic() - began) * 1000)
@@ -39,12 +50,17 @@ def _configure_openjiuwen_logging() -> None:
     apply_free_search_runtime_defaults()
 
     _logging_yaml = get_root_dir() / "config" / "logging.yaml"
-    if _logging_yaml.exists():
+    # 企业版冷加载记下合法 harness 时，根级别以该值为准，不读 logging.yaml。
+    # 空列、无此列（单机版、旧表、冷加载失败）时才认 YAML，否则默认 INFO。
+    _core_level = _harness_root_level()
+    _explicit_harness = _core_level is not None
+    if _core_level is None and _logging_yaml.exists():
         from openjiuwen.core.common.logging.log_config import configure_log
 
         configure_log(str(_logging_yaml))
         return
-
+    if _core_level is None:
+        _core_level = "INFO"
     try:
         from openjiuwen.core.common.logging.log_config import configure_log_config
 
@@ -52,7 +68,7 @@ def _configure_openjiuwen_logging() -> None:
         _oj_log_dir = f"{_oj_home}/.jiuwenswarm/logs/"
         configure_log_config({
             "backend": "default",
-            "level": "INFO",
+            "level": _core_level,
             "log_path": _oj_log_dir,
             "log_file": "run/jiuwen.log",
             "output": ["console", "file"],
@@ -67,8 +83,11 @@ def _configure_openjiuwen_logging() -> None:
             _log_cfg_exc,
         )
 
-    for _lg in LogManager.get_all_loggers().values():
-        _lg.set_level(logging.CRITICAL)
+    # 单机版和无 YAML 的默认装配把框架 logger 压到 CRITICAL。
+    # 企业版已写下合法 harness 时根级别就是该值，不再压低。
+    if not _explicit_harness:
+        for _lg in LogManager.get_all_loggers().values():
+            _lg.set_level(logging.CRITICAL)
 
     from jiuwenswarm.common.utils import get_logs_dir
 
@@ -98,7 +117,8 @@ def _configure_openjiuwen_logging() -> None:
     _sec_logger.propagate = False
 
     _common_logger = logging.getLogger("common")
-    _common_logger.setLevel(logging.INFO)
+    # 无合法 harness 时上面的循环会把 common 压到 CRITICAL，这里拉回根级别。
+    _common_logger.setLevel(getattr(logging, _core_level, logging.INFO))
 
     class _PermissionEngineFilter(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
