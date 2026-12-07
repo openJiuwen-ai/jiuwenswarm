@@ -1540,3 +1540,25 @@ def test_gateway_logger_propagates_into_jiuwenswarm_handlers(tmp_path, monkeypat
     assert "agent_gateway.app_gateway" in captured
     assert "agent_gateway.channel_manager.web.app_web_handlers" in captured
     del root
+
+
+def test_copy_gateway_owned_config_carries_over_disabled_modes(tmp_path):
+    """Gateway-owned keys round-trip to the rebuilt gateway config, including
+    the builtin-mode intent written by config.set when an agent was disabled
+    (#6753): dropping it makes the next re-enable fall back to the local CLI."""
+    from jiuwenswarm.common.utils import _copy_gateway_owned_config
+
+    legacy = {
+        "modes": {"team": {"jiuwen_team": {
+            "external_cli_agents": [{"cli_agent": "codex", "cli_path": "/local/codex"}],
+            "external_cli_path_histories": {"codex": ["/local/codex"]},
+            "external_cli_disabled_modes": {"codex": True},
+        }}},
+    }
+    generated = {"modes": {"team": {"jiuwen_team": {"team_name": "jiuwen_team"}}}}
+
+    _copy_gateway_owned_config(generated, legacy)
+
+    team = generated["modes"]["team"]["jiuwen_team"]
+    assert team["external_cli_path_histories"]["codex"] == ["/local/codex"]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
