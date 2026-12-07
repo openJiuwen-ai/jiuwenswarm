@@ -222,14 +222,14 @@ export function canUploadLocalSkill(
 
 /**
  * 是否展示技能详情「发布」入口。
- * - 与编辑/卸载一致：预置和内置不提供发布。
- * - 企业版：通过「上传 Skill」安装的技能不展示发布入口。
+ * - 企业版与 Agent、连接器详情一致：不展示 Hub 发布。
+ * - 单机版：预置和内置不提供发布，用户技能可发布。
  */
 export function shouldShowSkillPublish(
   skill: Pick<SkillItem, 'source_type' | 'source' | 'origin'>,
   enterpriseEdition: boolean,
 ): boolean {
-  if (enterpriseEdition && isUploadedSkill(skill)) return false;
+  if (enterpriseEdition) return false;
   return !isAdminManagedSkill(skill, enterpriseEdition);
 }
 
