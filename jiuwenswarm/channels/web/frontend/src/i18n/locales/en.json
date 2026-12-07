@@ -1334,6 +1334,7 @@
       "rea": "Reverse engineering",
       "trajectoryUi": "Trajectory diagnosis",
       "kvCacheAffinity": "Compute affinity",
+      "teamMessageDelivery": "Team message interaction",
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "Scheduled dispatch",
       "skillPack": "Skill Packs",
@@ -1667,6 +1668,10 @@
       "trajectory_ui_diagnosis_enabled": {
         "title": "Enable trajectory diagnosis",
         "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
+      },
+      "team_message_delivery_enabled": {
+        "title": "Enable team message delivery modes",
+        "description": "Enable private steer / follow_up / abort, Jev routing for broadcasts and group mentions, and pending-message context merging on steer. Off by default; when off, use the original interaction rules. Applies to new team sessions."
       },
       "team_organization_ui_enabled": {
         "title": "Enable Swarm Organization UI",
@@ -2217,6 +2222,18 @@
       }
     },
     "memberTasksTitle": "Tasks executed by {{member}}",
+    "memberChat": {
+      "title": "Conversation with {{member}}",
+      "chatMode": "Chat",
+      "listMode": "Tasks",
+      "switchToChat": "Switch to conversation view",
+      "switchToList": "Switch back to task view",
+      "placeholder": "Message {{member}}…",
+      "hint": "Sent to {{member}} directly as you, same as @{{member}} in the team",
+      "send": "Send",
+      "empty": "No conversation with {{member}} yet",
+      "unreachable": "{{member}} has left the team and cannot receive messages"
+    },
     "memberTasks": "Their tasks",
     "noProcessData": "No execution process data for this member",
     "collapseView": "Collapse view",
@@ -6562,6 +6579,9 @@
       "title": "Sign in with HUAWEI ID",
       "subtitle": "Sign in to use the models your account provides — no API key needed.",
       "accountTitle": "HUAWEI ID",
+      "openidLabel": "OpenID",
+      "openidCopy": "Copy",
+      "openidCopied": "Copied",
       "reasonModel": "This model requires signing in with a HUAWEI ID.",
       "reasonExpired": "Your session has expired. Please sign in again.",
       "login": "Sign in",
@@ -6968,6 +6988,22 @@
     "toggleLabel": "Pre-built Team",
     "toggleHint": "When on, the system builds a general-purpose team as the session starts; the leader creates members per task without a build_team step",
     "readonlyHint": "The team has started; the bootstrap mode can no longer be changed"
+  },
+  "teamLeaderHarness": {
+    "label": "Leader Engine",
+    "toggleHint": "Choose the harness the team leader runs on for this conversation: Jiuwen is native; Claude / Codex must be enabled under Settings → Agents → Third-party agents first. Fixed once the first message builds the team",
+    "readonlyHint": "The team has started; the leader engine can no longer be changed. Start a new conversation to switch",
+    "unavailableHint": "Not enabled under Settings → Agents → Third-party agents",
+    "options": {
+      "jiuwen": "Jiuwen",
+      "claude": "Claude",
+      "codex": "Codex"
+    }
+  },
+  "teamHitt": {
+    "toggleLabel": "Human Members",
+    "toggleHint": "When on, the leader can bring human members into the team; when off, the team has AI members only",
+    "readonlyHint": "The team has started; the human members switch can no longer be changed"
   },
   "swarmflow": {
     "statusPlanned": "Planned",

@@ -32,6 +32,20 @@
 
 AgentServer 将 Gateway 注入的顶层 `traceparent` 映射到请求 metadata，经 Worker IPC 透传；顶层真值优先于 channel_context 中的同名值，顶层缺失时保留 channel_context 中的同名值（兼容只写 channel_context 的入口）。Worker 仅在请求执行任务内绑定有效的 W3C 父上下文，并在正常结束、异常和取消时恢复原上下文。缺失或无效输入保留 SDK 原有上下文行为；采集开关与 exporter 配置沿用原有优先级。
 
+### 会话选模模式
+
+`session.create` 和 `session.selection.set` 接受可选的 `params.model_mode`，
+取值为 `auto` 或 `manual`；显式提供模式时，必须同时提供具体的
+`model_selection`（`type: model`）。模式只是客户端选模策略的记录，AgentServer 不据此随机选模。
+
+创建时一次写入模式和模型；选择更新时在同一原子写入中保存二者。
+`session.get_metadata`、`session.list` 返回已保存的模式，
+`session.selection.set` 在请求携带模式时也返回该模式。省略模式的旧请求和普通
+`chat.send` 只更新模型选择，保留已有模式。未传模式的旧请求仍可选择模型组。
+Web 或 AG-UI 使用 `create_token` 重试并复用已有会话时，沿用已保存的模式和模型。
+需要变更时使用 `session.selection.set`。历史会话缺少模式时，客户端可使用本地会话模式缓存。
+非法模式返回 `BAD_REQUEST`。
+
 ---
 
 ## 2. 易混点：`method` 的两种含义（必读）

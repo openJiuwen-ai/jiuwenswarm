@@ -280,6 +280,8 @@ def build_mcp_server_config(
         timeout_s = entry.get("timeout_s")
         if isinstance(timeout_s, (int, float)) and int(timeout_s) > 0:
             params["timeout_s"] = int(timeout_s)
+        if entry.get("server_tls_verify") is False:
+            params["server_tls_verify"] = False
         # 条目级 ssl_verify 与 dynamic_token_url 绑定生效：仅动态 token 网关
         # 显式配置 false 时，取动态 token 的请求跳过证书校验。绑定在唯一落点
         # 收敛——注册时随 mark 登记（见 interface_deep._register_mcp_server），
@@ -534,7 +536,8 @@ async def preflight_mcp_server_reachable(
         return False, "invalid url: empty"
 
     # Per-server timeout_s wins; else 10s default.
-    raw_timeout = (getattr(cfg, "params", None) or {}).get("timeout_s")
+    params = getattr(cfg, "params", None) or {}
+    raw_timeout = params.get("timeout_s")
     if isinstance(raw_timeout, (int, float)) and int(raw_timeout) > 0:
         read_t = float(int(raw_timeout))
     elif timeout is not None and timeout > 0:
@@ -543,15 +546,10 @@ async def preflight_mcp_server_reachable(
         read_t = 10.0
     # Short connect (unreachable host fails fast); read catches no-response.
     http_timeout = httpx.Timeout(connect=min(read_t, 5.0), read=read_t, write=5.0, pool=5.0)
-    # 条目级 ssl_verify（params 携带，仅动态 token 网关生效）：显式 false 时
-    # 取 token 的请求跳过证书校验；MCP 服务本身的探活仍按默认校验。
-    ssl_verify = (
-        (getattr(cfg, "params", None) or {}).get(SSL_VERIFY_ENTRY_KEY) is not False
-    )
+    ssl_verify = params.get(SSL_VERIFY_ENTRY_KEY) is not False
 
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     # Caller headers live in params.headers and/or auth_headers. 
-    params = getattr(cfg, "params", None) or {}
     cfg_headers = params.get("headers") if isinstance(params, dict) else None
     if isinstance(cfg_headers, dict):
         headers.update({str(k): str(v) for k, v in cfg_headers.items()})
@@ -643,7 +641,9 @@ async def preflight_mcp_server_reachable(
                 headers[TOKEN_HEADER_NAME] = TOKEN_HEADER_PREFIX + token
 
     try:
-        async with httpx.AsyncClient(timeout=http_timeout, follow_redirects=False) as http:
+        async with httpx.AsyncClient(
+            timeout=http_timeout, follow_redirects=False, verify=params.get("server_tls_verify") is not False,
+        ) as http:
             if transport == "sse":
                 # Legacy SSE MCP servers handshake with GET-only (e.g.
                 # mcp-pan.baidu.com/sse answers 405 to a POSTed initialize).

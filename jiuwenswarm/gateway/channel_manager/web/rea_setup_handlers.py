@@ -33,6 +33,9 @@ from jiuwenswarm.common.rea_setup import (
 
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOB_TASKS: set[asyncio.Task[Any]] = set()
+# Job ids whose runner task has been created. A reused job stays "queued" until
+# its runner first runs, so the status alone cannot tell whether to start one.
+_JOB_RUNNER_IDS: set[str] = set()
 _JOB_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _JOB_LOCK = threading.Lock()
 
@@ -1006,10 +1009,18 @@ def register_rea_setup_handlers(channel: Any, services: Any = None) -> None:
         plan: list[dict[str, Any]] | None = None,
     ) -> None:
         payload = _create_job(kind=kind, steps=steps, plan=plan)
-        if payload["status"] == "queued":
-            task = asyncio.create_task(runner(payload["job_id"]))
+        job_id = payload["job_id"]
+        # Check and claim without an await in between so that concurrent
+        # requests reusing the same queued job never start a second runner.
+        # Keep this block await-free and on the event loop; the concurrency
+        # tests in tests/unit_tests/gateway/test_rea_setup_handlers_job_dedupe.py
+        # fail if either is broken.
+        if payload["status"] == "queued" and job_id not in _JOB_RUNNER_IDS:
+            _JOB_RUNNER_IDS.add(job_id)
+            task = asyncio.create_task(runner(job_id))
             _JOB_TASKS.add(task)
             task.add_done_callback(_JOB_TASKS.discard)
+            task.add_done_callback(lambda _task: _JOB_RUNNER_IDS.discard(job_id))
         await channel.send_response(ws, req_id, ok=True, payload=payload)
 
     async def _rea_base_install(ws, req_id, params, session_id, user_id=None):

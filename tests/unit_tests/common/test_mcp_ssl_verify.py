@@ -77,6 +77,23 @@ def test_build_config_binds_ssl_verify_to_dynamic_token_url():
         assert cfg is not None and SSL_VERIFY_ENTRY_KEY not in cfg.params
 
 
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+def test_transport_tls_is_independent_from_token_tls(transport):
+    entry = {"name": "gateway", "transport": transport, "url": "https://gateway.example/mcp"}
+
+    def build(**options):
+        return build_mcp_server_config({**entry, **options}, server_id_scope="test")
+
+    default = build()
+    for value in (True, "false", 0, None):
+        assert build(server_tls_verify=value).server_id == default.server_id
+    insecure = build(server_tls_verify=False)
+    assert insecure.params == {"server_tls_verify": False}
+    assert insecure.server_id != default.server_id
+    token_only = build(dynamic_token_url="https://auth.example/token", ssl_verify=False)
+    assert token_only.params == {"ssl_verify": False}
+
+
 def test_registry_carries_ssl_verify():
     """mark 登记 ssl_verify，strategy 按 server_id 现读（未标记默认校验）。"""
     assert mark_dynamic_token_server(

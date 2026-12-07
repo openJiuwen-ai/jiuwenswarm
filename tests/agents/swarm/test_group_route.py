@@ -207,6 +207,44 @@ async def test_owner_plain_answer_after_route_decision_is_not_posted(env, monkey
 
 
 @pytest.mark.asyncio
+async def test_owner_plain_answer_to_next_consumed_message_is_posted(env, monkeypatch, tmp_path):
+    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, UserMessageInputs
+    from tests.agents.swarm.test_group_turn import mailbox_backend, inbound, row
+
+    group, backend, context = env
+    source, _ = await mailbox_backend(tmp_path, monkeypatch, [row('a', ['business', 'insight']),
+                                                              row('b', ['business', 'insight'])])
+    backend.db = source.db
+    backend.message_manager.get_broadcast_read_at = source.db.message.get_broadcast_read_at
+    backend.group_conversation = source.group_conversation
+    backend.group_chat_spec = source.group_chat_spec
+    posted = SimpleNamespace(model_dump=lambda mode="json": {"message": {"message_id": "public-reply"}})
+    backend.append_group_message = AsyncMock(return_value=posted)
+    await record('client-a', 'hello')
+    await record('client-b', '现在几点了？')
+    monkeypatch.setattr(policy, 'read_group', lambda _: group.state)
+    monkeypatch.setattr(policy, 'get_team_backend', lambda _: backend)
+    rail = policy.GroupTaskPolicyRail(context)
+    ctx = AgentCallbackContext(agent=None, inputs=UserMessageInputs(parts=[inbound('a')]))
+    await rail.on_user_message(ctx)
+    assert ctx.extra[group_turn.TURN_KEY].client_message_id == 'client-a'
+    # The Owner decides the first message explicitly.
+    await route.ordinary_reply(SimpleNamespace(backend=backend, context=context),
+                               {"organization_reply": "final_chat", "content": "Hello"}, 'client-a',
+                               AsyncMock(return_value=ToolOutput(success=True, data={})))
+    ctx.inputs = SimpleNamespace(tool_name='group_send_message', tool_result=ToolOutput(success=True, data={}))
+    await rail.after_tool_call(ctx)
+    # The next multi-team message is consumed in the same invocation and answered in plain text.
+    ctx.inputs = UserMessageInputs(parts=[inbound('b')], source='steering')
+    await rail.on_user_message(ctx)
+    assert ctx.extra[group_turn.TURN_KEY].client_message_id == 'client-b'
+    ctx.inputs = SimpleNamespace(response=SimpleNamespace(content="现在是下午三点。", tool_calls=None))
+    await rail.after_model_call(ctx)
+    backend.append_group_message.assert_awaited_once()
+    assert route.candidate(SESSION, 'client-b')['status'] == 'completed'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["empty", "nonowner", "direct", "clarification"])
 async def test_plain_answer_outside_pending_owner_route_is_not_posted(env, monkeypatch, case):
     _, backend, context = env

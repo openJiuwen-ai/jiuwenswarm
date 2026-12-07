@@ -141,43 +141,6 @@ async def _wait_exit(process: psutil.Process, created: ProcessIdentity, deadline
         await asyncio.sleep(min(.025, max(.001, deadline - time.monotonic())))
 
 
-async def _reap_exited_worker(process: psutil.Process) -> None:
-    """Reap our own child so a zombie does not keep the lifetime lease charged to its PID."""
-    try:
-        await asyncio.to_thread(process.wait, 0)
-    except (psutil.Error, OSError):
-        return
-
-
-async def _lifetime_lease_released(
-    socket_path: str,
-    process: psutil.Process,
-    created: ProcessIdentity,
-    *,
-    deadline: float,
-) -> bool:
-    """Return whether `.owner.lock` can be taken after the Worker is gone.
-
-    A single non-blocking probe races the kernel's lock release. When the
-    process is already dead, reap it if it is our child and keep probing until
-    the deadline. A still-running holder fails immediately.
-    """
-    if not _alive(process, created):
-        await _reap_exited_worker(process)
-        deadline = max(deadline, time.monotonic() + 1.0)
-    while True:
-        lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
-        try:
-            lease.acquire()
-        except Timeout:
-            if _alive(process, created) or time.monotonic() >= deadline:
-                return False
-            await asyncio.sleep(min(0.05, max(0.001, deadline - time.monotonic())))
-            continue
-        lease.release()
-        return True
-
-
 # Windows process access rights.
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -432,16 +395,25 @@ async def retire_worker(connection, hello: dict, socket_path: str, *, deadline: 
             incomplete = "Worker exited without a shutdown acknowledgement"
     # The Worker releases this lifetime lease before exit. Hold the startup
     # lock in the caller until the replacement has also passed HELLO validation.
-    released = await _lifetime_lease_released(socket_path, process, created, deadline=deadline)
-    if not released:
-        if incomplete is not None and not _alive(process, created):
-            # The process is already dead. A parent outside this process may
-            # still be reaping it, so the lock can outlive the shutdown budget.
-            # Keep the forced-exit result visible. Replacement still stops
-            # because this is not WorkerShutdownIncomplete.
-            detail = f"{incomplete}; Worker IPC lifetime lease is still held"
-            raise RuntimeError(detail)
-        raise RuntimeError("Worker IPC lifetime lease is still held")
+    # A killed multi-threaded Worker can look exited (zombie leader) before its
+    # last thread closes the lease fd, so poll until the same deadline.
+    lease = FileLock(socket_path + ".owner.lock", timeout=0, thread_local=False)
+    while True:
+        try:
+            lease.acquire()
+            lease.release()
+            break
+        except Timeout as exc:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(min(.01, remaining))
+                continue
+            # Keep the generic RuntimeError so callers still refuse replacement, but
+            # retain the shutdown failure (for example a forced exit) for operators.
+            reason = "Worker IPC lifetime lease is still held"
+            if incomplete is not None:
+                reason = f"{reason}; {incomplete}"
+            raise RuntimeError(reason) from exc
     if incomplete is not None:
         raise WorkerShutdownIncomplete(incomplete) from error
     return outcome or {"kind": "shutdown.done", "ok": True, "legacy": True}

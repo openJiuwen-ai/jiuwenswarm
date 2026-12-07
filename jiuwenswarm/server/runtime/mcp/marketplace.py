@@ -384,6 +384,7 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
         "url": str(entry.get("url") or "").strip() or None,
         "headers": _mask_header_values(entry.get("headers")),
         "timeout_s": entry.get("timeout_s"),
+        "server_tls_verify": entry.get("server_tls_verify"),
         "tools": [],
         "skills": [],
         "bundled_skills": [],
