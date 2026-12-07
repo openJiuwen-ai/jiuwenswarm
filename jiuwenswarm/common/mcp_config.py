@@ -238,7 +238,9 @@ def build_mcp_server_config(
         from jiuwenswarm.common.mcp_remote_oauth import supports_oauth
         from jiuwenswarm.common.mcp_remote_oauth_transport import OAuthStreamableHttpClient
         if entry["oauth_provider"] != "qcc" or not supports_oauth(name, entry):
-            raise ValueError("Invalid remote MCP OAuth profile")
+            # A stale grant must neither break unrelated servers nor be sent
+            # to a replacement endpoint through a static transport.
+            return None
         config.auth_headers = {}
         config.params["oauth_provider"] = "qcc"
         config.client_type = OAuthStreamableHttpClient.__client_name__[0]

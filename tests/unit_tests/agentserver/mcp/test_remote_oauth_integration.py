@@ -291,3 +291,33 @@ def test_oauth_uses_existing_credential_store_without_migration(setup):
     assert store.get_token(NAME + "-oauth", oauth.GRANT_KEY) is not None
     restored = oauth.RemoteOAuthManager(workspace)
     assert restored.grant(NAME) == manager.grant(NAME)
+
+
+@pytest.mark.parametrize("changed", [
+    {"url": "https://example.com/replaced"},
+    {"transport": "sse"},
+    {"oauth_provider": "unknown"},
+])
+def test_stale_oauth_profile_does_not_break_other_servers(monkeypatch, changed):
+    from jiuwenswarm.common import mcp_config
+
+    stale = {
+        "name": NAME, "url": oauth.QCC_RESOURCE,
+        "transport": "streamable-http", "oauth_provider": "qcc",
+    }
+    stale.update(changed)
+    original = dict(stale)
+    static = {
+        "name": "other", "url": "https://example.com/mcp",
+        "transport": "streamable-http",
+        "headers": {"Authorization": "static"},
+    }
+    monkeypatch.setattr(
+        mcp_config, "extract_enabled_mcp_server_entries",
+        lambda config: [stale, static],
+    )
+    assert mcp_config.build_mcp_server_config(stale) is None
+    configs = mcp_config.build_enabled_mcp_server_configs({})
+    assert len(configs) == 1
+    assert configs[0].auth_headers == {"Authorization": "static"}
+    assert stale == original

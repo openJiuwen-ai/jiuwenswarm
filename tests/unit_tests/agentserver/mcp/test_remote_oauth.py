@@ -138,6 +138,7 @@ def test_pkce_loopback_and_encrypted_restart(flow, tmp_path):
     assert query["resource"] == [oauth.QCC_RESOURCE]
     assert provider.exchange["redirect_uri"] == query["redirect_uri"]
     assert provider.registration["client_name"] == "WorkSwarm"
+    assert provider.registration["application_type"] == "native"
     assert provider.registration["token_endpoint_auth_method"] == "none"
     assert "client_secret" not in provider.registration
     assert "access-0" not in json.dumps(response)

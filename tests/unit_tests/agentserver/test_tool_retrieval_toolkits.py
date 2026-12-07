@@ -806,3 +806,38 @@ def test_installed_mcp_descriptions_reads_manifests(tmp_path, monkeypatch) -> No
         "zh": "接入高德地图各类位置服务。",
         "en": "AMap location services.",
     }
+
+
+def test_qcc_large_catalog_discloses_only_selected_schema() -> None:
+    """A single connector can index a large catalog without listing schemas."""
+    tools = [
+        ToolInfo(
+            name=f"mcp_qcc-company_fixture_{index}",
+            description=f"Catalog fixture {index}",
+            parameters={"type": "object", "properties": {
+                f"private_schema_{index}": {"type": "string"},
+            }},
+        )
+        for index in range(186)
+    ]
+    tools[-1] = ToolInfo(
+        name="mcp_qcc-company_get_historical_patent",
+        description="历史专利 historical patent",
+        parameters={"type": "object", "properties": {
+            "searchKey": {"type": "string"},
+        }},
+    )
+    toolkit = _build_toolkit(tools, lambda: {"qcc-company": "企查查"})
+    listing = asyncio.run(toolkit.tool_search(
+        operation="list", category="mcp_qcc-company",
+    ))
+    assert "get_historical_patent" in listing
+    assert "private_schema_" not in listing
+    schema = asyncio.run(toolkit.tool_search(
+        operation="get_schema", tool="mcp_qcc-company_get_historical_patent",
+    ))
+    assert "searchKey" in schema
+    assert "private_schema_" not in schema
+    # A different local session must not inherit this catalog.
+    other = _build_toolkit([])
+    assert not other.deferred_tool_names

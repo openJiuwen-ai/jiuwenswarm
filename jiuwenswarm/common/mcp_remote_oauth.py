@@ -344,6 +344,7 @@ class RemoteOAuthManager:
                             meta["registration_endpoint"],
                             json={
                                 "client_name": "WorkSwarm",
+                                "application_type": "native",
                                 "redirect_uris": [redirect_uri],
                                 "grant_types": ["authorization_code", "refresh_token"],
                                 "response_types": ["code"],
