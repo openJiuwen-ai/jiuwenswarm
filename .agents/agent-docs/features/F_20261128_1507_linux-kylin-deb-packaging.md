@@ -171,9 +171,11 @@ gateway 引用并强制入 spec**（带退化守卫），以后上游新增 hand
   入口 = 两者之和），两类模块的归属守护测试各自独立断言。
 - **静态检查 G.VAR.03（严重，`jiuwenswarm_exe_entry.py:612`）**：`_run_inline_code`
   函数级 `import traceback` 遮蔽模块级导入 → 删除内层 import，直接用模块级。
-- **静态检查 G.LOG.02（一般，`jiuwenswarm_exe_entry.py:827`）**：兜底留痕用 `print` →
-  改 `sys.stderr.write` + `flush`。不改用 logging：冻结入口早于日志装配，且留痕必须
-  直写 stderr 供父进程 PIPE 捕获；消息串契约不变（契约测试仍钉
+- **静态检查 G.LOG.02（一般，`jiuwenswarm_exe_entry.py:827`）**：兜底留痕用 `print`。
+  首版改 `sys.stderr.write` 复扫仍被标记（该规则对 stderr 直写一视同仁），最终改
+  `logging.getLogger(__name__).error(...)`：冻结入口早于日志装配，error 级别经
+  `logging.lastResort` handler 落 stderr 且为**纯消息文本**（实测与原 print 输出
+  字节一致），父进程 PIPE 捕获不受影响；消息串契约不变（契约测试仍钉
   "unhandled frozen re-invocation"）。
 
 本地验证：`node --check` main.cjs、`bash -n` 两脚本、postrm 生成体 `sh -n`、
