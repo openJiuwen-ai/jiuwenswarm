@@ -97,6 +97,16 @@ deb_version=$(printf '%s' "$BUILD_VERSION" | sed -E 's/\.(alpha|beta|rc)([0-9]+)
 if [[ -n ${DEB_REVISION:-} ]]; then
     deb_version+="-$DEB_REVISION"
 fi
+# Libraries Electron links directly, plus the ones it loads at run time
+# (libnotify, libsecret, libXtst) and xdg-utils for opening links and files:
+# dpkg can only refuse an incomplete system for what is declared here.
+depends=(
+    'libc6 (>= 2.28)' libstdc++6 libgtk-3-0 libnss3 libnspr4 libgbm1 libasound2 libxss1
+    libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2
+    libxkbcommon0 libdrm2 libdbus-1-3 libcups2 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0
+    libpango-1.0-0 libcairo2 libglib2.0-0 libxtst6 libnotify4 libsecret-1-0 libuuid1 xdg-utils
+)
+depends_field=$(printf '%s, ' "${depends[@]}")
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: $BUILD_PACKAGE_NAME
 Version: $deb_version
@@ -105,7 +115,7 @@ Maintainer: JiuwenSwarm developers
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk --exclude=DEBIAN "$stage" | cut -f1)
-Depends: libc6 (>= 2.28), libstdc++6, libgtk-3-0, libnss3, libnspr4, libgbm1, libasound2, libxss1, libx11-6, libx11-xcb1, libxcb1, libxcomposite1, libxdamage1, libxext6, libxfixes3, libxrandr2, libxkbcommon0, libdrm2, libdbus-1-3, libcups2, libatk1.0-0, libatk-bridge2.0-0, libatspi2.0-0, libpango-1.0-0, libcairo2, libglib2.0-0
+Depends: ${depends_field%, }
 Description: $BUILD_DISPLAY_NAME desktop application
  Electron desktop client with a bundled local agent and gateway.
 CONTROL

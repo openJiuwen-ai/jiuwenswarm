@@ -35,6 +35,7 @@ done
 cd "$(dirname "$0")/.."
 root=$PWD
 frontend=jiuwenswarm/channels/web/frontend
+desktop=jiuwenswarm/channels/desktop/electron
 office=packages/jiuwenswarm-office-addin
 dockerfile=scripts/electron-linux.Dockerfile
 downloads=build/linux-downloads
@@ -47,6 +48,7 @@ sha256() {
 }
 
 need docker
+need node
 need npm
 need curl
 docker info >/dev/null 2>&1 || { echo "Docker daemon is not running" >&2; exit 1; }
@@ -75,12 +77,12 @@ for resource in index.html bubble.html office; do
     test -e "$frontend/dist/$resource" || { echo "Frontend build is missing $resource" >&2; exit 1; }
 done
 
-# 2. Electron runtime: the file name is fixed by the Dockerfile; its checksum is
-#    verified inside the build against electron's checksums.json.
-zip_name=$(sed -nE 's#^COPY build/linux-downloads/(electron-v[^ ]+-linux-arm64\.zip) .*#\1#p' "$dockerfile")
-[[ -n $zip_name ]] || { echo "Cannot find the Electron zip name in $dockerfile" >&2; exit 1; }
-electron_version=${zip_name#electron-v}
-electron_version=${electron_version%-linux-arm64.zip}
+# 2. Electron runtime: the desktop package.json pins the version; its checksum
+#    is verified inside the build against electron's checksums.json.
+electron_version=$(node -p "require('./$desktop/package.json').devDependencies.electron")
+[[ $electron_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+    { echo "Expected an exact Electron version in $desktop/package.json, got: $electron_version" >&2; exit 1; }
+zip_name="electron-v$electron_version-linux-arm64.zip"
 mkdir -p "$downloads"
 if [[ ! -s $downloads/$zip_name ]]; then
     mirror=${ELECTRON_MIRROR:-https://github.com/electron/electron/releases/download/}
@@ -93,13 +95,25 @@ fi
 
 # 3. Backend + package inside Debian buster arm64.
 log "Building .deb in Docker (linux/arm64, Debian buster)"
-build_args=()
+build_args=(--build-arg "ELECTRON_VERSION=$electron_version")
 [[ -n $revision ]] && build_args+=(--build-arg "DEB_REVISION=$revision")
-docker build --platform linux/arm64 ${build_args[@]+"${build_args[@]}"} \
-    -f "$dockerfile" --output type=local,dest=dist .
+# Export into an empty directory so the result is exactly this build's package,
+# never an older .deb left in dist/.
+mkdir -p build dist
+output=$(mktemp -d "$root/build/linux-deb.XXXXXX")
+trap 'rm -rf -- "$output"' EXIT
+docker build --platform linux/arm64 "${build_args[@]}" \
+    -f "$dockerfile" --output "type=local,dest=$output" .
 
-deb=$(ls -t dist/*_arm64.deb 2>/dev/null | head -n 1)
-[[ -n $deb && -s $deb ]] || { echo "No .deb produced in dist/" >&2; exit 1; }
+shopt -s nullglob
+produced=("$output"/*_arm64.deb)
+shopt -u nullglob
+if [[ ${#produced[@]} -ne 1 || ! -s ${produced[0]} ]]; then
+    echo "Expected one non-empty *_arm64.deb from the Docker build, found ${#produced[@]}" >&2
+    exit 1
+fi
+deb="dist/$(basename "${produced[0]}")"
+mv -f "${produced[0]}" "$deb"
 elapsed=$(( $(date +%s) - start ))
 digest=$(sha256 "$deb")
 log "Built $root/$deb"

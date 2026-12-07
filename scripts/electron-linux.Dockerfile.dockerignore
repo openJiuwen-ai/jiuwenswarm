@@ -41,11 +41,12 @@ scalene-profile.*
 _pptx_selftest_tmp/
 
 # This Linux image reuses only the cached arm64 Electron ZIP and frontend dist.
+# The Dockerfile picks the ZIP by the version in the desktop package.json.
 !build/
 build/*
 !build/linux-downloads/
 build/linux-downloads/*
-!build/linux-downloads/electron-v43.7.6-linux-arm64.zip
+!build/linux-downloads/electron-v*-linux-arm64.zip
 !jiuwenswarm/channels/web/frontend/dist/
 !jiuwenswarm/channels/web/frontend/dist/**
 

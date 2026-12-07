@@ -96,9 +96,9 @@ Windows upgrade preservation: both installers copy and hash complete old Node pr
 
 ### Linux arm64 deb（UOS 20）
 
-入口：`bash scripts/build-linux-deb.sh [--revision N] [--reuse-frontend] [--host SSH_HOST] [--dest DIR]`，需要 Docker 和 npm。宿主机先以 `ELECTRON=true` 构建前端与 Office 窗格，下载 Electron arm64 ZIP；随后在 `scripts/electron-linux.Dockerfile`（Debian buster arm64，glibc 2.28）中执行 `scripts/build-electron-linux.sh`，完成 PyInstaller 冻结、Electron 组装与 `dpkg-deb` 打包，产物为 `dist/workswarm_<版本>_arm64.deb`。`--revision` 生成 `0.2.9~beta5-N` 形式的重打包版本；非 arm64 宿主经 QEMU 模拟，构建明显更慢。
+入口：`bash scripts/build-linux-deb.sh [--revision N] [--reuse-frontend] [--host SSH_HOST] [--dest DIR]`，需要 Docker 和 npm。宿主机先以 `ELECTRON=true` 构建前端与 Office 窗格，下载 Electron arm64 ZIP；随后在 `scripts/electron-linux.Dockerfile`（Debian buster arm64，glibc 2.28）中执行 `scripts/build-electron-linux.sh`，完成 PyInstaller 冻结、Electron 组装与 `dpkg-deb` 打包，产物为 `dist/workswarm_<版本>_arm64.deb`。`--revision` 生成 `0.2.9~beta5-N` 形式的重打包版本；非 arm64 宿主经 QEMU 模拟，构建明显更慢。Electron 版本只取自 `jiuwenswarm/channels/desktop/electron/package.json`，入口脚本据此下载 ZIP 并以 `ELECTRON_VERSION` 传入镜像，升级 Electron 无需再改 Dockerfile。uv 与 npm 的下载缓存保存在 BuildKit 缓存中，源码变更后重建不再重复下载依赖。
 
-安装：双击 deb，或执行 `sudo apt install ./workswarm_<版本>_arm64.deb`。应用位于 `/opt/WorkSwarm`，`/usr/bin/workswarm` 指向包内启动器；安装时为每个普通用户在桌面目录创建一次快捷方式。
+安装：双击 deb，或执行 `sudo apt install ./workswarm_<版本>_arm64.deb`。应用位于 `/opt/WorkSwarm`，`/usr/bin/workswarm` 指向包内启动器；安装时为每个普通用户在桌面目录创建一次快捷方式，卸载只删除带本包标记的快捷方式。包的 `Depends` 声明了 Electron 直接链接和运行时加载的系统库（含 `libnotify4`、`libsecret-1-0`、`libxtst6`）以及 `xdg-utils`，缺少依赖的系统会在安装阶段由 apt 补齐或拒绝，而不是装完后启动失败。
 
 启动器（`scripts/linux/workswarm-launcher.sh`）按桌面环境补充 Electron 参数：
 
@@ -106,7 +106,7 @@ Windows upgrade preservation: both installers copy and hash complete old Node pr
 - X11/XWayland 下取桌面缩放与工作区可容纳最小窗口（1100×760）的较小值，结果不为 1 时追加 `--force-device-scale-factor`（如 2880×1920、缩放 2 时为 `2.00`）。
 - 覆盖方式：命令行显式参数优先；`WORKSWARM_SCALE_FACTOR=<倍率>` 指定倍率，`0`/`off` 关闭自动缩放；`WORKSWARM_OZONE_PLATFORM=auto` 交由 Electron 选择平台，或指定其他平台值。`WORKSWARM_LAUNCHER_DEBUG=1` 在 stderr 输出决策。
 
-Linux arm64 deb: build with `bash scripts/build-linux-deb.sh` (Docker, Debian buster arm64, glibc 2.28); the package installs to `/opt/WorkSwarm` with `/usr/bin/workswarm` as the launcher. On Deepin/UOS Wayland sessions the launcher selects XWayland (`--ozone-platform=x11`); on X11 it passes `min(desktop scale, work-area fit)` as `--force-device-scale-factor` whenever that differs from 1. Explicit arguments win; `WORKSWARM_SCALE_FACTOR` and `WORKSWARM_OZONE_PLATFORM` override the automatic choice, and `WORKSWARM_LAUNCHER_DEBUG=1` prints the decision.
+Linux arm64 deb: build with `bash scripts/build-linux-deb.sh` (Docker, Debian buster arm64, glibc 2.28); the Electron version comes only from the desktop `package.json`. The package installs to `/opt/WorkSwarm` with `/usr/bin/workswarm` as the launcher, and its `Depends` covers the libraries Electron links or loads at run time plus `xdg-utils`. On Deepin/UOS Wayland sessions the launcher selects XWayland (`--ozone-platform=x11`); on X11 it passes `min(desktop scale, work-area fit)` as `--force-device-scale-factor` whenever that differs from 1. Explicit arguments win; `WORKSWARM_SCALE_FACTOR` and `WORKSWARM_OZONE_PLATFORM` override the automatic choice, and `WORKSWARM_LAUNCHER_DEBUG=1` prints the decision.
 
 ## 4. Electron 运行时（main.cjs）
 

@@ -1107,7 +1107,7 @@ function resolveIconPath() {
   if (fsSync.existsSync(bundledIcon)) return bundledIcon;
   const publicIcon = path.join(frontendDir(), 'public', process.platform === 'linux' ? 'favicon.png' : iconFile);
   if (fsSync.existsSync(publicIcon)) return publicIcon;
-  const fallback = path.join(__dirname, '..', '..', 'web', 'frontend', 'public', 'logo.ico');
+  const fallback = path.join(frontendDir(), 'public', 'logo.ico');
   return fsSync.existsSync(fallback) ? fallback : undefined;
 }
 

@@ -18,6 +18,9 @@ files:
   - scripts/linux/workswarm-launcher.sh
   - jiuwenswarm/channels/desktop/electron/main.cjs
   - tests/unit_tests/test_workswarm_linux_launcher.py
+  - tests/unit_tests/test_workswarm_linux_install_scripts.py
+  - docs/zh/desktop-electron-packaging.md
+  - CODEREVIEWER
 designs: []
 design_note: 按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打包流程。
 ---
@@ -30,10 +33,12 @@ design_note: 按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打�
 
 ## 构建
 
-- 入口：`bash scripts/build-linux-deb.sh [--revision N] [--reuse-frontend] [--host HOST] [--dest DIR]`。默认在宿主机以 `ELECTRON=true` 重建前端和 Office 窗格，下载与 Dockerfile 一致版本的 Electron arm64 ZIP，再执行 `scripts/electron-linux.Dockerfile`，产物输出到 `dist/`。可选用 scp 上传到目标机。
-- Dockerfile 基于 `debian:buster` arm64（glibc 2.28），内置 uv Python 3.11 与 Node，执行 `scripts/build-electron-linux.sh`：`uv sync`，PyInstaller 冻结后端，组装 Electron、前端、MCP、Node 运行时与 TUI，最后用 `dpkg-deb` 打包。Electron ZIP 按 npm 发行校验表核对。
+- 入口：`bash scripts/build-linux-deb.sh [--revision N] [--reuse-frontend] [--host HOST] [--dest DIR]`。默认在宿主机以 `ELECTRON=true` 重建前端和 Office 窗格，按 `jiuwenswarm/channels/desktop/electron/package.json` 锁定的版本下载 Electron arm64 ZIP，再以 `ELECTRON_VERSION` 构建参数执行 `scripts/electron-linux.Dockerfile`。镜像产物先导出到 `build/` 下的空临时目录，恰好一个非空 deb 才移入 `dist/`，否则报错退出，不会误取 `dist/` 中的旧包。可选用 scp 上传到目标机。
+- Dockerfile 基于 `debian:buster` arm64（glibc 2.28），内置 uv Python 3.11 与 Node，执行 `scripts/build-electron-linux.sh`：`uv sync`，PyInstaller 冻结后端，组装 Electron、前端、MCP、Node 运行时与 TUI，最后用 `dpkg-deb` 打包。Electron ZIP 按 npm 发行校验表核对，版本与 `package.json` 不符时校验失败。
+- Python 3.11 解释器单独成层；uv 与 npm 下载缓存使用 BuildKit 缓存挂载，源码变化后重建只重跑安装与打包，不再重新下载依赖。
 - `DEB_REVISION` 可选，例如 `1` 生成 `0.2.9~beta5-1`，用于同上游版本的重打包升级。
-- Dockerfile 专属 ignore 文件只额外放行前端 dist 与 Electron ZIP，仓库根 `.dockerignore` 不变。
+- Dockerfile 专属 ignore 文件只额外放行前端 dist 与 `electron-v*-linux-arm64.zip`，仓库根 `.dockerignore` 不变。
+- `Depends` 覆盖 Electron 直接链接的库与运行时加载的 `libnotify4`、`libsecret-1-0`、`libxtst6`、`libuuid1`，以及打开链接和文件所需的 `xdg-utils`；包名已在 Debian buster arm64 源中核对。
 - Apple Silicon 宿主上原生构建，基础层命中缓存时约 15 分钟。
 
 ## 安装布局
@@ -42,6 +47,8 @@ design_note: 按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打�
 - postinst 将 `chrome-sandbox` 设为 root:root、4755。
 - 菜单与桌面名称为显示名（`WorkSwarm`），不附加后缀。
 - 安装时按普通用户的 XDG 桌面目录（回退到 `Desktop`、`桌面`）以该用户身份创建快捷方式，写入包标记，并在用户目录 `~/.local/share/desktop-shortcuts/` 记录已创建。已有记录时升级不重建，用户删除的快捷方式不会重新出现；卸载删除带包标记的快捷方式和记录，因此先卸载再安装（包括 dpkg 的 config-files 状态）会重新创建。不动用户自己的同名文件。
+- 安装时没有任何桌面目录则不写记录，桌面目录出现后的下次升级仍会创建一次。卸载检查全部候选目录（XDG、`Desktop`、`桌面`），用户在安装后改过桌面目录也能删掉本包的快捷方式；记录无论有无桌面目录都会清除。
+- 菜单项源目录作为参数传给以用户身份运行的脚本段，安装期逻辑因此可以在单元测试中直接执行。
 
 ## 启动器（仅 Linux 包）
 
@@ -53,12 +60,26 @@ design_note: 按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打�
 
 ## Electron 主进程
 
-`main.cjs` 按平台选择窗口图标：win32 用 `logo.ico`，linux 用 `logo.png`，darwin 用 `logo.icns`。macOS、Windows 的查找路径与原实现一致。
+`main.cjs` 按平台选择窗口图标：win32 用 `logo.ico`，linux 用 `logo.png`，darwin 用 `logo.icns`。macOS、Windows 的查找路径与原实现一致；开发目录下的两级兜底统一经 `frontendDir()` 拼接，路径与原相对路径相同。
 
 ## 冻结后端修复
 
 - POSIX shell 静默空操作（冻结入口未分发 Core 的 `_posix_command.py`）由 develop 已合入的 Core POSIX helper 分发修复覆盖，Linux 包沿用该实现，不另行修改入口。
 - 管理适配器通过 `import_module()` 懒加载，冻结包缺少其中 4 个模块，导致管理请求失败；develop 新增的 `speech` 扩展依赖的模块也不在冻结包内，Gateway 启动即退出、桌面端停在“加载配置中”。该修复由独立的 PR 交付（spec hidden imports、回归测试与 B 文档 `B_20261202_1713_frozen-management-adapter-imports`），本包依赖其合入后才能正常启动 Gateway。macOS、Windows 冻结包共用同一 spec，同样受影响。
+
+## 检视意见处理（PR #14390）
+
+jw-review（1 条建议、5 条 P3）与 dev-reviewer（3 条 Nice to Have）的处理：
+
+- **Depends 未闭环（建议）**：已补齐，见“构建”。原先只在 F 文档遗留中声明，dpkg 在精简系统上会报告安装成功而启动时缺库。
+- **`ls | head` 在 `pipefail` 下静默退出（P3）**：改为导出到空临时目录并检查恰好一个产物。这同时消除了按修改时间选包可能取到 `dist/` 旧包的问题。
+- **源码 `COPY` 早于依赖安装（P3）**：依赖安装在构建脚本内部，与源码在同一步骤，单纯调换 `COPY` 顺序无效。改为解释器独立成层、下载缓存挂载。没有把 `uv sync` 拆到源码之前：项目以本地路径依赖 `packages/jiuwenswarm-tui`，拆分后该层仍随源码失效。
+- **桌面目录不存在时不清理 stamp（P3）**：已修复，并补充回归测试。修复前的脚本在该场景下残留记录已复现。
+- **安装期脚本无自动化覆盖（P3）**：新增 `tests/unit_tests/test_workswarm_linux_install_scripts.py`，覆盖 stage 产物、以用户身份运行的快捷方式逻辑（XDG/回退目录、记录、用户同名文件与符号链接、移动桌面目录后卸载、无桌面目录卸载）以及维护脚本外层对用户的筛选和单用户失败不中断。
+- **Electron 版本三处硬编码（NT-001）**：改为以 `package.json` 为唯一来源。
+- **`resolveIconPath` 兜底写法不一致（NT-003）**：已统一使用 `frontendDir()`。
+- **桌面文件名双后缀（NT-002，不改）**：`com.workswarm.desktop.desktop` 是“应用 ID + `.desktop`”的反向域名形式，符合 Desktop Entry 规范对文件名的建议。改名后已安装机器升级时，旧名快捷方式不带新标记、不会被清理，桌面会出现两个快捷方式。
+- 新增文件在 `CODEREVIEWER` 中登记给现有构建脚本与 `jiuwenswarm/channels/desktop/` 的负责人，PR 可自动分派检视。
 
 ## 验证
 
@@ -68,11 +89,14 @@ design_note: 按已确认的 UOS 20 arm64 交付任务扩展既有 Electron 打�
 - UOS 20 专业版（VMware）上将 `0.2.9~beta5-3` 覆盖安装到旧版本后：菜单名称为 `WorkSwarm`；桌面快捷方式带 `X-Package-Shortcut` 标记，并已写入每个用户的 stamp 文件；Gateway 监听 19000，启动后没有新的 startup failure，Agent 日志中没有 `ModuleNotFoundError` 或 `BAD_REQUEST`；Agent `bash` 能执行命令、管道、非零退出码和 `python3`。
 - UOS 20 真机（Deepin Wayland，2880×1920，桌面倍率 2）上，旧版因窗口放得下而省略倍率参数，Electron 使用原生 Wayland，实测页面 DPR 为 1。新启动器在同机工作区 2880×1839 的 `echo` 演练输出 `--ozone-platform=x11 --force-device-scale-factor=2.00`。安装 `0.2.9~beta5-4` 后从桌面无参数启动，人工确认显示大小与系统一致、系统中文输入法可用、配置加载完成；页面 DPR 未在该版本上复测。
 - 定向单元测试：启动器、冻结子进程打包、桌面契约及受影响的打包回归测试通过。
+- 检视修改后（2026-12-07，基于最新 develop，叠加独立 PR 的 spec hidden imports 修复）：
+  - 单元测试：`test_workswarm_linux_install_scripts.py`、`test_workswarm_linux_launcher.py` 与引用 `main.cjs` 的桌面契约等测试共 112 项通过（macOS 宿主，项目完整环境）。修复前的快捷方式脚本在“无桌面目录卸载”场景残留记录，已复现。
+  - 构建：Apple Silicon 宿主 `bash scripts/build-linux-deb.sh --revision 6` 产出 `workswarm_0.2.9~beta5-6_arm64.deb`，前端复用后用时 12 分 29 秒；`Depends` 含新增的 5 项。首次构建因 gitcode 拉取 agent-core 时连接中断失败，重试时已下载的 PyPI 包取自缓存挂载。
+  - 干净 `debian:buster` arm64 容器安装验收 27 项全部通过：apt 安装并解析依赖；`/usr/bin/workswarm` 链接、`chrome-sandbox` root:root 4755、菜单项；`Desktop` 与中文 XDG 桌面用户的快捷方式及属主，无桌面目录用户不写记录；ELF 符号不超过 GLIBC 2.28 / GLIBCXX 3.4.25 / CXXABI 1.3.11；Electron 与后端 ldd 无缺失库；`--version` 正常；按 Electron 顺序启动后 AgentServer 监听 18092、Gateway 监听 19000 且持续运行，服务日志无 `ModuleNotFoundError` 或 `BAD_REQUEST`；卸载删除带标记的快捷方式与记录并保留用户同名文件，purge 清空 `/opt/WorkSwarm`。
+  - 未覆盖：本轮未在 UOS 真机或虚拟机上复测图形界面；容器验收不含显示与输入法。
 
 ## 遗留
 
 - macOS、Windows 冻结包需确认新增的 hidden imports 构建正常。
 - Agent `bash` 工具在 Debian 系发行版默认使用 dash，需在 core 或工具装配层单独处理。
-- deb 的 Depends 未包含 `libxtst6`、`libnotify4`、`xdg-utils`、`libsecret-1-0` 等 Electron 常见依赖，UOS 桌面通常预装，未在精简系统上验证。
 - UOS 20 真机上旧包 `workswarm-uos` 卸载后，其用户级 `workswarm.service` 仍在运行并持有 `~/.jiuwenswarm/.gateway.lock`；新包 Gateway 因工作区已被占用而退出，桌面端停在“加载配置中”。本次手动执行 `systemctl --user stop workswarm.service` 后恢复。待处理：桌面端在 Gateway 因工作区占用退出时给出明确提示，安装时检测仍在运行的旧服务。
-- 依赖下载未做 BuildKit 缓存，每次构建都会重新执行 `uv sync` 与 `npm ci`。
