@@ -31,6 +31,20 @@ def _resolve_observability_mode(params: dict[str, Any]) -> str:
     return str(deprecate_mode(raw_mode))
 
 
+def _resolve_parent_session_id(params: dict[str, Any]) -> str:
+    """Return the host session id this run was spawned from, if reported.
+
+    OfficeClaw handoff 派发的团队会话会在 params 里带上主会话 id；缺失/非字符串
+    一律返回空串（“未上报”），与轨迹侧“属性缺失 = 未上报”的语义一致。
+    """
+    if not isinstance(params, dict):
+        return ""
+    raw = params.get("parent_session_id")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return ""
+
+
 def _extract_iteration_from_obj(value: Any) -> int | None:
     """Best-effort parse iteration from chunk/payload/dict."""
     if value is None:
