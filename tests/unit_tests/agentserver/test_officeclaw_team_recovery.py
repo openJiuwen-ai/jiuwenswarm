@@ -7,8 +7,12 @@ import asyncio
 from copy import deepcopy
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from openjiuwen.agent_teams import paths
+
+from jiuwenswarm.agents.harness.team import team_memory_scope
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -549,3 +553,92 @@ async def test_naming_resolves_partial_models_before_real_schema_validation(stat
     persisted = state.entities.get("code-review").template_snapshot
     assert "ref" in persisted["agents"]["leader"]["model"]
     assert "api_key" not in json.dumps(persisted)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", [ReqMethod.CHAT_SEND, ReqMethod.CHAT_RESUME])
+async def test_bound_legacy_session_backfills_only_trusted_owner(state, method):
+    legacy = json.loads(state.metadata.read_text(encoding="utf-8"))
+    legacy["team_name"] = TEAM
+    state.metadata.write_text(json.dumps(legacy), encoding="utf-8")
+
+    assert await chat._ensure_auto_team_binding_for_chat(
+        None, request(req_method=method, params={"user_id": "params-only"}),
+    ) == TEAM
+    assert not json.loads(state.metadata.read_text(encoding="utf-8"))["user_id"]
+
+    assert await chat._ensure_auto_team_binding_for_chat(
+        None, request(req_method=method, metadata={"user_id": "wire-owner"}),
+    ) == TEAM
+    assert json.loads(state.metadata.read_text(encoding="utf-8")) == {
+        **legacy, "user_id": "wire-owner",
+    }
+
+    # A queued update from before repair and a later request with a different
+    # identity must both preserve the owner in the same on-disk record.
+    session_metadata._write_metadata_sync(SID, legacy, sessions_root=str(state.sessions))
+    await chat._ensure_auto_team_binding_for_chat(
+        None, request(req_method=method, metadata={"user_id": "another-user"}),
+    )
+    assert session_metadata.get_session_metadata(
+        SID, cache_bust=True, enable_writeback=False, sessions_root=state.sessions,
+    )["user_id"] == "wire-owner"
+
+
+@pytest.mark.asyncio
+async def test_team_delete_blocks_concurrent_binding_before_clearing_memory(state, tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "_configured_openjiuwen_home", tmp_path / "team-runtime")
+    session_metadata.update_session_metadata(
+        session_id=SID, team_name=TEAM,
+        runtime_team_name=f"{TEAM}_{SID}", sync=True, sessions_root=state.sessions,
+    )
+    assert await chat._ensure_auto_team_binding_for_chat(
+        None, request(metadata={"user_id": "owner"}),
+    ) == TEAM
+    new_session_id = "officeclaw_new_team_session"
+    session_metadata.init_session_metadata(
+        session_id=new_session_id, channel_id="officeclaw", user_id="another-user",
+        sessions_root=state.sessions,
+    )
+    new_metadata = state.sessions / new_session_id / "metadata.json"
+    before = new_metadata.read_bytes()
+    directory = team_memory_scope.shared_team_memory_dir(TEAM)
+    directory.mkdir(parents=True)
+    memory = directory / team_memory_scope.TEAM_MEMORY_FILENAME
+    memory.write_text("shared memory", encoding="utf-8")
+
+    bind_sink = Sink()
+    bind_request = request(
+        session_id=new_session_id, req_method=ReqMethod.TEAM_SESSION_BIND,
+        metadata={"user_id": "another-user"},
+    )
+    real_cleanup = team_memory_scope.delete_shared_team_memory_dir
+
+    async def bind_after_snapshot(**kwargs):
+        await team.handle_team_session_bind(RequestContext(bind_request, bind_sink, "isolated"))
+        assert bind_sink.sent[-1]["body"]["details"]["reason"] == "TEAM_SESSION_BINDING_BUSY"
+        assert new_metadata.read_bytes() == before
+        assert state.store.get(TEAM).session_ids == (SID,)
+        assert memory.exists()
+        return await real_cleanup(**kwargs)
+
+    monkeypatch.setattr(team, "delete_shared_team_memory_dir", bind_after_snapshot)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.kv_cache_hooks.stop_runtime_before_terminal_delete",
+        AsyncMock(),
+    )
+    monkeypatch.setattr("openjiuwen.core.runner.Runner.delete_agent_team", AsyncMock(return_value=True))
+    delete_sink = Sink()
+    delete_request = request(req_method=ReqMethod.TEAM_DELETE, metadata={"user_id": "owner"})
+
+    await team.handle_team_delete(SimpleNamespace(
+        request=delete_request,
+        sink=delete_sink,
+        services=SimpleNamespace(ensure_persistent_checkpointer_response=AsyncMock(return_value=None)),
+    ))
+
+    assert delete_sink.sent[-1]["body"]["result"]["deleted"] is True
+    assert not memory.exists()
+    assert new_metadata.read_bytes() == before
+    assert state.store.get(TEAM) is None

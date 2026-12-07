@@ -8,9 +8,9 @@
 | 编号 / slug | B_12 / cross-session-team-memory |
 | 关联模块 | `jiuwenswarm/agents/harness/team/team_manager.py`、`jiuwenswarm/agents/harness/team/team_memory_scope.py`（新增）、`jiuwenswarm/server/handlers/bootstrap.py`、`jiuwenswarm/server/handlers/team.py`、`jiuwenswarm/server/handlers/chat.py`、`jiuwenswarm/server/handlers/_shared.py` |
 | 日期 | 2026-12-03 |
-| 严重程度 | 高：同一专家团跨 thread 的团队记忆全部丢失，且直接按逻辑团名共享会把同机不同账号的记忆串在一起 |
+| 严重程度 | 高：同一专家团的新 thread 无法读取已有团队记忆 |
 | 关联 spec | 无独立 spec（team 域尚未立约）；本修复依据 team 运行时隔离与 team memory 的现有实现 |
-| 测试基线 | 新增 36 + 4 passed；相关回归 169 passed；既有 team.delete 用例 9 passed；全量 `tests/unit_tests/agentserver` 存在与本变更无关的顺序性抖动（见“回归证据”） |
+| 测试基线 | 共享范围调整与删团并发修复后，Linux 定向回归 491 项通过 |
 
 ## 现象与影响
 
@@ -55,38 +55,28 @@
 
 在 `TeamManager._load_session_team_spec()` 中把“运行时团名”和“记忆归属团名”解耦：
 
-- 仅当 `memory` 存在、`lifecycle=persistent`、`memory.enabled` 与 `memory.shared_memory` 均为真、逻辑团名非空、且能解析出可靠用户身份时，设置
-  `spec.memory.team_memory_dir = <AGENT_TEAMS_HOME>/_shared_team_memory/<encoded 逻辑团>/<tenant_token>/<user_token>/gen-<N>`；
+- 仅当 `memory` 存在、`lifecycle=persistent`、`memory.enabled` 与 `memory.shared_memory` 均为真、逻辑团名非空时，设置
+  `spec.memory.team_memory_dir = <AGENT_TEAMS_HOME>/_shared_team_memory/<encoded 逻辑团>/gen-<N>`；
 - **不修改** `spec.team_name`；
-- 共享记忆根目录**不放在 `team_home(逻辑团)` 下**：`team.delete` 会递归删除 team home，若共享记忆在其下，任一账号删团都会清掉其他账号/租户的同团记忆；
-- `team.delete` 在**停止运行时、删除会话目录之前**先调用 `delete_shared_team_memory_dir()`，只删除**当前调用者**的 tenant/user 命名空间；清理返回 `failed` 时立即返回 `DELETE_FAILED` 并保留 team entity / binding，不做任何不可逆删除，避免“记忆清理失败但历史已丢”；
-- `team.delete` 从查找会话到删除实体和绑定，持有团 + 租户 + 用户的生命周期文件锁。会话加载在线程池中最多等锁 2 秒，超时或文件系统异常时记录告警并沿用会话级记忆。删团遇到锁竞争时立即返回可重试错误。此锁跨进程生效，其他归属不互相阻塞；
-- 共享记忆的请求身份使用路由元数据 `metadata.user_id`。删团只按该请求身份定位命名空间；
-- 删团的会话停机、运行态清理和历史移除均按会话元数据中的 `user_id` 限定到当前调用者。其他账号或尚未确认归属的会话保留，团队仍有其他会话或绑定时只解除已删会话的绑定。若旧运行时覆盖多个归属，或清理旧运行时会移除仍在使用的共享团队目录，返回 `CONFLICT` 后保留现有数据。无请求身份时，仅保留完全无归属记录的旧团队删除流程；
-- 团队仍有其他账号的会话或归属未核实的会话及绑定，且本次没有可删会话时，在清理记忆前返回 `CONFLICT`。保留调用者的共享记忆及其代际，以及现存的团队、绑定和会话历史；
-- 无请求身份的删团会在团与租户级的锁内检查共享记忆归属。曾为该租户分配共享记忆时，返回 `DELETE_FAILED`、`reason=TEAM_MEMORY_IDENTITY_REQUIRED` 和 `team_memory_deleted=false`，保留团队、会话和绑定供带身份重试。其他租户的记录不影响此检查；
+- 共享记忆放在独立目录，完整删团时持有逻辑团级生命周期锁，递增代际后清理旧代。建团加载遇到锁竞争时最多在线程池等待 2 秒，超时沿用会话级记忆。
+- 显式绑定、聊天自动绑定和删团使用同一个逻辑团文件锁。删团占用锁时，绑定请求返回可重试的 `CONFLICT`，会话记录与绑定保留原状。
+- 已绑定旧会话在发送或恢复聊天时，从可信路由元数据补齐缺失的会话归属。补齐只影响会话管理权限，记忆继续按逻辑团共享。
+- 删团的会话和历史清理仍按会话身份检查。团队还有其他会话或未核实的绑定时，只清理本次允许删除的会话，并保留团队目录和共享记忆。
 - 逻辑团名使用防碰撞编码：可读前缀（≤32 字符）+ 原始团名的**完整** SHA-256（base64url，43 字符）。core 的 `_safe_segment` 是损失性的（`team a` 与 `team_a` 都变成 `team_a`，中文都变成 `team`），不能直接用于目录身份；
-- 用户目录同样**始终**使用原始 user_id 的**完整** SHA-256（base64url，43 字符）作为键；短摘要存在碰撞面，且“仅清洗变化时追加”会让 `a/b` 与字面量 `a_b_<digest>` 碰撞；
-- 记忆目录带代际 `gen-<N>`，删除时原子递增 `gen` 并只移除 **<= 被锁代际** 的目录；并发进程在 bump 后写出的 `gen-N+1` 必须保留；代际状态按 `tenant + user` 存储，一个租户的删除不会推进另一个租户的代际；
-- 缺少代际状态文件时使用 `gen-0`。状态文件读取失败或内容损坏时记录告警，并停止使用该共享命名空间，避免把旧目录识别为有效代际。更新代际与清理目录在线程池执行，已开始的写盘操作完成后才释放文件锁；
-- `temporary` 团、`shared_memory=false`、无可靠身份时保持原行为（不设置覆盖）。
+- 记忆目录带代际 `gen-<N>`，删除时原子递增 `gen` 并只移除 **<= 被锁代际** 的目录；并发进程在 bump 后写出的 `gen-N+1` 必须保留；代际状态按逻辑团存储；
+- 代际状态保存在逻辑团目录下的 `.state/generation.json`。首次使用从 `gen-0` 开始。状态文件读取失败或内容损坏时记录告警，并停止使用该共享命名空间，避免把旧目录识别为有效代际。更新代际与清理目录在线程池执行，已开始的写盘操作完成后才释放文件锁；
+- `temporary` 团、`shared_memory=false`时保持原行为（不设置覆盖）。
 
-### 用户/租户隔离
+### 共享范围
 
-实测 officeclaw 的历史 session metadata `user_id` 为空，不能直接作为唯一依据；但 relay 在每条控制/聊天帧的顶层 `metadata.user_id` 中发送稳定的 `officeclaw_user_<sha16>`（`RelayClawAgentService.ts:1203-1215`），`wire_parse.py` 会保留到 `AgentRequest.metadata`。本修复：
-
-1. `session.create` 从路由元数据写入 `request.metadata.user_id`（`handlers/bootstrap.py`）；
-2. `team.session.bind` / restore 同步写入请求身份（`handlers/team.py`）。更新时缺少请求身份会传入 `None`，元数据更新器保留已存 `user_id`；
-3. 已有 session 在下一轮建 spec 时，用请求身份懒补齐（`team_memory_scope._persist_user_id`）；
-4. 记忆命名空间 = `tenant_token`（`sessions_root.parent.parent` 的短哈希）+ `user_token`（user_id 的安全分段）；
-5. **没有 user_id 时不共享**：OfficeClaw 数据目录是安装级共享的，仅按租户/逻辑团共享会把 A 账号记忆泄漏给 B 账号，因此选择 fail-safe 回退到 session 作用域。
+2026-12-07 起，同一逻辑团队在同一数据目录内共享同一份团队记忆。账号、租户和请求身份均不参与目录定位。此前按租户和用户存储的记忆文件留在原路径，切换时不自动合并或公开这些记录。
 
 ### 并发策略
 
 core 的 `TeamMemoryManager._extract_lock` 是单实例 asyncio.Lock，挡不住同一逻辑团两个 session 并发提取。本修复在宿主层包装 `openjiuwen.agent_teams.memory.extractor.run_team_memory_extraction`：
 
 - 进程内按记忆目录持有 `asyncio.Lock`；
-- 跨进程用 `portalocker` 锁 `<team_root>/.locks/<hash>.lock`（代际目录之外，删除用户目录不会删掉正在使用的锁）；
+- 跨进程用 `portalocker` 锁 `<team_root>/.locks/<hash>.lock`（存放在代际目录之外）；
 - 锁覆盖“读旧文件 → LLM 合并 → 覆盖写”全过程；
 - 提取在持锁后校验当前 `gen` 与目录代际一致，不一致（删除/重建后）直接跳过；
 - 获取锁失败时跳过本轮提取（fail-safe，不冒险丢更新）。
@@ -108,8 +98,7 @@ core 的 `TeamMemoryManager._extract_lock` 是单实例 asyncio.Lock，挡不住
 ### 拒绝的方案
 
 - 把 `spec.team_name` 改成逻辑团名：破坏 task board / team DB / worktree / workspace 的 session 隔离。
-- 只把记忆目录放到逻辑团名下：同机不同账号共用预设团名，会串记忆。
-- 把共享记忆放在 `team_home(逻辑团)` 下：`team.delete` 的递归删除会清掉其他账号/租户的记忆（复审第 2 轮 P1-2）。
+- 把共享记忆放在 `team_home(逻辑团)` 下：运行态目录清理会绕过共享记忆的代际锁。
 - 直接用 core 的 `_safe_segment(逻辑团名)` 作为目录身份：`team a` / `team_a`、不同中文团名会碰撞（复审第 2 轮 P1-1）。
 - 用同步 `portalocker` 迁移旧记忆：提取持锁期间会阻塞 AgentServer 事件循环（复审第 2 轮 P2-3）。
 - 删除只清目录不加代际/锁：停团触发的后台提取会在删除后把 `TEAM_MEMORY.md` 写回来（复审第 3 轮 P1-1）。
@@ -125,6 +114,12 @@ core 的 `TeamMemoryManager._extract_lock` 是单实例 asyncio.Lock，挡不住
 - 批量合并同团所有旧 session 目录：历史 `user_id` 为空，无法归属，存在跨账号泄漏风险。
 
 ## 回归证据与适用范围
+
+2026-12-07 在 Linux 上通过 320 项定向测试，覆盖同团跨租户和账号读取、无身份请求、保留其他会话时的删团行为、并发提取及代际保护，以及 ACP 和 KV 缓存入口。
+
+删团并发和旧会话归属修复后，Linux 扩展回归通过 491 项。另复跑 3 项新回归，验证旧会话通过聊天入口补齐归属、旧写入不会清除已补齐的归属，以及删团快照生成后到达的绑定请求返回冲突。
+
+以下是移除租户和用户维度前的历史测试结果。
 
 新增 `tests/unit_tests/agentserver/test_team_memory_scope.py`（34 个用例）与 `tests/unit_tests/server/test_request_user_id.py`（4 个用例）覆盖：
 
@@ -198,7 +193,7 @@ GitCode !11650 后续审阅修复在同一 Linux 环境通过 422 项相关测�
 
 - `team_memory_dir` 为 `Field(exclude=True)`，不随分布式 spawn payload 序列化；本次目标为 `spawn_mode=inprocess`。若未来需要分布式 persistent 团共享记忆，需要 core 侧支持。
 - 历史其他 thread 的记忆不自动合并；仅当前 session 首次使用时 seed。可后续提供显式迁移工具。
-- 共享记忆已移出 `team_home`，因此 session-generated 团的 `_cleanup_orphaned_generated_team` / dissolve 不再删除记忆；显式 `team.delete` 只清理调用者自己的命名空间，其他账号/租户的记忆会成为孤儿目录，需后续 GC 策略决定是否清理。
-- 删除顺序为：锁定记忆归属 → 记忆清理 → 停止运行时 → 删除会话目录 → 删 entity/binding → 解锁。若后续步骤失败，接口返回 `DELETE_FAILED`；记忆已成功清理时，响应同时带 `team_memory_deleted: true`。
+- 共享记忆位于独立目录。解散或重置会话，以及只移除部分会话的 `team.delete`，均保留该团队的共享记忆。完整删团会清理逻辑团的共享代际。
+- 删除顺序为：锁定逻辑团 → 记忆清理 → 停止运行时 → 删除会话目录 → 删 entity/binding → 解锁。若后续步骤失败，接口返回 `DELETE_FAILED`；记忆已成功清理时，响应同时带 `team_memory_deleted: true`。
 - 删除会先推进代际再删目录；若删目录失败，接口返回 `DELETE_FAILED` 并保留 entity/binding，可重试；旧代记忆对读路径不可见（相当于已失效），残余文件由后续重试/GC 处理。
 - 成员个人记忆仍为 session 级（非本次目标）。

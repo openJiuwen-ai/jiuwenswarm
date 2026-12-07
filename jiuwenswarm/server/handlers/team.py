@@ -9,7 +9,7 @@ import json
 import logging
 import shutil
 import time
-from contextlib import ExitStack
+from contextlib import AsyncExitStack, ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,6 @@ from jiuwenswarm.agents.harness.team.team_memory_scope import (
     MEMORY_DELETE_FAILED,
     TeamMemoryLifecycleError,
     delete_shared_team_memory_dir,
-    resolve_team_memory_owner,
     shared_team_memory_lifecycle,
 )
 from jiuwenswarm.server.context import RequestContext
@@ -820,7 +819,8 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
         _resolve_session_dir_for_bind(
             request, session_id=session_id, sessions_root=sessions_root
         )
-        async with _session_team_binding_lock(session_id):
+        async with _session_team_binding_lock(session_id), AsyncExitStack() as lifecycle:
+            lifecycle.enter_context(shared_team_memory_lifecycle(team_name, exclusive=True))
             binding_store = get_team_binding_store()
             from jiuwenswarm.server.runtime.swarm_skill_session import is_session_generated_team
 
@@ -881,6 +881,8 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
                 is_session_generated_team,
             )
 
+            if prior_team_name and prior_team_name != team_name:
+                lifecycle.enter_context(shared_team_memory_lifecycle(prior_team_name, exclusive=True))
             prior_was_generated = is_session_generated_team(prior_metadata)
             try:
                 update_session_metadata(
@@ -983,6 +985,17 @@ async def handle_team_session_bind(ctx: RequestContext) -> None:
             },
             metadata=request.metadata,
         )
+    except TeamMemoryLifecycleError as exc:
+        error = TeamSessionBindingError(
+            str(exc), code="CONFLICT", reason="TEAM_SESSION_BINDING_BUSY",
+        )
+        resp = AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload=error.payload,
+            metadata=request.metadata,
+        )
     except (TeamBindingStoreError, TeamEntityStoreError, OSError, ValueError) as exc:
         resp = AgentResponse(
             request_id=request.request_id,
@@ -1047,14 +1060,8 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             binding_store = get_team_binding_store()
             entity_store = get_team_entity_store()
             sessions_root = _sessions_dir_for_request(request)
-            memory_owner = resolve_team_memory_owner(
-                request_metadata=request.metadata,
-                sessions_root=sessions_root,
-            )
             memory_lifecycle.enter_context(
-                shared_team_memory_lifecycle(
-                    team_name, memory_owner, deleting=True, sessions_root=sessions_root,
-                )
+                shared_team_memory_lifecycle(team_name, exclusive=True)
             )
             matched_session_ids = await _find_team_session_ids(
                 team_name,
@@ -1066,7 +1073,7 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             runtime_sessions: dict[str, list[str]] = {}
             for session_id in matched_session_ids:
                 metadata = get_session_metadata(
-                    session_id, enable_writeback=False, sessions_root=sessions_root,
+                    session_id, cache_bust=True, enable_writeback=False, sessions_root=sessions_root,
                 )
                 session_team_name = str(metadata.get("team_name") or "").strip()
                 session_user_id = str(metadata.get("user_id") or "").strip() or None
@@ -1115,8 +1122,6 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                     try:
                         memory_result = await delete_shared_team_memory_dir(
                             logical_team_name=team_name,
-                            request_metadata=request.metadata,
-                            sessions_root=sessions_root,
                         )
                     except Exception:  # noqa: BLE001
                         logger.exception(
@@ -1165,11 +1170,11 @@ async def handle_team_delete(ctx: RequestContext) -> None:
                     resp = checkpoint_resp
                 else:
                     try:
-                        memory_result = await delete_shared_team_memory_dir(
-                            logical_team_name=team_name,
-                            request_metadata=request.metadata,
-                            sessions_root=sessions_root,
-                        )
+                        # The remaining sessions still use the logical team's memory.
+                        if not has_sessions_outside_scope:
+                            memory_result = await delete_shared_team_memory_dir(
+                                logical_team_name=team_name,
+                            )
                     except Exception:  # noqa: BLE001
                         logger.exception(
                             "[AgentWebSocketServer] shared team memory cleanup failed: "

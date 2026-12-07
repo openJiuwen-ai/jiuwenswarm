@@ -5,13 +5,13 @@
 Runtime team names are session-scoped on purpose: the task board, team DB,
 worktrees and member workspaces of two conversation threads must stay
 isolated.  Team *memory*, however, is a logical-team artifact: every thread of
-the same team (same user/tenant) should read and write the same
+the same team should read and write the same
 ``TEAM_MEMORY.md``.
 
 ``openjiuwen`` derives the default team-memory directory from
 ``ctx.team_spec.team_name`` (the session-scoped runtime name) but honours an
 explicit ``spec.memory.team_memory_dir`` override.  This module computes that
-override from the *logical* team name plus a user/tenant namespace, and
+override from the *logical* team name and
 serializes extraction across sessions so concurrent read-modify-write rounds
 cannot lose updates.
 
@@ -35,16 +35,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, TypeVar
 
-from jiuwenswarm.common.request_identity import web_routing_identity
-
 logger = logging.getLogger(__name__)
 
 TEAM_MEMORY_FILENAME = "TEAM_MEMORY.md"
 SHARED_MEMORY_ROOT_DIRNAME = "_shared_team_memory"
 LOCKS_DIRNAME = ".locks"
-TENANT_UNKNOWN = "tenant_unknown"
 LOGICAL_TEAM_PREFIX_MAX = 32
-USER_PREFIX_MAX = 16
 GENERATION_PREFIX = "gen-"
 STATE_DIRNAME = ".state"
 LIFECYCLE_LOAD_TIMEOUT_SECONDS = 2
@@ -95,45 +91,6 @@ def _safe_segment(value: Any, *, fallback: str = "_") -> str:
         return normalized[:96] or fallback
 
 
-def _tenant_token(sessions_root: str | Path | None) -> str:
-    """Hash the tenant root so equal user ids in different tenants stay apart."""
-    tenant_root: Path | None = None
-    if sessions_root is not None:
-        try:
-            candidate = Path(sessions_root).resolve()
-        except OSError:
-            candidate = Path(sessions_root)
-        # Sessions live at ``<tenant_root>/agent/sessions``.
-        tenant_root = candidate.parent.parent
-    else:
-        try:
-            from jiuwenswarm.server.runtime.tenant_context import (
-                get_bound_tenant_root,
-            )
-
-            tenant_root = get_bound_tenant_root()
-        except Exception:  # noqa: BLE001
-            tenant_root = None
-    if tenant_root is None:
-        return TENANT_UNKNOWN
-    return hashlib.sha256(str(tenant_root).encode("utf-8")).hexdigest()[:12]
-
-
-def _user_token(user_id: str) -> str:
-    """Sanitize a user id into a collision-proof path segment.
-
-    Always append a digest of the *raw* id.  Appending it only when
-    sanitization changed would let two ids collide: ``a/b`` becomes
-    ``a_b_<digest>``, and another raw id literally named ``a_b_<digest>``
-    sanitizes to itself and would share the same read/write/delete path.
-    """
-    raw = str(user_id or "").strip()
-    if not raw:
-        return ""
-    prefix = _safe_segment(raw, fallback="user")[:USER_PREFIX_MAX].strip("._-")
-    return f"{prefix or 'user'}_{_full_digest(raw)}"
-
-
 def _bound_legacy_memory_dir(runtime_team_name: str) -> Path | None:
     if not runtime_team_name:
         return None
@@ -164,8 +121,7 @@ def _logical_team_memory_root(logical_team_name: str) -> Path | None:
     """Return the shared-memory root for one logical team.
 
     Kept outside ``team_home(<logical team>)`` on purpose: ``team.delete``
-    recursively removes the team home, which would otherwise wipe every
-    account/tenant's memory for that team when one caller deletes it.
+    recursively removes the team home, while the shared-memory deletion needs to retire its generation first.
     """
     segment = _logical_team_segment(logical_team_name)
     if not segment:
@@ -178,106 +134,32 @@ def _logical_team_memory_root(logical_team_name: str) -> Path | None:
         return None
 
 
-def resolve_team_memory_owner(
-    *,
-    request_metadata: Any = None,
-    session_metadata: Any = None,
-    sessions_root: str | Path | None = None,
-) -> tuple[str, str] | None:
-    """Return ``(tenant_token, user_token)`` for the shared memory namespace.
-
-    Priority: request metadata user id (authoritative wire identity) then the
-    session metadata copy.  A user token is mandatory: the OfficeClaw data
-    directory is install-wide, so tenant-only sharing would leak one account's
-    team memory to the next account using the same install.  Without a user id
-    we return ``None`` and keep the previous session-scoped behavior.
-    """
-    resolved_user_id = web_routing_identity(request_metadata).get("user_id", "")
-    if not resolved_user_id and isinstance(session_metadata, dict):
-        resolved_user_id = str(session_metadata.get("user_id") or "").strip()
-    user_token = _user_token(resolved_user_id)
-    if not user_token:
-        return None
-    return _tenant_token(sessions_root), user_token
-
-
 class TeamMemoryLifecycleError(RuntimeError):
     """Shared memory cannot safely complete a lifecycle operation."""
 
     reason = "TEAM_MEMORY_DELETE_FAILED"
 
 
-class _TeamMemoryIdentityRequired(TeamMemoryLifecycleError):
-    reason = "TEAM_MEMORY_IDENTITY_REQUIRED"
-
-
 @contextmanager
 def shared_team_memory_lifecycle(
     logical_team_name: str,
-    owner: tuple[str, str] | None,
     *,
-    deleting: bool = False,
-    sessions_root: str | Path | None = None,
+    exclusive: bool = False,
 ) -> Iterator[None]:
-    """Serialize owner deletion and fence deletion without a known owner."""
-    if owner is None and not deleting:
-        yield
-        return
+    """Coordinate logical-team deletion, binding changes, and memory loads."""
     team_root = _logical_team_memory_root(logical_team_name)
     if team_root is None:
         raise TeamMemoryLifecycleError("Could not resolve the shared team memory directory.")
-    tenant_token = owner[0] if owner is not None else _tenant_token(sessions_root)
-    tenant_dir = team_root / tenant_token
-    tenant_lock = team_root / LOCKS_DIRNAME / f"{tenant_token}.tenant-lifecycle.lock"
-    if owner is None:
-        with _memory_lifecycle_lock(tenant_lock, deleting=True, exclusive=True):
-            if _tenant_memory_is_registered(team_root, tenant_token):
-                raise _TeamMemoryIdentityRequired(
-                    "Team memory exists for this tenant. Retry with the owner's identity."
-                )
-            yield
-        return
-
-    # Register the tenant before returning a spec that can later write memory.
-    # An ownerless delete holds this same gate until team and session cleanup
-    # finish. The directory remains after owner-specific deletion.
-    if not _tenant_memory_is_registered(team_root, tenant_token):
-        with _memory_lifecycle_lock(tenant_lock, deleting=deleting, exclusive=True):
-            try:
-                tenant_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise TeamMemoryLifecycleError("Could not register shared team memory.") from exc
-    owner_digest = _full_digest(f"{tenant_token}/{owner[1]}")
-    owner_lock = team_root / LOCKS_DIRNAME / f"{owner_digest}.lifecycle.lock"
-    with _memory_lifecycle_lock(owner_lock, deleting=deleting):
-        yield
-
-
-def _tenant_memory_is_registered(team_root: Path, tenant_token: str) -> bool:
-    for path in (team_root / tenant_token, team_root / STATE_DIRNAME / tenant_token):
-        try:
-            path.stat()
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise TeamMemoryLifecycleError("Could not inspect shared team memory.") from exc
-        return True
-    return False
-
-
-@contextmanager
-def _memory_lifecycle_lock(
-    lock_path: Path, *, deleting: bool, exclusive: bool = False,
-) -> Iterator[None]:
+    lock_path = team_root / LOCKS_DIRNAME / "team.lifecycle.lock"
     import portalocker
 
     # Shared Windows locks can require the optional pywin32 dependency.
-    flags = portalocker.LOCK_EX if exclusive or deleting or os.name == "nt" else portalocker.LOCK_SH
+    flags = portalocker.LOCK_EX if exclusive or os.name == "nt" else portalocker.LOCK_SH
     lock = portalocker.Lock(
         str(lock_path),
         mode="a+",
         flags=flags | portalocker.LOCK_NB,
-        timeout=0 if deleting else LIFECYCLE_LOAD_TIMEOUT_SECONDS,
+        timeout=0 if exclusive else LIFECYCLE_LOAD_TIMEOUT_SECONDS,
         check_interval=0.05,
     )
     try:
@@ -300,10 +182,8 @@ def _memory_lifecycle_lock(
             logger.exception("[TeamMemoryScope] failed to release lifecycle lock: %s", lock_path)
 
 
-def _state_path(team_root: Path, tenant_token: str, user_token: str) -> Path:
-    # Keyed by tenant + user: the same user id in two tenants must not share a
-    # generation counter (a delete in one tenant would hide the other's memory).
-    return team_root / STATE_DIRNAME / tenant_token / f"{user_token}.json"
+def _state_path(team_root: Path) -> Path:
+    return team_root / STATE_DIRNAME / "generation.json"
 
 
 def _read_generation(state_path: Path) -> int:
@@ -320,7 +200,7 @@ def _read_generation(state_path: Path) -> int:
 
 
 def _bump_generation(state_path: Path) -> int:
-    """Increment the owner's generation with an atomic file replace."""
+    """Increment the team's generation with an atomic file replace."""
     current = _read_generation(state_path)
     next_generation = current + 1
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -352,7 +232,7 @@ def _bump_generation(state_path: Path) -> int:
 def _generation_guard(team_memory_dir: str | Path) -> tuple[Path, int] | None:
     """Map a generation directory to ``(state_path, expected_generation)``.
 
-    Only our shared layout (``.../<user>/gen-N``) participates; legacy
+    Only our shared layout (``.../<team>/gen-N``) participates; legacy
     session-scoped directories return ``None`` and keep the old behavior.
     """
     path = Path(team_memory_dir)
@@ -362,31 +242,19 @@ def _generation_guard(team_memory_dir: str | Path) -> tuple[Path, int] | None:
         expected = int(path.name[len(GENERATION_PREFIX):])
     except ValueError:
         return None
-    # .../<SHARED_MEMORY_ROOT>/<team>/<tenant>/<user>/gen-N
-    if path.parent.parent.parent.parent.name != SHARED_MEMORY_ROOT_DIRNAME:
+    # .../<SHARED_MEMORY_ROOT>/<team>/gen-N
+    if path.parent.parent.name != SHARED_MEMORY_ROOT_DIRNAME:
         return None
-    team_root = path.parent.parent.parent
-    tenant_token = path.parent.parent.name
-    user_token = path.parent.name
-    return _state_path(team_root, tenant_token, user_token), expected
+    return _state_path(path.parent), expected
 
 
-def shared_team_memory_dir(
-    logical_team_name: str,
-    tenant_token: str,
-    user_token: str,
-) -> Path | None:
-    """Compute the explicit team-memory directory for one owner.
-
-    The directory is generation-scoped so an extraction that started before a
-    delete/recreate can only write into its now-stale generation; new sessions
-    read a fresh generation and never observe that late write.
-    """
+def shared_team_memory_dir(logical_team_name: str) -> Path | None:
+    """Resolve the current generation of the logical team's shared memory."""
     root = _logical_team_memory_root(logical_team_name)
     if root is None:
         return None
-    generation = _read_generation(_state_path(root, tenant_token, user_token))
-    return root / tenant_token / user_token / f"{GENERATION_PREFIX}{generation}"
+    generation = _read_generation(_state_path(root))
+    return root / f"{GENERATION_PREFIX}{generation}"
 
 
 def _shared_memory_enabled(spec: Any) -> bool:
@@ -402,69 +270,12 @@ def _shared_memory_enabled(spec: Any) -> bool:
     )
 
 
-def _get_session_metadata(
-    session_id: str,
-    sessions_root: str | Path | None,
-) -> dict[str, Any]:
-    if not session_id:
-        return {}
-    try:
-        from jiuwenswarm.server.runtime.session.session_metadata import (
-            get_session_metadata,
-        )
-
-        metadata = get_session_metadata(
-            session_id,
-            cache_bust=False,
-            sessions_root=sessions_root,
-        )
-        return metadata if isinstance(metadata, dict) else {}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-def _persist_user_id(
-    session_id: str,
-    user_id: str,
-    sessions_root: str | Path | None,
-) -> None:
-    """Heal the session's durable ``user_id`` for later request-less rebuilds."""
-    if not session_id or not user_id:
-        return
-    try:
-        from jiuwenswarm.server.runtime.session.session_metadata import (
-            update_session_metadata,
-        )
-
-        update_session_metadata(
-            session_id=session_id,
-            user_id=user_id,
-            cache_bust=True,
-            touch_last_message_at=False,
-            sync=True,
-            sessions_root=sessions_root,
-        )
-    except Exception as exc:  # noqa: BLE001 - memory scoping must not break chat
-        logger.warning(
-            "[TeamMemoryScope] failed to persist session user_id: "
-            "session_id=%s error=%s",
-            session_id,
-            exc,
-        )
-
-
 def _lock_path(team_memory_dir: str | Path) -> Path:
     base = Path(team_memory_dir)
     # Full digest: a truncated lock key only over-serializes on collision, but
     # there is no reason to keep any collision surface here.
     digest = _full_digest(str(base.resolve()))
-    if base.name.startswith(GENERATION_PREFIX):
-        # <team_root>/<user>/gen-N -> <team_root>/.locks/ so deleting the
-        # user directory cannot remove a lock another process is holding.
-        lock_root = base.parent.parent.parent / LOCKS_DIRNAME
-    else:
-        lock_root = base.parent / LOCKS_DIRNAME
-    return lock_root / f"{digest}.team-memory.lock"
+    return base.parent / LOCKS_DIRNAME / f"{digest}.team-memory.lock"
 
 
 def _publish_seed_file(shared_dir: Path, content: bytes) -> bool:
@@ -556,33 +367,8 @@ def _seed_from_legacy(shared_dir: Path, legacy_dir: Path | None) -> None:
         )
 
 
-async def delete_shared_team_memory_dir(
-    *,
-    logical_team_name: str,
-    request_metadata: Any = None,
-    sessions_root: str | Path | None = None,
-) -> str:
-    """Delete only the caller's owner namespace for one logical team.
-
-    Returns one of ``MEMORY_DELETE_DELETED`` / ``MEMORY_DELETE_ABSENT`` /
-    ``MEMORY_DELETE_FAILED``.  The caller must surface ``FAILED`` instead of
-    reporting a successful team deletion: the team entity/binding should stay
-    in place so the operation can be retried.
-
-    ``team.delete`` is a logical-team operation, but the memory namespace is
-    per user/tenant.  Removing the whole logical-team memory tree would erase
-    other accounts' memories on a shared install; this removes exactly the
-    namespace that the current caller reads and writes.
-
-    The delete takes the same extraction lock as a running extraction and bumps
-    the owner's generation before removing files.  Only generations up to the
-    locked one are removed: a concurrent process may already have created
-    ``gen-N+1`` after the bump, and that new content must survive.
-    """
-    owner = resolve_team_memory_owner(
-        request_metadata=request_metadata,
-        sessions_root=sessions_root,
-    )
+async def delete_shared_team_memory_dir(*, logical_team_name: str) -> str:
+    """Retire the current memory generation for the logical team."""
     team_root = _logical_team_memory_root(logical_team_name)
     if team_root is None:
         logger.warning(
@@ -590,18 +376,7 @@ async def delete_shared_team_memory_dir(
             logical_team_name,
         )
         return MEMORY_DELETE_FAILED
-    if owner is None:
-        tenant_token = _tenant_token(sessions_root)
-        try:
-            if await asyncio.to_thread(_tenant_memory_is_registered, team_root, tenant_token):
-                return MEMORY_DELETE_FAILED
-        except TeamMemoryLifecycleError as exc:
-            logger.warning("[TeamMemoryScope] %s", exc)
-            return MEMORY_DELETE_FAILED
-        return MEMORY_DELETE_ABSENT
-    tenant_token, user_token = owner
-    state_path = _state_path(team_root, tenant_token, user_token)
-    owner_dir = team_root / tenant_token / user_token
+    state_path = _state_path(team_root)
 
     # Retry when a concurrent delete bumped the generation between our read and
     # lock acquisition: the lock must always cover the generation we delete.
@@ -611,7 +386,7 @@ async def delete_shared_team_memory_dir(
         except TeamMemoryLifecycleError as exc:
             logger.warning("[TeamMemoryScope] %s", exc)
             return MEMORY_DELETE_FAILED
-        generation_dir = owner_dir / f"{GENERATION_PREFIX}{current_generation}"
+        generation_dir = team_root / f"{GENERATION_PREFIX}{current_generation}"
         path_key = str(generation_dir.resolve())
         async with _async_lock_for(path_key):
             file_lock = None
@@ -628,7 +403,7 @@ async def delete_shared_team_memory_dir(
                 return MEMORY_DELETE_FAILED
             try:
                 removed_any = await _finish_file_operation(
-                    _delete_locked_generation, state_path, owner_dir, current_generation,
+                    _delete_locked_generation, state_path, team_root, current_generation,
                 )
                 if removed_any is None:
                     continue
@@ -637,7 +412,7 @@ async def delete_shared_team_memory_dir(
                     "[TeamMemoryScope] failed to delete shared team memory: "
                     "team=%s dir=%s error=%s",
                     logical_team_name,
-                    owner_dir,
+                    team_root,
                     exc,
                 )
                 return MEMORY_DELETE_FAILED
@@ -654,7 +429,7 @@ async def delete_shared_team_memory_dir(
         logger.info(
             "[TeamMemoryScope] shared team memory delete: team=%s dir=%s status=%s",
             logical_team_name,
-            owner_dir,
+            team_root,
             MEMORY_DELETE_DELETED if removed_any else MEMORY_DELETE_ABSENT,
         )
         return MEMORY_DELETE_DELETED if removed_any else MEMORY_DELETE_ABSENT
@@ -662,17 +437,17 @@ async def delete_shared_team_memory_dir(
     logger.warning(
         "[TeamMemoryScope] delete kept losing a generation race: team=%s dir=%s",
         logical_team_name,
-        owner_dir,
+        team_root,
     )
     return MEMORY_DELETE_FAILED
 
 
-def _delete_locked_generation(state_path: Path, owner_dir: Path, generation: int) -> bool | None:
+def _delete_locked_generation(state_path: Path, team_root: Path, generation: int) -> bool | None:
     if _read_generation(state_path) != generation:
         return None
     _bump_generation(state_path)
     try:
-        children = list(owner_dir.iterdir())
+        children = list(team_root.iterdir())
     except FileNotFoundError:
         return False
     removed_any = False
@@ -690,10 +465,6 @@ def _delete_locked_generation(state_path: Path, owner_dir: Path, generation: int
         else:
             child.unlink()
         removed_any = True
-    try:
-        owner_dir.rmdir()
-    except OSError:
-        pass
     return removed_any
 
 
@@ -719,43 +490,14 @@ def apply_shared_team_memory_dir(
     session_id: str,
     logical_team_name: str,
     runtime_team_name: str,
-    request_metadata: Any = None,
-    sessions_root: str | Path | None = None,
 ) -> str | None:
-    """Set ``spec.memory.team_memory_dir`` to the logical-team owner directory.
-
-    Returns the directory string when applied, ``None`` when the spec keeps its
-    default (ineligible team, missing identity or unavailable shared storage).
-    """
+    """Set the memory directory for a persistent logical team."""
     if not _shared_memory_enabled(spec) or not logical_team_name:
         return None
 
-    session_metadata = _get_session_metadata(session_id, sessions_root)
-    owner = resolve_team_memory_owner(
-        request_metadata=request_metadata,
-        session_metadata=session_metadata,
-        sessions_root=sessions_root,
-    )
-
-    if owner is None:
-        logger.info(
-            "[TeamMemoryScope] no reliable owner identity; keep session-scoped "
-            "team memory: session_id=%s team=%s",
-            session_id,
-            logical_team_name,
-        )
-        return None
-
     try:
-        with shared_team_memory_lifecycle(logical_team_name, owner):
-            # Heal sessions created before the host persisted wire identity.
-            wire_user_id = web_routing_identity(request_metadata).get("user_id")
-            stored_user_id = str(session_metadata.get("user_id") or "").strip()
-            if wire_user_id and stored_user_id != wire_user_id:
-                _persist_user_id(session_id, wire_user_id, sessions_root)
-
-            tenant_token, user_token = owner
-            shared_dir = shared_team_memory_dir(logical_team_name, tenant_token, user_token)
+        with shared_team_memory_lifecycle(logical_team_name):
+            shared_dir = shared_team_memory_dir(logical_team_name)
             memory = getattr(spec, "memory", None)
             if shared_dir is None or memory is None:
                 return None
@@ -944,7 +686,6 @@ __all__ = [
     "apply_shared_team_memory_dir",
     "delete_shared_team_memory_dir",
     "install_team_memory_extraction_lock",
-    "resolve_team_memory_owner",
     "run_serialized_team_memory_operation",
     "shared_team_memory_dir",
 ]

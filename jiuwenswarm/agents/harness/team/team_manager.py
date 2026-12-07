@@ -1141,7 +1141,6 @@ class TeamManager:
         requested_model_ref: str | None = None,
         config_base: dict[str, Any] | None = None,
         sessions_root: str | Path | None = None,
-        request_metadata: dict[str, Any] | None = None,
     ) -> tuple[TeamAgentSpec, bool]:
         lookup_kwargs: dict[str, Any] = {}
         if config_base is not None:
@@ -1170,15 +1169,13 @@ class TeamManager:
         if team_name:
             # Keep the runtime identity session-scoped (task board / DB /
             # worktree isolation); only the shared memory directory is promoted
-            # to the logical team + owner namespace.
+            # to the logical team.
             spec.team_name = runtime_team_name or team_name
             apply_shared_team_memory_dir(
                 spec,
                 session_id=session_id,
                 logical_team_name=team_name,
                 runtime_team_name=spec.team_name,
-                request_metadata=request_metadata,
-                sessions_root=sessions_root,
             )
             return spec, True
         return spec, False
@@ -1234,7 +1231,6 @@ class TeamManager:
             session_id,
             requested_model_name=requested_model_name,
             requested_model_ref=requested_model_ref,
-            request_metadata=request_metadata,
             **session_context,
         )
         if not has_binding:
@@ -1704,7 +1700,6 @@ class TeamManager:
         spec, has_binding = await asyncio.to_thread(
             self._load_session_team_spec,
             session_id,
-            request_metadata=bootstrap.request_metadata,
             **load_kwargs,
         )
         if not has_binding:
