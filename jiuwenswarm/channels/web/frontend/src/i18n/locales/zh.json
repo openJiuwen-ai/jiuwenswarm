@@ -6122,7 +6122,10 @@
       "question": "是否激活扩展 **{{extensionName}}**？",
       "accept": "激活",
       "reject": "拒绝"
-    }
+    },
+    "collapse": "收起",
+    "expand": "展开",
+    "collapseLinesSuffix": "行预览"
   },
   "share": {
     "export": "导出长图",
