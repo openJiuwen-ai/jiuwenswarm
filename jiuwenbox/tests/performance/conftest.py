@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
+import sys
 import time
 import uuid
 
@@ -239,34 +241,103 @@ class AsyncSandboxTrackingClient:
         return suffix or None
 
 
-async def _wait_until_server_ready(endpoint: str, timeout_s: float = 150.0) -> None:
+# One probe must finish even when the peer accepts and then never answers.
+_HEALTH_PROBE_TIMEOUT_S = 8.0
+# A listener that stays gone is a crashed server, not a server still booting.
+# Missing socket and HTTP 503 keep the longer startup wait.
+_REFUSED_TIMEOUT_S = 5.0
+_READY_FAILURE: str | None = None
+
+
+def _is_connection_refused(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ConnectionRefusedError):
+            return True
+        if getattr(current, "errno", None) == errno.ECONNREFUSED:
+            return True
+        current = current.__cause__ or current.__context__
+    text = str(exc).lower()
+    return "connection refused" in text or "errno 111" in text
+
+
+async def _probe_health(endpoint: str) -> httpx.Response:
+    timeout = httpx.Timeout(connect=2.0, read=5.0, write=5.0, pool=5.0)
+    limits = httpx.Limits(max_connections=1, max_keepalive_connections=1)
+    async with httpx.AsyncClient(**_perf_client_kwargs(endpoint, timeout, limits)) as client:
+        return await client.get("/health")
+
+
+def _note_not_ready(endpoint: str, detail: str, reported: str | None) -> str:
+    if detail == reported:
+        return reported or detail
+    message = f"jiuwenbox at {endpoint} is not ready: {detail}"
+    print(message, file=sys.stderr, flush=True)
+    return detail
+
+
+async def _wait_until_server_ready(
+    endpoint: str,
+    timeout_s: float = 150.0,
+    *,
+    refused_timeout_s: float = _REFUSED_TIMEOUT_S,
+) -> None:
     """Block until the perf server accepts /health.
 
     The router creates the Unix socket only after its process is up, and
     /health stays 503 until the workers listen. Connecting before either
-    point raises ``No such file or directory``.
+    point raises ``No such file or directory``, which keeps waiting.
+
+    Connection refused means nothing is listening on a socket that already
+    exists. That is a dead server, so the wait fails after a few seconds
+    and prints the error instead of retrying in silence.
     """
     deadline = time.perf_counter() + timeout_s
-    timeout = httpx.Timeout(connect=2.0, read=5.0, write=5.0, pool=5.0)
-    limits = httpx.Limits(max_connections=1, max_keepalive_connections=1)
+    refused_since: float | None = None
     last_error = "not tried"
+    reported: str | None = None
     while True:
         try:
-            async with httpx.AsyncClient(**_perf_client_kwargs(endpoint, timeout, limits)) as client:
-                response = await client.get("/health")
+            response = await asyncio.wait_for(
+                _probe_health(endpoint),
+                timeout=_HEALTH_PROBE_TIMEOUT_S,
+            )
+        except TimeoutError:
+            last_error = f"health probe timed out after {_HEALTH_PROBE_TIMEOUT_S:.0f}s"
+        except httpx.HTTPError as exc:
+            last_error = str(exc)
+            if _is_connection_refused(exc) and refused_since is None:
+                refused_since = time.perf_counter()
+        else:
             if response.status_code == 200:
                 return
             last_error = f"HTTP {response.status_code}: {response.text}"
-        except httpx.HTTPError as exc:
-            last_error = str(exc)
-        if time.perf_counter() >= deadline:
+            refused_since = None
+        reported = _note_not_ready(endpoint, last_error, reported)
+        now = time.perf_counter()
+        if refused_since is not None and now - refused_since >= refused_timeout_s:
+            pytest.fail(
+                f"jiuwenbox at {endpoint} is not accepting connections ({last_error})"
+            )
+        if now >= deadline:
             pytest.fail(f"jiuwenbox at {endpoint} did not become ready ({last_error})")
         await asyncio.sleep(0.2)
 
 
 @pytest_asyncio.fixture(autouse=True)
 async def _perf_server_ready(server_endpoint):
-    await _wait_until_server_ready(server_endpoint)
+    global _READY_FAILURE
+    if _READY_FAILURE is not None:
+        pytest.exit(_READY_FAILURE, returncode=1)
+    try:
+        await _wait_until_server_ready(server_endpoint)
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        _READY_FAILURE = str(exc)
+        pytest.exit(_READY_FAILURE, returncode=1)
 
 
 @pytest_asyncio.fixture
