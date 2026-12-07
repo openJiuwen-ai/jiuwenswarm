@@ -56,7 +56,13 @@ import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLi
 import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
 import { ProjectCreateMenu, type ProjectCreateMode } from '../../multi-session/sidebar/ProjectCreateMenu';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
-import { AGENT_MODE_OPTIONS, PERMISSION_OPTIONS } from '../../config/chatConfig';
+import {
+  AGENT_MODE_OPTIONS,
+  DEFAULT_PTC_ENABLED,
+  getAgentModeOptions,
+  PERMISSION_OPTIONS,
+  PTC_MODE_OPTION,
+} from '../../config/chatConfig';
 import { effectivePermissionProfile, permissionOptionsForMode } from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
@@ -406,6 +412,8 @@ interface InputAreaProps {
   onAgentGroupIdentityChange?: (identity: AgentGroupIdentity | null) => void;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
+  ptcEnabled?: boolean;
+  ptcRequiresFullAccess?: boolean;
   /** 目标待设置态（"+"菜单选了「目标」）下发送时调用，取代普通 onSubmit/排队逻辑 */
   onSetGoal?: (sessionId: string, objective: string) => void | Promise<void>;
   onPauseGoal?: (sessionId: string) => void | Promise<void>;
@@ -855,6 +863,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onAgentGroupIdentityChange,
     permissionProfile,
     onSavePermission,
+    ptcEnabled = DEFAULT_PTC_ENABLED,
+    ptcRequiresFullAccess = true,
     onSetGoal,
     onPauseGoal,
     onResumeGoal,
@@ -1243,6 +1253,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
+  const isPtcMode = mode === 'ptc';
+  const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
+  const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
+  const ptcNeedsFullAccess =
+    isPtcMode && ptcEnabled && ptcRequiresFullAccess && permissionProfile !== 'full_access';
   const enterprise = isEnterprise();
   const teamSessionLive = useSyncExternalStore(
     subscribeTeamSessionLive,
@@ -3057,6 +3072,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
     if ((!trimmedBase && !hasReadyMedia && selectedSkills.length === 0) || hasUploadingAttachments || hasAttachmentErrors || isPreparingFiles) return;
+    if (ptcDisabledReadOnly) {
+      pushAttachmentAlert(t('chat.ptc.disabledNotice'));
+      return;
+    }
+    if (ptcNeedsFullAccess) {
+      pushAttachmentAlert(t('chat.ptc.requiresFullAccessNotice'));
+      return;
+    }
     // In agent mode attachments queue with the task (taskQueue carries mediaItems).
     // Other non-team modes still go through the text-only onInterrupt channel where
     // attachments would be lost, so keep blocking there.
@@ -4261,7 +4284,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   }, [createProject, projectCreateMode, projectNameDraft, projectDirDraft, t]);
 
-  const currentMode = AGENT_MODE_OPTIONS.find((item) => item.value === mode) ?? AGENT_MODE_OPTIONS[0];
+  const currentMode =
+    modeOptions.find((item) => item.value === mode) ??
+    (isPtcMode ? PTC_MODE_OPTION : modeOptions[0] ?? AGENT_MODE_OPTIONS[0]);
   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
   const showSlashSuggestionBelow =
@@ -4301,6 +4326,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           attachmentAlertPortalTarget,
         )}
       <div ref={composerFrameRef} className="chat-input-frame" data-testid="chat-panel-input-frame">
+        {(ptcDisabledReadOnly || ptcNeedsFullAccess) && (
+          <div
+            className="chat-input-ptc-notice"
+            role="status"
+            aria-live="polite"
+            data-testid="chat-panel-ptc-gate-notice"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 12px',
+              marginBottom: '6px',
+              borderRadius: '8px',
+              fontSize: '12px',
+              lineHeight: '1.45',
+              background: 'var(--color-warn-subtle, var(--color-bg-subtle))',
+              border: '1px solid var(--color-warn-border, var(--color-border))',
+              color: 'var(--color-warn, var(--color-text-primary))',
+            }}
+          >
+            <span>
+              {ptcDisabledReadOnly
+                ? t('chat.ptc.disabledBanner')
+                : t('chat.ptc.requiresFullAccessBanner')}
+            </span>
+          </div>
+        )}
         {isCompactRunning && (
           <div
             className="chat-input-compact-progress"
@@ -5541,7 +5593,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               }
                         }
                       >
-                        {AGENT_MODE_OPTIONS.map((m) => (
+                        {modeOptions.map((m) => (
                           <button
                             type="button"
                             key={m.value}
@@ -6750,6 +6802,8 @@ function PermissionSelector({
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
+  ptcEnabled?: boolean;
+  ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
   const permission = effectivePermissionProfile(permissionProfile, mode);

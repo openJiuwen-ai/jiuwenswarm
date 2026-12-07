@@ -426,6 +426,18 @@ def test_asr_saved_config_overrides_stale_process_environment(monkeypatch, tmp_p
     payload = config_service.get_panel()
     assert {key: payload[key] for key in saved} == saved
 
+
+def test_ptc_switch_is_exposed_to_front_panel(monkeypatch, tmp_path):
+    """The packaged front config must expose the PTC feature switch."""
+    monkeypatch.setenv("JIUWENSWARM_PTC_ENABLED", "true")
+    monkeypatch.setattr(config_service, "get_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setattr(config_service, "_read_raw_config", lambda: {})
+
+    payload = config_service.get_panel()
+
+    assert payload["ptc_enabled"] == "true"
+    assert payload["ptc_requires_full_access"] == "true"
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_asr_key_is_decrypted_at_config_owner(monkeypatch, tmp_path, fails):
     from jiuwenswarm.common.security import base_crypto

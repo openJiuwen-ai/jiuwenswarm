@@ -11946,7 +11946,7 @@ class JiuWenSwarmDeepAdapter:
                 self._build_symphony_graph_evolution_rail,
             ),
         )
-        if isinstance(mode, str) and mode.startswith("agent"):
+        if isinstance(mode, str) and (mode.startswith("agent") or mode == "ptc"):
             rail_infos.append(_RailBuildInfo("_ask_user_rail", self._build_structured_ask_user_rail))
 
             # work 单 agent 常挂 plan rails，与 code 侧一致：plan 是会话运行期状态，
@@ -11961,6 +11961,18 @@ class JiuWenSwarmDeepAdapter:
             )
             rail_infos.append(
                 _RailBuildInfo("_work_plan_approval_rail", self._build_work_plan_approval_rail)
+            )
+        if mode == "ptc":
+            from jiuwenswarm.agents.harness.ptc.rail import PTCRail
+
+            rail_infos.append(
+                _RailBuildInfo(
+                    "_ptc_rail",
+                    lambda: PTCRail(
+                        profile="work",
+                        language=str(config_base.get("preferred_language") or "en"),
+                    ),
+                )
             )
 
         if group is not None:
@@ -15900,6 +15912,20 @@ class JiuWenSwarmDeepAdapter:
     ) -> tuple[list[dict[str, Any]], bool]:
         """Per-session teardown: rail abort, shell kill, cancelled tool collection."""
         sid = self._resolve_interrupt_session_id(session_id)
+        if intent in {"cancel", "stop"} and sid:
+            try:
+                from jiuwenswarm.agents.harness.ptc.manager import (
+                    cleanup_ptc_session_if_active,
+                )
+
+                await cleanup_ptc_session_if_active(sid, reason="user_stop")
+            except Exception:
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] interrupt(%s): ptc cleanup failed session=%s",
+                    intent,
+                    sid,
+                    exc_info=True,
+                )
         cancelled_tasks = await self._cancel_session_agent_tasks(sid)
         cancelled_tool_results = self._collect_cancelled_tools_for_session(
             session_id,
@@ -21768,6 +21794,9 @@ class JiuWenSwarmDeepAdapter:
                 if chunk_type == "chat.moa_status":
                     return parse_common_stream_chunk(chunk)
 
+                if chunk_type == "chat.ptc_activity" and isinstance(payload, dict):
+                    return dict(payload)
+
                 if chunk_type == "__interaction__" and contains_permission_interaction(
                     chunk
                 ):
@@ -22120,6 +22149,8 @@ class JiuWenSwarmDeepAdapter:
             if isinstance(chunk, dict):
                 if chunk.get("event_type") == "chat.moa_status" or chunk.get("type") == "chat.moa_status":
                     return parse_common_stream_chunk(chunk)
+                if chunk.get("event_type") == "chat.ptc_activity" or chunk.get("type") == "chat.ptc_activity":
+                    return dict(chunk)
                 if "traceId" in chunk or "invokeId" in chunk:
                     return None
                 # Interaction loop lifecycle events emitted by DeepAgent

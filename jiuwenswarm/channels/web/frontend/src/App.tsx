@@ -6264,6 +6264,8 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                               ? 'full_access'
                               : 'default'
                         }
+                        ptcEnabled={serverConfig?.ptc_enabled === 'true'}
+                        ptcRequiresFullAccess={serverConfig?.ptc_requires_full_access !== 'false'}
                         heartbeatPanelOpen={heartbeatPanelOpen}
                         onToggleHeartbeatPanel={handleToggleHeartbeatPanel}
                         onSavePermission={savePermissionSilent}

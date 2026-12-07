@@ -2855,11 +2855,46 @@
     "historyLoadMore": "加载更多历史消息",
     "continuedFromChat": "从原会话继续",
     "openSourceChat": "打开原会话",
+    "ptc": {
+      "disabledBanner": "当前环境已关闭 PTC 模式开关，历史 PTC 会话仅支持只读回放。",
+      "disabledNotice": "PTC 模式已关闭，无法发送新消息。请开启 JIUWENSWARM_PTC_ENABLED 或切换其他模式。",
+      "requiresFullAccessBanner": "PTC 模式当前需要「完全访问权限」，请在下方权限选择器手动切换后再发送。",
+      "requiresFullAccessNotice": "PTC 模式当前需要「完全访问权限」，请先在权限选择器中手动切换。",
+      "status": {
+        "running": "运行中",
+        "yielded": "运行中（已交回）",
+        "waitingApproval": "等待审批",
+        "completed": "已完成",
+        "failed": "执行失败",
+        "timedOut": "已超时",
+        "cancelled": "已中止",
+        "interrupted": "已中断（服务重启）"
+      },
+      "subcall": {
+        "running": "执行中",
+        "succeeded": "成功",
+        "failed": "失败",
+        "rejected": "已拒绝",
+        "aborted": "已中止"
+      },
+      "card": {
+        "defaultTitle": "PTC 脚本执行",
+        "subcallCount": "{{count}} 次子调用",
+        "scriptSection": "JavaScript 脚本",
+        "timelineSection": "子调用时间线（{{count}}）",
+        "outputSection": "控制台与返回输出",
+        "argumentsLabel": "参数摘要",
+        "resultLabel": "结果摘要",
+        "spilledOutputHint": "完整输出已保存至：{{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "集群模式",
         "clusterDesc": "深度推理，复杂需求，长任务处理",
-        "singleAgent": "单Agent模式"
+        "singleAgent": "单Agent模式",
+        "ptc": "PTC 模式",
+        "ptcDesc": "在隔离 JS 运行时中批量编排多步工具调用与本地汇总"
       },
       "permission": {
         "default": "默认权限",

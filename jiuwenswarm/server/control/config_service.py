@@ -633,6 +633,19 @@ def get_panel() -> dict[str, Any]:
         )
         # Runtime config_get_handler appends the same keys. This Front panel
         # is the payload the browser actually receives, so they have to be here too.
+        # Keep these fields in the packaged panel payload: the Web UI uses them
+        # to decide whether PTC belongs in the user-visible mode selector.
+        from jiuwenswarm.agents.harness.ptc.config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload["ptc_enabled"] = (
+            "true" if is_ptc_enabled(_resolve_env_vars(raw)) else "false"
+        )
+        payload["ptc_requires_full_access"] = (
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false"
+        )
         payload.update(_design_generation_panel(raw))
         # Authoritative swarmflow gate for the web landing page: the welcome
         # session has no metadata snapshot to read, so the browser derives the
@@ -674,6 +687,16 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
         payload.setdefault("permissions_profile", "full_access")
+        from jiuwenswarm.agents.harness.ptc.config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload.setdefault("ptc_enabled", "true" if is_ptc_enabled({}) else "false")
+        payload.setdefault(
+            "ptc_requires_full_access",
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false",
+        )
         payload.setdefault("rsi_enabled", "true")
         payload.setdefault("rea_enabled", "true")
         payload.setdefault("setup_guide_enabled", "true")

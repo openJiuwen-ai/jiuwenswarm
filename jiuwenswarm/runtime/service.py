@@ -1670,6 +1670,22 @@ class AgentRuntime:
                     context,
                     reason=ExecutionCancelCause.USER_CANCEL.value,
                 )
+        if not is_team_request and intent in {"cancel", "stop"} and request.session_id:
+            try:
+                from jiuwenswarm.agents.harness.ptc.manager import (
+                    cleanup_ptc_session_if_active,
+                )
+
+                await cleanup_ptc_session_if_active(
+                    request.session_id,
+                    reason="user_stop",
+                )
+            except Exception:  # noqa: BLE001 - best-effort PTC teardown must not block cancel
+                logger.debug(
+                    "[Runtime] PTC session cleanup during cancel failed: session_id=%s",
+                    request.session_id,
+                    exc_info=True,
+                )
         try:
             if intent == "pause" and team_paused:
                 # The generation-aware lifecycle already parked the runtime.
