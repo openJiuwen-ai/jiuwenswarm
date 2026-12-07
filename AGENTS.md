@@ -54,6 +54,7 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 强制范围内的终端用户可见文案须 zh+en，与实现同变更集交付。两套栈是前后端分工，不是二选一：
 
 - **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
+- **Web 业务 RPC / `chat.error` 等经前端渲染的报错**：异常携带 `detail_key`（可选 `detail_params`），在用户边界透传。不要在抛异常处调用 `t()`（无请求语言上下文）。`detail_params` 只作诊断，不把绝对路径或凭据拼进展示文案。前端细则见 `channels/web/frontend/AGENTS.md`。
 - **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`，并传入解析后的 `language=`（或该调用点既有约定）；企业入口用 `resolve_preferred_language()`，开源与其它入口按现有调用链解析。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
 - **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
 

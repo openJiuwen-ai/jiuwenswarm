@@ -15,6 +15,8 @@ import { toOwnerTeamMessage } from '../../components/ChatPanel/teamEventUtils';
 import type { Message } from '../../types';
 import { clearOrganizationRequests, setOrganizationOwnerStopped } from './processing';
 import { expertProcessingSnapshot, finishExpertRequest, organizationProcessingRevision, reconcileOrganizationRequests, replaceExpertRequests, startExpertRequest, type OrganizationRequest } from './processing';
+import { describeChatError } from '../free-models/chatError';
+import i18n from '../../i18n';
 
 interface OrganizationRequestSnapshot {
   organization_owner_stopped?: boolean;
@@ -263,10 +265,12 @@ export function useOrganizationEvents(): void {
             }
           }
         } else if (event === 'chat.error') {
+          const rawError =
+            typeof payload.error === 'string' ? payload.error : i18n.t('network.supplementFailed');
           chat.addMessage(key, {
             id: generateUuidV4(),
             role: 'system',
-            content: String(payload.error ?? ''),
+            content: describeChatError(payload, rawError, (translationKey) => i18n.t(translationKey)),
             timestamp: new Date().toISOString(),
             teamId,
           });
