@@ -6721,6 +6721,9 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
+        # 非企业请求不会进入下面的分支，但失败分流要读这个变量，
+        # 因此必须在分支外先置空，避免 UnboundLocalError。
+        enterprise_names: set[str] | None = None
         if execution_request is not None and resolve_config_source() == ConfigSource.ENTERPRISE:
             enterprise_names = await child.load_enterprise_mcp_names(execution_request)
             exec_params = (

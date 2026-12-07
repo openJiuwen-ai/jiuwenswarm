@@ -480,3 +480,25 @@ async def test_skipped_template_retries_and_recovers_next_round(
     assert second is None
     assert child._session_selected_mcp == {"qa-mcp-shared"}
     assert set(child._registered_mcp_servers) == {"qa-mcp-shared"}
+
+
+@pytest.mark.asyncio
+async def test_non_enterprise_failure_raises_instead_of_unbound(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """非企业请求不进企业分支，失败分流仍要读到 enterprise_names，不能 UnboundLocalError。"""
+    monkeypatch.setattr(config_provider, "resolve_config_source", lambda: None)
+    monkeypatch.setattr(interface_deep_mod, "get_mcp_server_config", lambda name: None)
+    child = _real_register_child(
+        [{"name": "local-bad"}],
+        should_fail=lambda name: True,
+    )
+    # 条目来自合并缓存（非本地 config 文件），使注册真正进入连接并失败
+    child._config_base_cache = {"mcp": {"servers": [{"name": "local-bad"}]}}
+    adapter = _adapter_with(child)
+    request = SimpleNamespace(channel_id="web", params={"mcp": ["local-bad"]}, request_id="req-4")
+
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: local-bad"):
+        await adapter.reconcile_session_mcp(
+            "session-a", ["local-bad"], execution_request=request,
+        )
