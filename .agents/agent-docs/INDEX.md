@@ -294,6 +294,14 @@ generated: true
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
 
+<a id="module-jiuwenswarm-agents-harness-common-rails-eternal_conversation"></a>
+
+## jiuwenswarm/agents/harness/common/rails/eternal_conversation
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
 ## jiuwenswarm/agents/harness/common/recommendation
@@ -984,6 +992,7 @@ generated: true
 | [B_20261121_1817_parked-team-busy-snapshot-reseed](bugfix/jiuwenswarm/B_20261121_1817_parked-team-busy-snapshot-reseed.md) | B | 暂停后页面持续转圈：挂起团队忙闲快照读到内存名册残留 | zhanglongmin | 无独立 D：依据运行日志与逐跳代码核实定位，无独立设计文档；修复走 Core 既有公开契约，不修改 agent-core。 |
 | [B_20261128_1105_npc-team-attachment-mode](bugfix/jiuwenswarm/runtime/B_20261128_1105_npc-team-attachment-mode.md) | B | 原生 NPC Team 只读订阅模式错配 | kdgmpw | 无独立 D：修复现有原生 NPC Team 的只读观察契约。 |
 | [B_20261130_1225_team-worker-interruption](bugfix/jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
+| [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
@@ -1216,6 +1225,7 @@ generated: true
 | [B_20261202_0036_closed-document-rejects-messages](bugfix/jiuwenswarm/server/runtime/session/B_20261202_0036_closed-document-rejects-messages.md) | B | 文档关闭后，另一个文档仍能给它的对话发任务 | zhiwen | 无独立 D：会话间消息的既有校验链不变，在发送入口和执行前各加一项文档是否打开的检查。无独立设计文档，取舍记录在本文。 |
 | [B_20261202_1702_macos-git-availability](bugfix/jiuwenswarm/server/runtime/session/B_20261202_1702_macos-git-availability.md) | B | 修复 macOS 项目 Git 不可用时的分支名误报 | kdgmpw | 无独立 D：修复现有项目 Git 接口的错误归类，沿用项目与会话管理文档定义的 Git 状态。 |
 | [B_20261203_0854_team-reply-history](bugfix/jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
+| [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -1266,6 +1276,7 @@ generated: true
 | [B_20261204_1057_control-thread-isolation](bugfix/jiuwenswarm/server/ipc/B_20261204_1057_control-thread-isolation.md) | B | 业务阻塞下 ACK 积压和 IPC 心跳隔离补全 | 刘瑜 | 无独立 D：用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。 |
 | [S_01_control-thread-isolation](specs/jiuwenswarm/server/ipc/S_01_control-thread-isolation.md) | S | IPC 控制流线程隔离与业务接收容量 | 刘瑜 | — |
 | [B_20261204_1102_stream-completion-retention](bugfix/jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md) | B | Issue 7768 已结束流恢复记录提前回收 | 刘瑜 | 无独立 D：在已接纳流不重复派发的现有契约内补齐完成确认与回收，无独立设计。 |
+| [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_02_stream-completion-retention](specs/jiuwenswarm/server/ipc/S_02_stream-completion-retention.md) | S | 驻留 Worker 流完成确认与恢复记录回收 | 刘瑜 | — |
 

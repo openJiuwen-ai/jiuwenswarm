@@ -1488,8 +1488,12 @@ async def test_large_foreground_context_reuses_fully_covered_projection(
         get_messages=lambda: list(messages),
         set_messages=lambda value: messages.__setitem__(slice(None), value),
     )
+    from unittest.mock import AsyncMock
+
+    projection = AsyncMock(wraps=coordinator.projection_for_boundary)
+    monkeypatch.setattr(coordinator, "projection_for_boundary", projection)
     await rail.before_invoke(SimpleNamespace(context=None, inputs=SimpleNamespace(query="next")))
-    assert rail._pending_projection is None
+    projection.assert_not_awaited()
     await rail.on_user_message(
         SimpleNamespace(
             context=context,
@@ -1498,6 +1502,7 @@ async def test_large_foreground_context_reuses_fully_covered_projection(
     )
 
     assert messages == []
+    projection.assert_awaited_once()
     replacements = [
         row
         for row in _read_jsonl(coordinator.evidence.raw_path)
