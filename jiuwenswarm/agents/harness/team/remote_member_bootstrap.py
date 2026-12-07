@@ -2459,6 +2459,58 @@ async def _initialize_team_agent_db(
         return False
 
 
+def _open_member_run_root_span(
+    *,
+    session_id: str,
+    channel_id: str,
+    assembly_mode: str,
+) -> Any | None:
+    """Open the run root span for a remote teammate execution round.
+
+    The engine puts the run root lifecycle on the host: the leader opens it in
+    the request adapter, but a remote teammate loop runs process-internally
+    with no wire request, so nothing opened one here. Opening the root gives
+    the engine's callback handler a parent for the teammate's LLM/tool spans,
+    and the follow-up trace-attribute binding carries the bootstrap envelope's
+    canonical mode (plus session identity) onto the new trace so the member
+    trace matches leader-side telemetry.
+    """
+    try:
+        from openjiuwen.harness.observability import open_agent_run_span
+
+        from jiuwenswarm.agents.harness.agent_observability import (
+            bind_agent_run_trace_attributes,
+        )
+
+        run_span = open_agent_run_span(
+            session_id=session_id,
+            mode=assembly_mode,
+        )
+        if run_span is not None:
+            bind_agent_run_trace_attributes(
+                run_span,
+                session_id=session_id,
+                mode=assembly_mode,
+                channel_id=channel_id,
+            )
+        return run_span
+    except Exception as exc:
+        logger.debug("[RemoteMemberBootstrap] member run root span skipped: %s", exc)
+        return None
+
+
+def _close_member_run_root_span(run_span: Any, *, session_id: str) -> None:
+    """Close the run root span opened by ``_open_member_run_root_span``."""
+    if run_span is None:
+        return
+    try:
+        from openjiuwen.harness.observability import close_agent_run_span
+
+        close_agent_run_span(run_span, session_id=session_id)
+    except Exception as exc:
+        logger.debug("[RemoteMemberBootstrap] member run root span close failed: %s", exc)
+
+
 async def _ensure_dynamic_member_execution_loop(
     *,
     session_id: str,
@@ -2625,6 +2677,11 @@ async def _ensure_dynamic_member_execution_loop(
         invoke_started_at = asyncio.get_running_loop().time()
 
         async def _run_invoke_loop() -> None:
+            run_span = _open_member_run_root_span(
+                session_id=sid,
+                channel_id=channel_id,
+                assembly_mode=assembly_mode,
+            )
             try:
                 from openjiuwen.core.runner import Runner
 
@@ -2646,6 +2703,7 @@ async def _ensure_dynamic_member_execution_loop(
                     exc_info=True,
                 )
             finally:
+                _close_member_run_root_span(run_span, session_id=sid)
                 if (sid, member) in _DYNAMIC_MEMBER_AGENTS:
                     await _stop_dynamic_member_agent(sid, member)
 

@@ -1576,3 +1576,92 @@ async def test_shutdown_member_wrapper_notifies_remote_finalize_for_temporary(mo
 
     assert notified == [("sid-temp", "calc-expert", True)]
     assert wait_polls == ["calc-expert"]
+
+
+def test_open_member_run_root_span_binds_trace_attributes(monkeypatch):
+    opened = {}
+    bound = {}
+
+    def fake_open(**kwargs):
+        opened.update(kwargs)
+        return SimpleNamespace(name="sentinel-root")
+
+    def fake_bind(span, **kwargs):
+        bound["span"] = span
+        bound.update(kwargs)
+
+    monkeypatch.setattr("openjiuwen.harness.observability.open_agent_run_span", fake_open)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.agent_observability.bind_agent_run_trace_attributes",
+        fake_bind,
+    )
+
+    span = _mod._open_member_run_root_span(
+        session_id="s-1",
+        channel_id="default",
+        assembly_mode="agent.code.normal",
+    )
+
+    assert opened == {"session_id": "s-1", "mode": "agent.code.normal"}
+    assert span is not None and span.name == "sentinel-root"
+    assert bound["span"] is span
+    assert bound["session_id"] == "s-1"
+    assert bound["mode"] == "agent.code.normal"
+    assert bound["channel_id"] == "default"
+
+
+def test_open_member_run_root_span_skips_binding_without_span(monkeypatch):
+    monkeypatch.setattr(
+        "openjiuwen.harness.observability.open_agent_run_span",
+        lambda **kwargs: None,
+    )
+    bound = []
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.agent_observability.bind_agent_run_trace_attributes",
+        lambda span, **kwargs: bound.append(span),
+    )
+
+    span = _mod._open_member_run_root_span(
+        session_id="s-1",
+        channel_id="default",
+        assembly_mode="agent",
+    )
+
+    assert span is None
+    assert bound == []
+
+
+def test_open_member_run_root_span_swallows_errors(monkeypatch):
+    def fake_open(**kwargs):
+        raise RuntimeError("otel unavailable")
+
+    monkeypatch.setattr("openjiuwen.harness.observability.open_agent_run_span", fake_open)
+
+    assert (
+        _mod._open_member_run_root_span(
+            session_id="s-1",
+            channel_id="default",
+            assembly_mode="",
+        )
+        is None
+    )
+
+
+def test_close_member_run_root_span_closes_engine_span(monkeypatch):
+    closed = {}
+
+    def fake_close(span, *, session_id):
+        closed["span"] = span
+        closed["session_id"] = session_id
+
+    monkeypatch.setattr(
+        "openjiuwen.harness.observability.close_agent_run_span",
+        fake_close,
+    )
+
+    _mod._close_member_run_root_span(None, session_id="s-1")
+    assert closed == {}
+
+    sentinel = SimpleNamespace(name="sentinel-root")
+    _mod._close_member_run_root_span(sentinel, session_id="s-1")
+    assert closed == {"span": sentinel, "session_id": "s-1"}

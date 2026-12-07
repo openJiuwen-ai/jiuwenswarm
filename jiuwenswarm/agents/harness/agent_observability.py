@@ -490,3 +490,68 @@ def close_agent_run_span(handle: Any, *, session_id: str = "") -> None:
         clear_current_request_id()
     except Exception as exc:
         logger.debug("[AgentObservability] clear root context failed: %s", exc)
+
+
+def bind_agent_run_trace_attributes(
+    span: Any,
+    *,
+    session_id: str = "",
+    mode: str = "",
+    channel_id: str = "",
+) -> None:
+    """Bind request-scope trace attributes onto an engine-owned run root.
+
+    The engine's ``openjiuwen.harness.observability.open_agent_run_span`` owns
+    the run root lifecycle but does not bind this platform's trace attributes;
+    hosts that open the engine root without an incoming wire request — a remote
+    teammate execution loop runs process-internally, so no request binding has
+    ever populated the trace attributes — call this so the request-scope values
+    (mode, session identity) still reach child spans via the registry's on-start
+    inheritance and in-flight backfill. Empty values are skipped.
+    """
+    try:
+        if span is None:
+            return
+        runtime = _get_unified_runtime()
+        if not runtime.is_unified_active() or runtime.span_registry is None:
+            return
+        from jiuwenswarm.extensions.identity_provider import IdentityStore
+        from jiuwenswarm.telemetry.attributes import (
+            APP_ID,
+            DOMAIN_ID,
+            JIUWENCLAW_APP_ID,
+            JIUWENCLAW_CHANNEL_ID,
+            JIUWENCLAW_DOMAIN_ID,
+            JIUWENCLAW_MODE,
+            JIUWENCLAW_SESSION_ID,
+            JIUWENCLAW_USER_ID,
+            USER_ID,
+        )
+
+        try:
+            identity = IdentityStore.get_identity()
+        except Exception:
+            identity = None
+        attributes: dict[str, Any] = {}
+        for key, value in (
+            (JIUWENCLAW_SESSION_ID, session_id),
+            (JIUWENCLAW_CHANNEL_ID, channel_id),
+            (JIUWENCLAW_MODE, mode),
+            # Legacy key kept for compatibility with existing dashboards.
+            ("jiuwenswarm.mode", mode),
+            (USER_ID, getattr(identity, "user_id", None)),
+            (JIUWENCLAW_USER_ID, getattr(identity, "user_id", None)),
+            (DOMAIN_ID, getattr(identity, "domain_id", None)),
+            (JIUWENCLAW_DOMAIN_ID, getattr(identity, "domain_id", None)),
+            (APP_ID, getattr(identity, "app_id", None)),
+            (JIUWENCLAW_APP_ID, getattr(identity, "app_id", None)),
+        ):
+            if value not in (None, ""):
+                attributes[key] = value
+        if not attributes:
+            return
+        runtime.span_registry.bind_trace_attributes(
+            span.get_span_context().trace_id, attributes
+        )
+    except Exception as exc:
+        logger.debug("[AgentObservability] run trace attribute binding failed: %s", exc)
