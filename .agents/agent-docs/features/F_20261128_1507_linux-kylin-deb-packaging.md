@@ -48,17 +48,24 @@ design_note: 依据仓外内部打包迁移评估落地；该评估含受限环�
 行为在**上游壳内**重新实现，不引入任何自研壳：
 
 - Chromium 开关：`--disable-gpu` + `disableHardwareAcceleration()`、`--disable-dev-shm-usage`、
-  `--no-zygote`，并把 `TMPDIR` 落进用户数据目录。两条禁令写进注释与契约测试：
-  `--no-sandbox` 只能由启动器命令行传（沙箱初始化早于 `appendSwitch`）；`--disable-gpu`
-  之后禁止再配 `--disable-software-rasterizer`（否则无渲染后端）。
+  `--no-zygote`，并把 `TMPDIR` 落进用户数据目录。**仅打包态生效**（`app.isPackaged`，
+  dev 复现目标环境用 `JW_LINUX_DESKTOP_SWITCHES=1`，检视 NT-11864-002：这些是麒麟
+  目标环境结论，普通发行版 Linux dev 不该被连坐；麒麟装机行为不变）。两条禁令写进
+  注释与契约测试：`--no-sandbox` 只能由启动器命令行传（沙箱初始化早于 `appendSwitch`）；
+  `--disable-gpu` 之后禁止再配 `--disable-software-rasterizer`（否则无渲染后端）。
 - `resolveIconPath` 在 linux 取 `logo.png`（退回 `logo.svg`），X11 托盘不认 ico/icns；
   新增 `public/logo.png`（由 `logo.svg` 渲染，非客户 logo）。
 - 托盘与关窗：叉号固定收托盘；托盘唤回防闪屏（零透明 show → 双 RAF 出帧 → 恢复不透明，
   250ms 兜底，「已可见且未最小化只 focus」守卫）；`before-quit` 置 `quitRequested` 放行真退出。
 - 孤儿进程收割 `sweepLinuxServiceOrphans`：POSIX 进程组信号之外，按 `/proc` 进程树 +
-  命令行特征（`--desktop-run-*`、`--extension-recovery-sidecar`）整族清扫；特征路要求
-  `/proc/<pid>/environ` 含本次启动的 `recoverySessionId` 认主，避免误杀同特征的 Python
-  桌面 / dev 实例。`terminateService` 改为在 `terminateServiceTree` 之后兜底调用清扫。
+  命令行特征两路清扫；特征路要求 `/proc/<pid>/environ` 含本次启动的 `recoverySessionId`
+  认主，避免误杀同特征的 Python 桌面 / dev 实例。**作用域两级**（检视 CR-11864-R2-001
+  修复）：默认只收 child 自己的家族——特征路收窄到该服务自身的命令行标记
+  （`child.serviceFlag`，`spawnService` 注入，与 `serviceCommand` 共享
+  `PACKAGED_SERVICE_FLAGS` 单一来源），`terminateService` 的 finally 兜底走此路径，
+  单服务终止（`restartBackendServices` 只停 gateway/agent、doctor 超时、服务异常退出
+  清理）不再连带杀掉 web/recovery 等无自愈路径的兄弟服务；整族按 session 收割
+  （`sessionWide=true`）仅保留在 `stopServices`/`forceStopServices` 整机停机路径。
 - 单实例锁失败在 linux 硬退出 `process.exit(0)`（`app.quit()` 异步，第二实例会整套启动并占端口组）。
 - Linux 托盘只有 `click`（无 double-click），单击唤回。
 
@@ -126,6 +133,36 @@ gateway 引用并强制入 spec**（带退化守卫），以后上游新增 hand
 - **上游观察（本仓不动作）**：core `_posix_command.py` 用 `os.execv`，不查 PATH，
   `wrap_posix_command` 若传裸命令名会失败；真实 bash 工具走 `/bin/sh -c` 绝对路径无实际
   风险，该语义契约在 core 侧，本仓钉不了，仅记录。
+
+**E 块（第二轮检视修复，CR-11864-R2，2026-12-07）**——PR 机器检视 1 条 Must Fix +
+4 条 Nice to Have，全部采纳修复：
+
+- **CR-11864-R2-001（HIGH，必改）**：`recoverySessionId` 注入全部五类服务，旧
+  `sweepLinuxServiceOrphans` 特征路只按该 session 整族匹配、无祖先/作用域校验，而
+  `terminateService`（单服务 API）的 finally 挂了它——三条真实路径会误杀兄弟服务：
+  ①服务异常退出清理级联；②`restartBackendServices` 只停 gateway/agent，web/recovery
+  被连带杀掉且无自愈路径；③doctor 超时清理杀掉全部正在启动的后端。修复：特征路默认
+  收窄到 child 自身命令行标记（`PACKAGED_SERVICE_FLAGS` 单一来源 + `child.serviceFlag`），
+  整族 sessionWide 收割仅留 `stopServices`/`forceStopServices` 停机路径；doctor 句柄不带
+  标记，超时清理限于自身进程树。新增守护测试
+  `test_linux_orphan_sweep_never_targets_sibling_services`。**对已实机验收行为无影响**：
+  停机路径收割覆盖面是旧行为超集（per-child 家族收割 + 最终整族兜底），"取消 sleep 60
+  零孤儿"结论不变；行为差异只出现在原本就是 bug 的三条误杀路径。
+- **NT-11864-001**：`install-python313.sh` 在 `mktemp -d` 全新目录里做 `[ ! -f "$TARBALL" ]`
+  断点续传判断恒真（死代码）→ 删除，改为支持 `PYTHON_SRC_TARBALL` 指向本地 tarball
+  （离线重建复用），未设时照旧下载，默认路径等价。
+- **NT-11864-002**：linux Chromium 开关块（`--disable-gpu` 等）加 `app.isPackaged` 门控 +
+  `JW_LINUX_DESKTOP_SWITCHES=1` dev 逃生口；TMPDIR 重定向随块门控（dev 不需要）。麒麟
+  打包态 `isPackaged=true`，装机行为逐字节不变；普通发行版 Linux dev 恢复默认渲染。
+- **NT-11864-003**：路线 A 自包含化 `PY_BASE` 不再单独探测 `python3.13`，复用已解析且
+  通过 ≥3.13 版本校验的 `PY_BIN`（`command -v "$PY_BIN"`）；麒麟构建机（/usr/local/bin/
+  python3.13）解析结果不变，只有 python3(≥3.13) 的构建机不再落到不存在的路径。
+- **NT-11864-004**：postrm 桌面入口清理从只遍历 `/home/*` 改为 `getent passwd` 枚举全部
+  真实 HOME（覆盖自定义 HOME 与 root 图形会话），缺 getent 时 `/home/*` 兜底；生成体
+  已过 `sh -n`。postinst 布点仍按图形会话用户解析，清理范围自此为布点范围超集。
+
+本地验证：`node --check` main.cjs、`bash -n` 两脚本、postrm 生成体 `sh -n`、
+契约 + scripts 套件 119 passed / 15 skipped（含新增兄弟服务守护测试）。
 
 ## 与设计评估的偏差（关键）
 
