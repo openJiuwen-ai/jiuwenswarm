@@ -1249,6 +1249,41 @@ def _classify_structured_approval(
     return payload
 
 
+_REDACTED_TOOL_VALUE = "[REDACTED]"
+_REDACT_BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_REDACT_KEY_VALUE_RE = re.compile(
+    r"((?:^|[^\w])(?:[A-Za-z0-9]+[_-])*"
+    r"(?:api[\s_-]?key|access[\s_-]?token|token|password|passwd|"
+    r"authorization|cookie|secret(?:[_-]access[_-]key)?)"
+    r"\s*(?:=|:)\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;}&]+)",
+    re.IGNORECASE,
+)
+_REDACT_CLI_FLAG_RE = re.compile(
+    r"(--(?:api[\s_-]?key|access[\s_-]?token|token|password|passwd|"
+    r"authorization|cookie|secret)(?:=|\s+))(?:\"[^\"]*\"|'[^']*'|\S+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_sensitive_command_text(value: str) -> str:
+    """命令文本脱敏，规则与 PC 端 redactSensitiveToolText 对齐。
+
+    PC 审批卡展示的 commandText 会先经 redactSensitiveToolArgs 脱敏；这里对
+    下发给手机/云端上报的 question 做同样的文本脱敏，避免命令中携带的
+    Bearer / token / password 等敏感值随卡片扩散。
+    """
+    if not value:
+        return value
+    text = _REDACT_BEARER_RE.sub(f"Bearer {_REDACTED_TOOL_VALUE}", value)
+    text = _REDACT_KEY_VALUE_RE.sub(
+        lambda match: f"{match.group(1)}{_REDACTED_TOOL_VALUE}", text
+    )
+    text = _REDACT_CLI_FLAG_RE.sub(
+        lambda match: f"{match.group(1)}{_REDACTED_TOOL_VALUE}", text
+    )
+    return text
+
+
 def extract_question_from_interaction(payload: Any) -> dict | None:
     """Extract question info from a single interaction payload.
 
@@ -1299,6 +1334,19 @@ def extract_question_from_interaction(payload: Any) -> dict | None:
             header, question = build_permission_prompt(
                 tool_name, tool_args, message, _extract_interrupt_metadata(value_obj),
             )
+
+    # 权限审批：question 只保留待执行命令，PC 与手机端共用同一取值
+    # （PC 审批卡正文由 presentation.commandText 渲染，question 供手机/云同步）。
+    # 取值键与 PC extractCommandText 对齐：command / cmd / script。
+    if source == "permission_interrupt" and isinstance(tool_args, dict):
+        command_text = ""
+        for key in ("command", "cmd", "script"):
+            candidate = tool_args.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                command_text = candidate.strip()
+                break
+        if command_text:
+            question = _redact_sensitive_command_text(command_text)
 
     skill_name = ""
     if isinstance(tool_args, dict):
