@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_EXPIRES_SECONDS = 600
 _SECRET_ENV_KEY = "JIUWENSWARM_FILE_DOWNLOAD_SECRET"
 _SECRET_FILE_NAME = ".file_download_secret"
+_MAX_SECRET_FILE_CHARS = 4096
 _DOWNLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_DOWNLOAD_HTTP_BASE"
 _UPLOAD_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_UPLOAD_HTTP_BASE"
 _LEGACY_HTTP_BASE_ENV_KEY = "JIUWENSWARM_AGENT_HTTP_BASE"
@@ -69,10 +70,14 @@ def _load_or_create_secret() -> str:
 
     secret_file = _get_secret_file_path()
     try:
-        if secret_file.exists():
-            existing = secret_file.read_text(encoding="utf-8").strip()
-            if existing and len(existing) >= 32:
+        with secret_file.open(encoding="utf-8") as handle:
+            contents = handle.read(_MAX_SECRET_FILE_CHARS + 1)
+        if len(contents) <= _MAX_SECRET_FILE_CHARS:
+            existing = contents.strip()
+            if len(existing) >= 32:
                 return existing
+    except FileNotFoundError:
+        pass
     except Exception:
         logger.debug("[WebFileDownload] 读取密钥文件失败，将重新生成")
 
