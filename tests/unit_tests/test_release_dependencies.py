@@ -6,6 +6,7 @@ import builtins
 import json
 import os
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,28 @@ def isolate_build_backend_import_path(monkeypatch):
 
 def test_repository_dependencies_pass_the_release_gate():
     validate_release_dependencies(ROOT)
+
+
+@pytest.mark.parametrize("gateway_name", ["agent-gateway", "openjiuwen-agent-gateway"])
+def test_openshift_installs_only_the_gateway_selected_by_its_build_arguments(gateway_name):
+    sed = shutil.which("sed")
+    grep = shutil.which("grep")
+    if not sed or not grep:
+        pytest.skip("OpenShift dependency filtering uses sed and grep")
+    dockerfile = (ROOT / "docker/openshift/Dockerfile.claw").read_text(encoding="utf-8")
+    cleanup, _, guard = dockerfile.partition("RUN sed -E -i ")[2].partition("    pyproject.toml")
+    sed_args = shlex.split(cleanup.replace("\\\n", " "))
+    guard_pattern = shlex.split(guard.split("grep -Eq ", 1)[1])[0]
+    manifest = (
+        f'"{gateway_name}==0.1.1",\n'
+        f'{gateway_name} = {{ git = "{GATEWAY}" }}\n'
+        '"openjiuwen-computeruse==0.1.0b1",\n'
+    )
+
+    cleaned = subprocess.check_output([sed, "-E", *sed_args], input=manifest, text=True)
+    assert cleaned == '"openjiuwen-computeruse==0.1.0b1",\n'
+    assert subprocess.run([grep, "-Eq", guard_pattern], input=manifest, text=True, check=False).returncode == 0
+    assert subprocess.run([grep, "-Eq", guard_pattern], input=cleaned, text=True, check=False).returncode == 1
 
 
 @pytest.mark.parametrize("name", ["openjiuwen", "openjiuwen-agent-gateway"])
