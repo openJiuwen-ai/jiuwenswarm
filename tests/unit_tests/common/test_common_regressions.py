@@ -530,3 +530,20 @@ def test_format_ws_exception_diagnostics_includes_close_fields():
     assert "rcvd=None" in text
     assert "sent=None" in text
 
+
+
+# --- swarmflow gate overlay lives in the server layer (gateway_adapter) ---
+# R1 零本仓引用不变量禁止 common 层 import enterprise，产键逻辑已迁到
+# server/runtime/gateway_adapter/config_adapter.overlay_swarmflow_gate
+# （用例见 tests/unit_tests/agentserver/test_config_panel_reads.py）。
+# 这里只锁：common handler 自身不产键，响应叠加是 server 层的职责。
+
+
+@pytest.mark.asyncio
+async def test_config_get_common_handler_does_not_emit_swarmflow_gate(panel_config, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.config_get_handler(channel, None, "gate-read", {}, None)
+    payload = channel.send_response.call_args.kwargs["payload"]
+    assert "swarmflow_allowed" not in payload
+    assert "swarmflow_default_enabled" not in payload

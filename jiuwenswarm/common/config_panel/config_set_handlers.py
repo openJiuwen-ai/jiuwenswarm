@@ -2116,6 +2116,10 @@ async def config_get_handler(
             "true" if experimental_cfg.get("task_asr_enabled", False) else "false"
         )
         payload.update(flatten_swarmflow_for_config_panel(raw))
+        # swarmflow_allowed / swarmflow_default_enabled 权威门禁信号由 server 层
+        # （gateway_adapter/config_adapter）在响应上叠加：R1 零本仓引用不变量
+        # 禁止 common 层 import enterprise，解析依赖 enterprise.team 的能力只能
+        # 放在持有 ConfigAdapter 的 server 层（见 overlay_swarmflow_gate）。
         payload.update(flatten_team_dispatch_for_config_panel(raw))
         payload.update(flatten_external_cli_agents_for_config_panel(raw))
         payload[EXTERNAL_CLI_CUSTOM_AGENTS_KEY] = custom_agents_config_value()

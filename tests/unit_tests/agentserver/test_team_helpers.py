@@ -9994,8 +9994,11 @@ def test_restore_session_swarmflow_config_absent_returns_none(monkeypatch: pytes
     assert team_helpers.restore_session_swarmflow_config("sess-swarmflow-cfg") is None
 
 
-def test_resolve_session_swarmflow_config_request_overrides_config() -> None:
+def test_resolve_session_swarmflow_config_request_overrides_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """request params override config.yaml values."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config,
     )
@@ -10017,8 +10020,11 @@ def test_resolve_session_swarmflow_config_request_overrides_config() -> None:
     }
 
 
-def test_resolve_session_swarmflow_config_falls_back_to_config() -> None:
+def test_resolve_session_swarmflow_config_falls_back_to_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """without request params, config.yaml values are used."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config,
     )
@@ -10042,6 +10048,7 @@ def test_resolve_session_swarmflow_config_falls_back_to_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """without request params, persisted metadata is used (config disabled)."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config,
@@ -10084,8 +10091,11 @@ def test_resolve_session_swarmflow_config_falls_back_to_metadata(
     }
 
 
-def test_resolve_session_swarmflow_config_worktree_follows_project_dir() -> None:
+def test_resolve_session_swarmflow_config_worktree_follows_project_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """worktree follows the project directory: selected → True, absent → False."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config,
     )
@@ -10113,6 +10123,7 @@ def test_resolve_session_swarmflow_config_worktree_ignores_persisted_and_params(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """stale persisted/param worktree values are ignored — only project_dir decides."""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     from jiuwenswarm.server.runtime.agent_adapter import team_helpers
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config,
