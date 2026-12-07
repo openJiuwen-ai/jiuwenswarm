@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-06 渲染服务与下行帧 |
 | 所属模块 | `jiuwenswarm/extensions_v2/{assembly,management/registry}.py`、`webui/{models,schema,constants,registry,transport,runtime}.py`、`webui/core_handlers/render_core.py` |
 | 设计依据 | [F_05 平台事件](F_05_platform-events.md)、[详细架构](../designs/extensions-v2-architecture.md) |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-11-30 |
 | 方案状态 | 已实现；重连重发未实现 |
 
 ## 1. 问题与目标
@@ -62,9 +62,9 @@ flowchart LR
 | --- | --- | --- |
 | `RenderTarget` | `session_id`、`slot_id`、`package_id`、`instance_key`、`scope`、`connection_id` | 按槽位范围确定实例归属，字段与实例键见下文 |
 | `RenderNode` | `component`、`props`、`children`、`events` | 渲染树节点，组件名区分大小写 |
-| `UiRenderInput` | `target`、`root`、`mode`、可选 `visible_when` | 显示条件与 root 同级，规则见 [S_17 §2.4](../specs/S_17_webui-component-props.md#24-渲染实例的显示条件) |
+| `UiRenderInput` | `target`、`root`、`mode`、可选 `visible_when`、可选 `open_when` | 显示条件与右侧面板阶段唤起规则与 root 同级；`visible_when` 见 [S_17 §2.4](../specs/S_17_webui-component-props.md#24-渲染实例的显示条件)，`open_when` 仅允许 `conversation.panel.right` 的 `replace` 帧携带，见 [S_17 §2.5](../specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件) 与 [F_03](../../../channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md) |
 | `UiRenderOutput` | `status`、`revision` | `delivered`、`rejected` 或 `delivery_failed` |
-| `RenderFrame` | `target`、`revision`、`mode`、`root`、`schema_version`、可选 `visible_when` | 下行 `webui.render` 载荷，实例显示条件参与快照和回滚 |
+| `RenderFrame` | `target`、`revision`、`mode`、`root`、`schema_version`、可选 `visible_when`、可选 `open_when` | 下行 `webui.render` 载荷，实例级条件参与快照、状态自动刷新和投递失败回滚 |
 | `ClearFrame` | `target`、`revision`、`reason` | 独立 `webui.render.clear` 载荷 |
 
 `revision` 按实例递增，不跨实例比较；`instance_key` 由插件在请求中给出，用于同一包在同一槽位创建多个实例。

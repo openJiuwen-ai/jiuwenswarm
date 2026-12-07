@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from agent_gateway.common.mode_matrix import is_team_mode
 
@@ -14,6 +14,31 @@ from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata, update_session_metadata
 
 logger = logging.getLogger(__name__)
+
+
+async def _write_off_loop(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Run a blocking session-metadata write in a worker thread, to completion.
+
+    Plain ``asyncio.to_thread`` lets a cancelled caller run its cleanup and
+    release the session startup lock while the worker is still writing, so the
+    write could land after cleanup. Here a cancelled caller first waits for the
+    same worker to finish, then re-raises ``CancelledError``; a worker failure
+    without cancellation propagates unchanged.
+    """
+    task = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            # asyncio.wait never cancels the worker task when this waiter is cancelled.
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is None:
+        return task.result()
+    if task.exception() is not None:
+        logger.warning("Session metadata write failed during cancellation: %s",
+                       getattr(func, "__name__", func), exc_info=task.exception())
+    raise cancelled
 
 
 def validate_group_names(value: Any) -> list[str]:
@@ -38,9 +63,11 @@ async def _prepare_owner(
         return active.agent.team_backend
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config, _resolve_session_team_dispatch_mode,
-        _resolve_session_team_bootstrap_mode,
+        _resolve_session_team_bootstrap_mode, _resolve_session_team_enable_hitt,
+        _resolve_session_team_leader_harness,
     )
     from jiuwenswarm.common.config import get_config
+    from jiuwenswarm.common.team_leader_harness import leader_harness_from_cli_agent
     from jiuwenswarm.enterprise.config.config_provider import resolve_agent_config
 
     owner_group = str(metadata.get("agent_group_name") or "").strip()
@@ -51,13 +78,17 @@ async def _prepare_owner(
     if owner_group:
         request_metadata["agent_group_name"] = owner_group
     params = request.params or {}
-    dispatch_mode = _resolve_session_team_dispatch_mode(params, session_id=session_id)
-    bootstrap_mode = _resolve_session_team_bootstrap_mode(params, session_id=session_id)
+    # These resolvers read session metadata from disk: keep them off the event loop.
+    dispatch_mode = await asyncio.to_thread(_resolve_session_team_dispatch_mode, params, session_id=session_id)
+    bootstrap_mode = await asyncio.to_thread(_resolve_session_team_bootstrap_mode, params, session_id=session_id)
+    enable_hitt = await asyncio.to_thread(_resolve_session_team_enable_hitt, params, session_id=session_id)
+    leader_harness = await asyncio.to_thread(_resolve_session_team_leader_harness, params, session_id=session_id)
     # Resolve the request-scoped config exactly like chat.send does. Enterprise
     # deployments deliver models through Gateway templates, so the raw
     # AgentServer config leaves ${MODEL_PROVIDER} empty and owner creation fails.
     config_base = (await resolve_agent_config(get_config(), request=request)).config
-    swarmflow_config = _resolve_session_swarmflow_config(
+    swarmflow_config = await asyncio.to_thread(
+        _resolve_session_swarmflow_config,
         params, config_base, session_id=session_id, project_dir=metadata.get("project_dir"),
     )
     spec = await team_manager.get_swarm_enriched_team_spec(
@@ -73,8 +104,11 @@ async def _prepare_owner(
         agent_group_name=owner_group or None,
         dispatch_mode=dispatch_mode,
         bootstrap_mode=bootstrap_mode,
+        enable_hitt=enable_hitt,
         swarmflow_config=swarmflow_config,
         config_base=config_base,
+        request=request,
+        leader_harness=leader_harness,
     )
     if owner_id and spec.team_name != owner_id:
         raise ValueError("owner team identity changed during recovery")
@@ -100,7 +134,8 @@ async def _prepare_owner(
             ]))})
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         persist_session_team_bootstrap_mode, persist_session_team_dispatch_mode,
-        persist_session_swarmflow_config,
+        persist_session_team_enable_hitt, persist_session_swarmflow_config,
+        persist_session_team_leader_harness,
     )
 
     await team_manager.prepare_runtime_activation(session_id, spec.team_name)
@@ -118,9 +153,11 @@ async def _prepare_owner(
             leader_display_name=str(getattr(agent, "member_name", "") or "Leader"),
             leader_desc="",
         )
-        update_session_metadata(session_id=session_id, team_name=spec.team_name,
-                                agent_group_name=owner_group or None, team_group_identity=owner_identity,
-                                touch_last_message_at=False, sync_write=True)
+        await _write_off_loop(
+            update_session_metadata, session_id=session_id, team_name=spec.team_name,
+            agent_group_name=owner_group or None, team_group_identity=owner_identity,
+            touch_last_message_at=False, sync_write=True,
+        )
         metadata.update(team_name=spec.team_name)
         if owner_group:
             metadata["agent_group_name"] = owner_group
@@ -131,15 +168,23 @@ async def _prepare_owner(
                                         agent_group_name=owner_group, display_name=spec.metadata["display_name"])
             except Exception:
                 logger.warning("Could not persist owner display identity: team=%s", spec.team_name, exc_info=True)
-        persist_session_team_dispatch_mode(session_id, spec.dispatch_mode)
-        persist_session_team_bootstrap_mode(session_id, spec.bootstrap_mode)
-        # 落盘用户意图（门禁/封顶之前），企业策略放开后旧会话可自动跟随。
-        persist_session_swarmflow_config(session_id, {
-            "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
-            "swarmflow_budget": swarmflow_config.get("swarmflow_user_budget"),
-            "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
-            "swarmflow_allowed": bool(swarmflow_config.get("swarmflow_allowed", True)),
-        })
+
+        def _persist_session_modes() -> None:
+            # Read-modify-write of session metadata, in the original order, off the event loop.
+            persist_session_team_dispatch_mode(session_id, spec.dispatch_mode)
+            persist_session_team_bootstrap_mode(session_id, spec.bootstrap_mode)
+            persist_session_team_enable_hitt(session_id, bool(spec.enable_hitt))
+            if leader_harness is not None:
+                persist_session_team_leader_harness(session_id, leader_harness_from_cli_agent(spec.leader.cli_agent))
+            # 落盘用户意图（门禁/封顶之前），企业策略放开后旧会话可自动跟随。
+            persist_session_swarmflow_config(session_id, {
+                "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
+                "swarmflow_budget": swarmflow_config.get("swarmflow_user_budget"),
+                "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
+                "swarmflow_allowed": bool(swarmflow_config.get("swarmflow_allowed", True)),
+            })
+
+        await _write_off_loop(_persist_session_modes)
         await runtime.pause(team_name=spec.team_name, session_id=session_id)
         # A materialized, paused owner has not started its chat stream or
         # Harness. Only team.runtime_ready from that stream may commit the
@@ -245,7 +290,7 @@ async def _add_expert_teams_in_session(request: Any) -> dict[str, Any]:
     # Shares first-turn assembly locking with chat.send, and serializes browser
     # retries. The lock is owned by the session's existing TeamManager.
     async with manager.get_startup_lock(session_id):
-        metadata = get_session_metadata(session_id, cache_bust=True) or {}
+        metadata = await asyncio.to_thread(get_session_metadata, session_id, cache_bust=True) or {}
         if not is_team_mode(metadata.get("mode")):
             raise ValueError("expert teams can only be added to a Team session")
         team_runtime = register_expert_adapter_installer()

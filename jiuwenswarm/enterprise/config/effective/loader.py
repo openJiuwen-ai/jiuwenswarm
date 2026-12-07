@@ -17,12 +17,18 @@ from jiuwenswarm.common.utils import logger
 from . import db_queries
 from .agent_credentials import MANAGED_CLIENTS, select_agent_credentials
 from .schemas import (
+    ADVANCED_CONFIG_ENTITY_TABLE,
+    ADVANCED_CONFIG_SLOT,
+    A2UI_ENTITY_TABLE,
+    A2UI_SLOT,
     DEFAULT_AGENT_LOAD_SLOTS,
     EXECUTION_GUARD_ENTITY_TABLE,
     EXECUTION_GUARD_SLOT,
     MODEL_SLOT_KEYS,
     REACT_ENTITY_TABLE,
     REACT_SLOT,
+    SOURCE_CONFIG_ENTITY_TABLE,
+    SOURCE_CONFIG_SLOT,
     SLOT_ENTITY_TABLE,
     EffectiveEnterpriseConfig,
     RoutingContext,
@@ -57,6 +63,8 @@ def _apply_slot_entities(
         result.skill_prebuilt = entities
     elif slot == TemplateRefSlot.EXTENSION_CONFIG:
         result.extension_config = entities
+    elif slot == SOURCE_CONFIG_SLOT:
+        result.source_config = entities
     elif slot == TemplateRefSlot.MCP:
         result.mcp = entities
     elif slot == TemplateRefSlot.PERMISSIONS:
@@ -65,6 +73,10 @@ def _apply_slot_entities(
         result.react = entities
     elif slot == EXECUTION_GUARD_SLOT:
         result.execution_guard = entities
+    elif slot == ADVANCED_CONFIG_SLOT:
+        result.advanced_config = entities
+    elif slot == A2UI_SLOT:
+        result.a2ui = entities
     elif slot == TemplateRefSlot.A2A_ACCESS_POLICY:
         result.a2a_access_policy = entities
 
@@ -82,6 +94,8 @@ def _any_requested_slot_loaded(
             return True
         if slot == TemplateRefSlot.EXTENSION_CONFIG and result.extension_config:
             return True
+        if slot == SOURCE_CONFIG_SLOT and result.source_config is not None:
+            return True
         if slot == TemplateRefSlot.MCP and result.mcp is not None:
             return True
         if slot == TemplateRefSlot.PERMISSIONS and result.permissions:
@@ -89,6 +103,10 @@ def _any_requested_slot_loaded(
         if slot == REACT_SLOT and result.react is not None:
             return True
         if slot == EXECUTION_GUARD_SLOT and result.execution_guard is not None:
+            return True
+        if slot == ADVANCED_CONFIG_SLOT and result.advanced_config is not None:
+            return True
+        if slot == A2UI_SLOT and result.a2ui is not None:
             return True
         if (
             slot == TemplateRefSlot.A2A_ACCESS_POLICY
@@ -246,6 +264,15 @@ class TemplateEntityCache:
         elif slot == EXECUTION_GUARD_SLOT:
             # e2a 协议包尚未登记 EXECUTION_GUARD 槽位，仓内字符串接线。
             table = EXECUTION_GUARD_ENTITY_TABLE
+        elif slot == ADVANCED_CONFIG_SLOT:
+            # e2a 协议包尚未登记 ADVANCED_CONFIG 槽位，仓内字符串接线。
+            table = ADVANCED_CONFIG_ENTITY_TABLE
+        elif slot == SOURCE_CONFIG_SLOT:
+            # e2a 协议包尚未登记 SOURCE_CONFIG 槽位，仓内字符串接线。
+            table = SOURCE_CONFIG_ENTITY_TABLE
+        elif slot == A2UI_SLOT:
+            # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
+            table = A2UI_ENTITY_TABLE
         else:
             try:
                 slot_key = TemplateRefSlot(slot)
@@ -519,6 +546,9 @@ async def load_effective_enterprise_config(
                 TemplateRefSlot.A2A_ACCESS_POLICY,
                 REACT_SLOT,
                 EXECUTION_GUARD_SLOT,
+                ADVANCED_CONFIG_SLOT,
+                SOURCE_CONFIG_SLOT,
+                A2UI_SLOT,
             ):
                 raise
             logger.warning(
@@ -533,37 +563,19 @@ async def load_effective_enterprise_config(
         if entities:
             _apply_slot_entities(result, slot, entities)
 
+    # Swarmflow 企业策略：来自集群级 team_swarmflow_policy（管理面配额管理页
+    # 推送，gateway 共享库/本地镜像），按 match_expr 命中 + priority 取最高。
+    # 原 expert_package_template.swarmflow 引用链来源已废弃。
     try:
-        result.advanced_config = await db_queries.fetch_advanced_config(
-            ref_template_id
+        from jiuwenswarm.enterprise.team.swarmflow_policy import (
+            resolve_enterprise_swarmflow,
         )
-    except Exception:
-        logger.warning(
-            "[enterprise_config] advanced_config load failed: resource_id=%r "
-            "agent_template_id=%r",
-            rid,
-            ref_template_id,
-            exc_info=True,
-        )
-        result.advanced_config = None
 
-    # Swarmflow 企业策略：来自 agent_template 的 expert_package 槽引用的
-    # expert_package_template.swarmflow JSON 列（企业最小接入设计方案 §4.2）。
-    expert_package_ids = [
-        str(tid or "").strip()
-        for tid in (merged_refs.get("expert_package") or [])
-        if str(tid or "").strip()
-    ]
-    try:
-        result.swarmflow = await db_queries.fetch_expert_package_swarmflow(
-            expert_package_ids
-        )
+        result.swarmflow = await resolve_enterprise_swarmflow(request)
     except Exception:
         logger.warning(
-            "[enterprise_config] swarmflow load failed: resource_id=%r "
-            "expert_package_ids=%s",
+            "[enterprise_config] swarmflow load failed: resource_id=%r",
             rid,
-            expert_package_ids,
             exc_info=True,
         )
         result.swarmflow = None
@@ -582,16 +594,23 @@ async def load_effective_enterprise_config(
         )
         return None
 
+    a4p_enabled_log = None
+    if result.advanced_config:
+        first = result.advanced_config[0]
+        if isinstance(first, dict):
+            a4p_enabled_log = first.get("a4p_enabled")
+    a2ui_enabled_log = None
+    if result.a2ui:
+        first_a2ui = result.a2ui[0]
+        if isinstance(first_a2ui, dict):
+            a2ui_enabled_log = first_a2ui.get("a2ui_enabled")
     logger.info(
         "[enterprise_config] loaded enterprise config by resource_id=%r slots=%s "
-        "a4p_enabled=%s",
+        "a4p_enabled=%s a2ui_enabled=%s",
         rid,
         sorted(load_slots),
-        (
-            result.advanced_config.get("a4p_enabled")
-            if isinstance(result.advanced_config, dict)
-            else None
-        ),
+        a4p_enabled_log,
+        a2ui_enabled_log,
     )
     return result
 

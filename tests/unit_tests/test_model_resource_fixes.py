@@ -30,6 +30,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
         "model_client_config": {
             "model_name": "login", "api_base": "https://example.com/v1",
             "api_key": "test-login-key", "client_provider": "OpenAI",
+            "custom_headers": {"Authorization": "test-login-header"},
         },
     }]
     monkeypatch.setattr(models_handlers, "get_config", lambda: {"models": {"defaults": [], "groups": []}})
@@ -48,6 +49,7 @@ async def test_legacy_models_list_keeps_editable_key_but_hides_login_key(monkeyp
     assert local["has_api_key"]
     assert login["api_key"] == ""
     assert login["read_only"]
+    assert "custom_headers" not in login
     assert "test-login-key" not in str(response)
 
 
@@ -454,6 +456,163 @@ async def test_config_adapter_registers_resource_methods(catalog_state):
         assert response.ok, response.payload
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enterprise,available,model_id,accepted", [
+    (False, True, "mdl_a", True),
+    (True, True, "tpl-allowed", True),
+    (True, True, "mdl_a", False),
+    (True, False, "tpl-allowed", False),
+])
+async def test_config_adapter_validates_selection_before_persistence(
+    catalog_state, monkeypatch, enterprise, available, model_id, accepted,
+):
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.common.schema.message import ReqMethod
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: enterprise)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: enterprise)
+    effective_config = {
+        "models": {"defaults": [{
+            "model_id": "tpl-allowed",
+            "model_client_config": {"model_name": "enterprise-model", "client_provider": "OpenAI"},
+        }]},
+    }
+    resolve_config = AsyncMock(return_value=SimpleNamespace(config=effective_config if available else None))
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.config_provider.resolve_agent_config", resolve_config,
+    )
+    persisted = []
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
+        lambda session_id, selection: persisted.append((session_id, selection)),
+    )
+    request = AgentRequest(
+        request_id="select", channel_id="web", session_id="selection-session", user_id="selection-user",
+        req_method=ReqMethod.SESSION_SELECTION_SET,
+        params={"model_selection": {"type": "model", "id": model_id}},
+    )
+    response = await ConfigAdapter().handle(request)
+    assert response.ok is accepted
+    assert [(session_id, selection.id) for session_id, selection in persisted] == (
+        [("selection-session", model_id)] if accepted else []
+    )
+    if enterprise:
+        resolve_config.assert_awaited_once()
+        assert resolve_config.call_args.kwargs["request"] is request
+    else:
+        resolve_config.assert_not_awaited()
+    if not accepted:
+        assert response.payload["code"] == "MODEL_SELECTION_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_enterprise_session_selection_rejects_unknown_template_id(monkeypatch, tmp_path):
+    """企业版点选时用生效 catalog 校验，未知 template_id 不得落盘。"""
+    from jiuwenswarm.common.config_panel import model_resource_handlers as handlers
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import _validate_session_selection
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+
+    enterprise_config = {
+        "models": {
+            "defaults": [{
+                "model_id": "tpl-allowed",
+                "alias": "allowed",
+                "model_client_config": {
+                    "model_name": "allowed-model",
+                    "api_base": "https://example.com/v1",
+                    "api_key": "sk-test",
+                    "client_provider": "OpenAI",
+                },
+                "model_config_obj": {},
+            }],
+        },
+    }
+
+    async def fake_resolve(base, *, request=None, **kwargs):
+        return SimpleNamespace(config=enterprise_config, policy=object())
+
+    monkeypatch.setattr(
+        "jiuwenswarm.enterprise.config.config_provider.resolve_agent_config",
+        fake_resolve,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"models": {"defaults": []}},
+    )
+    persisted = []
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
+        lambda session_id, selection: persisted.append((session_id, selection)),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.common.utils.get_agent_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+    channel = SimpleNamespace(send_response=AsyncMock())
+    request = AgentRequest(request_id="r", channel_id="web", req_method=None, params={})
+
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-unknown"}},
+        "s1",
+        agent_request=request,
+        selection_validator=_validate_session_selection,
+    )
+    bad = channel.send_response.call_args.kwargs
+    assert bad["ok"] is False
+    assert bad["code"] == "MODEL_SELECTION_NOT_FOUND"
+    assert persisted == []
+
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-allowed"}},
+        "s1",
+        agent_request=request,
+        selection_validator=_validate_session_selection,
+    )
+    good = channel.send_response.call_args.kwargs
+    assert good["ok"] is True
+    assert len(persisted) == 1
+    assert persisted[0][1].id == "tpl-allowed"
+
+
+@pytest.mark.asyncio
+async def test_enterprise_session_selection_rejects_when_catalog_unavailable(monkeypatch, tmp_path):
+    """拿不到企业生效配置时拒绝落盘，避免任意 model_id 静默成功。"""
+    from jiuwenswarm.common.config_panel import model_resource_handlers as handlers
+    from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import _validate_session_selection
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    persisted = []
+    monkeypatch.setattr(
+        "jiuwenswarm.common.model_selection_store.set_session_model_selection",
+        lambda session_id, selection: persisted.append((session_id, selection)),
+    )
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.session_selection_handler(
+        channel,
+        None,
+        "select",
+        {"session_id": "s1", "model_selection": {"type": "model", "id": "tpl-any"}},
+        "s1",
+        agent_request=None,
+        selection_validator=_validate_session_selection,
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is False
+    assert response["code"] == "MODEL_SELECTION_NOT_FOUND"
+    assert persisted == []
+
+
 # A3g：gateway.embedded.runtime 副本已删除，双侧对等校验收敛为 server 单侧。
 @pytest.mark.parametrize("runtime", ["server.runtime"])
 def test_stale_metadata_snapshot_cannot_erase_selection(tmp_path, monkeypatch, runtime):
@@ -559,6 +718,61 @@ def test_hot_edit_recompiles_same_selection(catalog_state, monkeypatch):
     catalog_state["models"]["defaults"][0]["model_client_config"]["api_base"] = "changed"
     assert adapter._resolve_stable_model("model:mdl_a") is not first
     assert len(compiled) == 2
+
+
+def _configured_adapter(catalog_state, monkeypatch, compiled):
+    """A bare adapter whose ModelFactory already ran configure() once."""
+    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    def build(resolved):
+        compiled.append(resolved)
+        return SimpleNamespace(api_base=resolved.api_base, model_client_config={}, model_config={})
+
+    monkeypatch.setattr("jiuwenswarm.server.runtime.model_compiler_adapter.build_model_from_selection", build)
+    monkeypatch.setattr(interface_deep, "build_model_from_entry", lambda mcc, mco: SimpleNamespace(model_client_config=mcc, model_config={}))
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._create_model(deepcopy(catalog_state))
+    assert adapter._get_model_factory().configuration
+    return adapter
+
+
+def test_hot_edit_after_configure_uses_live_catalog(catalog_state, monkeypatch):
+    """C10: a configure() snapshot must not hide later personal-edition edits."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    compiled = []
+    adapter = _configured_adapter(catalog_state, monkeypatch, compiled)
+    catalog_state["models"]["defaults"][0]["model_client_config"]["api_base"] = "https://new.example/v1"
+    catalog_state["models"]["defaults"].append({
+        "model_id": "mdl_new", "alias": "N",
+        "model_client_config": {"model_name": "fresh", "client_provider": "OpenAI", "api_base": "https://n.example/v1"},
+    })
+
+    assert adapter._resolve_stable_model("model:mdl_a").api_base == "https://new.example/v1"
+    assert adapter._resolve_stable_model("model:mdl_new").api_base == "https://n.example/v1"
+
+
+def test_live_catalog_still_rejects_unknown_model_after_configure(catalog_state, monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    compiled = []
+    adapter = _configured_adapter(catalog_state, monkeypatch, compiled)
+    before = len(compiled)
+    with pytest.raises(ModelSelectionError, match="unknown model_id"):
+        adapter._resolve_stable_model("model:mdl_missing")
+    assert len(compiled) == before
+
+
+def test_enterprise_resolves_against_configured_templates(catalog_state, monkeypatch):
+    """Enterprise keeps the configure() catalog: Manager templates are absent from yaml."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    compiled = []
+    adapter = _configured_adapter(catalog_state, monkeypatch, compiled)
+    catalog_state["models"]["defaults"] = []
+
+    assert adapter._resolve_stable_model("model:mdl_b") is not None
+    assert compiled[-1].model_id == "mdl_b"
 
 
 @pytest.mark.asyncio
@@ -705,6 +919,35 @@ async def test_cron_migration_scopes_user_and_uses_store(catalog_state):
     store.update_job.assert_awaited_once_with("own", {
         "model_selection": {"type": "model", "id": "mdl_a"}, "_expected_legacy_model_name": "A",
     })
+
+
+@pytest.mark.asyncio
+async def test_legacy_model_migration_is_skipped_on_agentos(monkeypatch):
+    from jiuwenswarm.common import model_migration
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    assert model_migration.migrate_legacy_model_selections() == {
+        "sessions": 0, "cron": 0, "ambiguous": 0,
+    }
+    store = SimpleNamespace(list_jobs=AsyncMock(), update_job=AsyncMock())
+    assert await model_migration.migrate_legacy_cron_selections(store) == 0
+    store.list_jobs.assert_not_awaited()
+
+
+def test_agentos_explicit_name_beats_session_selection(catalog_state, monkeypatch):
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._session_instance_agent_definition = None
+    monkeypatch.setattr(adapter, "_session_stored_model_name", lambda _sid: "")
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection",
+        lambda _sid: ModelSelection(type="model", id="mdl_a"),
+    )
+    request = AgentRequest(request_id="r", session_id="s", params={"model_name": "remote"})
+    assert adapter._requested_model_name(request) == "model:mdl_os"
 
 
 def test_migration_does_not_overwrite_newer_selection(tmp_path, monkeypatch):

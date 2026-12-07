@@ -28,6 +28,8 @@ from jiuwenswarm.common.browser_settings import project_browser_decision
 from jiuwenswarm.common.cua_config import cua_backend_settings, is_cua_agent_enabled
 from jiuwenswarm.common.moa_config import flatten_moa_for_config_panel
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.runtime_platform import get_runtime_os
+from jiuwenswarm.common.team_leader_harness import NATIVE_LEADER_HARNESS, configured_leader_harness
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled
@@ -526,6 +528,7 @@ def get_panel() -> dict[str, Any]:
         (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     )
     payload["runtime_platform"] = runtime_platform
+    payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
     payload.update(cua_backend_settings())
     try:
@@ -578,6 +581,9 @@ def get_panel() -> dict[str, Any]:
         payload["task_asr_enabled"] = _bool_text(
             experimental_cfg.get("task_asr_enabled"), False
         )
+        payload["team_message_delivery_enabled"] = _bool_text(
+            experimental_cfg.get("team_message_delivery_enabled"), False
+        )
         payload["team_organization_ui_enabled"] = _bool_text(
             experimental_cfg.get("team_organization_ui_enabled"), False
         )
@@ -596,6 +602,8 @@ def get_panel() -> dict[str, Any]:
         payload["team_scheduled_dispatch_enabled"] = (
             "true" if str(_nested(raw, _TEAM_DISPATCH_MODE_PATH, "autonomous")).strip() == "scheduled" else "false"
         )
+        # Default of the chat page's per-session leader harness selector.
+        payload["team_leader_harness"] = configured_leader_harness(raw)
         payload["team_task_verification_enabled"] = _bool_text(
             _nested(raw, _TEAM_TASK_VERIFICATION_PATH, False)
         )
@@ -645,6 +653,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("a2ui_enabled", "false")
         payload.setdefault("trajectory_ui_enabled", "false")
         payload.setdefault("trajectory_ui_diagnosis_enabled", "false")
+        payload.setdefault("team_message_delivery_enabled", "false")
         payload.setdefault("team_organization_ui_enabled", "false")
         payload.setdefault("task_full_duplex_enabled", "false")
         payload.setdefault("task_asr_enabled", "false")
@@ -652,6 +661,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
+        payload.setdefault("team_leader_harness", NATIVE_LEADER_HARNESS)
         payload.setdefault("team_task_verification_enabled", "false")
         payload.setdefault("team_member_messaging_enabled", "false")
         payload.setdefault("team_member_subtasks_enabled", "false")

@@ -21,6 +21,9 @@ runtime_prewarm:
   max_cpu_seconds: 5
   max_rss_delta_mb: 256
 
+# 个人版 Work 的 Agent 运行语言：en（英文）/ zh（中文），独立于界面语言。
+work_runtime_language: en
+
 # Agent 模式与集群模式（Leader / Teammate）是否启用渐进式工具暴露（tool_search + deferred 工具）
 # true：只向模型暴露 direct 工具和 tool_search，其他工具按需搜索；集群成员的
 #       团队协作工具（send_message / create_task / spawn_* 等）始终 direct；
@@ -67,7 +70,7 @@ symphony:
     #   - type: expert
     #     root: /path/to/agent_templates/local
     scan:
-      max_depth: null
+      max_depth: 1
     fingerprint:
       extraction:
         llm_enabled: true
@@ -192,13 +195,13 @@ memory:
       mode: ${JIUWEN_MEMORY_MODE:-sdk}   # http = HTTP 服务；sdk = 进程内内核
       base_url: ${JIUWEN_MEMORY_BASE_URL:-http://127.0.0.1:8137}  # http：AgentMemory HTTP 服务
       api_key: ${JIUWEN_MEMORY_API_KEY:-}                          # http：可选 Bearer
-      user_id: ${MEMORY_USER_ID:-__default__}     # 数据隔离标识（与 memory.external 共用 env）
+      user_id: ${MEMORY_USER_ID:-__default__}     # 个人版内置 HTTP 的用户；空值或 __default__ 使用 developer
       scope_id: ${MEMORY_SCOPE_ID:-__default__}
       session_id: ""               # 记忆 session，原样透传；不自动绑定聊天会话，影子搜索跨 session
       agent_id: main_agent         # Work/Code/Team 共用；默认兼容旧 main_agent 记忆
       space: ""                    # 只认显式传入，不从 scope_id 猜测
       identity_org: local          # http 模式认证身份 org（对齐 dev 认证器缺省）
-      identity_user: developer     # http 模式认证身份 user
+      identity_user: developer     # 独立 HTTP 服务的认证用户
       session_end_extract: false   # Work uninit 时批量 EXTRACT；Code 不使用此项
       portal:
         enabled: false            # Controls only the Portal page; memory operations keep their own switches.
@@ -565,7 +568,7 @@ acp_agents:
 #     - skill_b
 #   workspace:              # 默认 {"stable_base": true}
 #     stable_base: true
-#   max_iterations: 200     # 默认 200
+#   max_iterations: 1000    # 默认 1000
 #   completion_timeout: 600.0  # 默认 600.0
 #
 # 示例：给不同 agent 配置不同模型和技能
@@ -592,7 +595,7 @@ agents:
   agent_teammate:
     workspace:
       stable_base: true
-    max_iterations: 200
+    max_iterations: 1000
     completion_timeout: 6000.0
 
 # ============================================================
@@ -668,6 +671,38 @@ session_cleanup:
   retention_days: 30                # Set 0 to keep sessions and file-operation logs indefinitely.
 
 # ============================================================
+# AgentServer 运行时轨迹（Front / Worker 进程生命周期）
+# ============================================================
+# 默认关闭；使用 YAML 布尔值 true 显式开启。开关在进程启动时读取一次，
+# 启用或停用整个 AgentServer 时需重启 Front 与常驻 Worker。
+#
+# 独立顶层块，命名与 team_observability / agent_observability 一致。
+# 不要收敛成顶层 observability: 块：部署脚本 agentos_trace.py 一旦检测到
+# 该键，就只改写 observability.team/agent 而跳过 team_observability /
+# agent_observability，trace_otlp_endpoints 对真正生效的开关会失效。
+#
+# 外部导出的 collector 与 team_observability / agent_observability 相同，
+# 因此鉴权复用同一对 Langfuse key：两者都填才发送 Authorization: Basic。
+#
+# 与它们对齐的字段是 enabled / exporter / endpoint / service_name /
+# langfuse_public_key / langfuse_secret_key；以下字段刻意不提供：
+#   sample_rate —— 生命周期 span 固定全采样；
+#   redact_prompts / redact_completions / attribute_value_max_length —— 属性
+#     白名单已排除消息体与内容，无内容可脱敏；
+#   traces_dir / file_retention_days —— 本地用 SQLite，retention_days 已覆盖，
+#     P1 的 exporter 不支持 file。
+# ============================================================
+runtime_observability:
+  enabled: false                    # 仅接受 YAML 布尔 true
+  exporter: ""                      # otlp_grpc / otlp_http / console / none；空 = 继承 telemetry（要求 endpoint 非空）
+  endpoint: ""                      # 空 = 继承 telemetry.endpoint
+  service_name: ""                  # 空 = jiuwenswarm-agentserver-front / -worker；非空时追加角色后缀
+  langfuse_public_key: ""           # 与同 collector 的 team/agent observability 共用（可选）
+  langfuse_secret_key: ""           # 两个字段都填才生成 Basic Auth 头；只填一个则不加鉴权并告警
+  slow_task_ms: 1000                # 周期任务慢执行阈值，超过才落 span
+  retention_days: 7                 # 运行库保留天数
+
+# ============================================================
 # 单 Agent 轨迹观测 Web 数据面
 # ============================================================
 # enabled=true 只作为 provider 的采集需求：拉起 Agent / Team OTel provider
@@ -696,6 +731,7 @@ trajectory_ui:
   discard_final_span_frames: true
 
 experimental:
+  team_message_delivery_enabled: false # Opt in to team message delivery, Jev routing and context merging
   team_organization_ui_enabled: false # Team Organization 多团队视图；关闭后新建团队不挂载 org 工具
   comfyui_workflow_enabled: false
   task_full_duplex_enabled: false    # 在任务对话空输入框中显示全双工入口
@@ -890,7 +926,7 @@ react:
   # Skills 在线自演进配置
   evolution:
     skill_evolution: false     # true = 启用技能演进与创建（自动及手动）
-    auto_save: false           # true = 自演进审批无需用户点击自动通过
+    auto_save: true            # 权限档位派生值，完全访问时为 true
     review_feedback_min_confidence: 0.7
   # TTSE（Two-Track Self-Evolution）FACT/TIP 双轨自演进；与 skill 演进独立
   # 默认关闭；enabled 只控制 agent/work 的内置 TTSE；code 只通过会话插件挂载。
@@ -1403,11 +1439,10 @@ permissions:
     read_memory: allow
     memory_search: allow
     memory_get: allow
-    todo_create: allow
+    todo_write: allow
     todo_insert: allow
     todo_complete: allow
     todo_remove: allow
-    todo_list: allow
     # Coding Memory 工具权限
     coding_memory_write: allow
     coding_memory_edit: allow
@@ -1812,6 +1847,7 @@ modes:
 
     # 动态 Tools — 列表中出现的 = 启用
     # send_file_to_user 由运行时 _update_session_tools 注册，不在此配置
+    # 能力检索由 symphony.retrieval.enabled 控制。
     # 原生 coding_memory_read/write/edit 或 jiuwen 的 agent_memory_coding_memory_*
     # （read/write/edit/search）由所选编码 Rail 注册，不在此配置。
     tools:
@@ -1820,7 +1856,6 @@ modes:
       - web_paid_search
       - user_todos
       - skill_toolkit
-      - skill_retrieval
 
     embedding_config:
       model_name: null

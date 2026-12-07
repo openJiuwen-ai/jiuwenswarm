@@ -34,6 +34,24 @@ AgentServer client is absent or not ready, the Gateway returns
 
 AgentServer preserves the Gateway-injected top-level `traceparent` in request metadata across Worker IPC. A truthy top-level value takes precedence over a channel-context value; when the top-level value is absent, the channel-context value is preserved (compatibility with channel-context-only writers). The Worker binds a valid W3C parent context only in the request execution task and restores the previous context on completion, failure, or cancellation. Missing or invalid input keeps the existing SDK context behavior; tracing enablement and exporter settings retain their existing precedence.
 
+### Session model selection policy
+
+`session.create` and `session.selection.set` accept optional `params.model_mode`:
+`auto` or `manual`. An explicit policy requires a concrete `model_selection` with `type: model`.
+The policy records the client's selection behavior; AgentServer does not randomly
+choose a model based on it.
+
+Creation publishes the policy and selection together. Selection updates persist
+both in one atomic write. `session.get_metadata` and `session.list` expose the
+saved policy; `session.selection.set` also returns the policy when supplied.
+Legacy requests omitting the policy and ordinary `chat.send` selection updates
+preserve an existing policy. Legacy model-group selection remains supported
+when the request omits the policy. A Web or AG-UI create retry that reuses an
+existing session via `create_token` leaves its saved mode and selection intact.
+Use `session.selection.set` to change them. Historical sessions without a policy
+allow clients to fall back to their local session policy cache. Invalid policies
+return `BAD_REQUEST`.
+
 ---
 
 ## 2. Pitfall: two meanings of `method` (required reading)
@@ -335,6 +353,15 @@ Precedence and behavior:
 - **Path form:** absolute paths are recommended. Relative paths are
   resolved against the AgentServer process cwd, not the client's.
 
+For the independent `minimal` mode, its first business request uses the
+same normalized project/workspace inputs for runtime binding, permission
+and tool assembly, and request validation. A client that omitted the
+project directory during `session.create` may supply `workspace_dir` in
+its first `chat.send`; an empty default-project identity must not bind
+that turn to an unrelated scratch directory. Bare `cwd` does not establish
+a project root. Once the session runs, its root stays fixed; changing it
+requires a new session.
+
 ```json
 {
   "method": "session/prompt",
@@ -512,6 +539,12 @@ Large tool results retain a short preview and may include `payload_refs`. Each r
 
 When `tool_call` dispatches a target that reports an explicit failure in its result object, the tool result event carries `success: false`, `status: "error"`, and `is_error: true`. Clients display the call as failed even if dispatch succeeded.
 
+Calls rejected by the progressive tool rail are failures, not completed executions. For compatibility with
+older core versions and memory adapters, a result object containing only a nonempty string `error` also
+indicates failure. Explicit outcomes take precedence; an ordinary `error` field beside business data does
+not determine the outcome. Web applies the same fallback to old structured results without an outcome,
+both during live updates and history replay.
+
 `text/plain` identifies an original string; `application/json` identifies the complete structured value. `raw_output_truncated=true` means the inline preview was reduced; a corresponding `payload_refs` entry provides the complete artifact. If artifact storage fails, tool events still carry bounded previews without unavailable references, and the failure is logged. Existing small results and inline history keep their semantics.
 
 Use a unary `history.get` request with these `params`:
@@ -538,6 +571,8 @@ When an output consumer is cancelled or closed, pending usage is saved to the se
 
 Externalized tool results retain known rich-display fields (`skill_tree`, `beam_search`, `planned_graph`, `graph_status`, and `graph_build`) within the existing 1 MiB raw-output budget; MCP Apps keep their existing projection. Complete originals remain in `payload_refs`. Live delivery and history replay preserve these references in the current product session, including forked sessions.
 
+For a successful `symphony_compose_graph` call with completed Beam progress, the tool result includes the final `raw_output.beam_search` snapshot alongside `planned_graph`. Web can restore the Beam card from the saved result even when it missed the live `chat.tool_update` events.
+
 For Gateway routes that forward history cursors, clients may request `history.get` with `cursor: "history-artifact:v1:<sha256>:<offset>"` and `limit: 1`. The response contains one `history.artifact` record with the same chunk fields as unary artifact retrieval, followed by the normal history done frame. Each cursor request reads at most 8 KiB on a UTF-8 boundary. Invalid or missing artifacts return `HISTORY_ARTIFACT_FAILED`; no arbitrary file path is accepted. Ordinary history subscribers ignore these artifact cursors. The unary `artifact_sha256` interface remains available.
 
 Web loads originals only on request, retains one window of at most 64 KiB locally, and offers previous/next parts. Closing the view or changing its session/reference aborts pending reads and releases the displayed original; full originals are not copied into the chat store.
@@ -547,6 +582,14 @@ Web loads originals only on request, retains one window of at most 64 KiB locall
 `chat.llm_call_start` and `chat.llm_call_end` record the model call lifecycle with
 member and role attribution. Start events are durable even with empty content.
 Each call start assigns `llm_start_ts` to associate its start and usage events.
+
+A Team leader reply uses a `team-leader-segment-` ID to match live output to
+history. Web `chat.delta` carries this ID as `output_phase_id`, and `chat.final`
+carries it as `segment_id`. When the previous reply has only streamed text, the
+next `chat.llm_call_start` carries its `segment_id`. The server saves the previous
+reply before recording the call start, and the Team round continues. In
+`history.get`, `chat.final` records retain the segment identity as
+`team_output_segment_id` so clients can match them to live replies.
 
 Session history appends new messages and events. Main-agent and sub-agent call
 events omit the input prompt and its artifact reference. User messages, tool calls,

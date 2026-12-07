@@ -2527,6 +2527,10 @@
   gap: 10px;
 }
 
+.jiuwenmate-chat-reasoning .chat-timeline {
+  gap: 12px;
+}
+
 .jiuwenmate-chat-history-loading {
   padding: 24px 0;
   color: var(--jm-text-3);

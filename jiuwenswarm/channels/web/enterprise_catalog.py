@@ -2,6 +2,7 @@
 
 """Read the user-facing projection of the Manager database."""
 
+import json
 import re
 import uuid
 from collections.abc import Iterable
@@ -19,6 +20,31 @@ from e2a.match_expressions import matches
 _SCOPE_SAFE = re.compile(r"[^0-9A-Za-z._-]+")
 
 
+def _decode_match_expr(raw: Any) -> Any:
+    """Normalize a DB-stored match_expr into the form e2a.matches() expects.
+
+    Manager persists single-clause match_expr as a JSON string literal
+    (``"\"user_id in ('x')\""``) and multi-clause as a JSON array string.
+    e2a._parse_match_expr only handles the array form; the string-literal form
+    makes ast.parse see a string constant and _validate_match_ast rejects it,
+    so every JSON-encoded single-clause policy silently fails to match
+    (issue #7427). Decode JSON string literals / arrays here so matches()
+    receives the raw expression.
+    """
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if not text or text[0] not in ('"', '['):
+        return raw
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError:
+        return raw
+    if isinstance(decoded, (str, list)):
+        return decoded
+    return raw
+
+
 def _active(row: Any) -> bool:
     if not row.enabled:
         return False
@@ -32,7 +58,7 @@ def _active(row: Any) -> bool:
 
 def _matches_agent_rule(rule: Any, user_id: str, group_id: str, bot_id: str = "") -> bool:
     try:
-        return matches(rule, {"user_id": user_id, "group_id": group_id, "bot_id": bot_id})
+        return matches(_decode_match_expr(rule), {"user_id": user_id, "group_id": group_id, "bot_id": bot_id})
     except ValueError:
         return False
 
@@ -43,6 +69,22 @@ def _scope_id(resource_id: str) -> str:
     if not safe:
         safe = uuid.uuid5(uuid.NAMESPACE_URL, resource_id).hex
     return f"service-{safe}"[:128]
+
+
+def _agent_id(runtime_template_id: str, config_template_id: str) -> str | None:
+    """Encode the authorized template pair using Manager's fixed-width Agent ID."""
+    try:
+        runtime = uuid.UUID(runtime_template_id).bytes if runtime_template_id else bytes(16)
+        config = uuid.UUID(config_template_id).bytes
+    except ValueError:
+        return None
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    number = int.from_bytes(runtime + config, "big")
+    digits = []
+    for _ in range(43):
+        number, index = divmod(number, len(alphabet))
+        digits.append(alphabet[index])
+    return "".join(reversed(digits))
 
 
 @dataclass(frozen=True)
@@ -62,22 +104,23 @@ class Catalog:
         metadata = MetaData(schema=schema)
         self.instances = Table(
             "user_access_instance", metadata,
-            Column("jiuwenclaw_id", String), Column("jiuwenclaw_name", String),
+            Column("cluster_id", String), Column("cluster_name", String),
             Column("gateway_http", String), Column("gateway_ws", String),
         )
         self.grants = Table(
             "user_access_instance_grant", metadata,
-            Column("jiuwenclaw_id", String), Column("subject_type", String),
+            Column("cluster_id", String), Column("subject_type", String),
             Column("subject_id", String), Column("login_policy", String),
             Column("enabled", Boolean), Column("expires_at", DateTime),
         )
         self.agents = Table(
             "user_access_agent_resource", metadata,
-            Column("jiuwenclaw_id", String), Column("resource_id", String),
+            Column("cluster_id", String), Column("resource_id", String),
             Column("resource_name", String), Column("match_expr", JSON),
             Column("enabled", Boolean), Column("expires_at", DateTime),
             Column("ref_template_id", String),
             Column("upload_local_skill", Boolean),
+            Column("allow_custom_connector", Boolean),
         )
         self.agent_definitions = Table(
             "user_access_agent_definition", metadata,
@@ -86,7 +129,7 @@ class Catalog:
         )
         self.service_resources = Table(
             "user_access_instance_service_resource", metadata,
-            Column("jiuwenclaw_id", String), Column("resource_id", String),
+            Column("cluster_id", String), Column("resource_id", String),
             Column("ref_template_id", String), Column("priority", Integer),
             Column("match_expr", JSON), Column("enabled", Boolean),
             Column("expires_at", DateTime),
@@ -101,14 +144,14 @@ class Catalog:
             and_(grants.subject_type == "org", grants.subject_id.in_(user.orgs)),
         ))
         if jid:
-            query = query.where(grants.jiuwenclaw_id == jid)
+            query = query.where(grants.cluster_id == jid)
         allowed: set[str] = set()
         denied: set[str] = set()
         for row in await db.execute(query):
             if _active(row):
                 policy = (row.login_policy or "allow").strip().lower()
                 targets = denied if policy == "deny" else allowed
-                targets.add(row.jiuwenclaw_id)
+                targets.add(row.cluster_id)
         return allowed - denied
 
     @staticmethod
@@ -132,9 +175,9 @@ class Catalog:
             return [], 0
         instances = self.instances.c
         agents = self.agents.c
-        query = select(agents, instances.jiuwenclaw_name).join(
-            self.instances, agents.jiuwenclaw_id == instances.jiuwenclaw_id,
-        ).where(agents.jiuwenclaw_id.in_(admitted), agents.enabled.is_(True))
+        query = select(agents, instances.cluster_name).join(
+            self.instances, agents.cluster_id == instances.cluster_id,
+        ).where(agents.cluster_id.in_(admitted), agents.enabled.is_(True))
         names = await self._configured_names(db)
         scopes = await self._runtime_scopes(db, admitted)
         result = []
@@ -145,24 +188,31 @@ class Catalog:
                     continue
                 matched += 1
                 runtime_template_id = self._resolve_runtime(
-                    scopes.get(row.jiuwenclaw_id, []), user, group, row.resource_id,
+                    scopes.get(row.cluster_id, []), user, group, row.resource_id,
                 )
                 agent_template_id = (row.ref_template_id or "").strip()
                 configured_name = names.get((agent_template_id, runtime_template_id))
                 if not configured_name:
                     continue
-                result.append({
+                context = {
                     "bot_id": row.resource_id, "group_id": group, "user_id": user.user_id,
-                    "jiuwenclaw_id": row.jiuwenclaw_id,
+                    "cluster_id": row.cluster_id,
                     "runtime_template_id": runtime_template_id,
                     "agent_template_id": agent_template_id,
                     "agent_name": configured_name,
                     "allow_local_skill_upload": bool(row.upload_local_skill),
-                    "group_name": name, "jiuwenclaw_name": row.jiuwenclaw_name or row.jiuwenclaw_id,
-                })
+                    "allow_custom_connector": bool(
+                        getattr(row, "allow_custom_connector", False)
+                    ),
+                    "group_name": name, "cluster_name": row.cluster_name or row.cluster_id,
+                }
+                agent_id = _agent_id(runtime_template_id, agent_template_id)
+                if agent_id is not None:
+                    context["agent_id"] = agent_id
+                result.append(context)
         return sorted(result, key=lambda item: (
-            item["agent_name"], item["group_name"], item["jiuwenclaw_name"],
-            item["bot_id"], item["group_id"], item["jiuwenclaw_id"],
+            item["agent_name"], item["group_name"], item["cluster_name"],
+            item["bot_id"], item["group_id"], item["cluster_id"],
         )), matched
 
     async def _configured_names(
@@ -184,13 +234,13 @@ class Catalog:
         if not jids:
             return out
         resources = self.service_resources.c
-        query = select(resources).where(resources.jiuwenclaw_id.in_(jids))
+        query = select(resources).where(resources.cluster_id.in_(jids))
         for row in await db.execute(query):
             resource_id = (row.resource_id or "").strip()
             template_id = (row.ref_template_id or "").strip()
             if not _active(row) or not resource_id or not template_id:
                 continue
-            out.setdefault(row.jiuwenclaw_id, []).append({
+            out.setdefault(row.cluster_id, []).append({
                 "scope_id": _scope_id(resource_id),
                 "priority": int(row.priority or 0),
                 "ref_template_id": template_id,
@@ -219,12 +269,12 @@ class Catalog:
             if not group:
                 return None
             agent = (await db.execute(select(self.agents).where(
-                self.agents.c.jiuwenclaw_id == jid, self.agents.c.resource_id == bot,
+                self.agents.c.cluster_id == jid, self.agents.c.resource_id == bot,
             ))).one_or_none()
             if agent is None or not self._matches(agent, user, group):
                 return None
         return (await db.execute(select(self.instances).where(
-            self.instances.c.jiuwenclaw_id == jid,
+            self.instances.c.cluster_id == jid,
         ))).one_or_none()
 
     def tables(self) -> Iterable[Table]:

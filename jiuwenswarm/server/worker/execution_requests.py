@@ -42,8 +42,8 @@ from jiuwenswarm.server.interrupt_intent import (
 from jiuwenswarm.common.request_ext import lift_from_metadata
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
-from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS
-from jiuwenswarm.runtime.session.model import AnswerInFlightError
+from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
+from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
 from jiuwenswarm.server.middleware.chat import should_trigger_before_chat_request
@@ -615,6 +615,12 @@ class ExecutionRequests:
             if request.req_method == ReqMethod.SESSION_SWITCH:
                 await self._handle_session_switch(ws, request, send_lock)
                 return
+            if request.req_method == ReqMethod.MODE_SET:
+                await self._handle_mode_set(ws, request, send_lock)
+                return
+            if request.req_method == ReqMethod.MODE_GET:
+                await self._handle_mode_get(ws, request, send_lock)
+                return
             if request.req_method == ReqMethod.SESSION_DETACH:
                 await self._handle_session_detach(ws, request, send_lock)
                 return
@@ -1183,6 +1189,15 @@ class ExecutionRequests:
                             "is_stream": request.is_stream,
                         },
                     ),
+                )
+                return
+            if self._is_expired_web_permission_answer(request, e):
+                await self._send_runtime_event(
+                    ws, RuntimeEvent(
+                        request_id=request.request_id, channel_id=request.channel_id,
+                        session_id=request.session_id, payload=expired_permission_card_payload(),
+                        is_complete=True, ok=False,
+                    ), send_lock, streaming=True, sequence=0,
                 )
                 return
             logger.exception(
@@ -2122,6 +2137,7 @@ class ExecutionRequests:
             "chain_id": record.chain_id,
             "parent_message_id": record.parent_message_id,
             "hop_count": record.hop_count,
+            "reply_requested": record.reply_requested,
             "language": preferred_lang,
         }
         params: dict[str, Any] = {
@@ -2955,6 +2971,25 @@ class ExecutionRequests:
     def _is_team_metadata_mode(metadata: dict[str, Any]) -> bool:
         return is_team_mode(metadata.get("mode"))
 
+    @staticmethod
+    def _is_expired_web_permission_answer(request: AgentRequest, error: Exception) -> bool:
+        if not isinstance(error, NoControlTargetError) or isinstance(error, AnswerInFlightError):
+            return False
+        if request.channel_id != "web" or not request.is_stream or request.req_method is not ReqMethod.CHAT_SEND:
+            return False
+        params = request.params or {}
+        answers = params.get("answers")
+        if params.get("source") != "permission_interrupt":
+            return False
+        if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
+            return False
+        card_id = answers[0].get("card_id")
+        return (
+            isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512
+            and card_id == params.get("request_id")
+            and resolve_request_runtime_mode(request).canonical_mode in {"agent.work.normal", "agent.code.normal"}
+        )
+
     def _send_error_response(
         self,
         ws: Any,
@@ -3203,6 +3238,7 @@ class ExecutionRequests:
                     ).strip(),
                     model_name=str(params.get("model_name") or "").strip(),
                     model_selection=params.get("model_selection"),
+                    model_mode=params.get("model_mode"),
                     moa_enabled=params.get("moa_enabled"),
                     cron_id=str(params.get("cron_id") or "").strip(),
                     client_app=str(params.get("client_app") or "").strip(),
@@ -4464,6 +4500,85 @@ class ExecutionRequests:
         wire = self.services.encode_response(resp, response_id=request.request_id)
         async with send_lock:
             await self.services.send(ws, wire)
+
+    async def _handle_mode_set(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
+    ) -> None:
+        """Commit a Session's explicit execution mode."""
+        await self._answer_mode_request(ws, request, send_lock, commit=True)
+
+    async def _handle_mode_get(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock,
+    ) -> None:
+        """Read the authoritative mode after an uncertain switch."""
+        await self._answer_mode_request(ws, request, send_lock, commit=False)
+
+    async def _answer_mode_request(
+        self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock, *, commit: bool,
+    ) -> None:
+        """Validate one mode request, run it, and send its single response."""
+        from jiuwenswarm.runtime.service import SessionModeSwitchError
+        from jiuwenswarm.server.runtime.session.lifecycle import LifecycleError
+        from jiuwenswarm.server.runtime.session.session_metadata import MODE_SWITCH_CHANNELS
+
+        method = "mode.set" if commit else "mode.get"
+        params = request.params if isinstance(request.params, dict) else {}
+        session_id = str(request.session_id or "").strip()
+        user_id = str(request.user_id or "").strip()
+        try:
+            if request.channel_id not in MODE_SWITCH_CHANNELS:
+                raise SessionModeSwitchError(
+                    f"{method} is not available to channel {request.channel_id!r}",
+                    code="BAD_REQUEST",
+                )
+            if not session_id or str(params.get("session_id") or "").strip() != session_id:
+                raise SessionModeSwitchError("session_id is required", code="BAD_REQUEST")
+            if commit:
+                # A switch names the mode it replaces, so a client acting on a
+                # stale view gets MODE_CONFLICT instead of overwriting silently.
+                expected_mode = params.get("expected_mode")
+                if not isinstance(expected_mode, str) or not expected_mode.strip():
+                    raise SessionModeSwitchError("expected_mode is required", code="BAD_REQUEST")
+                mode = params.get("mode")
+                if not isinstance(mode, str):
+                    raise SessionModeSwitchError("mode is required", code="BAD_REQUEST")
+                async with self._mode_request_lock(session_id):
+                    runtime = self._execution_runtime()
+                    await runtime.start()
+                    payload = runtime.switch_session_mode(
+                        session_id=session_id,
+                        target_mode=mode,
+                        expected_mode=expected_mode,
+                        channel_id=request.channel_id,
+                        user_id=user_id,
+                    )
+            else:
+                async with self._mode_request_lock(session_id):
+                    payload = AgentRuntime.get_session_mode(
+                        session_id=session_id,
+                        channel_id=request.channel_id,
+                        user_id=user_id,
+                    )
+            ok = True
+        except (SessionModeSwitchError, LifecycleError) as exc:
+            ok, payload = False, {"error": str(exc), "code": exc.code}
+        except Exception as exc:
+            logger.exception("[AgentWebSocketServer] %s failed: session=%s", method, session_id)
+            ok, payload = False, {"error": str(exc), "code": "INTERNAL_ERROR"}
+        response = AgentResponse(
+            request_id=request.request_id, channel_id=request.channel_id,
+            ok=ok, payload=payload, metadata=request.metadata,
+        )
+        async with send_lock:
+            await self.services.send(ws, self.services.encode_response(response, response_id=request.request_id))
+
+    def _mode_request_lock(self, session_id: str) -> asyncio.Lock:
+        """Serialize mode reads after in-flight writes for one Session."""
+        lock = self._mode_request_locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._mode_request_locks[session_id] = lock
+        return lock
 
     async def _handle_session_detach(self, ws: Any, request: AgentRequest, send_lock: asyncio.Lock) -> None:
         """Release one current view identity without ending its Session."""

@@ -1066,11 +1066,13 @@ class JiuwenExpertTeamLauncher:
         """Base Team Spec from config, then AgentGroup overlay via assembly."""
         from jiuwenswarm.agents.harness.team.team_manager import TeamManager
         from jiuwenswarm.agents.swarm.assembly import enrich_team_spec_for_swarm
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
         from jiuwenswarm.server.runtime.extension_package_manager import (
             resolve_agent_group_display_identity,
         )
 
-        spec = TeamManager.load_default_team_spec(session_id)
+        config_base = await resolve_team_config(session_id)
+        spec = TeamManager.load_default_team_spec(session_id, config_base=config_base)
         updates: dict[str, Any] = {"team_name": team_id, "lifecycle": "persistent"}
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["agent_group_name"] = agent_group_name
@@ -1103,6 +1105,7 @@ class JiuwenExpertTeamLauncher:
             request_metadata={"mode": "team", "agent_group_name": agent_group_name},
             agent_group_name=agent_group_name,
             agent_group_package=agent_group_package,
+            config_base=config_base,
         )
         metadata = dict(getattr(spec, "metadata", None) or {})
         metadata["capabilities"] = list(

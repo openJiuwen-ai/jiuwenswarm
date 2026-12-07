@@ -106,31 +106,31 @@ async def test_agent_catalog_checks_live_admission_and_resource_scope():
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
             await db.execute(insert(catalog.instances), [{
-                "jiuwenclaw_id": "X", "jiuwenclaw_name": "Cluster X",
+                "cluster_id": "X", "cluster_name": "Cluster X",
                 "gateway_http": "http://gateway:19000",
             }, {
-                "jiuwenclaw_id": "Y", "jiuwenclaw_name": "Cluster Y",
+                "cluster_id": "Y", "cluster_name": "Cluster Y",
                 "gateway_http": "http://gateway-y:19000",
             }])
             await db.execute(insert(catalog.grants), [{
-                "jiuwenclaw_id": "X", "subject_type": "org", "subject_id": "A",
+                "cluster_id": "X", "subject_type": "org", "subject_id": "A",
                 "login_policy": "allow", "enabled": True,
             }, {
-                "jiuwenclaw_id": "Y", "subject_type": "user", "subject_id": "Bob",
+                "cluster_id": "Y", "subject_type": "user", "subject_id": "Bob",
                 "login_policy": "allow", "enabled": True,
             }])
             await db.execute(insert(catalog.agents), [{
-                "jiuwenclaw_id": "X", "resource_id": "1", "ref_template_id": "cfg",
+                "cluster_id": "X", "resource_id": "1", "ref_template_id": "cfg",
                 "match_expr": "group_id in('A',)", "enabled": True,
             }, {
-                "jiuwenclaw_id": "Y", "resource_id": "1", "ref_template_id": "cfg",
+                "cluster_id": "Y", "resource_id": "1", "ref_template_id": "cfg",
                 "match_expr": "group_id == 'B'", "enabled": True,
             }])
             await db.execute(insert(catalog.service_resources), [{
-                "jiuwenclaw_id": "X", "resource_id": "scope-x",
+                "cluster_id": "X", "resource_id": "scope-x",
                 "ref_template_id": "rt", "priority": 0, "enabled": True,
             }, {
-                "jiuwenclaw_id": "Y", "resource_id": "scope-y",
+                "cluster_id": "Y", "resource_id": "scope-y",
                 "ref_template_id": "rt", "priority": 0, "enabled": True,
             }])
             await db.execute(insert(catalog.agent_definitions), [{
@@ -165,25 +165,27 @@ async def test_agent_catalog_requires_configured_agent_template():
     engine = create_async_engine("sqlite+aiosqlite://")
     catalog = Catalog(None)
     user = User("Alice", {"A": "Organization A"})
+    config_id = "00000000-0000-0000-0000-000000000002"
+    runtime_id = "00000000-0000-0000-0000-000000000001"
     try:
         async with engine.begin() as db:
             await db.run_sync(catalog.instances.metadata.create_all)
             await db.execute(insert(catalog.instances), [{
-                "jiuwenclaw_id": "X", "jiuwenclaw_name": "Cluster X",
+                "cluster_id": "X", "cluster_name": "Cluster X",
             }])
             await db.execute(insert(catalog.grants), [{
-                "jiuwenclaw_id": "X", "subject_type": "org", "subject_id": "A",
+                "cluster_id": "X", "subject_type": "org", "subject_id": "A",
                 "login_policy": "allow", "enabled": True,
             }])
             await db.execute(insert(catalog.agents), [{
-                "jiuwenclaw_id": "X", "resource_id": "bot", "ref_template_id": "cfg",
+                "cluster_id": "X", "resource_id": "bot", "ref_template_id": config_id,
                 "enabled": True,
             }])
             await db.execute(insert(catalog.service_resources), [{
-                "jiuwenclaw_id": "X", "resource_id": "scope-a",
-                "ref_template_id": "rt-a", "priority": 0, "enabled": True,
+                "cluster_id": "X", "resource_id": "scope-a",
+                "ref_template_id": runtime_id, "priority": 0, "enabled": True,
             }, {
-                "jiuwenclaw_id": "X", "resource_id": "scope-b",
+                "cluster_id": "X", "resource_id": "scope-b",
                 "ref_template_id": "rt-b", "priority": 1, "enabled": True,
             }])
 
@@ -193,7 +195,7 @@ async def test_agent_catalog_requires_configured_agent_template():
 
         async with engine.begin() as db:
             await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": "cfg", "runtime_template_id": "rt-b",
+                "agent_config_template_id": config_id, "runtime_template_id": "rt-b",
                 "agent_name": "Wrong runtime",
             }])
 
@@ -203,7 +205,7 @@ async def test_agent_catalog_requires_configured_agent_template():
 
         async with engine.begin() as db:
             await db.execute(insert(catalog.agent_definitions), [{
-                "agent_config_template_id": "cfg", "runtime_template_id": "rt-a",
+                "agent_config_template_id": config_id, "runtime_template_id": runtime_id,
                 "agent_name": "Configured",
             }])
 
@@ -212,10 +214,12 @@ async def test_agent_catalog_requires_configured_agent_template():
             assert matched == 1
             assert contexts == [{
                 "bot_id": "bot", "group_id": "A", "user_id": "Alice",
-                "jiuwenclaw_id": "X", "runtime_template_id": "rt-a",
-                "agent_template_id": "cfg", "agent_name": "Configured",
+                "cluster_id": "X", "runtime_template_id": runtime_id,
+                "agent_template_id": config_id, "agent_name": "Configured",
+                "agent_id": "0000000000000000000007n42DGM5Tflk9n8mt7FhcA",
                 "allow_local_skill_upload": False,
-                "group_name": "Organization A", "jiuwenclaw_name": "Cluster X",
+                "allow_custom_connector": False,
+                "group_name": "Organization A", "cluster_name": "Cluster X",
             }]
     finally:
         await engine.dispose()

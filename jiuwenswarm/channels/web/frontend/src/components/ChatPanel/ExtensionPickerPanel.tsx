@@ -19,8 +19,13 @@ import { requestManageView } from '../ConnectorMarket';
 import { usePendingConnectorFlow, PendingConnectorModals } from '../ConnectorMarket/usePendingConnectorFlow';
 import { Switch } from '../Switch';
 import { Tabs, toast } from '../ui';
-import { isPluginBlockedInWorkMode, resolvePluginPickerIdentifiers } from '../../features/equipmentMarketplace';
+import {
+  isPluginBlockedInWorkMode,
+  isPresetConnectorSource,
+  resolvePluginPickerIdentifiers,
+} from '../../features/equipmentMarketplace';
 import { pruneEnabledExtensions } from '../../utils/enabledExtensions';
+import { getEquipmentDefaults } from '../../services/equipmentDefaultsApi';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
 import { PickerSearchInput } from './PickerSearchInput';
@@ -86,6 +91,31 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
   const busyMap = useConnectorStore((s) => s.busyMap);
   const loadConnectorList = useConnectorStore((s) => s.loadList);
   const connectMcp = useConnectorStore((s) => s.connect);
+
+  // 无快照新会话的默认装备预勾选：仅在会话未 hydrate 时触发一次——
+  // 已 hydrate 说明后端快照已恢复（App.tsx restoreSessionEquipment）或用户已手动改过，
+  // 默认集不得覆盖；团队模式不适用（装备走 team spec 级，后端 restore 对 team 直接跳过，
+  // 这里保持一致）。预填即 hydrate：首条消息带显式默认数组，所见即所发。默认集为空或
+  // 读取失败时不动——保持省略字段，后端回填在发送时兜底（活读取，晚于面板打开
+  // 的新增默认仍能生效），行为与旧前端完全一致。
+  const runtimeMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? '');
+  useEffect(() => {
+    const sid = activeSessionId;
+    if (!sid || extensionsHydrated || runtimeMode.startsWith('team')) return;
+    let cancelled = false;
+    getEquipmentDefaults()
+      .then((view) => {
+        if (cancelled || !view.mcp?.length) return;
+        useSessionStore.getState().prefillDefaultMcps(sid, view.mcp);
+      })
+      .catch(() => {
+        // 默认装备读取失败不影响面板正常使用；后端回填兜底仍然有效。
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionId, extensionsHydrated, runtimeMode]);
 
   const [tokenTarget, setTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
   const [authTarget, setAuthTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
@@ -225,6 +255,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
     const sid = useChatStore.getState().activeSessionId;
     if (!sid) return;
     const store = useSessionStore.getState();
+    const preset = isEnterprise() && isPresetConnectorSource(
+      myConnectors.find((connector) => connector.name === name)?.source,
+    );
+    if (preset) store.markPresetMcpApplied(sid, name);
     if (enabledMcps.includes(name)) store.removeEnabledMcp(sid, name);
     else store.addEnabledMcp(sid, name);
   }
@@ -402,7 +436,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
           tab === 'mcp' &&
           filteredMcps.map((connector) => {
             const avatar = getSkillAvatar(connector.displayName);
-            const linked = connector.connectionState === 'connected';
+            // Preset chrome is enterprise-only; personal edition UI stays unchanged.
+            const isPreset = isEnterprise() && isPresetConnectorSource(connector.source);
+            // Presets are template-delivered: always session-togglable, never Connect CTA.
+            const linked = isPreset || connector.connectionState === 'connected';
             const isEnabled = enabledMcps.includes(connector.name);
             const busy = Boolean(busyMap[connector.name]);
             return (
@@ -411,6 +448,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                 className="chat-skill-select__item chat-extension-picker__item"
                 data-testid="chat-panel-extension-picker-item"
                 data-variant={connector.name}
+                data-source={connector.source}
               >
                 <EntityAvatar
                   iconUrl={connector.icon ?? undefined}
@@ -418,7 +456,14 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
                   className="chat-skill-select__avatar"
                 />
                 <ItemDescCell text={connector.description ?? undefined} handlers={tooltipHandlers}>
-                  <div className="chat-skill-select__item-name">{connector.displayName}</div>
+                  <div className="chat-skill-select__item-name">
+                    {connector.displayName}
+                    {isPreset ? (
+                      <span className="chat-extension-picker__preset-tag">
+                        {t('connectorMarket.filters.preset', { defaultValue: '预置' })}
+                      </span>
+                    ) : null}
+                  </div>
                 </ItemDescCell>
                 {busy ? (
                   <Loader2 className="chat-extension-picker__spinner" size={16} />

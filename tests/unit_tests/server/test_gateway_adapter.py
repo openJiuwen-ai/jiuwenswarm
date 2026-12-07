@@ -706,10 +706,10 @@ class TestSessionAdapter:
 
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.kv_cache.kv_cache_model_provider.is_kv_cache_affinity_enabled",
-            lambda: affinity_enabled,
+            lambda *_args, **_kwargs: affinity_enabled,
         )
         runtime = object()
-        def get_runtime():
+        def get_runtime(*_args, **_kwargs):
             assert affinity_enabled, "OFF must not look up or create KVC runtime"
             return runtime
         monkeypatch.setattr(

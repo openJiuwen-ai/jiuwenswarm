@@ -908,22 +908,28 @@ class RunTeam(_GroupTool):
         self, key: str, task: str, execution: dict, manager, *, after: asyncio.Task | None = None,
     ) -> None:
         from jiuwenswarm.server.runtime.group_execution import GroupExecutions
-        from jiuwenswarm.server.runtime.group_service import read_group
+        from jiuwenswarm.server.runtime.group_service import group_lock, read_group
 
         store = GroupExecutions(self.context.session_id)
         execution_id = execution["execution_id"]
         child_session = execution["team_session_id"]
+        current_task = asyncio.current_task()
         try:
             query = task
-            if after is not None:
+            while after is not None:
                 # asyncio.wait, unlike gather, does not cancel the earlier run when this one is cancelled.
                 await asyncio.wait({after})
-                from jiuwenswarm.server.runtime.group_service import group_lock
-
                 # The lock _adjust holds: an update to a queued run is either saved before this
                 # read and sent with the task, or sees the run as started and is delivered live.
                 async with group_lock(f"group-adjust-{execution['private_team_key']}"):
-                    manager.register_stream_task(child_session, asyncio.current_task())
+                    # A cancelled queued predecessor ends before the run ahead of it releases the
+                    # session, so keep waiting for whichever run still owns the session.
+                    owner = manager.get_stream_task(child_session)
+                    if owner is not None and owner is not current_task and not owner.done():
+                        after = owner
+                        continue
+                    after = None
+                    manager.register_stream_task(child_session, current_task)
                     _waiting_runs.discard(execution_id)
                     current = store.get(execution_id)
                     pending = [item["instruction"] for item in current.get("adjustments", []) if not item["delivered"]]
@@ -951,7 +957,6 @@ class RunTeam(_GroupTool):
                         self.backend, self.backend.member_name, str(exc), f"execution-error-{execution_id}",
                     )
         finally:
-            current_task = asyncio.current_task()
             if manager.get_stream_task(child_session) is current_task:
                 manager.pop_stream_task(child_session)
             if _execution_workers.get(execution_id) is current_task:
@@ -994,6 +999,24 @@ class RunTeam(_GroupTool):
                     }
                 )
             # Build fresh host context for the private team, not the proxy's workspace.
+            from jiuwenswarm.agents.swarm.config import resolve_team_config
+            from jiuwenswarm.enterprise.config.config_provider import ConfigSource, resolve_config_source
+
+            config_base = getattr(self.context, "config", None)
+            needs_enterprise_snapshot = (
+                resolve_config_source() == ConfigSource.ENTERPRISE
+                and not getattr(self.context, "config_is_enterprise_snapshot", False)
+            )
+            if config_base is None or needs_enterprise_snapshot:
+                config_base = await resolve_team_config(
+                    self.context.session_id,
+                    request_metadata=getattr(self.context, "request_metadata", None),
+                )
+            child_metadata = dict(getattr(self.context, "request_metadata", None) or {})
+            # The roster belongs to the public group, not its private worker.
+            # Keep routing identity without assembling the outer members again.
+            child_metadata.pop("group_members", None)
+            child_metadata["mode"] = self.context.mode
             enrich_team_spec_for_swarm(
                 child,
                 session_id=child_session,
@@ -1002,7 +1025,8 @@ class RunTeam(_GroupTool):
                 trusted_dirs=self.context.trusted_dirs,
                 user_id=self.context.user_id,
                 channel_id=self.context.channel_id,
-                request_metadata={"mode": self.context.mode},
+                request_metadata=child_metadata,
+                config_base=config_base,
             )
             child.agents["leader"].tools = [
                 *(child.agents["leader"].tools or []),

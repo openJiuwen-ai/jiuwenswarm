@@ -18,7 +18,6 @@ _NEEDS_ACTION_STATES = {
     "needs_action",
     "partial",
 }
-_MANUAL_INSTALL_MODES = {"manual", "manual_license", "system"}
 _COMPONENT_FUNCTIONAL_TOOLS: dict[str, list[str]] = {
     "adb": ["inspect_adb_client"],
     "apktool": ["inspect_apktool_client"],
@@ -119,17 +118,41 @@ def _provider_evidence(
                     name = str(operation or "").strip()
                     if name:
                         tool_providers.setdefault(name, set()).add(provider_id)
+
+    # Target-free provider capabilities report their live state on the group
+    # instead of duplicating it in analysis_provider_candidates.
+    capabilities = binary_session.get("capabilities")
+    for capability in capabilities or []:
+        if not isinstance(capability, dict):
+            continue
+        provider = capability.get("provider")
+        provider = provider if isinstance(provider, dict) else {}
+        provider_id = str(provider.get("id") or "").strip()
+        if not provider_id:
+            continue
+        groups = [
+            group
+            for group in capability.get("groups") or []
+            if isinstance(group, dict)
+        ]
+        if provider_id not in provider_states:
+            available = any(group.get("available") is True for group in groups)
+            provider_states[provider_id] = {
+                "status": "available" if available else "unavailable",
+                "code": None if available else "provider_unavailable",
+            }
+        for group in groups:
+            for operation in group.get("operations") or []:
+                name = str(operation or "").strip()
+                if name:
+                    tool_providers.setdefault(name, set()).add(provider_id)
     return provider_states, tool_providers
 
 
 def _unavailable_component_state(item: dict[str, Any]) -> str:
     """Map unavailable components without redefining the fixed status taxonomy."""
 
-    return (
-        "needs_action"
-        if str(item.get("install_mode") or "") in _MANUAL_INSTALL_MODES
-        else "missing"
-    )
+    return "missing"
 
 
 def _actual_tool_states(
@@ -260,6 +283,16 @@ def _component_state(
                 return "partial"
         if any(item.get("available") for item in functional_states):
             return "available"
+        if any(
+            item.get("actual_reason") == "target_required"
+            for item in functional_states
+        ):
+            ready = (
+                bool(item.get("available"))
+                or state in _READY_STATES
+                or inventory_state in _READY_STATES
+            )
+            return "partial" if ready else _unavailable_component_state(item)
         if any(item.get("actual_reason") == "unsupported_host" for item in functional_states):
             return "unsupported"
         return _unavailable_component_state(item)
@@ -295,6 +328,53 @@ def _component_state(
     return _unavailable_component_state(item)
 
 
+def _hopper_component_state(
+    item: dict[str, Any] | None,
+    platform_id: str,
+) -> tuple[str, str]:
+    """Project Hopper's installation state; licensing is guidance, not status."""
+
+    base_state = _component_state(item, [], {}, {})
+    if base_state == "unsupported":
+        return base_state, ""
+    if platform_id.startswith("macos-"):
+        inventory = item.get("inventory") if isinstance(item, dict) else None
+        inventory_state = (
+            str(inventory.get("state") or "") if isinstance(inventory, dict) else ""
+        )
+        if base_state == "available" and inventory_state == "configured":
+            return "available", ""
+        return "needs_action", "macOS 上的 Hopper 需要安装并配置启动器路径。"
+    if base_state == "missing":
+        return "missing", "Hopper 尚未安装。请先在增强能力中完成安装。"
+    if base_state == "failed":
+        return (
+            "missing",
+            "Hopper 安装没有完成。请重新安装，并在安装完成后打开 Hopper 完成首次启动。",
+        )
+    return "available", ""
+
+
+def _component_member_state(
+    item: dict[str, Any] | None,
+    confirmation_tools: list[str],
+    tool_states: dict[str, dict[str, Any]],
+    provider_states: dict[str, dict[str, Any]],
+    *,
+    available_on_any_tool: bool = False,
+) -> str:
+    """Project a component member without exposing aggregate partial state."""
+
+    state = _component_state(
+        item,
+        confirmation_tools,
+        tool_states,
+        provider_states,
+        available_on_any_tool=available_on_any_tool,
+    )
+    return "available" if state == "partial" else state
+
+
 def _tool_member_state(
     tool_names: list[str],
     tool_states: dict[str, dict[str, Any]],
@@ -314,6 +394,13 @@ def _tool_member_state(
         for item in applicable
     ):
         return "available"
+    if any(item and item.get("available") for item in applicable):
+        return "available"
+    if any(
+        item and item.get("actual_reason") == "target_required"
+        for item in applicable
+    ):
+        return "available"
     return "missing"
 
 
@@ -321,6 +408,7 @@ def _card_state(
     members: list[dict[str, Any]],
     *,
     platform_matches: bool,
+    missing_state: str = "",
 ) -> str:
     if not platform_matches:
         return "unsupported"
@@ -335,8 +423,14 @@ def _card_state(
         return "available"
     if ready > 0:
         return "partial"
+    if any(member["state"] == "partial" for member in relevant):
+        return "partial"
     if any(member["state"] == "failed" for member in relevant):
         return "failed"
+    if any(member["state"] == "verifying" for member in relevant):
+        return "verifying"
+    if missing_state == "needs_action":
+        return "needs_action"
     needs_action = any(member["state"] == "needs_action" for member in relevant)
     if needs_action:
         return "needs_action"
@@ -508,18 +602,25 @@ def build_capability_cards(
                     )
                 mapped_tools.update(confirmation_tools)
                 member_items[member_id] = enhanced.get(component_id)
-                state = _component_state(
-                    enhanced.get(component_id),
-                    confirmation_tools,
-                    tool_states,
-                    provider_states,
-                    available_on_any_tool=bool(
-                        member.get("available_on_any_tool")
-                    ),
-                )
+                if component_id == "hopper":
+                    state, reason = _hopper_component_state(
+                        enhanced.get(component_id),
+                        platform_id,
+                    )
+                else:
+                    state = _component_member_state(
+                        enhanced.get(component_id),
+                        confirmation_tools,
+                        tool_states,
+                        provider_states,
+                        available_on_any_tool=bool(
+                            member.get("available_on_any_tool")
+                        ),
+                    )
+                    reason = ""
                 for name in confirmation_tools:
-                    reason = str((tool_states.get(name) or {}).get("reason") or "")
-                    if reason == "target_required":
+                    tool_reason = str((tool_states.get(name) or {}).get("reason") or "")
+                    if tool_reason == "target_required":
                         scenario_tools.add(name)
                 members.append(
                     {
@@ -527,6 +628,7 @@ def build_capability_cards(
                         "label": str(member.get("label") or component_id),
                         "kind": "component",
                         "state": state,
+                        "reason": reason,
                         "tool_names": confirmation_tools,
                         "prerequisite": component_id in prerequisites,
                     }
@@ -597,21 +699,26 @@ def build_capability_cards(
                 member["state"] = "unsupported"
         elif status_tools and not _has_live_tool(status_tools, tool_states):
             # Component discovery alone is not enough: the registered MCP must
-            # expose a usable tool for this capability card.
+            # expose a usable tool for this capability card. Hopper is the
+            # exception while installed but not yet opened: availability
+            # tracks installation, and first-use licensing stays a guide step.
             for member in members:
                 if member["state"] == "available":
+                    if (
+                        member.get("id") == "hopper"
+                        and (enhanced.get("hopper") or {}).get("available") is True
+                    ):
+                        continue
                     if _all_tools_unsupported(status_tools, tool_states):
                         member["state"] = "unsupported"
                         continue
-                    item = member_items.get(str(member.get("id") or ""))
-                    mode = str((item or {}).get("install_mode") or "")
-                    member["state"] = (
-                        "needs_action"
-                        if mode in {"manual", "manual_license", "system"}
-                        else "missing"
-                    )
+                    member["state"] = "missing"
 
-        card_state = _card_state(members, platform_matches=platform_matches)
+        card_state = _card_state(
+            members,
+            platform_matches=platform_matches,
+            missing_state=str(definition.get("missing_state") or ""),
+        )
 
         cards.append(
             {
@@ -626,6 +733,7 @@ def build_capability_cards(
                 ),
                 "scenario_required": len(scenario_tools),
                 "manual_actions": list(definition.get("manual_actions") or []),
+                "open_component_id": definition.get("open_component_id"),
                 "members": members,
                 "tools": tool_items,
             }

@@ -1859,8 +1859,8 @@ async def test_toolkit_rail_keeps_concurrent_invocation_routes_isolated() -> Non
     bound_count = 0
 
     class _Service:
-        async def send_message(self, source, *, target_session_id, message, input_mode):
-            assert input_mode == "steer"
+        async def send_message(self, source, *, target_session_id, message, input_mode, reply_requested):
+            assert (input_mode, reply_requested) == ("steer", False)
             captured.append((source, target_session_id, message))
             return {"accepted": True, "status": "queued"}
 
@@ -4440,11 +4440,13 @@ async def test_send_message_without_input_mode_uses_the_documented_default():
     toolkit = SessionMessagingToolkit()
     received = {}
 
-    async def send_message(target_session_id, message, input_mode="steer"):
+    async def send_message(target_session_id, message, input_mode="steer", expect_reply=False):
         received["input_mode"] = input_mode
+        received["expect_reply"] = expect_reply
         return {"ok": True}
 
     toolkit.send_message = send_message
     tool = next(tool for tool in toolkit.get_tools() if tool.card.name == "session_send_message")
     await tool.invoke({"target_session_id": "target-1", "message": "count the slides"})
     assert received["input_mode"] == "steer"
+    assert received["expect_reply"] is False

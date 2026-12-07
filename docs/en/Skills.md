@@ -139,7 +139,7 @@ ClawHub URL: https://clawhub.ai/skills
 
 #### Import local skills
 
-Imports and marketplace installations reject external skills whose installation names match the installed built-in catalog or one of its members. Choose a different installation name before retrying.
+Installs from every source, including local imports, marketplace installs, and built-in installs, reject skill names that match the installed built-in catalog or one of its members. The catalog entry itself can still be installed; use its members through the `workswarm-builtin` catalog instead of installing them separately.
 
 When importing a skill or installing one from a skill marketplace, fill in both `name` and `description` in the YAML frontmatter at the start of `SKILL.md`. Both must be non-empty strings. Leading blank lines are allowed; whitespace-only values, numbers, and lists are not accepted, and a missing name is not inferred from the filename. The same requirements apply to individual files, directories, ZIP files, and remote archives. Add a description to older remote packages that lack one before installing them.
 

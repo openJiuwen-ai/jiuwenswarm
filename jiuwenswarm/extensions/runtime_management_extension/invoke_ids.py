@@ -70,6 +70,32 @@ def coalesce_invoke_ids(
     )
 
 
+def _nonempty_id(value: Any) -> str | None:
+    """空串、纯空白不当成显式身份。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def promote_params_invoke_ids(envelope: Any) -> None:
+    """把 HTTP 请求体里的 service_id / agent_id 升到信封顶层。
+
+    聊天接口把这两个字段留在 ``params``。身份派生只读信封顶层，顶层空着就会
+    退回 ``group+bot`` / ``group+bot+user``。已有非空顶层不覆盖。
+    ``workspace_key`` 不从 params 提升，两边都按默认规则算工作区。
+    """
+    params = getattr(envelope, "params", None)
+    if not isinstance(params, dict):
+        return
+    for key in ("service_id", "agent_id"):
+        if _nonempty_id(getattr(envelope, key, None)):
+            continue
+        explicit = _nonempty_id(params.get(key))
+        if explicit:
+            setattr(envelope, key, explicit)
+
+
 def routing_triple_from_envelope(envelope: Any) -> tuple[str, str, str]:
     """只从权威源取 ``(group_id, bot_id, user_id)``。
 
@@ -102,8 +128,10 @@ def apply_invoke_ids_to_envelope(
     非空顶层字段优先；空串视为未配置，改用权威 routing 三元组拼默认值。
 
     ``tenant_triple`` 给定时用 Team owner 的三元组推导租户目录，信封上的
-    ``user_id`` 仍是请求者本人。
+    ``user_id`` 仍是请求者本人。显式 params 里的身份先提升，再被 Team owner
+    覆盖，避免成员请求改掉团队目录。
     """
+    promote_params_invoke_ids(envelope)
     group_id, bot_id, user_id = routing_triple_from_envelope(envelope)
     if tenant_triple is not None:
         t_group, t_bot, t_user = (str(value or "").strip() for value in tenant_triple)

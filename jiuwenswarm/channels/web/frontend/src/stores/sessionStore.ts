@@ -5,6 +5,8 @@
  */
 
 import { create } from 'zustand';
+import { mergeTeamTaskProgress } from './teamTaskNormalize';
+import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import {
@@ -50,6 +52,7 @@ import {
 } from '../components/teamArea/workflowTypes';
 import { requestAgentDetail, requestPhaseAgents } from '../services/webClient';
 import type { TeamBootstrapMode, TeamDispatchMode } from '../features/teamDispatch/featureConfig';
+import type { TeamLeaderHarness } from '../features/teamDispatch/leaderHarness';
 import { mergeTaskTimeline, type TeamTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import {
   normalizeTeamLeaderIdentity,
@@ -470,47 +473,13 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-const FINAL_EVENT_DUPLICATE_WINDOW_MS = 60_000;
-
-function normalizeExecutionContent(content?: string): string {
-  return (content || '').replace(/\s+/g, ' ').trim();
-}
-
-function isDuplicateFinalExecutionEvent(
-  existing: TeamMemberExecutionEvent,
-  next: TeamMemberExecutionEvent
-): boolean {
-  if (existing.kind !== 'final' || next.kind !== 'final') {
-    return false;
-  }
-  if (existing.member_id !== next.member_id) {
-    return false;
-  }
-  if (!normalizeExecutionContent(existing.content)) {
-    return false;
-  }
-  if (normalizeExecutionContent(existing.content) !== normalizeExecutionContent(next.content)) {
-    return false;
-  }
-  return Math.abs((existing.timestamp || 0) - (next.timestamp || 0)) <= FINAL_EVENT_DUPLICATE_WINDOW_MS;
-}
-
 function dedupeTeamMemberExecutionEvents(
   events: TeamMemberExecutionEvent[]
 ): TeamMemberExecutionEvent[] {
-  const deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of events) {
-    const duplicateIndex = deduped.findIndex((item) => isDuplicateFinalExecutionEvent(item, event));
-    if (duplicateIndex >= 0) {
-      deduped[duplicateIndex] = {
-        ...deduped[duplicateIndex],
-        ...event,
-        id: deduped[duplicateIndex].id,
-        timestamp: Math.min(deduped[duplicateIndex].timestamp || event.timestamp, event.timestamp),
-      };
-      continue;
-    }
-    deduped.push(event);
+  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
+  let deduped: TeamMemberExecutionEvent[] = [];
+  for (const event of [...events].reverse()) {
+    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
   }
   return deduped;
 }
@@ -580,6 +549,8 @@ export interface TeamTask {
   progress_frozen?: boolean;
   /** Wall-clock at which progress_frozen flipped true (the easing clock stops here). */
   progress_frozen_at?: number;
+  /** Lost execution requires a task transition, rather than a session-wide resume. */
+  progress_frozen_reason?: 'runtime_unavailable';
   // Truncation observability flags — set by the backend on team.task.created/
   // updated events when title/content exceeded the wire limit. Carried through
   // the normalize/upsert pipeline; a status-only event MUST NOT reset these
@@ -595,7 +566,7 @@ export interface TeamTask {
 // The store then preserves the task's existing status instead of resetting it.
 export type TeamTaskUpsert = Omit<TeamTask, 'status'> & { status?: TeamTaskStatus };
 
-interface TeamMember {
+export interface TeamMember {
   id: string;
   member_id: string;
   status: string;
@@ -658,6 +629,8 @@ export interface TeamMemberExecutionEvent {
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
+  /** 来自重连/刷新后的重放帧（runtime_event.replayed），时间不可作为事实来源。 */
+  replayed?: boolean;
   files?: Array<{
     name: string;
     size?: number;
@@ -725,6 +698,11 @@ export interface SessionRuntime {
   enabledPlugins: string[];
   draftDisabledPlugins: string[];
   enabledMcps: string[];
+  /**
+   * 已经做过默认打开决定的预置连接器。在这份名单里的保持用户留下的开关；
+   * 不在名单里的新预置连接器仍默认打开。
+   */
+  appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
   extensionsHydrated: boolean;
   /** 本会话是否启用 swarmflow（会话级，随 chat.send 下发） */
@@ -750,9 +728,19 @@ export interface SessionRuntime {
    * undefined = 用户未拨过：子开关默认关闭（Leader 自己 build_team）。团队建好后不可再改。
    */
   teamBootstrapMode?: TeamBootstrapMode;
+  /**
+   * 本会话团队是否允许人类成员加入（HITT，会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 用户未拨过：开关默认打开。团队建好后不可再改。
+   */
+  teamEnableHitt?: boolean;
+  /**
+   * 本会话团队 Leader 运行的 harness（会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 未选过：取配置文件的 leader.cli_agent。团队建好后不可再改。
+   */
+  teamLeaderHarness?: TeamLeaderHarness;
   /** SwarmFlow 工作流运行列表（树视图渲染） */
   workflowRuns: WorkflowRun[];
-  /** Cosmetic task estimates, scoped to this conversation and never persisted. */
+  /** Cosmetic task estimates, scoped to this conversation; sessionStorage mirrors them for a tab refresh. */
   taskProgressEstimates: Record<string, number>;
 }
 
@@ -815,6 +803,7 @@ function createEmptyRuntime(
     enabledPlugins: [],
     draftDisabledPlugins: [],
     enabledMcps: [],
+    appliedPresetMcps: [],
     extensionsHydrated: false,
     enableSwarmflow: false,
     swarmflowBudget: null,
@@ -884,7 +873,7 @@ interface SessionState {
   upsertTeamTask: (sessionId: string, task: TeamTaskUpsert) => void;
   updateTeamTask: (sessionId: string, taskId: string, patch: Partial<TeamTask>) => void;
   /** Team pause：冻结仍在跑的任务板行，立刻停转圈（不改 status，便于续跑）。 */
-  freezeRunningTeamTasks: (sessionId: string, frozenAt?: number) => void;
+  freezeRunningTeamTasks: (sessionId: string, frozenAt?: number, reason?: TeamTask['progress_frozen_reason']) => void;
   /** Team resume / 新一轮 processing：解冻此前因 pause 冻结的任务板行。 */
   thawRunningTeamTasks: (sessionId: string) => void;
   setTeamMembers: (sessionId: string, members: TeamMember[]) => void;
@@ -892,7 +881,7 @@ interface SessionState {
   /** 成员离队时把它的身份记进离队目录（同 member_id 覆盖）。 */
   rememberDepartedTeamMember: (sessionId: string, member: TeamMember) => void;
   setTeamConnectionPresentation: (sessionId: string, presentation: TeamConnectionPresentation | null) => void;
-  clearTeamConnectionPresentation: (sessionId: string, memberId?: string) => void;
+  clearTeamConnectionPresentation: (sessionId: string, memberId?: string, preserveUnavailable?: boolean) => void;
   setTeamLeaderMemberIds: (sessionId: string, memberIds: string[]) => void;
   addTeamLeaderMemberId: (sessionId: string, memberId: string) => void;
   /** 输入栏已选技能：追加（去重） */
@@ -920,16 +909,27 @@ interface SessionState {
   /** 本会话启用插件：清空 */
   clearEnabledPlugins: (sessionId: string) => void;
   setDraftPluginEnabled: (pluginId: string, enabled: boolean) => void;
-  /** 本会话启用MCP：追加（去重） */
-  addEnabledMcp: (sessionId: string, mcpName: string) => void;
+  /** 本会话启用MCP：追加（去重）。hydrate 为 false 时不把会话标成已确定装备。 */
+  addEnabledMcp: (sessionId: string, mcpName: string, options?: { hydrate?: boolean }) => void;
   /** 本会话启用MCP：移除指定项 */
   removeEnabledMcp: (sessionId: string, mcpName: string) => void;
   /** 本会话启用MCP：清空 */
   clearEnabledMcps: (sessionId: string) => void;
+  /**
+   * 全局默认装备预勾选：无快照的新会话首次打开扩展面板时，用全局
+   * 默认 MCP 集整体初始化 enabledMcps 并标记 hydrated——之后首条消息会带显式数组
+   * （语义与后端第三级回填等价，所见即所发）。只在未 hydrate 的会话上调用：已 hydrate
+   * 说明后端快照已恢复或用户已手动改过，整体替换会覆盖用户选择。
+   * 企业预置连接器会以 hydrate:false 先写入 enabledMcps；预填时保留这些已打开的预置。
+   * 没有预置时结果与只写默认集相同。
+   */
+  prefillDefaultMcps: (sessionId: string, mcpNames: string[]) => void;
+  /** 记下这个预置连接器已经做过默认打开决定，之后不再自动打开。 */
+  markPresetMcpApplied: (sessionId: string, mcpName: string) => void;
   /** 用后端的会话级装备快照恢复插件/MCP选择。 */
   restoreSessionEquipment: (
     sessionId: string,
-    equipment: { plugin_names?: string[]; mcp?: string[] },
+    equipment: { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] },
   ) => void;
   addTeamMember: (sessionId: string, member: TeamMember) => void;
   updateTeamMemberStatus: (sessionId: string, memberId: string, newStatus: string, timestamp?: number) => void;
@@ -967,6 +967,8 @@ interface SessionState {
   setTeamDispatchMode: (sessionId: string, mode: TeamDispatchMode) => void;
   /** 设置本会话团队的建队方式（调度模式子开关；显式值，随 chat.send 下发并持久化到会话 metadata） */
   setTeamBootstrapMode: (sessionId: string, mode: TeamBootstrapMode) => void;
+  setTeamLeaderHarness: (sessionId: string, harness: TeamLeaderHarness) => void;
+  setTeamEnableHitt: (sessionId: string, enabled: boolean) => void;
   /** 懒加载 phase 完整 agents（command.workflows get_phase） */
   loadPhaseAgents: (
     sessionId: string,
@@ -1456,6 +1458,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           title_original_size: task.title_original_size ?? existing.title_original_size,
           content_truncated: task.content_truncated ?? existing.content_truncated,
           content_original_size: task.content_original_size ?? existing.content_original_size,
+          ...mergeTeamTaskProgress(task, existing),
         };
         return {
           runtimes: {
@@ -1528,21 +1531,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  freezeRunningTeamTasks: (sessionId, frozenAt) => {
+  freezeRunningTeamTasks: (sessionId, frozenAt, reason) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
       const at = frozenAt ?? Date.now();
       let changed = false;
       const updatedTasks = runtime.teamTasks.map((task) => {
-        if (!isRunningTeamBoardStatus(task.status) || task.progress_frozen) {
+        if (!isRunningTeamBoardStatus(task.status) || (task.progress_frozen && (!reason || task.progress_frozen_reason === reason))) {
           return task;
         }
         changed = true;
         return {
           ...task,
           progress_frozen: true,
-          progress_frozen_at: at,
+          progress_frozen_at: task.progress_frozen_at ?? at,
+          progress_frozen_reason: reason ?? task.progress_frozen_reason,
         };
       });
       if (!changed) return state;
@@ -1561,7 +1565,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (!runtime) return state;
       let changed = false;
       const updatedTasks = runtime.teamTasks.map((task) => {
-        if (!task.progress_frozen) return task;
+        if (!task.progress_frozen || task.progress_frozen_reason === 'runtime_unavailable') return task;
         changed = true;
         return {
           ...task,
@@ -1631,35 +1635,41 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime || runtime.mode !== 'team') return state;
-      saveTeamConnectionPresentation(sessionId, presentation);
+      const previous = runtime.teamConnectionPresentation;
+      const next = presentation && previous?.reason === 'runtime_unavailable'
+        ? { ...previous, memberIds: Array.from(new Set([...previous.memberIds, ...presentation.memberIds])) }
+        : presentation;
+      saveTeamConnectionPresentation(sessionId, next);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            teamConnectionPresentation: presentation,
+            teamConnectionPresentation: next,
           },
         },
       };
     });
   },
 
-  clearTeamConnectionPresentation: (sessionId, memberId) => {
+  clearTeamConnectionPresentation: (sessionId, memberId, preserveUnavailable) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       const presentation = runtime?.teamConnectionPresentation;
       if (!runtime || !presentation) return state;
+      if (preserveUnavailable && presentation.reason === 'runtime_unavailable') return state;
       const memberIds = memberId ? presentation.memberIds.filter((id) => id !== memberId) : [];
       if (memberIds.length === presentation.memberIds.length) {
         return state;
       }
-      saveTeamConnectionPresentation(sessionId, memberIds.length > 0 ? { memberIds } : null);
+      const next = memberIds.length > 0 ? { ...presentation, memberIds } : null;
+      saveTeamConnectionPresentation(sessionId, next);
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
-            teamConnectionPresentation: memberIds.length > 0 ? { memberIds } : null,
+            teamConnectionPresentation: next,
           },
         },
       };
@@ -1978,19 +1988,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  addEnabledMcp: (sessionId, mcpName) => {
+  addEnabledMcp: (sessionId, mcpName, options) => {
     const normalized = mcpName.trim();
     if (!normalized) return;
+    const hydrate = options?.hydrate !== false;
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
-      if (runtime.enabledMcps.includes(normalized)) return state;
+      if (runtime.enabledMcps.includes(normalized)) {
+        if (!hydrate || runtime.extensionsHydrated) return state;
+        return {
+          runtimes: {
+            ...state.runtimes,
+            [sessionId]: { ...runtime, extensionsHydrated: true },
+          },
+        };
+      }
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
             enabledMcps: [...runtime.enabledMcps, normalized],
-            extensionsHydrated: true,
+            extensionsHydrated: hydrate ? true : runtime.extensionsHydrated,
           },
         },
       };
@@ -2017,6 +2036,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  prefillDefaultMcps: (sessionId, mcpNames) => {
+    const names = Array.from(
+      new Set(mcpNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+    );
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      // 已 hydrate 的会话不动：后端快照恢复或用户手动修改都优先于全局默认。
+      if (runtime.extensionsHydrated) return state;
+      // 用户手动修改都会把 hydrate 置位，所以未 hydrate 时已有的名字只可能来自企业预置
+      // 连接器的默认打开（addEnabledMcp hydrate:false）。默认集仍是初始选择；已打开的
+      // 预置另保留。没有预置时与直接赋默认集相同。空默认集由调用方拦截——空默认集不预填
+      // （保持省略字段 → 后端回填在发送时活读取默认，晚于面板打开的新增默认仍能生效）。
+      const applied = new Set(runtime.appliedPresetMcps ?? []);
+      const presetKept = runtime.enabledMcps.filter((name) => applied.has(name));
+      const enabledMcps = Array.from(new Set([...names, ...presetKept]));
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            enabledMcps,
+            extensionsHydrated: true,
+          },
+        },
+      };
+    });
+  },
+
   clearEnabledMcps: (sessionId) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -2030,6 +2077,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  markPresetMcpApplied: (sessionId, mcpName) => {
+    const normalized = mcpName.trim();
+    if (!normalized) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const applied = runtime.appliedPresetMcps ?? [];
+      if (applied.includes(normalized)) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, appliedPresetMcps: [...applied, normalized] },
+        },
+      };
+    });
+  },
+
   restoreSessionEquipment: (sessionId, equipment) => {
     const normalize = (values: string[] | undefined) => Array.from(new Set(
       (Array.isArray(values) ? values : [])
@@ -2038,15 +2101,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     ));
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const next = {
+        ...runtime,
+        enabledPlugins: normalize(equipment.plugin_names),
+        enabledMcps: normalize(equipment.mcp),
+        extensionsHydrated: true,
+      };
+      if (Object.prototype.hasOwnProperty.call(equipment, 'preset_mcp_applied')) {
+        // 关闭预置只先记在内存里。后端还没这条决定时快照是 []，直接覆盖会让
+        // 随后的默认打开把刚关掉的预置重新打开。已决定的名字两边都保留。
+        next.appliedPresetMcps = normalize([
+          ...(runtime.appliedPresetMcps ?? []),
+          ...(Array.isArray(equipment.preset_mcp_applied) ? equipment.preset_mcp_applied : []),
+        ]);
+      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            enabledPlugins: normalize(equipment.plugin_names),
-            enabledMcps: normalize(equipment.mcp),
-            extensionsHydrated: true,
-          },
+          [sessionId]: next,
         },
       };
     });
@@ -2224,47 +2296,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
-      const eventPatch = Object.fromEntries(
-        Object.entries(event).filter(([, value]) => value !== undefined)
-      ) as TeamMemberExecutionEvent;
-      const duplicateIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => isDuplicateFinalExecutionEvent(item, eventPatch)
-      );
-      if (duplicateIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[duplicateIndex] = {
-          ...updatedEvents[duplicateIndex],
-          ...eventPatch,
-          id: updatedEvents[duplicateIndex].id,
-          timestamp: Math.min(updatedEvents[duplicateIndex].timestamp || eventPatch.timestamp, eventPatch.timestamp),
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
-      const existingIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => item.id === event.id
-      );
-      if (existingIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[existingIndex] = {
-          ...updatedEvents[existingIndex],
-          ...eventPatch,
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: [eventPatch, ...runtime.teamMemberExecutionEvents].slice(0, 300) },
+          [sessionId]: {
+            ...runtime,
+            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
+          },
         },
       };
     });
@@ -2480,6 +2518,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...rt, teamBootstrapMode: mode },
+        },
+      };
+    });
+  },
+
+  setTeamLeaderHarness: (sessionId, harness) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamLeaderHarness: harness },
+        },
+      };
+    });
+  },
+
+  setTeamEnableHitt: (sessionId, enabled) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamEnableHitt: enabled },
         },
       };
     });

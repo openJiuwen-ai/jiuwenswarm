@@ -209,6 +209,11 @@ class InferencePrivacyProxyManager:
         """Return the shared proxy instance for test inspection."""
         return self._proxies.get("default")
 
+    async def service_started(self) -> bool:
+        """Return whether a proxy was created and can accept management calls."""
+        async with self._lock:
+            return self._proxies.get("default") is not None
+
     async def list_proxies(self) -> list[dict[str, Any]]:
         """List all proxy configurations and their state.
         
@@ -425,6 +430,9 @@ class InferencePrivacyProxyManager:
             try:
                 if global_instance.proxy:
                     global_instance.proxy.disable_route(route.path_prefix)
+                    # Close the route's established tunnels too; otherwise pooled
+                    # connections keep forwarding while the route is stopped.
+                    global_instance.proxy.reset_route(route.path_prefix)
                     global_instance.add_log(f"Route '{name}' disabled")
 
                 global_instance.set_route_state(name, ProxyState.STOPPED)
@@ -472,18 +480,6 @@ class InferencePrivacyProxyManager:
             if route_idx is None:
                 raise ValueError(f"Proxy '{name}' not found")
 
-            was_running = global_instance.state == ProxyState.RUNNING
-
-            if was_running:
-                global_instance.state = ProxyState.STOPPING
-                global_instance.add_log("Stopping proxy for route update...")
-                try:
-                    if global_instance.proxy:
-                        await global_instance.proxy.stop()
-                        global_instance.proxy = None
-                except Exception as e:
-                    global_instance.add_log(f"Failed to stop for update: {e}")
-
             if config.routes:
                 new_route = config.routes[0]
                 updated_route = ProxyRoute(
@@ -495,23 +491,16 @@ class InferencePrivacyProxyManager:
                     basic_password=new_route.basic_password,
                     basic_password_file=new_route.basic_password_file,
                 )
+                # Update in place without restarting the listener: the running
+                # proxy shares this config and matches routes per connection, so
+                # new connections use the updated route. Established connections
+                # of this route are closed (they tunnel to the old upstream);
+                # other routes and their in-flight requests are untouched. The
+                # prefix is unchanged, so the route keeps its enabled state.
                 global_instance.config.routes[route_idx] = updated_route
+                if global_instance.proxy:
+                    global_instance.proxy.reset_route(old_path_prefix)
                 global_instance.add_log(f"Route updated: {old_path_prefix} -> {updated_route.target_endpoint}")
-
-            if was_running:
-                global_instance.state = ProxyState.STARTING
-                global_instance.add_log("Restarting proxy with updated route...")
-                try:
-                    proxy = InferencePrivacyProxy(global_instance.config, log_callback=global_instance.add_log)
-                    await proxy.start()
-                    global_instance.proxy = proxy
-                    global_instance.state = ProxyState.RUNNING
-                    global_instance.started_at = datetime.now(timezone.utc)
-                    global_instance.add_log("Proxy restarted successfully")
-                except Exception as e:
-                    global_instance.state = ProxyState.ERROR
-                    global_instance.error_message = str(e)
-                    global_instance.add_log(f"Failed to restart: {e}")
 
             logger.info("Updated route '%s'", name)
 
@@ -538,19 +527,42 @@ class InferencePrivacyProxyManager:
             if route_idx is None:
                 raise ValueError(f"Proxy '{name}' not found")
 
-            global_instance.config.routes.pop(route_idx)
+            removed_route = global_instance.config.routes.pop(route_idx)
+            # The live listener shares this config, so drop the prefix from its
+            # enabled set, its cached TLS context and its established connections,
+            # and forget the route state; otherwise a route re-created under the
+            # same prefix would forward while reported as stopped, or pooled
+            # connections would keep reaching the old upstream.
+            if global_instance.proxy:
+                global_instance.proxy.disable_route(removed_route.path_prefix)
+                global_instance.proxy.reset_route(removed_route.path_prefix)
+            global_instance.route_states.pop(name, None)
             global_instance.add_log(f"Deleted route: {name}")
             logger.info("Deleted route '%s'", name)
 
+            if global_instance.proxy and global_instance.get_enabled_route_count() == 0:
+                # Same as stop_proxy: the listener must not outlive the last
+                # enabled route.
+                global_instance.add_log("No enabled routes remaining, stopping global proxy...")
+                try:
+                    await global_instance.proxy.stop()
+                except Exception as e:
+                    logger.warning("Error stopping proxy during delete: %s", e)
+                global_instance.proxy = None
+                global_instance.state = ProxyState.STOPPED
+                global_instance.started_at = None
+                global_instance.add_log("Global proxy stopped")
+                logger.info("Global proxy stopped (no enabled routes)")
+
             if len(global_instance.config.routes) == 0:
-                if global_instance.state == ProxyState.RUNNING:
-                    try:
-                        if global_instance.proxy:
-                            await global_instance.proxy.stop()
-                    except Exception as e:
-                        logger.warning("Error stopping proxy during delete: %s", e)
-                del self._proxies["default"]
-                logger.info("Deleted global proxy (no routes remaining)")
+                # Keep the global instance: it carries the policy
+                # listen_host/listen_port that later API-created routes need.
+                global_instance.route_states.clear()
+                global_instance.state = ProxyState.STOPPED
+                global_instance.started_at = None
+                global_instance.error_message = None
+                global_instance.add_log("No routes remaining, global proxy stopped")
+                logger.info("Stopped global proxy (no routes remaining)")
 
             return {"name": name, "deleted": True}
 
@@ -623,6 +635,15 @@ class InferencePrivacyProxyManager:
                 )
             else:
                 logger.info("No routes configured")
+            # The proxy is enabled by policy: keep an empty, stopped global
+            # instance so routes can still be added through the API.
+            await self.create_proxy(
+                "default",
+                InferencePrivacyProxyConfig(
+                    listen_port=proxies_config.listen_port,
+                    listen_host=proxies_config.listen_host or "127.0.0.1",
+                ),
+            )
             return
 
         try:

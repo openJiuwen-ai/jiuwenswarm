@@ -258,6 +258,7 @@ class ReqMethod(Enum):
     ASSETS_PUBLISH_DESCRIBE = "assets.publish.describe"
     ASSETS_EXPORT = "assets.export"
     ASSETS_IMPORT = "assets.import"
+    ASSETS_STAGE_LOCAL = "assets.stage_local"
     ASSETS_PUBLISH_PREPARE = "assets.publish.prepare"
     ASSETS_PUBLISH_COMMIT = "assets.publish.commit"
     ASSETS_PUBLISH_STATUS = "assets.publish.status"
@@ -707,6 +708,10 @@ class ReqMethod(Enum):
     CLIENT_LIST = "client.list"
     CLIENT_CONVERSATION_MESSAGES = "client.conversation.messages"
     CLIENT_CONVERSATIONS = "client.conversations"
+    # Session default equipment (web): read/replace the global default MCP set
+    # that fresh sessions inherit.
+    SESSION_EQUIPMENT_DEFAULTS_GET = "session_equipment.defaults.get"
+    SESSION_EQUIPMENT_DEFAULTS_SET = "session_equipment.defaults.set"
 
 
 @dataclass

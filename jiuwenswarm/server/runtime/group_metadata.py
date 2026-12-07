@@ -86,7 +86,7 @@ def read_group(group_id: str, *, path: Path | None = None) -> dict | None:
         raise GroupError("GROUP_CORRUPT", "invalid persisted group")
     state.setdefault("configs", {})
     state.setdefault("avatar", "")
-    state.setdefault("auto_reply", {"enabled": True, "model_selection": None})
+    state.setdefault("auto_reply", {"enabled": False, "model_selection": None})
     state.setdefault("remove_receipts", {})
     state.setdefault("former_members", {})
     state["members"] = [normalize_group_member(member) for member in state["members"]]

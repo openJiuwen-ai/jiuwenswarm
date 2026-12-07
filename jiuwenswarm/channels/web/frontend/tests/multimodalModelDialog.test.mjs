@@ -18,6 +18,7 @@ let SettingsServicesProvider;
 let I18nextProvider;
 let MultimodalSettingsStore;
 let SettingsSaveQueue;
+let useRpcSettingsSource;
 
 before(async () => {
   dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true });
@@ -39,6 +40,7 @@ before(async () => {
         export { SettingsServicesProvider } from './src/features/settings/services/SettingsServicesProvider';
         export { MultimodalSettingsStore } from './src/features/settings/services/multimodalSettings';
         export { SettingsSaveQueue } from './src/features/settings/services/SettingsSaveQueue';
+        export { useRpcSettingsSource } from './src/features/settings/services/useRpcSettingsSource';
       `,
       resolveDir: fileURLToPath(new URL('../', import.meta.url)), loader: 'ts',
     },
@@ -51,7 +53,7 @@ before(async () => {
   const require = createRequire(import.meta.url);
   new Function('require', 'module', 'exports', result.outputFiles[0].text)(require, compiled, compiled.exports);
   ({ MultimodalModelDialog, MultimodalSettingsFeedback, SettingsServicesProvider,
-    MultimodalSettingsStore, SettingsSaveQueue } = compiled.exports);
+    MultimodalSettingsStore, SettingsSaveQueue, useRpcSettingsSource } = compiled.exports);
   ({ I18nextProvider } = require('react-i18next'));
   await i18n.init({
     lng: 'zh', showSupportNotice: false,
@@ -591,3 +593,116 @@ for (const operation of ['models.upsert', 'tools.update', 'models.delete', 'conf
     else assert.equal(store.getSnapshot().error.cause, error);
   });
 }
+
+
+for (const language of ['zh', 'en']) {
+  for (const imageEnabled of [true, false]) {
+    test(`realtime uses shared fields and saves optional image capability (${language}, ${imageEnabled})`, async (t) => {
+      const state = await mountDialog(t, 'understanding', language, { add: true });
+      await selectPurpose('realtime');
+      assert.equal(document.querySelectorAll('.setting-row').length, 0);
+      assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime')));
+      assert.ok(get('settings-multimodal-capabilities-select').textContent.includes(i18n.t('settingsPanel.multimodal.tools.realtime_vision')));
+      if (!imageEnabled) await selectCapability('realtime_vision');
+      await inputField('api_key', 'realtime-key');
+      await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(
+        new dom.window.FocusEvent('focusout', { bubbles: true }),
+      ));
+      await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+      assert.equal(state.writes.length, 1);
+      assert.equal(state.writes[0].model.purpose, 'realtime');
+      assert.deepEqual(state.writes[0].model.capabilities, imageEnabled ? ['realtime', 'realtime_vision'] : ['realtime']);
+      assert.equal(state.writes[0].model.connection.protocol, 'realtime');
+      assert.equal(state.closed(), 1);
+    });
+  }
+}
+
+
+for (const value of [undefined, null, 123]) {
+  test(`realtime normalizes malformed connection fields before rendering (${value})`, async (t) => {
+    const state = await mountDialog(t, 'realtime', 'zh', { connection: {
+      provider: 'qwen_omni', protocol: 'realtime', api_base: value, api_key: value, model_name: value, voice: value,
+    } });
+    const button = get('settings-realtime-model-dialog-save-btn');
+    assert.equal(button.disabled, true);
+    assert.equal(fieldNode('api_key').querySelector('input').value, '');
+    assert.match(fieldNode('api_base').querySelector('input').value, /^wss:/);
+    await inputField('api_key', 'repaired-key');
+    await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true })));
+    await act(async () => button.click());
+    assert.equal(state.writes.length, 1);
+    assert.equal(state.writes[0].model.connection.api_key, 'repaired-key');
+    assert.equal(state.closed(), 1);
+  });
+}
+
+
+test('realtime reuses discard confirmation for connection and metadata changes', async (t) => {
+  const state = await mountDialog(t, 'realtime', 'zh');
+  await inputField('api_key', 'unsaved-key');
+  await act(async () => fieldNode('api_key').querySelector('input').dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true })));
+  await act(async () => get('settings-realtime-model-dialog-cancel-btn').click());
+  assert.equal(state.closed(), 0);
+  assert.ok([...document.querySelectorAll('dialog[open] .settings-confirm-dialog__message')]
+    .some((node) => node.textContent === i18n.t('settingsPanel.dialog.discardConfirm')));
+});
+
+test('realtime locks shared metadata during save and restores it after a failure', async (t) => {
+  const state = await mountDialog(t, 'realtime', 'zh', { error: new Error('save failed'), deferred: true });
+  await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+  assert.equal(fieldNode('purpose').querySelector('button').disabled, true);
+  assert.equal(fieldNode('display_name').querySelector('input').disabled, true);
+  await act(async () => state.finish());
+  assert.equal(fieldNode('purpose').querySelector('button').disabled, false);
+  assert.equal(state.closed(), 0);
+});
+
+test('incomplete Doubao connections use the shared Doubao preset', async (t) => {
+  await mountDialog(t, 'realtime', 'zh', { connection: {
+    provider: 'doubao', protocol: 'realtime', api_base: undefined, model_name: null, voice: undefined,
+  } });
+  assert.equal(fieldNode('api_base').querySelector('input').value, 'wss://openspeech.bytedance.com/api/v3/realtime');
+  assert.equal(fieldNode('model_name').querySelector('input').value, '1.3.0.0');
+  assert.equal(fieldNode('voice').querySelector('input').value, 'zh_female_vv_jupiter_bigtts');
+});
+
+test('RPC settings source shares save queue, preserves failed values and refreshes after reconnect', async (t) => {
+  const fields = { selection: 'model_id' };
+  let source;
+  let saved = 'first';
+  let fail = true;
+  let queued = 0;
+  const enqueue = SettingsSaveQueue.prototype.enqueue;
+  SettingsSaveQueue.prototype.enqueue = function (...args) { queued += 1; return enqueue.apply(this, args); };
+  t.after(() => { SettingsSaveQueue.prototype.enqueue = enqueue; });
+  const request = async (method, params) => {
+    if (method === 'settings.get') return { values: { model_id: saved } };
+    assert.equal(method, 'settings.update');
+    if (fail) throw new Error('write failed');
+    saved = params.values.model_id;
+    return {};
+  };
+  function Harness() {
+    source = useRpcSettingsSource('settings.get', 'settings.update', fields);
+    return null;
+  }
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => { await act(async () => root.unmount()); });
+  const render = (isConnected) => root.render(createElement(SettingsServicesProvider,
+    { isConnected, connectionState: isConnected ? 'connected' : 'disconnected', request }, createElement(Harness)));
+  await act(async () => render(true));
+  assert.equal(source.values.selection, 'first');
+  await act(async () => { await assert.rejects(source.save({ selection: 'second' }, 'selection'), /write failed/); });
+  assert.equal(source.values.selection, 'first');
+  assert.match(source.error, /write failed/);
+  fail = false;
+  await act(async () => { await source.save({ selection: 'second' }, 'selection'); });
+  assert.equal(source.values.selection, 'second');
+  assert.equal(source.error, '');
+  saved = 'external-change';
+  await act(async () => render(false));
+  await act(async () => render(true));
+  assert.equal(source.values.selection, 'external-change');
+  assert.equal(queued, 2);
+});

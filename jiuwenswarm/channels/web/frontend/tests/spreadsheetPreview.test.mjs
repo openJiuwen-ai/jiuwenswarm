@@ -104,8 +104,12 @@ test('uses signed download URLs without decoding them into local file paths', ()
 
   const taskResource = { path: 'agent/workspace/report.xlsx' };
   assert.equal(artifactDownloadUrl(taskResource), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx');
-  assert.equal(artifactBinaryPreviewUrl(taskResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx');
+  assert.equal(artifactBinaryPreviewUrl(taskResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.xlsx&inline=1');
   assert.equal(artifactTextPreviewUrl(taskResource, 'https://example.test'), '/file-api/file-content?path=agent%2Fworkspace%2Freport.xlsx&encoding=auto');
+
+  // HTML 产物走 path 分支（企业版 raw-file）也必须显式带 inline=1 以触发内联渲染。
+  const htmlResource = { path: 'agent/workspace/report.html' };
+  assert.equal(artifactBinaryPreviewUrl(htmlResource, 'https://example.test'), '/file-api/raw-file?path=agent%2Fworkspace%2Freport.html&inline=1');
 });
 
 test('builds exact virtual-axis offsets including hidden rows', () => {
@@ -250,6 +254,19 @@ test('keeps a formula visible when the workbook has no cached result', async () 
   sheet.getCell('A1').value = { formula: 'NOW()' };
   const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
   assert.equal(parsed.sheets[0].rows[0].cells[0].text, '=NOW()');
+});
+
+test('renders the error code when a formula caches an error result', async () => {
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet('Errors');
+  sheet.getCell('A1').value = { formula: '1/0', result: { error: '#DIV/0!' } };
+  sheet.getCell('B1').value = { error: '#DIV/0!' };
+
+  const parsed = await parseSpreadsheetWorkbook(await source.xlsx.writeBuffer());
+  const cells = parsed.sheets[0].rows[0].cells;
+
+  assert.deepEqual(cells.map(cell => cell.text), ['#DIV/0!', '#DIV/0!']);
+  assert.equal(cells[0].formula, '1/0');
 });
 
 test('applies common conditional-formatting rules without recalculating formulas', async () => {

@@ -1,5 +1,7 @@
 """Compose the host's existing memory Rails for this plugin mount."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from importlib import import_module
 from logging import getLogger
 from typing import Any
@@ -13,6 +15,7 @@ from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
 from jiuwenswarm.agents.harness.common.memory.plugin import mutable_config, resolve_memory_plugin_options
 
 logger = getLogger(__name__)
+_WRITE_CLOSE_TIMEOUT = 10.0
 
 
 def _work_lifecycle(base: type) -> type:
@@ -20,14 +23,28 @@ def _work_lifecycle(base: type) -> type:
 
     class WorkPluginMemoryRail(base):
         async def aclose(self, *, timeout: float = 10.0, grace_timeout: float = 5.0) -> None:
-            task = self._sync_task
-            if task is not None:
-                await task
+            deadline = asyncio.get_running_loop().time() + timeout
+            drain = getattr(self, "drain_pending_syncs", None)
+            if callable(drain):
+                await drain(timeout=timeout)
+            else:
+                task = self._sync_task
+                if task is not None:
+                    try:
+                        await asyncio.wait_for(task, timeout=timeout)
+                    except TimeoutError:
+                        logger.warning("Agent Memory sync timed out during plugin close")
             if self.attachment_manager is not None:
                 await self.attachment_manager.clear_source(source="agent_core.jiuwen_memory_rail")
             if self._session_end_extract and self._initialized:
                 try:
-                    await self._provider.on_session_end([])
+                    if asyncio.get_running_loop().time() < deadline:
+                        async with asyncio.timeout_at(deadline):
+                            await self._provider.on_session_end([])
+                    else:
+                        logger.warning("Agent Memory session extraction skipped after close budget expired")
+                except TimeoutError:
+                    logger.warning("Agent Memory session extraction timed out during plugin close")
                 except Exception:
                     logger.exception("Agent Memory session extraction failed")
             await self._provider.shutdown()
@@ -48,27 +65,85 @@ def _work_lifecycle(base: type) -> type:
     return WorkPluginMemoryRail
 
 
-def _code_lifecycle(base: type) -> type:
-    class CodePluginMemoryRail(base):
-        async def aclose(self, *, timeout: float = 10.0, grace_timeout: float = 5.0) -> None:
+class _DocumentMemoryClose:
+    """Apply the host's write budget to Core's shared Code and Team lifecycle."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._initialized = False
+        self._closed = False
+        self._write_close_deadline: float | None = None
+        self._document_close_task: asyncio.Task[None] | None = None
+        self._write_drain_lock = asyncio.Lock()
+
+    @property
+    def closing(self) -> bool:
+        return self._write_close_deadline is not None
+
+    def _enqueue_write(self, write: Callable[[], Awaitable[None]]) -> None:
+        if not self.closing and self.attached_agents:
+            super()._enqueue_write(write)
+
+    async def drain(self) -> None:
+        if not self.closing and self.attached_agents:
+            await super().drain()
+            return
+        # Multiple owners can unregister together and schedule overlapping Core cleanups.
+        async with self._write_drain_lock:
+            if not self.closing and self.attached_agents:
+                return
+            tasks = tuple(self._writes)
+            if not tasks:
+                return
+            # Core also calls drain when the last owner unregisters directly.
+            timeout = _WRITE_CLOSE_TIMEOUT
+            if self._write_close_deadline is not None:
+                timeout = max(0.0, self._write_close_deadline - asyncio.get_running_loop().time())
+            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            if pending:
+                logger.warning("Agent Memory plugin close timed out with %s unfinished writes", len(pending))
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+
+    async def aclose(self, *, timeout: float = _WRITE_CLOSE_TIMEOUT, grace_timeout: float = 5.0) -> None:
+        task = self._document_close_task
+        if task is None or task.done():
+            if self._closed and not self.attached_agents:
+                return
+            self._write_close_deadline = asyncio.get_running_loop().time() + timeout
+            task = self._document_close_task = asyncio.create_task(self._close_document_memory())
+        await asyncio.shield(task)
+
+    async def _close_document_memory(self) -> None:
+        try:
             await super().aclose()
             if not self._closed:
-                # Construction can fail before the Rail attaches an owner.
+                # A failed registration can leave a provider without an owner.
+                await self.drain()
                 await self._provider.shutdown()
+                self._initialized = False
                 self._closed = True
+        finally:
+            self._write_close_deadline = None
+
+
+def _code_lifecycle(base: type) -> type:
+    class CodePluginMemoryRail(_DocumentMemoryClose, base):
+        pass
 
     return CodePluginMemoryRail
 
 
 def _team_lifecycle(base: type, enabled: Any) -> type:
-    class TeamPluginMemoryRail(base):
+    class TeamPluginMemoryRail(_DocumentMemoryClose, base):
         @property
         def closed(self) -> bool:
             """Whether this Rail has completed shutdown."""
             return self._closed
 
         def _active(self) -> bool:
-            return not self.closed and enabled()
+            return not self.closed and not self.closing and enabled()
 
         def get_callbacks(self) -> dict:
             # The Team mount forwards before_invoke on the same turn it attaches us.
@@ -92,12 +167,6 @@ def _team_lifecycle(base: type, enabled: Any) -> type:
         async def on_task_accepted(self, event: Any) -> None:
             if self._active():
                 await super().on_task_accepted(event)
-
-        async def aclose(self, *, timeout: float = 10.0, grace_timeout: float = 5.0) -> None:
-            await super().aclose()
-            if not self._closed:
-                await self._provider.shutdown()
-                self._closed = True
 
     return TeamPluginMemoryRail
 

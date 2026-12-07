@@ -179,6 +179,32 @@ class MethodRouter:
         request: AgentRequest,
         send_lock: Any,
     ) -> None:
+        route = "control" if is_control_method(request) else "execution"
+        started = time.monotonic()
+        outcome = "returned"
+        logger.info(
+            "[Front] request_routed request_id=%s session_id=%s channel_id=%s method=%s "
+            "connection_id=%s target=%s",
+            request.request_id, request.session_id, request.channel_id,
+            request.req_method.value if request.req_method else "", id(ws), route,
+        )
+        try:
+            await self._dispatch(ws, request, send_lock)
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except Exception as exc:
+            outcome = "failed"
+            logger.warning("[Front] request_failed request_id=%s session_id=%s target=%s error_type=%s",
+                           request.request_id, request.session_id, route, type(exc).__name__)
+            raise
+        finally:
+            logger.info(
+                "[Front] request_returned request_id=%s session_id=%s target=%s outcome=%s duration_ms=%.3f",
+                request.request_id, request.session_id, route, outcome, (time.monotonic() - started) * 1000,
+            )
+
+    async def _dispatch(self, ws: Any, request: AgentRequest, send_lock: Any) -> None:
         if is_control_method(request):
             self._active_controls += 1
             try:
@@ -235,11 +261,14 @@ class MethodRouter:
 
         try:
             with bind_control_tenant(request):
+                await self._wait_for_failure_history(request)
                 if method in CONTROL_SESSION_METHODS:
                     if _HANDLE_SESSION is None:
                         await asyncio.to_thread(_load_session_service)
                     response = await _HANDLE_SESSION(request)
                     if request.req_method == ReqMethod.SESSION_GET_METADATA and response.ok:
+                        stored_processing = response.payload.get("is_processing")
+                        stored_status = response.payload.get("status")
                         backend = self._admission.backend
                         snapshot_getter = getattr(backend, "get_runtime_snapshot", None)
                         if callable(snapshot_getter):
@@ -256,6 +285,18 @@ class MethodRouter:
                         if response.payload.get("organization_owner_stopped") is True:
                             response.payload["is_processing"] = False
                             response.payload["status"] = "idle"
+                        runtime = response.payload.get("runtime") or {}
+                        logger.info(
+                            "[Front] metadata_response session_id=%s request_id=%s channel_id=%s "
+                            "stored_processing=%s stored_status=%s runtime_processing=%s "
+                            "worker_instance=%s cursor=%s recovery_pending=%s owner_stopped=%s "
+                            "result_processing=%s result_status=%s",
+                            (request.params or {}).get("session_id") or request.session_id,
+                            request.request_id, request.channel_id, stored_processing, stored_status,
+                            runtime.get("is_processing"), runtime.get("worker_instance"), runtime.get("cursor"),
+                            runtime.get("recovery_pending"), response.payload.get("organization_owner_stopped"),
+                            response.payload.get("is_processing"), response.payload.get("status"),
+                        )
                 elif method in CONTROL_PROJECT_METHODS:
                     if _HANDLE_PROJECT is None:
                         await asyncio.to_thread(_load_project_service)
@@ -279,6 +320,12 @@ class MethodRouter:
             response = build_error_response(request, str(exc), code="INTERNAL_ERROR")
         wire = encode_response(response, response_id=request.request_id)
         await self._send(ws, send_lock, wire)
+
+    async def _wait_for_failure_history(self, request: AgentRequest) -> None:
+        backend = getattr(self._admission, "backend", None)
+        waiter = getattr(backend, "wait_for_failure_history", None)
+        if callable(waiter):
+            await waiter(request)
 
     async def _dispatch_history_stream(
         self,
@@ -311,6 +358,7 @@ class MethodRouter:
                 return _LOAD_HISTORY_QUERY(params)
 
         try:
+            await self._wait_for_failure_history(request)
             data = await asyncio.to_thread(_load_history_page)
         except (_INVALID_HISTORY_CURSOR, _HISTORY_SNAPSHOT_CHANGED, _HISTORY_REPLAY_ERROR) as exc:
             error_code = (
@@ -357,6 +405,12 @@ class MethodRouter:
         has_more = data.get("has_more")
         snapshot_id = data.get("snapshot_id")
         snapshot_end = data.get("snapshot_end")
+        logger.info(
+            "[Front] history_response session_id=%s request_id=%s channel_id=%s "
+            "cursor=%s next_cursor=%s has_more=%s snapshot_id=%s snapshot_end=%s records=%s",
+            session_id, request.request_id, request.channel_id, request_cursor, next_cursor,
+            has_more, snapshot_id, snapshot_end, len(data.get("messages", [])),
+        )
         response_subagent_id = data.get("subagent_id")
         use_split = request.channel_id == "web"
         sequence = 0

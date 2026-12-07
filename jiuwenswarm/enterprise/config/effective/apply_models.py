@@ -91,9 +91,14 @@ def model_entity_to_config_entry(entity: dict[str, Any]) -> dict[str, Any]:
     if retry_count is not None:
         mcc["max_retries"] = retry_count
 
+    template_id = str(entity.get("template_id") or "").strip()
+    template_name = str(entity.get("template_name") or "").strip()
     return {
-        "template_name": str(entity.get("template_name") or "").strip(),
-        "template_id": str(entity.get("template_id") or "").strip(),
+        "template_name": template_name,
+        "template_id": template_id,
+        # 与 Gateway models.list 对齐：用 template_id 作为可切换的稳定业务 id。
+        "model_id": template_id,
+        "alias": template_name,
         "model_client_config": mcc,
         "model_config_obj": parameters,
     }
@@ -108,15 +113,29 @@ def embedding_entity_to_config_section(entity: dict[str, Any]) -> dict[str, str]
     }
 
 
+def _valid_model_entries(entities: list[Any]) -> list[dict[str, Any]]:
+    """过滤并转换有效模型实体；跳过缺少 model_name 的条目。"""
+    entries: list[dict[str, Any]] = []
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+        candidate = model_entity_to_config_entry(entity)
+        mcc = candidate.get("model_client_config") or {}
+        if not str(mcc.get("model_name") or "").strip():
+            continue
+        entries.append(candidate)
+    return entries
+
+
 def apply_enterprise_models_to_config(
     config_base: dict[str, Any],
     enterprise: EffectiveEnterpriseConfig,
 ) -> tuple[dict[str, Any], bool]:
     """深拷贝 ``config_base`` 并写入企业模型与 Embedding 槽位；返回 ``(merged, applied_any)``。
 
-    ``template_ref`` 各槽位可解析出多个 ``template_id``，但写入 ``config.yaml`` 兼容结构时，
-    **每个模型槽位仅取列表首项**（第一个有效模板）写入 ``SLOT_TO_CONFIG_KEY`` 对应的 config 键
-    （如 ``default_model`` → ``models.default``）。其余 ``template_id`` 不在此函数中展开。
+    * ``default_model``：展开槽位内**全部**有效模板到 ``models.defaults``，供用户面切换；
+      ``models.default`` / ``react`` 仍取列表**首项**作为启动默认。
+    * 其余模型槽位：仍只取首项写入 ``SLOT_TO_CONFIG_KEY`` 对应键。
     """
     embedding_entities = getattr(enterprise, "embedding", None)
     if not enterprise.models and not embedding_entities:
@@ -129,7 +148,7 @@ def apply_enterprise_models_to_config(
         merged["models"] = models_section
 
     applied = False
-    default_entry: dict[str, Any] | None = None
+    default_entries: list[dict[str, Any]] = []
 
     for slot, entities in enterprise.models.items():
         if not isinstance(entities, list):
@@ -142,40 +161,32 @@ def apply_enterprise_models_to_config(
         if not config_key:
             continue
 
-        entry: dict[str, Any] | None = None
-        for entity in entities:
-            if not isinstance(entity, dict):
-                continue
-            candidate = model_entity_to_config_entry(entity)
-            mcc = candidate.get("model_client_config") or {}
-            if not str(mcc.get("model_name") or "").strip():
-                continue
-            entry = candidate
-            break
-
-        if entry is None:
+        entries = _valid_model_entries(entities)
+        if not entries:
             continue
 
-        mcc = entry.get("model_client_config") or {}
-        models_section[config_key] = {
-        "model_client_config": dict(mcc),
-        "model_config_obj": dict(entry.get("model_config_obj") or {}),
-    }
+        # 各槽位 config 键仍写首项；default 额外保留全量，供后面写入 models.defaults。
         if config_key == "default":
-            default_entry = entry
+            default_entries = entries
+        first = entries[0]
+        mcc = first.get("model_client_config") or {}
+        models_section[config_key] = {
+            "model_client_config": dict(mcc),
+            "model_config_obj": dict(first.get("model_config_obj") or {}),
+        }
         applied = True
 
-    if default_entry is not None:
+    if default_entries:
         # Template slots replace the same config.yaml sections wholesale; an
         # exec: reference stored there would be dropped silently while the
         # user assumes it still applies. Surface the loss before overwriting.
         for section in ("defaults", "default"):
             existing = models_section.get(section)
-            entries = (
+            legacy_entries = (
                 existing if isinstance(existing, list)
                 else ([existing] if isinstance(existing, dict) else [])
             )
-            for item in entries:
+            for item in legacy_entries:
                 if not isinstance(item, dict):
                     continue
                 mcc = item.get("model_client_config") or {}
@@ -187,16 +198,16 @@ def apply_enterprise_models_to_config(
                         "and the reference will not take effect",
                         section,
                     )
-        models_section["defaults"] = [default_entry]
-        models_section["default"] = default_entry
+        models_section["defaults"] = default_entries
+        models_section["default"] = default_entries[0]
         react = merged.get("react")
         if isinstance(react, dict):
-            mcc = default_entry.get("model_client_config") or {}
+            mcc = default_entries[0].get("model_client_config") or {}
             if mcc.get("model_name"):
                 react["model_name"] = mcc["model_name"]
             if mcc:
                 react["model_client_config"] = dict(mcc)
-            mco = default_entry.get("model_config_obj")
+            mco = default_entries[0].get("model_config_obj")
             if isinstance(mco, dict) and mco:
                 react["model_config_obj"] = dict(mco)
 

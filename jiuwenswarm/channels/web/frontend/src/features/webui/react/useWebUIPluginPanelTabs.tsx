@@ -26,7 +26,6 @@ import {
   isWebUIPluginPanelDraftTab,
   openWebUIPluginPanelDraft,
   removeWebUIPluginPanels,
-  selectNativeWebUIPanelTab,
   selectWebUIPluginPanelTab,
   webUIPluginPanelIdFromTabId,
   webUIPluginPanelTabIdFromKey,
@@ -78,11 +77,12 @@ export interface UseWebUIPluginPanelTabsOptions {
   hiddenPanels?: readonly WebUIPanelEntry[];
   /** Render one discovered panel body; the host keeps the mount lease and style overrides. */
   renderPanel: (key: string) => ReactNode;
-  /** Explicit open request raised by a plugin through `Button.openPanel`. */
+  /** Explicit open request raised by a plugin or the host. */
   openRequest?: PanelOpenRequest | null;
-  consumeOpenRequest?: (id: number) => void;
+  consumeOpenRequest?: (id: number, opened?: boolean) => void;
   /** False when the host is not showing this region; pending requests are left untouched. */
   enabled?: boolean;
+  expanded?: boolean;
 }
 
 export function useWebUIPluginPanelTabs({
@@ -94,15 +94,30 @@ export function useWebUIPluginPanelTabs({
   openRequest = null,
   consumeOpenRequest,
   enabled = true,
+  expanded = false,
 }: UseWebUIPluginPanelTabsOptions): WebUIPluginPanelTabs {
   const { t } = useTranslation();
-  const store = useMemo(() => getWebUIPluginPanelTabsStore(slotId), [slotId]);
+  const store = useMemo(() => getWebUIPluginPanelTabsStore(slotId, sessionId), [slotId, sessionId]);
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const availablePanelIds = useMemo(() => panels.map((panel) => panel.panelId), [panels]);
   const hiddenPanelIds = useMemo(() => hiddenPanels.map((panel) => panel.panelId), [hiddenPanels]);
   const sessionKey = sessionId ?? '';
   const sessionRef = useRef(sessionKey);
   const lastKnownPanelIdsRef = useRef<readonly string[]>([]);
+  const activeId = state.activeId;
+  const activePanelId = activeId ? webUIPluginPanelIdFromTabId(activeId) : null;
+  const wasDiscovered = activePanelId !== null && sessionRef.current === sessionKey
+    && lastKnownPanelIdsRef.current.includes(activePanelId);
+  const waitingTabId = enabled && expanded && activePanelId !== null && !wasDiscovered
+    && !availablePanelIds.includes(activePanelId) && !hiddenPanelIds.includes(activePanelId)
+    ? activeId
+    : null;
+
+  useEffect(() => {
+    if (!waitingTabId) return;
+    const timer = window.setTimeout(() => store.dismissRestore(waitingTabId), 5000);
+    return () => window.clearTimeout(timer);
+  }, [store, waitingTabId]);
 
   useEffect(() => {
     if (sessionRef.current !== sessionKey) {
@@ -135,11 +150,16 @@ export function useWebUIPluginPanelTabs({
   useEffect(() => {
     if (!enabled || !openRequest || !sessionId || openRequest.sessionId !== sessionId) return;
     const panel = panels.find((candidate) => candidate.key === openRequest.key);
-    if (!panel) return;
+    if (!panel) {
+      if (hiddenPanels.some((candidate) => candidate.key === openRequest.key)) {
+        consumeOpenRequest?.(openRequest.id, false);
+      }
+      return;
+    }
     // An explicit open request adds the tab when it is absent and activates it; no draft involved.
     store.update((current) => chooseWebUIPluginPanel(current, '', panel.panelId));
-    consumeOpenRequest?.(openRequest.id);
-  }, [enabled, openRequest, panels, sessionId, store, consumeOpenRequest]);
+    consumeOpenRequest?.(openRequest.id, true);
+  }, [enabled, openRequest, panels, hiddenPanels, sessionId, store, consumeOpenRequest]);
 
   const pluginPanelIds = useMemo(
     () => state.tabs.flatMap((tabId) => {
@@ -179,21 +199,28 @@ export function useWebUIPluginPanelTabs({
       }
       const panelId = webUIPluginPanelIdFromTabId(tabId);
       const panel = panelId ? panels.find((candidate) => candidate.panelId === panelId) : undefined;
-      if (!panel) return [];
+      if (!panel && tabId !== waitingTabId) return [];
       return [{
         key: tabKey,
-        label: panel.title,
-        icon: webUIPluginPanelIcon(panel),
+        label: panel?.title ?? t('common.loading'),
+        icon: panel ? webUIPluginPanelIcon(panel) : <PluginIcon className="h-4 w-4 shrink-0" aria-hidden />,
         closable: true,
-        animateClose: true,
+        animateClose: Boolean(panel),
         closeLabel: t('toolPanel.plugins.closeTab'),
-        content: renderPanel(panel.key),
+        content: panel ? renderPanel(panel.key) : (
+          <div
+            className="flex flex-1 items-center justify-center text-sm text-text-meta"
+            data-testid="tool-panel-plugin-loading"
+            role="status"
+          >
+            {t('common.loading')}
+          </div>
+        ),
       }];
     }),
-    [state.tabs, panels, pluginPanelIds, renderPanel, t],
+    [state.tabs, panels, pluginPanelIds, renderPanel, t, waitingTabId],
   );
 
-  const activeId = state.activeId;
   const activeTabKey = activeId !== null && tabs.some((tab) => tab.key === webUIPluginPanelTabKey(activeId))
     ? webUIPluginPanelTabKey(activeId)
     : null;
@@ -212,10 +239,6 @@ export function useWebUIPluginPanelTabs({
     return true;
   };
 
-  const selectNativeTab = () => {
-    store.update(selectNativeWebUIPanelTab);
-  };
-
   return {
     panels,
     tabs,
@@ -223,6 +246,6 @@ export function useWebUIPluginPanelTabs({
     openDraft,
     selectTab,
     closeTab,
-    selectNativeTab,
+    selectNativeTab: store.selectNative,
   };
 }

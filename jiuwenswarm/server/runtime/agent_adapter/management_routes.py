@@ -71,6 +71,12 @@ _SKILL_ROUTES: dict[ReqMethod, str] = {
     # 且 WS package 无人清理临时目录、WS apply 的 zip_bytes 无法过 JSON
     # 序列化，均不可用。外部统一走 HTTP，进程内测试直调 SkillManager。
     ReqMethod.SKILL_SYNC_RELOAD: "handle_skill_sync_reload",
+    # 企业技能广场 / 技能源 SPI（与 dispatch + SkillManager handlers 对齐）
+    ReqMethod.SKILLS_SOURCE_PROVIDERS: "handle_skills_source_providers",
+    ReqMethod.SKILLS_SOURCE_SEARCH: "handle_skills_source_search",
+    ReqMethod.SKILLS_SOURCE_INSTALL: "handle_skills_source_install",
+    ReqMethod.SKILLS_UPDATES_CHECK: "handle_skills_updates_check",
+    ReqMethod.SKILLS_UPDATE: "handle_skills_update",
 }
 
 _SESSION_ASSET_ROUTES: dict[ReqMethod, str] = {
@@ -79,6 +85,17 @@ _SESSION_ASSET_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SESSION_ASSETS_RENAME: "handle_session_assets_rename",
     ReqMethod.SESSION_ASSETS_REMOVE: "handle_session_assets_remove",
 }
+
+# Session default equipment (web): read/replace the global default MCP set
+# that fresh sessions inherit. Stateless RPCs answered before adapter setup in
+# process_message — an unrouted legal ReqMethod would otherwise fall through
+# to the chat path as an empty query.
+_SESSION_EQUIPMENT_DEFAULTS_ROUTES: frozenset[ReqMethod] = frozenset(
+    {
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET,
+    }
+)
 
 # Handlers that persist a Skill visibility document; every one of them must
 # trigger a rail refresh so a grant or a revocation takes effect on the next

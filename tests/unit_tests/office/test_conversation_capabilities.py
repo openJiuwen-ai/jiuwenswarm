@@ -41,7 +41,7 @@ LEFT_OUT_TOOLS = {"subagent_spawn", "subagent_wait", "subagent_list", "subagent_
                   "subagent_resume", "send_file_to_user"}
 KEPT_SECTIONS = {"identity", "safety", "tools", "skills", "external_memory", "progressive_tool_rules", "env",
                  "directory_boundaries", "offload", "memory_forbidden"}
-KEPT_TOOLS = {"skill_tool", "tool_search", "tool_call", "todo_create", "ask_user", "fetch_webpage",
+KEPT_TOOLS = {"skill_tool", "tool_search", "tool_call", "todo_write", "ask_user", "fetch_webpage",
               "read_file", "write_file", "bash"}
 MEMORY_TOOLS = {"agent_memory_search", "agent_memory_read_md_file", "agent_memory_edit_md_file"}
 OFFICE_TOOLS = {"read_presentation_context", "list_open_documents"}

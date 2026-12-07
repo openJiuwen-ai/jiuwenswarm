@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -210,7 +211,7 @@ def preservation_runner(tmp_path):
 $script:registry=[pscustomobject]@{value=$env:TEST_ORIGINAL_PATH}
 $script:registry | Add-Member ScriptMethod GetValue { param($n,$d,$o) $this.value }
 $script:registry | Add-Member ScriptMethod GetValueNames { @('Path') }
-$script:registry | Add-Member ScriptMethod GetValueKind { param($n) [Microsoft.Win32.RegistryValueKind]::ExpandString }
+$script:registry | Add-Member ScriptMethod GetValueKind { param($n) [Microsoft.Win32.RegistryValueKind]$env:TEST_PATH_KIND }
 $script:registry | Add-Member ScriptMethod SetValue { param($n,$v,$k) $this.value=$v; [IO.File]::WriteAllText($env:TEST_PATH_RESULT,$v) }
 $script:registry | Add-Member ScriptMethod Dispose { }
 """
@@ -225,16 +226,24 @@ $script:registry | Add-Member ScriptMethod Dispose { }
     path_result = tmp_path / "user-path.txt"
 
     def run(app, *, mode="Preserve", original_path="%USERPROFILE%\\tools;;C:\\existing;C:\\existing",
-            data_dir=None, progress_path=None, report_name="report.json"):
+            data_dir=None, progress_path=None, report_name="report.json", replacing_electron_node=False,
+            prepare_overlay=False, bundled_node_layout=None, path_kind="ExpandString"):
         report = tmp_path / report_name
         env = os.environ.copy()
         env.pop("PSModulePath", None)
         env["JIUWENSWARM_DATA_DIR"] = str(data_dir or data)
         env["TEST_ORIGINAL_PATH"] = original_path
+        env["TEST_PATH_KIND"] = path_kind
         env["TEST_PATH_RESULT"] = str(path_result)
         arguments = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-InstallDir", str(app), "-Mode", mode, "-ReportPath", str(report)]
         if progress_path is not None:
             arguments += ["-ProgressPath", str(progress_path)]
+        if replacing_electron_node:
+            arguments.append("-ReplacingElectronNode")
+        if prepare_overlay:
+            arguments.append("-PreparingElectronNodeOverlay")
+        if bundled_node_layout:
+            arguments += ["-BundledNodeLayout", bundled_node_layout]
         completed = subprocess.run(
             arguments,
             env=env, capture_output=True, text=True, errors="replace", timeout=60,
@@ -251,6 +260,8 @@ def _prefix(app, layout="runtime/node-runtime"):
     (prefix / "node.exe").write_bytes(b"fixture node")
     (prefix / "node_modules" / "npm" / "bin" / "npm-cli.js").write_text("npm fixture")
     (prefix / "node_modules" / "npm" / "bin" / "npx-cli.js").write_text("npx fixture")
+    (prefix / "node_modules/npm/lib").mkdir()
+    (prefix / "node_modules/npm/lib/cli.js").write_text("npm CLI implementation")
     (prefix / "node_modules" / "shared-dependency").mkdir()
     (prefix / "node_modules" / "shared-dependency" / "index.js").write_text("module.exports='dependency retained'")
     (prefix / "node_modules" / "@example" / "cli").mkdir(parents=True)
@@ -383,6 +394,9 @@ def test_legacy_uninstaller_config_reset_is_recovered_without_overwriting_change
     assert preserved.returncode == 0, report.read_text(encoding="utf-8")
     pending = data / "runtime/upgrade-config/pending.json"
     assert "fixture-secret" not in pending.read_text(encoding="utf-8")
+    initialized, init_report, _, _ = preservation_runner(app, mode="Initialize")
+    assert initialized.returncode == 0, init_report.read_text(encoding="utf-8")
+    assert not init_report.with_suffix(".json.no-config-restore").exists()
     repeated, report, _, _ = preservation_runner(app, mode="PreserveConfig")
     assert repeated.returncode == 0, report.read_text(encoding="utf-8")
     # Exercise the real old backend reset operation, without launching an app.
@@ -979,7 +993,7 @@ def test_installers_preserve_before_delete_and_old_uninstall():
         assert 'Source: ' in source and 'preserve-windows-cli.ps1"; Flags: dontcopy' in source
         assert "PreserveWindowsCli(ExpandConstant('{app}'), 'Preserve')" in source
         assert "PreserveWindowsCli(ExpandConstant('{app}'), 'Initialize')" in source
-        last_uninstall = source.index("if not ShellExec('runas'")
+        last_uninstall = source.index("Result := RunBoundedLegacyUninstall(")
         assert source.rfind("'Preserve')", 0, last_uninstall) > source.rfind("MsgBox(", 0, last_uninstall)
         assert 'Name: "{app}\\resources"' in source
         assert "ChangesEnvironment=yes" in source
@@ -1042,14 +1056,17 @@ def test_absent_runtime_skips_file_inventory(tmp_path, preservation_runner, mode
     result, report, _, path_result = preservation_runner(tmp_path / "empty-app", mode=mode)
     assert result.returncode == 0, result.stderr + report.read_text()
     assert not path_result.exists()
+    if mode == "Initialize":
+        assert report.with_suffix(".json.no-config-restore").is_file()
 
 
-def test_bundled_node_only_initialization_uses_verified_digest(tmp_path, preservation_runner):
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_bundled_node_only_initialization_uses_verified_digest(tmp_path, preservation_runner, with_manifest):
     app = tmp_path / "app"
     source = app / "runtime/node-runtime"
-    (source / "node_modules/npm/bin").mkdir(parents=True)
-    for name in ("node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js"):
-        (source / name).write_bytes(name.encode())
+    _write_stock_node_fixture(source)
+    if with_manifest:
+        _describe_bundle(source, preservation_runner)
     script = preservation_runner.script
     trace = tmp_path / "inventory.txt"
     script.write_text(script.read_text(encoding="utf-8").replace(
@@ -1062,14 +1079,21 @@ def test_bundled_node_only_initialization_uses_verified_digest(tmp_path, preserv
         if file.is_file():
             assert (root / "global" / file.relative_to(source)).read_bytes() == file.read_bytes()
     scans = trace.read_text().splitlines()
-    # The global copy is checked against the previously verified identity;
-    # no extra read of the published backup is needed for this comparison.
-    assert not any(str(root / "preserved") in scan and ".pending-" not in scan for scan in scans)
+    assert scans.count(str(source)) == (1 if with_manifest else 2)
+    assert sum(Path(scan).name.startswith(".global-pending-") for scan in scans) == 1
+    assert len(scans) == (2 if with_manifest else 3)
+    timings = json.loads(report.read_text(encoding="utf-8"))["timings"]
+    assert (timings["inventory_ms"] == 0) == with_manifest
+    assert timings["copy_ms"] > 0 and timings["verification_ms"] > 0
+    assert "verification_ms=" in Path(str(report) + ".timing").read_text(encoding="utf-8")
 
 
-def test_global_copy_corruption_is_rejected_against_original_digest(tmp_path, preservation_runner):
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_global_copy_corruption_is_rejected_against_original_digest(tmp_path, preservation_runner, with_manifest):
     app = tmp_path / "app"
     source = _prefix(app)
+    if with_manifest:
+        _describe_bundle(source, preservation_runner)
     script = preservation_runner.script
     script.write_text(script.read_text(encoding="utf-8").replace(
         "Copy-Tree $selected.source $stage",
@@ -1079,16 +1103,92 @@ def test_global_copy_corruption_is_rejected_against_original_digest(tmp_path, pr
     assert result.returncode != 0
     assert "Managed npm prefix verification failed" in report.read_text()
     assert not (root / "global").exists()
+    assert not list(root.glob(".global-pending-*"))
     assert not path_result.exists()
     assert (source / "node.exe").read_bytes() == b"fixture node"
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_initialize_repairs_incomplete_global_prefix_and_keeps_user_packages(tmp_path, preservation_runner, interrupted):
+    app = tmp_path / "app"
+    source = _prefix(app)
+    _describe_bundle(source, preservation_runner)
+    result, report, root, _ = preservation_runner(app, mode="Initialize")
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    prefix = root / "global"
+    implementation = Path("node_modules/npm/lib/cli.js")
+    (prefix / implementation).unlink()
+    (prefix / "custom.cmd").write_text("user CLI")
+    previous = {file.relative_to(prefix): file.read_bytes() for file in prefix.rglob("*") if file.is_file()}
+
+    if interrupted:
+        script = preservation_runner.script
+        original_script = script.read_text(encoding="utf-8")
+        move = "try { [IO.Directory]::Move((Long-Path $stage),(Long-Path $globalPrefix)) }"
+        assert original_script.count(move) == 1
+        script.write_text(original_script.replace(move, move[:-1] + "; throw 'Interrupted after switching.' }"), encoding="utf-8")
+    result, report, _, user_path = preservation_runner(app, mode="Initialize", original_path=str(prefix))
+    if interrupted:
+        assert result.returncode != 0 and "Interrupted after switching." in report.read_text(encoding="utf-8")
+        script.write_text(original_script, encoding="utf-8")
+        result, report, _, _ = preservation_runner(app, mode="Initialize", original_path=user_path.read_text(encoding="utf-8"))
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    record, = (root / "preserved").glob("*/mapping.json")
+    backup = record.parent / "prefix"
+    active = Path(json.loads(record.read_text(encoding="utf-8"))["target"])
+    assert {file.relative_to(backup): file.read_bytes() for file in backup.rglob("*") if file.is_file()} == previous
+    assert (active / "custom.cmd").read_text() == "user CLI"
+    assert (prefix / implementation).read_bytes() == (source / implementation).read_bytes()
+    paths = user_path.read_text(encoding="utf-8").split(";")
+    assert paths.index(str(prefix)) < paths.index(str(active))
+
+
+def test_overlay_preserves_literal_directory_with_percent_variables(tmp_path, preservation_runner, monkeypatch):
+    monkeypatch.setenv("WORKSWARM_TEST_PATH", "expanded")
+    app = tmp_path / "%WORKSWARM_TEST_PATH%" / "app"
+    source = _stock_prefix(app)
+    other = _stock_prefix(tmp_path / "expanded" / "app")
+    (source / "literal.txt").write_text("actual installation")
+    (other / "decoy.txt").write_text("different directory")
+
+    result, report, _, path_result = preservation_runner(app, prepare_overlay=True, original_path=str(source), path_kind="String")
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    assert report.with_suffix(".json.node-overlay").read_text(encoding="utf-8") == str(source)
+    mapping, = json.loads(report.read_text(encoding="utf-8"))["mappings"]
+    assert (Path(mapping["backup"]) / "literal.txt").is_file()
+    assert not (Path(mapping["backup"]) / "decoy.txt").exists()
+    assert path_result.read_text(encoding="utf-8").split(";")[0] == mapping["target"]
+
+
+def test_python_initialize_uses_current_package_with_old_electron_layout(tmp_path, preservation_runner):
+    app = tmp_path / "app"
+    current = app / "runtime/node-runtime"
+    _write_stock_node_fixture(current)
+    previous = _stock_prefix(app)
+    (previous / "old-electron.txt").touch()
+    _describe_bundle(current, preservation_runner)
+    _describe_bundle(previous, preservation_runner)
+
+    result, report, root, _ = preservation_runner(app, mode="Initialize", bundled_node_layout="Python")
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    global_prefix = root / "global"
+    marker = json.loads((global_prefix / ".workswarm-prefix.json").read_text(encoding="utf-8"))
+    assert marker["source"] == str(current)
+    assert not (global_prefix / "old-electron.txt").exists()
+    assert len(list((root / "bundled-node").glob("*.json"))) == 1
+
+
 def _stock_prefix(app):
     source = app / "resources/backend/runtime/node-runtime"
-    (source / "node_modules/npm/bin").mkdir(parents=True)
-    for name in ("node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js"):
-        (source / name).write_bytes(name.encode())
+    _write_stock_node_fixture(source)
     return source
+
+
+def _write_stock_node_fixture(source):
+    (source / "node_modules/npm/bin").mkdir(parents=True)
+    (source / "node_modules/npm/lib").mkdir()
+    for name in ("node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js", "node_modules/npm/lib/cli.js"):
+        (source / name).write_bytes(name.encode())
 
 
 def _describe_bundle(source, runner):
@@ -1097,6 +1197,59 @@ def _describe_bundle(source, runner):
     manifest = Path(str(source) + ".manifest.json")
     shutil.copyfile(report, manifest)
     return manifest
+
+
+@pytest.mark.parametrize("change", [
+    "stock", "without-replacement", "same-size-edit", "late-file", "record-mismatch", "record-corrupt",
+])
+def test_029_bundle_fallback_only_skips_unchanged_unregistered_electron_tree(tmp_path, preservation_runner, change):
+    app = tmp_path / "app"
+    source = _stock_prefix(app)
+    digest = json.loads(_describe_bundle(source, preservation_runner).read_text(encoding="utf-8"))["digest"]
+    script = preservation_runner.script
+    text, replaced = re.subn(r"\$electron029Digest='[a-f0-9]{64}'", f"$electron029Digest='{digest}'", script.read_text(encoding="utf-8"))
+    assert replaced == 1
+    if change == "same-size-edit":
+        node = source / "node.exe"
+        old_stat = node.stat()
+        node.write_bytes(b"X" * old_stat.st_size)
+        os.utime(node, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    elif change == "late-file":
+        text = text.replace(
+            "$bundledChecks += $mapping",
+            "$bundledChecks += $mapping\n[IO.File]::WriteAllText((Join-Path $mapping.source 'late-cli'),'user data')",
+        )
+    has_record = change in {"record-mismatch", "record-corrupt"}
+    if has_record:
+        result, report, root, _ = preservation_runner(app, mode="Initialize")
+        assert result.returncode == 0, report.read_text(encoding="utf-8")
+        record_path, = (root / "bundled-node").glob("*.json")
+        old_record = json.loads(record_path.read_text(encoding="utf-8"))
+        old_record["digest"] = "0" * 64
+        record_path.write_text(json.dumps(old_record) if change == "record-mismatch" else "{", encoding="utf-8")
+    script.write_text(text, encoding="utf-8")
+
+    result, report, root, path_result = preservation_runner(app, replacing_electron_node=change != "without-replacement")
+
+    assert (root / "bundled-node").exists() == has_record
+    if change == "late-file":
+        assert result.returncode != 0 and "Source changed before cleanup" in report.read_text(encoding="utf-8")
+        assert (source / "late-cli").read_text(encoding="utf-8") == "user data"
+        assert not path_result.exists()
+        return
+    assert result.returncode == 0, report.read_text(encoding="utf-8")
+    record = json.loads(report.read_text(encoding="utf-8"))
+    if change == "stock":
+        assert record["mappings"] == [] and len(record["unchanged_bundles"]) == 1
+        assert record["timings"]["copy_ms"] == 0
+        assert not list((root / "preserved").glob("*/manifest.json"))
+    else:
+        assert record["unchanged_bundles"] == [] and len(record["mappings"]) == 1
+        mapping = record["mappings"][0]
+        for original in source.rglob("*"):
+            if original.is_file():
+                for destination in (mapping["backup"], mapping["target"]):
+                    assert (Path(destination) / original.relative_to(source)).read_bytes() == original.read_bytes()
 
 
 def test_stock_upgrade_skips_recovery_copies_and_reuses_user_environment(tmp_path, preservation_runner):
@@ -1173,15 +1326,38 @@ def test_stock_fast_path_rechecks_late_user_changes_before_cleanup(tmp_path, pre
     assert (source / "late-cli").read_text(encoding="utf-8") == "user data"
 
 
-def test_initialize_rejects_changed_bundle_and_keeps_source(tmp_path, preservation_runner):
+@pytest.mark.parametrize("change_during_copy", [False, True])
+def test_initialize_rejects_changed_bundle_and_keeps_source(tmp_path, preservation_runner, change_during_copy):
     app = tmp_path / "app"
     source = _stock_prefix(app)
     _describe_bundle(source, preservation_runner)
-    (source / "user-file").write_text("must remain")
-    result, report, root, path_result = preservation_runner(app, mode="Initialize")
-    assert result.returncode != 0 and "differs from its package manifest" in report.read_text(encoding="utf-8")
-    assert (source / "user-file").read_text(encoding="utf-8") == "must remain"
-    assert not (root / "global").exists() and not path_result.exists()
+    user_file = source / "user-file"
+    untouched = tmp_path / "user data 测试/runtime/npm/.global-pending-existing"
+    untouched.mkdir(parents=True)
+    (untouched / "keep.txt").write_text("earlier failure")
+    if change_during_copy:
+        script = preservation_runner.script
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            "Copy-Tree $selected.source $stage",
+            "Copy-Tree $selected.source $stage\n[IO.File]::WriteAllText((Join-Path $selected.source 'user-file'),'must remain')",
+        ), encoding="utf-8")
+        diagnostic = "changed during initialization"
+    else:
+        user_file.write_text("must remain")
+        user_file.chmod(stat.S_IREAD)
+        diagnostic = "differs from its package manifest"
+    try:
+        for _ in range(1 if change_during_copy else 2):
+            result, report, root, path_result = preservation_runner(app, mode="Initialize")
+            assert result.returncode != 0 and diagnostic in report.read_text(encoding="utf-8")
+            assert user_file.read_text(encoding="utf-8") == "must remain"
+            assert not (root / "global").exists() and not path_result.exists()
+            assert list(root.glob(".global-pending-*")) == [untouched]
+            assert (untouched / "keep.txt").read_text() == "earlier failure"
+    finally:
+        if not change_during_copy:
+            assert not user_file.stat().st_mode & stat.S_IWRITE
+            user_file.chmod(stat.S_IWRITE)
 
 
 def test_initialize_leaves_migrated_sdk_and_recovery_files_untouched(tmp_path, preservation_runner):

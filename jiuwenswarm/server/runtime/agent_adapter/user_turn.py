@@ -155,6 +155,7 @@ class UserTurn:
     channel: str
     language: str
     files: dict[str, Any]
+    system_language: str | None = None
     trusted_dirs: list[str] | None = None
     skills: list[str] | None = None
     metadata: dict[str, Any] | None = None
@@ -286,6 +287,11 @@ class UserTurn:
                     "id": str(raw_cross_session.get("source_session_id") or ""),
                     "title": str(raw_cross_session.get("source_title") or ""),
                 }
+                if raw_cross_session.get("reply_requested") is True:
+                    envelope["reply"] = (
+                        "Your final answer of this turn goes back to the source session "
+                        "automatically; do not send it there yourself."
+                    )
         # Scheduled and heartbeat turns carry no user upload.
         if not is_system and not is_agent_session:
             envelope["files_updated_by_user"] = json.dumps(self.files or {}, ensure_ascii=False)
@@ -332,8 +338,13 @@ class UserTurn:
         the configured UI language — they have no user utterance to match.
         """
         if self._keeps_configured_response_language(prompt_channel):
-            return self.language
+            # 系统类回合没有用户原文，跟随配置偏好（而非回合检测值）。
+            return self.system_language or self.language
         return "match"
+
+    def with_language(self, language: str) -> "UserTurn":
+        """Return a copy with the lead-in language replaced."""
+        return replace(self, language=language)
 
     def _prompt_channel(self) -> str:
         """Return the model-visible channel for this turn."""

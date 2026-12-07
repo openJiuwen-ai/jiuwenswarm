@@ -1,6 +1,8 @@
 """The personal edition's local, authenticated Agent Memory HTTP listener."""
 
+import asyncio
 import logging
+import os
 import sqlite3
 from collections.abc import Iterable
 from concurrent.futures import Future
@@ -17,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.common.utils import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -26,6 +29,8 @@ _MAX_CONNECTIONS = 32
 _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
+_WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
 
 
 def _memory_root() -> Path:
@@ -33,7 +38,88 @@ def _memory_root() -> Path:
 
 
 def _memory_identity(options: dict[str, Any]) -> tuple[str, str]:
-    return str(options.get("identity_org") or "local"), str(options.get("identity_user") or "developer")
+    user = str(options.get("user_id") or "__default__")
+    return str(options.get("identity_org") or "local"), "developer" if user == "__default__" else user
+
+
+@dataclass(eq=False)
+class _WriteTicket:
+    scope: tuple[str, ...]
+    path: str
+    token: str = field(default_factory=lambda: token_urlsafe(24), repr=False)
+    completed: Future[None] = field(default_factory=Future, repr=False)
+    claimed: bool = False
+
+
+class _ScopedWrites:
+    """Coordinate admission across plugin instances and HTTP handler threads."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._active: dict[tuple[str, ...], _WriteTicket] = {}
+        self._tickets: dict[str, _WriteTicket] = {}
+
+    async def reserve(self, scope: tuple[str, ...], path: str) -> _WriteTicket:
+        while True:
+            with self._lock:
+                active = self._active.get(scope)
+                if active is None:
+                    ticket = _WriteTicket(scope, path)
+                    self._active[scope] = ticket
+                    self._tickets[ticket.token] = ticket
+                    return ticket
+            await asyncio.shield(asyncio.wrap_future(active.completed))
+
+    def claim(self, token: str, path: str) -> _WriteTicket | None:
+        with self._lock:
+            ticket = self._tickets.get(token)
+            if ticket is None or ticket.claimed or path != ticket.path:
+                return None
+            ticket.claimed = True
+            return ticket
+
+    def finish(self, ticket: _WriteTicket, *, server: bool = False) -> None:
+        with self._lock:
+            if self._active.get(ticket.scope) is not ticket or (ticket.claimed and not server):
+                return
+            del self._active[ticket.scope]
+            del self._tickets[ticket.token]
+        ticket.completed.set_result(None)
+
+
+class _ScopedWriteClient:
+    def __init__(self, client: httpx.AsyncClient, writes: _ScopedWrites) -> None:
+        self._client = client
+        self._writes = writes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def coordinates_with(self, writes: _ScopedWrites) -> bool:
+        return self._writes is writes
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        base = self._client.base_url
+        target = base.join(url)
+        if (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port):
+            return await self._client.post(url, **kwargs)
+        payload = kwargs.get("json")
+        if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
+            return await self._client.post(url, **kwargs)
+        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
+        if not isinstance(scope, dict):
+            return await self._client.post(url, **kwargs)
+        identity = tuple(str(scope.get(field) or "") for field in ("org", "space", "user", "agent", "session"))
+        ticket = await self._writes.reserve(identity, target.path)
+        try:
+            headers = httpx.Headers(kwargs.get("headers"))
+            headers[_WRITE_TICKET_HEADER] = ticket.token
+            kwargs["headers"] = headers
+            return await self._client.post(url, **kwargs)
+        finally:
+            # If the listener claimed the request, only its handler can release the write.
+            self._writes.finish(ticket)
 
 
 class _MemoryHTTPServer(ThreadingHTTPServer):
@@ -42,6 +128,7 @@ class _MemoryHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], handler: Any) -> None:
+        self.writes = _ScopedWrites()
         self._idle = Condition()
         self._connections: set[socket] = set()
         self._management_calls = 0
@@ -114,18 +201,33 @@ def _memory_security(key: str, org: str, user: str) -> Any:
 
 def _listener_handler(server: Any, org: str, user: str) -> Any:
     handler = server.handler_cls()
-    if server.authenticator.mode() != "trusted":
-        return handler
+    trusted = server.authenticator.mode() == "trusted"
 
     class LocalMemoryHandler(handler):
+        def do_post(self) -> None:
+            token = self.headers.get(_WRITE_TICKET_HEADER)
+            if token is None:
+                super().do_POST()
+                return
+            ticket = self.server.writes.claim(token, urlsplit(self.path).path)
+            if ticket is None:
+                self.send_error(409, "Memory write is no longer admitted")
+                return
+            try:
+                super().do_POST()
+            finally:
+                self.server.writes.finish(ticket, server=True)
+
         def parse_request(self) -> bool:
             parsed = super().parse_request()
-            if parsed and self.command == "POST":
+            if trusted and parsed and self.command == "POST":
                 for name, value in (("X-Org-Id", org), ("X-Principal-Type", "user"), ("X-Principal-Id", user)):
                     del self.headers[name]
                     self.headers[name] = value
             return parsed
 
+    # BaseHTTPRequestHandler dispatches POST to this exact attribute name.
+    setattr(LocalMemoryHandler, "do_POST", LocalMemoryHandler.do_post)
     return LocalMemoryHandler
 
 
@@ -133,6 +235,44 @@ def supports_managed_memory_portal() -> bool:
     from jiuwen_memory_entry.http_server.__main__ import HttpServer
 
     return hasattr(HttpServer, "build_personal")
+
+
+def _inherits_default_model(options: dict[str, Any]) -> bool:
+    sdk = options.get("sdk", {})
+    globals_config = sdk.get("globals", {})
+    connection_keys = ("llm_model", "llm_base_url", "llm_api_key")
+    explicit = sdk.get("llm") or any(globals_config.get(key) for key in connection_keys)
+    environment_keys = ("JIUWEN_MEMORY_MODEL", "JIUWEN_MEMORY_BASE_URL", "JIUWEN_MEMORY_API_KEY")
+    return not explicit and not any(os.getenv(key) for key in environment_keys)
+
+
+def _default_model_settings(host_config: dict[str, Any]) -> dict[str, Any]:
+    from jiuwenswarm.agents.harness.common.memory.external_memory_builder import (
+        _jiuwenswarm_llm_creds,
+    )
+
+    model = _jiuwenswarm_llm_creds(host_config)
+    if not all(model.get(key) for key in ("model", "base_url", "api_key")):
+        return {}
+    return {
+        "llm.default.target": model["target"],
+        "llm.default.params.llm_model": model["model"],
+        "llm.default.params.llm_base_url": model["base_url"],
+        "llm.default.params.llm_api_key": model["api_key"],
+    }
+
+
+def _publish_model_defaults(server: Any, settings: dict[str, Any], org: str, user: str) -> bool:
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        _build_security_provider,
+    )
+
+    configuration = getattr(server, "configuration", None)
+    if configuration is None or not hasattr(configuration, "update_defaults"):
+        logger.warning("Installed memory version does not support host model updates")
+        return False
+    result = configuration.update_defaults(settings, security=_build_security_provider(org, user)())
+    return result["applied"]
 
 
 def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Path, key: str) -> Any:
@@ -156,6 +296,11 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
     for name in ("llm", "embedder", "extractor"):
         if name in source:
             _merge_config_dict(sdk, {name: source[name]})
+    inherited = _default_model_settings(host_config) if _inherits_default_model(options) else {}
+    if inherited:
+        sdk["globals"].update({key.rsplit(".", 1)[-1]: value for key, value in inherited.items()
+                               if ".params." in key})
+        sdk["llm"]["default"] = {"target": inherited["llm.default.target"]}
     _validate_sdk_extraction({"sdk": sdk})
     sdk["markdown_store"]["default"]["params"]["root"] = str(root)
     sdk["kv_store"]["default"] = {"target": "sqlite", "params": {"db_path": str(root / "content.sqlite3")}}
@@ -187,6 +332,24 @@ def _build_server(host_config: dict[str, Any], options: dict[str, Any], root: Pa
     return server
 
 
+def _initial_model_defaults(server: Any, settings: dict[str, Any], org: str, user: str) -> dict[str, Any]:
+    if settings:
+        try:
+            if _publish_model_defaults(server, settings, org, user):
+                return settings
+        except Exception as exc:  # noqa: BLE001 - Keep optional publication isolated and credentials private.
+            logger.warning("Memory initial model publication failed (%s)", type(exc).__name__)
+    return {}
+
+
+def _try_publish_portal_endpoint(port: int) -> PortalEndpoint | None:
+    try:
+        return publish_portal_endpoint(port)
+    except OSError as exc:
+        logger.warning("Memory Portal endpoint registration failed (%s)", type(exc).__name__)
+        return None
+
+
 @dataclass(frozen=True)
 class _Listener:
     server: Any
@@ -195,6 +358,8 @@ class _Listener:
     api_key: str = field(repr=False)
     identity_org: str
     identity_user: str
+    inherits_model: bool = False
+    model_defaults: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
     def url(self) -> str:
@@ -207,7 +372,12 @@ class ManagedMemoryHttp:
     def __init__(self) -> None:
         self._lock = Lock()
         self._revocation_lock = Lock()
+        self._model_lock = Lock()
+        self._model_queue_lock = Lock()
+        self._pending_model: tuple[_Listener, dict[str, Any]] | None = None
+        self._model_worker: Thread | None = None
         self._listener: _Listener | None = None
+        self._portal_endpoint: PortalEndpoint | None = None
         self._closing: Future[None] | None = None
 
     def status(self) -> dict[str, Any]:
@@ -218,6 +388,16 @@ class ManagedMemoryHttp:
 
     def owns_url(self, url: str) -> bool:
         return self.status().get("base_url") == url
+
+    def coordinate_writes(self, base_url: str, client: httpx.AsyncClient | _ScopedWriteClient) -> _ScopedWriteClient:
+        listener = self._listener
+        if listener is None or listener.url != base_url or not listener.thread.is_alive():
+            raise RuntimeError("Built-in memory HTTP listener changed during provider initialization")
+        if isinstance(client, _ScopedWriteClient):
+            if not client.coordinates_with(listener.httpd.writes):
+                raise RuntimeError("Built-in memory HTTP listener was replaced")
+            return client
+        return _ScopedWriteClient(client, listener.httpd.writes)
 
     def connection_options(self) -> dict[str, str]:
         listener = self._listener
@@ -230,12 +410,80 @@ class ManagedMemoryHttp:
             "identity_user": listener.identity_user,
         }
 
+    def ensure_portal_endpoint(self, base_url: str, api_key: str) -> None:
+        """Retry discovery for the expected live listener, serialized with stop."""
+        with self._lock:
+            listener = self._listener
+            if listener is None or not listener.thread.is_alive():
+                raise ValueError("Built-in memory HTTP service is not running")
+            if listener.url != base_url or listener.api_key != api_key:
+                raise ValueError("Built-in memory HTTP service has changed")
+            if self._portal_endpoint is None:
+                self._portal_endpoint = _try_publish_portal_endpoint(listener.httpd.server_port)
+            if self._portal_endpoint is None:
+                raise ValueError("Memory Portal endpoint is unavailable")
+
     def collective_owner(self) -> tuple[str, str, str] | None:
         """Resolve the personal listener's identity without exposing its token."""
         listener = self._listener
         if listener is None or not listener.thread.is_alive():
             return None
         return listener.identity_org, "", listener.identity_user
+
+    def schedule_default_model(self, host_config: dict[str, Any]) -> None:
+        """Coalesce pending updates without waiting for Memory during chat reload."""
+        settings = _default_model_settings(host_config)
+        listener = self._listener
+        if not settings or listener is None or not listener.inherits_model:
+            return
+        with self._model_queue_lock:
+            self._pending_model = (listener, settings)
+            if self._model_worker is None:
+                self._model_worker = Thread(target=self._drain_model_updates,
+                                            name="managed-memory-model", daemon=True)
+                try:
+                    self._model_worker.start()
+                except Exception:
+                    self._model_worker = None
+                    self._pending_model = None
+                    raise
+
+    def _drain_model_updates(self) -> None:
+        while True:
+            with self._model_queue_lock:
+                pending = self._pending_model
+                self._pending_model = None
+                if pending is None:
+                    self._model_worker = None
+                    return
+            try:
+                self._sync_model_settings(*pending)
+            except Exception as exc:  # noqa: BLE001 - Isolate Memory failures and log only the exception type.
+                logger.warning("Memory default model update failed (%s)", type(exc).__name__)
+
+    def sync_default_model(self, host_config: dict[str, Any]) -> None:
+        """Update only the inherited base; Portal overrides keep their priority."""
+        self._sync_model_settings(self._listener, _default_model_settings(host_config))
+
+    def _sync_model_settings(self, expected: _Listener | None, settings: dict[str, Any]) -> None:
+        if not settings or expected is None:
+            return
+        with self._model_lock:
+            with self._lock:
+                listener = self._listener
+                if listener is not expected or not listener.thread.is_alive():
+                    return
+                if not listener.inherits_model or listener.model_defaults == settings:
+                    return
+                listener.httpd.begin_management_call()
+            try:
+                if _publish_model_defaults(
+                    listener.server, settings, listener.identity_org, listener.identity_user,
+                ):
+                    listener.model_defaults.clear()
+                    listener.model_defaults.update(settings)
+            finally:
+                listener.httpd.end_management_call()
 
     def call_collective_management(self, method: str, *args: Any, **kwargs: Any) -> Any:
         """Run host-only membership operations on the listener's own store."""
@@ -346,15 +594,25 @@ class ManagedMemoryHttp:
         org, user = _memory_identity(options)
         server = _build_server(host_config, options, root, key)
         httpd = None
+        thread = None
         try:
+            inherits = _inherits_default_model(options)
+            published_defaults = _initial_model_defaults(
+                server, _default_model_settings(host_config) if inherits else {}, org, user,
+            )
             server.start()
             self._replay_membership_changes(server.api, root, org, user)
             httpd = _MemoryHTTPServer((_HOST, 0), _listener_handler(server, org, user))
             thread = Thread(target=httpd.serve_forever, name="managed-memory-http", daemon=True)
             thread.start()
-            return _Listener(server, httpd, thread, key, org, user)
+            self._portal_endpoint = _try_publish_portal_endpoint(httpd.server_port)
+            return _Listener(server, httpd, thread, key, org, user, inherits,
+                             published_defaults)
         except BaseException:
             if httpd is not None:
+                if thread is not None and thread.is_alive():
+                    httpd.shutdown()
+                    thread.join()
                 httpd.server_close()
             server.close()
             raise
@@ -362,6 +620,12 @@ class ManagedMemoryHttp:
     def _stop_locked(self) -> None:
         listener = self._listener
         if listener is not None:
+            if self._portal_endpoint is not None:
+                try:
+                    self._portal_endpoint.remove()
+                except OSError as exc:
+                    logger.warning("Memory Portal endpoint cleanup failed (%s)", type(exc).__name__)
+            self._portal_endpoint = None
             shutdown_future: Future[None] = Future()
             Thread(target=self._close_listener, args=(listener, shutdown_future),
                    name="managed-memory-http-close", daemon=True).start()
@@ -437,13 +701,14 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
 
     options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
     base_url = options["base_url"]
+    await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
     agent = str(options.get("agent_id") or "main_agent")
-    user = str(options.get("user_id") or "__default__")
+    session = str(options.get("session_id") or "")
     async with httpx.AsyncClient(trust_env=False) as client:
         response = await client.post(
             f"{base_url}/portal/api/launch",
             headers={"Origin": base_url, "Authorization": f"Bearer {options['api_key']}"},
-            json={"write_target": {"space": "", "agent": agent, "session": user}},
+            json={"write_target": {"space": "", "agent": agent, "session": session}},
         )
         response.raise_for_status()
         url = response.json()["portal_url"]

@@ -1,3 +1,4 @@
+import { generateUuidV4 } from '../../utils/uuid';
 import { colleaguePortrait, customAvatarHue } from '../jiuwenmate/colleaguePortraits';
 import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
@@ -81,7 +82,11 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   const removeAttempt = useRef<{ memberName: string; token: string } | null>(null);
   const [panel, setPanel] = useState<GroupPanel | null>('members');
   // The group id is the session id, so plugins contribute through the regular right-panel slot.
-  const pluginPanels = useWebUIPanels({ slotId: 'conversation.panel.right', sessionId: group ? groupId : null });
+  const pluginPanels = useWebUIPanels({
+    slotId: 'conversation.panel.right',
+    sessionId: group ? groupId : null,
+    autoOpenEnabled: false,
+  });
   const pluginPanel = panel?.startsWith('plugin:')
     ? pluginPanels.panels.find((item) => `plugin:${item.panelId}` === panel) ?? null : null;
   const sidePanel = panel?.startsWith('plugin:') && !pluginPanel ? null : panel;
@@ -404,7 +409,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
       ...useSessionStore.getState().getOutgoingModelParams(groupId),
     };
     const signature = JSON.stringify(body);
-    if (request.current?.signature !== signature) request.current = { signature, token: crypto.randomUUID() };
+    if (request.current?.signature !== signature) request.current = { signature, token: generateUuidV4() };
     const token = request.current.token;
     sessionSentIds.add(token);
     const draft = input;
@@ -517,7 +522,7 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
     try {
       const targetName = removingMember.member_name;
       if (removeAttempt.current?.memberName !== targetName) {
-        removeAttempt.current = { memberName: targetName, token: crypto.randomUUID() };
+        removeAttempt.current = { memberName: targetName, token: generateUuidV4() };
       }
       await groupChatClient.removeMember(group.group_id, targetName, removeAttempt.current.token);
       removeAttempt.current = null;
@@ -842,7 +847,8 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
           {!showSelf && !visibleMembers.length && <p className="group-chat-muted" data-testid="group-chat-no-member-match">
             {t('groupChat.noMemberMatch')}</p>}
         </div>
-        <AutoReplySettings group={group} disabled={!connected} onSaved={setGroup} onError={report} />
+        {/* 自动判断回复本版本暂不暴露；恢复时将下面开关改为 true 即可。 */}
+        {Boolean(false) && group && <AutoReplySettings group={group} disabled={!connected} onSaved={setGroup} onError={report} />}
         {/* 清空聊天记录 / 删除会话入口暂时不暴露；恢复时把下面的 JSX 注释解开即可。 */}
         {/* <footer className="group-chat-panel-footer">
           <button type="button" className="group-chat-outline-button" disabled={clearing}

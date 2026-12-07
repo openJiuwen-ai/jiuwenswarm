@@ -1,6 +1,6 @@
 import { useSessionStore } from '../stores/sessionStore';
 import { usePluginPackageStore } from '../stores/pluginPackageStore';
-import { useConnectorStore } from '../stores/connectorStore';
+import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
 
@@ -77,10 +77,16 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[]; 
  */
 export function restoreSessionEquipment(
   sessionId: string,
-  equipment: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] },
+  equipment: {
+    agent_template_name?: string;
+    plugin_names?: string[];
+    mcp?: string[];
+    preset_mcp_applied?: string[];
+  },
 ): void {
   const sessionStore = useSessionStore.getState();
   sessionStore.restoreSessionEquipment(sessionId, equipment);
+  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   pruneEnabledExtensions(sessionId);
   const agentName = equipment.agent_template_name?.trim();
   if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
@@ -90,12 +96,14 @@ export function restoreSessionEquipment(
 
 export function buildExtensionSendPayload(
   sessionId: string,
-): { plugin_names?: string[]; mcp?: string[] } {
+): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {
+  seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
   const runtime = useSessionStore.getState().runtimes[sessionId];
   if (!runtime?.extensionsHydrated) return {};
   const { plugins, mcps } = pruneEnabledExtensions(sessionId);
   return {
     plugin_names: plugins,
     mcp: mcps,
+    preset_mcp_applied: runtime.appliedPresetMcps ?? [],
   };
 }

@@ -37,7 +37,7 @@ files:
 
 # Hub 应用分发与本地安装契约
 
-最近修订日期为 2026-11-30。
+最近修订日期为 2026-12-01。
 
 本契约以本地单用户部署为验收范围：安装、启动、编辑、更新、卸载均在同一台机器、同一所有者下完成。个人版未登录连接采用空所有者标识，企业版安装需要已认证身份；共享部署的权限配额与远程页面访问不在本期范围。
 
@@ -47,7 +47,7 @@ files:
 - 制品身份为 `hub_url + asset_id + version + checksum_sha256`，SHA-256 始终针对 Hub 保存的原始市场包装 zip。app 永不请求或生成 `raw.zip`。
 - `plugin.yaml` 的 `version` 为字符串，使用 1 至 4 段数字，可加 `-` 或 `+` 引导的后缀。后缀由 1 至 16 个英文字母、数字、点号或连字符组成，版本总长最多 32 字符。Hub 网页校验并原样提交包内版本。
 - Hub 发布 HTTP 请求体上限 512 MiB（含 multipart 开销）。Swarm 制品下载上限 600 MiB，zip 内非目录条目声明大小之和（源文件）上限 512 MiB。单文件 64 MiB、1000 条目、压缩比 50:1 沿用现有检查。
-- 内层 `index.html` 若声明 `application-version`，必须等于包版本；Hub 发布和 Swarm 安装、更新均核对该版本。超过 64 KiB 的入口文件须在前 64 KiB 内结束 head 或开始 body。
+- Swarm 发布时仅在私有快照中对齐各校验实际读取的 `application-version`，即首个 `<head>` 段内最后一条声明（Swarm 安装和更新）及首个 `<body>` 之前最后一条声明（Hub 发布）。只有生效且非空的声明与本地登记版本不一致时才改写。对齐后的入口超过 64 KiB 时，仍须在前 64 KiB 内结束 head 或开始 body。对齐后超出该范围会在预检时提示缩短 head。
 
 - 已安装卡片和详情使用本地图标。安装和更新优先读取外层 `icon.png`，其次读取入口 HTML 的本地图标声明（未声明时尝试内层 `icon.png`）。可用图标大小上限为 256 KiB，以图片数据写入清单。旧安装清单未嵌入图片时，列表从已有安装目录解析图片，无需重新安装。缺少可用图片时显示占位图标。Hub 的签名图标 URL 用于应用广场。
 
@@ -61,8 +61,8 @@ files:
 ## 从 Swarm 发布本地应用
 
 - 工作目录可用的本地应用卡片提供「发布到 Hub」。发布抽屉复用 `assets.publish.*`、GitHub/GitCode 登录、制品预览和发布记录。服务端按 `app_id` 读取注册清单，校验当前 Web 连接所有者与 `source=local`。企业部署需要非空所有者。浏览器只提交资产标识和发布信息，应用入口、工作目录和权限从清单读取。
-- 应用名、简介和版本预填，可设置可见范围；发布页不提供运行项目开关，包统一声明 `requires_project: true`。应用包名须以小写英文字母开头，其余字符可为小写英文字母、数字或连字符，最长 64 字符，避开系统保留名称。入口 HTML 已声明 `application-version` 时，显式本地登记版本和 Hub 提交版本均须与其一致。Hub 版本、续发和覆盖规则沿用其它资产的公共实现。
-- 打包在独立快照完成，生成 `runtime.type=app` 的 `plugin.yaml`。根目录下旧的 HTML 入口在快照内提供 `index.html`，若与已有入口冲突则提示报错。工作目录中的 `data/`、Git 元数据、真实环境变量文件、已知凭据、日志文件和市场生成的启停脚本会从待上传制品排除。发布确认页展示包内文件及排除项。
+- 应用名、简介和版本预填，可设置可见范围；发布页不提供运行项目开关，包统一声明 `requires_project: true`。应用包名须以小写英文字母开头，其余字符可为小写英文字母、数字或连字符，最长 64 字符，避开系统保留名称。应用版本以本地登记为准，发布页只读；入口 HTML 的 `application-version` 在打包时规范化为登记版本。Hub 版本、续发和覆盖规则沿用其它资产的公共实现。
+- 打包在独立快照完成，生成 `runtime.type=app` 的 `plugin.yaml`。根目录下旧的 HTML 入口在快照内提供 `index.html`，若与已有入口冲突则提示报错；入口声明的 `application-version` 同步为登记版本。工作目录中的 `data/`、Git 元数据、真实环境变量文件、已知凭据、日志文件和市场生成的启停脚本会从待上传制品排除。发布确认页展示包内文件及排除项。
 - 提交使用预览对应的快照和 SHA-256，上传沿用 `POST /api/v1/plugins`。App 的完整 multipart 请求体校验 512 MiB 上限，包使用 ZIP 存储模式以符合 Hub 压缩比限制。
 
 ## Hub 客户端与下载
@@ -110,7 +110,7 @@ files:
 
 ## 兼容性
 
-- 本地命令行、Python 桌面和 Electron 开发版/打包版启动共用 Swarm 的 Gateway 配置准备逻辑。本地 Gateway 默认读取实例的 `config/config-gateway.yaml`。该文件缺失时使用 Swarm 实例的配置目录与扩展环境设置。初始化生成的 Gateway 默认配置先扫描 `EXTENSION_DIRS` 中的自定义目录，再扫描包内 `jiuwenswarm/extensions`。启动时在 Gateway 实际读取的配置中补齐旧默认值遗漏的包内目录。显式的 Gateway 配置、扩展目录设置及 AgentOS 部署配置沿用各自规则。
+- 本地命令行、Python 桌面和 Electron 开发版/打包版启动共用 Swarm 的 Gateway 配置准备逻辑。本地 Gateway 默认读取实例的 `config/config-gateway.yaml`。该文件缺失时使用 Swarm 实例的配置目录与扩展环境设置。初始化生成的 Gateway 默认配置先扫描 `EXTENSION_DIRS` 中的自定义目录，再扫描包内 `jiuwenswarm/extensions`。共享配置中的旧默认值 `${EXTENSION_DIRS:-}`、`${EXTENSION_DIRS:-jiuwenswarm/extensions}` 迁移为 `${EXTENSION_DIRS:-};jiuwenswarm/extensions`。Gateway 实际读取的 `${EXTENSION_DIRS:-}`、`${EXTENSION_DIRS:-agent_gateway/extensions}` 保留原表达式并追加包内目录；`${EXTENSION_DIRS:-jiuwenswarm/extensions}` 规范化为 `${EXTENSION_DIRS:-};jiuwenswarm/extensions`，避免环境变量为空时重复扫描。显式的 Gateway 配置、扩展目录设置及 AgentOS 部署配置沿用各自规则。
 - 本地应用 `app_market.publish/list/start/stop/delete/edit_session` 入口保持不变；个人版空所有者重复 `start` 复用同一运行实例（避免重复静态服务），同一应用按所有者各保留一份运行实例；`publish_app` 重新登记本地应用时保留来源、摘要、项目绑定字段，以及置顶状态与原始注册时间 `created_at`，Hub 来源登记不继承旧副本的项目和编辑会话绑定。打包到 Hub 的 `plugin.yaml` 不包含本地项目或编辑会话信息。
 - 个人版允许空身份启动已有所有者的本地应用，清单中已记录的所有者在启动成功或失败时均保留。企业版和 Hub 应用继续按原所有者校验。
 - 既有插件/MCP/Agent 资产的 Hub 客户端、下载器与安装器调用默认参数不变。

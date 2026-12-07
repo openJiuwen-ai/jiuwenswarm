@@ -1,3 +1,4 @@
+import { providerDiscoveryPlugin } from '../../../../extensions/video_duplex/tests/frontend/testSupport.mjs';
 import './fixtures/browserGlobals.mjs';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
@@ -15,8 +16,7 @@ const outfile = resolve('node_modules/.cache/task-duplex-lifecycle/runtime.mjs')
 await build({
   stdin: {
     contents: `export { TaskFullDuplexAction } from ${JSON.stringify(`${pluginRoot}/TaskFullDuplexAction.tsx`)};
-      export { TaskFullDuplexRuntime, flushConversationHistory } from ${JSON.stringify(`${pluginRoot}/TaskFullDuplexRuntime.tsx`)};
-      export { JoyAIProvider } from ${JSON.stringify(`${pluginRoot}/VideoLivePanel/joyaiProvider.ts`)};
+      export { TaskFullDuplexRuntime, retryConversationHistory } from ${JSON.stringify(`${pluginRoot}/TaskFullDuplexRuntime.tsx`)};
       export { reportedRuntimeState } from ${JSON.stringify(`${pluginRoot}/VideoLivePanel/runtimeState.ts`)};
       export { ApplicationConversationRuntimes } from './src/applicationPlugins/ApplicationConversationRuntimes.tsx';
       export { useSessionAssetsStore } from './src/features/sessionAssets/sessionAssets.ts';
@@ -40,6 +40,7 @@ await build({
   loader: { '.css': 'empty' },
   define: { 'import.meta.env': '{}', 'import.meta.env.DEV': 'false' },
   plugins: [
+    providerDiscoveryPlugin(),
     {
       name: 'task-runtime-ports',
       setup(builder) {
@@ -98,14 +99,14 @@ await build({
 });
 const {
   TaskFullDuplexRuntime,
-  flushConversationHistory,
+  retryConversationHistory,
   toastStore,
   ApplicationConversationRuntimes,
   useSessionAssetsStore,
   TaskFullDuplexAction,
   startTaskFullDuplex,
+  ensureTaskFullDuplexConversation,
   stopTaskFullDuplex,
-  JoyAIProvider,
   reportedRuntimeState,
   toggleTaskDuplexMicrophone,
   toggleTaskDuplexSpeaker,
@@ -462,7 +463,7 @@ test('starting full-duplex in another conversation replaces the previous media r
   assert.equal(harness.messages.at(-1)[0], 'conversation-b');
 });
 
-test('restart waits for saved conversation history and cancellation prevents a delayed start', async () => {
+test('restart does not wait for saving and a late confirmation cannot restart stopped media', async () => {
   await start();
   const request = harness.request.bind(harness);
   let finishWrite;
@@ -473,10 +474,10 @@ test('restart waits for saved conversation history and cancellation prevents a d
   assert.equal(typeof finishWrite, 'function');
   let restarting;
   await act(async () => { restarting = startTaskFullDuplex('conversation-a'); });
-  assert.equal(harness.starts.length, 1, 'history must be saved before the new transport starts');
+  assert.equal(harness.starts.length, 2, 'pending history must not block the new transport');
   await act(async () => stopTaskFullDuplex());
   await act(async () => { finishWrite({ persisted: true }); await restarting; });
-  assert.equal(harness.starts.length, 1, 'cancelled preparation must not reopen the microphone');
+  assert.equal(harness.starts.length, 2, 'late history confirmation must not reopen the microphone');
 });
 
 test('unregistered plugin sessions cannot inject results into the visible task', async () => {
@@ -486,7 +487,7 @@ test('unregistered plugin sessions cannot inject results into the visible task',
   assert.deepEqual(harness.tasks.sessions, {});
 });
 
-test('failed history writes block restart and retry the original events in order with stable IDs', async () => {
+test('failed history writes do not block restart and retry original events with stable IDs', async () => {
   await start();
   const request = harness.request.bind(harness);
   const writes = [];
@@ -499,18 +500,43 @@ test('failed history writes block restart and retry the original events in order
   };
   await act(async () => harness.panelProps.onConversationItem('user', 'Remember Cedar'));
   await act(async () => harness.panelProps.onConversationItem('assistant', 'I will remember it'));
-  await assert.rejects(flushConversationHistory('conversation-a'), /History storage unavailable/);
+  await act(async () => retryConversationHistory('conversation-a'));
   await start('conversation-a');
-  assert.equal(harness.starts.length, 1, 'do not start with incomplete history');
+  assert.equal(harness.starts.length, 2, 'history failures must not stop media startup');
   assert.ok(toastStore.getSnapshot().some(notice => notice.content.includes('History storage unavailable')), 'surface the saving failure');
   fail = false;
   await start('conversation-a');
-  assert.equal(harness.starts.length, 2);
+  assert.equal(harness.starts.length, 3);
   const firstId = writes[0].event_id;
   assert.ok(firstId);
   assert.ok(writes.slice(0, -1).every(event => event.event_id === firstId));
   assert.notEqual(writes.at(-1).event_id, firstId);
   assert.equal(writes.at(-1).content, 'I will remember it');
+});
+
+test('accepted events continue in order while disk confirmations are pending', async () => {
+  await start();
+  const request = harness.request.bind(harness);
+  const writes = [], confirmations = [];
+  harness.request = (method, params, options) => {
+    if (method !== 'video.conversation.append') return request(method, params);
+    assert.equal(options.timeoutMs, 0);
+    writes.push({ ...params });
+    if (params.wait_for_persistence) return new Promise(resolve => confirmations.push(resolve));
+    return Promise.resolve({ accepted: true, persisted: false });
+  };
+  await act(async () => harness.panelProps.onConversationItem('user', 'Remember Cedar'));
+  await act(async () => harness.panelProps.onConversationItem('assistant', 'Cedar is remembered'));
+  const accepted = writes.filter(event => !event.wait_for_persistence);
+  assert.deepEqual(accepted.map(event => event.kind), ['user', 'assistant']);
+  assert.equal(confirmations.length, 2);
+  await act(async () => retryConversationHistory('conversation-a'));
+  assert.equal(writes.length, 4, 'do not resend already accepted events');
+  await start('conversation-a');
+  assert.equal(harness.starts.length, 2);
+  await act(async () => confirmations.forEach(resolve => resolve({ persisted: true })));
+  await act(async () => retryConversationHistory('conversation-a'));
+  assert.equal(writes.length, 4, 'forget events only after their saving confirmation');
 });
 
 test('a late job acknowledgement after stop is still tracked and recovered', async () => {
@@ -521,70 +547,6 @@ test('a late job acknowledgement after stop is still tracked and recovered', asy
   assert.equal(harness.messages[0][0], 'conversation-a');
   assert.match(harness.messages[0][2], /服务不可用/);
   assert.equal(harness.mediaResults.length, 0);
-});
-
-function joyaiCallbacks(overrides = {}) {
-  return {
-    getLatestFrameDataUrl: () => 'data:image/jpeg;base64,frame',
-    getFrameCount: () => 1,
-    getSearchSessionId: () => 'task-duplex:conversation-a',
-    hasPendingTranscriptions: () => false,
-    beginTranscription() {},
-    finishTranscription() {},
-    appendChat() {},
-    commitAssistantAnswer() {},
-    rememberSearchJob() {},
-    updateSearchJob() {},
-    setAwaitingVoiceTranscript() {},
-    setError() {},
-    setToolStatus() {},
-    setRecording() {},
-    setStatus() {},
-    setStarting() {},
-    report() {},
-    ...overrides,
-  };
-}
-
-test('JoyAI in-flight work is registered after media stop, but its stale answer is not shown or spoken', async () => {
-  let resolveFrame;
-  harness.request = () =>
-    new Promise((resolve) => {
-      resolveFrame = resolve;
-    });
-  const remembered = [];
-  const answers = [];
-  const provider = new JoyAIProvider(
-    joyaiCallbacks({
-      rememberSearchJob: (...args) => remembered.push(args),
-      commitAssistantAnswer: (text) => answers.push(text),
-    }),
-  );
-  provider.sessionId = 'media-a';
-  const frame = provider.requestFrame('生成代码', '生成代码');
-  await Promise.resolve();
-  provider.stop();
-  resolveFrame({ response: '旧回答', search_job: { id: 'late-job', search_session_id: 'task-duplex:conversation-a' } });
-  assert.equal(await frame, null);
-  assert.equal(remembered[0][0].id, 'late-job');
-  assert.equal(remembered[0][1], false);
-  assert.deepEqual(answers, []);
-});
-
-test('JoyAI receipt playback does not duplicate the conversation-owned full result', async () => {
-  const displayed = [];
-  const spoken = [];
-  const provider = new JoyAIProvider(joyaiCallbacks({ commitAssistantAnswer: (text) => displayed.push(text) }));
-  provider.sessionId = 'media-a';
-  provider.speakText = (text) => spoken.push(text);
-  const payload = job('task-duplex:conversation-a', { status: 'completed', display_result: '完整代码内容' });
-  const brief = { status: 'completed', summary: '代码已经生成', result_kind: 'code', displayed_in_ui: true };
-  assert.equal(provider.handleCompletedSearch(payload, brief), true);
-  await provider.searchDeliveryQueue;
-  assert.deepEqual(displayed, ['代码已经生成']);
-  assert.deepEqual(spoken, ['代码已经生成']);
-  assert.equal(provider.pendingToolContext[0].result, '完整代码内容');
-  provider.stop();
 });
 
 test('files arriving after media stops or conversation switches populate original artifacts and survive native history restore', async () => {
@@ -1036,4 +998,55 @@ test('failed tool diagnostics override generic raw output in the tool card', asy
   assert.equal(result.result, detail);
   const saved = harness.requests.find(r => r.method === 'video.conversation.append' && r.params.kind === 'tool_result');
   assert.equal(saved.params.tool_result.rendered_result, detail);
+});
+
+
+test('new duplex connects without a conversation and binds the first useful input once', async () => {
+  await act(async () => root.render(null));
+  let release;
+  const titles = [];
+  const ensureSession = (title) => {
+    titles.push(title);
+    return new Promise(resolve => { release = resolve; });
+  };
+  await act(async () => root.render(createElement('div', null,
+    createElement(TaskFullDuplexRuntime, { ...props, sessionId: 'new' }),
+    createElement(TaskFullDuplexAction, {
+      eligible: true, sessionId: 'new', ensureSession,
+      labels: { start: 'start', stop: 'stop', starting: 'starting' }, fallback: null,
+    }),
+  )));
+  await act(async () => document.querySelector('[data-testid="chat-panel-input-full-duplex"]').click());
+  assert.equal(harness.starts.length, 1);
+  assert.equal(harness.starts[0], undefined);
+  assert.deepEqual(titles, []);
+  await act(async () => harness.panelProps.onConversationItem('assistant', 'Welcome'));
+  assert.equal(harness.messages.length, 0);
+  assert.equal(await ensureTaskFullDuplexConversation('  ...  '), null);
+  const first = harness.panelProps.prepareConversation('帮我查杭州天气');
+  const second = harness.panelProps.prepareConversation('再查明天');
+  const answer = harness.panelProps.onConversationItem('assistant', '我来查询');
+  assert.deepEqual(titles, ['帮我查杭州天气']);
+  await act(async () => {
+    release('created-voice');
+    assert.equal(await first, 'task-duplex:created-voice');
+    assert.equal(await second, 'task-duplex:created-voice');
+    await answer;
+    await harness.panelProps.onConversationItem('user', '帮我查杭州天气');
+  });
+  assert.ok(harness.messages.every(([sid]) => sid === 'created-voice'));
+  assert.equal(await harness.panelProps.prepareConversation('继续查询'), 'task-duplex:created-voice');
+  assert.equal(titles.length, 1);
+  assert.equal(harness.starts.length, 1, 'binding must not restart media');
+});
+
+test('stopping while the first conversation is being created cannot rebind a stopped run', async () => {
+  let release;
+  await act(async () => startTaskFullDuplex('new', () => new Promise(resolve => { release = resolve; })));
+  const preparing = harness.panelProps.prepareConversation('查询天气');
+  await act(async () => stopTaskFullDuplex());
+  release('late-conversation');
+  assert.equal(await preparing, undefined);
+  assert.equal(await ensureTaskFullDuplexConversation(), null);
+  assert.equal(harness.starts.length, 1);
 });

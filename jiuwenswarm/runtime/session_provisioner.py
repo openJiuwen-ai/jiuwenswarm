@@ -161,6 +161,7 @@ class SessionCreateInput:
     user_id: str = ""
     model_name: str = ""
     model_selection: dict[str, Any] | None = None
+    model_mode: str | None = None
     moa_enabled: bool | None = None
     cron_id: str = ""
     client_app: str = ""
@@ -171,6 +172,8 @@ class SessionCreateInput:
     npc_session: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.role_instructions, str):
+            raise SessionProvisionError("role_instructions must be text", code="BAD_REQUEST")
         if self.client_app:
             # A client app creates its conversations with its id as ``client_app``.
             from jiuwenswarm.server.client_attachments.registry import client_apps
@@ -184,9 +187,17 @@ class SessionCreateInput:
         _require_bool("team_hint", self.team_hint)
         _require_bool("npc_session", self.npc_session)
         _require_optional_bool("moa_enabled", self.moa_enabled)
+        from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+        selection_type = None
         if self.model_selection is not None:
             from agent_gateway.common.model_selection import ModelSelection
-            ModelSelection.model_validate(self.model_selection)
+
+            selection_type = ModelSelection.model_validate(self.model_selection).type
+        try:
+            validate_model_mode(self.model_mode, selection_type)
+        except ValueError as exc:
+            raise SessionProvisionError(str(exc), code="BAD_REQUEST") from exc
         _require_optional_bool("work_mode_explicit", self.work_mode_explicit)
 
 
@@ -660,7 +671,7 @@ class RuntimeSessionProvisioner:
         try:
             try:
                 execution_profile, role_instructions = normalize_execution_profile(
-                    provision_input.execution_profile, provision_input.role_instructions,
+                    provision_input.execution_profile, provision_input.role_instructions, channel_id=channel_id,
                 )
                 npc_team: dict[str, Any] | None = None
                 if provision_input.role_tools:
@@ -852,6 +863,10 @@ class RuntimeSessionProvisioner:
                     )
                 if any(member["name"] in RESERVED_MEMBER_NAMES | {"leader"} for member in npc_team["members"]):
                     raise SessionProvisionError("NPC Team member name is reserved", code="BAD_REQUEST")
+            if channel_id == "ag-ui":
+                ordinary_work = final_work_mode == "work" and canonical_mode in {"agent", "agent.work.normal"}
+                if not ordinary_work or is_swarm or provision_input.cron_id:
+                    raise SessionProvisionError("AG-UI requires an ordinary Work session", code="BAD_REQUEST")
             from jiuwenswarm.common.config import get_config
             from agent_gateway.common.model_selection import ModelSelection
             from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, resolve_moa_settings
@@ -937,9 +952,15 @@ class RuntimeSessionProvisioner:
             if metadata_exists and not explicit_tui_session:
                 self._agent_manager.activate_session_prewarm(session_id)
                 stored = get_session_metadata(session_id)
+                stored_instructions = stored.get("role_instructions", "")
+                if channel_id == "ag-ui" and isinstance(stored_instructions, str):
+                    stored_instructions = stored_instructions.strip()
+                    stored = {**stored, "role_instructions": stored_instructions}
                 if _stored_profile_conflicts(
                     stored, execution_profile, role_instructions, npc_team, npc_session,
                 ):
+                    if channel_id == "ag-ui" and stored_instructions != role_instructions:
+                        raise SessionProvisionError("create_token has different role instructions", code="CONFLICT")
                     raise SessionProvisionError("create_token conflicts with the session execution profile")
                 result = SessionCreateResult(
                     channel_id=channel_id,
@@ -1014,6 +1035,10 @@ class RuntimeSessionProvisioner:
                         persist_session=persist_session,
                         work_mode=final_work_mode,
                         model=str(provision_input.model_name or "").strip(),
+                        model_mode=provision_input.model_mode,
+                        model_selection=(
+                            selection.model_dump() if provision_input.model_mode is not None else None
+                        ),
                         moa_enabled=moa_enabled,
                         cron_id=str(provision_input.cron_id or "").strip(),
                         channel_metadata=channel_metadata,
@@ -1060,10 +1085,14 @@ class RuntimeSessionProvisioner:
                 if not explicit_tui_session:
                     self._agent_manager.activate_session_prewarm(session_id)
 
-            if provision_input.model_selection is not None:
+            mode_written_at_create = session_created and provision_input.model_mode is not None
+            if provision_input.model_selection is not None and not mode_written_at_create:
                 from jiuwenswarm.server.runtime.session.model_selection_store import set_session_model_selection
 
-                set_session_model_selection(session_id, selection)
+                if provision_input.model_mode is None:
+                    set_session_model_selection(session_id, selection)
+                else:
+                    set_session_model_selection(session_id, selection, model_mode=provision_input.model_mode)
             switch_context, dispatch_signals = await self._prepare_create_owner(
                 channel_id=channel_id,
                 session_id=session_id,

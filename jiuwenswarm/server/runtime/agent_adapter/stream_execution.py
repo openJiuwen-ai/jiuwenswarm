@@ -75,6 +75,97 @@ class StreamExecutionPorts:
     await_history_receipt: Callable
     reload_workspace_quota_policies_if_enabled: Callable
     workspace_quota_exceeded_payload: Callable
+    goal_stream_terminal_state: Callable
+    goal_stream_identity: Callable
+    goal_stream_session_adapter: Callable
+    current_goal_stream_terminal_snapshot: Callable
+    goal_stream_terminal_identity_matches: Callable
+    web_goal_stream_terminal_chunks: Callable
+
+
+class _GoalStreamSettlement:
+    """Track one physical Goal stream until its logical Goal truly settles."""
+
+    def __init__(
+        self,
+        *,
+        request: AgentRequest,
+        session_id: str,
+        adapter: Any,
+        ports: StreamExecutionPorts,
+    ) -> None:
+        self.request = request
+        self.session_id = session_id
+        self.adapter = adapter
+        self.ports = ports
+        self.terminal_observed: bool | None = None
+        self.goal_id: str | None = None
+        self.goal_revision: int | None = None
+        self.terminal_goal: dict[str, Any] | None = None
+        # Keep the concrete child alive through façade settlement. The root
+        # adapter can evict an idle child immediately after its generator ends.
+        self.state_adapter: Any | None = None
+        self.emitted = False
+
+    def observe(self, payload: dict[str, Any]) -> None:
+        event_type = payload.get("event_type")
+        if not isinstance(event_type, str):
+            return
+        event_goal_id, event_goal_revision = self.ports.goal_stream_identity(payload)
+        if event_goal_id:
+            self.goal_id = event_goal_id
+            self.goal_revision = event_goal_revision
+        terminal_state = self.ports.goal_stream_terminal_state(event_type, payload)
+        if terminal_state is None:
+            return
+        # A later lifecycle declaration supersedes an earlier one on the same
+        # physical stream. The live record is checked again before emission.
+        self.terminal_observed = terminal_state
+        if terminal_state is True:
+            goal_payload = payload.get("goal")
+            self.terminal_goal = (
+                dict(goal_payload) if isinstance(goal_payload, dict) else None
+            )
+        current_adapter = self.ports.goal_stream_session_adapter(
+            self.adapter,
+            self.session_id,
+        )
+        if current_adapter is not None:
+            self.state_adapter = current_adapter
+
+    def terminal_chunks(self) -> tuple[AgentResponseChunk, ...]:
+        if self.emitted or self.terminal_observed is not True:
+            return ()
+        current_adapter = self.ports.goal_stream_session_adapter(
+            self.adapter,
+            self.session_id,
+        )
+        snapshot_adapter = current_adapter or self.state_adapter
+        if snapshot_adapter is None:
+            return ()
+        terminal_state, current_goal_id, current_goal_revision = (
+            self.ports.current_goal_stream_terminal_snapshot(
+                snapshot_adapter,
+                self.session_id,
+            )
+        )
+        identity_matches = self.ports.goal_stream_terminal_identity_matches(
+            self.goal_id,
+            self.goal_revision,
+            current_goal_id,
+            current_goal_revision,
+        )
+        chunks = self.ports.web_goal_stream_terminal_chunks(
+            self.request,
+            self.session_id,
+            True if terminal_state is True and identity_matches else None,
+            goal=None if current_goal_id is None else self.terminal_goal,
+            goal_id=self.goal_id,
+            goal_revision=self.goal_revision,
+        )
+        if chunks:
+            self.emitted = True
+        return chunks
 
 
 class StreamExecutionService:
@@ -229,8 +320,14 @@ class StreamExecutionService:
             validator(request)
 
         session_id = facade._session_manager.get_session_id(request.session_id)
+        goal_stream_settlement = _GoalStreamSettlement(
+            request=request,
+            session_id=session_id,
+            adapter=adapter,
+            ports=ports,
+        )
         if isinstance(request.params, dict):
-            ports.restore_chat_send_equipment_params(session_id, request.params)
+            await ports.restore_chat_send_equipment_params(session_id, request.params)
         query = request.params.get("query", "")
 
         mode = (
@@ -244,6 +341,7 @@ class StreamExecutionService:
         is_team_mode = team_flag or is_team_runtime_mode(mode)
         from jiuwenswarm.server.runtime.agent_adapter.request_completion import RequestCompletion
         completion = RequestCompletion(request, session_id, is_team_mode=is_team_mode, ports=ports)
+        _a2ui_turn = None
         try:
             # proactive_recommendation 是系统触发的推荐指令（不是用户说的话），不写 user
             # history——否则刷新页面会显示"[主动推荐指令] xxx"这种用户没说过的消息。
@@ -259,24 +357,31 @@ class StreamExecutionService:
                     None,
                 )
             await ports.reload_workspace_quota_policies_if_enabled()
-            if (
+            application = request.channel_id == "ag-ui"
+            record_user_history = (
                 request.req_method != ReqMethod.COMMAND_GOAL
                 and ports.should_record_user_history(params_for_history)
-            ):
+            )
+
+            async def persist_user_history():
+                await ports.run_history_io(
+                    ports.append_history_record,
+                    session_id=session_id,
+                    request_id=request.request_id,
+                    channel_id=request.channel_id,
+                    role="user",
+                    content=ports.history_user_content(params_for_history, query),
+                    timestamp=time.time(),
+                    extra=ports.history_user_extra(params_for_history),
+                    channel_metadata=history_channel_metadata,
+                    mode=params_for_history.get("mode", "unknown"),
+                )
+
+            if record_user_history:
                 try:
                     await ports.check_user_input_guard(adapter, request, query)
-                    await ports.run_history_io(
-                        ports.append_history_record,
-                        session_id=session_id,
-                        request_id=request.request_id,
-                        channel_id=request.channel_id,
-                        role="user",
-                        content=ports.history_user_content(params_for_history, query),
-                        timestamp=time.time(),
-                        extra=ports.history_user_extra(params_for_history),
-                        channel_metadata=history_channel_metadata,
-                        mode=params_for_history.get("mode", "unknown"),
-                    )
+                    if not application:
+                        await persist_user_history()
                 except Exception as exc:
                     from jiuwenswarm.enterprise.capabilities.workspace.quota import WorkspaceQuotaExceeded
 
@@ -301,6 +406,13 @@ class StreamExecutionService:
             rid = request.request_id
             cid = request.channel_id
 
+            # 仅企业版挂当前 Agent 快照；个人版与缺方法的 facade mock 都不改 yaml 读源。
+            from jiuwenswarm.server.runtime.a2ui.integration import (
+                begin_enterprise_a2ui,
+                refresh_enterprise_a2ui,
+            )
+
+            _a2ui_turn = begin_enterprise_a2ui(adapter)
             try:
                 inputs, memory_mode, user_turn = await facade._build_inputs_async(request)
             except ports.team_plan_approval_payload_error as exc:
@@ -351,6 +463,8 @@ class StreamExecutionService:
                 ports.compute_chat_send_mcp_needed(params),
                 **reconcile_kwargs,
             )
+            # reconcile 可能换了当前 Agent 的企业快照；就地更新同一份。
+            refresh_enterprise_a2ui(adapter)
             # Team 的交互回答走普通流式路径，不经过 deliver_control_input。
             # 与单 Agent 使用同一落盘格式，按原问题的 params.request_id 配对。
             await ports.persist_ask_user_answer_history(request, session_id, params)
@@ -395,6 +509,15 @@ class StreamExecutionService:
             )
             async with aclosing(pipeline.run()) as stream:
                 async for chunk in stream:
+                    payload = chunk.payload or {}
+                    if isinstance(payload, dict):
+                        goal_stream_settlement.observe(payload)
+                    accepted = payload.get("event_type") == "execution.status" and payload.get("state") == "accepted"
+                    if application and record_user_history and accepted:
+                        await persist_user_history()
+                    if chunk.is_complete:
+                        for terminal_chunk in goal_stream_settlement.terminal_chunks():
+                            yield terminal_chunk
                     yield chunk
         except (asyncio.CancelledError, GeneratorExit):
             completion.complete("cancelled")
@@ -411,4 +534,7 @@ class StreamExecutionService:
             completion.complete("error")
             raise
         finally:
+            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+
+            end_enterprise_a2ui(_a2ui_turn)
             completion.complete()

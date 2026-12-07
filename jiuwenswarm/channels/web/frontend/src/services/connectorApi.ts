@@ -78,7 +78,14 @@ function fromRawSummary(raw: RawConnectorSummary): ConnectorSummary {
     connectionState: raw.connection_state,
     hasBundledSkills: raw.has_bundled_skills,
     icon: raw.icon,
-    source: source === 'builtin' ? 'built_in' : source === 'local' ? 'customize' : 'hub',
+    source:
+      source === 'builtin'
+        ? 'built_in'
+        : source === 'local'
+          ? 'customize'
+          : source === 'preset'
+            ? 'preset'
+            : 'hub',
     sourceId: typeof raw.source_id === 'string' && raw.source_id.trim() ? raw.source_id.trim() : undefined,
     installed: raw.installed ?? source !== 'hub',
     version: (() => {
@@ -150,6 +157,9 @@ interface RawConnectorDetail extends RawConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeout_s?: number;
+  dynamic_token_url?: string;
+  ssl_verify?: boolean;
+  server_tls_verify?: boolean | null;
 }
 
 function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
@@ -168,6 +178,9 @@ function fromRawDetail(raw: RawConnectorDetail): ConnectorDetail {
     url: raw.url,
     headers: raw.headers,
     timeoutS: raw.timeout_s,
+    dynamicTokenUrl: raw.dynamic_token_url,
+    sslVerify: raw.ssl_verify,
+    serverTlsVerify: raw.server_tls_verify ?? undefined,
   };
 }
 
@@ -180,6 +193,7 @@ interface RawConnectResponse {
   code?: string;
   runtime?: string;
   install_cmd?: string;
+  status?: string;
   installed_skills?: string[];
   server_id_scope?: string;
   credentials_required?: boolean;
@@ -212,6 +226,7 @@ function fromRawConnect(raw: RawConnectResponse): ConnectorConnectResponse {
     code: raw.code,
     runtime: raw.runtime,
     installCmd: raw.install_cmd,
+    status: raw.status,
     installedSkills: raw.installed_skills,
     serverIdScope: raw.server_id_scope,
     credentialsRequired: raw.credentials_required,
@@ -349,20 +364,31 @@ export const connectorApi = {
     env?: Record<string, string>;
     url?: string;
     headers?: Record<string, string>;
-    timeoutS?: number;
+    /** When set (incl. null), backend updates/clears timeout_s. Omit on standalone. */
+    timeoutS?: number | null;
+    /** When set (incl. null/""), backend updates/clears dynamic_token_url. Omit on standalone. */
+    dynamicTokenUrl?: string | null;
+    /** When set (incl. null), backend updates/clears ssl_verify. Omit on standalone. */
+    sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => {
+    const body: Record<string, unknown> = {
+      name: params.name,
+      transport: params.transport,
+      command: params.command,
+      args: params.args,
+      env: params.env,
+      url: params.url,
+      headers: params.headers,
+    };
+    // Only enterprise forms should send these keys; omitting preserves standalone behavior.
+    if ('timeoutS' in params) body.timeout_s = params.timeoutS;
+    if ('dynamicTokenUrl' in params) body.dynamic_token_url = params.dynamicTokenUrl;
+    if ('sslVerify' in params) body.ssl_verify = params.sslVerify;
+    if ('serverTlsVerify' in params) body.server_tls_verify = params.serverTlsVerify;
     const payload = await webRequest<RawConnectResponse>(
       'mcp.register_custom',
-      {
-        name: params.name,
-        transport: params.transport,
-        command: params.command,
-        args: params.args,
-        env: params.env,
-        url: params.url,
-        headers: params.headers,
-        timeout_s: params.timeoutS,
-      },
+      body,
       { timeoutMs: REGISTER_CUSTOM_TIMEOUT_MS },
     );
     return fromRawConnect(payload);

@@ -176,6 +176,9 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
         merge_memory_config_into_config,
     )
     from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
+    from jiuwenswarm.enterprise.config.effective.apply_a2ui_config import (
+        apply_enterprise_a2ui_config_to_config,
+    )
     from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
         apply_enterprise_advanced_config_to_config,
     )
@@ -195,8 +198,10 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
     merged = merge_memory_config_into_config(merged)
     merged, _ = apply_enterprise_permissions_to_config(merged, loaded)
     merged, _ = apply_enterprise_react_to_config(merged, loaded)
-    # advanced_config（含 a4p_enabled）→ config.a4p.enabled 等
+    # 高级配置：先代码默认铺底，有启用模板再用 DB 列覆盖（企业不依赖 yaml 四开关）
     merged, _ = apply_enterprise_advanced_config_to_config(merged, loaded)
+    # a2ui 模板 → config.a2ui；无启用模板 fail closed（enabled=false）
+    merged, _ = apply_enterprise_a2ui_config_to_config(merged, loaded)
     if bind_request_credentials:
         apply_dispatched_credentials(loaded)
     # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*

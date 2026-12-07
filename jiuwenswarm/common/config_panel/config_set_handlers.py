@@ -38,6 +38,7 @@ from openjiuwen.core.foundation.llm import ProviderType
 
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
+from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
 from jiuwenswarm.common.config import (
     DEFAULT_SWARMFLOW_ENABLED,
@@ -82,6 +83,7 @@ from jiuwenswarm.common.config import (
     update_swarmflow_enabled_in_config,
     update_symphony_in_config,
     update_task_full_duplex_in_config,
+    update_team_message_delivery_in_config,
     update_team_organization_ui_in_config,
     update_comfyui_workflow_enabled_in_config,
     update_task_asr_in_config,
@@ -419,6 +421,7 @@ CONFIG_YAML_KEYS = frozenset({
     "cua_agent_enabled",
     "trajectory_ui_diagnosis_enabled",
     "task_full_duplex_enabled",
+    "team_message_delivery_enabled",
     "team_organization_ui_enabled",
     "comfyui_workflow_enabled",
     "task_asr_enabled",
@@ -452,6 +455,7 @@ TEAM_DISPATCH_CONFIG_KEYS = frozenset({
     "team_task_verification_enabled",
     "team_member_messaging_enabled",
     "team_member_subtasks_enabled",
+    "team_message_delivery_enabled",
     "team_code_todo_reminder_disabled",
     "team_leader_goal_enabled",
 })
@@ -649,6 +653,8 @@ def flatten_swarmflow_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
 
 
 def flatten_team_dispatch_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
+    from jiuwenswarm.common.team_leader_harness import configured_leader_harness
+
     dispatch_mode = get_nested_config_value(raw, TEAM_DISPATCH_MODE_CONFIG_PATH, DEFAULT_TEAM_DISPATCH_MODE)
     verification = get_nested_config_value(
         raw,
@@ -670,6 +676,9 @@ def flatten_team_dispatch_for_config_panel(raw: dict[str, Any]) -> dict[str, str
         # The depth doubles as the switch (core F_128): on means any depth > 0.
         "team_member_subtasks_enabled": "true" if coerce_subtask_depth(subtask_depth) > 0 else "false",
         "team_code_todo_reminder_disabled": "true" if get_team_code_todo_reminder_disabled(raw) else "false",
+        # Read-only default for the chat page's leader harness selector; the
+        # selection itself is per session and never written back here.
+        "team_leader_harness": configured_leader_harness(raw),
     }
 
 
@@ -1780,6 +1789,8 @@ def apply_config_payload(
                 update_progressive_tool_optimize_in_config(parsed)
             elif param_key == "task_full_duplex_enabled":
                 update_task_full_duplex_in_config(parsed)
+            elif param_key == "team_message_delivery_enabled":
+                update_team_message_delivery_in_config(parsed)
             elif param_key == "team_organization_ui_enabled":
                 update_team_organization_ui_in_config(parsed)
             elif param_key == "comfyui_workflow_enabled":
@@ -1965,6 +1976,7 @@ async def config_get_handler(
     payload["app_version"] = get_runtime_version()
     runtime_platform = (os.getenv("JIUWENSWARM_RUNTIME_PLATFORM") or "").strip().lower() or "default"
     payload["runtime_platform"] = runtime_platform
+    payload["runtime_os"] = get_runtime_os()
     payload["external_cli_agents_supported"] = "false" if runtime_platform == "harmony" else "true"
     payload.update(cua_backend_settings())
     # 合并 config.yaml 中的配置项
@@ -2021,6 +2033,9 @@ async def config_get_handler(
             "true" if trajectory_cfg.get("diagnosis_enabled", False) else "false"
         )
         experimental_cfg = raw.get("experimental") or {}
+        payload["team_message_delivery_enabled"] = (
+            "true" if experimental_cfg.get("team_message_delivery_enabled", False) else "false"
+        )
         payload["team_organization_ui_enabled"] = (
             "true" if experimental_cfg.get("team_organization_ui_enabled", False) else "false"
         )
@@ -2071,6 +2086,7 @@ async def config_get_handler(
         payload.setdefault("memory_forbidden_description", "")
         payload.setdefault("swarmflow_enabled", "true" if DEFAULT_SWARMFLOW_ENABLED else "false")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
+        payload.setdefault("team_leader_harness", "jiuwen")
         payload.setdefault(
             "team_task_verification_enabled",
             "true" if DEFAULT_TEAM_TASK_VERIFICATION_ENABLED else "false",
@@ -2087,6 +2103,7 @@ async def config_get_handler(
         payload.setdefault("trajectory_ui_enabled", "false")
         payload.setdefault("trajectory_ui_diagnosis_enabled", "false")
         payload.setdefault("task_full_duplex_enabled", "false")
+        payload.setdefault("team_message_delivery_enabled", "false")
         payload.setdefault("team_organization_ui_enabled", "false")
         payload.setdefault("comfyui_workflow_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")

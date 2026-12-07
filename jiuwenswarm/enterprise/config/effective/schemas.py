@@ -18,18 +18,28 @@ from e2a.template_slots import (
     normalize_template_ref,
 )
 
-# react / execution_guard 槽位以字符串接线：e2a.template_slots（协议包，固定 commit）
-# 尚未登记这两个槽位，这里在仓内派生默认加载槽位集合，待协议包发版后收敛。
-# 元素为 TemplateRefSlot 枚举与字符串的混合集合，loader 侧统一取 .value 收敛
-# （TemplateRefSlot 是 StrEnum，字符串比较语义一致）。
+# react / execution_guard / advanced_config 槽位以字符串接线：e2a.template_slots
+# （协议包，固定 commit）尚未登记这些槽位，这里在仓内派生默认加载槽位集合，
+# 待协议包发版后收敛。元素为 TemplateRefSlot 枚举与字符串的混合集合，loader
+# 侧统一取 .value 收敛（TemplateRefSlot 是 StrEnum，字符串比较语义一致）。
 REACT_SLOT = "react"
 REACT_ENTITY_TABLE = "react_template"
 EXECUTION_GUARD_SLOT = "execution_guard"
 EXECUTION_GUARD_ENTITY_TABLE = "execution_guard_template"
+ADVANCED_CONFIG_SLOT = "advanced_config"
+ADVANCED_CONFIG_ENTITY_TABLE = "advanced_config_template"
+SOURCE_CONFIG_SLOT = "source_config"
+SOURCE_CONFIG_ENTITY_TABLE = "source_config_template"
+# A2UI 与高级配置一样是仓内字符串槽位：e2a.template_slots 尚未登记。
+A2UI_SLOT = "a2ui"
+A2UI_ENTITY_TABLE = "a2ui_template"
 DEFAULT_AGENT_LOAD_SLOTS = frozenset({
     *DEFAULT_AGENT_LOAD_SLOTS,
     REACT_SLOT,
     EXECUTION_GUARD_SLOT,
+    ADVANCED_CONFIG_SLOT,
+    SOURCE_CONFIG_SLOT,
+    A2UI_SLOT,
 })
 
 
@@ -63,6 +73,7 @@ class EffectiveEnterpriseConfig:
     embedding: list[dict[str, Any]] | None = None
     skill_prebuilt: list[dict[str, Any]] | None = None
     extension_config: list[dict[str, Any]] | None = None
+    source_config: list[dict[str, Any]] | None = None
     mcp: list[dict[str, Any]] | None = None
     permissions: list[dict[str, Any]] | None = None
     # react 运行策略（react_template.data 按键深度合并 config.react：
@@ -71,8 +82,10 @@ class EffectiveEnterpriseConfig:
     # 执行护栏（execution_guard_template.body 整段替换 config.execution_guard）。
     execution_guard: list[dict[str, Any]] | None = None
     a2a_access_policy: list[dict[str, Any]] | None = None
-    # Gateway advanced_config 表行（按 agent_template_id）；含 a4p_enabled 等。
-    advanced_config: dict[str, Any] | None = None
+    # 高级配置模板（advanced_config_template）；列映射至 config 顶层 / a4p / kv_cache。
+    advanced_config: list[dict[str, Any]] | None = None
+    # A2UI 模板（a2ui_template）；经 template_ref.a2ui 引用。无启用模板则 apply fail closed。
+    a2ui: list[dict[str, Any]] | None = None
     # expert_package_template.swarmflow（JSON 列）里的 Swarmflow 企业策略。
     swarmflow: dict[str, Any] | None = None
     # swarmflow 策略加载失败标记：与「策略缺省」区分开。置位时解析侧按
@@ -96,12 +109,14 @@ class EffectiveEnterpriseConfig:
             "embedding": self.embedding,
             "skill_prebuilt": self.skill_prebuilt,
             "extension_config": self.extension_config,
+            "source_config": self.source_config,
             "mcp": self.mcp,
             "permissions": self.permissions,
             "react": self.react,
             "execution_guard": self.execution_guard,
             "a2a_access_policy": self.a2a_access_policy,
             "advanced_config": self.advanced_config,
+            "a2ui": self.a2ui,
             "swarmflow": self.swarmflow,
             "swarmflow_load_failed": self.swarmflow_load_failed,
             "service_id": self.service_id,
@@ -114,6 +129,16 @@ __all__ = (
     "DEFAULT_AGENT_LOAD_SLOTS",
     "EffectiveEnterpriseConfig",
     "MODEL_SLOT_KEYS",
+    "REACT_SLOT",
+    "REACT_ENTITY_TABLE",
+    "EXECUTION_GUARD_SLOT",
+    "EXECUTION_GUARD_ENTITY_TABLE",
+    "ADVANCED_CONFIG_SLOT",
+    "ADVANCED_CONFIG_ENTITY_TABLE",
+    "A2UI_SLOT",
+    "A2UI_ENTITY_TABLE",
+    "SOURCE_CONFIG_SLOT",
+    "SOURCE_CONFIG_ENTITY_TABLE",
     "RoutingContext",
     "SLOT_ENTITY_TABLE",
     "TemplateRefSlot",

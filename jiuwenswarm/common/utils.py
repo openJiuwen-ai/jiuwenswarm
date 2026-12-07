@@ -1126,9 +1126,13 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
 
 def _include_swarm_gateway_extensions(config: Any) -> bool:
     extensions = config.get("extensions") if isinstance(config, dict) else None
-    if not isinstance(extensions, dict) or extensions.get("extension_dirs") != _STOCK_GATEWAY_EXTENSION_DIRS:
+    extension_dirs = extensions.get("extension_dirs") if isinstance(extensions, dict) else None
+    if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+        extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+    elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+        extensions["extension_dirs"] = f"{extension_dirs};jiuwenswarm/extensions"
+    else:
         return False
-    extensions["extension_dirs"] = f"{_STOCK_GATEWAY_EXTENSION_DIRS};jiuwenswarm/extensions"
     return True
 
 
@@ -2107,14 +2111,39 @@ def _is_link_stat(info: os.stat_result) -> bool:
     )
 
 
+class TeamMigrationError(ValueError):
+    """Team migration failure carrying a frontend i18n key.
+
+    The message stays in English for logs, tests and non-Web consumers. The
+    user-facing boundary forwards ``detail_key`` / ``detail_params`` so the Web
+    UI can localize the failure without depending on the internal wording.
+    """
+
+    def __init__(self, detail_key: str, *, path: Path, message: str) -> None:
+        self.detail_key = detail_key
+        self.detail_params = {"path": str(path)}
+        super().__init__(message)
+
+
 def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
     """Allow Team links only while every component stays inside the resolved home."""
     try:
         # SDK metadata paths retain the configured spelling, including home aliases.
         root = teams_home.absolute()
-        relative = path.absolute().relative_to(root)
+        try:
+            relative = path.absolute().relative_to(root)
+        except ValueError:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            ) from None
         if ".." in relative.parts:
-            raise ValueError(f"Team migration path leaves its home: {path}")
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
         resolved_root = root.resolve()
         current = root
         for part in (None, *relative.parts):
@@ -2126,9 +2155,17 @@ def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> 
                 # A missing tail is safe to create; no descendant can exist yet.
                 return True
             if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
-                raise ValueError(f"linked Team migration path is not supported: {current}")
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationLinkedPathUnsupported",
+                    path=current,
+                    message=f"linked Team migration path is not supported: {current}",
+                )
         if not path.resolve().is_relative_to(resolved_root):
-            raise ValueError(f"Team migration path leaves its home: {path}")
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
         return True
     except (OSError, ValueError) as exc:
         if strict:
@@ -2348,7 +2385,11 @@ def _seed_visibility_from_view(
             pass
         else:
             if not isinstance(json.loads(text), dict):
-                raise ValueError(f"visibility declaration is not a JSON object: {metadata_path}")
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationVisibilityNotObject",
+                    path=metadata_path,
+                    message=f"visibility declaration is not a JSON object: {metadata_path}",
+                )
         bootstrap_skill_visibility(
             metadata_path,
             scope=scope,
@@ -3662,5 +3703,13 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
 # a Windows junction that the installer process is not permitted to traverse.
 if not is_windows_installer_restore():
     # Migrate the legacy layout before logging creates any new directories.
-    migrate_profile_data_root_layout()
+    #
+    # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置
+    # JIUWENSWARM_RUNTIME_WORKSPACE_READY=1；子进程不得重复迁移——并发
+    # 重跑会撞上兄弟/父进程自身持有的日志等文件句柄（Windows WinError 32）。
+    # 迁移失败由 migrate_profile_data_root_layout 内部记录 CRITICAL 日志并
+    # 抛出 WorkspaceMigrationError：本次导入失败，入口进程以非零退出终止
+    # （数据零丢失：迁移不成功绝不带病启动）。
+    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
+        migrate_profile_data_root_layout()
     setup_logger()

@@ -176,6 +176,7 @@ test('cancelled restore releases the gate through the real App early-return path
     useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => undefined }) },
     disposeInFlightHistoryHandles: () => {},
     mode: 'agent',
+    isEnterprise: () => false,
   });
 
   await performSessionRestore('session-a', 'agent', { session_id: 'session-a', mode: 'agent' }, undefined, {
@@ -193,3 +194,45 @@ test('cancelled restore releases the gate through the real App early-return path
   assert.equal(pendingReleases.size, 0, 'cancelled restore must consume its gate release');
   assert.deepEqual(received, ['queued before cancel']);
 });
+
+// Exercise the real navigation callback: completed and running sessions both
+// need history reconciliation; only an authoritative snapshot may settle busy.
+for (const scenario of [
+  { name: 'completed enterprise team', enterprise: true, mode: 'team', busy: false, expected: true },
+  { name: 'running enterprise team', enterprise: true, mode: 'team', busy: true, expected: true },
+  { name: 'personal team', enterprise: false, mode: 'team', expected: false },
+  { name: 'enterprise agent', enterprise: true, mode: 'agent', expected: false },
+  { name: 'same enterprise team', enterprise: true, mode: 'team', same: true, expected: false },
+]) {
+  test(`session return reconciliation: ${scenario.name}`, async () => {
+    const history = new Set();
+    const metadata = new Set();
+    const previous = scenario.same ? 'target' : 'fifth';
+    let checks = 0;
+    const restore = restoreHandler({
+      pendingSessionEventReleasesRef: { current: new Map() },
+      releasePendingSessionEvents: () => {},
+      webClient: { suspendSessionEvents: () => () => {} },
+      setChatWelcomeVariant: () => {},
+      sessionIdRef: { current: previous },
+      useSessionStore: { getState: () => ({ getRuntime: () => ({ mode: scenario.mode }) }) },
+      useChatStore: { getState: () => ({ runtimes: {}, getRuntime: () => ({ isProcessing: scenario.busy }) }) },
+      disposeInFlightHistoryHandles: () => {},
+      mode: scenario.mode,
+      isEnterprise: () => scenario.enterprise,
+      isTeamAgentMode: mode => mode === 'team',
+      forcedHistoryRefreshRef: { current: history },
+      metadataDowngradeAllowedRef: { current: metadata },
+      requestWithClientContextRetry: async () => ({}),
+      request: async () => ({}),
+      sessionViewIdRef: { current: 'view' },
+    });
+    // Stop after the switch request, before unrelated rendering dependencies.
+    await restore('target', scenario.mode, { session_id: 'target', mode: scenario.mode }, undefined, {
+      canActivate: () => ++checks === 1,
+    });
+    assert.equal(history.has('target'), scenario.expected);
+    assert.equal(metadata.has('target'), scenario.expected);
+    assert.equal(history.has(previous) && previous !== 'target', false);
+  });
+}

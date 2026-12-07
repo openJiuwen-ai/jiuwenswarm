@@ -100,7 +100,7 @@ async def test_supervisor_attaches_before_waiting_for_worker_ipc(monkeypatch):
     front = _FakeFront("127.0.0.1", 18092)
 
     class Supervisor:
-        def __init__(self, readiness, *, forwarder, host, port):
+        def __init__(self, readiness, *, forwarder, host, port, recorder=None):
             assert readiness is front.readiness
             assert forwarder is front.forwarder
             assert (host, port) == (front.host, front.port)
@@ -221,3 +221,101 @@ def test_configure_openjiuwen_logging_falls_back_when_yaml_config_raises(
 
     assert captured.get("log_file") == "run/jiuwen.log"
     assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
+
+
+def test_configure_openjiuwen_logging_uses_harness_and_keeps_front_log_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enterprise harness overrides YAML. Front log dir and other loggers stay."""
+    from jiuwenswarm.enterprise.capabilities.logging import policy_reload
+
+    monkeypatch.setattr(policy_reload, "_harness_column_present", True)
+    monkeypatch.setattr(policy_reload, "_harness_log_level", "DEBUG")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "logging.yaml").write_text("logging:\n  level: WARNING\n", encoding="utf-8")
+    captured: dict[str, Any] = {}
+
+    def _forbid_yaml(_path: str) -> None:
+        raise AssertionError("logging.yaml must not load when harness column is present")
+
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_logs_dir", lambda: tmp_path / "infra" / "logs")
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log",
+        _forbid_yaml,
+    )
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log_config",
+        captured.update,
+    )
+
+    app_agentserver._configure_openjiuwen_logging()
+
+    assert captured["level"] == "DEBUG"
+    assert Path(captured["log_path"]) == tmp_path / "infra" / "logs" / "core"
+    assert captured["output"] == ["file"]
+
+
+def test_configure_openjiuwen_logging_keeps_yaml_when_harness_column_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty harness column does not replace Front's logging.yaml."""
+    from jiuwenswarm.enterprise.capabilities.logging import policy_reload
+
+    monkeypatch.setattr(policy_reload, "_harness_column_present", True)
+    monkeypatch.setattr(policy_reload, "_harness_log_level", None)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    logging_yaml = config_dir / "logging.yaml"
+    logging_yaml.write_text("logging:\n  level: WARNING\n", encoding="utf-8")
+    called: dict[str, str] = {}
+
+    def _forbid_fallback(_config: dict[str, Any]) -> None:
+        raise AssertionError("empty harness must keep logging.yaml")
+
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log",
+        lambda path: called.__setitem__("path", path),
+    )
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log_config",
+        _forbid_fallback,
+    )
+
+    app_agentserver._configure_openjiuwen_logging()
+
+    assert called["path"] == str(logging_yaml)
+
+
+def test_configure_openjiuwen_logging_ignores_harness_memory_without_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No harness column keeps the standalone YAML path, even if a level was remembered."""
+    from jiuwenswarm.enterprise.capabilities.logging import policy_reload
+
+    monkeypatch.setattr(policy_reload, "_harness_column_present", False)
+    monkeypatch.setattr(policy_reload, "_harness_log_level", "DEBUG")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    logging_yaml = config_dir / "logging.yaml"
+    logging_yaml.write_text("logging:\n  level: WARNING\n", encoding="utf-8")
+    called: dict[str, str] = {}
+
+    def _forbid_fallback(_config: dict[str, Any]) -> None:
+        raise AssertionError("fallback must not run")
+
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_config_dir", lambda: config_dir)
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log",
+        lambda path: called.__setitem__("path", path),
+    )
+    monkeypatch.setattr(
+        "openjiuwen.core.common.logging.log_config.configure_log_config",
+        _forbid_fallback,
+    )
+
+    app_agentserver._configure_openjiuwen_logging()
+
+    assert called["path"] == str(logging_yaml)
