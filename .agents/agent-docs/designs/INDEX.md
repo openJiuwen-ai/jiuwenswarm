@@ -30,6 +30,7 @@ generated: true
 | [jiuwenswarm/common/config_panel](#module-jiuwenswarm-common-config_panel) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
 | [jiuwenswarm/extensions/runtime_management_extension](#module-jiuwenswarm-extensions-runtime_management_extension) |
+| [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
@@ -162,6 +163,12 @@ generated: true
 
 ## jiuwenswarm/channels/web/frontend/src/features/settings
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-2112-vllm-omni-duplex-protocol](proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) | 在 OmniModelProtocol 下接入 vLLM-Omni 双工与工具调用 | in-review | chickeyton | protocol | 2026-12-03 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -211,6 +218,16 @@ generated: true
 | [D-20261204-1016-my-skills-batch-uninstall](active/D-20261204-1016-my-skills-batch-uninstall/design.md) | 我的技能批量卸载设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
 | [D-20261204-1537-skills-list-page](active/D-20261204-1537-skills-list-page/design.md) | 技能列表分页查询设计方案 | in-development | william9200000 | tooling | 2026-12-04 |
 
+<a id="module-jiuwenswarm-extensions-video_duplex"></a>
+
+## jiuwenswarm/extensions/video_duplex
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-2112-vllm-omni-duplex-protocol](proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) | 在 OmniModelProtocol 下接入 vLLM-Omni 双工与工具调用 | in-review | chickeyton | protocol | 2026-12-03 |
+
 <a id="module-jiuwenswarm-gateway-channel_manager-web"></a>
 
 ## jiuwenswarm/gateway/channel_manager/web
@@ -254,6 +271,12 @@ generated: true
 <a id="module-jiuwenswarm-runtime"></a>
 
 ## jiuwenswarm/runtime
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261202-2112-vllm-omni-duplex-protocol](proposals/D-20261202-2112-vllm-omni-duplex-protocol/design.md) | 在 OmniModelProtocol 下接入 vLLM-Omni 双工与工具调用 | in-review | chickeyton | protocol | 2026-12-03 |
 
 ### 开发中 (active)
 

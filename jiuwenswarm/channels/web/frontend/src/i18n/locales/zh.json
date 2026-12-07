@@ -806,6 +806,7 @@
       "inactivePlaceholder": "先开启 Full-duplex……",
       "send": "发送问题"
     },
+    "realtimeProviderUnavailable": "所选实时模型提供商不可用。",
     "qwenOnly": "当前仅支持 Qwen 全双工，请前往设置配置 Qwen Omni Realtime。"
   },
   "settingsPanel": {
@@ -1378,6 +1379,10 @@
       "qwenVoiceLabel": "Qwen 音色",
       "doubaoProvider": "豆包 Seed-Realtime",
       "doubaoKeyLabel": "豆包语音 API Key",
+      "vllmRequiredFields": "填写双工 WebSocket 地址和部署模型，API 密钥为可选项。",
+      "vllmApiKey": "API 密钥（可选）",
+      "vllmEndpoint": "WebSocket 地址",
+      "vllmModel": "部署模型",
       "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
       "replyLanguageLabel": "回复语言",
       "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",

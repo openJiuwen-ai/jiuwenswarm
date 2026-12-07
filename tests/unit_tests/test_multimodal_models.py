@@ -14,6 +14,38 @@ def empty_state():
     return migrate_catalogue({}, {})
 
 
+@pytest.mark.parametrize("endpoint", ["ws://localhost:18809/v1/duplex", "wss://example.invalid/v1/realtime?duplex=1"])
+def test_vllm_realtime_catalogue_allows_explicitly_unauthenticated_deployments(endpoint):
+    model = {
+        "model_id": f"mm_{uuid4()}", "display_name": "Managed duplex",
+        "purpose": "realtime", "capabilities": ["realtime", "realtime_vision"],
+        "connection": {"provider": "vllm_omni_ws", "protocol": "realtime",
+                       "api_base": endpoint, "api_key": "", "model_name": "served-model", "voice": ""},
+    }
+    updated, result = transition(empty_state(), "models.upsert", {"mode": "create", "model": model})
+    assert updated["models"][0]["connection"] == model["connection"]
+    assert result["changed_tools"] == []
+    validate_catalogue(updated)
+
+
+def test_vllm_realtime_import_preserves_saved_optional_credentials(tmp_path, monkeypatch):
+    from jiuwenswarm.common.multimodal_store import MultimodalStore
+
+    for key in ("QWEN_OMNI_API_KEY", "DOUBAO_REALTIME_API_KEY", "VIDEO_REALTIME_MODEL_ID", "VLLM_OMNI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "vllm_omni_ws")
+    monkeypatch.setenv("VLLM_OMNI_REALTIME_URL", "ws://localhost:18809/v1/duplex")
+    monkeypatch.setenv("VLLM_OMNI_MODEL_NAME", "served-model")
+    state = empty_state()
+    updates = MultimodalStore._import_realtime_models(tmp_path / "config.yaml", state)
+    assert len(state["models"]) == 1
+    model = state["models"][0]
+    assert model["connection"]["provider"] == "vllm_omni_ws"
+    assert model["connection"]["api_key"] == ""
+    assert updates["VIDEO_REALTIME_MODEL_ID"] == model["model_id"]
+    assert MultimodalStore._import_realtime_models(tmp_path / "config.yaml", state) == {}
+
+
 @pytest.mark.parametrize("caps", [[], ["realtime"], ["realtime", "realtime_vision"]])
 def test_realtime_model_uses_catalogue_without_binding_http_tools(caps):
     model = {
@@ -51,6 +83,8 @@ def test_realtime_model_rejects_incompatible_connections(provider, endpoint):
 def test_saved_realtime_connection_is_imported_once(tmp_path, monkeypatch):
     from jiuwenswarm.common.multimodal_store import MultimodalStore
 
+    monkeypatch.delenv("VLLM_OMNI_REALTIME_URL", raising=False)
+    monkeypatch.delenv("VLLM_OMNI_MODEL_NAME", raising=False)
     monkeypatch.setenv("QWEN_OMNI_API_KEY", "saved-key")
     monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "saved-model")
     monkeypatch.setenv("VIDEO_REALTIME_PROVIDER", "qwen_omni")
