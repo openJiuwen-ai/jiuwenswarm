@@ -1098,34 +1098,9 @@ export class CliPiAppState {
     const isProcessing =
       this.streamingState === StreamingState.Responding ||
       this.streamingState === StreamingState.WaitingForConfirmation;
-    const hasRunningTools = this.toolExecutionOrder.some((id) => {
-      const ex = this.toolExecutions.get(id);
-      return ex?.tool.status === "running";
-    });
-    const hasActiveSubtasks = [...this.activeSubtasks.values()].some(
-      (s) => s.status !== "completed" && s.status !== "error",
-    );
-    // swarmflow 后台 run 独立于 leader round：round 收尾后 isProcessing/工具/成员
-    // 全部归零，但 run 仍在烧 token。Esc（cancellableWork）与 Ctrl+C
-    // （hasServerTask）都必须把它视为"进行中的工作"，否则后台跑期间两把
-    // 中止键都按不出任何消息（Esc 退化为清空输入框、Ctrl+C 同样只清输入框）。
-    const hasActiveSwarmflowRun =
-      isTeamMode(this.mode) &&
-      this.workflowRuns.some(
-        (wf) => wf.status === "running" || wf.status === "waiting_for_human",
-      );
-    // 与「Ctrl+C 强制结束当前任务」对齐：有任一进行中工作则为 true。
-    // 包含 activeCommandRequestId 以确保 /btw 等命令请求在等待响应期间
-    // 也能被 Esc 取消（WS 请求会被立即中止，避免等待超时）。
-    const cancellableWork =
-      isProcessing ||
-      this.streamingState === StreamingState.Paused ||
-      hasRunningTools ||
-      hasActiveSubtasks ||
-      this.evolutionStatus === "running" ||
-      this.activeCommandRequestId !== null ||
-      hasActiveSwarmflowRun ||
-      (isTeamMode(this.mode) && isTeamWorking(this.teamMemberEvents, this.teamMessageEvents));
+    // cancellableWork 统一走 hasCancellableWork() 谓词，避免此处与
+    // checkAutoRecap/checkMemoryRefresh 维护两份相同条件清单后漂移。
+    const cancellableWork = this.hasCancellableWork();
     return {
       connectionStatus: this.connectionStatus,
       sessionId: this.sessionId,
@@ -3406,7 +3381,14 @@ export class CliPiAppState {
     }
   }
 
-  /** 与 getSnapshot 的 cancellableWork 同条件，但不做全量快照深拷贝。 */
+  /** cancellableWork 的唯一判定源：getSnapshot 与空闲定时器共用本谓词。
+   *  与「Ctrl+C 强制结束当前任务」对齐：有任一进行中工作则为 true。
+   *  swarmflow 后台 run 独立于 leader round：round 收尾后 isProcessing/工具/成员
+   *  全部归零，但 run 仍在烧 token。Esc（cancellableWork）与 Ctrl+C
+   *  （hasServerTask）都必须把它视为"进行中的工作"，否则后台跑期间两把
+   *  中止键都按不出任何消息（Esc 退化为清空输入框、Ctrl+C 同样只清输入框）。
+   *  包含 activeCommandRequestId 以确保 /btw 等命令请求在等待响应期间
+   *  也能被 Esc 取消（WS 请求会被立即中止，避免等待超时）。 */
   private hasCancellableWork(): boolean {
     const isProcessing =
       this.streamingState === StreamingState.Responding ||
