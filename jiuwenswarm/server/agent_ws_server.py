@@ -2296,7 +2296,7 @@ class AgentWebSocketServer:
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
-        memory_warmup = self._memory_warmup_task
+        memory_warmup = getattr(self, "_memory_warmup_task", None)
         self._memory_warmup_task = None
         if memory_warmup is not None:
             if not memory_warmup.done():
