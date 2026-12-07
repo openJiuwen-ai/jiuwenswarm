@@ -6,7 +6,7 @@ Dispatches on `memory.external.provider`:
   - openjiuwen  -> OpenJiuwenMemoryProvider (builds its own KV/Vector/DB from config)
   - mem0        -> Mem0MemoryProvider
   - openviking  -> OpenVikingMemoryProvider
-  - <plugin>    -> user-installed plugin from ~/.jiuwenswarm/plugins/memory/
+  - <plugin>    -> user-installed plugin from <data root>/plugins/memory/
   - ""          -> disabled (returns None)
 
 Any failure returns None — the main flow is never blocked.
