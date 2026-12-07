@@ -186,25 +186,64 @@ async def test_a2ui_finalizer_accepts_valid_fenced_a2ui_response():
     assert result.content == fenced
 
 
+def test_parse_fenced_blocks_handles_preceding_non_a2ui_code_fence():
+    """A closing ``` from an earlier code block must not swallow the opening of an A2UI fence."""
+    from jiuwenswarm.server.runtime.a2ui.parser import parse_fenced_blocks
+
+    raw_a2ui = VALID_A2UI_RESPONSE.removeprefix("<a2ui-json>\n").removesuffix("\n</a2ui-json>")
+    content = (
+        "示例代码：\n\n"
+        "```python\n"
+        "print(1)\n"
+        "```\n\n"
+        "说明：\n\n"
+        "```a2ui-json\n"
+        f"{raw_a2ui}\n"
+        "```"
+    )
+
+    parts = parse_fenced_blocks(content)
+    assert parts is not None
+    assert [part.kind for part in parts] == ["text", "a2ui"]
+    assert "print(1)" in (parts[0].text or "")
+    assert len(parts[1].messages or []) == 2
+
+
+def test_parse_fenced_blocks_ignores_empty_json_array_fence():
+    """An empty JSON array in a markdown fence must not be treated as an A2UI block."""
+    from jiuwenswarm.server.runtime.a2ui.parser import may_contain_a2ui_content, parse_fenced_blocks
+
+    content = "空数组示例：\n\n```json\n[]\n```"
+
+    assert parse_fenced_blocks(content) is None
+    assert may_contain_a2ui_content(content) is False
+
+
 @pytest.mark.asyncio
-async def test_deep_adapter_repair_model_response_uses_last_resolved_model():
-    """repair_model_response should fall back to _active_request_model / _last_resolved_model when _model is None."""
+async def test_deep_adapter_repair_model_response_prefers_active_then_last_resolved_model():
+    """repair_model_response should prefer _active_request_model and fall back to _last_resolved_model."""
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    invoked_prompts: list[str] = []
+    invoked: list[tuple[str, str]] = []
 
     class _DummyModel:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
         async def invoke(self, messages, temperature=0):
             _ = temperature
-            invoked_prompts.append(messages[0].content)
+            invoked.append((self.tag, messages[0].content))
             return SimpleNamespace(content=VALID_A2UI_RESPONSE)
 
     adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
     adapter._model = None  # pylint: disable=protected-access
+    adapter._active_request_model = _DummyModel("active")  # pylint: disable=protected-access
+    adapter._last_resolved_model = _DummyModel("last")  # pylint: disable=protected-access
+
+    repaired_active = await adapter.repair_model_response("fix active")
+    assert repaired_active == VALID_A2UI_RESPONSE
+
     adapter._active_request_model = None  # pylint: disable=protected-access
-    adapter._last_resolved_model = _DummyModel()  # pylint: disable=protected-access
-
-    repaired = await adapter.repair_model_response("fix this a2ui")
-
-    assert repaired == VALID_A2UI_RESPONSE
-    assert invoked_prompts == ["fix this a2ui"]
+    repaired_last = await adapter.repair_model_response("fix last")
+    assert repaired_last == VALID_A2UI_RESPONSE
+    assert invoked == [("active", "fix active"), ("last", "fix last")]

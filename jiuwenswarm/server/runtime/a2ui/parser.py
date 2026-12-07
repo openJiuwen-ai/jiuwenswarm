@@ -18,10 +18,8 @@ from jiuwenswarm.server.runtime.a2ui.types import A2UIResponsePart
 _A2UI_MESSAGE_KEYS = frozenset(
     {"beginRendering", "surfaceUpdate", "dataModelUpdate", "deleteSurface"}
 )
-_FENCED_A2UI_BLOCK_RE = re.compile(
-    r"```(?:json|a2ui|a2ui-json)?[ \t]*\r?\n([\s\S]*?)\r?\n```",
-    re.IGNORECASE,
-)
+_FENCE_LINE_RE = re.compile(r"^[ \t]*```([^\r\n]*)$", re.MULTILINE)
+_FENCED_A2UI_LANGUAGES = frozenset({"", "json", "a2ui", "a2ui-json"})
 
 
 def is_a2ui_message(value: Any) -> bool:
@@ -101,17 +99,36 @@ def parse_fenced_blocks(text: str) -> list[A2UIResponsePart] | None:
     parts: list[A2UIResponsePart] = []
     pos = 0
     found_a2ui = False
-    for match in _FENCED_A2UI_BLOCK_RE.finditer(text):
-        body = match.group(1)
-        messages = parse_jsonl(body) or parse_raw_json(body)
-        if messages is None:
+    open_match: re.Match[str] | None = None
+    open_lang = ""
+
+    for match in _FENCE_LINE_RE.finditer(text):
+        info = match.group(1).strip().lower()
+        if open_match is None:
+            open_match = match
+            open_lang = info
             continue
-        found_a2ui = True
-        prefix = text[pos:match.start()].strip()
-        if prefix:
-            parts.append(A2UIResponsePart(kind="text", text=prefix))
-        parts.append(A2UIResponsePart(kind="a2ui", messages=messages))
-        pos = match.end()
+        # Only a fence line with no info string closes an open code fence.
+        if info:
+            continue
+        body_start = open_match.end()
+        if body_start < len(text) and text[body_start:body_start + 2] == "\r\n":
+            body_start += 2
+        elif body_start < len(text) and text[body_start] == "\n":
+            body_start += 1
+        body = text[body_start:match.start()]
+        if open_lang in _FENCED_A2UI_LANGUAGES:
+            messages = parse_jsonl(body) or parse_raw_json(body)
+            if messages:
+                found_a2ui = True
+                prefix = text[pos:open_match.start()].strip()
+                if prefix:
+                    parts.append(A2UIResponsePart(kind="text", text=prefix))
+                parts.append(A2UIResponsePart(kind="a2ui", messages=messages))
+                pos = match.end()
+        open_match = None
+        open_lang = ""
+
     if not found_a2ui:
         return None
     suffix = text[pos:].strip()
