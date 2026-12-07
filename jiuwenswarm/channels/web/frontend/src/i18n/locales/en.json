@@ -3442,6 +3442,8 @@
       "installNow": "Install",
       "notInstalledHint": "No SDK detected yet. Click",
       "savedHint": "Saved",
+      "unableEnableDeletedPath": "Cannot enable {{path}}: the executable no longer exists, the agent has been disabled.",
+      "unableEnableDeletedBuiltin": "Cannot enable the built-in CLI: the executable no longer exists, the agent has been disabled.",
       "detectSucceeded": "Detection passed",
       "editPath": "Edit",
       "openFile": "Open file",

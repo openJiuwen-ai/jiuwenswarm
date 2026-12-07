@@ -3442,6 +3442,8 @@
       "installNow": "一键安装",
       "notInstalledHint": "暂未检测到SDK，请点击",
       "savedHint": "已保存",
+      "unableEnableDeletedPath": "无法启用 {{path}} 地址：可执行文件不存在，已自动关闭",
+      "unableEnableDeletedBuiltin": "无法启用内置 CLI：可执行文件不存在，已自动关闭",
       "detectSucceeded": "检测成功",
       "editPath": "编辑",
       "openFile": "打开文件",
