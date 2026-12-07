@@ -8,7 +8,6 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -116,13 +115,11 @@ async def test_redirected_create_still_claims_warm_slot(tmp_path, monkeypatch):
     runtime = ProcessRuntime()
     monkeypatch.setattr(runtime, "_load_policy", lambda _: SecurityPolicy())
 
-    warm = AsyncMock(return_value=42)
-    monkeypatch.setattr(runtime, "_try_warm_adopt", warm)
+    monkeypatch.setattr(runtime, "_try_warm_adopt_blocking", lambda *_args, **_kwargs: 42)
     pid = await runtime.create(
         "logs-warm", tmp_path / "policy", stdout=str(tmp_path / "agent.out"), stderr=str(tmp_path / "agent.err"),
     )
     assert pid == 42
-    warm.assert_awaited_once()
 
 
 @pytest.mark.parametrize("inherit_stdout,inherit_stderr", [(True, True), (True, False), (False, True), (False, False)])
