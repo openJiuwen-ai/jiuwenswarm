@@ -12,11 +12,12 @@ files:
 - jiuwenswarm/agents/harness/minimal/spec.py
 - jiuwenswarm/agents/harness/minimal/prompt.py
 - jiuwenswarm/agents/harness/minimal/attachments.py
+- jiuwenswarm/server/runtime/agent_adapter/user_message_xml.py
 ---
 
 # minimal 运行契约
 
-修订日期：2026-12-02。
+修订日期：2026-12-08。
 
 ## 范围与边界
 
@@ -27,9 +28,11 @@ MinimalAdapter 是独立产品适配器，与 CodeAdapter、Work 适配器平级
 1. `minimal` 固定路由至内部 minimal，work_mode 和 Plan 状态不能把它改为 Code/Work。它不提供自定义 Agent 定义、Team、MCP、子 Agent 或额外后台任务管理工具。
    它与 `agent`、`team` 并列，不属于 `agent.*`，只使用正式值 `minimal`，不提供旧名兼容映射。
 2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；模型只看到 bash、read_file、skill_tool。三项工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：允许 Shell 搜索及修改文件，保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过 Bash 搜索；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
-3. 用户任务保持原文。选中 Skill 经启用状态校验后，完整读取 SKILL.md，包括 YAML；以 `<skill>`、`<name>`、`<path>` 和英文用途说明组成补充 user 消息，位于本轮任务之后。多个 Skill 合成一条补充消息，本轮工具循环只加入一次。未选中的全量技能目录不注入。
+3. 内部 UserTurn 保留用户原文；发给模型的普通文本使用轻量 `<user_message>`，日期进入 timestamp 属性，正文进入 content 文本节点；XML 1.0 可表示的文本在转义后解析仍与原文一致。ANSI ESC、分页符、响铃符、孤立代理项等不可表示字符统一显示为可读的 `\uXXXX`，不因此拒绝整轮请求，内部原文不变。此规则同样应用于上下文、指令正文及属性。日期不再单独追加 user，不再输出 `Prompt context:` JSON。仅将首个非空 currentDate 用作 timestamp，其余准备上下文（含空白或重复日期）与 instructionFiles 保留在同条 XML 的 context 中；显式清空的准备结果不被默认上下文覆盖。
+   上传图片和文件在同条 XML 的 attachments 中提供引用；有效图片路径标为 model_input="tool_required"，缺失或空白路径时标为 unavailable 且不生成 path；非字典的 JSON 文件描述通过 metadata 载体保留。需调用已有 read_file 后才有图片多模态载荷，XML 不含 Base64，也不宣称主模型已经直接收到图片。新一轮不继承上一轮的上传清单，旧消息不批量重写。
+   选中 Skill 经启用状态校验后，完整读取 SKILL.md，包括 YAML；以 `<skill>`、`<name>`、`<path>` 和英文用途说明组成独立补充 user，位于 XML 任务之后。多个 Skill 合成一条补充消息，本轮工具循环只加入一次。未选中的全量技能目录不注入。
    附件由宿主在调用模型前组装，不经过 skill_tool。模型随后调用 skill_tool 读取的内容作为普通 tool 消息进入下一次请求，不自动转成附件；该工具不提供按任务搜索全局技能的能力。
-   异步输入入口保留 `prompt.context` 的准备阶段；准备后的上下文块和 instructionFiles 随同本轮附件送给模型，用户原文不改写为 Work 模式的 JSON 提示词。宿主返回的新 UserTurn 同步交给 minimal 适配器，不能继续使用准备前的副本。
+   异步输入入口保留 `prompt.context` 的准备阶段；宿主返回的新 UserTurn 同步交给 minimal 适配器，不能继续使用准备前的副本。审批恢复等结构化输入不经过普通文本 XML 渲染；常规 Code/Work 封装不在本次变更范围内。
 4. cwd、平台及实际 shell 选择说明经现有环境 attachment 提供。沙箱启用但不可用时失败，不回落宿主执行。会话绑定项目根后，后续请求不能静默换根；允许根内 cwd。
    创建会话时未提供项目目录，可在首轮业务请求中使用已通过宿主检查的 workspace_dir 完成绑定。
    初始化、权限和工具装配与后续请求校验使用相同的有效目录；被宿主拒绝的目录覆盖不能重新启用，裸 cwd 不作为项目身份。

@@ -6,7 +6,6 @@ from contextlib import aclosing, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import hashlib
-import json
 import logging
 import os
 from pathlib import Path
@@ -48,7 +47,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context
     TOOL_PERMISSION_CHANNEL_ID, TOOL_PERMISSION_REQUEST_ID,
 )
 from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
-from jiuwenswarm.agents.harness.minimal.attachments import MinimalAttachments, render_prompt_context, render_skill
+from jiuwenswarm.agents.harness.minimal.attachments import MinimalAttachments, render_skill
 from jiuwenswarm.agents.harness.minimal.prompt import (
     BASH_DESCRIPTION, READ_FILE_DESCRIPTION, READ_FILE_LIMIT_DESCRIPTION, SKILL_TOOL_DESCRIPTION,
 )
@@ -65,6 +64,7 @@ from jiuwenswarm.server.runtime.agent_adapter.sysop_builder import create_local_
 from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import PERMISSION_RAIL_TYPES
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import discard_permission_continuation
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
+from jiuwenswarm.server.runtime.agent_adapter.user_message_xml import render_user_message
 from jiuwenswarm.server.runtime.model_compiler_adapter import build_model_from_selection
 from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
 
@@ -473,7 +473,8 @@ class MinimalAdapter:
                 turn = inputs.get(TEAM_USER_TURN_KEY)
                 if not isinstance(turn, UserTurn):
                     turn = UserTurn(text=inputs.get("query", ""), channel=request.channel_id or "web",
-                                    language="en", files={}, skills=(request.params or {}).get("skills"))
+                                    language="en", files=(request.params or {}).get("files") or {},
+                                    skills=(request.params or {}).get("skills"))
                 if not isinstance(turn.text, InteractiveInput):
                     await self._discard_pending(request.session_id, state)
                 paths = resolve_bound_runtime_workspace_paths(
@@ -493,13 +494,8 @@ class MinimalAdapter:
                     apply_permission_trusted_dirs(state.permission, trusted_dirs=turn.trusted_dirs,
                                                   project_dir=str(state.paths.runtime_workspace_root))
                 body = await self._skill_attachment(turn.resolved_skills)
-                if turn.files:
-                    body += "\nAttached files:\n" + json.dumps(turn.files, ensure_ascii=False)
-                prompt_context = render_prompt_context(turn)
-                if prompt_context:
-                    body += "\n" + prompt_context
                 state.attachments.prepare(str(request.request_id), body)
-                sdk_inputs = {"query": turn.text, "conversation_id": request.session_id}
+                sdk_inputs = {"query": render_user_message(turn), "conversation_id": request.session_id}
                 if inputs.get("run"):
                     sdk_inputs["run"] = inputs["run"]
                 if isinstance(turn.text, InteractiveInput):
