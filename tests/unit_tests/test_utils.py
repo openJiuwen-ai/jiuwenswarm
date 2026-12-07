@@ -1423,3 +1423,69 @@ def test_read_previous_external_cli_state_keeps_disabled_modes_without_agents(tm
 
     assert state["agents"] == []
     assert state["disabled_modes"] == {"codex": True}
+
+
+def test_sidecar_read_filter_restore_chain_carries_disabled_modes(tmp_path, monkeypatch):
+    """端到端覆盖意见场景：sidecar（混合态/全禁态）→ 读侧 → 条目过滤 →
+    _restore 回写，disabled_modes 全程不得丢失（#6753 检视）。
+
+    - 混合态（claude 可用 + codex 内置模式禁用）：claude 恢复启用，
+      disabled_modes 回写。
+    - 全禁态（agents 空但 disabled_modes 非空）：读侧不返回 None，
+      过滤不吞节点，config 落下 external_cli_disabled_modes。
+    """
+    import json as json_lib
+    import yaml
+
+    sidecar = tmp_path / "outside" / "external_cli_state.json"
+    sidecar.parent.mkdir(parents=True)
+    monkeypatch.setattr(utils, "external_cli_state_sidecar_path", lambda *a, **k: sidecar)
+    workspace_dir = tmp_path / ".jiuwenswarm"
+    config_dir = workspace_dir / "config"
+    config_dir.mkdir(parents=True)
+    config_path = config_dir / "config.yaml"
+    claude_cli = tmp_path / "tools" / "claude.exe"
+    claude_cli.parent.mkdir(parents=True)
+    claude_cli.write_text("stub", encoding="utf-8")
+
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    # —— 混合态：claude 可用条目 + codex 的内置禁用意图 ——
+    sidecar.write_text(
+        json_lib.dumps({
+            "agents": [{"cli_agent": "claude", "cli_path": str(claude_cli)}],
+            "histories": {"claude": [str(claude_cli)]},
+            "transport": {"type": "hybrid"},
+            "disabled_modes": {"codex": True},
+        }),
+        encoding="utf-8",
+    )
+    pre = utils._read_external_cli_state_sidecar(workspace_dir)
+    assert pre is not None and pre["disabled_modes"] == {"codex": True}
+    pre = utils._filter_restorable_external_cli_state(pre)
+    assert pre is not None and pre["agents"]
+    utils._restore_previous_external_cli_state(config_path, pre)
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert [item["cli_agent"] for item in team["external_cli_agents"]] == ["claude"]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+    # —— 全禁态：agents 空但 disabled_modes 非空，读侧不得返回 None ——
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    sidecar.write_text(
+        json_lib.dumps({
+            "agents": [],
+            "histories": {},
+            "transport": {"type": "hybrid"},
+            "disabled_modes": {"codex": True},
+        }),
+        encoding="utf-8",
+    )
+    pre = utils._read_external_cli_state_sidecar(workspace_dir)
+    assert pre is not None and pre["agents"] == [] and pre["disabled_modes"] == {"codex": True}
+    pre = utils._filter_restorable_external_cli_state(pre)
+    assert pre is not None and pre["agents"] == [] and pre["disabled_modes"] == {"codex": True}
+    utils._restore_previous_external_cli_state(config_path, pre)
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert "external_cli_agents" not in team
+    assert team["external_cli_disabled_modes"] == {"codex": True}

@@ -20,7 +20,7 @@ files:
   - tests/unit_tests/common/test_external_cli_disabled_modes.py
   - tests/unit_tests/common/test_external_cli_path_histories.py
 designs: []
-design_note: #6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。
+design_note: "#6753 的系列缺陷修复（需求来自用户实测反馈），无独立设计文档；行为目标以既有 spec 槽位（external_cli 扁平投影/保存管线/前端设置组件）与用户确认为准。"
 ---
 
 # 三方 CLI 路径历史与落闸提示修复（#6753 六笔）
