@@ -17,6 +17,7 @@ extracts questions from tool_args so the frontend can render them.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import uuid
@@ -31,6 +32,12 @@ from openjiuwen.harness.prompts import resolve_language
 from openjiuwen.harness.rails.interrupt.ask_user_rail import AskUserRail
 from openjiuwen.harness.rails.interrupt.interrupt_base import (
     InterruptDecision,
+)
+from jiuwenswarm.agents.harness.common.rails.ask_user_templates import (
+    AskUserTemplate,
+    AskUserTemplateError,
+    template_description_suffix,
+    template_input_properties,
 )
 from jiuwenswarm.common.schema.ask_user import (
     AskUserResponseError,
@@ -226,8 +233,14 @@ _EXTENDED_DESCRIPTION_CN: str = (
 class StructuredAskUserTool(Tool):
     """AskUser tool with extended schema supporting structured questions."""
 
-    def __init__(self, language: str = "cn", agent_id: Optional[str] = None):
-        input_params = (
+    def __init__(
+        self,
+        language: str = "cn",
+        agent_id: Optional[str] = None,
+        templates: Optional[Mapping[str, AskUserTemplate]] = None,
+    ):
+        # 模块级 schema 字典被所有工具实例共享：需要加参数时必须先深拷贝。
+        input_params = copy.deepcopy(
             EXTENDED_INPUT_PARAMS_EN
             if language == "en"
             else EXTENDED_INPUT_PARAMS_CN
@@ -235,6 +248,11 @@ class StructuredAskUserTool(Tool):
         description = (
             _EXTENDED_DESCRIPTION_EN if language == "en" else _EXTENDED_DESCRIPTION_CN
         )
+        if templates:
+            input_params["properties"].update(
+                template_input_properties(templates, language)
+            )
+            description += template_description_suffix(templates, language)
         final_tool_id = (
             f"ask_user_{agent_id}" if agent_id else f"ask_user_{uuid.uuid4().hex}"
         )
@@ -276,17 +294,26 @@ class StructuredAskUserRail(AskUserRail):
         language: Optional[str] = None,
         *,
         continue_after_skip: bool = False,
+        templates: Optional[Mapping[str, AskUserTemplate]] = None,
     ):
         super().__init__(tool_names=tool_names)
         self._structured_tools: list[StructuredAskUserTool] = []
         self._language = language
         self._continue_after_skip = continue_after_skip
+        self._templates: dict[str, AskUserTemplate] = dict(templates or {})
+
+    @property
+    def template_ids(self) -> tuple[str, ...]:
+        """本 rail 可展开的模板 id；为空表示工具定义里没有 template_id 参数。"""
+        return tuple(self._templates)
 
     def init(self, agent):
         """Register the extended ask_user tool with structured questions schema."""
         language = self._language or resolve_language()
         agent_id = getattr(getattr(agent, "card", None), "id", None)
-        tool = StructuredAskUserTool(language=language, agent_id=agent_id)
+        tool = StructuredAskUserTool(
+            language=language, agent_id=agent_id, templates=self._templates
+        )
         self._structured_tools = [tool]
 
         # Unified registration: add_ability qualifies the stateful tool id to

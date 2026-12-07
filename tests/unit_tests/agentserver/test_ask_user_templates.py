@@ -151,3 +151,58 @@ def test_template_input_properties_follow_question_item_limits():
         assert category_schema["maxItems"] == 4
         assert category_schema["items"] is FOLLOW_UP_OPTION_ITEM_SCHEMA
     assert template_input_properties({}, "cn") == {}
+
+
+# ---------------------------------------------------------------------------
+# 工具定义只在有模板时暴露新参数
+# ---------------------------------------------------------------------------
+
+
+def _registered_tool(rail: StructuredAskUserRail) -> StructuredAskUserTool:
+    rail.init(MagicMock())
+    return rail.get_structured_tools()[0]
+
+
+def test_tool_without_templates_keeps_original_schema():
+    tool = StructuredAskUserTool(language="cn", agent_id="test")
+
+    assert set(tool.card.input_params["properties"]) == {"query", "questions", "return_json"}
+    assert "template_id" not in tool.card.description
+    assert tool.card.input_params["required"] == ["query"]
+
+
+def test_tool_with_templates_exposes_template_reference_params():
+    tool = StructuredAskUserTool(language="cn", agent_id="test", templates=ASK_USER_TEMPLATES)
+    properties = tool.card.input_params["properties"]
+
+    assert properties["template_id"]["enum"] == [REVISE_TEMPLATE_ID]
+    assert set(properties["follow_up_options"]["properties"]) == set(CATEGORY_LABELS)
+    assert "template_id" in tool.card.description
+    assert "模板引用" in tool.card.description
+    # questions 仍然可用：不传 template_id 的调用与现在一致。
+    assert "questions" in properties
+
+
+@pytest.mark.parametrize("language", ["cn", "en"])
+def test_tool_with_templates_does_not_mutate_shared_schema(language):
+    shared = {"cn": EXTENDED_INPUT_PARAMS_CN, "en": EXTENDED_INPUT_PARAMS_EN}[language]
+
+    StructuredAskUserTool(language=language, agent_id="test", templates=ASK_USER_TEMPLATES)
+
+    assert "template_id" not in shared["properties"]
+
+
+def test_rail_exposes_template_ids_to_its_tool():
+    plain_rail = StructuredAskUserRail(language="cn")
+
+    assert plain_rail.template_ids == ()
+    assert set(_registered_tool(plain_rail).card.input_params["properties"]) == {
+        "query",
+        "questions",
+        "return_json",
+    }
+
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+
+    assert rail.template_ids == (REVISE_TEMPLATE_ID,)
+    assert "template_id" in _registered_tool(rail).card.input_params["properties"]
