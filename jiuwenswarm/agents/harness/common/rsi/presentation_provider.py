@@ -11,8 +11,10 @@ import asyncio
 import hashlib
 import html
 import json
+import logging
 import re
 import shutil
+import time
 import zipfile
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -40,6 +42,8 @@ if TYPE_CHECKING:
 _SLIDE_XML = re.compile(r"(?:^|/)ppt/slides/slide(\d+)\.xml$")
 _TEXT = re.compile(r"<a:t[^>]*>(.*?)</a:t>")
 
+logger = logging.getLogger(__name__)
+
 
 class PresentationArtifactProvider:
     """Materialize a baseline PPTX as V0 and expose Provider snapshots."""
@@ -50,6 +54,8 @@ class PresentationArtifactProvider:
 
     def __init__(self, tasks_root: str | Path | None = None) -> None:
         self.tasks_root = Path(tasks_root).expanduser() if tasks_root else None
+        # task_id -> the asyncio Task currently executing ``run()`` for it.
+        self._inflight: dict[str, asyncio.Task[Any]] = {}
 
     @staticmethod
     def validate_input(artifact_path: str | None) -> ArtifactValidationResult:
@@ -83,6 +89,22 @@ class PresentationArtifactProvider:
         return ArtifactValidationResult(valid=True, errors=[])
 
     async def run(self, request: ArtifactEngineRequest, on_event: OnEvent | None = None) -> EngineResult:
+        """Execute one generation/optimization run, reachable by ``terminate()``.
+
+        The executing Task is registered so ``terminate()`` can cancel it; the
+        entry is always removed, whether the run returns, raises or is cancelled.
+        """
+        task_id = str(getattr(request, "task_id", "") or "")
+        current = asyncio.current_task()
+        if current is not None:
+            self._inflight[task_id] = current
+        try:
+            return await self._run(request, on_event=on_event)
+        finally:
+            if self._inflight.get(task_id) is current:
+                self._inflight.pop(task_id, None)
+
+    async def _run(self, request: ArtifactEngineRequest, on_event: OnEvent | None = None) -> EngineResult:
         run_dir = Path(request.run_dir).expanduser().resolve()
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "artifacts").mkdir(parents=True, exist_ok=True)
@@ -293,6 +315,10 @@ class PresentationArtifactProvider:
         return await self.run(request, on_event=on_event)
 
     async def terminate(self, task_id: str, on_event: OnEvent | None = None) -> EngineResult:
+        # Stop first, book-keeping second: neither the durable stop signal nor
+        # the coroutine cancellation may depend on the snapshot files below.
+        self._request_stop(task_id)
+        self._cancel_inflight(task_id)
         state = self._load_json(task_id, "presentation_state.json")
         if state is None:
             return EngineResult(
@@ -324,6 +350,55 @@ class PresentationArtifactProvider:
             error_code=None,
             error_message=None,
         )
+
+    def _request_stop(self, task_id: str) -> None:
+        """Drop ppt_opt's ``cancel.json``: every later ``Budget.check()`` raises.
+
+        ``Budget.check()`` guards each stage and each model call, including the
+        calls issued from worker threads and the evaluation sub-process that a
+        coroutine cancellation cannot interrupt.
+        """
+        cancel_path = self._run_dir(task_id) / "ppt_flow" / "cancel.json"
+        try:
+            _write_json(cancel_path, {"at": time.time()})
+        except OSError as exc:
+            # The in-memory cancellation still stops the local coroutine.
+            logger.warning("[RSI] ppt 终止信号写入失败 task=%s: %s", task_id, exc)
+
+    def _cancel_inflight(self, task_id: str) -> None:
+        """Cancel the Task executing ``run()``; it unwinds at its next await."""
+        runner = self._inflight.get(task_id)
+        if runner is None or runner.done():
+            self._mark_flow_stopped(task_id)
+            return
+        if runner is asyncio.current_task():
+            # terminate() was called from inside the run itself; cancelling
+            # would abort this very method.  cancel.json stops the next stage.
+            return
+        # ``run_rounds`` persists task.json while it unwinds, so the terminal
+        # state is mirrored into ppt_opt only after the runner has finished.
+        runner.add_done_callback(lambda _task: self._mark_flow_stopped(task_id))
+        runner.cancel()
+
+    def _mark_flow_stopped(self, task_id: str) -> None:
+        """Record ``STOPPED`` in ppt_opt's own task.json (best effort)."""
+        flow_ws = self._run_dir(task_id) / "ppt_flow"
+        if not (flow_ws / "task.json").is_file():
+            return
+        try:
+            from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import (
+                TERMINAL,
+                task_lock,
+                transition,
+            )
+
+            with task_lock(flow_ws):
+                task = json.loads((flow_ws / "task.json").read_text(encoding="utf-8"))
+                if task.get("status") in TERMINAL:
+                    return
+                transition(flow_ws, task, "STOPPED", "用户终止")
+        except Exception as exc:  # noqa: BLE001 - the public state is already TERMINATED
+            logger.debug("[RSI] ppt_flow 终止状态同步失败 task=%s: %s", task_id, exc)
 
     def read_state(self, task_id: str) -> Any:
         run_dir = self._run_dir(task_id)
@@ -765,12 +840,15 @@ async def _finalize(
         open_issue_count = _count_open_issues(report)
 
     # Prefer multi-version tabs already synced from ppt_flow (V0/V1/V2…).
+    existing_wb: dict[str, Any] = {}
     wb_path = run_dir / "ppt_workbench.json"
-    try:
-        loaded = json.loads(await asyncio.to_thread(wb_path.read_text, encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        loaded = None
-    existing_wb = loaded if isinstance(loaded, dict) else {}
+    if wb_path.is_file():
+        try:
+            loaded = json.loads(await asyncio.to_thread(wb_path.read_text, encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing_wb = loaded
+        except (OSError, json.JSONDecodeError):
+            existing_wb = {}
     versions = [
         item for item in (existing_wb.get("versions") or []) if isinstance(item, dict)
     ]
