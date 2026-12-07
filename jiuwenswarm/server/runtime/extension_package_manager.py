@@ -379,7 +379,7 @@ def _is_agent_rule_markdown(path: Path) -> bool:
     stem = path.stem
     if not stem.startswith("AGENT."):
         return False
-    return stem[len("AGENT.") :] in _AGENT_RULE_LANG_SLOTS and path.is_file()
+    return stem[len("AGENT."):] in _AGENT_RULE_LANG_SLOTS and path.is_file()
 
 
 def _agent_rule_markdown_paths(pkg_dir: Path) -> list[Path]:
