@@ -376,7 +376,7 @@ def _look_clauses(text: str) -> dict[str, str]:
         match = _LOOK_NAME.match(piece)
         if match is not None:
             current = match.group(1).strip()
-            clauses.setdefault(current, []).append(piece[match.end() :].strip())
+            clauses.setdefault(current, []).append(piece[match.end():].strip())
         else:
             clauses.setdefault(current, []).append(piece)
     return {name: "; ".join(part for part in parts if part) for name, parts in clauses.items()}

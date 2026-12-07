@@ -609,7 +609,8 @@ def ensure_story_lock_coverage(
     tod_lock = cfg.get("time_of_day_lock") if isinstance(cfg.get("time_of_day_lock"), dict) else {}
     tod_locked = str((tod_lock or {}).get("time_of_day") or "").strip()
     plate = bool(str(cfg.get("scene_node_id") or cfg.get("master_scene_node_id") or "").strip())
-    if tod_sent and (tod_locked or not plate) and not _tod_covered_in_text(text, cfg, content_lang):
+    tod_needed = tod_sent and (tod_locked or not plate)
+    if tod_needed and not _tod_covered_in_text(text, cfg, content_lang):
         additions.append(tod_sent)
         notes.append("story_cover_time_of_day")
 
@@ -1026,7 +1027,7 @@ def garment_clause(text: str) -> str:
     folded = value.casefold()
     for lead in _DELTA_LEADS:
         if folded.startswith(lead.casefold()):
-            return value[len(lead) :].strip(" ,，;；")
+            return value[len(lead):].strip(" ,，;；")
     return value.strip(" ,，;；")
 
 
