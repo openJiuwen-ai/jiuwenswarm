@@ -48,12 +48,18 @@ class EmployeePermissionRailFactory:
             persist_session_allow_rule=lambda *_args, **_kwargs: False,
             resolve_workspace_dir=lambda: workspace,
         )
+        # 员工执行 rail 为一次性装配（S4）：独立 key 隔离于会话 rail，
+        # 随执行 Agent 的 uninit 由 core rail remove_config 回收。
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import (
+            session_permission_key,
+        )
         base_rail = JiuwenSwarmPermissionInterruptRail(
             config=policy,
             tool_names=tool_names,
             llm=model,
             model_name=model_name,
             host=host,
+            permission_key=session_permission_key(getattr(execution, "session_id", None)),
             exact_persist_callback=None,
         )
         options = normalize_auto_permission_options(policy.get("auto"))

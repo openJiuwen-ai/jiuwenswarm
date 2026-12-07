@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -49,12 +50,20 @@ def test_initial_snapshot_is_copied_and_host_reloads_shared_overlays(tmp_path, o
     snapshot = compose_host_effective_permissions(global_permissions=_policy(), auto_mode=True)
     caller = {"permissions": _policy()}
     expected = deepcopy(snapshot)
+    # P1-3 契约：base rail 发布时把宿主解析出的工作区写进 runtime.*（路径判定
+    # 上下文通道），因此 base rail 的已安装配置比 compose 快照多 runtime 轴；
+    # Auto rail 的 installed_permission_config 仍返回原始 installed 快照。
+    base_expected = deepcopy(snapshot)
+    base_expected["runtime"] = {
+        "trusted_dirs": [],
+        "workspace_root": str(Path(tmp_path).expanduser().resolve(strict=False)),
+    }
     rail = build_permission_rail(
         caller, session_id="bound", enable_auto_permission=True,
         installed_permissions=snapshot, workspace_root=tmp_path,
     )
     assert isinstance(rail, AutoPermissionInterruptRail)
-    assert rail.base_rail.installed_permission_config() == expected
+    assert rail.base_rail.installed_permission_config() == base_expected
     assert rail.installed_permission_config() == expected
     assert rail.auto_options["reviewer_timeout_ms"] == 4321
 
@@ -70,7 +79,7 @@ def test_initial_snapshot_is_copied_and_host_reloads_shared_overlays(tmp_path, o
     host_snapshot = host.get_permissions_snapshot()
     host_snapshot["tools"]["bash"] = "allow"
     assert host.get_permissions_snapshot()["tools"]["bash"] == "deny"
-    assert rail.base_rail.installed_permission_config() == expected
+    assert rail.base_rail.installed_permission_config() == base_expected
     assert rail.installed_permission_config() == expected
 
 

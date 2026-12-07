@@ -192,7 +192,11 @@ async def test_sdk_snapshot_failure_denies_and_retains_native_projection(native,
     monkeypatch.setattr(base._host, "get_permissions_snapshot", broken_snapshot)
     result = await base.resolve_interrupt(frozen.ctx, frozen.tool_call, None)
     assert "permission_snapshot_unavailable" in str(result)
-    assert base._engine._file_guard.checker is not None
+    # manager 形态：快照失败 fail-closed 后，rail 已发布配置（含路径防护）仍在册。
+    from agent_shield.tool_permission import get_permission_manager
+
+    published = get_permission_manager().get_config(base.permission_key)
+    assert isinstance(published.get("file_guard"), dict)
 
 
 @pytest.mark.parametrize("name", ["glob", "grep", "list_files"])
@@ -235,7 +239,11 @@ async def test_auto_answer_reenters_native_projection_after_cwd_changes(native, 
     )}}
     result = await native.rail.before_tool_call(invocation.ctx)
     assert result is None
-    assert collected == [[(native.root.parent.as_posix(), "read")]]
+    # 中断构建（bind_approval_request）与提示语构建各采集一次；每次都必须
+    # 看到同一份 native 投影访问。
+    assert collected and all(
+        entry == [(native.root.parent.as_posix(), "read")] for entry in collected
+    )
     assert bool(persisted) is True
     assert inv.normalize_invocation_tool_args(name, pending.tool_args) == frozen_args
     assert NATIVE_PATH_ACCESS.get() is None
@@ -283,7 +291,7 @@ async def test_tool_deny_and_exact_external_path_survive_projection(native):
     result = await policy.evaluate(frozen)
     assert result.level == "ask"
     assert result.external_paths == (native.root.parent.as_posix(),)
-    assert base._collect_file_guard_persist_accesses("glob", frozen.tool_args, base._engine.config) == [
+    assert base._collect_file_guard_persist_accesses("glob", frozen.tool_args, base._static_config) == [
         (native.root.parent.as_posix(), "read"),
     ]
     denied = deepcopy(native.permissions)
@@ -293,10 +301,13 @@ async def test_tool_deny_and_exact_external_path_survive_projection(native):
 
 
 async def test_native_context_does_not_change_concurrent_manual_guard(native):
+    from agent_shield.tool_permission import get_permission_manager
+
     manual = build_permission_rail({"permissions": {**native.permissions, "mode": "manual"}})
-    original_guard = manual._engine._file_guard
+    manager = get_permission_manager()
+    key = manual.permission_key
     original_args = {"file_path": "inside.txt"}
-    before = await manual._engine.check_permission("read_file", original_args)
+    before = await manager.check_permission("read_file", original_args, key=key)
     async def smart():
         token = NATIVE_PATH_ACCESS.set(None)
         try:
@@ -307,11 +318,10 @@ async def test_native_context_does_not_change_concurrent_manual_guard(native):
     async def ordinary():
         await asyncio.sleep(0)
         assert NATIVE_PATH_ACCESS.get() is None
-        return await manual._engine.check_permission("read_file", original_args)
+        return await manager.check_permission("read_file", original_args, key=key)
     _, after = await asyncio.gather(smart(), ordinary())
     assert after == before
     assert original_args == {"file_path": "inside.txt"}
-    assert manual._engine._file_guard is original_guard
 
 
 @pytest.mark.parametrize("missing", ["cwd", "workspace", "writeback"])
@@ -441,8 +451,8 @@ def test_smart_construction_leaves_process_file_registry_unchanged(tmp_path):
     result = subprocess.run([sys.executable, "-c", textwrap.dedent('''
         import sys
         from pathlib import Path
-        from openjiuwen.harness.security.permission_engine.fileguard.file_tool_specs import lookup_file_tool_specs
-        from openjiuwen.harness.security.permission_engine.fileguard.file_guard import (
+        from agent_shield.tool_permission.fileguard.file_tool_specs import lookup_file_tool_specs
+        from agent_shield.tool_permission.fileguard.file_guard import (
             FileGuardChecker, EffectiveFileGuardConfig, FileGuardAxisDefaults,
         )
         from openjiuwen.harness.security.models import PermissionLevel
@@ -666,7 +676,7 @@ async def test_a44_native_bash_reviewer_paths_match_execution(native_history, mo
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
     from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import current_shell_paths
 
-    pytest.importorskip("openjiuwen.harness.security.permission_engine.fileguard.shell_paths")
+    pytest.importorskip("agent_shield.tool_permission.fileguard.shell_paths")
     for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"):
         monkeypatch.delenv(name, raising=False)
     h = native_history
@@ -674,8 +684,12 @@ async def test_a44_native_bash_reviewer_paths_match_execution(native_history, mo
     h.manager.add_ability(tool.card, tool)
     configured = deepcopy(h.permissions)
     configured["tools"] = {"bash": "ask"}
+    # deny 标记必须放在命令的保守候选集之外：shield 对 cd 序列中的重定向
+    # 会同时归因 cd 前后的候选路径（父目录 output.txt 也是候选），写在
+    # output.txt 上会让整条命令被 deny、reviewer 轮不再发生。触发 deny 的
+    # 语义由 compound 用例的 deny_* 参数覆盖。
     configured["file_guard"]["paths"] = [
-        {"path": (h.work / "output.txt").as_posix(), "read": "allow", "write": "deny"},
+        {"path": (h.work / "secret.txt").as_posix(), "read": "allow", "write": "deny"},
     ]
     h.rail.policy_evaluator = OpenJiuwenPolicyEvaluator(
         h.rail.base_rail, permission_config_getter=lambda: configured,
@@ -719,7 +733,7 @@ async def test_a44_native_bash_reviewer_paths_match_execution(native_history, mo
 async def test_posix_reviewer_marks_partial_targets_incomplete(native_history, monkeypatch):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
-    pytest.importorskip("openjiuwen.harness.security.permission_engine.fileguard.shell_paths")
+    pytest.importorskip("agent_shield.tool_permission.fileguard.shell_paths")
     for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "A44_VALUE"):
         monkeypatch.delenv(name, raising=False)
     h = native_history
@@ -744,7 +758,7 @@ async def test_posix_reviewer_marks_partial_targets_incomplete(native_history, m
 async def test_compound_build_reviewer_tracks_second_workdir(native_history, monkeypatch, layout):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
-    pytest.importorskip("openjiuwen.harness.security.permission_engine.shell_path_context")
+    pytest.importorskip("openjiuwen.harness.security.shell_path_context")
     for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"):
         monkeypatch.delenv(name, raising=False)
     h = native_history
@@ -752,9 +766,13 @@ async def test_compound_build_reviewer_tracks_second_workdir(native_history, mon
     h.manager.add_ability(tool.card, tool)
     configured = deepcopy(h.permissions)
     configured["tools"] = {"bash": "ask"}
+    # 诱饵 deny 项必须落在命令的保守候选集之外：shield 对 cd 序列里的重定向
+    # 会同时归因 cd 前后的候选路径，命令里出现过的文件名（app.c / build.log）
+    # 在工作区根部也是候选，写在它们上面会让 normal/outer_logs 被 deny。
+    # deny 命中语义由 deny_parent / deny_log 参数用候选集内的路径覆盖。
     configured["file_guard"]["paths"] = [
         {"path": str(h.work / misleading), "read": "allow", "write": "deny"}
-        for misleading in ("app.c", "build.log")
+        for misleading in ("decoy.c", "decoy.log")
     ]
     if layout in {"deny_parent", "deny_log"}:
         protected = "project" if layout == "deny_parent" else "project/logs/build.log"
@@ -769,10 +787,12 @@ async def test_compound_build_reviewer_tracks_second_workdir(native_history, mon
         (h.work / "project/src").write_text("blocker")
         (h.root / "logs").mkdir()
         (h.root / "logs/build.log").write_text("BEFORE\n")
+    # cd 目标必须全是字面量：shield 对非字面 cd 目标（如 cd -）无法静态跟踪
+    # 工作目录，会以 file_guard:unresolved_cwd fail-closed 拒绝整条命令。
     command = (
         'mkdir -p ./project/src ./project/logs && cd ./project/src && echo "main() {}" > ./app.c '
         '&& ls -la ../non_existent_dir >> ../logs/build.log 2>&1 ; cd ../logs '
-        '&& echo "--- Build Check ---" >> ./build.log && cat ./build.log && cd - && pwd'
+        '&& echo "--- Build Check ---" >> ./build.log && cat ./build.log'
     )
     results = await h.execute("bash", {"command": command})
     if layout.startswith("deny_"):
@@ -805,7 +825,7 @@ async def test_compound_build_reviewer_tracks_second_workdir(native_history, mon
 async def test_complete_shell_paths_still_obey_reviewer_projection_limit(native_history, monkeypatch):
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
-    pytest.importorskip("openjiuwen.harness.security.permission_engine.shell_path_context")
+    pytest.importorskip("openjiuwen.harness.security.shell_path_context")
     for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"):
         monkeypatch.delenv(name, raising=False)
     h = native_history
@@ -868,7 +888,7 @@ async def test_posix_path_evidence_uses_available_environment(native_history, mo
     from jiuwenswarm.agents.harness.code.spec import CodeBuildContext
     from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 
-    pytest.importorskip("openjiuwen.harness.security.permission_engine.fileguard.shell_paths")
+    pytest.importorskip("agent_shield.tool_permission.fileguard.shell_paths")
     for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"):
         monkeypatch.delenv(name, raising=False)
     h = native_history
@@ -1000,7 +1020,7 @@ async def test_posix_late_environment_keeps_legacy_file_guard_deny(native_histor
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires a native Windows shell")
 @pytest.mark.parametrize("shell_type", ["auto", "cmd", "powershell"])
 async def test_windows_bash_uses_native_compatibility_path(native_history, shell_type):
-    from openjiuwen.harness.security.permission_engine.fileguard.path_extract import extract_accesses_native
+    from agent_shield.tool_permission.fileguard.path_extract import extract_accesses_native
     from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
     h = native_history

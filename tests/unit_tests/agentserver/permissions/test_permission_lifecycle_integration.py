@@ -137,6 +137,34 @@ async def lifecycle(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_manual_rail_keeps_host_guard_when_full_permissions_turn_off(lifecycle):
+    h = lifecycle
+    h.change("manual")["permissions"].update(enabled=False, always_on_components=["host_guard"])
+    cold_rail = build_permission_rail(h.desired, session_id="always-on-cold")
+    assert isinstance(cold_rail, PermissionInterruptRail)
+    cold_rail.uninit(None)
+    h.adapter._update_permission_rail(h.desired)
+
+    rail, = h.permissions()
+    assert rail is h.adapter._permission_rail
+    tool = ToolCall(
+        id="host-guard-floor", type="function", name="bash",
+        arguments='{"command":"taskkill /IM python.exe /F"}',
+    )
+    context = SimpleNamespace(
+        session=None, extra={}, inputs=SimpleNamespace(tool_name="bash", tool_call=tool),
+    )
+    assert isinstance(await rail.resolve_interrupt(context, tool, None), RejectResult)
+    ordinary = ToolCall(id="routine-command", type="function", name="bash", arguments='{"command":"echo ok"}')
+    context.inputs.tool_call = ordinary
+    assert isinstance(await rail.resolve_interrupt(context, ordinary, None), ApproveResult)
+
+    h.desired["permissions"]["always_on_components"] = []
+    await h.adapter._unregister_permission_rail_if_disabled(h.desired)
+    assert not h.permissions()
+
+
+@pytest.mark.asyncio
 async def test_manual_smart_manual_replaces_complete_registered_group(lifecycle, monkeypatch):
     h = lifecycle
     adapter = h.adapter

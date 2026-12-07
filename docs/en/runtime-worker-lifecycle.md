@@ -30,7 +30,7 @@ Front prepares control-plane configuration reads first. The Web application dism
 
 After connection, users can open Add model and fill a draft while the existing model list and vendor catalog load. Saving still waits for both to preserve validation, identity, and conflict checks. Background results retain entered fields; initialization failures allow retrying or canceling the draft.
 
-Worker IPC uses v3. The Supervisor validates the HELLO protocol, process birth identity, build identity, and data directory before granting startup permission; old-protocol Workers are not reused directly. Protocol v2 and newer require a verifiable creation timestamp or process start counter. Safe SDK imports can start earlier, while configuration migration, Runtime resource construction, and execution remain gated by startup permission.
+Worker IPC uses v3. The Supervisor validates the HELLO protocol, process birth identity, build identity, and data directory before granting startup permission; old-protocol Workers are not reused directly. Protocol v2 and newer require a verifiable creation timestamp or process start counter. The Worker can preload the SDK after validating its parent launch identity. Configuration migration, Runtime resource construction, and execution still require startup permission.
 
 Bounded `runtime_prewarm` is enabled by default for one configured profile. It creates no Session and sends no model request. Defaults are a 1-second idle delay, two attempts, and budgets of 10 seconds wall time, 5 seconds process CPU, and 256 MB RSS growth. Foreground activity prevents subsequent background steps. Synchronous imports cannot be forcibly preempted; CPU/RSS budgets are observations that stop subsequent work. Set `runtime_prewarm.enabled: false` to disable prewarm. Measure true cold starts with prewarm disabled and report them separately from product-default results.
 
@@ -84,12 +84,15 @@ A service manager controlling `jiuwenswarm-agentserver` directly must still dist
 python -m jiuwenswarm.server.supervisor.shutdown --shutdown-worker --timeout 30
 ```
 
-On Windows, Ctrl+C can also reach a Worker sharing the console. The Worker converts the signal into
-one task cancellation and waits for Runtime, background tasks, and in-flight IPC I/O cleanup before
-exiting. Repeated Ctrl+C does not interrupt cleanup already in progress. The launcher may return 130
-for user interruption; complete Worker shutdown still requires no cleanup errors and observed process
-exit. Ordinary Front disconnection continues to preserve a resident Worker, and OS termination cannot
-guarantee cleanup.
+On Windows, the Front starts its resident Worker in a separate process group. On Ctrl+C, the
+application stops the Front first and then asks the Worker over IPC to clean up the Runtime and its
+background tasks. A Worker that receives an interrupt directly converts it into a single task
+cancellation. The launcher returns 130 when a user interruption completes cleanup. A successful
+shutdown still requires the Worker's acknowledgement and observed process exit.
+
+On Windows, `jiuwenswarm-start all/app/dev` allows up to 135 seconds for the Worker to shut down
+while already-admitted local memory requests finish. The launcher still checks for a successful
+acknowledgement, actual process exit, and release of the IPC lifetime lock.
 
 If first-time Runtime preparation exceeds the default 30-second shutdown budget, the Worker reports incomplete shutdown and exits nonzero. An absent process alone does not establish successful graceful cleanup.
 
