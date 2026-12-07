@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * Regression for #7285: an in-flight search must not repaint the results after
@@ -67,6 +67,14 @@ const elements: Record<string, FakeNode> = {
 };
 
 const pendingReads: Array<(value: unknown) => void> = [];
+const inputListeners: Array<() => void> = [];
+
+// The module schedules its debounce through `window`, which the node test
+// environment does not provide.
+(globalThis as unknown as { window: unknown }).window = {
+  setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+  clearTimeout: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
+};
 
 globalThis.document = {
   getElementById: (id: string) => elements[id] ?? null,
@@ -82,6 +90,14 @@ globalThis.chrome = {
   },
   tabs: { create() {} },
 } as unknown as typeof chrome;
+
+// Capture the input handler so a test can type without a real event system.
+(elements["search-input"] as unknown as { addEventListener: (type: string, handler: () => void) => void }).addEventListener = (
+  type,
+  handler,
+) => {
+  if (type === "input") inputListeners.push(handler);
+};
 
 const { openSearch, closeSearch } = await import("../src/sidepanel/search");
 
@@ -103,6 +119,11 @@ async function flush(): Promise<void> {
 
 function renderedText(): string {
   return elements["search-results"].children.map(textOf).join(" ");
+}
+
+function typeInput(value: string): void {
+  elements["search-input"].value = value;
+  inputListeners.forEach(handler => handler());
 }
 
 describe("side-panel search", () => {
@@ -167,5 +188,29 @@ describe("side-panel search", () => {
     await flush();
 
     expect(renderedText()).toContain("Alpha page");
+  });
+
+  it("cancels a debounced search when the panel closes", async () => {
+    vi.useFakeTimers();
+    typeInput("alpha");
+    closeSearch();
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(pendingReads).toHaveLength(0);
+  });
+
+  it("does not read twice when a query is opened over a pending debounce", async () => {
+    vi.useFakeTimers();
+    typeInput("alpha");
+    openSearch("alpha");
+    await Promise.resolve();
+
+    expect(pendingReads).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(pendingReads).toHaveLength(1);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 });

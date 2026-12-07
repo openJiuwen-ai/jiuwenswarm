@@ -19,6 +19,10 @@ let _lastRenderedRequestId = 0;
 let _cancelledThroughRequestId = 0;
 
 export function openSearch(initialQuery?: string): void {
+  // Drop a debounced search left over from the previous session before the
+  // immediate one below starts, so the same keyword is not read twice.
+  if (_searchTimer != null) window.clearTimeout(_searchTimer);
+  _searchTimer = null;
   searchInput.value = initialQuery ?? "";
   searchResults.innerHTML = "";
   searchEl.classList.add("open");
@@ -30,6 +34,10 @@ export function closeSearch(): void {
   // The panel may be reopened later; results from a read that was still in
   // flight when it closed must not paint into that new session.
   _cancelledThroughRequestId = _searchRequestId;
+  // A keystroke debounced just before closing must not fire a full read and
+  // repaint against the closed panel.
+  if (_searchTimer != null) window.clearTimeout(_searchTimer);
+  _searchTimer = null;
   searchEl.classList.remove("open");
 }
 
