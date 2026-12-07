@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.harness.rails.interrupt.interrupt_base import InterruptResult, RejectResult
+from openjiuwen.core.single_agent.interrupt.response import ToolCallInterruptRequest
 
 from jiuwenswarm.agents.harness.common.rails.ask_user_rail import (
     EXTENDED_INPUT_PARAMS_CN,
@@ -206,3 +207,208 @@ def test_rail_exposes_template_ids_to_its_tool():
 
     assert rail.template_ids == (REVISE_TEMPLATE_ID,)
     assert "template_id" in _registered_tool(rail).card.input_params["properties"]
+
+
+# ---------------------------------------------------------------------------
+# resolve_interrupt 展开模板
+# ---------------------------------------------------------------------------
+
+
+def _make_tool_call(arguments: dict) -> ToolCall:
+    return ToolCall(
+        id="tc_ask",
+        type="function",
+        name="ask_user",
+        arguments=json.dumps(arguments, ensure_ascii=False),
+    )
+
+
+async def _resolve(rail: StructuredAskUserRail, arguments: dict, user_input=None):
+    return await rail.resolve_interrupt(MagicMock(), _make_tool_call(arguments), user_input)
+
+
+@pytest.mark.asyncio
+async def test_template_call_interrupts_with_expanded_questions():
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+
+    decision = await _resolve(rail, {"query": "请选择再改方向", "template_id": REVISE_TEMPLATE_ID})
+
+    assert isinstance(decision, InterruptResult)
+    assert decision.request.questions == _expand()
+
+    # 走真实链路：中断处理器用原始 tool_call 包成 ToolCallInterruptRequest，
+    # 展开后的题目经 request.questions 到达前端（interrupt_helpers 优先读它）。
+    wrapped = ToolCallInterruptRequest.from_tool_call(
+        request=decision.request,
+        tool_call=_make_tool_call({"query": "请选择再改方向", "template_id": REVISE_TEMPLATE_ID}),
+    )
+    interaction = MagicMock()
+    interaction.id = "req_ask"
+    interaction.value = wrapped
+    payload = convert_interactions_to_ask_user_question([interaction])
+    assert payload is not None
+    assert payload["source"] == "ask_user_interrupt"
+    assert [q["question"] for q in payload["questions"]] == [q["question"] for q in _expand()]
+    # _build_multi_questions 会给每题追加"其他"，这里只校验模板给出的前 4 个大类。
+    assert [o["label"] for o in payload["questions"][0]["options"]][: len(CATEGORY_LABELS)] == list(
+        CATEGORY_LABELS
+    )
+
+
+@pytest.mark.asyncio
+async def test_template_call_uses_model_follow_up_options_when_given():
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+
+    decision = await _resolve(
+        rail,
+        {
+            "query": "请选择再改方向",
+            "template_id": REVISE_TEMPLATE_ID,
+            "follow_up_options": {"设计": [{"label": "换成深色"}, {"label": "图表重画"}]},
+        },
+    )
+
+    assert isinstance(decision, InterruptResult)
+    questions = decision.request.questions
+    assert [o["label"] for o in questions[2]["options"]] == ["换成深色", "图表重画"]
+    assert [o["label"] for o in questions[1]["options"]] == ["论点补充", "数据更新", "案例替换", "受众侧重"]
+
+
+@pytest.mark.asyncio
+async def test_template_call_answer_path_matches_handwritten_questions():
+    """作答路径：模板调用与模型自己传 questions 得到完全相同的 tool_result。"""
+    expanded = _expand()
+    user_input = {
+        "status": "answered",
+        "answers": [
+            {
+                "question": expanded[0]["question"],
+                "selected_options": ["内容", "设计"],
+                "custom_input": None,
+            }
+        ],
+    }
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+    template_args = {"query": "请选择再改方向", "template_id": REVISE_TEMPLATE_ID}
+    handwritten_args = {"query": "请选择再改方向", "questions": expanded}
+
+    for return_json in (False, True):
+        template_decision = await _resolve(rail, {**template_args, "return_json": return_json}, user_input)
+        handwritten_decision = await _resolve(rail, {**handwritten_args, "return_json": return_json}, user_input)
+
+        assert isinstance(template_decision, RejectResult)
+        assert template_decision.tool_result == handwritten_decision.tool_result
+        assert "内容" in template_decision.tool_result
+        assert "设计" in template_decision.tool_result
+
+
+@pytest.mark.asyncio
+async def test_template_takes_precedence_over_handwritten_questions():
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+    handwritten = [{"question": "手写题", "options": [{"label": "A"}, {"label": "B"}]}]
+
+    decision = await _resolve(
+        rail, {"query": "x", "template_id": REVISE_TEMPLATE_ID, "questions": handwritten}
+    )
+
+    assert isinstance(decision, InterruptResult)
+    assert decision.request.questions == _expand()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "template_id", ["Revise", "nope", 1, ["revise"], {"id": "revise"}, None, True]
+)
+async def test_unknown_or_non_string_template_id_is_rejected(template_id):
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+
+    decision = await _resolve(rail, {"query": "x", "template_id": template_id})
+
+    assert isinstance(decision, RejectResult)
+    assert decision.tool_result == (
+        f"[INVALID_ARGUMENT] template_id must be one of: revise; received {template_id!r}."
+    )
+
+
+@pytest.mark.asyncio
+async def test_double_encoded_template_id_is_rejected():
+    """多包一层 JSON 的 template_id（值为 '"revise"'）不能被当成合法 id。"""
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+
+    decision = await _resolve(rail, {"query": "x", "template_id": json.dumps(REVISE_TEMPLATE_ID)})
+
+    assert isinstance(decision, RejectResult)
+    assert "template_id must be one of: revise" in decision.tool_result
+
+
+@pytest.mark.asyncio
+async def test_template_id_on_rail_without_templates_is_rejected():
+    rail = StructuredAskUserRail(language="cn")
+
+    decision = await _resolve(rail, {"query": "x", "template_id": REVISE_TEMPLATE_ID})
+
+    assert isinstance(decision, RejectResult)
+    assert decision.tool_result == (
+        "[INVALID_ARGUMENT] template_id is not supported by this agent; pass `questions` instead."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("follow_up_options", "fragment"),
+    [
+        ("[]", "follow_up_options must be an object"),
+        ('{"配色": [{"label": "a"}, {"label": "b"}]}', "unknown keys: '配色'"),
+        ('{"内容": [{"label": "a"}]}', "follow_up_options.内容 must contain 2-4 items; received 1"),
+        ('{"内容": [{"label": "a"}, {"description": "b"}]}', "follow_up_options.内容[1].label"),
+        ({"内容": [{"label": {"nested": "x"}}, {"label": "b"}]}, "follow_up_options.内容[0].label"),
+    ],
+)
+async def test_invalid_follow_up_options_are_rejected(follow_up_options, fragment):
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+
+    decision = await _resolve(
+        rail,
+        {
+            "query": "x",
+            "template_id": REVISE_TEMPLATE_ID,
+            "follow_up_options": follow_up_options,
+        },
+    )
+
+    assert isinstance(decision, RejectResult)
+    assert decision.tool_result.startswith("[INVALID_ARGUMENT] ")
+    assert fragment in decision.tool_result
+
+
+@pytest.mark.asyncio
+async def test_valid_follow_up_options_as_json_string_are_accepted():
+    rail = StructuredAskUserRail(language="cn", templates=ASK_USER_TEMPLATES)
+    follow_up = json.dumps({"细节": [{"label": "统一称谓"}, {"label": "精简长句"}]}, ensure_ascii=False)
+
+    decision = await _resolve(
+        rail,
+        {"query": "x", "template_id": REVISE_TEMPLATE_ID, "follow_up_options": follow_up},
+    )
+
+    assert isinstance(decision, InterruptResult)
+    assert [o["label"] for o in decision.request.questions[4]["options"]] == ["统一称谓", "精简长句"]
+
+
+@pytest.mark.asyncio
+async def test_skill_turbo_rail_is_untouched_by_templates():
+    from jiuwenswarm.server.runtime.skill_turbo.rails.ask_user_rail import (
+        SkillTurboAskUserRail,
+    )
+
+    rail = SkillTurboAskUserRail(language="cn")
+
+    assert rail.template_ids == ()
+    assert "template_id" not in _registered_tool(rail).card.input_params["properties"]
+
+    decision = await _resolve(rail, {"query": "x", "template_id": REVISE_TEMPLATE_ID})
+
+    # SkillTurbo 重写了 resolve_interrupt、不经父类入口：与改动前一样正常中断，
+    # 既不展开模板，也不报 [INVALID_ARGUMENT]。
+    assert isinstance(decision, InterruptResult)
+    assert decision.request.questions == []

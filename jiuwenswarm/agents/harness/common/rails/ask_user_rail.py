@@ -340,6 +340,34 @@ class StructuredAskUserRail(AskUserRail):
         """Return the list of registered structured tools."""
         return self._structured_tools
 
+    def _expand_template_args(self, args: dict[str, Any]) -> tuple[bool, Optional[str]]:
+        """按 template_id 把模板展开成 questions。
+
+        返回 ``(是否已展开, 拒绝文案)``。拒绝文案已带 ``[INVALID_ARGUMENT]`` 前缀。
+        """
+        if "template_id" not in args:
+            return False, None
+        template_id = args["template_id"]
+        if not self._templates:
+            return False, (
+                "[INVALID_ARGUMENT] template_id is not supported by this agent; "
+                "pass `questions` instead."
+            )
+        if not isinstance(template_id, str) or template_id not in self._templates:
+            return False, (
+                "[INVALID_ARGUMENT] template_id must be one of: "
+                f"{', '.join(self._templates)}; received {template_id!r}."
+            )
+        try:
+            questions = self._templates[template_id].expand(args.get("follow_up_options"))
+        except AskUserTemplateError as exc:
+            return False, f"[INVALID_ARGUMENT] {exc}"
+        args.pop("template_id", None)
+        args.pop("follow_up_options", None)
+        # 以模板为准：模型同时手写的 questions 被覆盖。
+        args["questions"] = questions
+        return True, None
+
     async def resolve_interrupt(
         self,
         ctx: AgentCallbackContext,
@@ -353,6 +381,9 @@ class StructuredAskUserRail(AskUserRail):
         readable and machine outputs are derived from that single value.
         """
         args = self._parse_tool_args(tool_call)
+        template_applied, template_error = self._expand_template_args(args)
+        if template_error is not None:
+            return self.reject(tool_result=template_error)
         return_json = args.get("return_json", False)
         if not isinstance(return_json, bool):
             return self.reject(
@@ -454,7 +485,7 @@ class StructuredAskUserRail(AskUserRail):
 
         if user_input is None:
             interrupt_tool_call = tool_call
-            if tool_call is not None and questions_were_decoded:
+            if tool_call is not None and (questions_were_decoded or template_applied):
                 interrupt_tool_call = tool_call.model_copy(
                     update={"arguments": json.dumps(args, ensure_ascii=False)}
                 )
