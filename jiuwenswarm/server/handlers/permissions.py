@@ -51,10 +51,22 @@ async def _build_permissions_runtime_catalog(ctx: RequestContext) -> dict[str, d
     if _uses_tenant_pool(request):
         pool = TenantAgentPool.peek_instance()
         if pool is None:
+            logger.debug(
+                "[permissions] tools.list runtime catalog: tenant pool not initialized request_id=%s",
+                request.request_id,
+            )
             return {}
-        manager = await pool.get_cached_agent_manager(
-            *TenantAgentPool.extract_ids(request)
-        )
+        agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(request)
+        manager = await pool.get_cached_agent_manager(agent_id, service_id, workspace_key)
+        if manager is None:
+            logger.debug(
+                "[permissions] tools.list runtime catalog: cached manager miss "
+                "request_id=%s agent_id=%s service_id=%s workspace_key=%s",
+                request.request_id,
+                agent_id,
+                service_id,
+                workspace_key,
+            )
         managers = [manager] if manager is not None else []
     else:
         managers = [ctx.services.agent_manager]
@@ -70,14 +82,27 @@ async def _build_permissions_runtime_catalog(ctx: RequestContext) -> dict[str, d
 async def handle_permissions_config(ctx: RequestContext) -> None:
     """处理 permissions.* E2A 请求（与 Web ``register_method`` 同名 method）。"""
     request = ctx.request
-    from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import \
-        dispatch_permissions_config_request
+    from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import (
+        _err,
+        dispatch_permissions_config_request,
+    )
 
     # 只有 tools.list 消费运行时目录；先 await 取好，再交给同步 dispatcher，
     # 其它 method 不付目录构建成本。
     runtime_tools_catalog: dict[str, dict[str, str]] | None = None
     if request.req_method == ReqMethod.PERMISSIONS_TOOLS_LIST:
-        runtime_tools_catalog = await _build_permissions_runtime_catalog(ctx)
+        try:
+            runtime_tools_catalog = await _build_permissions_runtime_catalog(ctx)
+        except ValueError as exc:
+            # 目录在 dispatcher 之外构建，但错误回包要与 dispatcher 的
+            # ``except ValueError`` 保持一致（ok=False / code=BAD_REQUEST）。
+            # 否则非法 tenant id 等输入会落到 pipeline 兜底：丢掉 code，并按
+            # 权限轮询频率持续刷 ERROR 级全栈日志。
+            resp = _err(request, str(exc))
+            await ctx.sink.send_wire(
+                encode_agent_response_for_wire(resp, response_id=request.request_id)
+            )
+            return
 
     resp = dispatch_permissions_config_request(
         request,

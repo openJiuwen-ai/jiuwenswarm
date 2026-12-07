@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
 from types import SimpleNamespace
 
@@ -100,4 +102,69 @@ async def test_tools_list_reads_cached_manager_without_blocking_the_loop(
 
     assert catalog_calls == [[swarm]], "tools.list 必须拿到缓存 manager 的真实运行时目录"
     assert elapsed < _NO_BLOCK_BUDGET_S, f"tools.list 在循环上阻塞了 {elapsed:.2f}s"
+    assert sent
+
+
+@pytest.mark.anyio
+async def test_tools_list_malformed_tenant_id_keeps_bad_request_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """目录构建的 ValueError 必须沿用 dispatcher 的回包契约。
+
+    旧实现里 runtime_catalog 在 dispatcher 的 try 块内调用，非法 tenant id 抛
+    ValueError 后回 ``ok=False / code=BAD_REQUEST``；新实现若让异常逃到 pipeline
+    兜底，会丢掉 ``code`` 并按轮询频率刷 ERROR 级全栈日志。
+    """
+    pool = TenantAgentPool()
+    monkeypatch.setattr(TenantAgentPool, "peek_instance", staticmethod(lambda: pool))
+    _patch_permissions_config(monkeypatch)
+
+    sent: list[dict] = []
+    request = AgentRequest(
+        request_id="list-bad-id",
+        channel_id="officeclaw",
+        session_id=None,
+        agent_id="a__b",  # normalize_env_ns_id 拒绝 "__"
+        service_id="service-1",
+        workspace_key="workspace-1",
+        req_method=ReqMethod.PERMISSIONS_TOOLS_LIST,
+        params={},
+    )
+
+    await permissions_handlers.handle_permissions_config(_make_ctx(request, sent))
+
+    assert sent, "必须回包，不能把异常抛给 pipeline 兜底"
+    wire = sent[-1]
+    if isinstance(wire, str):
+        wire = json.loads(wire)
+    assert wire["status"] == "failed"
+    assert wire["body"]["details"]["code"] == "BAD_REQUEST"
+
+
+@pytest.mark.anyio
+async def test_tools_list_logs_cached_manager_miss(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """缓存未命中与真空目录要能在 debug 日志里区分（排障用）。"""
+    pool = TenantAgentPool()  # 缓存为空
+    monkeypatch.setattr(TenantAgentPool, "peek_instance", staticmethod(lambda: pool))
+    _patch_permissions_config(monkeypatch)
+
+    sent: list[dict] = []
+    request = AgentRequest(
+        request_id="list-miss",
+        channel_id="officeclaw",
+        session_id=None,
+        agent_id="agent-1",
+        service_id="service-1",
+        workspace_key="workspace-1",
+        req_method=ReqMethod.PERMISSIONS_TOOLS_LIST,
+        params={},
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="jiuwenswarm.server.handlers.permissions"):
+        await permissions_handlers.handle_permissions_config(_make_ctx(request, sent))
+
+    assert "cached manager miss" in caplog.text
     assert sent
