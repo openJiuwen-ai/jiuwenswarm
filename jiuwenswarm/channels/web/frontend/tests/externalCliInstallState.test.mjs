@@ -648,9 +648,9 @@ test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#675
     assertCliStatus('codex', 'disabled');
     const sw = document.querySelector(switchSelector);
     assert.ok(sw, 'codex switch');
-    assert.equal(sw.disabled, false, '已安装未启用时开关应可点');
+    assert.equal(sw.disabled, false, '已配置本地路径的禁用态开关应可点');
   } finally {
-    envManaged.cleanup();
+    envLocal.cleanup();
   }
   // 场景三：本地路径模式的禁用者——刷新页面后 flatten 对禁用者不回显
   // cli_path（external_cli_read.py:89/104），自动探测走 PATH 兜底命中本地

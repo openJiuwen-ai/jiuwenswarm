@@ -950,12 +950,18 @@ def _read_previous_external_cli_state(config_path: Path) -> dict[str, Any]:
     team = ((data.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     agents = team.get("external_cli_agents")
     histories = team.get("external_cli_path_histories")
+    disabled_modes = team.get("external_cli_disabled_modes")
+    disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
+    # agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图，
+    # 覆盖式重部署必须把它带回新 config，否则重开回退本地 CLI（#6753 检视）。
     if not isinstance(agents, list) or not agents:
-        return {"agents": [], "histories": {}, "transport": team.get("external_transport")}
+        return {"agents": [], "histories": {}, "transport": team.get("external_transport"),
+                "disabled_modes": disabled_state}
     return {
         "agents": agents,
         "histories": histories if isinstance(histories, dict) else {},
         "transport": team.get("external_transport"),
+        "disabled_modes": disabled_state,
     }
 
 
@@ -983,7 +989,18 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
             return bool(name) and name in allowed
 
         agents = [item for item in state["agents"] if _allowed_entry(item)]
-        if not agents:
+        # disabled_modes 与 agents 无关（禁用者本就不在 agents 列表里）：
+        # 全部禁用或条目全被过滤时，内置模式意图仍需恢复（#6753 检视）。
+        disabled_modes = state.get("disabled_modes") or {}
+        if isinstance(disabled_modes, dict):
+            disabled_modes = {
+                str(name).strip(): flag
+                for name, flag in disabled_modes.items()
+                if str(name).strip() in allowed and flag
+            }
+        else:
+            disabled_modes = {}
+        if not agents and not disabled_modes:
             logger.info("覆盖前没有仍受支持的三方 agent 配置可保留")
             return
         yaml_rt = YAML()
@@ -993,10 +1010,13 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
         modes = data.setdefault("modes", {})
         team = modes.setdefault("team", {})
         jiuwen_team = team.setdefault("jiuwen_team", {})
-        jiuwen_team["external_cli_agents"] = agents
+        if agents:
+            jiuwen_team["external_cli_agents"] = agents
         histories = state.get("histories") or {}
         if histories:
             jiuwen_team["external_cli_path_histories"] = histories
+        if disabled_modes:
+            jiuwen_team["external_cli_disabled_modes"] = disabled_modes
         # 跨进程 transport 不变式随 agents 一起恢复：agents 需要跨进程而
         # transport 节点缺失时，后续配置归一化会直接抛错（!10406 第五轮）。
         transport = state.get("transport")
@@ -1054,7 +1074,7 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"读取三方 agent 配置失败，跳过旁路刷新（保留既有旁路）: {exc}")
         return
-    payload = state or {"agents": [], "histories": {}, "transport": None}
+    payload = state or {"agents": [], "histories": {}, "transport": None, "disabled_modes": {}}
     sidecar = external_cli_state_sidecar_path(workspace_dir)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     tmp = sidecar.with_name(f"{sidecar.stem}.{uuid.uuid4().hex}.tmp")
