@@ -9,6 +9,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests._support.ptc_test_gate import ptc_tests_enabled
+
+from jiuwenswarm.agents.harness.ptc.config import PTC_GATEWAY_SUPPORTED
+
+if not ptc_tests_enabled() or not PTC_GATEWAY_SUPPORTED:
+    pytest.skip(
+        "PTC unit tests require JIUWENSWARM_PTC_ENABLED=true and gateway PTC support",
+        allow_module_level=True,
+    )
+
+pytestmark = pytest.mark.ptc
 from openjiuwen.core.foundation.tool import ToolCard, ToolExposure
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (

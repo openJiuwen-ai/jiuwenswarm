@@ -9,7 +9,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from agent_gateway.common.mode_matrix import is_ptc_mode
+try:
+    from agent_gateway.common.mode_matrix import is_ptc_mode as _gateway_is_ptc_mode
+except (ImportError, AttributeError):
+    _gateway_is_ptc_mode = None
 
 from jiuwenswarm.common.permission_mode import permission_profile
 
@@ -17,8 +20,22 @@ PTC_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
 PTC_DEFAULT_ENABLED = False
 
 PTC_MODE_DISABLED = "PTC_MODE_DISABLED"
+PTC_GATEWAY_UNAVAILABLE = "PTC_GATEWAY_UNAVAILABLE"
 PTC_REQUIRES_FULL_ACCESS = "PTC_REQUIRES_FULL_ACCESS"
 PTC_NATIVE_RUNTIME_UNAVAILABLE = "PTC_NATIVE_RUNTIME_UNAVAILABLE"
+
+PTC_GATEWAY_SUPPORTED = _gateway_is_ptc_mode is not None
+_PTC_MODE_ALIASES = frozenset(
+    {
+        "ptc",
+        "ptc.work",
+        "ptc.code",
+        "ptc.work.normal",
+        "ptc.work.plan",
+        "ptc.code.normal",
+        "ptc.code.plan",
+    }
+)
 
 # P0 hard gate (Plan A): PTC requires full_access until P2 lands
 # PermissionFutureHolder in-place approval.
@@ -88,6 +105,14 @@ def _resolve_root_config(config: Mapping[str, Any] | None) -> Mapping[str, Any]:
         return loaded if isinstance(loaded, Mapping) else {}
     except Exception:  # noqa: BLE001 - config fallback stays safe
         return {}
+
+
+def is_ptc_mode(mode: Any) -> bool:
+    """Recognize PTC modes even when the optional gateway extension is absent."""
+    if _gateway_is_ptc_mode is not None:
+        return bool(_gateway_is_ptc_mode(mode))
+    value = getattr(mode, "value", mode)
+    return str(value or "").strip().lower() in _PTC_MODE_ALIASES
 
 
 def is_ptc_enabled(config: Mapping[str, Any] | None = None) -> bool:
@@ -200,6 +225,11 @@ def validate_ptc_request_gate(
     """
     if not is_ptc_mode(mode):
         return None
+    if not PTC_GATEWAY_SUPPORTED:
+        return (
+            PTC_GATEWAY_UNAVAILABLE,
+            "PTC mode is unavailable until the gateway PTC capability is installed.",
+        )
     root = _resolve_root_config(config)
     if not is_ptc_enabled(root):
         return (
@@ -219,6 +249,8 @@ __all__ = [
     "PTCRequestGateError",
     "PTC_ENABLED_ENV_VAR",
     "PTC_DEFAULT_ENABLED",
+    "PTC_GATEWAY_SUPPORTED",
+    "PTC_GATEWAY_UNAVAILABLE",
     "PTC_MODE_DISABLED",
     "PTC_NATIVE_RUNTIME_UNAVAILABLE",
     "PTC_REQUIRES_FULL_ACCESS",
