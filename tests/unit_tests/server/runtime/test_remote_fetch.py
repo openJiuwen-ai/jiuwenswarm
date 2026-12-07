@@ -11,6 +11,12 @@ import pytest
 from jiuwenswarm.server.runtime.attachments import remote_fetch
 
 
+@pytest.fixture(autouse=True)
+def _clear_proxy_discovery(monkeypatch):
+    """Keep tests independent of the host proxy environment."""
+    monkeypatch.setattr(remote_fetch, "getproxies", lambda: {})
+
+
 def _dns_public(*_args, **_kwargs):
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
@@ -176,6 +182,150 @@ def test_validate_import_url_rejects_when_any_address_is_private(monkeypatch) ->
 
     with pytest.raises(remote_fetch.UnsafeImportUrlError):
         remote_fetch.validate_import_url("http://example.com/a.txt")
+
+
+def test_validate_import_url_rejects_a_configured_proxy(monkeypatch) -> None:
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"https": "http://proxy.example:3128"},
+    )
+
+    with pytest.raises(remote_fetch.ProxyEgressNotSupportedError):
+        remote_fetch.validate_import_url("https://example.com/a.txt")
+
+
+def test_no_proxy_bypass_keeps_the_direct_connection(monkeypatch) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", _dns_public)
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"https": "http://proxy.example:3128"},
+    )
+    bypassed: list[str] = []
+
+    def fake_bypass(host: str) -> bool:
+        bypassed.append(host)
+        return True
+
+    monkeypatch.setattr(remote_fetch, "proxy_bypass", fake_bypass)
+
+    parsed = remote_fetch.validate_import_url("https://example.com/a.txt")
+
+    assert parsed.hostname == "example.com"
+    assert bypassed == ["example.com"]
+
+
+def test_http_proxy_does_not_apply_to_https(monkeypatch) -> None:
+    """``urllib`` reads the proxy for the request scheme only."""
+    monkeypatch.setattr(socket, "getaddrinfo", _dns_public)
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"http": "http://proxy.example:3128"},
+    )
+
+    parsed = remote_fetch.validate_import_url("https://example.com/a.txt")
+
+    assert parsed.scheme == "https"
+
+
+def test_download_rejects_a_configured_proxy(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"http": "http://proxy.example:3128"},
+    )
+
+    with pytest.raises(
+        remote_fetch.ProxyEgressNotSupportedError, match="HTTP_PROXY"
+    ):
+        remote_fetch.download_url_to_workspace(
+            "http://example.com/a.txt",
+            tmp_path,
+            preferred_name="a.txt",
+        )
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_proxy_error_does_not_leak_credentials(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"http": "http://user:secret@proxy.example:3128"},
+    )
+
+    with pytest.raises(remote_fetch.ProxyEgressNotSupportedError) as excinfo:
+        remote_fetch.download_url_to_workspace(
+            "http://example.com/a.txt",
+            tmp_path,
+            preferred_name="a.txt",
+        )
+
+    message = str(excinfo.value)
+    assert "secret" not in message
+    assert "user@" not in message
+    assert "proxy.example:3128" in message
+
+
+def test_no_proxy_check_includes_an_explicit_port(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"http": "http://proxy.example:3128"},
+    )
+    seen: list[str] = []
+
+    def fake_bypass(host: str) -> bool:
+        seen.append(host)
+        return False
+
+    monkeypatch.setattr(remote_fetch, "proxy_bypass", fake_bypass)
+
+    with pytest.raises(remote_fetch.ProxyEgressNotSupportedError):
+        remote_fetch.download_url_to_workspace(
+            "http://example.com:8080/a.txt",
+            tmp_path,
+            preferred_name="a.txt",
+        )
+
+    assert seen == ["example.com:8080"]
+
+
+def test_redirect_rechecks_the_proxy_for_the_new_host(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setattr(
+        remote_fetch,
+        "getproxies",
+        lambda: {"http": "http://proxy.example:3128"},
+    )
+    monkeypatch.setattr(
+        remote_fetch,
+        "proxy_bypass",
+        lambda host: host == "example.com",
+    )
+    _patch_transport(
+        monkeypatch,
+        [
+            _FakeResponse(
+                headers={"Location": "http://other.example/b.txt"},
+                status=302,
+            ),
+        ],
+    )
+
+    with pytest.raises(
+        remote_fetch.ProxyEgressNotSupportedError, match="other.example"
+    ):
+        remote_fetch.download_url_to_workspace(
+            "http://example.com/a.txt",
+            tmp_path,
+            preferred_name="a.txt",
+        )
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_download_connects_to_the_validated_address(monkeypatch, tmp_path) -> None:

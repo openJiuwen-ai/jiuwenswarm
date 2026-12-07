@@ -10,6 +10,13 @@ The connection is pinned to an address that passed the public-address check.
 a public address during validation and a private address during connect. This
 module builds the ``http.client`` connection itself and keeps the original
 hostname for the ``Host`` header and TLS SNI.
+
+A pinned connection cannot use an HTTP proxy: the proxy resolves the host
+itself, so the public-address check would not cover the address the proxy
+dials. When ``urllib.request.getproxies()`` reports a proxy for the request
+scheme, and ``no_proxy`` does not bypass the host, this module raises
+``ProxyEgressNotSupportedError``. A direct connection would otherwise fail
+in proxy-only deployments or bypass an operator-mandated egress proxy.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from pathlib import Path, PurePosixPath
 from typing import Final
 from urllib.parse import ParseResult, urljoin, urlparse, urlunsplit
+from urllib.request import getproxies, proxy_bypass
 
 from jiuwenswarm.server.runtime.attachments.upload_storage import (
     unique_upload_path,
@@ -79,6 +87,85 @@ _OK_STATUSES: Final[frozenset[int]] = frozenset({200, 206})
 
 class UnsafeImportUrlError(ValueError):
     """The URL or filename can escape the import boundary."""
+
+
+class ProxyEgressNotSupportedError(RuntimeError):
+    """The URL needs an egress proxy that the pinned download cannot use.
+
+    The download pins the connection to a checked public address. A proxy
+    resolves the host itself, so the check would not cover the address the
+    proxy dials. Refusing is safer than connecting directly: a direct
+    connection fails in proxy-only deployments and bypasses an
+    operator-mandated egress proxy.
+    """
+
+
+#: Environment names reported in the proxy error, per request scheme.
+_PROXY_ENV_NAMES: Final[dict[str, str]] = {
+    "http": "HTTP_PROXY",
+    "https": "HTTPS_PROXY",
+}
+
+
+def _redact_proxy(proxy: str) -> str:
+    """Return a proxy URL without user info for error messages."""
+    has_scheme = "://" in proxy
+    parsed = urlparse(proxy if has_scheme else f"//{proxy}")
+    if parsed.username is None and parsed.password is None:
+        return proxy
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = parsed.hostname or ""
+    if port:
+        netloc = f"{netloc}:{port}"
+    if has_scheme:
+        return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, ""))
+    suffix = parsed.path
+    if parsed.query:
+        suffix = f"{suffix}?{parsed.query}"
+    return netloc + suffix
+
+
+def _proxy_for_url(parsed: ParseResult) -> str | None:
+    """Return the proxy the default urllib opener would use, or ``None``.
+
+    ``urllib.request.urlopen`` used the scheme proxy from ``getproxies()``
+    and skipped hosts matched by ``no_proxy``. Keep that rule so this module
+    does not change egress behavior without saying so.
+    """
+    scheme = parsed.scheme.lower()
+    proxy = getproxies().get(scheme)
+    if not proxy:
+        return None
+    port = parsed.port
+    host = f"{parsed.hostname}:{port}" if port else str(parsed.hostname or "")
+    try:
+        if proxy_bypass(host):
+            return None
+    except OSError:
+        # An unreadable bypass list must not turn a configured proxy into a
+        # direct connection.
+        logger.warning(
+            "could not read the proxy bypass list; the proxy stays active"
+        )
+    return proxy
+
+
+def _reject_proxy_egress(parsed: ParseResult) -> None:
+    """Raise when an egress proxy applies to the URL."""
+    proxy = _proxy_for_url(parsed)
+    if proxy is None:
+        return
+    scheme = parsed.scheme.lower()
+    env_name = _PROXY_ENV_NAMES.get(scheme, f"{scheme.upper()}_PROXY")
+    raise ProxyEgressNotSupportedError(
+        f"url import for {parsed.hostname} cannot use the {env_name} egress "
+        f"proxy ({_redact_proxy(proxy)}): the proxy resolves the host, so "
+        "the public-address check cannot cover the address it dials. Add "
+        "the host to NO_PROXY to import it over a direct connection."
+    )
 
 
 def _parsed_url(url: str) -> ParseResult:
@@ -151,6 +238,7 @@ def _resolve_public_addresses(
 def validate_import_url(url: str) -> ParseResult:
     """Return parsed URL facts, or raise when the target is unsafe."""
     parsed = _parsed_url(url)
+    _reject_proxy_egress(parsed)
     _resolve_public_addresses(parsed)
     return parsed
 
@@ -541,8 +629,10 @@ def download_url_to_workspace(
     The total wall-clock budget is ``timeout``. A slow peer cannot extend it by
     sending one byte now and then.
 
-    Raises ``UnsafeImportUrlError`` when the URL or name is unsafe, and
-    ``RuntimeError`` when the transfer is too large, times out, or fails.
+    Raises ``UnsafeImportUrlError`` when the URL or name is unsafe,
+    ``ProxyEgressNotSupportedError`` when an egress proxy applies to the
+    target, and ``RuntimeError`` when the transfer is too large, times out,
+    or fails.
     """
     deadline = time.monotonic() + max(0.001, float(timeout))
     workspace_dir = Path(workspace)
@@ -555,6 +645,7 @@ def download_url_to_workspace(
     temp_path: Path | None = None
     while True:
         parsed = _parsed_url(current_url)
+        _reject_proxy_egress(parsed)
         addresses = _resolve_public_addresses(parsed, deadline=deadline)
         connection, response, guard = _request_once(
             parsed, addresses, deadline=deadline
