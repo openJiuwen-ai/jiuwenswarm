@@ -21,6 +21,8 @@ from .schemas import (
     ADVANCED_CONFIG_SLOT,
     A2UI_ENTITY_TABLE,
     A2UI_SLOT,
+    RECOMMENDATION_ENTITY_TABLE,
+    RECOMMENDATION_SLOT,
     DEFAULT_AGENT_LOAD_SLOTS,
     EXECUTION_GUARD_ENTITY_TABLE,
     EXECUTION_GUARD_SLOT,
@@ -77,6 +79,8 @@ def _apply_slot_entities(
         result.advanced_config = entities
     elif slot == A2UI_SLOT:
         result.a2ui = entities
+    elif slot == RECOMMENDATION_SLOT:
+        result.recommendation = entities
     elif slot == TemplateRefSlot.A2A_ACCESS_POLICY:
         result.a2a_access_policy = entities
 
@@ -107,6 +111,8 @@ def _any_requested_slot_loaded(
         if slot == ADVANCED_CONFIG_SLOT and result.advanced_config is not None:
             return True
         if slot == A2UI_SLOT and result.a2ui is not None:
+            return True
+        if slot == RECOMMENDATION_SLOT and result.recommendation is not None:
             return True
         if (
             slot == TemplateRefSlot.A2A_ACCESS_POLICY
@@ -273,6 +279,9 @@ class TemplateEntityCache:
         elif slot == A2UI_SLOT:
             # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
             table = A2UI_ENTITY_TABLE
+        elif slot == RECOMMENDATION_SLOT:
+            # e2a 协议包尚未登记 RECOMMENDATION 槽位，仓内字符串接线。
+            table = RECOMMENDATION_ENTITY_TABLE
         else:
             try:
                 slot_key = TemplateRefSlot(slot)
@@ -549,6 +558,7 @@ async def load_effective_enterprise_config(
                 ADVANCED_CONFIG_SLOT,
                 SOURCE_CONFIG_SLOT,
                 A2UI_SLOT,
+                RECOMMENDATION_SLOT,
             ):
                 raise
             logger.warning(
