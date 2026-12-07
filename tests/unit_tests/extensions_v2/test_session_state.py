@@ -1,0 +1,402 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Real Registry/Ops/EventBus and Runtime coordinator acceptance for session.state."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from zipfile import ZipFile
+
+import pytest
+import pytest_asyncio
+from openjiuwen.core.events import Event, HandlerLevel, SessionContext
+
+from jiuwenswarm.common import utils
+from jiuwenswarm.extensions_v2 import assembly
+from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError, valid_query_output
+from jiuwenswarm.extensions_v2.event_types.session_state import valid_session_state_view
+from jiuwenswarm.extensions_v2.query_dispatch import dispatch_session_query
+from jiuwenswarm.runtime.service import AgentRuntime
+from jiuwenswarm.runtime.session import RuntimeSessionCoordinator, SessionWorkKind
+from jiuwenswarm.runtime.session.model import TeamExecutionDetails, TeamWaiterKind
+from jiuwenswarm.server.runtime.commands.run_command_events import NativeCommandResult, dispatch_server_run_command
+from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
+from .management.support import write_package
+
+pytestmark = pytest.mark.asyncio
+
+USER_CODE = '''
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
+
+class Reader:
+    def register(self, registrar):
+        registrar.register_event_handler("test.state", self.read, {})
+
+    async def read(self, event, ops, next_handler):
+        try:
+            return await ops.session.state()
+        except SessionQueryError as error:
+            return {"error": error.code}
+        except RuntimeError:
+            return {"error": "MISSING_CONTEXT"}
+
+def create_extension():
+    return Reader()
+'''
+
+
+def _metadata(session_id: str, *, channel_id="web", user_id="alice") -> Path:
+    directory = utils.get_agent_sessions_dir() / session_id
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "metadata.json"
+    path.write_text(json.dumps({
+        "session_id": session_id, "channel_id": channel_id, "user_id": user_id,
+        "title": "state fixture", "mode": "agent.work.normal", "message_count": 0,
+    }), encoding="utf-8")
+    return path
+
+
+@pytest_asyncio.fixture
+async def state_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(assembly, "_ASSEMBLY", None)
+    monkeypatch.setattr(assembly, "resolve_install_dir", lambda: tmp_path / "installed")
+    monkeypatch.setattr(assembly, "resolve_install_report_path", lambda: tmp_path / "install-report.yaml")
+    coordinator = RuntimeSessionCoordinator()
+    initializer = AsyncMock(side_effect=AssertionError("query must not start Runtime dependencies"))
+    runtime = AgentRuntime(
+        agent_manager=SimpleNamespace(), session_coordinator=coordinator, initializer=initializer,
+    )
+    server = SimpleNamespace(_runtime=runtime, send_push=AsyncMock(return_value=True))
+    instance = await assembly.install_extensions(server)
+    assert instance is not None
+
+    async def core(event, ops, next_handler):
+        return None
+
+    instance.bus.register_event_type("test.state", lambda value, pattern: True, core)
+    package = write_package(tmp_path / "source", package_id="state.reader", module_source=USER_CODE)
+    assert (await instance.manager.install([package]))[0].status == "SUCCESS"
+    path = _metadata("session-a")
+    context = SessionContext("session-a", metadata={"channel_id": "web", "user_id": "alice"})
+    try:
+        yield SimpleNamespace(
+            host=instance, runtime=runtime, coordinator=coordinator, context=context,
+            path=path, server=server, initializer=initializer,
+        )
+    finally:
+        await assembly.shutdown_extensions()
+        await coordinator.close()
+        initializer.assert_not_awaited()
+
+
+async def _read(fixture, context=None):
+    return await fixture.host.bus.trigger(Event("test.state", {}), fixture.context if context is None else context)
+
+
+async def test_registered_ops_read_real_runtime_and_do_not_start_agent(state_host):
+    fixture = state_host
+    await fixture.coordinator.register_session("session-a", "web")
+    before = fixture.path.read_bytes()
+    result = await _read(fixture)
+    assert result == {"session_id": "session-a", "loaded": True, "generation": 1,
+                      "state": "ready", "executions": []}
+    assert fixture.runtime.get_session_snapshot("session-a").state.value == "ready"
+    assert fixture.path.read_bytes() == before
+    result["state"] = "closed"
+    assert (await _read(fixture))["state"] == "ready"
+
+
+async def test_unloaded_missing_and_legacy_sessions_are_distinct(state_host):
+    fixture = state_host
+    assert await _read(fixture) == {"session_id": "session-a", "loaded": False,
+                                    "generation": None, "state": None, "executions": []}
+    assert fixture.runtime.get_session_snapshot("session-a") is None
+    assert await _read(fixture, SessionContext("unknown")) is None
+    assert not (utils.get_agent_sessions_dir() / "unknown").exists()
+    fixture.path.unlink()
+    assert (await _read(fixture))["loaded"] is False
+    assert not fixture.path.exists()
+
+
+async def test_running_waiting_and_completed_work_use_actual_coordinator(state_host):
+    fixture = state_host
+    coordinator = fixture.coordinator
+    await coordinator.register_session("session-a", "web")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def work():
+        entered.set()
+        await release.wait()
+        return "done"
+
+    task = asyncio.create_task(coordinator.run_unary("session-a", "request-a", SessionWorkKind.CHAT_UNARY, work))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        view = await _read(fixture)
+        assert view["state"] == "active"
+        assert [item["state"] for item in view["executions"]] == ["running"]
+        execution_id = view["executions"][0]["execution_id"]
+        handle = coordinator._registry.get(execution_id)
+        coordinator._registry.mark_waiting(handle)
+        assert (await _read(fixture))["executions"][0]["state"] == "waiting_for_control"
+        handle.team = TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT)
+        assert coordinator.mark_waiting_for_input(execution_id)
+        assert (await _read(fixture))["executions"][0]["state"] == "waiting_for_input"
+        release.set()
+        assert await task == "done"
+        view = await _read(fixture)
+        assert view["state"] == "ready"
+        assert [item["state"] for item in view["executions"]] == ["succeeded"]
+        assert "error" not in view["executions"][0]
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_multiple_executions_and_two_sessions_do_not_mix(state_host):
+    fixture = state_host
+    coordinator = fixture.coordinator
+    await coordinator.register_session("session-a", "web")
+    await coordinator.register_session("session-b", "web")
+    _metadata("session-b")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def work():
+        entered.set()
+        await release.wait()
+
+    first = asyncio.create_task(coordinator.run_unary("session-a", "r1", SessionWorkKind.CHAT_UNARY, work))
+    second = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        second = asyncio.create_task(coordinator.run_unary("session-a", "r2", SessionWorkKind.CHAT_UNARY, work))
+        for _ in range(20):
+            if len(coordinator.snapshot_session("session-a").executions) == 2:
+                break
+            await asyncio.sleep(0)
+        a, b = await asyncio.gather(_read(fixture), _read(fixture, SessionContext("session-b")))
+        assert a["state"] == "active" and len(a["executions"]) == 2
+        assert {item["state"] for item in a["executions"]} == {"running", "queued"}
+        assert b["session_id"] == "session-b" and b["state"] == "ready" and b["executions"] == []
+    finally:
+        release.set()
+        await asyncio.gather(*(task for task in (first, second) if task is not None), return_exceptions=True)
+
+
+async def test_closed_and_reopened_generation_uses_current_snapshot(state_host):
+    fixture = state_host
+    await fixture.coordinator.register_session("session-a", "web")
+    await fixture.coordinator.close_session("session-a")
+    view = await _read(fixture)
+    assert view["state"] == "closed" and view["generation"] == 1
+    await fixture.coordinator.register_session("session-a", "web")
+    assert (await _read(fixture))["generation"] == 2
+
+
+async def test_quiescing_is_not_projected_as_ready(state_host):
+    fixture = state_host
+    await fixture.coordinator.register_session("session-a", "web")
+    assert await fixture.coordinator.quiesce_session("session-a") is not None
+    assert (await _read(fixture))["state"] == "quiescing"
+
+
+@pytest.mark.parametrize("marker", [{"deleted": True}, {"operation": {"kind": "archive", "status": "pending"}}])
+async def test_lifecycle_hidden_session_is_not_exposed(state_host, marker):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    fixture = state_host
+    await fixture.coordinator.register_session("session-a", "web")
+    path = lifecycle.resource_path("session", "session-a")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(marker), encoding="utf-8")
+    before = fixture.path.read_bytes()
+    assert await _read(fixture) is None
+    assert fixture.path.read_bytes() == before
+
+
+async def test_user_builtin_core_order_and_explicit_denial(state_host, monkeypatch):
+    fixture = state_host
+    trace = []
+    original = fixture.host.state_reader.read
+
+    async def core(context):
+        trace.append("core")
+        return await original(context)
+
+    async def user(event, ops, next_handler):
+        trace.append("user-before")
+        value = await next_handler(event)
+        trace.append("user-after")
+        return value
+
+    async def builtin(event, ops, next_handler):
+        trace.append("builtin-before")
+        value = await next_handler(event)
+        trace.append("builtin-after")
+        return value
+
+    monkeypatch.setattr(fixture.host.state_reader, "read", core)
+    fixture.host.bus.register_event_handler("session.state", user, {}, HandlerLevel.USER)
+    fixture.host.bus.register_event_handler("session.state", builtin, {}, HandlerLevel.BUILTIN)
+    assert (await _read(fixture))["loaded"] is False
+    assert trace == ["user-before", "builtin-before", "core", "builtin-after", "user-after"]
+
+    async def deny(event, ops, next_handler):
+        return {"deny": "STATE_DISABLED"}
+
+    fixture.host.bus.register_event_handler("session.state", deny, {}, HandlerLevel.USER)
+    assert await _read(fixture) == {"error": "DENIED"}
+
+
+async def test_query_handler_uses_next_and_recursive_ops_is_bounded(state_host):
+    fixture = state_host
+
+    async def recurse(event, ops, next_handler):
+        with pytest.raises(SessionQueryError) as error:
+            await ops.session.state()
+        assert error.value.code == "QUERY_REENTRANT"
+        return await next_handler(event)
+
+    fixture.host.bus.register_event_handler("session.state", recurse, {}, HandlerLevel.USER)
+    assert (await _read(fixture))["loaded"] is False
+    assert (await _read(fixture))["loaded"] is False
+
+
+async def test_unavailable_runtime_and_storage_failure_are_not_unloaded(state_host):
+    fixture = state_host
+    fixture.server._runtime = None
+    assert await _read(fixture) == {"error": "STATE_UNAVAILABLE"}
+    fixture.server._runtime = fixture.runtime
+    fixture.path.write_text("{broken-json", encoding="utf-8")
+    assert await _read(fixture) == {"error": "STATE_READ_FAILED"}
+    with pytest.raises(SessionQueryError) as error:
+        await fixture.host.state_reader.read(fixture.context)
+    assert error.value.__cause__ is None
+    assert str(fixture.path) not in str(error.value)
+
+
+@pytest.mark.parametrize("field,value", [("user_id", "bob"), ("channel_id", "tui")])
+async def test_bound_owner_mismatch_is_rejected(state_host, field, value):
+    fixture = state_host
+    context = SessionContext("session-a", metadata={field: value})
+    assert await _read(fixture, context) == {"error": "STATE_ACCESS_DENIED"}
+
+
+@pytest.mark.parametrize("part", ["session", "channel", "execution_session", "execution_generation"])
+async def test_wrong_snapshot_binding_is_rejected(state_host, monkeypatch, part):
+    fixture = state_host
+    await fixture.coordinator.register_session("session-a", "web")
+
+    async def work():
+        return "done"
+
+    await fixture.coordinator.run_unary("session-a", "request-a", SessionWorkKind.CHAT_UNARY, work)
+    original = fixture.runtime.get_session_snapshot("session-a")
+    if part == "session":
+        invalid = replace(original, session_id="other")
+    elif part == "channel":
+        invalid = replace(original, channel_id="tui")
+    else:
+        execution = original.executions[0]
+        invalid_execution = replace(
+            execution, session_id="other" if part == "execution_session" else "session-a",
+            generation=99 if part == "execution_generation" else original.generation,
+        )
+        invalid = replace(original, executions=(invalid_execution,))
+    monkeypatch.setattr(fixture.runtime, "get_session_snapshot", lambda sid: invalid)
+    assert await _read(fixture) == {"error": "STATE_BINDING_MISMATCH"}
+
+
+async def test_final_user_view_cannot_redirect_bound_session(state_host):
+    fixture = state_host
+
+    async def redirect(event, ops, next_handler):
+        return {"value": {"session_id": "other", "loaded": False,
+                          "generation": None, "state": None, "executions": []}}
+
+    fixture.host.bus.register_event_handler("session.state", redirect, {}, HandlerLevel.USER)
+    assert await _read(fixture) == {"error": "INVALID_QUERY_RESULT"}
+
+
+async def test_no_context_or_target_arguments_do_not_default_to_a_session(state_host):
+    fixture = state_host
+    assert await fixture.host.bus.trigger(Event("test.state", {}), None) == {"error": "MISSING_CONTEXT"}
+    calls = []
+
+    async def check(event, ops, next_handler):
+        with pytest.raises(TypeError):
+            await ops.session.state(session_id="other")
+        with pytest.raises(TypeError):
+            await dispatch_session_query(fixture.host.bus, ops, "session.state", {"session_id": "other"})
+        calls.append(True)
+        return await next_handler(event)
+
+    async def core(event, ops, next_handler):
+        return None
+
+    fixture.host.bus.register_event_type("test.state.arguments", lambda value, pattern: True, core)
+    fixture.host.bus.register_event_handler("test.state.arguments", check, {}, HandlerLevel.USER)
+    await fixture.host.bus.trigger(Event("test.state.arguments", {}), fixture.context)
+    assert calls == [True]
+
+
+async def test_cancellation_propagates_and_releases_query_frame(state_host, monkeypatch):
+    fixture = state_host
+    original = fixture.host.state_reader.read
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(context):
+        entered.set()
+        await release.wait()
+        return await original(context)
+
+    monkeypatch.setattr(fixture.host.state_reader, "read", blocked)
+    task = asyncio.create_task(_read(fixture))
+    await asyncio.wait_for(entered.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.setattr(fixture.host.state_reader, "read", original)
+    assert (await _read(fixture))["loaded"] is False
+
+
+async def test_real_example_zip_and_command_use_host_context(state_host, tmp_path):
+    fixture = state_host
+    directory = Path(__file__).resolve().parents[3] / "examples/extensions_v2/session_state"
+    archive = tmp_path / "session-state.zip"
+    with ZipFile(archive, "w") as package:
+        for path in directory.iterdir():
+            package.write(path, path.name)
+    assert (await fixture.host.manager.install([archive]))[0].status == "SUCCESS"
+    await fixture.coordinator.register_session("session-a", "web")
+    execute = AsyncMock(return_value=NativeCommandResult(None))
+    record_context = AsyncMock()
+    result = await dispatch_server_run_command(
+        fixture.host.bus, fixture.context, command="session_state", args="",
+        origin=CommandOrigin("composer"), execute=execute, record_context=record_context,
+    )
+    view = json.loads(result.output.text)
+    assert view["session_id"] == "session-a" and view["state"] == "ready"
+    execute.assert_not_awaited()
+    record_context.assert_not_awaited()
+    assert (await fixture.host.manager.uninstall("example.session-state")).status == "SUCCESS"
+    assert (await _read(fixture))["state"] == "ready"
+
+
+@pytest.mark.parametrize("view", [
+    {}, {"session_id": "../other", "loaded": False, "generation": None, "state": None, "executions": []},
+    {"session_id": "a", "loaded": 1, "generation": 1, "state": "ready", "executions": []},
+    {"session_id": "a", "loaded": False, "generation": 1, "state": None, "executions": []},
+    {"session_id": "a", "loaded": True, "generation": True, "state": "ready", "executions": []},
+    {"session_id": "a", "loaded": True, "generation": 1, "state": "idle", "executions": []},
+    {"session_id": "a", "loaded": True, "generation": 1, "state": "ready", "executions": [{"execution_id": "x", "state": "running", "task": "private"}]},
+])
+async def test_state_output_validator_rejects_invalid_or_private_fields(view):
+    assert not valid_session_state_view(view)
+    assert not valid_query_output("session.state", {"value": view})

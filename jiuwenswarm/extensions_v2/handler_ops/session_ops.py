@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound-session catalog: seven event proxies plus existing append/file Ops.
+"""Bound-session catalog: read-only event proxies plus existing append/file Ops.
 
 The older direct reader functions remain storage-level compatibility helpers;
 they are not the methods registered in the public Handler Ops catalog.
@@ -204,6 +204,7 @@ async def session_ops_build(
     builder.add_namespace("session")
     for event_type in SESSION_QUERY_EVENTS:
         builder.add_method("session", event_type.split(".", 1)[1], session_query_method(bus, event_type))
+    builder.add_method("session", "state", session_query_method(bus, "session.state"))
     builder.add_method("session", "append", partial(session_append, bus=bus))
     return builder
 

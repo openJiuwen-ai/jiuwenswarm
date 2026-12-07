@@ -204,6 +204,10 @@ def valid_query_output(event_type: str, value: object) -> bool:
         return answer is None or _repo(answer)
     if event_type == "session.messages":
         return _messages(answer)
+    if event_type == "session.state":
+        from jiuwenswarm.extensions_v2.event_types.session_state import valid_session_state_view
+
+        return valid_session_state_view(answer)
     return event_type == "session.usage" and _usage(answer)
 
 
