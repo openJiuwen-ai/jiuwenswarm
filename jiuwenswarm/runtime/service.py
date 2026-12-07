@@ -1174,6 +1174,31 @@ class AgentRuntime:
         """Read recovery eligibility without claiming or resuming control input."""
         return self._session_coordinator.recoverable_control(session_id, request_id, execution_id)
 
+    async def retire_member_permission_card(
+        self, session_id: str, generation: int, control_id: str,
+    ) -> bool:
+        """Retire a member's original card, or wait for an active delivery."""
+        snapshot = self.get_session_snapshot(session_id)
+        if snapshot is None or snapshot.generation != generation:
+            return True
+        for owner in reversed(snapshot.executions):
+            if (owner.team is None or owner.generation != generation
+                    or control_id not in owner.waiting_control_ids):
+                continue
+            if not self._session_coordinator.retire_team_permission_control(
+                session_id, generation, owner.execution_id, control_id,
+            ):
+                continue
+            await self._clear_pending_interaction(session_id, control_id)
+            try:
+                await self._team_lifecycle().publish_member_permission_retired(
+                    session_id, generation=generation, channel_id=owner.channel_id, control_id=control_id,
+                )
+            except Exception:
+                logger.warning("Failed to publish retired Team permission card", exc_info=True)
+            return True
+        return not self._session_coordinator.has_control_target(session_id, control_id)
+
     async def prepare_session_fork(
         self,
         provision_input: SessionForkInput,

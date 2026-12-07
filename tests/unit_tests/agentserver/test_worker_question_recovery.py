@@ -347,3 +347,107 @@ async def test_persistent_team_recovery_does_not_replay_an_answered_question(rec
     finally:
         finish.set()
         await root.aclose()
+
+
+@pytest.mark.parametrize("case", [
+    "success", "rejected", "wrong_generation", "replaced_generation", "blank_channel", "push_failure", "cancel",
+])
+async def test_retired_permission_push_uses_original_verified_owner(recovery, monkeypatch, case):
+    from unittest.mock import Mock
+
+    from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+
+    runtime, coordinator = recovery.runtime, recovery.coordinator
+    runtime._session_runtime_lifecycle = TeamSessionLifecycleAdapter(coordinator, Mock())
+    push = AsyncMock(return_value=True)
+    if case == "push_failure":
+        push.side_effect = RuntimeError("transport unavailable")
+    elif case == "cancel":
+        push.side_effect = asyncio.CancelledError()
+    monkeypatch.setattr("jiuwenswarm.runtime.team_session_lifecycle.send_runtime_push", push)
+    clear = AsyncMock()
+    monkeypatch.setattr(runtime, "_clear_pending_interaction", clear)
+    finish = asyncio.Event()
+    control_id = "smart-card-without-prefix"
+    dispatch = "smart-retirement-replay"
+    recovery.bridge.events.register(request("smart-root", mode="team"), dispatch)
+
+    async def producer(_context):
+        yield control_id
+        yield "smart-live"
+        await finish.wait()
+
+    stream = coordinator.run_team_stream(
+        "warm", "smart-root", SessionWorkKind.TEAM_REQUEST, producer,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        interaction_ids=lambda value: frozenset({value}), channel_id="original-control-channel",
+    )
+    try:
+        assert await anext(stream) == control_id
+        owner = runtime.get_session_snapshot("warm").executions[-1]
+        recovery.append(dispatch, question(control_id, execution_id=owner.execution_id, questions=[{"card_id": control_id}]))
+        assert await anext(stream) == "smart-live"
+        recovery.append(dispatch, question("smart-live", execution_id=owner.execution_id, questions=[{"card_id": "smart-live"}]))
+        if case == "blank_channel":
+            # No fallback to the session's current/selected channel is permitted.
+            snapshot = runtime.get_session_snapshot("warm")
+            monkeypatch.setattr(runtime, "get_session_snapshot", lambda _: replace(
+                snapshot, executions=(replace(owner, channel_id=""),),
+            ))
+        elif case == "rejected":
+            monkeypatch.setattr(coordinator, "retire_team_permission_control", lambda *_: False)
+        elif case == "replaced_generation":
+            read = coordinator.snapshot_session
+            async def cleared(*_args):
+                snapshot = read("warm")
+                monkeypatch.setattr(coordinator, "snapshot_session", lambda _: replace(snapshot, generation=2))
+            clear.side_effect = cleared
+        generation = 2 if case == "wrong_generation" else 1
+        if case == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await runtime.retire_member_permission_card("warm", generation, control_id)
+        else:
+            assert await runtime.retire_member_permission_card("warm", generation, control_id) is (case != "rejected")
+        notified = case in {"success", "push_failure", "cancel"}
+        assert push.await_count == int(notified)
+        if notified:
+            envelope = push.call_args.args[0]
+            assert envelope["session_id"] == "warm"
+            assert envelope["channel_id"] == owner.channel_id
+            assert envelope["payload"] == {
+                "event_type": "team.permission.retired", "session_id": "warm",
+                "source": "permission_interrupt", "team_smart_permission_retired": True,
+                "question_request_ids": [control_id],
+            }
+        if case == "success":
+            # Exercise this branch's installed frozen Gateway and E2A codec;
+            # host acceptance alone does not prove browser-visible identities.
+            from agent_gateway.message_handler.message_handler import MessageHandler
+            from agent_gateway.channel_manager.web.web_connect import WebChannel
+            from e2a.wire_codec import parse_agent_server_wire_chunk
+            from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+
+            wire = build_server_push_wire(envelope)
+            chunk = parse_agent_server_wire_chunk(wire)
+            message = MessageHandler._chunk_to_message(chunk, session_id=envelope["session_id"])
+            event_name = message.event_type.value if message.event_type is not None else message.payload["event_type"]
+            assert event_name == "team.permission.retired"
+            browser = WebChannel._build_event_payload(message, event_name)
+            assert browser["session_id"] == "warm"
+            assert browser["source"] == "permission_interrupt"
+            assert browser["team_smart_permission_retired"] is True
+            assert browser["question_request_ids"] == [control_id]
+        if case not in {"wrong_generation", "rejected", "blank_channel", "replaced_generation"}:
+            assert not coordinator.has_control_target("warm", control_id)
+            # Reconnect authority no longer admits the old question, regardless of retained frames.
+            assert runtime.recoverable_control("warm", control_id, owner.execution_id) is None
+        if case == "success":
+            snapshot, questions, _ = await recovery.subscribe(after=0)
+            assert [item["request_id"] for item in questions] == ["smart-live"]
+            assert {item["request_id"] for record in snapshot["dispatches"]
+                    for item in record["pending_interactions"]} <= {"smart-live"}
+            assert await runtime.retire_member_permission_card("warm", 1, control_id)
+            assert push.await_count == 1
+    finally:
+        finish.set()
+        await stream.aclose()
