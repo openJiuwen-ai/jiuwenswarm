@@ -17,7 +17,7 @@ import io
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from openjiuwen.core.foundation.tool import tool
 
@@ -108,32 +108,138 @@ def _is_non_empty_row(row: Any) -> bool:
     return False
 
 
-def _build_markdown_table(rows: list[list[str]]) -> str:
-    """Convert a 2D grid of strings into a standard Markdown table."""
+def _table_layout(rows: list[list[str]]) -> tuple[list[str], int] | None:
+    """Return the padded header cells and column count for a row grid."""
     if not rows:
-        return "[Empty table]"
+        return None
 
     max_cols = max(len(r) for r in rows)
     if max_cols == 0:
-        return "[Empty table]"
+        return None
 
     header = list(rows[0])
     while len(header) < max_cols:
         header.append("")
     if not any(header):
         header = [f"Col {i + 1}" for i in range(max_cols)]
+    return header, max_cols
+
+
+def _markdown_row_line(row: list[str], max_cols: int) -> str:
+    """Render a single Markdown table row, padding it to ``max_cols`` cells."""
+    cells = list(row)
+    while len(cells) < max_cols:
+        cells.append("")
+    return "| " + " | ".join(cells) + " |"
+
+
+def _build_markdown_table(rows: list[list[str]]) -> str:
+    """Convert a 2D grid of strings into a standard Markdown table."""
+    layout = _table_layout(rows)
+    if layout is None:
+        return "[Empty table]"
+
+    header, max_cols = layout
     lines = [
-        "| " + " | ".join(header) + " |",
+        _markdown_row_line(header, max_cols),
         "| " + " | ".join(["---"] * max_cols) + " |",
     ]
 
     for r in rows[1:]:
-        row_cells = list(r)
-        while len(row_cells) < max_cols:
-            row_cells.append("")
-        lines.append("| " + " | ".join(row_cells) + " |")
+        lines.append(_markdown_row_line(r, max_cols))
 
     return "\n".join(lines)
+
+
+def _render_paged_table(
+    header: list[str],
+    data_rows: list[list[str]],
+    *,
+    max_chars: int,
+    first_row_no: int,
+    build_prefix: Callable[[int], str],
+    build_suffix: Callable[[int], str],
+) -> str:
+    """Render a Markdown page, dropping trailing rows to stay within ``max_chars``.
+
+    Rows are kept whole so that truncation happens on a row boundary. The prefix
+    and suffix builders receive the number of rows that are actually displayed,
+    letting the caller report the real row range and point ``start_row`` at the
+    first row that was not displayed. When even the first remaining row cannot
+    fit, it is clipped mid-row and labelled as truncated so the reader does not
+    mistake it for a complete row.
+
+    Args:
+        header: Header cells for the table.
+        data_rows: Candidate data rows for this page, in display order.
+        max_chars: Character budget for the whole output.
+        first_row_no: 1-based data row number of ``data_rows[0]``.
+        build_prefix: Builds the text placed before the table for a shown count.
+        build_suffix: Builds the notes placed after the table for a shown count.
+
+    Returns:
+        The assembled page output.
+    """
+    layout = _table_layout([header] + data_rows)
+    if layout is None:
+        return f"{build_prefix(0)}\n\n[Empty table]{build_suffix(0)}"
+
+    padded_header, max_cols = layout
+    table_header_text = "\n".join([
+        _markdown_row_line(padded_header, max_cols),
+        "| " + " | ".join(["---"] * max_cols) + " |",
+    ])
+    row_lines = [_markdown_row_line(r, max_cols) for r in data_rows]
+
+    shown = 0
+    rows_len = 0
+    for idx in range(1, len(row_lines) + 1):
+        next_len = (
+            len(build_prefix(idx)) + 2 + len(table_header_text)
+            + rows_len + len(row_lines[idx - 1]) + 1
+            + len(build_suffix(idx))
+        )
+        if next_len > max_chars:
+            break
+        shown = idx
+        rows_len += len(row_lines[idx - 1]) + 1
+
+    shown_lines = row_lines[:shown]
+    truncation_note = ""
+    if shown < len(row_lines):
+        overflow_row_len = (
+            len(build_prefix(shown + 1)) + 2 + len(table_header_text)
+            + 1 + len(row_lines[shown]) + len(build_suffix(shown + 1))
+        )
+        if overflow_row_len > max_chars:
+            # The next row cannot fit even as the first row of a fresh page, so
+            # clip it instead of dropping it; the suffix hint already points past it.
+            overflow_row_no = first_row_no + shown
+            truncation_note = (
+                f"\n\n[Note: Row {overflow_row_no} exceeds max_chars={max_chars}; "
+                f"its content is truncated mid-row.]"
+            )
+            available = (
+                max_chars - len(build_prefix(shown + 1)) - 2 - len(table_header_text)
+                - rows_len - 1 - len(build_suffix(shown + 1)) - len(truncation_note)
+            )
+            if available > 0:
+                shown_lines.append(row_lines[shown][:available])
+                shown += 1
+            else:
+                truncation_note = ""
+
+    table_md = table_header_text
+    if shown_lines:
+        table_md += "\n" + "\n".join(shown_lines)
+    output = f"{build_prefix(shown)}\n\n{table_md}{build_suffix(shown)}{truncation_note}"
+
+    if len(output) > max_chars:
+        # Only reachable when max_chars cannot even hold the table header; keep
+        # the header truthful and fall back to a hard clip.
+        output = output[:max_chars] + f"\n\n[Output truncated at {max_chars} chars.]"
+
+    return output
 
 
 def _decode_csv_bytes(path: Path) -> str:
@@ -205,24 +311,27 @@ def _read_csv(path: Path, req: ReadSpreadsheetRequest) -> str:
             f"[Note: start_row={req.start_row} is beyond the last data row. "
             f"The last page starts at start_row={total_data_count}.]"
         )
-    has_more_rows = (start_idx + len(paged_rows)) < total_data_count
-    next_start_row = start_idx + len(paged_rows) + 1
+    def build_prefix(shown: int) -> str:
+        end_row = start_idx + shown if shown else start_idx + 1
+        showing_info = f"rows {start_idx + 1}-{end_row} of {total_data_count}"
+        return f"**File: {path.name} (CSV, Showing {showing_info})**"
 
-    table_md = _build_markdown_table([header] + paged_rows)
-    end_row = start_idx + len(paged_rows) if paged_rows else start_idx + 1
-    showing_info = f"rows {start_idx + 1}-{end_row} of {total_data_count}"
-    output = f"**File: {path.name} (CSV, Showing {showing_info})**\n\n{table_md}"
+    def build_suffix(shown: int) -> str:
+        if (start_idx + shown) < total_data_count:
+            return (
+                f"\n\n[Note: Additional rows available. Call `read_spreadsheet` with "
+                f"`start_row={start_idx + shown + 1}` to read the next page.]"
+            )
+        return ""
 
-    if has_more_rows:
-        output += (
-            f"\n\n[Note: Additional rows available. Call `read_spreadsheet` with "
-            f"`start_row={next_start_row}` to read the next page.]"
-        )
-
-    if len(output) > req.max_chars:
-        output = output[:req.max_chars] + f"\n\n[Output truncated at {req.max_chars} chars.]"
-
-    return output
+    return _render_paged_table(
+        header,
+        paged_rows,
+        max_chars=req.max_chars,
+        first_row_no=start_idx + 1,
+        build_prefix=build_prefix,
+        build_suffix=build_suffix,
+    )
 
 
 def _stream_excel_page(
@@ -298,26 +407,33 @@ def _format_excel_output(
             f"[Note: start_row={req.start_row} is beyond the last data row. "
             f"The last page starts at start_row={max(1, total_rows)}.]"
         )
-    table_md = _build_markdown_table([header] + data_rows)
-    next_start_row = target_start + len(data_rows)
-    end_row = target_start + len(data_rows) - 1 if data_rows else target_start
-    total_suffix = f" of {total_rows}" if total_rows is not None else ""
-    summary = (
-        f"**File: {file_name} | Sheet: {active_sheet_name} "
-        f"(Showing rows {target_start}-{end_row}{total_suffix})**\n{sheets_nav}"
-    )
-    output = f"{summary}\n\n{table_md}"
-
-    if has_more_rows:
-        output += (
-            f"\n\n[Note: Additional rows available in sheet '{active_sheet_name}'. "
-            f"Call `read_spreadsheet` with `start_row={next_start_row}` to inspect more.]"
+    def build_prefix(shown: int) -> str:
+        end_row = target_start + shown - 1 if shown else target_start
+        total_suffix = f" of {total_rows}" if total_rows is not None else ""
+        return (
+            f"**File: {file_name} | Sheet: {active_sheet_name} "
+            f"(Showing rows {target_start}-{end_row}{total_suffix})**\n{sheets_nav}"
         )
-    if len(sheetnames) > 1 and not req.sheet_name:
-        output += "\n[Tip: Pass `sheet_name` to read data from other available sheets.]"
-    if len(output) > req.max_chars:
-        output = output[:req.max_chars] + f"\n\n[Output truncated at {req.max_chars} chars.]"
-    return output
+
+    def build_suffix(shown: int) -> str:
+        suffix = ""
+        if has_more_rows or shown < len(data_rows):
+            suffix += (
+                f"\n\n[Note: Additional rows available in sheet '{active_sheet_name}'. "
+                f"Call `read_spreadsheet` with `start_row={target_start + shown}` to inspect more.]"
+            )
+        if len(sheetnames) > 1 and not req.sheet_name:
+            suffix += "\n[Tip: Pass `sheet_name` to read data from other available sheets.]"
+        return suffix
+
+    return _render_paged_table(
+        header,
+        data_rows,
+        max_chars=req.max_chars,
+        first_row_no=target_start,
+        build_prefix=build_prefix,
+        build_suffix=build_suffix,
+    )
 
 
 def _read_excel(path: Path, req: ReadSpreadsheetRequest) -> str:

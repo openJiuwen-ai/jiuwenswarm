@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,43 @@ from jiuwenswarm.agents.harness.common.tools.spreadsheet_tools import (
     _format_cell_value,
     read_spreadsheet,
 )
+
+
+def _create_wide_csv(tmp_path: Path, rows: int = 120) -> Path:
+    """Create a wide CSV whose page exceeds the default max_chars budget."""
+    csv_file = tmp_path / "wide.csv"
+    columns = [f"C{col}" for col in range(1, 11)]
+    lines = [",".join(columns)]
+    for row in range(1, rows + 1):
+        lines.append(",".join(f"R{row:03d}C{col}-" + "x" * 100 for col in range(1, 11)))
+    csv_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return csv_file
+
+
+def _create_wide_excel(tmp_path: Path, rows: int = 120) -> Path:
+    """Create a wide Excel workbook whose page exceeds the default max_chars budget."""
+    excel_file = tmp_path / "wide.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Wide"
+    sheet.append([f"C{col}" for col in range(1, 11)])
+    for row in range(1, rows + 1):
+        sheet.append([f"R{row:03d}C{col}-" + "x" * 100 for col in range(1, 11)])
+    workbook.save(excel_file)
+    workbook.close()
+    return excel_file
+
+
+def _parse_shown_range(result: str) -> tuple[int, int]:
+    """Extract the ``rows a-b`` range advertised by the output header."""
+    match = re.search(r"Showing rows (\d+)-(\d+)", result)
+    assert match is not None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _visible_row_numbers(result: str) -> list[int]:
+    """Return the data row numbers that are actually present in the table."""
+    return [int(match) for match in re.findall(r"^\| R(\d{3})C1-", result, re.MULTILINE)]
 
 
 def _create_sample_csv(tmp_path: Path) -> Path:
@@ -312,3 +350,69 @@ async def test_read_excel_last_page_reports_total_rows(tmp_path: Path) -> None:
     })
 
     assert "Showing rows 2-2 of 2" in result
+
+
+@pytest.mark.asyncio
+async def test_read_csv_truncation_keeps_row_range_and_hint(tmp_path: Path) -> None:
+    """Truncated CSV page reports only the rows it shows and hints the next one."""
+    csv_file = _create_wide_csv(tmp_path)
+
+    result = await read_spreadsheet.invoke({"file_path": str(csv_file)})
+
+    start_row, end_row = _parse_shown_range(result)
+    visible_rows = _visible_row_numbers(result)
+
+    assert start_row == 1
+    assert visible_rows == list(range(1, end_row + 1))
+    assert end_row < 50  # the page stops on a row boundary before max_rows
+    assert f"`start_row={end_row + 1}`" in result
+    assert "[Output truncated at" not in result
+    assert len(result) <= 30_000
+
+    # Resuming at the advertised row must not skip anything.
+    next_page = await read_spreadsheet.invoke({
+        "file_path": str(csv_file),
+        "start_row": end_row + 1,
+    })
+    assert f"| R{end_row + 1:03d}C1-" in next_page
+
+
+@pytest.mark.asyncio
+async def test_read_excel_truncation_keeps_row_range_and_hint(tmp_path: Path) -> None:
+    """Truncated Excel page follows the same row-boundary semantics as CSV."""
+    excel_path = _create_wide_excel(tmp_path)
+
+    result = await read_spreadsheet.invoke({"file_path": str(excel_path)})
+
+    start_row, end_row = _parse_shown_range(result)
+    visible_rows = _visible_row_numbers(result)
+
+    assert start_row == 1
+    assert visible_rows == list(range(1, end_row + 1))
+    assert end_row < 50
+    # The scan stopped at max_rows, so the total is unknown and omitted.
+    assert "of 120" not in result
+    assert f"`start_row={end_row + 1}`" in result
+    assert "[Output truncated at" not in result
+    assert len(result) <= 30_000
+
+
+@pytest.mark.asyncio
+async def test_read_csv_oversized_single_row_is_flagged_as_truncated(tmp_path: Path) -> None:
+    """A row wider than the whole budget is shown clipped and labelled, not dropped."""
+    csv_file = _create_wide_csv(tmp_path)
+
+    result = await read_spreadsheet.invoke({
+        "file_path": str(csv_file),
+        "max_chars": 1_000,
+    })
+
+    start_row, end_row = _parse_shown_range(result)
+    assert (start_row, end_row) == (1, 1)
+    assert "| R001C1-" in result
+    assert "exceeds max_chars=1000" in result
+    assert "truncated mid-row" in result
+    assert "`start_row=2`" in result
+    assert len(result) <= 1_000
+    # The clipped row must not look complete: the tail of the real row is absent.
+    assert "R001C10-" not in result
