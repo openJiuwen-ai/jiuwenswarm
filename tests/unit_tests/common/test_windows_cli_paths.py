@@ -792,7 +792,8 @@ def test_busy_cli_blocks_upgrade_without_stopping_it(tmp_path, preservation_runn
         process.wait(timeout=10)
 
 
-def test_electron_upgrade_releases_only_its_bundled_email_mcp(tmp_path, preservation_runner):
+@pytest.mark.parametrize("access_denied", [False, True])
+def test_electron_upgrade_releases_only_its_bundled_email_mcp(tmp_path, preservation_runner, access_denied):
     node = shutil.which("node")
     if not node:
         pytest.skip("requires Node")
@@ -817,11 +818,24 @@ def test_electron_upgrade_releases_only_its_bundled_email_mcp(tmp_path, preserva
                 time.sleep(0.05)
             assert ready.exists()
 
+        if access_denied:
+            script = preservation_runner.script
+            text = script.read_text(encoding="utf-8")
+            script.write_text(text.replace(
+                "$process.Kill()", "throw [System.ComponentModel.Win32Exception]::new(5)",
+            ), encoding="utf-8")
+
         result, report, _, _ = preservation_runner(app, replacing_electron_node=True)
-        assert result.returncode == 0, report.read_text(encoding="utf-8")
-        assert processes[0].wait(timeout=3) != 0
         assert processes[1].poll() is None
-        bundled_node.unlink()
+        report_text = report.read_text(encoding="utf-8")
+        if access_denied:
+            assert result.returncode != 0
+            assert f"Close the CLI process using {source} before upgrading (PID {processes[0].pid})" in report_text
+            assert processes[0].poll() is None
+        else:
+            assert result.returncode == 0, report_text
+            assert processes[0].wait(timeout=3) != 0
+            bundled_node.unlink()
     finally:
         for process in processes:
             if process.poll() is None:

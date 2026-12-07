@@ -333,21 +333,26 @@ function Remove-FailedInitializeStage([string]$Stage) {
 }
 function Stop-BundledEmailMcp($ProcessInfo, [string]$Command) {
     # npx can pass the entry as node_modules\.bin\..\@codefuturist\email-mcp\dist\main.js.
-    if ($Command -notmatch '^(?:"[^"]+"|[^\s"]+)\s+(?:"(?<entry>[^"]+)"|(?<entry>[^\s"]+))\s+stdio\s*$' -or
-        $Matches.entry -notmatch '^(?:[a-z]:\\|\\\\).*\\node_modules\\(?:\.bin\\+\.\.\\+)?@codefuturist\\email-mcp\\dist\\main\.js$') {
+    $invocation=[regex]::Match($Command, '^(?:"[^"]+"|[^\s"]+)\s+(?:"(?<entry>[^"]+)"|(?<entry>[^\s"]+))\s+stdio\s*$', 'IgnoreCase')
+    if (-not $invocation.Success -or
+        $invocation.Groups['entry'].Value -notmatch '^(?:[a-z]:\\|\\\\).*\\node_modules\\(?:\.bin\\+\.\.\\+)?@codefuturist\\email-mcp\\dist\\main\.js$') {
         return $false
     }
 
-    $process=Get-Process -Id $ProcessInfo.ProcessId -ErrorAction SilentlyContinue
-    if (-not $process) { return $true }
+    try { $process=[Diagnostics.Process]::GetProcessById($ProcessInfo.ProcessId) }
+    catch [ArgumentException] { return $true } # The enumerated PID is gone.
+    catch [InvalidOperationException], [System.ComponentModel.Win32Exception] { return $false }
+
     try {
         # Pin the process handle and compare identity at CIM's microsecond precision.
         [void]$process.Handle
         if ([Math]::Abs(($process.StartTime - $ProcessInfo.CreationDate).Ticks) -ge 10) { return $false }
         $process.Kill()
-        return $process.WaitForExit(3000)
-    } catch [InvalidOperationException] {
-        return $process.HasExited
+        if ($process.WaitForExit(3000)) { return $true }
+        Write-Warning "Bundled email-mcp (PID $($ProcessInfo.ProcessId)) did not exit within 3 seconds."
+        return $false
+    } catch [InvalidOperationException], [System.ComponentModel.Win32Exception] {
+        return $false
     } finally { $process.Dispose() }
 }
 
