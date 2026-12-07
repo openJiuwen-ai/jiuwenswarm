@@ -37,6 +37,10 @@ _HOP_HEADERS = {
     "host",
 }
 _COLLECTION = "/api/v1/sandboxes"
+_POLICIES = "/api/v1/policies"
+_TIMEOUT = "/api/v1/timeout"
+_PROXIES = "/api/v1/proxies"
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Workers finish their own startup (warm pool included) before they listen.
 # The public socket must not accept creates until every worker answers /health.
 _WORKER_READY_TIMEOUT_S = 120.0
@@ -173,13 +177,39 @@ def create_router_app(bases: list[str], client: httpx.AsyncClient | None = None)
 
     @app.api_route("/{rest:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def other(request: Request) -> Response:
-        return await _proxy(request, 0, await request.body())
+        body = await request.body()
+        sandbox_id = _policy_sandbox_id(request.url.path)
+        if sandbox_id:
+            return await _proxy(request, _owner(app, sandbox_id), body)
+        if _is_cluster_write(request.method, request.url.path):
+            return await _broadcast(request, body)
+        return await _proxy(request, 0, body)
 
     return app
 
 
 def _owner(app: FastAPI, sandbox_id: str) -> int:
     return worker_for_sandbox_id(sandbox_id, len(app.state.worker_bases))
+
+
+def _policy_sandbox_id(path: str) -> str | None:
+    """Sandbox id in ``/api/v1/policies/{id}``. The collection path is not one."""
+    prefix = _POLICIES + "/"
+    if not path.startswith(prefix):
+        return None
+    sandbox_id = path[len(prefix):]
+    if not sandbox_id or "/" in sandbox_id:
+        return None
+    return sandbox_id
+
+
+def _is_cluster_write(method: str, path: str) -> bool:
+    """Default policy, timeout, and proxy changes must land on every worker."""
+    if method in _READ_METHODS:
+        return False
+    if path in (_POLICIES, _TIMEOUT):
+        return True
+    return path == _PROXIES or path.startswith(_PROXIES + "/")
 
 
 def _create_target(app: FastAPI, body: bytes) -> int:
@@ -341,6 +371,90 @@ async def _proxy(request: Request, index: int, body: bytes) -> Response:
         logger.warning("Worker %s failed for %s %s", index, request.method, request.url.path, exc_info=True)
         return _unavailable(index)
     return Response(content=upstream.content, status_code=upstream.status_code, headers=_response_headers(upstream))
+
+
+def _merge_policy_updates(replies: list[httpx.Response]) -> JSONResponse:
+    """Combine each worker's batch policy result into one response."""
+    updated: list[str] = []
+    skipped: list[object] = []
+    failed: list[object] = []
+    default_updated = False
+    default_policy: dict[str, object] | None = None
+    for reply in replies:
+        try:
+            body = reply.json()
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        ids = body.get("updated")
+        if isinstance(ids, list):
+            updated.extend(item for item in ids if isinstance(item, str))
+        extra_skipped = body.get("skipped")
+        if isinstance(extra_skipped, list):
+            skipped.extend(extra_skipped)
+        extra_failed = body.get("failed")
+        if isinstance(extra_failed, list):
+            failed.extend(extra_failed)
+        if body.get("default_updated") and not default_updated:
+            default_updated = True
+            candidate = body.get("default_policy")
+            if isinstance(candidate, dict):
+                default_policy = candidate
+    return JSONResponse(
+        status_code=200,
+        content={
+            "updated": updated,
+            "skipped": skipped,
+            "failed": failed,
+            "default_updated": default_updated,
+            "default_policy": default_policy,
+        },
+    )
+
+
+async def _broadcast(request: Request, body: bytes) -> Response:
+    """Send one cluster-wide change to every worker and keep a single reply."""
+    app = request.app
+    count = len(app.state.worker_bases)
+    headers = _forward_headers(request)
+
+    async def one(index: int) -> httpx.Response | None:
+        await _ensure_worker(app, index)
+        try:
+            return await _client(request, index).request(
+                request.method,
+                _target_url(request, index),
+                content=body,
+                headers=headers,
+            )
+        except httpx.HTTPError:
+            logger.warning(
+                "Worker %s failed for %s %s",
+                index,
+                request.method,
+                request.url.path,
+                exc_info=True,
+            )
+            return None
+
+    replies = list(await asyncio.gather(*(one(index) for index in range(count))))
+    missing = [index for index, reply in enumerate(replies) if reply is None or reply.status_code >= 500]
+    if missing:
+        detail = "workers " + ", ".join(str(index) for index in missing) + " did not apply the update"
+        return JSONResponse(status_code=503, content={"error": "worker_unavailable", "detail": detail})
+    answered = [reply for reply in replies if reply is not None]
+    rejected = next((reply for reply in answered if reply.status_code >= 400), None)
+    if rejected is not None:
+        return Response(
+            content=rejected.content,
+            status_code=rejected.status_code,
+            headers=_response_headers(rejected),
+        )
+    if request.method == "PUT" and request.url.path == _POLICIES:
+        return _merge_policy_updates(answered)
+    first = answered[0]
+    return Response(content=first.content, status_code=first.status_code, headers=_response_headers(first))
 
 
 async def _list_sandboxes(request: Request) -> Response:

@@ -142,6 +142,45 @@ async def test_router_round_robin_hash_list_and_health(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_router_fans_out_cluster_writes_and_pins_one_sandbox_policy() -> None:
+    calls: list[tuple[str, int | None, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.port, request.url.path))
+        if request.method == "PUT" and request.url.path == "/api/v1/policies":
+            sandbox = "w0" if request.url.port == 8330 else "w1"
+            return httpx.Response(200, json={
+                "updated": [sandbox],
+                "skipped": [],
+                "failed": [],
+                "default_updated": True,
+                "default_policy": {"name": "base"},
+            })
+        return httpx.Response(200, json={"port": request.url.port, "path": request.url.path})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app = create_router_app(["http://127.0.0.1:8330", "http://127.0.0.1:8331"], client)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://router") as router:
+        batch = await router.put("/api/v1/policies", json={"policy": {}})
+        one = await router.put("/api/v1/policies/w1-abc123def456", json={"policy": {}})
+        timeout = await router.put("/api/v1/timeout", json={"idle_timeout": 5})
+        proxy = await router.post("/api/v1/proxies", json={"path_prefix": "/openai"})
+        default_policy = await router.get("/api/v1/policies")
+    await client.aclose()
+
+    assert batch.status_code == 200
+    assert batch.json()["updated"] == ["w0", "w1"]
+    assert batch.json()["default_updated"] is True
+    assert one.status_code == 200
+    assert one.json()["port"] == 8331
+    assert {port for method, port, path in calls if path == "/api/v1/timeout" and method == "PUT"} == {8330, 8331}
+    assert {port for method, port, path in calls if path == "/api/v1/proxies" and method == "POST"} == {8330, 8331}
+    assert timeout.status_code == 200
+    assert proxy.status_code == 200
+    assert default_policy.json()["port"] == 8330
+
+
+@pytest.mark.asyncio
 async def test_router_reports_a_down_worker() -> None:
     def fail(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down", request=request)
