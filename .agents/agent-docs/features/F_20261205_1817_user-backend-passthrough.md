@@ -26,7 +26,7 @@ files:
 - 保留：按 cookie 选择实例并查出该实例的 Gateway 地址；转发 `Authorization` 请求头和 cookie；`/idp/` 身份代理；`agent-contexts`、`active-cluster` 这两个控制接口，它们继续调身份中心，`active-cluster` 仍然做实例准入。
 - 没有改动的部分：`Catalog.resolve` 及其判定规则（`active-cluster` 仍在用）；个人版的 Web 代理。
 
-**合并与上线顺序的约束**：本改动必须在包含 agent-gateway !582（入口接入）、!583（上行复核）、!584（Agent 准入）的 Gateway 上线之后才能合并和上线。如果 user-backend 先停止校验，而它前面的 Gateway 仍在信任请求头里的身份，客户端就可以伪造 `X-User-Id` 冒充其他用户。
+**合并与上线顺序的约束**：本改动必须在包含 agent-gateway !582（入口接入）、!583（上行复核）、!584（Agent 准入）的 Gateway 上线之后才能合并和上线。如果 user-backend 先停止校验，而它前面的 Gateway 仍在信任请求头里的身份，客户端就可以伪造 `X-User-Id` 冒充其他用户。这个 Gateway 还必须处于 runtime 模式，即企业版部署模式为 `routing` 或 `full`。部署模式为 `off` 时 Gateway 不在 runtime 模式，不会启用用户面认证，这类环境不能部署本改动。
 
 ## 实际实现与开发决策
 
@@ -65,5 +65,5 @@ files:
 
 | 遗留项 | 性质 | 影响与处置 |
 | --- | --- | --- |
-| 必须等 Gateway 先上线 | 有意的上线顺序 | 合并本 MR 之前确认目标环境的 Gateway 已包含 !582、!583、!584 并配置了身份中心地址和 Manager 库只读账号 |
+| 必须等 Gateway 先上线 | 有意的上线顺序 | 合并本 MR 之前确认目标环境的 Gateway 已包含 !582、!583、!584，配置了身份中心地址和 Manager 库只读账号，并处于 runtime 模式（部署模式为 `routing` 或 `full`） |
 | 回退 | 运维 | 如果需要回退 Gateway，先回退本改动（恢复 user-backend 的校验），再回退 Gateway |
