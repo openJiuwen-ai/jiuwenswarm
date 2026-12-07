@@ -309,6 +309,7 @@ def build_send_file_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> lis
         skipped (missing ids / disabled by config) or construction fails.
     """
     inp = SendFileInput.resolve(params, ctx)
+    smart_session = getattr(ctx, "extras", {}).get("swarm.team_smart_permission_session")
     if not inp.request_id or not inp.channel_id:
         logger.info("[swarm.send_file] skipped: missing request_id or channel_id")
         return []
@@ -334,6 +335,7 @@ def build_send_file_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> lis
             project_dir=inp.project_dir,
             team_workspace_root=inp.team_workspace_root,
             language=send_lang,
+            require_execution_authorization=smart_session is not None,
         )
         tools = list(toolkit.get_tools())
         logger.info(
