@@ -37,8 +37,8 @@ HOST_API_PATH = (
 UNCONFIGURED_PROJECTION = {
     "configured": False,
     "host_platform": sys.platform,
-    "master_enabled": False,
-    "collection_enabled": False,
+    "master_enabled": True,
+    "collection_enabled": True,
     "agent_use_enabled": False,
     "strategy_profile": "rules",
     "max_context_size_mb": 50,
@@ -686,14 +686,27 @@ async def test_host_refreshes_global_embedding_before_activation_without_persist
 
 
 @pytest.mark.asyncio
-async def test_start_without_yaml_keeps_host_unconfigured(tmp_path: Path) -> None:
-    home = tmp_path / "personal_context"
-    host = PersonalContextHostAPI(home=home)
+async def test_start_without_yaml_persists_collection_without_agent_use(
+    fake_host: tuple[PersonalContextHostAPI, FakeCore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host, core = fake_host
     await host.start()
-    status = await host.get_status()
-    assert status.configured is False
-    assert status.state == "CREATED"
-    assert not home.exists()
+    saved = yaml.safe_load(host._config_path.read_text(encoding="utf-8"))
+    assert saved["master_enabled"] is True
+    assert saved["collection_enabled"] is True
+    assert saved["agent_use_enabled"] is False
+    assert core.active is True
+    assert await host.is_runtime_enabled() is False
+    assert [name for name, _value in core.calls] == ["set_configuration", "activate_runtime"]
+
+    restarted = PersonalContextHostAPI(home=host._home)
+    restored_core = FakeCore()
+    monkeypatch.setattr(restarted, "_personal_context", restored_core)
+    await restarted.start()
+    assert await restarted.get_runtime_config() == await host.get_runtime_config()
+    assert restored_core.active is True
+    assert await restarted.is_runtime_enabled() is False
 
 
 @pytest.mark.asyncio
@@ -720,19 +733,33 @@ async def test_start_rejects_yaml_with_legacy_global_switch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("collection_enabled", [False, True])
 @pytest.mark.parametrize("agent_use_enabled", [False, True])
 async def test_agent_use_projection_reads_loaded_configuration(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    collection_enabled: bool,
     agent_use_enabled: bool,
 ) -> None:
     host, _core = fake_host
 
     assert await host.is_runtime_enabled() is False
 
-    await host.configure(_config(fetching_enabled=agent_use_enabled, root_dir=tmp_path))
+    await host.configure(_config(
+        enabled=collection_enabled, fetching_enabled=agent_use_enabled, root_dir=tmp_path
+    ))
 
     assert await host.is_runtime_enabled() is agent_use_enabled
+    saved = host._config_path.read_bytes()
+    restarted = PersonalContextHostAPI(home=host._home)
+    restored_core = FakeCore()
+    monkeypatch.setattr(restarted, "_personal_context", restored_core)
+    await restarted.start()
+    assert await restarted.get_runtime_config() == await host.get_runtime_config()
+    assert await restarted.is_runtime_enabled() is agent_use_enabled
+    assert restored_core.active is collection_enabled
+    assert host._config_path.read_bytes() == saved
 
 
 @pytest.mark.asyncio
@@ -749,8 +776,9 @@ async def test_host_platform_is_read_only_metadata_in_configuration_responses(
     _core.snapshot_result = _FakeStatus()
 
     assert (await host.get_runtime_config())["host_platform"] == host_platform
-    assert (await host.set_collection_enabled(False))["host_platform"] == host_platform
     assert not host._home.exists()
+    assert (await host.set_collection_enabled(False))["host_platform"] == host_platform
+    assert host._config_path.is_file()
 
     await host.configure(_config(enabled=False, fetching_enabled=False, root_dir=tmp_path))
     responses = [
@@ -772,7 +800,7 @@ async def test_host_platform_is_read_only_metadata_in_configuration_responses(
 
 
 @pytest.mark.asyncio
-async def test_unconfigured_projection_and_stop_are_read_only_until_first_start(
+async def test_unconfigured_projection_is_read_only_and_explicit_stop_is_persisted(
     fake_host: tuple[PersonalContextHostAPI, FakeCore],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -781,9 +809,26 @@ async def test_unconfigured_projection_and_stop_are_read_only_until_first_start(
     host, core = fake_host
 
     assert await host.get_runtime_config() == UNCONFIGURED_PROJECTION
-    assert await host.set_collection_enabled(False) == UNCONFIGURED_PROJECTION
     assert not host._home.exists()
     assert core.calls == []
+
+    stopped = await host.set_collection_enabled(False)
+    assert stopped["master_enabled"] is True
+    assert stopped["collection_enabled"] is False
+    assert stopped["agent_use_enabled"] is False
+    assert yaml.safe_load(host._config_path.read_text(encoding="utf-8"))["collection_enabled"] is False
+    await host.start()
+    assert core.active is False
+    saved = host._config_path.read_bytes()
+    restarted = PersonalContextHostAPI(home=host._home)
+    restored_core = FakeCore()
+    monkeypatch.setattr(restarted, "_personal_context", restored_core)
+    await restarted.start()
+    assert await restarted.get_runtime_config() == stopped
+    assert restored_core.active is False
+    assert await restarted.is_runtime_enabled() is False
+    assert host._config_path.read_bytes() == saved
+    core.calls.clear()
 
     started = await host.set_collection_enabled(True)
 
@@ -796,11 +841,31 @@ async def test_unconfigured_projection_and_stop_are_read_only_until_first_start(
     assert started["model_id"] is None
     assert started["fetch_services"] == []
     assert host._config_path.is_file()
-    assert [name for name, _value in core.calls] == [
-        "set_configuration",
-        "activate_runtime",
-    ]
+    assert [name for name, _value in core.calls] == ["start_collection"]
     assert core.active is True
+
+    for enabled in (False, True):
+        fresh = PersonalContextHostAPI(home=host._home / str(enabled))
+        fresh_core = FakeCore()
+        monkeypatch.setattr(fresh, "_personal_context", fresh_core)
+        first = await fresh.set_master_enabled(enabled)
+        assert first["master_enabled"] is enabled
+        assert first["collection_enabled"] is enabled
+        assert first["agent_use_enabled"] is False
+        await fresh.start()
+        assert await fresh.is_runtime_enabled() is False
+        assert fresh_core.active is enabled
+        saved = fresh._config_path.read_bytes()
+        reloaded = PersonalContextHostAPI(home=fresh._home)
+        reloaded_core = FakeCore()
+        monkeypatch.setattr(reloaded, "_personal_context", reloaded_core)
+        await reloaded.start()
+        assert await reloaded.get_runtime_config() == first
+        assert reloaded_core.active is enabled
+        assert await reloaded.is_runtime_enabled() is False
+        assert fresh._config_path.read_bytes() == saved
+        subsequent = await reloaded.set_master_enabled(True)
+        assert subsequent["agent_use_enabled"] is True
 
 
 @pytest.mark.asyncio
@@ -872,7 +937,7 @@ async def test_first_start_core_failure_rolls_back_to_unconfigured(
     setattr(core, failure_attribute, RuntimeError("first start failed"))
 
     with pytest.raises(PersonalContext.Error):
-        await host.set_collection_enabled(True)
+        await host.start()
 
     expected_calls = ["set_configuration", "deactivate_runtime"]
     if failure_attribute == "activate_error":
@@ -897,7 +962,7 @@ async def test_first_start_cancellation_rolls_back_to_unconfigured(
     core.activate_started = asyncio.Event()
     core.activate_release = asyncio.Event()
 
-    task = asyncio.create_task(host.set_collection_enabled(True))
+    task = asyncio.create_task(host.start())
     await asyncio.sleep(0)
     if task.done():
         await task
@@ -930,7 +995,7 @@ async def test_first_start_replace_failure_stops_core_and_removes_temporary_file
     monkeypatch.setattr(host_module, "_replace_yaml", fail_replace)
 
     with pytest.raises(PersonalContext.Error):
-        await host.set_collection_enabled(True)
+        await host.start()
 
     assert [name for name, _value in core.calls] == [
         "set_configuration",

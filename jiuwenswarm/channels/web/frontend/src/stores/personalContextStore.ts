@@ -23,8 +23,8 @@ export type InfoTab = 'graph' | 'services';
 /** 未配置时的统一投影（与后端 _unconfigured_projection 字段对齐）。 */
 const UNCONFIGURED: PersonalContextConfig = {
   configured: false,
-  master_enabled: false,
-  collection_enabled: false,
+  master_enabled: true,
+  collection_enabled: true,
   agent_use_enabled: false,
   strategy_profile: 'agent',
   max_context_size_mb: 50,
@@ -309,9 +309,9 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
   },
 
   setMasterEnabled: async (enabled) => {
-    // 总开关联动两个子开关，由后端一次 RPC 原子持久化，避免中间状态落盘不一致。前端仍做
-    // 乐观更新 + pendingWrites（对齐 setEnabled/setAgentUseEnabled）：切换期间主/子开关都进入
-    // 禁用态，失败回滚乐观翻转。
+    // The Host persists the master switch atomically. First setup keeps Agent use
+    // off; later master changes toggle both sub-switches. Lock them while pending
+    // and reconcile optimistic state after a failed request.
     const capacityGenerationAtStart = get().capacityWriteGeneration;
     set((state) => ({
       switchWriteGeneration: state.switchWriteGeneration + 1,
@@ -327,7 +327,7 @@ export const usePersonalContextStore = create<PersonalContextState>((set, get) =
         ...prev,
         master_enabled: enabled,
         collection_enabled: enabled,
-        agent_use_enabled: enabled,
+        agent_use_enabled: enabled && prev.configured !== false,
       },
     });
     try {

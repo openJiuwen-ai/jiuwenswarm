@@ -187,8 +187,8 @@ def _unconfigured_projection() -> dict[str, object]:
     return {
         "configured": False,
         "host_platform": sys.platform,
-        "master_enabled": False,
-        "collection_enabled": False,
+        "master_enabled": True,
+        "collection_enabled": True,
         "agent_use_enabled": False,
         "strategy_profile": strategy_profile,
         "max_context_size_mb": 50,
@@ -1165,8 +1165,6 @@ class PersonalContextHostAPI:
         async with self._operation_lock:
             first_start = self._stored_config is None
             if self._stored_config is None:
-                if not enabled:
-                    return _unconfigured_projection()
                 stored = _initial_stored_config(collection_enabled=True)
             else:
                 stored = deepcopy(self._stored_config)
@@ -1236,10 +1234,10 @@ class PersonalContextHostAPI:
             return _project_stored_config(stored)
 
     async def set_master_enabled(self, enabled: bool) -> dict[str, object]:
-        """Persist and apply the master switch, cascading to both sub-switches.
+        """Cascade the master switch, keeping Agent use off on first setup.
 
-        总开关是 Host 侧独立持久化状态：开启=两个子开关都开，关闭=两个子开关都关；
-        之后子开关可独立切换，不再反向影响总开关。
+        Later master changes toggle both sub-switches; either sub-switch can
+        then be changed independently without updating the master switch.
         """
 
         if not isinstance(enabled, bool):
@@ -1249,20 +1247,16 @@ class PersonalContextHostAPI:
                 self._refresh_error_language()
             first_start = self._stored_config is None
             if self._stored_config is None:
-                if not enabled:
-                    return _unconfigured_projection()
-                stored = _initial_stored_config(collection_enabled=True)
+                stored = _initial_stored_config(collection_enabled=enabled)
             else:
                 stored = deepcopy(self._stored_config)
             stored["master_enabled"] = enabled
             stored["collection_enabled"] = enabled
-            stored["agent_use_enabled"] = enabled
+            stored["agent_use_enabled"] = enabled and not first_start
             stored, candidate = _prepare_stored_config(stored)
             payload = _serialize_config(stored)
             if first_start:
                 await self._apply_configuration_locked(candidate, stored, payload)
-                if enabled:
-                    await self._personal_context.start_agent_use()
             else:
 
                 async def apply_master() -> None:
@@ -1995,6 +1989,10 @@ class PersonalContextHostAPI:
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
                 if raw is None:
+                    stored, config = _prepare_stored_config(
+                        _initial_stored_config(collection_enabled=True)
+                    )
+                    await self._apply_configuration_locked(config, stored, _serialize_config(stored))
                     return
                 stored, config = await asyncio.to_thread(_prepare_stored_config, raw)
                 try:

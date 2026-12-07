@@ -4029,7 +4029,9 @@
       "tokenUsageUnavailable": "Token usage was not fully recorded for this run",
       "collectionDisabledHint": "Enable Personal Context and content collection in settings before fetching now.",
       "collectionStoppingHint": "Collection is stopping. Wait until it has stopped and try again.",
-      "statePartial": "Partially completed: {{completed}}/{{total}}, {{failed}} failed",
+      "statePartial": "Partially completed",
+      "viewDetails": "View details",
+      "hideDetails": "Hide details",
       "stateFailed": "Failed",
       "failureStage": {
         "scan": "Failed at: directory scan",
