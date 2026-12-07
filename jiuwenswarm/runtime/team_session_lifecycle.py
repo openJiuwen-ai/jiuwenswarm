@@ -259,8 +259,9 @@ class TeamSessionLifecycleAdapter:
     ) -> None:
         """Close only a retired Smart card through the surviving host transport."""
         snapshot = self._coordinator.snapshot_session(session_id)
-        if (not session_id or not channel_id.strip() or not control_id.strip() or len(control_id) > 512
-                or snapshot is None or snapshot.generation != generation):
+        if not session_id or not channel_id.strip() or not control_id.strip():
+            return
+        if len(control_id) > 512 or snapshot is None or snapshot.generation != generation:
             return
         await self._push_pause_event(session_id, {
             "event_type": "team.permission.retired",

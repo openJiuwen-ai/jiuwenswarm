@@ -378,7 +378,7 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
             if finish_agent_steps:
                 # Only the stopped, wholly aborted round may be finalized here.
                 # Its final step must include the prepared snapshot and proof.
-                native = session._inner
+                native = session._inner  # pylint: disable=protected-access
                 checkpointer = native.checkpointer()
                 if isinstance(checkpointer, ContextCheckpointer):
                     # Checkpointer's inherited no-op masks __getattr__ here.
