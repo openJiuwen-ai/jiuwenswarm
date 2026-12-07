@@ -188,12 +188,12 @@ async def sqlite_checkpoint(tmp_path, monkeypatch):
     )
     current = None
 
-    async def reopen():
+    async def reopen(*, wrap=None):
         nonlocal current
         if current is not None:
             await current._kv_store.engine.dispose()
         current = await CheckpointerFactory.create(config)
-        monkeypatch.setattr(CheckpointerFactory, "_default_checkpointer", current)
+        monkeypatch.setattr(CheckpointerFactory, "_default_checkpointer", wrap(current) if wrap else current)
         return current
 
     try:
