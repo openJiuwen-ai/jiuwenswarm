@@ -609,7 +609,6 @@ def _run_inline_code(code: str, extra_args: list[str]) -> int:
     except BaseException as exc:
         if not isinstance(exc, Exception):
             raise
-        import traceback
         traceback.print_exc()
         return 1
     return 0
@@ -822,9 +821,11 @@ def _dispatch() -> int | None:
 
         # 其他有参数的情况：未识别的重入形态。退出码保持 0 兼容旧行为，但必须在
         # stderr 留痕——静默空转比报错难排查得多（bash 工具冻结态假成功即被
-        # 本分支吞掉：空输出、退出码 0、命令未执行）。
+        # 本分支吞掉：空输出、退出码 0、命令未执行）。冻结入口早于日志装配，
+        # 留痕直写 stderr（G.LOG.02：不用 print，也不能依赖 logging handler）。
         try:
-            print(f"[entry] unhandled frozen re-invocation: {sys.argv[1:]!r}", file=sys.stderr, flush=True)
+            sys.stderr.write(f"[entry] unhandled frozen re-invocation: {sys.argv[1:]!r}\n")
+            sys.stderr.flush()
         except Exception:
             pass
         return 0
