@@ -1035,15 +1035,21 @@ export class CliPiAppState {
       this.lastRealStreamEventAt !== null &&
       Date.now() - this.lastRealStreamEventAt >= STREAM_HARD_STALL_MS
     ) {
+      const firstHardStall = !this.streamHardStalled;
       this.streamHardStalled = true;
-      this.addItem(
-        addInfo(
-          this.sessionId,
-          "已超过 10 分钟未收到响应数据，已暂停动画等待。若任务已结束，可重新发送消息或使用 /rewind 回退；若任务仍在运行，输出恢复后会自动继续。",
-          "i",
-          { view: "dim" },
-        ),
-      );
+      // 重连/进入 Responding 会经 noteStreamLiveness 重排 watchdog 并再次进入本分支
+      // （lastRealStreamEventAt 不因重连刷新），提示只发一次避免刷屏；真实帧到达
+      // （noteStreamActivity）或流结束（clearStreamStallWatchdog）才重置标志。
+      if (firstHardStall) {
+        this.addItem(
+          addInfo(
+            this.sessionId,
+            "已超过 10 分钟未收到响应数据，已暂停动画等待。若任务已结束，可重新发送消息或使用 /rewind 回退；若任务仍在运行，输出恢复后会自动继续。",
+            "i",
+            { view: "dim" },
+          ),
+        );
+      }
       return;
     }
     // 到达此处时 connectionStatus 必为 "connected"（hasActiveResponseStream 已隐含，
