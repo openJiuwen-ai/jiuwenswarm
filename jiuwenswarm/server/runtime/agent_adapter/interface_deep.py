@@ -533,6 +533,9 @@ from jiuwenswarm.agents.harness.common.rails import (
     TaskExecutionRail,
     ContextOverflowRecoveryRail,
 )
+from jiuwenswarm.agents.harness.common.rails.ask_user_templates import (
+    ASK_USER_TEMPLATES,
+)
 from jiuwenswarm.agents.harness.common.rails.eternal_conversation import (
     EternalConversationRail,
 )
@@ -8618,9 +8621,17 @@ class JiuWenSwarmDeepAdapter:
         return subagent_rail
 
     def _build_structured_ask_user_rail(self) -> StructuredAskUserRail | None:
-        """Build StructuredAskUserRail for agent mode clarification."""
+        """Build StructuredAskUserRail for agent mode clarification.
+
+        deep / flash 传入模板表：模型可用 ask_user(template_id="revise") 引用
+        再改改两轮卡，题目由引擎展开，System Prompt 不必携带题目全文。
+        code 适配器有自己的构建方法，不传模板表。
+        """
         try:
-            return StructuredAskUserRail(language=self._resolve_runtime_language())
+            return StructuredAskUserRail(
+                language=self._resolve_runtime_language(),
+                templates=ASK_USER_TEMPLATES,
+            )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] StructuredAskUserRail create failed: %s", exc)
             return None

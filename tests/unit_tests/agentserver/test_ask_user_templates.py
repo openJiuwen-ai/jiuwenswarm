@@ -412,3 +412,38 @@ async def test_skill_turbo_rail_is_untouched_by_templates():
     # 既不展开模板，也不报 [INVALID_ARGUMENT]。
     assert isinstance(decision, InterruptResult)
     assert decision.request.questions == []
+
+
+# ---------------------------------------------------------------------------
+# 适配器装配：deep / flash 传模板表，code 沿用自己的构建方法、不传
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("module_name", "adapter_class", "expected_template_ids"),
+    [
+        (
+            "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
+            "JiuWenSwarmDeepAdapter",
+            (REVISE_TEMPLATE_ID,),
+        ),
+        (
+            "jiuwenswarm.server.runtime.agent_adapter.interface_flash",
+            "JiuwenSwarmFlashAdapter",
+            (REVISE_TEMPLATE_ID,),
+        ),
+        (
+            "jiuwenswarm.server.runtime.agent_adapter.interface_code",
+            "JiuwenSwarmCodeAdapter",
+            (),
+        ),
+    ],
+)
+def test_adapter_wires_templates_only_for_deep_and_flash(monkeypatch, module_name, adapter_class, expected_template_ids):
+    adapter = object.__new__(getattr(importlib.import_module(module_name), adapter_class))
+    monkeypatch.setattr(adapter, "_resolve_runtime_language", lambda: "cn")
+
+    rail = adapter._build_structured_ask_user_rail()
+
+    assert rail is not None
+    assert rail.template_ids == expected_template_ids
