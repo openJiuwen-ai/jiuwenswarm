@@ -608,3 +608,16 @@ def test_get_git_toplevel_replaces_undecodable_output(tmp_path, monkeypatch):
 
     assert root is not None
     assert "\ufffd" in root
+
+
+def test_is_in_transient_git_state_replaces_undecodable_output(tmp_path, monkeypatch):
+    """git-dir 路径含非 UTF-8 字节时仍能识别瞬态状态,而不是返回 False."""
+    git_dir = tmp_path / b"\xd6\xd0\xce\xc4".decode("utf-8", errors="replace")
+    git_dir.mkdir()
+    (git_dir / "MERGE_HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+
+    result = _run_with_undecodable_stdout(
+        monkeypatch, DiffService._is_in_transient_git_state, str(tmp_path)
+    )
+
+    assert result is True
