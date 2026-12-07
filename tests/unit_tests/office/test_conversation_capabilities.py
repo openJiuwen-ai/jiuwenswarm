@@ -36,11 +36,18 @@ from tests.unit_tests.agentserver.client_attachments_support import CLIENT_APP
 from tests.unit_tests.office.conftest import ScriptedModel
 
 MODE = "agent.work.normal"
-LEFT_OUT_SECTIONS = {"subagent_tools", "input", "output"}
+LEFT_OUT_SECTIONS = {"subagent_delegation", "message_sources_and_authority", "response_delivery"}
 LEFT_OUT_TOOLS = {"subagent_spawn", "subagent_wait", "subagent_list", "subagent_send_input", "subagent_close",
                   "subagent_resume", "send_file_to_user"}
-KEPT_SECTIONS = {"identity", "safety", "tools", "skills", "external_memory", "progressive_tool_rules", "env",
-                 "directory_boundaries", "offload", "memory_forbidden"}
+KEPT_SECTIONS = {
+    "agent_role", "task_execution_and_verification", "privacy_and_authorization",
+    "tool_selection_and_discovery", "shell_and_encoding", "file_access_and_placement",
+    "context_compression_and_reload", "sensitive_memory_policy",
+}
+RETIRED_SECTIONS = {
+    "identity", "tools", "skills", "progressive_tool_rules", "input", "output",
+    "env", "directory_boundaries", "offload", "memory_forbidden", "subagent_tools",
+}
 KEPT_TOOLS = {"skill_tool", "tool_search", "tool_call", "todo_write", "ask_user", "fetch_webpage",
               "read_file", "write_file", "bash"}
 MEMORY_TOOLS = {"agent_memory_search", "agent_memory_read_md_file", "agent_memory_edit_md_file"}
@@ -146,7 +153,9 @@ class Server:
 def assert_built_for_the_task_pane(sections: set[str], tools: set[str], subagent_rail: bool,
                                    memory_tools: set[str]) -> None:
     assert not sections & LEFT_OUT_SECTIONS and not tools & LEFT_OUT_TOOLS and not subagent_rail
-    assert KEPT_SECTIONS <= sections and KEPT_TOOLS | OFFICE_TOOLS <= tools
+    assert not sections & RETIRED_SECTIONS
+    assert KEPT_SECTIONS | {"external_memory"} <= sections
+    assert KEPT_TOOLS | OFFICE_TOOLS <= tools
     assert memory_tools == MEMORY_TOOLS
 
 
@@ -188,7 +197,10 @@ async def test_a_conversation_of_no_client_app_keeps_every_capability(server) ->
 
     sections, tools, subagent_rail, memory_tools = await server.turn("web-chat")
 
-    assert LEFT_OUT_SECTIONS | KEPT_SECTIONS <= sections and LEFT_OUT_TOOLS | KEPT_TOOLS <= tools and subagent_rail
+    assert not sections & RETIRED_SECTIONS
+    assert LEFT_OUT_SECTIONS | KEPT_SECTIONS <= sections
+    assert len({"external_memory", "memory_read_write"} & sections) == 1
+    assert LEFT_OUT_TOOLS | KEPT_TOOLS <= tools and subagent_rail
     assert memory_tools == MEMORY_TOOLS
     assert not tools & OFFICE_TOOLS
 

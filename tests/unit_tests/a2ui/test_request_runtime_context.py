@@ -34,6 +34,9 @@ class _FakePromptBuilder:
     def remove_section(self, name: str) -> None:
         self.sections.pop(name, None)
 
+    def has_section(self, name: str) -> bool:
+        return name in self.sections
+
 
 def _build_inputs(monkeypatch, request: AgentRequest) -> dict:
     monkeypatch.setattr(
