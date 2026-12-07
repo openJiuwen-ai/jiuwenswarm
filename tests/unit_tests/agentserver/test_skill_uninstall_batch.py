@@ -222,6 +222,86 @@ def test_batch_dedupes_the_same_name_and_origin(tmp_path: Path) -> None:
 
     assert result["total"] == 1
     assert result["results"][0]["success"] is True
+    assert result["results"][0]["origin"] == "local"
+    assert not dest.exists()
+
+
+def test_batch_uninstalls_each_skill_that_shares_local_origin(tmp_path: Path) -> None:
+    manager = sm.SkillManager(workspace_dir=str(tmp_path))
+    first = _write_skill(tmp_path, "alpha")
+    second = _write_skill(tmp_path, "beta")
+    kept = _write_skill(tmp_path, "kept-skill")
+    manager._add_local_skill({"name": "alpha", "origin": "local", "source": "local"})
+    manager._add_local_skill({"name": "beta", "origin": "local", "source": "local"})
+    manager._add_local_skill({"name": "kept-skill", "origin": "hub:kept", "source": "local"})
+
+    result = asyncio.run(manager.handle_skills_uninstall_batch({
+        "items": [
+            {"name": "alpha", "origin": "local"},
+            {"name": "beta", "origin": "local"},
+        ],
+    }))
+
+    assert result["success"] is True
+    assert result["succeeded_count"] == 2
+    assert _result_by_name(result, "alpha")["origin"] == "local"
+    assert _result_by_name(result, "beta")["origin"] == "local"
+    assert not first.exists()
+    assert not second.exists()
+    assert kept.is_dir()
+
+
+def test_batch_treats_project_origin_as_name_only(tmp_path: Path) -> None:
+    manager = sm.SkillManager(workspace_dir=str(tmp_path))
+    first = _write_skill(tmp_path, "alpha")
+    second = _write_skill(tmp_path, "beta")
+    manager._add_local_skill({"name": "alpha", "origin": "project", "source": "local"})
+    manager._add_local_skill({"name": "beta", "origin": "project", "source": "local"})
+
+    result = asyncio.run(manager.handle_skills_uninstall_batch({
+        "items": [
+            {"name": "alpha", "origin": "project"},
+            {"name": "beta", "origin": "project"},
+        ],
+    }))
+
+    assert result["success"] is True
+    assert not first.exists()
+    assert not second.exists()
+
+
+def test_batch_dedupes_local_placeholder_with_omitted_origin(tmp_path: Path) -> None:
+    manager = sm.SkillManager(workspace_dir=str(tmp_path))
+    dest = _write_skill(tmp_path, "alpha")
+    manager._add_local_skill({"name": "alpha", "origin": "local", "source": "local"})
+
+    result = asyncio.run(manager.handle_skills_uninstall_batch({
+        "items": [{"name": "alpha", "origin": "local"}, {"name": "alpha"}],
+    }))
+
+    assert result["total"] == 1
+    assert result["results"][0]["success"] is True
+    assert result["results"][0]["origin"] == "local"
+    assert not dest.exists()
+
+
+def test_batch_keeps_prefixed_local_origin_exact(tmp_path: Path) -> None:
+    manager = sm.SkillManager(workspace_dir=str(tmp_path))
+    dest = _write_skill(tmp_path, "alpha")
+    manager._add_local_skill({"name": "alpha", "origin": "local:alpha", "source": "local"})
+
+    missed = asyncio.run(manager.handle_skills_uninstall_batch({
+        "items": [{"name": "alpha", "origin": "local:other"}],
+    }))
+
+    assert missed["results"][0]["error_code"] == "not_found"
+    assert dest.is_dir()
+
+    removed = asyncio.run(manager.handle_skills_uninstall_batch({
+        "items": [{"name": "alpha", "origin": "local:alpha"}],
+    }))
+
+    assert removed["success"] is True
     assert not dest.exists()
 
 

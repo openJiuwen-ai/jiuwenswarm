@@ -153,6 +153,15 @@ ERROR_SKILL_ALREADY_EXISTS = "SKILL_ALREADY_EXISTS"
 ERROR_SKILL_NAME_CONFLICT = "SKILL_NAME_CONFLICT"
 ERROR_SKILL_REMOVE_FAILED = "SKILL_REMOVE_FAILED"
 BATCH_UNINSTALL_LIMIT = 50
+# 开源未纳管技能统一写 origin=local，项目技能写 project。它们不是唯一安装身份。
+_NAME_ONLY_BATCH_ORIGINS = frozenset({"local", "project"})
+
+
+def _batch_lookup_origin(origin: str) -> str:
+    """把共享占位来源当成未传 origin，批量卸载改按名称删除。"""
+    if origin in _NAME_ONLY_BATCH_ORIGINS:
+        return ""
+    return origin
 ERROR_SKILL_UNSAFE_PATH = "SKILL_UNSAFE_PATH"
 ERROR_SKILL_FILE_TOO_LARGE = "SKILL_FILE_TOO_LARGE"
 ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT = "SKILL_KNOWLEDGE_INPUT_CONFLICT"
@@ -5858,7 +5867,7 @@ class SkillManager:
             origin_raw = item.get("origin")
             origin = origin_raw.strip() if isinstance(origin_raw, str) else ""
             name = name_raw.strip()
-            identity = (name, origin)
+            identity = (name, _batch_lookup_origin(origin))
             if identity in seen:
                 continue
             seen.add(identity)
@@ -5887,6 +5896,7 @@ class SkillManager:
     def _batch_resolve_directory(self, name: str, origin: str) -> tuple[str, Path | None]:
         """Locate one batch item without changing the installation."""
         resolved_name = name
+        origin = _batch_lookup_origin(origin)
         if origin:
             installation = self._find_web_uninstall_installation(name=name, origin=origin)
             if installation is None:
@@ -5941,13 +5951,14 @@ class SkillManager:
 
     async def _run_uninstall_batch_item(self, item: dict[str, str]) -> dict:
         name = item["name"]
-        origin = item.get("origin") or ""
+        reported_origin = item.get("origin") or ""
+        origin = _batch_lookup_origin(reported_origin)
         if origin:
             installation = self._find_web_uninstall_installation(name=name, origin=origin)
             if installation is None:
                 return self._normalize_uninstall_batch_result(
                     name,
-                    origin,
+                    reported_origin,
                     {
                         "success": False,
                         "error_code": "not_found",
@@ -5963,7 +5974,7 @@ class SkillManager:
         raw = await self.handle_skills_uninstall(call)
         if not isinstance(raw, dict):
             raw = {"success": False, "detail": "uninstall failed"}
-        return self._normalize_uninstall_batch_result(name, origin, raw)
+        return self._normalize_uninstall_batch_result(name, reported_origin, raw)
 
     @staticmethod
     def _normalize_uninstall_batch_result(name: str, origin: str, raw: dict) -> dict:

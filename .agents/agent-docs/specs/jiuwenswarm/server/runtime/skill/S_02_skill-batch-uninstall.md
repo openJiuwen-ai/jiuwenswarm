@@ -20,7 +20,7 @@ files: [jiuwenswarm/server/runtime/skill/skill_manager.py, jiuwenswarm/extension
 2. 合法请求按项调用现有卸载。某一项只有在现有卸载成功，或满足下面的「随包消失」条件时，才记为成功。
 3. 目录删除失败时，该项账本保留，同批其他项继续。
 4. 内置技能和预置技能在批量中仍然不可卸载。
-5. 一次请求去重后最多 50 项。重复的 `(name, origin)` 只处理一次。
+5. 一次请求去重后最多 50 项。重复的 `(name, origin)` 只处理一次。`local` 和 `project` 与省略 `origin` 算同一身份。`local` 和 `project` 与省略 `origin` 算同一身份。
 
 ## 接口契约
 
@@ -28,7 +28,7 @@ files: [jiuwenswarm/server/runtime/skill/skill_manager.py, jiuwenswarm/extension
 
 `items` 必须是对象数组。每项 `name` 是非空字符串。`origin` 可省略；出现时必须是字符串，空白视为省略。去重后为空返回 `invalid_params`，超过 50 项返回 `batch_too_large`。这两种结果的 `results` 为空。
 
-`origin` 非空时按名称加 origin 定位。定位不到则该项为 `not_found`，不改按名称删除另一条同名技能。`origin` 为空时与单条卸载一样只按名称删除。
+`origin` 为 `local` 或 `project` 时与省略相同，只按名称删除。这两个值是共享占位，不是唯一安装身份；`local:名称` 这类带前缀的值仍是精确来源。其余非空 `origin` 按名称加 origin 定位，定位不到则该项为 `not_found`，不改按名称删除另一条同名技能。
 
 处理顺序是先卸载技能包，再卸载其余项。结果数组保持去重后的请求顺序。整单 `success` 仅在每一项都成功时为 true。部分失败仍返回全部 `results`。
 
