@@ -34,40 +34,54 @@ def _log_permission_reload_failure(task: asyncio.Task) -> None:
         )
 
 
+async def _build_permissions_runtime_catalog(ctx: RequestContext) -> dict[str, dict[str, str]]:
+    """构建当前请求可见工具的运行时目录。
+
+    控制面 handler 跑在事件循环上，缓存读取必须 ``await``；在循环线程上用
+    ``run_coroutine_threadsafe(...).result(timeout=1)`` 等的是被自己堵住的同一个
+    循环，永远等不到，只会卡满 1s 并返回空目录。权限轮询密集时主循环被连续占满，
+    业务帧发不出去（2026-12-04 OA.05000030）。这里改用
+    :meth:`TenantAgentPool.get_cached_agent_manager` 的异步读取。
+    """
+    from jiuwenswarm.server.runtime.tool_catalog import (
+        collect_tools_catalog_from_swarms,
+    )
+
+    request = ctx.request
+    if _uses_tenant_pool(request):
+        pool = TenantAgentPool.peek_instance()
+        if pool is None:
+            return {}
+        manager = await pool.get_cached_agent_manager(
+            *TenantAgentPool.extract_ids(request)
+        )
+        managers = [manager] if manager is not None else []
+    else:
+        managers = [ctx.services.agent_manager]
+
+    swarms = []
+    for manager in managers:
+        iterator = getattr(manager, "iter_jiuwenswarm_instances", None)
+        if callable(iterator):
+            swarms.extend(iterator())
+    return collect_tools_catalog_from_swarms(swarms)
+
+
 async def handle_permissions_config(ctx: RequestContext) -> None:
     """处理 permissions.* E2A 请求（与 Web ``register_method`` 同名 method）。"""
     request = ctx.request
     from jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc import \
         dispatch_permissions_config_request
 
-    def runtime_catalog() -> dict[str, dict[str, str]]:
-        from jiuwenswarm.server.runtime.tool_catalog import (
-            collect_tools_catalog_from_swarms,
-        )
-
-        if _uses_tenant_pool(request):
-            pool = TenantAgentPool.peek_instance()
-            if pool is None:
-                return {}
-            agent_id, service_id, workspace_key = TenantAgentPool.extract_ids(request)
-            manager = pool.get_agent_manager_nowait(
-                agent_id,
-                service_id,
-                workspace_key,
-            )
-            managers = [manager] if manager is not None else []
-        else:
-            managers = [ctx.services.agent_manager]
-        swarms: list[Any] = []
-        for manager in managers:
-            iterator = getattr(manager, "iter_jiuwenswarm_instances", None)
-            if callable(iterator):
-                swarms.extend(iterator())
-        return collect_tools_catalog_from_swarms(swarms)
+    # 只有 tools.list 消费运行时目录；先 await 取好，再交给同步 dispatcher，
+    # 其它 method 不付目录构建成本。
+    runtime_tools_catalog: dict[str, dict[str, str]] | None = None
+    if request.req_method == ReqMethod.PERMISSIONS_TOOLS_LIST:
+        runtime_tools_catalog = await _build_permissions_runtime_catalog(ctx)
 
     resp = dispatch_permissions_config_request(
         request,
-        get_runtime_tools_catalog=runtime_catalog,
+        get_runtime_tools_catalog=lambda: runtime_tools_catalog or {},
     )
 
     # After any successful mutation (delete / update / set / create),
