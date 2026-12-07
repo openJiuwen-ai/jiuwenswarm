@@ -32,6 +32,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import TOO
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import ToolInvocationKeyV1
 from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
     TeamSmartPermissionSession, _TeamPermissionBase,
+    team_spawn_tasks_drained,
 )
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
     _SUPERSEDED, discard_restored_permission_batch,
@@ -255,7 +256,8 @@ def _checkpoint_reader(*, allow_memory: bool = False):
         # A new checkpointer has no writer _tracks baseline. KV reads create
         # fresh SQL sessions against the exact effective backend, not a guessed
         # path. Reusing the store avoids new engines, registration and DDL.
-        return PersistenceCheckpointer(delegate._kv_store)
+        store = delegate._kv_store  # pylint: disable=protected-access
+        return PersistenceCheckpointer(store)
     if allow_memory and isinstance(delegate, InMemoryCheckpointer):
         # Ordinary startup may prove absence in its actual in-memory Team
         # store. Cutover writes still require independent persistent readback.
@@ -295,14 +297,17 @@ def _pending_create_leader(namespace: Mapping[str, Any], team_name: str) -> tupl
     member_name = context.get("member_name")
     if (namespace.get(TEAM_DB_STATE_KEY) != TEAM_DB_STATE_PENDING_CREATE
             or context.get("role") != TeamRole.LEADER.value
-            or spec.get("team_name") != team_name
-            or not isinstance(member_name, str) or not member_name):
+            or spec.get("team_name") != team_name):
+        raise ValueError("team_permission_recovery_team_unavailable")
+    if not isinstance(member_name, str) or not member_name:
         raise ValueError("team_permission_recovery_team_unavailable")
     # Match recover_from_session: the persisted role spec's card wins, then
     # the Team/member fallback. Configurator uses this card for the native.
     leader_spec = (spec.get("agents") or {}).get("leader")
     if not isinstance(leader_spec, dict):
-        raise ValueError("team_permission_recovery_checkpoint_identity_missing")  # noqa: TRY004 - Invalid persisted checkpoint.
+        raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+            "team_permission_recovery_checkpoint_identity_missing",
+        )
     card = (AgentCard.model_validate(leader_spec["card"]) if leader_spec.get("card")
             else AgentCard(id=f"{team_name}_{member_name}", name=member_name))
     return member_name, card
@@ -320,29 +325,30 @@ async def read_team_permission_cutover(session_id: str, team_name: str) -> dict[
     capsule = (await _read_team_state(session_id)).get(CUTOVER_KEY)
     if capsule is None:
         return None
-    if (isinstance(capsule, dict) and capsule.get("version") == 1
-            and capsule.get("session_id") == session_id and capsule.get("phase") == "completed"
-            and capsule.get("team_name") != team_name):
-        return None
     if (not isinstance(capsule, dict) or capsule.get("version") != 1
-            or capsule.get("session_id") != session_id or capsule.get("team_name") != team_name
-            or not isinstance(capsule.get("cutover_id"), str) or not capsule["cutover_id"]
-            or not isinstance(capsule.get("leader_name"), str) or not capsule["leader_name"]
-            or not isinstance(capsule.get("members"), list) or not capsule["members"]
-            or capsule.get("phase") not in {"prepared", "completed"}):
+            or capsule.get("session_id") != session_id):
         raise ValueError("team_permission_recovery_manifest_invalid")
-    for member in capsule["members"]:
+    if capsule.get("team_name") != team_name:
+        if capsule.get("phase") == "completed":
+            return None
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    if not all(isinstance(capsule.get(key), str) and capsule[key] for key in ("cutover_id", "leader_name")):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    members = capsule.get("members")
+    if not isinstance(members, list) or not members or capsule.get("phase") not in {"prepared", "completed"}:
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    for member in members:
         if (not isinstance(member, dict) or not all(isinstance(member.get(key), str) and member[key]
-                for key in ("member_id", "member_name", "checkpoint_agent_id", "before_digest"))
-                or not isinstance(member.get("keys"), list) or not member["keys"]
-                or not isinstance(member.get("mail"), list)):
+                for key in ("member_id", "member_name", "checkpoint_agent_id", "before_digest"))):
+            raise ValueError("team_permission_recovery_manifest_invalid")
+        if not isinstance(member.get("keys"), list) or not member["keys"] or not isinstance(member.get("mail"), list):
             raise ValueError("team_permission_recovery_manifest_invalid")
         for key in member["keys"]:
             ToolInvocationKeyV1.from_wire(key)
         if any(not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key]
                    for key in ("row_id", "digest")) for row in member["mail"]):
             raise ValueError("team_permission_recovery_manifest_invalid")
-    if len({member["member_id"] for member in capsule["members"]}) != len(capsule["members"]):
+    if len({member["member_id"] for member in members}) != len(members):
         raise ValueError("team_permission_recovery_manifest_invalid")
     return capsule
 
@@ -377,19 +383,22 @@ def _validate_batch(values: Mapping[str, Any], session_id: str, member_id: str,
 def _pending_prebuild_leader_batch(
     state: TeamSmartPermissionSession, entry: Any,
 ) -> tuple[Any, tuple[ToolInvocationKeyV1, ...], str] | None:
-    if (not state.active or state.cutover_members or state.context is None
-            or state.paused_handles or len(state.members) != 1
-            or entry.current_session_id != state.session_id or entry.state != "running"):
+    if not state.active or state.cutover_members or state.context is None:
+        return None
+    roster_ready = not state.paused_handles and len(state.members) == 1
+    if not roster_ready or entry.current_session_id != state.session_id or entry.state != "running":
         return None
     scope = next(iter(state.members.values()))
     spawn = entry.agent.spawn_manager
-    if (scope.role != "leader" or scope.dispatch.lock.locked() or scope.dispatch.handoff is not None
-            or spawn.spawned_handles or spawn._spawning or any(not task.done() for task in spawn.recovery_tasks)
-            or any(task is not None and not task.done() for task in spawn._approval_recovery_attempts.values())):
+    leader_available = scope.role == "leader" and not scope.dispatch.lock.locked() and scope.dispatch.handoff is None
+    if not leader_available or spawn.spawned_handles or not team_spawn_tasks_drained(spawn):
         return None
     keys = scope.queue.snapshot_scope(root_session_id=state.session_id)
-    if not keys or any(key.request_id != state.context.request_id or (card := scope.queue.get(key)) is None
-                       or card.state != "pending" for key in keys):
+    cards = (
+        scope.queue.get(key) if key.request_id == state.context.request_id else None
+        for key in keys
+    )
+    if not keys or any(card is None or card.state != "pending" for card in cards):
         return None
     loop_session = scope.agent.loop_session
     if loop_session.get_session_id() != state.session_id:
@@ -419,8 +428,9 @@ async def freeze_prebuild_leader_approval(
         if not await current():
             return
         latest = _pending_prebuild_leader_batch(state, entry)
-        if (latest is None or latest[0] is not scope or latest[1:] != (keys, digest)
-                or scope.member_id != card.id or scope.member_name != member_name
+        if latest is None or latest[0] is not scope or latest[1:] != (keys, digest):
+            return
+        if (scope.member_id != card.id or scope.member_name != member_name
                 or scope.agent.loop_session.get_agent_id() != card.id):
             return
     except (AttributeError, KeyError, OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError):
@@ -449,10 +459,11 @@ async def _batch_mail(db: Any, team_name: str, member_name: str,
     for row in rows:
         payload = parse_approval_message(row)
         approval = validate_approval_payload(payload) if payload is not None else None
-        if (approval is not None and approval["tool_call_id"] in call_ids
-                and row.team_name == team_name and row.to_member_name == member_name
-                and row.from_member_name == leader_name and not row.broadcast):
-            matches.append(row)
+        if approval is None or approval["tool_call_id"] not in call_ids or row.team_name != team_name:
+            continue
+        if row.to_member_name != member_name or row.from_member_name != leader_name or row.broadcast:
+            continue
+        matches.append(row)
     return matches
 
 
@@ -461,10 +472,10 @@ async def _save_capsule(capsule: dict[str, Any], assert_owner: Callable[[], None
     await parent.pre_run()
     assert_owner()
     current = parent.get_state(CUTOVER_KEY)
-    if current is not None and (not isinstance(current, dict)
-                               or (current.get("cutover_id") != capsule["cutover_id"]
-                                   and current.get("phase") != "completed")):
-        raise ValueError("team_permission_recovery_owner_changed")
+    if current is not None:
+        if (not isinstance(current, dict)
+                or (current.get("cutover_id") != capsule["cutover_id"] and current.get("phase") != "completed")):
+            raise ValueError("team_permission_recovery_owner_changed")
     # Native state updates merge mappings; replace this finite capsule outright.
     parent.update_state({CUTOVER_KEY: None})
     parent.update_state({CUTOVER_KEY: deepcopy(capsule)})
@@ -576,9 +587,12 @@ async def _clean_member(capsule: dict[str, Any], member: dict[str, Any], assert_
 
     def prepare_commit() -> None:
         assert_owner()
-        proof = {"version": 1, "cutover_id": capsule["cutover_id"], "session_id": session_id,
-                 "team_name": capsule["team_name"], "member_digest": _digest(member), "phase": "cleaned",
-                 "context_digest": _digest(child.get_state("context")), "snapshot": deepcopy(child.get_state(SNAPSHOT_KEY))}
+        proof = {
+            "version": 1, "cutover_id": capsule["cutover_id"], "session_id": session_id,
+            "team_name": capsule["team_name"], "member_digest": _digest(member), "phase": "cleaned",
+            "context_digest": _digest(child.get_state("context")),
+            "snapshot": deepcopy(child.get_state(SNAPSHOT_KEY)),
+        }
         child.update_state({PROOF_KEY: None})
         child.update_state({PROOF_KEY: proof})
 
@@ -588,6 +602,22 @@ async def _clean_member(capsule: dict[str, Any], member: dict[str, Any], assert_
     if not await _verify_cleaned(capsule, member, values):
         raise ValueError("team_permission_recovery_checkpoint_unconfirmed")
     assert_owner()
+
+
+def _validate_cutover_batches(session_id: str, cutover_id: str, batches: MemberBatches) -> None:
+    agents = [agent_id for agent_id, _ in batches.values()]
+    if any(not isinstance(agent_id, str) or not agent_id for agent_id in agents):
+        raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+    if not cutover_id or not batches or len(set(agents)) != len(agents):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    all_keys = [key for _, keys in batches.values() for key in keys]
+    if any(not isinstance(key, ToolInvocationKeyV1) for key in all_keys):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    if any(not keys for _, keys in batches.values()) or len(set(all_keys)) != len(all_keys):
+        raise ValueError("team_permission_recovery_manifest_invalid")
+    if (any(key.root_session_id != session_id or key.execution_session_id != session_id for key in all_keys)
+            or len({key.invocation_id for key in all_keys}) != len(all_keys)):
+        raise ValueError("team_permission_recovery_manifest_invalid")
 
 
 async def complete_team_permission_cutover(*, session_id: str, team_name: str, team_spec: Any,
@@ -600,18 +630,7 @@ async def complete_team_permission_cutover(*, session_id: str, team_name: str, t
     Cold callers must separately prove there is no live original runtime.
     """
     assert_owner()
-    agents = [agent_id for agent_id, _ in batches.values()]
-    if any(not isinstance(agent_id, str) or not agent_id for agent_id in agents):
-        raise ValueError("team_permission_recovery_checkpoint_identity_missing")
-    if not cutover_id or not batches or len(set(agents)) != len(agents):
-        raise ValueError("team_permission_recovery_manifest_invalid")
-    all_keys = [key for _, keys in batches.values() for key in keys]
-    if any(not isinstance(key, ToolInvocationKeyV1) for key in all_keys):
-        raise ValueError("team_permission_recovery_manifest_invalid")
-    if (any(not keys for _, keys in batches.values()) or len(set(all_keys)) != len(all_keys)
-            or any(key.root_session_id != session_id or key.execution_session_id != session_id for key in all_keys)
-            or len({key.invocation_id for key in all_keys}) != len(all_keys)):
-        raise ValueError("team_permission_recovery_manifest_invalid")
+    _validate_cutover_batches(session_id, cutover_id, batches)
     token = set_session_id(session_id)
     try:
         capsule = await read_team_permission_cutover(session_id, team_name)
@@ -705,11 +724,15 @@ async def assert_no_smart_interruption_for_ordinary_start(session_id: str, team_
                 continue
             entries = getattr(interruption, "interrupted_tools", None)
             if not isinstance(entries, Mapping):
-                raise ValueError("team_permission_recovery_checkpoint_identity_missing")  # noqa: TRY004 - Invalid persisted checkpoint.
+                raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+                    "team_permission_recovery_checkpoint_identity_missing",
+                )
             for entry in entries.values():
                 requests = getattr(entry, "interrupt_requests", None)
                 if not isinstance(requests, Mapping):
-                    raise ValueError("team_permission_recovery_checkpoint_identity_missing")  # noqa: TRY004 - Invalid persisted checkpoint.
+                    raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+                        "team_permission_recovery_checkpoint_identity_missing",
+                    )
                 if any(getattr(request, "interrupt_owner", None) == _OWNER for request in requests.values()):
                     raise ValueError("team_permission_recovery_uncleared_smart_interruption")
     finally:

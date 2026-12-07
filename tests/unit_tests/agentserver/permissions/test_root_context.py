@@ -397,28 +397,20 @@ async def test_root_context_contextvar_is_isolated_between_tasks() -> None:
     ("history", "latest", "retained", "reason"),
     [
         (["轮"] * 19, "末", 20, ""),
-        (["轮"] * 20, "末", 20, "history_window_truncated"),
+        (["轮"] * 20, "末", 20, "intent_history_window_truncated"),
         (["文" * 8000] * 5, "末" * 8000, 6, ""),
-        (["文" * 8000] * 6, "末", 6, "history_window_truncated"),
-        (["轮", "文" * 8001, "近"], "末", 2, "history_window_truncated"),
+        (["文" * 8000] * 6, "末", 6, "intent_history_window_truncated"),
+        (["轮", "文" * 8001, "近"], "末", 2, "intent_history_window_truncated"),
         (["近"], "末" * 8001, 1, "intent_input_too_large"),
     ],
 )
 def test_window_boundaries_keep_the_newest_complete_suffix(history, latest, retained, reason):
-    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
-        AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED, AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE,
-        append_root_user_intent,
+    messages = [SimpleNamespace(role="user", content=_envelope(text, prefix=HOST_USER_PROMPT_PREFIX_ZH))
+                for text in history]
+    projection = build_root_intent_projection(
+        messages, context_available=True, current_text=latest, current_request_id="current",
+        current_kind=RootIntentTurnKind.STEER,
     )
-
-    reasons = {
-        "history_window_truncated": AUTO_REVIEW_BLOCK_HISTORY_WINDOW_TRUNCATED,
-        "intent_input_too_large": AUTO_REVIEW_BLOCK_INTENT_INPUT_TOO_LARGE,
-        "": "",
-    }
-    turns = [RootIntentTurn("", RootIntentTurnKind.HISTORY, text) if len(text) <= 8000 else None for text in history]
-    projection = append_root_user_intent(
-        turns, current_text=latest, request_id="current", kind=RootIntentTurnKind.STEER,
-    )
-    assert len(projection.turns) == retained
-    assert projection.auto_review_block_reason == reasons[reason]
-    assert projection.turns[-1].text == (latest if len(latest) <= 8000 else history[-1])
+    assert projection.auto_review_block_reason == reason
+    expected = history if reason == "intent_input_too_large" else [*history, latest]
+    assert [turn.text for turn in projection.turns] == expected[-retained:]

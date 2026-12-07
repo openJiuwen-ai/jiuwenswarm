@@ -14,6 +14,7 @@ from agent_gateway.common.interrupt_resume import (
     INTERRUPT_RESUME_SOURCES,
     answers_paused_calls,
 )
+from jiuwenswarm.common.request_identity import apply_routing_metadata, web_routing_identity
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
 from jiuwenswarm.runtime.evolution import (
@@ -79,6 +80,15 @@ def team_control_result(events: Iterable[RuntimeEvent]) -> bool | None:
         if outcome is False:
             result = False
     return result
+
+
+def team_permission_delivery(request: AgentRequest) -> AgentRequest:
+    """Keep only the accepted Team execution's original delivery identity."""
+    metadata = request.metadata or {}
+    route = apply_routing_metadata({"app_id": str(metadata.get("app_id") or "")}, web_routing_identity(metadata))
+    route["user_id"] = str(request.user_id or metadata.get("user_id") or "")
+    return AgentRequest("", channel_id=request.channel_id or "default", session_id=request.session_id,
+                        agent_ref=deepcopy(request.agent_ref), metadata=route)
 
 
 class InteractionAnswerError(ValueError):

@@ -177,6 +177,17 @@ def _is_named_team_message(args: dict[str, Any]) -> bool:
                for name in targets)
 
 
+def team_spawn_tasks_drained(spawn: Any) -> bool:
+    """Check the pinned SDK's spawn and recovery producers without changing them."""
+    # The pinned SDK has no public read-only probe for these two producer sets.
+    if spawn._spawning:  # pylint: disable=protected-access
+        return False
+    if any(not task.done() for task in spawn.recovery_tasks):
+        return False
+    attempts = spawn._approval_recovery_attempts  # pylint: disable=protected-access
+    return all(task is None or task.done() for task in attempts.values())
+
+
 @dataclass
 class _PauseCompletion:
     """Evidence for one original producer; never a second runtime authority."""
@@ -194,6 +205,11 @@ class _PauseCompletion:
         producer = self.producer
         return (self.exhausted and producer.done() and not producer.cancelled()
                 and not producer.cancelling() and producer.exception() is None)
+
+    def matches_owner(self, entry: Any, generation: int | None, session_id: str) -> bool:
+        if self.generation != generation or entry is not self.entry:
+            return False
+        return entry.agent is self.agent and entry.current_session_id == session_id and entry.state == "paused"
 
 
 @dataclass
@@ -274,10 +290,11 @@ class TeamSmartPermissionSession:
     def freeze_cutover_member(self, scope: Any, handoff: Any = None) -> None:
         if scope.member_id in self.cutover_members:
             return
-        keys = tuple(
-            key for key in scope.queue.snapshot_scope(root_session_id=self.session_id)
-            if (card := scope.queue.get(key)) is not None and card.state in {"pending", "resuming"}
-        )
+        keys = []
+        for key in scope.queue.snapshot_scope(root_session_id=self.session_id):
+            card = scope.queue.get(key)
+            if card is not None and card.state in {"pending", "resuming"}:
+                keys.append(key)
         if not keys:
             return
         if not scope.queue.begin_cutover(root_session_id=self.session_id):
@@ -287,7 +304,7 @@ class TeamSmartPermissionSession:
         agent_id = getattr(loop_session, "get_agent_id", None)
         session_id = getattr(loop_session, "get_session_id", None)
         self.cutover_members[scope.member_id] = _MemberCutover(
-            scope, handoff, keys,
+            scope, handoff, tuple(keys),
             agent_id() if callable(agent_id) and callable(session_id) and session_id() == self.session_id else None,
         )
 
@@ -401,12 +418,14 @@ class TeamSmartPermissionSession:
     def begin_pause_completion(self, entry: Any, producer: asyncio.Task | None, start: int) -> None:
         """Capture only this pause's appended unknowns and original execution."""
         self._pause_completion = None
-        if (entry is not None and entry.current_session_id == self.session_id
-                and entry.state == "running" and isinstance(producer, asyncio.Task)):
-            self._pause_completion = _PauseCompletion(
-                self.generation, entry, entry.agent, producer, tuple(self.members.values()),
-                start, len(self.paused_handles),
-            )
+        if entry is None or entry.current_session_id != self.session_id:
+            return
+        if entry.state != "running" or not isinstance(producer, asyncio.Task):
+            return
+        self._pause_completion = _PauseCompletion(
+            self.generation, entry, entry.agent, producer, tuple(self.members.values()),
+            start, len(self.paused_handles),
+        )
 
     def observe_stream_exhausted(self) -> None:
         """Called only after the original non-recovery Runner stream exhausts."""
@@ -417,23 +436,27 @@ class TeamSmartPermissionSession:
     def invalidate_pause_completion(self) -> None:
         self._pause_completion = None
 
+    def register_member(self, scope: _MemberScope) -> None:
+        """Invalidate a pause witness if a new scope joins its roster."""
+        record = self._pause_completion
+        if record is not None and not any(scope is old for old in record.scopes):
+            self.invalidate_pause_completion()
+        self.members[scope.member_id] = scope
+
     def complete_pause(self, entry: Any, *, runner_paused: bool) -> bool:
         """Release covered unknowns only after all original owners have drained."""
         record = self._pause_completion
-        if (record is None or not runner_paused or not record.producer_drained()
-                or record.generation != self.generation or entry is not record.entry
-                or entry.agent is not record.agent or entry.current_session_id != self.session_id
-                or entry.state != "paused"
-                or any(not any(scope is old for old in record.scopes) for scope in self.members.values())):
+        if record is None or not runner_paused or not record.producer_drained():
+            return False
+        if not record.matches_owner(entry, self.generation, self.session_id):
+            return False
+        if any(not any(scope is old for old in record.scopes) for scope in self.members.values()):
             return False
         try:
             # Fixed SDK contract: missing fields are insufficient evidence.
             gate = entry.interact_gate
             spawn = record.agent.spawn_manager
-            if (not gate.closed or gate.inflight != 0 or spawn._spawning
-                    or any(not task.done() for task in spawn.recovery_tasks)
-                    or any(task is not None and not task.done()
-                           for task in spawn._approval_recovery_attempts.values())):
+            if not gate.closed or gate.inflight != 0 or not team_spawn_tasks_drained(spawn):
                 return False
             late_handles = tuple(handle for handle in spawn.spawned_handles.values()
                                  if isinstance(handle, InProcessSpawnHandle))
@@ -732,10 +755,7 @@ class _TeamPermissionBindingRail(DeepAgentRail):
     def init(self, agent: Any) -> None:
         super().init(agent)
         self.scope.agent = agent
-        record = self.scope.session._pause_completion
-        if record is not None and not any(self.scope is old for old in record.scopes):
-            self.scope.session.invalidate_pause_completion()
-        self.scope.session.members[self.scope.member_id] = self.scope
+        self.scope.session.register_member(self.scope)
 
     def _retire_scope(self) -> None:
         self.scope.group.permission_rail.clear_artifact_writes()
