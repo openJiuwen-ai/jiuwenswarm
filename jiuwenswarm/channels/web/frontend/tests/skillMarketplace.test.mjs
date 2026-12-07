@@ -110,14 +110,15 @@ test('企业版上传门禁：仅 Agent 模板显式开启时允许上传', () =
   assert.equal(canUploadLocalSkill(false, true), false);
 });
 
-test('上传安装的技能隐藏发布入口，普通本地技能不受影响', () => {
+test('企业版不展示技能发布入口，单机版用户技能仍可发布', () => {
   const uploaded = { source_type: 'user', source: 'local', origin: 'file-api:upload' };
+  const local = { source_type: 'user', source: 'local', origin: 'local:demo' };
   assert.equal(isUploadedSkill(uploaded), true);
   assert.equal(isUploadedSkill({ origin: 'local:demo' }), false);
   assert.equal(shouldShowSkillPublish(uploaded, true), false);
+  assert.equal(shouldShowSkillPublish(local, true), false);
+  assert.equal(shouldShowSkillPublish({ source_type: 'builtin', source: 'builtin' }, true), false);
   assert.equal(shouldShowSkillPublish(uploaded, false), true);
-  assert.equal(
-    shouldShowSkillPublish({ source_type: 'user', source: 'local', origin: 'local:demo' }, true),
-    true,
-  );
+  assert.equal(shouldShowSkillPublish(local, false), true);
+  assert.equal(shouldShowSkillPublish({ source_type: 'builtin', source: 'builtin' }, false), false);
 });
