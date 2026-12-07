@@ -922,9 +922,7 @@ test('switching to a local path keeps the built-in CLI path in the dropdown', as
     // installed 判定要求探测结果携带 reference_version（SDK 门控的前端映射）
     reference_version: '0.171.0',
   });
-  const env = await mountCliSection(initial, onDetect, {
-    onResultsChange: (r) => console.error('[T34-results]', JSON.stringify(r.claude ?? null)),
-  });
+  const env = await mountCliSection(initial, onDetect);
   try {
     // 切到本地路径草稿并点开关启用 → 提交本地路径
     await env.render({
@@ -932,10 +930,6 @@ test('switching to a local path keeps the built-in CLI path in the dropdown', as
       external_cli_agent_claude_use_builtin: 'false',
       external_cli_agent_claude_cli_path: '/local/claude',
     });
-    console.error('[T34-debug]', JSON.stringify({
-      switchDisabled: document.querySelector('[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="claude"]')?.disabled,
-      status: document.querySelector('[data-testid="settings-panel-external-cli-agent-status"][data-variant="claude"]')?.textContent,
-    }));
     await env.click('[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="claude"]');
     assert.deepEqual(env.commits.at(-1), ['claude', {
       enabled: true, useBuiltin: false, cliPath: '/local/claude',
