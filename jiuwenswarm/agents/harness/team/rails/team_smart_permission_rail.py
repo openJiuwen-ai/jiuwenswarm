@@ -659,3 +659,318 @@ class _TeamPolicyEvaluator(OpenJiuwenPolicyEvaluator):
             return (args.get("force", False) is False and isinstance(member, str)
                     and bool(member.strip()) and member != self.scope.backend.leader_member_name)
         return True
+
+
+class _TeamPermissionBase(JiuwenSwarmPermissionInterruptRail):
+    def __init__(self, *, config: dict, tool_names: Any, llm: Any, model_name: Any,
+                 host: Any, exact_persist_callback: Any, scope: _MemberScope) -> None:
+        self.scope = scope
+        scene_hook = host.permission_scene_hook
+
+        async def scene(scene_input: Any) -> Any:
+            outcome = await scene_hook(scene_input) if scene_hook is not None else None
+            if outcome and outcome[0] == "approve" and scope.level(scene_input.normalized_tool_name) != "allow":
+                return None
+            return outcome
+
+        super().__init__(
+            config=config, tool_names=tool_names, llm=llm, model_name=model_name,
+            host=replace(host, permission_scene_hook=scene), exact_persist_callback=exact_persist_callback,
+        )
+
+    async def _first_permission_check(self, tool_name: str, normalized_name: str,
+                                      tool_args: dict, session_id: str | None) -> Any:
+        result = await super()._first_permission_check(tool_name, normalized_name, tool_args, session_id)
+        level = stricter_permission_level(result.permission.value, self.scope.level(normalized_name))
+        return replace(result, permission=PermissionLevel(level)) if level != result.permission.value else result
+
+    def bind_approval_request(self, request: Any, tool_call: Any) -> None:
+        current = _CURRENT_CALL.get()
+        if current is None or current[0] is not self.scope or current[1].inputs.tool_call.id != tool_call.id:
+            _stop("call_binding_missing")
+        binding = getattr(current[1], _BINDING)
+        self.scope.check_binding(binding, tool_call.name)
+        key = tool_invocation_key_from_context(current[1])
+        if key is None:
+            _stop("queue_binding_invalid")
+        super().bind_approval_request(request, tool_call)
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import single_use_permission_options
+
+        request.ui_options = single_use_permission_options(request.ui_options)
+        if not request.ui_options:
+            _stop("permission_card_actions_unavailable")
+        # Retain live references only in this mount, keyed by the original queue.
+        # Core deep-copies requests; object references never enter its wire payload.
+        self.scope.call_bindings[key] = dict(binding)
+        request.metadata = {
+            **(request.metadata or {}), "team_member_id": self.scope.member_id,
+            "team_intent_revision": binding["revision"],
+            "tool_name": tool_call.name, "tool_args": self.parse_tool_args(tool_call),
+        }
+
+    async def resolve_interrupt(self, ctx: Any, tool_call: Any, user_input: Any,
+                                auto_confirm_config: dict | None = None) -> Any:
+        self.scope.freeze(ctx, tool_call.name, self.parse_tool_args(tool_call))
+        if self.scope.level(tool_call.name) == "deny":
+            return self.reject(tool_result="[PERMISSION_DENIED] member tool cap")
+        if user_input is not None:
+            resume = root_permission_resume_from_context(ctx)
+            if resume is None:
+                _stop("host_answer_required")
+            user_input = resume.user_input
+        return await super().resolve_interrupt(ctx, tool_call, user_input, auto_confirm_config=None)
+
+
+class _TeamPermissionBindingRail(DeepAgentRail):
+    priority = 101
+
+    def __init__(self, scope: _MemberScope) -> None:
+        super().__init__()
+        self.scope = scope
+        self._terminal_subscribed = False
+
+    def init(self, agent: Any) -> None:
+        super().init(agent)
+        self.scope.agent = agent
+        record = self.scope.session._pause_completion
+        if record is not None and not any(self.scope is old for old in record.scopes):
+            self.scope.session.invalidate_pause_completion()
+        self.scope.session.members[self.scope.member_id] = self.scope
+
+    def _retire_scope(self) -> None:
+        self.scope.group.permission_rail.clear_artifact_writes()
+        if not self.scope.session.owns_cutover_scope(self.scope):
+            for key in self.scope.queue.snapshot_scope(root_session_id=self.scope.session.session_id):
+                self.scope.session.retired.append(key)
+                self.scope.queue.finish(key)
+        self.scope.call_bindings.clear()
+        if self.scope.session.members.get(self.scope.member_id) is self.scope:
+            self.scope.session.members.pop(self.scope.member_id, None)
+
+    def uninit(self, agent: Any) -> None:
+        self._retire_scope()
+        super().uninit(agent)
+
+    async def _on_native_state(self, new: HarnessState) -> None:
+        if new is HarnessState.TERMINATED:
+            self._retire_scope()
+            await self.scope.session.flush_retired()
+
+    def _visible_skill_read_roots(self) -> list[Path]:
+        from openjiuwen.agent_teams.rails.team_skill_use_rail import TeamSkillUseRail
+
+        return [
+            skill.directory
+            for rail in self.scope.agent.find_rails_by_type((TeamSkillUseRail,))
+            for skill in rail.skills_meta
+        ]
+
+    def _bind(self, ctx: Any) -> None:
+        scope = self.scope
+        scope.check()
+        if not scope.verified:
+            scope.group.verify(scope.agent, smart=True, queue=scope.queue, sys_operation=scope.operation)
+            if self.sys_operation is not scope.operation:
+                _stop("execution_provider_changed")
+            scope.group.permission_rail.set_skill_read_roots(self._visible_skill_read_roots)
+            scope.verified = True
+        run = getattr(ctx.inputs, "run_context", None)
+        if run is None:
+            run = RunContext(session_id=scope.session.session_id)
+            ctx.inputs.run_context = run
+        extra = run.get("extra") if isinstance(run, Mapping) else run.extra
+        if not isinstance(extra, dict):
+            _stop("root_context_invalid")
+        extra[ROOT_CONTEXT_KEY] = scope.session.context.to_mapping()
+        from jiuwenswarm.agents.harness.common.rails.permissions.root_context_rail import (
+            ROOT_PERMISSION_OWNER_KEY, put_permission_owner_in_inputs,
+        )
+        owner_extra = put_permission_owner_in_inputs({}, scope.session.owner)["run"]["context"]["extra"]
+        extra.pop(ROOT_PERMISSION_OWNER_KEY, None)
+        extra.update(owner_extra)
+
+    async def before_invoke(self, ctx: Any) -> None:
+        # Core consumes the saved interruption after this hook, before it
+        # reaches the per-tool guard. Leave that batch intact for cutover.
+        try:
+            self.scope.queue.raise_if_quarantined(self.scope.session.session_id)
+        except ValueError:
+            _stop("queue_quarantined")
+        self._bind(ctx)
+
+    async def before_task_iteration(self, ctx: Any) -> None:
+        self._bind(ctx)
+
+    async def before_tool_call(self, ctx: Any) -> None:
+        self._bind(ctx)
+        scope = self.scope
+        if ctx.agent is not scope.agent.react_agent:
+            _stop("member_callback_changed")
+        if (scope.role == "teammate" and isinstance(scope.agent, NativeHarness)
+                and not self._terminal_subscribed):
+            await scope.agent.subscribe(on_state=self._on_native_state)
+            self._terminal_subscribed = True
+        scope.prune_bindings()
+        name = normalize_permission_tool_name(ctx.inputs.tool_name)
+        setattr(ctx, _BINDING, {
+            "revision": scope.session.revision, "action": None,
+            "target": scope.tool_binding(ctx.inputs.tool_name),
+        })
+        run = getattr(ctx.inputs, "run_context", None)
+        extra = run.get("extra") if isinstance(run, Mapping) else getattr(run, "extra", None)
+        if scope.resume_extra is not None:
+            if not isinstance(extra, dict):
+                _stop("continuation_context_missing")
+            extra.update(scope.resume_extra)
+            ctx.extra.update(scope.resume_extra)
+            scope.resume_extra = None
+        call_id = getattr(ctx.inputs.tool_call, "id", "")
+        incoming = _resume_input(ctx, call_id)
+        marker = extra.get(ROOT_NON_PERMISSION_RESUME_DTO_KEY) if isinstance(extra, dict) else None
+        ordinary_question = (
+            isinstance(marker, RootNonPermissionResume) and name == "ask_user"
+            and marker.tool_call_id == call_id and marker.root_session_id == scope.session.session_id
+        )
+        if incoming is _UNBOUND or ordinary_question:
+            try:
+                scope.queue.raise_if_quarantined(scope.session.session_id)
+            except ValueError:
+                _stop("queue_quarantined")
+        else:
+            handoff = scope.dispatch.handoff
+            answer = handoff.answer if handoff is not None else None
+            if (answer is None
+                    or answer.card.key.tool_call_id != call_id
+                    or answer.card.tool_name != ctx.inputs.tool_name):
+                _stop("host_answer_required")
+            if answer.payload["approved"]:
+                setattr(ctx, _BINDING, dict(scope.check_card(answer.card)))
+        if name == "ask_user":
+            getattr(ctx, _BINDING)["action"] = (
+                ctx.inputs.tool_name, approval_arguments_digest(extract_call_goal(
+                    JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call),
+                )[1]),
+            )
+        # Queue runs before RootContextRail; install the existing identity binding now.
+        token = bind_root_permission_request(
+            root_session_id=scope.session.session_id,
+            request_id=scope.session.context.request_id, enabled=True, queue=scope.queue,
+        )
+        setattr(ctx, "_team_permission_request_token", token)
+        setattr(ctx, "_team_permission_call_token", _CURRENT_CALL.set((scope, ctx)))
+        if scope.wrappers and isinstance(extra, dict):
+            extra[ROOT_PERMISSION_WRAPPERS_KEY] = scope.wrappers
+            scope.wrappers = ()
+
+    async def after_tool_call(self, ctx: Any) -> None:
+        self.scope.prune_bindings()
+        call_token = getattr(ctx, "_team_permission_call_token", None)
+        if call_token is not None:
+            _CURRENT_CALL.reset(call_token)
+            setattr(ctx, "_team_permission_call_token", None)
+        token = getattr(ctx, "_team_permission_request_token", None)
+        if token is not None:
+            reset_root_permission_request(token)
+            setattr(ctx, "_team_permission_request_token", None)
+
+
+class _TeamPermissionFinalRail(DeepAgentRail):
+    priority = -1000
+
+    def __init__(self, scope: _MemberScope) -> None:
+        super().__init__()
+        self.scope = scope
+
+    async def before_tool_call(self, ctx: Any) -> None:
+        try:
+            self._validate(ctx)
+        except AbortError:
+            raise
+        except Exception:
+            _stop("final_binding_unavailable")
+
+    def _validate(self, ctx: Any) -> None:
+        if not isinstance(ctx.inputs, ToolCallInputs) or ctx.extra.get("_skip_tool"):
+            return
+        binding = getattr(ctx, _BINDING, None)
+        if not isinstance(binding, dict) or binding.get("action") is None:
+            _stop("effective_arguments_missing")
+        if ctx.agent is not self.scope.agent.react_agent:
+            _stop("member_callback_changed")
+        self.scope.check_binding(binding, ctx.inputs.tool_name)
+        if ctx.inputs.tool_name != ctx.inputs.tool_call.name:
+            _stop("tool_identity_changed")
+        effective_args = ctx.inputs.tool_args
+        if effective_args is None:
+            effective_args = ctx.inputs.tool_call.arguments
+        args = JiuwenSwarmPermissionInterruptRail.parse_tool_args(SimpleNamespace(arguments=effective_args))
+        self.scope.freeze(ctx, ctx.inputs.tool_name, args)
+        self.scope.freeze(ctx, ctx.inputs.tool_call.name,
+                          JiuwenSwarmPermissionInterruptRail.parse_tool_args(ctx.inputs.tool_call))
+        if self.sys_operation is not self.scope.operation:
+            _stop("execution_provider_changed")
+
+
+def build_team_smart_permission_rails(context: Any, config: dict, backend: Any,
+                                      cap: dict[str, str]) -> list[Any]:
+    """Construct original Auto/group candidates before any SDK registration."""
+    from openjiuwen.harness.schema.build_context import PARENT_SYS_OPERATION_EXTRAS_KEY
+    from jiuwenswarm.agents.harness.common.rails import JiuSwarmStreamEventRail
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import build_permission_rail
+    from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import RootPermissionDispatch
+    from jiuwenswarm.server.runtime.agent_adapter.permission_rail_group import build_permission_group
+
+    session = context.extras.get("swarm.team_smart_permission_session")
+    operation = context.extras.get(PARENT_SYS_OPERATION_EXTRAS_KEY)
+    role = "leader" if backend.member_name == backend.leader_member_name else "teammate"
+    if getattr(context.role, "value", context.role) != role:
+        raise RuntimeError("team_permission_native_role_required")
+    if session is None or operation is None or not context.member_card_id:
+        raise RuntimeError("team_permission_context_unavailable")
+    if not backend.team_name or (session.team_name and session.team_name != backend.team_name):
+        raise RuntimeError("team_permission_team_identity_mismatch")
+    session.team_name = backend.team_name
+    queue = RootPermissionQueue()
+    dispatch = RootPermissionDispatch(queue)
+    normalized_cap = {}
+    for name, level in cap.items():
+        normalized_name = normalize_permission_tool_name(name)
+        normalized_cap[normalized_name] = stricter_permission_level(normalized_cap.get(normalized_name, "allow"), level)
+    scope = _MemberScope(
+        session, context.member_card_id, backend.member_name,
+        role,
+        backend, operation, normalized_cap, queue, dispatch,
+    )
+    sdk_workspace = getattr(context.workspace, "root_path", None)
+    workspace_root = context.project_dir or context.resolve_member_work_dir() or sdk_workspace
+    inputs = {
+        "session_artifact_paths": session.member_artifacts(workspace_root, operation, config),
+        "llm": context.extras.get("_parent_model"), "session_id": context.session_id,
+        "workspace_root": workspace_root,
+        "sys_operation": operation, "enable_auto_permission": True,
+        "channel_id": context.channel_id or "web",
+        "base_rail_factory": partial(_TeamPermissionBase, scope=scope),
+        "policy_evaluator_factory": partial(_TeamPolicyEvaluator, scope=scope),
+    }
+
+    def answer_claimed(key: Any) -> None:
+        handoff = dispatch.handoff
+        if handoff is not None and handoff.answer is not None and handoff.answer.card.key == key:
+            scope.claimed.set()
+        dispatch.close_claimed(key)
+
+    group = build_permission_group(
+        config={"permissions": config}, permission_builder=build_permission_rail,
+        permission_inputs=inputs, trusted_search_urls=session.trusted_search_urls,
+        queue=queue, answer_claimed=answer_claimed,
+        sandboxed=operation.mode == OperationMode.SANDBOX, language=context.language,
+    )
+    group.permission_rail.artifact_writer = object()
+    # Core binds its native executors to the member's private SDK workspace.
+    group.permission_rail.native_workspace_root = sdk_workspace or workspace_root
+    scope.group = replace(group, stream_event_rail=JiuSwarmStreamEventRail(
+        role=scope.role, member_name=scope.member_name, root_permission_queue=queue,
+    ))
+    rails = [_TeamPermissionBindingRail(scope), *scope.group.rails(), _TeamPermissionFinalRail(scope)]
+    scope.group.validate_composition(rails, smart=True, sys_operation=operation)
+    return rails
