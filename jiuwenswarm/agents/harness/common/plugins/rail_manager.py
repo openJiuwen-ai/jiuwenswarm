@@ -96,7 +96,8 @@ class RailManager:
         """从配置文件加载扩展信息.
 
         单条记录损坏时只跳过该条: 整表清空会让下一次保存把其余有效配置一并
-        覆盖丢弃。整个文件无法解析时先留存原文，再按空配置继续。
+        覆盖丢弃。读取失败（OSError）时磁盘文件保持不动，仅本次按空配置继续；
+        内容无法解析时先留存原文，再按空配置继续。
         """
         if not self._config_file.exists():
             self._extensions = {}
@@ -105,8 +106,12 @@ class RailManager:
         try:
             with open(self._config_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except (OSError, ValueError) as e:
-            logger.error("[RailManager] 加载配置文件失败: %s", e)
+        except OSError as e:
+            logger.error("[RailManager] 读取配置文件失败，原文件保持不变: %s", e)
+            self._extensions = {}
+            return
+        except ValueError as e:
+            logger.error("[RailManager] 配置文件内容无法解析: %s", e)
             self._preserve_unreadable_config()
             self._extensions = {}
             return

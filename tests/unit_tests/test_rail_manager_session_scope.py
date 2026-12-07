@@ -380,3 +380,29 @@ def test_unparseable_config_is_preserved(tmp_path, monkeypatch):
 
     manager._save_config()
     assert json.loads(config_file.read_text(encoding="utf-8")) == {}
+
+
+def test_read_error_keeps_config_file_for_next_attempt(tmp_path, monkeypatch):
+    """读取阶段抛 OSError 时不动磁盘文件，留待下次读取."""
+    extensions_dir = tmp_path / "extensions"
+    extensions_dir.mkdir()
+    config_file = extensions_dir / "extensions_config.json"
+    original = json.dumps({
+        "demo": {"name": "demo", "class_name": "DemoRail", "enabled": True},
+    })
+    config_file.write_text(original, encoding="utf-8")
+
+    target = str(config_file)
+    real_open = open
+
+    def locked_open(file, *args, **kwargs):
+        if str(file) == target:
+            raise PermissionError(13, "file is locked by another process")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", locked_open)
+    manager = _make_manager(monkeypatch, extensions_dir)
+
+    assert manager.list_extensions() == []
+    assert config_file.read_text(encoding="utf-8") == original
+    assert not (extensions_dir / "extensions_config.json.broken").exists()
