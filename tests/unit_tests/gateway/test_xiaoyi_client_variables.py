@@ -1902,7 +1902,7 @@ async def test_ask_user_timeout_aborts_task_and_closes_card(cfg_file):
                 (inner.get("result") or {}).get("status") or {}
             ).get("message", {}).get("parts", [])
         ]
-        assert "已超时未应答，任务已取消" in texts
+        assert "由于长时间未收到您的补充信息，本次任务已自动结束。" in texts
     finally:
         _cleanup_tasks(ch)
 

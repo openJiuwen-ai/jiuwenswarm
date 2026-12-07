@@ -4616,7 +4616,11 @@ class XiaoyiChannel(BaseChannel):
             self._text_stream_pending.pop(session_id, None)
         # 取消即消费：completed 终态 + artifact 正文，手机弹框/气泡收口
         # （canceled 终态会被上游视为未完成而自动重发，见 _handle_tasks_cancel）。
-        await self._send_consumed_close(session_id, task_id, "已超时未应答，任务已取消")
+        await self._send_consumed_close(
+            session_id,
+            task_id,
+            "由于长时间未收到您的补充信息，本次任务已自动结束。",
+        )
         if not self._is_session_active(session_id):
             if session_id:
                 await self._stop_session_heartbeat(session_id)
