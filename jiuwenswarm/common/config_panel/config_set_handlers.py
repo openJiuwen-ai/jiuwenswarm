@@ -1347,9 +1347,12 @@ def external_cli_disabled_modes_from_switches(
     for segment in EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH:
         persisted = persisted.get(segment) if isinstance(persisted, dict) else None
     merged: dict[str, bool] = {}
+    supported = set(external_cli_agent_kinds())
     if isinstance(persisted, dict):
         for name, flag in persisted.items():
-            if isinstance(name, str) and name.strip() and flag:
+            # flag 归一：手编 yaml 的字符串 "false" 不得按 truthy 当作内置意图
+            # 继承；已卸载/不再支持的 agent 的死键顺手剔除（#6753 检视）。
+            if isinstance(name, str) and name.strip() in supported and parse_config_switch_bool(flag):
                 merged[name.strip()] = True
     now_enabled = {
         str(item.get("cli_agent") or "").strip()

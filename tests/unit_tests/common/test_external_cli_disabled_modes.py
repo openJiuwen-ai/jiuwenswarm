@@ -125,3 +125,15 @@ def test_untouched_disabled_agent_keeps_record_verbatim() -> None:
     )
 
     assert merged == {"codex": True}
+
+
+def test_disabled_modes_rejects_string_false_and_filters_dead_keys() -> None:
+    """persisted 继承时 flag 归一（手编 yaml 的字符串 "false" 不得按 truthy
+    当作内置意图继承），且不再支持的 agent 的死键顺手剔除（#6753 检视）。"""
+    raw = {"modes": {"team": {"jiuwen_team": {
+        "external_cli_disabled_modes": {"codex": "false", "legacy_agent": "true"},
+    }}}}
+
+    merged = external_cli_disabled_modes_from_switches(raw, {}, {}, [])
+
+    assert merged == {}
