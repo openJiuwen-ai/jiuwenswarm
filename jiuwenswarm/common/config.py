@@ -535,6 +535,17 @@ def get_config():
     return apply_runtime_model_config(config_base)
 
 
+def get_config_without_symphony() -> dict[str, Any]:
+    """Resolve config.yaml without the Symphony layer.
+
+    The startup supervisor and the system-plugin recovery sidecar only read a
+    few non-Symphony sections. Resolving Symphony imports
+    ``openjiuwen.symphony`` (tens of MB of heap and seconds on a cold cache),
+    which those processes never use, so they take this lighter path instead.
+    """
+    return apply_runtime_model_config(_resolved_config())
+
+
 def get_configured_read_image_multimodal(
     config: dict[str, Any] | None = None,
 ) -> bool | None:
