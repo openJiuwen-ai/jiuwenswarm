@@ -457,6 +457,23 @@ class RuntimeSessionCoordinator:
             return None
         return owner.snapshot() if self._in_execution_lineage(owner, execution_id) else None
 
+    def retire_team_permission_control(
+        self, session_id: str, generation: int, execution_id: str, control_id: str,
+    ) -> bool:
+        """Remove one validated Team control using the existing execution owner."""
+        record = self._sessions.get(session_id)
+        if record is None or record.generation != generation:
+            return False
+        owner = self._control_parent(record, control_id)
+        if owner is None or owner.team is None:
+            return False
+        if not self._in_execution_lineage(owner, execution_id) or self._is_control_claimed(record, control_id):
+            return False
+        self._answered(owner, frozenset({control_id}), was_waiting=False)
+        self._refresh_control_gate(record)
+        self._refresh_session_state(record)
+        return True
+
     def _in_execution_lineage(self, owner: SessionExecutionHandle, execution_id: str) -> bool:
         ancestor = owner
         while (

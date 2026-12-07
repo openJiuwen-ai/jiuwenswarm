@@ -279,6 +279,12 @@ class SessionRuntimeLifecyclePort(Protocol):
         """Release one ``begin_request_stop`` hold for the session."""
         ...
 
+    async def publish_member_permission_retired(
+        self, session_id: str, *, generation: int, channel_id: str, control_id: str,
+    ) -> None:
+        """Publish the exact successfully retired Team Smart control identity."""
+        ...
+
     async def publish_pause_completed(
         self,
         session_id: str,

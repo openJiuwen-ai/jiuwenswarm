@@ -94,6 +94,7 @@ import {
   bindPendingPermissionCard,
   isStaleSwarmflowHumanReply,
   pendingQuestionIdentity,
+  permissionQuestionKind,
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
@@ -6533,6 +6534,24 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const store = useChatStore.getState();
         for (const question of store.getRuntime(sessionId)?.pendingQuestions ?? []) {
           if (question.duplexJobId === data.duplex_job_id && question.request_id === data.request_id) {
+            store.consumePendingQuestion(sessionId, question);
+          }
+        }
+      }),
+      webClient.on('team.permission.retired', ({ payload }) => {
+        const data = payload as Record<string, unknown>;
+        // Retirement is authoritative only for the explicitly named session/card.
+        if (!data || data.team_smart_permission_retired !== true || data.source !== 'permission_interrupt') return;
+        const sessionId = typeof data.session_id === 'string' ? data.session_id.trim() : '';
+        if (!sessionId || !Array.isArray(data.question_request_ids)) return;
+        const ids = new Set(data.question_request_ids.filter(
+          (id): id is string => typeof id === 'string' && Boolean(id.trim()) && id.trim().length <= 512,
+        ).map((id) => id.trim()));
+        if (!ids.size) return;
+        const store = useChatStore.getState();
+        for (const question of store.getRuntime(sessionId)?.pendingQuestions ?? []) {
+          if (question.source === 'permission_interrupt' && permissionQuestionKind(question.questions) === 'smart'
+            && ids.has((question.questions[0].card_id as string).trim())) {
             store.consumePendingQuestion(sessionId, question);
           }
         }
