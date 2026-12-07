@@ -1086,9 +1086,10 @@ async def handle_team_delete(ctx: RequestContext) -> None:
             unverified_bindings = binding is not None and bool(
                 set(binding.session_ids).difference(matched_session_ids)
             )
-            if runtime_sessions.keys() & protected_runtimes or (
-                (protected_runtimes or unverified_bindings) and team_name in runtime_sessions
-            ):
+            has_shared_runtime = not runtime_sessions.keys().isdisjoint(protected_runtimes)
+            has_sessions_outside_scope = bool(protected_runtimes) or unverified_bindings
+            legacy_runtime_at_risk = has_sessions_outside_scope and team_name in runtime_sessions
+            if has_shared_runtime or legacy_runtime_at_risk:
                 # The core deletes the entire runtime, even when given a subset
                 # of its session IDs. Older sessions may share that runtime.
                 raise TeamBindingStoreError(
