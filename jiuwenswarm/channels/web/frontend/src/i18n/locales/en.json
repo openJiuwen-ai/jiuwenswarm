@@ -3408,6 +3408,7 @@
       "upload": "Upload and install",
       "uploading": "Installing",
       "uploadFailed": "Installation failed",
+      "customAgentFileTooLarge": "File too large: the provider wheel and CLI combined must not exceed 512MB.",
       "removeCustomAgent": "Remove this agent",
       "removeCustomAgentConfirm": "Confirm removal",
       "claude": "Claude",
