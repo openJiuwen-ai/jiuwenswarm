@@ -1950,7 +1950,10 @@ class JiuWenSwarm:
         """确保 adapter 已初始化，如果未初始化则根据环境变量和 mode 创建."""
         if self._adapter is None:
             self._sdk_name = resolve_sdk_choice()
-            self._adapter = create_adapter(self._sdk_name, mode=mode, sub_mode=sub_mode)
+            if mode == "ptc":
+                self._adapter = create_adapter(self._sdk_name, mode=mode, sub_mode=sub_mode)
+            else:
+                self._adapter = create_adapter(self._sdk_name, mode=mode)
             hook_setter = getattr(self._adapter, "set_hook_services", None)
             if callable(hook_setter):
                 hook_setter(self._get_hook_services())
