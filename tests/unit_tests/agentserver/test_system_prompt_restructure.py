@@ -1586,7 +1586,7 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
     assert rail._channel == "a2a"
     rail.set_channel(None)
     assert rail._channel is None
-    rail.tools = [object()]
+    rail.tools = [SimpleNamespace(card=SimpleNamespace(name="task_tool"))]
     rail.system_prompt_builder = SystemPromptBuilder(language="en")
 
     browser_agent = SubAgentConfig(
@@ -1604,7 +1604,7 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
     )
     await rail.before_model_call(ctx)
 
-    task_section = rail.system_prompt_builder.get_section("task_tool")
+    task_section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert task_section is not None
     assert "## Browser Capability Routing Rules" in task_section.content["en"]
     assert 'task_tool(subagent_type="browser_agent")' in task_section.content["en"]
@@ -1643,7 +1643,7 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
     ]
     rail.system_prompt_builder = SystemPromptBuilder(language="en")
     await rail.before_model_call(ctx)
-    unloaded_task_section = rail.system_prompt_builder.get_section("task_tool")
+    unloaded_task_section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert unloaded_task_section is not None
     assert "## Browser Capability Routing Rules" not in unloaded_task_section.content["en"]
 
@@ -1688,13 +1688,12 @@ async def test_browser_uses_sync_task_tool_while_other_subagents_use_runtime(lan
     assert tools_by_name["subagent_spawn"]._allowed_subagent_types == frozenset(
         {"research_agent"}
     )
-    task_section = builder.get_section("task_tool")
-    runtime_section = builder.get_section("subagent_tools")
+    task_section = builder.get_section("subagent_delegation")
     assert task_section is not None
-    assert runtime_section is not None
+    assert not builder.has_section("task_tool")
+    assert not builder.has_section("subagent_tools")
     browser_prompt = build_browser_task_prompt(language)
     assert task_section.content[language].count(browser_prompt) == 1
-    assert browser_prompt not in runtime_section.content[language]
 
 
 def test_task_planning_tools_remain_enabled_without_todo_prompt_section():
@@ -1702,6 +1701,44 @@ def test_task_planning_tools_remain_enabled_without_todo_prompt_section():
     if rail is None:
         pytest.skip("TaskPlanningRail is unavailable with the installed openjiuwen API")
     assert rail.inject_prompt is False
+
+
+@pytest.mark.parametrize("profile", ["work", "code"])
+def test_sandbox_main_agent_registers_todo_without_conditional_write(profile):
+    from openjiuwen.core.sys_operation import OperationMode, SysOperation, SysOperationCard
+    from openjiuwen.core.sys_operation.config import SandboxGatewayConfig
+    from openjiuwen.harness.deep_agent import DeepAgent
+    from openjiuwen.harness.schema.config import DeepAgentConfig
+    from openjiuwen.harness.workspace.workspace import Workspace
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    operation = SysOperation(SysOperationCard(
+        id=f"todo-sandbox-{profile}",
+        mode=OperationMode.SANDBOX,
+        gateway_config=SandboxGatewayConfig(
+            launcher_config={"launcher_type": "pre_deploy", "base_url": "http://sandbox.invalid"},
+        ),
+    ))
+    assert operation.fs().supports_conditional_write is False
+    agent = DeepAgent(AgentCard(id=f"todo-sandbox-{profile}", name=f"todo-sandbox-{profile}"))
+    agent.configure(DeepAgentConfig(
+        sys_operation=operation,
+        workspace=Workspace(root_path="/sandbox", directories=[{"name": "todo", "path": "todos"}]),
+    ))
+    build_rail = (
+        JiuWenSwarmDeepAdapter._build_task_planning_rail
+        if profile == "work" else JiuwenSwarmCodeAdapter._build_code_task_planning_rail
+    )
+    rail = build_rail()
+    assert rail is not None
+    rail.init(agent)
+    try:
+        tool, = rail.tools
+        assert tool.card.name == "todo_write"
+        assert tool.fs is operation.fs()
+    finally:
+        rail.uninit(agent)
 
 
 @pytest.mark.asyncio
