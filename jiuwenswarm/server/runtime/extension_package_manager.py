@@ -379,7 +379,8 @@ def _is_agent_rule_markdown(path: Path) -> bool:
     stem = path.stem
     if not stem.startswith("AGENT."):
         return False
-    return stem[len("AGENT."):] in _AGENT_RULE_LANG_SLOTS and path.is_file()
+    token = stem[len("AGENT."):].strip().lower()
+    return token in _AGENT_RULE_LANG_SLOTS and path.is_file()
 
 
 def _agent_rule_markdown_paths(pkg_dir: Path) -> list[Path]:
@@ -479,16 +480,46 @@ def _read_readme_details(pkg_dir: Path) -> str:
 
 
 def _read_agent_template_persona(pkg_dir: Path) -> str:
-    """Return the persona markdown text, or empty string."""
+    """Return persona markdown; prefer zh/cn then en (dirs, suffixes, then flat)."""
     persona_dir = pkg_dir / "persona"
     if not persona_dir.is_dir():
         return ""
+
+    def _read_text(path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    for lang in ("zh", "cn", "en"):
+        lang_dir = persona_dir / lang
+        if not lang_dir.is_dir():
+            continue
+        for entry in sorted(lang_dir.iterdir(), key=lambda p: p.name):
+            if entry.is_file() and entry.suffix.lower() == ".md":
+                text = _read_text(entry)
+                if text is not None:
+                    return text
+
+    for token in ("zh", "cn", "en"):
+        matches = sorted(
+            (path for path in persona_dir.glob(f"*.{token}.md") if path.is_file()),
+            key=lambda path: path.name,
+        )
+        for path in matches:
+            text = _read_text(path)
+            if text is not None:
+                return text
+
     for entry in sorted(persona_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_file() and entry.suffix.lower() == ".md":
-            try:
-                return entry.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return ""
+        if not (entry.is_file() and entry.suffix.lower() == ".md"):
+            continue
+        stem = entry.stem
+        if "." in stem and stem.rsplit(".", 1)[-1].lower() in _AGENT_RULE_LANG_SLOTS:
+            continue
+        text = _read_text(entry)
+        if text is not None:
+            return text
     return ""
 
 
@@ -4423,7 +4454,7 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
         ) from exc
     if role == "member" and _agent_rule_markdown_paths(package_dir):
         raise AgentGroupPackageError(
-            f"member agent_template contains unsupported AGENT.md: {package_id}",
+            f"member agent_template contains unsupported AGENT.md / AGENT.*.md: {package_id}",
             "AGENT_GROUP_MEMBER_AGENT_MD",
         )
     return package_dir
@@ -4482,17 +4513,22 @@ def create_agent_group(params: dict) -> dict:
         for member_name, source in sources.items():
             _copytree_without_symlinks(source, agents_dir / member_name)
 
-        leader_rules = (
+        leader_rules_zh = (
             f"# {name}\n\n"
             "你是专家团 Leader。负责理解目标、拆解任务、协调成员、核验结论，"
             "并向用户提交完整的综合结果。\n"
         )
+        leader_rules_en = (
+            f"# {name}\n\n"
+            "You are the expert-group Leader. Clarify goals, break down work, "
+            "coordinate members, verify conclusions, and deliver the combined result.\n"
+        )
         leader_dir = agents_dir / "leader"
-        # Keep AGENT.md as the empty-template default so current loaders still
-        # accept created groups; skip when any AGENT*.md already came from the
-        # leader template (including AGENT.zh.md / AGENT.en.md).
+        # Seed bilingual leader rules when the template brought none; skip when any
+        # AGENT*.md already came from the leader template.
         if not _agent_rule_markdown_paths(leader_dir):
-            (leader_dir / "AGENT.md").write_text(leader_rules, encoding="utf-8")
+            (leader_dir / "AGENT.zh.md").write_text(leader_rules_zh, encoding="utf-8")
+            (leader_dir / "AGENT.en.md").write_text(leader_rules_en, encoding="utf-8")
         if skill_names:
             (stage / "skills").mkdir()
             for skill_name in skill_names:

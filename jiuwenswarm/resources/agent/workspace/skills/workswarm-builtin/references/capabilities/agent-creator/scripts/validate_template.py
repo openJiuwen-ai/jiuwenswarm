@@ -320,13 +320,87 @@ def _check_display_fields(manifest: dict[str, Any], layer: Layer) -> None:
         )
 
 
+def _persona_named_md(pkg: Path) -> tuple[bool, bool, bool]:
+    """Return (has_zh_slot, has_en_slot, has_flat_named) for package-named persona files."""
+    persona_dir = pkg / "persona"
+    name = pkg.name
+    if not persona_dir.is_dir():
+        return False, False, False
+    has_zh = (persona_dir / "zh" / f"{name}.md").is_file() or (
+        persona_dir / "cn" / f"{name}.md"
+    ).is_file() or (persona_dir / f"{name}.zh.md").is_file() or (
+        persona_dir / f"{name}.cn.md"
+    ).is_file()
+    has_en = (persona_dir / "en" / f"{name}.md").is_file() or (
+        persona_dir / f"{name}.en.md"
+    ).is_file()
+    has_flat = (persona_dir / f"{name}.md").is_file()
+    return has_zh, has_en, has_flat
+
+
+def _persona_slot_text(pkg: Path, *, lang: str) -> str | None:
+    """Read package-named persona markdown for one language slot, if present."""
+    persona_dir = pkg / "persona"
+    name = pkg.name
+    if not persona_dir.is_dir():
+        return None
+    candidates: list[Path] = []
+    if lang == "zh":
+        candidates = [
+            persona_dir / "zh" / f"{name}.md",
+            persona_dir / "cn" / f"{name}.md",
+            persona_dir / f"{name}.zh.md",
+            persona_dir / f"{name}.cn.md",
+        ]
+    elif lang == "en":
+        candidates = [
+            persona_dir / "en" / f"{name}.md",
+            persona_dir / f"{name}.en.md",
+        ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
+
+
 def _check_quality(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
     _check_todo_residue(pkg, layer)
     _check_display_fields(manifest, layer)
     if not (pkg / "README.md").is_file():
         layer.error("README.md 不存在")
-    if not (pkg / "persona" / f"{pkg.name}.md").is_file():
-        layer.warn(f"persona/{pkg.name}.md 不存在（约定 persona 文件名与包名一致）")
+    has_zh, has_en, has_flat = _persona_named_md(pkg)
+    if has_zh or has_en:
+        if not (has_zh and has_en):
+            layer.warn(
+                "persona 仅有单语分槽（缺 zh/en 成对）；新包应提供 "
+                f"persona/{{zh,en}}/{pkg.name}.md 或 {pkg.name}.[zh|en].md"
+            )
+        else:
+            zh_text = _persona_slot_text(pkg, lang="zh")
+            en_text = _persona_slot_text(pkg, lang="en")
+            if (
+                isinstance(zh_text, str)
+                and isinstance(en_text, str)
+                and zh_text.strip()
+                and zh_text.strip() == en_text.strip()
+            ):
+                layer.warn(
+                    "persona zh/en 正文相同（假双语）；英文槽须提供真实英文，"
+                    "禁止用同一中文正文冒充双语"
+                )
+        return
+    if has_flat:
+        layer.warn(
+            f"persona/{pkg.name}.md 为平铺单语；新包应迁到 persona/{{zh,en}}/{pkg.name}.md"
+        )
+        return
+    layer.warn(
+        f"persona 未找到 {pkg.name}.md（约定 persona/{{zh,en}}/{pkg.name}.md 或平铺同名）"
+    )
 
 
 # ---------------------------------------------------------------------------

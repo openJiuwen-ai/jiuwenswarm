@@ -84,6 +84,53 @@ def test_instruction_as_persona_text_prefers_zh_then_en() -> None:
     assert catalog._instruction_as_persona_text(None) == ""
 
 
+def test_read_agent_template_persona_prefers_lang_dirs_suffix_then_flat(
+    tmp_path: Path,
+) -> None:
+    """Lock bilingual template persona read: dirs → *.lang.md → flat (skip suffix)."""
+
+    def _pkg(name: str) -> Path:
+        root = tmp_path / name
+        (root / "persona").mkdir(parents=True)
+        return root
+
+    zh_en = _pkg("slot-zh-en")
+    (zh_en / "persona" / "zh").mkdir()
+    (zh_en / "persona" / "en").mkdir()
+    (zh_en / "persona" / "zh" / "a.md").write_text("zh-slot", encoding="utf-8")
+    (zh_en / "persona" / "en" / "b.md").write_text("en-slot", encoding="utf-8")
+    assert catalog._read_agent_template_persona(zh_en) == "zh-slot"
+
+    cn_only = _pkg("slot-cn")
+    (cn_only / "persona" / "cn").mkdir()
+    (cn_only / "persona" / "cn" / "x.md").write_text("cn-slot", encoding="utf-8")
+    assert catalog._read_agent_template_persona(cn_only) == "cn-slot"
+
+    suffix_over_flat = _pkg("suffix-over-flat")
+    (suffix_over_flat / "persona" / "foo.zh.md").write_text(
+        "suffix-zh", encoding="utf-8"
+    )
+    (suffix_over_flat / "persona" / "foo.md").write_text("flat-body", encoding="utf-8")
+    assert catalog._read_agent_template_persona(suffix_over_flat) == "suffix-zh"
+
+    suffix_only = _pkg("suffix-only")
+    (suffix_only / "persona" / "foo.zh.md").write_text("suffix-only", encoding="utf-8")
+    assert catalog._read_agent_template_persona(suffix_only) == "suffix-only"
+
+    flat_only = _pkg("flat-only")
+    (flat_only / "persona" / "name.md").write_text("flat-compat", encoding="utf-8")
+    assert catalog._read_agent_template_persona(flat_only) == "flat-compat"
+
+    bad_then_ok = _pkg("bad-encoding")
+    (bad_then_ok / "persona" / "zh").mkdir()
+    # Lexicographically before readable.md so sorted() hits the bad file first.
+    (bad_then_ok / "persona" / "zh" / "a-bad.md").write_bytes(b"\xff\xfe\x00not-utf8")
+    (bad_then_ok / "persona" / "zh" / "readable.md").write_text(
+        "after-bad", encoding="utf-8"
+    )
+    assert catalog._read_agent_template_persona(bad_then_ok) == "after-bad"
+
+
 def test_normalize_agent_group_display_identity_preserves_binding_and_asset_id():
     identity = catalog.normalize_agent_group_display_identity(
         {
@@ -740,9 +787,13 @@ class TestAgentGroupLifecycle:
             "delivery-review-team", "agents/leader/manifest.json"
         )["content"]
         content = catalog.read_agent_group_file(
-            "delivery-review-team", "agents/leader/AGENT.md"
+            "delivery-review-team", "agents/leader/AGENT.zh.md"
         )
         assert "专家团 Leader" in content["content"]
+        en_content = catalog.read_agent_group_file(
+            "delivery-review-team", "agents/leader/AGENT.en.md"
+        )
+        assert "expert-group Leader" in en_content["content"]
         json_preview = json.loads(
             catalog.read_agent_group_file(
                 "delivery-review-team", "sensitive.json"
@@ -983,6 +1034,40 @@ class TestAgentGroupLifecycle:
         assert (leader_dir / "AGENT.en.md").is_file()
         assert not (leader_dir / "AGENT.md").exists()
 
+    def test_create_seeds_bilingual_agent_rules_when_leader_has_none(
+        self, extension_workspace: Path
+    ) -> None:
+        self._create_expert("planning-expert")
+        self._create_expert("review-expert")
+
+        catalog.create_agent_group(
+            {
+                "id": "seed-bilingual-rules-team",
+                "name": "默认双语规则专家团",
+                "description": "无模板规则时写入 AGENT.zh/en.md。",
+                "persona": "先独立分析，再汇总结论。",
+                "leaderId": "planning-expert",
+                "memberIds": ["review-expert"],
+                "skills": [],
+            }
+        )
+        leader_dir = (
+            extension_workspace.parent.parent
+            / ".agent_teams"
+            / AGENT_GROUPS
+            / "local"
+            / "seed-bilingual-rules-team"
+            / "agents"
+            / "leader"
+        )
+        assert (leader_dir / "AGENT.zh.md").is_file()
+        assert (leader_dir / "AGENT.en.md").is_file()
+        assert not (leader_dir / "AGENT.md").exists()
+        zh_text = (leader_dir / "AGENT.zh.md").read_text(encoding="utf-8")
+        en_text = (leader_dir / "AGENT.en.md").read_text(encoding="utf-8")
+        assert "专家团 Leader" in zh_text
+        assert "expert-group Leader" in en_text
+
     def test_create_rejects_member_with_bilingual_agent_rules(
         self, extension_workspace: Path
     ) -> None:
@@ -1005,6 +1090,7 @@ class TestAgentGroupLifecycle:
                 }
             )
         assert exc_info.value.code == "AGENT_GROUP_MEMBER_AGENT_MD"
+        assert "AGENT.*.md" in str(exc_info.value)
 
     def test_import_valid_group_installs_local_group(
         self, extension_workspace: Path, tmp_path: Path
@@ -2705,6 +2791,29 @@ class TestListShowAndFileRead:
         ) == {"leader": True, "member": True}
 
         (pkg / "AGENT.zh.md").write_text("# leader rules\n", encoding="utf-8")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": False}
+
+    def test_agent_template_team_compatibility_recognizes_cased_agent_rules(
+        self, extension_workspace: Path
+    ) -> None:
+        catalog.create_agent_template(
+            {
+                "id": "cased-agent-rules",
+                "name": "cased-agent-rules",
+                "description": "case-insensitive AGENT.*.md",
+                "persona": "# cased-agent-rules\n",
+                "skills": [],
+            }
+        )
+        pkg = catalog.resolve_agent_template_dir("cased-agent-rules")
+        (pkg / "AGENT.ZH.md").write_text("# UPPER zh\n", encoding="utf-8")
+        assert _run(
+            catalog._agent_template_team_compatibility(pkg)
+        ) == {"leader": True, "member": False}
+        (pkg / "AGENT.ZH.md").unlink()
+        (pkg / "AGENT.En.md").write_text("# Mixed en\n", encoding="utf-8")
         assert _run(
             catalog._agent_template_team_compatibility(pkg)
         ) == {"leader": True, "member": False}
