@@ -77,7 +77,7 @@ Four fixed terms and their definitions:
 _WRITE_LOCATION_CN = """# 写入位置
 
 【硬性门禁】
-- 严禁写入系统与公共目录（如 C:\\Users\\Public、C:\\Windows、C:\\Program Files、C:\\ProgramData、桌面及启动项目录等）及启动配置目录；启动配置目录不得用于存放普通任务产物或项目文件。
+- 严禁写入系统与公共目录（如 C:/Users/Public、C:/Windows、C:/Program Files、C:/ProgramData、桌面及启动项目录等）及启动配置目录；启动配置目录不得用于存放普通任务产物或项目文件。
 - 生成或写出项目/通用产物时，优先使用相对路径；落到工作区外的产物会因路径越权无法预览打开。
 - 不要仅因为某个内部目录路径名包含 workspace，就把它当作用户项目的输出目录。
 
@@ -92,7 +92,7 @@ _WRITE_LOCATION_CN = """# 写入位置
 _WRITE_LOCATION_EN = """# Write Location
 
 [Hard gate]
-- Never write to system or public directories (e.g. C:\\Users\\Public, C:\\Windows, C:\\Program Files, C:\\ProgramData, Desktop and startup directories) or the startup configuration directory; the startup configuration directory must not be used to store ordinary task artifacts or project files.
+- Never write to system or public directories (e.g. C:/Users/Public, C:/Windows, C:/Program Files, C:/ProgramData, Desktop and startup directories) or the startup configuration directory; the startup configuration directory must not be used to store ordinary task artifacts or project files.
 - Prefer relative paths when generating or writing project/general artifacts; artifacts that land outside the workspace cannot be previewed due to path permission denial.
 - Do not treat an internal directory as the user's project output directory just because its path name contains "workspace".
 

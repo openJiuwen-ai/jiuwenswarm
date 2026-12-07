@@ -47,3 +47,13 @@ def test_all_code_todo_tools_registered():
         "todo_get",
         "todo_modify",
     }
+
+
+def test_code_system_prompt_has_no_raw_backslash_escapes():
+    # The APM probe ships the raw system prompt in gen_ai.system_instructions;
+    # any literal backslash escape there makes the backend Jackson parse drop
+    # the whole chat span (trace reflux 2026-12: 35/35 spans failed at col 9392).
+    text = build_code_system_prompt()
+    assert "\\" not in text
+    # Escape guidance stays readable without literal backslash sequences.
+    assert "backslash-uXXXX" in text
