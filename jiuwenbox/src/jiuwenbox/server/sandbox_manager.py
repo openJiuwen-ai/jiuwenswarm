@@ -1145,8 +1145,16 @@ class SandboxManager:
         if ref.phase == SandboxPhase.DELETING or self._sandboxes.get(sandbox_id) is not ref:
             return True, None
         runtime = self._runtime_for(ref)
+        blocking = getattr(runtime, "create_blocking", None)
+        # Process checkout receives the policy object. Conch and Lite read the
+        # YAML inside ``create`` and fail if it is still missing.
+        if blocking is None:
+            try:
+                policy_path = self.policy_engine.write_sandbox_policy(sandbox_id, policy)
+            except Exception as exc:
+                self._discard_registration(ref)
+                raise _RegistrationRolledBack() from exc
         with perf_trace.span("api.runtime_create", sandbox_id):
-            blocking = getattr(runtime, "create_blocking", None)
             if blocking is not None:
                 pid = blocking(
                     sandbox_id,

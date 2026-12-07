@@ -13,6 +13,7 @@ import pytest
 
 from jiuwenbox.models.policy import SecurityPolicy
 from jiuwenbox.models.sandbox import PolicyMode, SandboxPhase, SandboxRef, SandboxSpec
+from jiuwenbox.server.policy_engine import PolicyEngine
 from jiuwenbox.server.runtime.process import ProcessRuntime
 from jiuwenbox.server.sandbox_manager import SandboxManager, create_concurrency
 
@@ -81,6 +82,49 @@ async def test_ready_sandbox_persists_policy_after_checkout(monkeypatch, tmp_pat
     assert order == ["checkout", "policy"]
     saved = (tmp_path / "persist-1.json").read_text(encoding="utf-8")
     assert '"ready"' in saved or "ready" in saved
+
+
+@pytest.mark.asyncio
+async def test_lite_create_reads_a_policy_file_written_first(tmp_path) -> None:
+    seen: dict[str, object] = {}
+
+    async def create(**kwargs):
+        path = kwargs["policy_path"]
+        seen["exists"] = path.is_file()
+        seen["text"] = path.read_text(encoding="utf-8")
+        return 3
+
+    manager = SandboxManager(
+        runtime=SimpleNamespace(),
+        policy_engine=PolicyEngine(policies_dir=tmp_path / "policies"),
+        audit_logger=Mock(),
+        state_dir=tmp_path,
+    )
+    manager._lite = SimpleNamespace(create=create)
+    ref = await manager.create_sandbox(SandboxSpec(sandbox_id="lite-1", sandbox_runtime="lite"))
+    assert ref.phase == "ready"
+    assert seen["exists"] is True
+    assert isinstance(seen["text"], str) and seen["text"].strip()
+
+
+@pytest.mark.asyncio
+async def test_conch_create_reads_a_policy_file_written_first(tmp_path) -> None:
+    seen: dict[str, bool] = {}
+
+    async def create(**kwargs):
+        seen["exists"] = kwargs["policy_path"].is_file()
+        return None
+
+    manager = SandboxManager(
+        runtime=SimpleNamespace(),
+        policy_engine=PolicyEngine(policies_dir=tmp_path / "policies"),
+        audit_logger=Mock(),
+        state_dir=tmp_path,
+    )
+    manager._conch_runtime = SimpleNamespace(create=create)
+    ref = await manager.create_sandbox(SandboxSpec(sandbox_id="conch-1", sandbox_runtime="conch"))
+    assert ref.phase == "ready"
+    assert seen["exists"] is True
 
 
 def test_resolved_policy_cache_forgets_the_oldest_and_a_new_default(monkeypatch, tmp_path) -> None:
