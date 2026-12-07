@@ -14,6 +14,7 @@ generated: true
 
 | 模块 |
 |---|
+| [E:/project/workswarm/agent-security/agent_shield/tool_permission/runtime](#module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime) |
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
@@ -21,6 +22,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
+| [jiuwenswarm/agents/harness/common/rails/permissions](#module-jiuwenswarm-agents-harness-common-rails-permissions) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
@@ -43,6 +45,7 @@ generated: true
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
 | [jiuwenswarm/instance_manager](#module-jiuwenswarm-instance_manager) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
+| [jiuwenswarm/resources](#module-jiuwenswarm-resources) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
 | [jiuwenswarm/resources/agent/workspace/skills/workswarm-builtin](#module-jiuwenswarm-resources-agent-workspace-skills-workswarm-builtin) |
 | [jiuwenswarm/resources/plugins/ttse](#module-jiuwenswarm-resources-plugins-ttse) |
@@ -64,6 +67,14 @@ generated: true
 | [packages/ptc-v8-native](#module-packages-ptc-v8-native) |
 | [scripts](#module-scripts) |
 | [未分类](#module-unclassified) |
+
+<a id="module-E-project-workswarm-agent-security-agent_shield-tool_permission-runtime"></a>
+
+## E:/project/workswarm/agent-security/agent_shield/tool_permission/runtime
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_06_always-on-tool-permissions](jiuwenswarm/server/runtime/S_06_always-on-tool-permissions.md) | S | 工具权限常驻组件规约 | NickFuryXXX | — |
 
 <a id="module-agent-gateway-agent_gateway-channel_manager-web"></a>
 
@@ -122,6 +133,14 @@ generated: true
 |---|---|---|---|---|
 | [S_01_tool-discovery-language](jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
+
+<a id="module-jiuwenswarm-agents-harness-common-rails-permissions"></a>
+
+## jiuwenswarm/agents/harness/common/rails/permissions
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_06_always-on-tool-permissions](jiuwenswarm/server/runtime/S_06_always-on-tool-permissions.md) | S | 工具权限常驻组件规约 | NickFuryXXX | — |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -324,6 +343,14 @@ generated: true
 |---|---|---|---|---|
 | [S_01_goal-assessment-trajectory](jiuwenswarm/observability/S_01_goal-assessment-trajectory.md) | S | Goal 评估轨迹的宿主投影契约 | alan_cheng | — |
 
+<a id="module-jiuwenswarm-resources"></a>
+
+## jiuwenswarm/resources
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_05_windows-dll-recovery](jiuwenswarm/server/runtime/S_05_windows-dll-recovery.md) | S | Windows DLL Guard 软删除规约 | NickFuryXXX | — |
+
 <a id="module-jiuwenswarm-resources-agent-workspace-skills"></a>
 
 ## jiuwenswarm/resources/agent/workspace/skills
@@ -422,6 +449,8 @@ generated: true
 | [S_02_colleague-swarmchat](jiuwenswarm/server/runtime/S_02_colleague-swarmchat.md) | S | SwarmChat AI 同事接入契约 | weichenhao | — |
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 | [S_04_team-automatic-recovery](jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
+| [S_05_windows-dll-recovery](jiuwenswarm/server/runtime/S_05_windows-dll-recovery.md) | S | Windows DLL Guard 软删除规约 | NickFuryXXX | — |
+| [S_06_always-on-tool-permissions](jiuwenswarm/server/runtime/S_06_always-on-tool-permissions.md) | S | 工具权限常驻组件规约 | NickFuryXXX | — |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 

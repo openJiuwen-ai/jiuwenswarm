@@ -67,8 +67,7 @@ from jiuwenswarm.agents.harness.common.tools.acp_output_tools import (
 )
 from jiuwenswarm.common.config import (
     get_config,
-    get_sandbox_endpoint,
-    get_sandbox_startup_mode_explicit,
+    is_internal_jiuwenbox_startup_enabled,
 )
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.schema.agent import (
@@ -298,12 +297,7 @@ class ExecutionRequests:
 
     @staticmethod
     def _request_requires_sandbox_bootstrap(request: AgentRequest) -> bool:
-        """Only configured internal Sandbox execution shares its startup barrier.
-
-        A chat parameter cannot override the trusted server backend. Explicit
-        internal mode may enable Sandbox at startup even when enabled is false;
-        waiting preserves that existing Linux configuration contract.
-        """
+        """Wait for the configured internal sandbox before routing chat requests."""
         if request.req_method == ReqMethod.COMMAND_SANDBOX:
             # Serialize config mutation with bootstrap, avoiding a late startup
             # enabling Sandbox after /sandbox disable returned successfully.
@@ -314,16 +308,8 @@ class ExecutionRequests:
             ReqMethod.CHAT_ANSWER,
         }:
             return False
-        if not sys.platform.startswith("linux"):
-            return False
         try:
-            return (
-                get_sandbox_startup_mode_explicit() == "internal"
-                and str(get_sandbox_endpoint().get("type") or "jiuwenbox")
-                .strip()
-                .lower()
-                != "adx-environment"
-            )
+            return is_internal_jiuwenbox_startup_enabled()
         except Exception:  # noqa: BLE001 - an unknown backend retains its barrier
             return True
 
@@ -435,6 +421,36 @@ class ExecutionRequests:
                 request.channel_id,
                 preview_text(_request_query_text(request)),
             )
+
+        if request.req_method in {ReqMethod.CHAT_SEND, ReqMethod.CHAT_ANSWER}:
+            params = request.params if isinstance(request.params, dict) else {}
+            approval_id = params.get("request_id")
+            if isinstance(approval_id, str) and approval_id.startswith("dll-runtime:"):
+                from jiuwenswarm.common.config import is_dll_sandbox_enabled
+
+                accepted = False
+                if is_dll_sandbox_enabled() and request.session_id:
+                    from jiuwenswarm.server.runtime.runtime_guard import resolve_runtime_reply
+
+                    accepted = resolve_runtime_reply(request.session_id, approval_id, params)
+                payload = (
+                    {
+                        "event_type": "runtime.accepted",
+                        "request_id": request.request_id,
+                        "accepted": True,
+                    }
+                    if accepted else expired_permission_card_payload()
+                )
+                await self._send_runtime_event(
+                    ws,
+                    RuntimeEvent(
+                        request_id=request.request_id, channel_id=request.channel_id,
+                        session_id=request.session_id, payload=payload, is_complete=True,
+                        ok=accepted,
+                    ),
+                    send_lock, streaming=request.is_stream, sequence=0,
+                )
+                return
 
         pending_chat_request: tuple[AgentRuntime, str, str] | None = None
         registry = getattr(self, "_preparation_registry", None)

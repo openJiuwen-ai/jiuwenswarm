@@ -7,17 +7,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.harness import create_deep_agent
 from openjiuwen.core.runner.callback.errors import AbortError
-from openjiuwen.harness.security.core import PermissionEngine
 from openjiuwen.harness.security.skill_authorization import (
     GrantDecision, SubagentApprovalKind, SkillTrustLevel, get_skill_grant_store,
     set_skill_grant_store,
 )
 from openjiuwen.harness.security.skill_authorization.subagent_approval_registry import SubagentApprovalRegistry
 
+from jiuwenswarm.agents.harness.common.rails.permissions.permission_key import session_permission_key
 from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
     FileSkillGrantStore, bind_session_file_context, clear_session_file_context,
 )
@@ -47,6 +48,8 @@ def setup(tmp_path, monkeypatch):
     }), encoding="utf-8")
     policy = {"enabled": True, "package_builtin_rules": False, "defaults": {"*": "ask"},
               "skill_authorization": {"enabled": True}, "file_guard": {"enabled": False}}
+    parent_key = session_permission_key("parent")
+    get_permission_manager().update_config(policy, key=parent_key)
     original = get_skill_grant_store()
     store = FileSkillGrantStore(sessions_root=lambda: root, data_root=lambda: tmp_path)
     set_skill_grant_store(store)
@@ -57,6 +60,7 @@ def setup(tmp_path, monkeypatch):
     registry.clear_all()
     clear_session_file_context()
     set_skill_grant_store(original)
+    get_permission_manager().remove_config(parent_key)
 
 
 def context(name, args=None, call_id="call"):
@@ -83,7 +87,7 @@ def test_delegated_control_classification_is_enterprise_only(monkeypatch, editio
 
 def child_gate(s, **kwargs):
     gate = SubagentSkillAuthorizationRail(
-        session_id="parent", agent_scope_id="child", engine=PermissionEngine(s.policy),
+        session_id="parent", agent_scope_id="child", permission_key=session_permission_key("parent"),
         grant_store=s.store, config_provider=lambda: s.policy,
         skill_resolver=lambda name: (s.skill, str(s.skill), None),
         trust_resolver=lambda path: SkillTrustLevel.OTHER, **kwargs,
@@ -96,7 +100,7 @@ def child_gate(s, **kwargs):
 async def test_public_factory_excludes_main_gate_and_binds_child_to_parent_files(setup, tmp_path):
     s = setup
     permission = SkillAuthorizationPermissionRail(config=s.policy)
-    gate = SkillAuthorizationRail(engine=permission._engine, config_provider=lambda: s.policy,
+    gate = SkillAuthorizationRail(permission_key=permission.permission_key, config_provider=lambda: s.policy,
                                   grant_store=s.store)
     gate.bind_session("parent", s.root)
     parent = create_deep_agent(

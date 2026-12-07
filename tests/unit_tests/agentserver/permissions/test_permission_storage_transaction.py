@@ -15,7 +15,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions import permissions_pers
 from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
     compose_host_effective_permissions,
 )
-from openjiuwen.harness.security.tiered_policy import evaluate_tiered_policy
+from agent_shield.tool_permission import get_permission_manager
 from openjiuwen.harness.security.models import PermissionLevel
 
 
@@ -105,7 +105,7 @@ def _run_writer(root, operation, ready, release, result, started=None):
 @pytest.mark.parametrize("deny_layer", ["global", "user"])
 @pytest.mark.parametrize("first", ["deny", "exact"])
 @pytest.mark.parametrize("worker_kind", ["thread", "process"])
-def test_cooperating_writers_serialize_both_commit_orders(storage, deny_layer, first, worker_kind):
+async def test_cooperating_writers_serialize_both_commit_orders(storage, deny_layer, first, worker_kind):
     ctx = multiprocessing.get_context("spawn")
     event = ctx.Event if worker_kind == "process" else threading.Event
     worker = ctx.Process if worker_kind == "process" else threading.Thread
@@ -132,7 +132,14 @@ def test_cooperating_writers_serialize_both_commit_orders(storage, deny_layer, f
         assert outcomes == {deny_layer: True, "exact": first == "exact"}
         assert bool(layers.load_user_permissions().get("approval_overrides")) == (first == "exact")
         assert layers.load_user_permissions()["custom"] == "user-kept"
-        assert evaluate_tiered_policy(_effective(), "bash", {"command": "git status"})[0] == PermissionLevel.DENY
+        tiered = await get_permission_manager().evaluate_tiered_policy_directly(
+            "bash", {"command": "git status"}, config=_effective(),
+        )
+        # shield 契约：approval_overrides 优先于整工具 deny（agent_shield
+        # test_approval_overrides_tool_deny_baseline 锁定，develop 的
+        # "deny 优先于参数级放行" 随引擎退场）。exact 先落盘时规则保留并
+        # 放宽后到的 deny；deny 先落盘时 persist 拒绝、维持 DENY。
+        assert tiered[0] == (PermissionLevel.ALLOW if first == "exact" else PermissionLevel.DENY)
     finally:
         release.set()
         for process in processes:

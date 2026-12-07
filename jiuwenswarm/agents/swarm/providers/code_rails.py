@@ -314,18 +314,19 @@ class _TeamPlanPermissionInterruptRail:
 @harness_element(
     kind=ElementKind.RAIL,
     name=PERMISSION_INTERRUPT,
-    description="Permission-interrupt rail; mounted only when permissions are enabled "
-    "in config.",
+    description="Permission-interrupt rail for full or always-on tool checks.",
     input_model=PermissionInterruptInput,
 )
 def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -> Any:
-    """Build PermissionInterruptRail (None unless ``permissions.enabled`` in config)."""
+    """Build the permission rail when the tool policy requires it."""
+    always_on_only = False
     try:
         from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
             apply_permission_trusted_dirs,
             build_permission_rail,
         )
         from jiuwenswarm.agents.harness.common.a4p.runtime import is_a4p_preauthorization_active
+        from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
         from jiuwenswarm.enterprise import is_enterprise
 
         # Enterprise cron always mounts the guardrail (independent of A4P).
@@ -338,6 +339,9 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             return None
 
         inp = PermissionInterruptInput.resolve(params, ctx)
+        always_on_only = not inp.permissions_config.get("enabled") and permission_rail_required(
+            inp.permissions_config,
+        )
         rail = build_permission_rail(
             config={"permissions": inp.permissions_config},
             llm=None,
@@ -355,6 +359,8 @@ def build_permission_interrupt(params: dict[str, Any], ctx: SwarmBuildContext) -
             return _TeamPlanPermissionInterruptRail(rail)
         return rail
     except Exception as exc:
+        if always_on_only:
+            raise
         logger.warning("[swarm.permission_interrupt] create failed: %s", exc)
         return None
 
