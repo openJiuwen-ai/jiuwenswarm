@@ -711,8 +711,17 @@ export interface SessionRuntime {
   swarmflowBudget: number | null;
   /** 企业 swarmflow token 上限（快照；用户预算只能在此范围内收紧，留空=不设上限） */
   swarmflowBudgetCap: number | null;
-  /** 企业是否允许使用 swarmflow（门禁快照；false 时禁用启用入口） */
+  /** 企业是否允许使用 swarmflow（门禁快照；false 时隐藏启用入口） */
   swarmflowAllowed: boolean;
+  /**
+   * 用户是否对 swarmflow 开关表态过（会话级）。
+   * undefined = 未表态：chat.send 省略 enable_swarmflow，后端按 会话持久化 >
+   * 企业 default_enabled > config.yaml 兜底（企业 default_enabled 由此生效）；
+   * true = 表态过：chat.send 携带 enable_swarmflow=Boolean(enableSwarmflow)，
+   * 用户显式开/关都优先后端档位。
+   * 不变量：enableSwarmflow === true ⇒ swarmflowTouched === true。
+   */
+  swarmflowTouched?: boolean;
   /**
    * 本会话 team 成员是否使用独立 Git 身份（会话级，code 模式随 chat.send 下发）。
    * undefined = 用户未拨过：不随请求发送，后端沿用已提交的会话设置。
@@ -830,6 +839,20 @@ interface SessionState {
   availableModelGroups: ModelGroup[];
   /** 后端配置的默认模型 ID，供集群模式和新建会话取用，不受任何会话手动切换模型影响 */
   defaultModelName: string | null;
+  /**
+   * 企业 swarmflow 门禁的全局信号（config.get 的 swarmflow_allowed）。
+   * null = 信号未获取（个人版 payload 不产键 / fetchConfig 未完成）——此时
+   * 欢迎页 runtime 保持默认放行；false = 企业 fail-closed，欢迎页 runtime
+   * 创建即隐藏开关（欢迎页 runtime 会被反复 remove/ensure，不能只写一次）。
+   */
+  swarmflowGate: boolean | null;
+  /**
+   * 企业 default_enabled 的全局镜像（config.get 的 swarmflow_default_enabled）。
+   * true = 管理面显式「新会话默认开」：欢迎页 runtime 创建即镜像 enableSwarmflow=true
+   * （不置 touched——用户未表态，chat.send 省略字段，后端 default_enabled 档照常
+   * 生效，UI 只是镜像）。false/null = 未下发或未获取，开关维持默认关。
+   */
+  swarmflowDefaultEnabled: boolean;
 
   // B 类 session 级字段
   runtimes: Record<string, SessionRuntime>;
@@ -957,9 +980,17 @@ interface SessionState {
   /** 增量合并一条 workflow 更新到 workflowRuns */
   applyWorkflowUpdate: (sessionId: string, workflow: WorkflowRun) => void;
   /** 设置/关闭用户配置 enableSwarmflow 与预算 swarmflowBudget（配置态，非视图态） */
-  setSwarmflowActive: (sessionId: string, active: boolean, budget?: number | null) => void;
+  setSwarmflowActive: (
+    sessionId: string,
+    active: boolean,
+    budget?: number | null,
+    touched?: boolean,
+  ) => void;
+  setSwarmflowTouched: (sessionId: string, touched: boolean) => void;
   /** 设置本会话的企业 swarmflow 门禁快照（false 时禁用启用入口） */
   setSwarmflowAllowed: (sessionId: string, allowed: boolean) => void;
+  setSwarmflowGate: (allowed: boolean) => void;
+  setSwarmflowDefaultEnabled: (enabled: boolean) => void;
   /** 设置本会话的企业 swarmflow 预算上限快照（null=不设上限） */
   setSwarmflowBudgetCap: (sessionId: string, cap: number | null) => void;
   setIndependentGitIdentity: (sessionId: string, enabled: boolean) => void;
@@ -999,6 +1030,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   chatAvailableModels: [],
   availableModelGroups: [],
   defaultModelName: null,
+  // 企业 swarmflow 门禁的全局信号（config.get 下发）：null = 未获取（个人版
+  // payload 不产键 / 启动早期）。欢迎页 runtime 重建时按它收敛 swarmflowAllowed。
+  swarmflowGate: null,
+  // 企业 default_enabled 的全局镜像：true 时欢迎页 runtime 创建即开（见上）。
+  swarmflowDefaultEnabled: false,
+
   runtimes: {},
 
   ensureRuntime: (sessionId) => {
@@ -1006,6 +1043,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const existing = state.runtimes[sessionId];
     if (existing) return existing;
     const runtime = createEmptyRuntime(sessionId, state.chatAvailableModels, state.availableModelGroups);
+    // 欢迎页 runtime 的门禁对齐全局信号：欢迎页 runtime 会被反复
+    // remove/ensure（建会话后 removeRuntime('new')、回欢迎页再建），默认
+    // swarmflowAllowed=true 会让企业 fail-closed 的欢迎页开关重新出现——
+    // fetchConfig 只在启动时写一次，必须在这里按最新全局信号收敛。
+    // null = 信号未获取（个人版 / fetchConfig 未完成），保持默认放行。
+    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && state.swarmflowGate === false) {
+      runtime.swarmflowAllowed = false;
+    }
+    // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
+    // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
+    // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    if (
+      sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.swarmflowAllowed !== false
+      && state.swarmflowDefaultEnabled
+    ) {
+      runtime.enableSwarmflow = true;
+    }
     set((state) => ({
       runtimes: { ...state.runtimes, [sessionId]: runtime },
     }));
@@ -2431,7 +2486,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     get().applyWorkflowUpdate(sessionId, { ...existing, phases: updatedPhases });
   },
 
-  setSwarmflowActive: (sessionId, active, budget) => {
+  setSwarmflowActive: (sessionId, active, budget, touched) => {
     set((state) => {
       const rt = state.runtimes[sessionId];
       if (!rt) return state;
@@ -2455,10 +2510,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...rt,
             enableSwarmflow: active,
             swarmflowBudget: nextBudget,
+            // touched === undefined → 内部复位（恢复清除/互斥关/切模式），表态
+            // 记录不变；显式传值 = 用户直接拨动，覆盖表态标记。
+            ...(touched !== undefined ? { swarmflowTouched: touched } : {}),
           },
         },
       };
     });
+  },
+
+  setSwarmflowTouched: (sessionId, touched) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, swarmflowTouched: touched },
+        },
+      };
+    });
+  },
+
+  setSwarmflowGate: (allowed) => {
+    set(() => ({ swarmflowGate: allowed }));
+  },
+
+  setSwarmflowDefaultEnabled: (enabled) => {
+    set(() => ({ swarmflowDefaultEnabled: enabled }));
   },
 
   setSwarmflowAllowed: (sessionId, allowed) => {

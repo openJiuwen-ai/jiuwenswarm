@@ -1253,6 +1253,47 @@ def _cap_budget(user_budget, enterprise_budget) -> int | None:
     return min(user_budget, enterprise_budget)
 
 
+def _swarmflow_allowed_default() -> bool:
+    """Default ``swarmflow_allowed`` when no policy was delivered.
+
+    Enterprise deployments fail closed: an undelivered ``team_swarmflow_policy``
+    means the management plane never opted the deployment in, so the gate
+    denies. Community editions have no management plane at all and keep the
+    historical fail-open default.
+    """
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    return not is_enterprise()
+
+
+def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str, Any]) -> None:
+    """Refresh the swarmflow snapshot for sessions whose user never spoke up.
+
+    Two reasons to write on every untouched turn:
+
+    * Gate/cap freshness — the snapshot stays at the last expression of intent
+      otherwise, so clearing or tightening ``team_swarmflow_policy`` leaves
+      untouched sessions restoring a stale ``swarmflow_allowed=true`` and the
+      toggle never hides.
+    * Effective-default mirroring — ``enable_swarmflow`` / ``swarmflow_budget``
+      are written from this turn's *resolved* values (params tier is absent by
+      definition here), so an enterprise ``default_enabled=true`` reaches the
+      restore path after one turn and the toggle comes back mirrored "on".
+      Once restored with enable=true the session converges to an explicit
+      expression (the web client marks it touched), which is the intended
+      landing-page-default semantics: later management-plane changes to
+      default_enabled do not retract sessions that already ran with it.
+    """
+    persist_session_swarmflow_config(session_id, {
+        "enable_swarmflow": bool(swarmflow_config.get("enable_swarmflow", False)),
+        "swarmflow_budget": swarmflow_config.get("swarmflow_budget"),
+        "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
+        "swarmflow_allowed": bool(
+            swarmflow_config.get("swarmflow_allowed", _swarmflow_allowed_default())
+        ),
+    })
+
+
 def _resolve_session_swarmflow_config(
     params: dict | None,
     config_base: dict,
@@ -1268,7 +1309,12 @@ def _resolve_session_swarmflow_config(
     applied on top:
 
     * ``swarmflow.allowed`` — capability gate; when forbidden the final
-      ``enable_swarmflow`` is forced off.
+      ``enable_swarmflow`` is forced off. When no policy was delivered the
+      default is edition-dependent: enterprise deployments deny (undelivered
+      ``team_swarmflow_policy`` = never opted in), community editions allow.
+      Callers that bypass ``resolve_agent_config`` (auto recovery) must merge
+      the enterprise policy into ``config_base`` themselves for the enterprise
+      deny-default to resolve against real policy instead of falling through.
     * ``swarmflow.swarmflow_budget`` — upper bound; the effective budget is
       ``min(user, enterprise)``.
     * ``swarmflow.max_workflows`` / ``agents_per_run`` / ``max_agents_total`` —
@@ -1289,7 +1335,10 @@ def _resolve_session_swarmflow_config(
     team_cfg = ((config_base.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     policy = team_cfg.get("swarmflow")
     policy = policy if isinstance(policy, dict) else {}
-    allowed = bool(policy.get("allowed", True))
+    # Gate default flips by edition: enterprise deployments deny when no
+    # policy was delivered (undelivered = never opted in); community editions
+    # have no management plane and keep the historical fail-open default.
+    allowed = bool(policy.get("allowed", _swarmflow_allowed_default()))
     # Only an explicitly delivered ``default_enabled`` overrides config.yaml;
     # a legacy advanced_config row (no swarmflow columns) leaves it unset.
     default_enabled = (
@@ -4089,6 +4138,41 @@ async def publish_team_recovery(session_id: str, record: dict[str, Any]) -> None
     })
 
 
+async def _recovery_swarmflow_config_base() -> dict:
+    """config_base for auto recovery, with the enterprise policy merged in.
+
+    Auto recovery bypasses ``resolve_agent_config`` (no request context), so
+    without this merge the enterprise deny-default would silently drop
+    swarmflow for sessions whose delivered policy allows it. Only
+    unconditional policies can match here: with ``request=None`` the resolver
+    routes with an empty identity, so identity-conditioned policies never hit.
+    Semantics mirror ``_apply_enterprise_policy``: undelivered policy leaves
+    config_base untouched (the resolver's deny-default then applies); a load
+    failure merges ``{"allowed": False}`` (fail-closed).
+    """
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    config_base = get_config()
+    if not is_enterprise():
+        return config_base
+    try:
+        from jiuwenswarm.enterprise.team.swarmflow_policy import resolve_enterprise_swarmflow
+
+        policy = await resolve_enterprise_swarmflow(None)
+    except Exception:  # noqa: BLE001 - loader-aligned fail-closed on any read/parse error
+        logger.warning(
+            "[TeamHelpers] swarmflow policy load failed during recovery; failing closed"
+        )
+        from jiuwenswarm.enterprise.config.config_provider import _merge_swarmflow_policy
+
+        return _merge_swarmflow_policy(config_base, {"allowed": False})
+    if isinstance(policy, dict) and policy:
+        from jiuwenswarm.enterprise.config.config_provider import _merge_swarmflow_policy
+
+        return _merge_swarmflow_policy(config_base, policy)
+    return config_base
+
+
 async def recover_interrupted_team(
     session_id: str, record: dict[str, Any], *, generation: int | None = None,
 ) -> asyncio.Task | None:
@@ -4126,7 +4210,8 @@ async def recover_interrupted_team(
             enable_hitt=_coerce_team_enable_hitt(recipe.get("enable_hitt")),
             leader_harness=_coerce_team_leader_harness(recipe.get("leader_harness")),
             swarmflow_config=_resolve_session_swarmflow_config(
-                None, get_config(), session_id=session_id, project_dir=recipe.get("project_dir"),
+                None, await _recovery_swarmflow_config_base(),
+                session_id=session_id, project_dir=recipe.get("project_dir"),
             ),
         )
         if spec.team_name != recipe["team_name"]:
@@ -5301,8 +5386,16 @@ async def _process_team_message_stream(
                 "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
                 "swarmflow_budget": swarmflow_config.get("swarmflow_user_budget"),
                 "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
-                "swarmflow_allowed": bool(swarmflow_config.get("swarmflow_allowed", True)),
+                "swarmflow_allowed": bool(
+                    swarmflow_config.get("swarmflow_allowed", _swarmflow_allowed_default())
+                ),
             })
+        else:
+            # 未表态也每轮回写门禁/上限快照：否则快照停在最后一次表态时的值，
+            # 管理面清空/收紧 team_swarmflow_policy 后，未表态用户的恢复路径
+            # 仍读到旧的 allowed=true，开关入口不隐藏。用户意图两键沿用旧快照
+            # （不写即不覆盖），门禁重开后旧表态仍然可复活。
+            _persist_swarmflow_gate_snapshot(session_id, swarmflow_config)
         if (
             isinstance(params_obj, dict)
             and _coerce_team_dispatch_mode(params_obj.get("team_dispatch_mode")) is not None

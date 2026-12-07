@@ -205,3 +205,75 @@ async def test_failed_read_is_retried_and_cancellation_does_not_poison_following
         await asyncio.gather(*tasks, return_exceptions=True)
     fresh = await service.handle_config_request(_request("fresh"))
     assert fresh.payload["nested"]["values"] == [] and not service._PANEL_READS
+
+
+# ---------------------------------------------------------------------------
+# swarmflow_allowed 权威门禁信号（config.get → Web 欢迎页开关可见性）
+# ---------------------------------------------------------------------------
+
+
+def _write_panel_config(config) -> None:
+    config.write_text(
+        "modes:\n  team:\n    jiuwen_team:\n      enable_swarmflow: false\n",
+        encoding="utf-8",
+    )
+
+
+def _patch_swarmflow_resolve(monkeypatch, *, payload=None, error=None):
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    async def _resolve(request):
+        if error is not None:
+            raise error
+        return payload
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _resolve)
+
+
+def _panel_env(tmp_path, monkeypatch):
+    config, dotenv = tmp_path / "config.yaml", tmp_path / ".env"
+    _write_panel_config(config)
+    dotenv.write_text("", encoding="utf-8")
+    monkeypatch.setattr(service, "get_config_file", lambda: config)
+    monkeypatch.setattr(service, "get_env_file", lambda: dotenv)
+    return config, dotenv
+
+
+def test_get_panel_enterprise_undelivered_policy_denies(tmp_path, monkeypatch):
+    """企业部署 + 未下发策略：swarmflow_allowed fail-closed 为 false。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _patch_swarmflow_resolve(monkeypatch, payload=None)
+    payload = service.get_panel()
+    assert payload["swarmflow_allowed"] == "false"
+
+
+def test_get_panel_enterprise_allowed_true_passes(tmp_path, monkeypatch):
+    """企业显式 allowed=true：信号为 true，欢迎页开关放行。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _patch_swarmflow_resolve(monkeypatch, payload={"allowed": True})
+    assert service.get_panel()["swarmflow_allowed"] == "true"
+
+
+def test_get_panel_enterprise_allowed_false_denies(tmp_path, monkeypatch):
+    """企业显式 allowed=false：信号为 false。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _patch_swarmflow_resolve(monkeypatch, payload={"allowed": False})
+    assert service.get_panel()["swarmflow_allowed"] == "false"
+
+
+def test_get_panel_enterprise_resolve_error_fails_closed(tmp_path, monkeypatch):
+    """企业部署策略解析异常：fail-closed 为 false，不静默放行。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    _patch_swarmflow_resolve(monkeypatch, error=RuntimeError("team_swarmflow_policy unavailable"))
+    assert service.get_panel()["swarmflow_allowed"] == "false"
+
+
+def test_get_panel_community_omits_gate_key(tmp_path, monkeypatch):
+    """个人版（无管理面）不发 swarmflow_allowed 键：前端按缺失即放行。"""
+    _panel_env(tmp_path, monkeypatch)
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    assert "swarmflow_allowed" not in service.get_panel()

@@ -2052,6 +2052,37 @@ async def config_get_handler(
             "true" if experimental_cfg.get("task_asr_enabled", False) else "false"
         )
         payload.update(flatten_swarmflow_for_config_panel(raw))
+        # Authoritative swarmflow gate for the web landing page: the welcome
+        # session has no metadata snapshot to read, so the browser derives the
+        # toggle visibility from this key. request=None routes with an empty
+        # OwnerIdentity (unconditional policies only, same semantics as the
+        # recovery path). Community editions never emit the key — clients treat
+        # a missing key as allowed. This handler runs on the event loop, so the
+        # async resolver can be awaited directly.
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            try:
+                from jiuwenswarm.enterprise.team.swarmflow_policy import (
+                    resolve_enterprise_swarmflow,
+                )
+
+                policy = await resolve_enterprise_swarmflow(None)
+                allowed = isinstance(policy, dict) and policy.get("allowed") is True
+                payload["swarmflow_allowed"] = "true" if allowed else "false"
+                # Landing-page default for the toggle: only an explicitly
+                # delivered default_enabled mirrors as "on"; an undelivered
+                # key keeps the toggle at its off default.
+                if isinstance(policy, dict) and "default_enabled" in policy:
+                    payload["swarmflow_default_enabled"] = (
+                        "true" if policy.get("default_enabled") is True else "false"
+                    )
+            except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+                logger.warning(
+                    "[config_panel] swarmflow policy resolve failed; failing closed",
+                    exc_info=True,
+                )
+                payload["swarmflow_allowed"] = "false"
         payload.update(flatten_team_dispatch_for_config_panel(raw))
         payload.update(flatten_external_cli_agents_for_config_panel(raw))
         payload[EXTERNAL_CLI_CUSTOM_AGENTS_KEY] = custom_agents_config_value()
@@ -2085,6 +2116,14 @@ async def config_get_handler(
         payload.setdefault("memory_forbidden_enabled", "false")
         payload.setdefault("memory_forbidden_description", "")
         payload.setdefault("swarmflow_enabled", "true" if DEFAULT_SWARMFLOW_ENABLED else "false")
+        # Enterprise deployments deny when the panel failed before the gate
+        # segment ran; community editions stay permissive.
+        try:
+            from jiuwenswarm.enterprise.edition import is_enterprise as _is_enterprise
+
+            payload.setdefault("swarmflow_allowed", "false" if _is_enterprise() else "true")
+        except Exception:  # noqa: BLE001
+            payload.setdefault("swarmflow_allowed", "true")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
         payload.setdefault("team_leader_harness", "jiuwen")
         payload.setdefault(

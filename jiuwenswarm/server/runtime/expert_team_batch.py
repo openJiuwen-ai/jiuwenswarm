@@ -64,7 +64,7 @@ async def _prepare_owner(
     from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
         _resolve_session_swarmflow_config, _resolve_session_team_dispatch_mode,
         _resolve_session_team_bootstrap_mode, _resolve_session_team_enable_hitt,
-        _resolve_session_team_leader_harness,
+        _resolve_session_team_leader_harness, _swarmflow_allowed_default,
     )
     from jiuwenswarm.common.config import get_config
     from jiuwenswarm.common.team_leader_harness import leader_harness_from_cli_agent
@@ -181,7 +181,9 @@ async def _prepare_owner(
                 "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
                 "swarmflow_budget": swarmflow_config.get("swarmflow_user_budget"),
                 "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
-                "swarmflow_allowed": bool(swarmflow_config.get("swarmflow_allowed", True)),
+                "swarmflow_allowed": bool(
+                    swarmflow_config.get("swarmflow_allowed", _swarmflow_allowed_default())
+                ),
             })
 
         await _write_off_loop(_persist_session_modes)

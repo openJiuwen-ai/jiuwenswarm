@@ -530,3 +530,48 @@ def test_format_ws_exception_diagnostics_includes_close_fields():
     assert "rcvd=None" in text
     assert "sent=None" in text
 
+
+
+# --- swarmflow_allowed authoritative gate on config.get (E2A web panel) ---
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resolved,expected", [
+    (None, "false"),
+    ({"allowed": True}, "true"),
+    ({"allowed": False}, "false"),
+])
+async def test_config_get_enterprise_swarmflow_gate_states(panel_config, monkeypatch, resolved, expected):
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+
+    async def _resolve(request):
+        return resolved
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _resolve)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.config_get_handler(channel, None, "gate-read", {}, None)
+    assert channel.send_response.call_args.kwargs["payload"]["swarmflow_allowed"] == expected
+
+
+@pytest.mark.asyncio
+async def test_config_get_enterprise_resolve_error_fails_closed(panel_config, monkeypatch):
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+
+    async def _boom(request):
+        raise RuntimeError("team_swarmflow_policy unavailable")
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _boom)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.config_get_handler(channel, None, "gate-read", {}, None)
+    assert channel.send_response.call_args.kwargs["payload"]["swarmflow_allowed"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_config_get_community_omits_swarmflow_gate_key(panel_config, monkeypatch):
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await handlers.config_get_handler(channel, None, "gate-read", {}, None)
+    assert "swarmflow_allowed" not in channel.send_response.call_args.kwargs["payload"]

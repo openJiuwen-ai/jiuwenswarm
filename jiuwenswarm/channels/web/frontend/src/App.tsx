@@ -2658,10 +2658,22 @@ function AppContent({
               true,
               cfg.swarmflow_budget ?? undefined,
             );
+            // 历史上恢复出 enable=true 即视为用户表态过：此后 chat.send 携带
+            // 显式值，管理面调整 default_enabled 不会覆盖用户已有表态。
+            // 快照 enable_swarmflow=false 一律不置 touched——现行（已修复）
+            // bug 下未表态会话也被持久化成 intent=false 快照，视为未表态才能
+            // 让企业 default_enabled 对存量会话生效。
+            useSessionStore.getState().setSwarmflowTouched(targetSessionId, true);
             // 动态工作流优先：handleRestoreSession 可能已按 metadata.mode 点亮了
             // 计划标签（那一刻这份配置还没回来），这里把它灭掉，使两条恢复链路
             // 不论先后都收敛到「动态工作流开 → 计划灭」。
             enforceSwarmflowPlanPrecedence(targetSessionId);
+          } else if (cfg.swarmflow_allowed === false) {
+            // 企业门禁 fail-closed：allowed=false 明确送达时强制清除启用态。
+            // 否则旧快照（升级前 allowed=true + intent=true）恢复后 enableSwarmflow
+            // 残留 true，planModeGate 会持续压制该会话的计划模式。个人版永不产生
+            // allowed=false 快照，此分支不触发。
+            useSessionStore.getState().setSwarmflowActive(targetSessionId, false);
           }
         }
         // 恢复会话时同步团队调度模式：团队建好后不可再改，前端只读展示。
@@ -2807,6 +2819,34 @@ function AppContent({
       setComfyuiWorkflowEnabled(config.comfyui_workflow_enabled);
       setTeamScheduledDispatchEnabled(config.team_scheduled_dispatch_enabled);
       setTeamLeaderHarnessConfig(config);
+      // 企业门禁权威首屏信号：欢迎页（NEW_CONVERSATION_ID）没有 metadata 快照可读，
+      // 欢迎页的 swarmflow 开关可见性靠 config.get 的 swarmflow_allowed 收口——
+      // 企业 fail-closed（未下发策略/解析失败）时隐藏。键缺失（个人版 payload 不产
+      // 该键）恒放行；已有会话由恢复链路的 metadata 快照（session_swarmflow_config）
+      // 覆盖，两边判定一致（!== false）。
+      // 信号同时存全局 swarmflowGate：欢迎页 runtime 会被反复 remove/ensure
+      // （建会话后 removeRuntime('new')、回欢迎页再建），只写一次 runtime 挡不住
+      // 重建，ensureRuntime 对 'new' 创建时按全局信号收敛。
+      // 注意值形态：enterprise 面板契约里布尔一律是 "true"/"false" 字符串
+      // （沿 _bool_text 形态），必须按字符串解析——`!== false` 严格比较会把
+      // "false" 误判为放行（undefined → 放行、'false' → 关、'true'/boolean → 照常）。
+      const swarmflowGate = String(config.swarmflow_allowed ?? '').trim().toLowerCase() !== 'false';
+      // 企业 default_enabled 镜像（字符串契约，只有显式下发才镜像为开）。
+      const swarmflowDefaultEnabled = (
+        String(config.swarmflow_default_enabled ?? '').trim().toLowerCase() === 'true'
+      );
+      useSessionStore.getState().setSwarmflowGate(swarmflowGate);
+      useSessionStore.getState().setSwarmflowDefaultEnabled(swarmflowDefaultEnabled);
+      useSessionStore.getState().ensureRuntime(NEW_CONVERSATION_ID);
+      if (!swarmflowGate) {
+        // 兜住「先回过欢迎页、fetchConfig 才完成」的时序：runtime 已存在，
+        // ensureRuntime 的 gate 收敛不会触发，这里显式补写。
+        useSessionStore.getState().setSwarmflowAllowed(NEW_CONVERSATION_ID, false);
+      } else if (swarmflowDefaultEnabled) {
+        // 同一时序兜底：欢迎页 runtime 已存在且 default_enabled=true 时镜像为开。
+        // 不置 touched——镜像态，chat.send 省略字段走后端 default_enabled 档。
+        useSessionStore.getState().setSwarmflowActive(NEW_CONVERSATION_ID, true);
+      }
       const collaborationSnapshotApplied = applyMultiModelCollaborationSnapshot(
         config.multi_model_collaboration_enabled,
         collaborationRevision,
@@ -4366,6 +4406,12 @@ function AppContent({
       if (pendingRuntime?.enableSwarmflow) {
         sessionStore.setSwarmflowActive(newSid, true, pendingRuntime.swarmflowBudget);
       }
+      // 表态标记无条件搬运：欢迎页拨开又关（touched=true、enable=false）也是
+      // 显式表态，不搬的话新会话省略 enable_swarmflow，被企业 default_enabled
+      // 自动打开，违背用户显式关闭。
+      if (pendingRuntime?.swarmflowTouched) {
+        sessionStore.setSwarmflowTouched(newSid, true);
+      }
       if (pendingRuntime?.independentGitIdentity !== undefined) {
         sessionStore.setIndependentGitIdentity(newSid, pendingRuntime.independentGitIdentity);
       }
@@ -4641,6 +4687,10 @@ function AppContent({
         const newConvSwarmflow = useSessionStore.getState().getRuntime(NEW_CONVERSATION_ID);
         if (newConvSwarmflow?.enableSwarmflow) {
           useSessionStore.getState().setSwarmflowActive(newSid, true, newConvSwarmflow.swarmflowBudget);
+        }
+        // 表态标记无条件搬运（欢迎页拨开又关也是显式表态，见 ensureApplicationPluginSession）。
+        if (newConvSwarmflow?.swarmflowTouched) {
+          useSessionStore.getState().setSwarmflowTouched(newSid, true);
         }
         if (newConvSwarmflow?.independentGitIdentity !== undefined) {
           useSessionStore.getState().setIndependentGitIdentity(newSid, newConvSwarmflow.independentGitIdentity);
