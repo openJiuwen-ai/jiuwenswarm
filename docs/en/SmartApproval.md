@@ -1,6 +1,6 @@
 # Smart Approval
 
-Smart Approval reduces repetitive permission prompts for tool use in single-agent sessions. It first applies your existing permission rules, then reviews eligible tool requests in the context of the current task. For each request, it can:
+Smart Approval reduces repetitive permission prompts for tool use in single-agent sessions and supported Team sessions. It first applies your existing permission rules, then reviews eligible tool requests in the context of the current task. For each request, it can:
 
 - allow it once;
 - deny it; or
@@ -14,7 +14,10 @@ Smart Approval never grants lasting access to a tool and cannot override an expl
 | --- | --- | --- |
 | Web, single-agent Work mode | Supported | This is the primary supported experience. |
 | Single-agent Code normal and Code plan | Supported | Root agent only. Plan write restrictions and plan approval remain effective; subagents do not inherit Smart Approval. |
-| Teams, clusters, and distributed teams | Not supported | Tool approval is not yet available in these modes. Smart Approval support will follow. |
+| Personal Web, native Work/Code normal Team | New sessions | Autonomous Teams with an in-process native Leader and native teammates. Mixed Teams use their existing permission profiles. |
+| Scheduled, Plan/Design, external or distributed Team; clusters | Not supported | Start a supported session before selecting Smart Approval. |
+
+Smart Approval also requires Human-in-the-Team (HITT), Bridge, and external CLI capabilities to be disabled. Their configuration is preserved: a new Team that does not meet these conditions uses ordinary approval with a notice. Disable incompatible capabilities in the Team configuration before using Smart Approval. Approval is selected before the Team starts, protecting the first tool call.
 
 “Not supported” refers only to Smart Approval; the underlying mode remains available.
 
@@ -32,18 +35,30 @@ The permission menu next to the Web message box offers these profiles:
 
 Profile changes take effect on the **next conversation turn**.
 
+To enable Smart Approval for a Team, select it before starting the conversation. If you change the profile of a running Smart Team, the change takes effect on the next user turn after pending work and approvals finish. Team permission cards identify the member and show the tool parameters; they offer **Allow once** and **Reject**. Approval comes from your answer to that exact card. A Leader's message or approval tool call cannot approve a teammate's Smart Approval request. New user messages update the shared task intent and invalidate earlier approvals that no longer match it.
+
+Members sharing a workspace can use evidence of completed native file writes in that workspace. For supported local foreground Bash calls, Smart Approval can analyze explicit paths with an empty environment overlay or with only the platform-generated Git identity. Other custom overlays retain partial path evidence.
+
+Smart Approval also works without JiuwenBox. Local execution uses the same approval logic; it does not add a Team-specific requirement for human approval. When JiuwenBox is enabled, its existing protection against falling back to host execution remains effective. Pausing expires outstanding cards. A new message can resume the same Team in the running server. After a worker restart, send a new message to continue the same native Smart Team. Coordination tools keep their fast path. Calls that need the earlier user intent require a new approval card because the recovered context can omit later instructions.
+
+With Smart Approval, native Team setup, member registration (including installed native experts), task creation, viewing, claiming and verification, and normal teammate shutdown use the fast path by default. The fast path also covers named in-team messages, title or description edits and standalone additions of prerequisites to a single task, expert catalog queries, workspace lock listings and local file history, and listing, reading, or cancelling the Leader’s own background tasks. Forced shutdown, broadcasts, and task cancellation from the team board follow the regular approval policy. When any member runs Bash or writes a file, Smart Approval evaluates that tool call separately against its permissions and the user’s task.
+
+In a running Team, a confirmed answer closes only the card it belongs to. If delivery is explicitly rejected and the original card is still pending, the card stays open.
+
 Exception: delegating a task to the desktop automation subagent `cua_agent` shows a confirmation card under every profile, including Full Access, unless `react.subagents.cua_agent.require_approval` is `false`. See [Desktop Automation](DesktopAutomation.md).
 
 ## How to use it
 
 ### Enable it in the WebUI
 
-1. Open a single-agent session in Work mode.
+1. Open a single-agent Work/Code session, or select a new supported Work/Code normal Team conversation.
 2. Open the permission menu next to the message box.
 3. Choose **Smart Approval**.
 4. Send your next message to continue.
 
 When Smart Approval needs your judgment, JiuwenSwarm displays the standard Permission card. You can allow the request once, deny it, or use an existing option such as remembering your decision for the session.
+
+Remember options apply to single-agent sessions. Team cards retain the original card's available **Allow once** and **Reject** actions. Team and single-agent cards use the same bounded, redacted preview; truncation or redaction does not remove an available approval action. Your answer remains bound to the complete original call stored by the server.
 
 **Reject** and **Allow once** apply only to the current tool call. A new call with the same tool and arguments in the same session is evaluated against the current rules and shows another card if human approval is still required. **Remember permanently** and **Remember for this session** reuse allow rules within their existing scopes and cannot override an explicit `deny`.
 
@@ -130,7 +145,7 @@ permissions:
 ### Remembered approvals and channel rules
 
 - `permissions.approval_overrides` and decisions remembered for the session may reduce later prompts within their existing scope, but they cannot override an explicit `deny`.
-- `permissions.owner_scopes` continues to scope tool access by channel and user. It does not enable Smart Approval for Teams or other unsupported modes.
+- `permissions.owner_scopes` continues to scope tool access by channel and user. It does not expand the supported Team execution modes.
 
 ### AutoReviewer options
 
