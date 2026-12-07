@@ -382,12 +382,10 @@ def _check_quality(pkg: Path, manifest: dict[str, Any], layer: Layer) -> None:
         else:
             zh_text = _persona_slot_text(pkg, lang="zh")
             en_text = _persona_slot_text(pkg, lang="en")
-            if (
-                isinstance(zh_text, str)
-                and isinstance(en_text, str)
-                and zh_text.strip()
-                and zh_text.strip() == en_text.strip()
-            ):
+            # Keep the if-condition to <=3 boolean expressions (G.CTL.03).
+            zh_norm = zh_text.strip() if isinstance(zh_text, str) else ""
+            en_norm = en_text.strip() if isinstance(en_text, str) else ""
+            if zh_norm and zh_norm == en_norm:
                 layer.warn(
                     "persona zh/en 正文相同（假双语）；英文槽须提供真实英文，"
                     "禁止用同一中文正文冒充双语"
