@@ -1562,3 +1562,70 @@ def test_copy_gateway_owned_config_carries_over_disabled_modes(tmp_path):
     team = generated["modes"]["team"]["jiuwen_team"]
     assert team["external_cli_path_histories"]["codex"] == ["/local/codex"]
     assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_restore_previous_external_cli_state_carries_over_disabled_modes(tmp_path, monkeypatch):
+    """覆盖式重部署的旁路恢复链必须把 disabled_modes 与 agents/path_histories
+    一并回写：内置模式的禁用者本就不在 agents 列表里，恢复链丢失该节点会让
+    重开回退本地 CLI（#6753 检视）。key 按允许清单过滤，不被支持的条目剔除。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    state = {
+        "agents": [{"cli_agent": "codex", "cli_path": "/local/codex"}],
+        "histories": {"codex": ["/local/codex"]},
+        "transport": None,
+        "disabled_modes": {"codex": True, "legacy_agent": True},
+    }
+
+    utils._restore_previous_external_cli_state(config_path, state)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert team["external_cli_agents"] == [{"cli_agent": "codex", "cli_path": "/local/codex"}]
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_restore_previous_external_cli_state_keeps_disabled_modes_without_agents(tmp_path):
+    """全部条目被过滤（agents 为空）时，disabled_modes 仍要回写：全禁状态下
+    它是唯一的内置意图载体，直接短路返回会静默丢配（#6753 检视）。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("modes:\n  team: {}\n", encoding="utf-8")
+    state = {
+        "agents": [{"cli_agent": "legacy_agent", "cli_path": "/gone"}],
+        "disabled_modes": {"codex": True},
+    }
+
+    utils._restore_previous_external_cli_state(config_path, state)
+
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    team = saved["modes"]["team"]["jiuwen_team"]
+    assert "external_cli_agents" not in team
+    assert team["external_cli_disabled_modes"] == {"codex": True}
+
+
+def test_read_previous_external_cli_state_keeps_disabled_modes_without_agents(tmp_path):
+    """agents 为空不代表空态：全禁时 disabled_modes 仍要进旁路镜像，
+    否则覆盖前唯一的恢复备份会被空态覆盖（#6753 检视）。"""
+    import yaml
+
+    config_path = tmp_path / "config" / "config.yaml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        yaml.safe_dump({
+            "modes": {"team": {"jiuwen_team": {
+                "external_cli_disabled_modes": {"codex": True},
+            }}},
+        }),
+        encoding="utf-8",
+    )
+
+    state = utils._read_previous_external_cli_state(config_path)
+
+    assert state["agents"] == []
+    assert state["disabled_modes"] == {"codex": True}
