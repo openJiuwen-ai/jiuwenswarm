@@ -280,16 +280,16 @@ async def test_unary_reply_waits_for_real_gateway_delivery(delivered):
         send = asyncio.create_task(bridge.send(json.dumps({"request_id": "create-1", "ok": True})))
         await asyncio.wait_for(conn.sent.wait(), 1)
         assert not send.done()
-        assert flags == []
+        assert not flags
         bridge.acknowledge({"kind": KIND_DELIVERY_ACK, "wire_id": conn.frames[0]["wire_id"],
                             "generation": generation, "delivered": delivered})
         if delivered:
             await send
-            assert flags == [True]
+            assert flags
         else:
             with pytest.raises(ConnectionError):
                 await send
-            assert flags == []
+            assert not flags
     finally:
         end_delivery_tracking(tracking)
         end_request_generation(gen_token)

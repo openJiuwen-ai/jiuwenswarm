@@ -258,7 +258,11 @@ async def test_attached_supervisor_validates_ticks_or_cleans_failed_hello(
         await front._bring_up()
         assert front.worker_pid == 123 and front._worker_create_time == "proc_start_ticks:4242"
         assert front._validated_conn is peer
-        peer.send.assert_awaited_once_with(startup_acceptance(hello))
+        assert [call.args[0] for call in peer.send.await_args_list] == [
+            startup_acceptance(hello),
+            {"kind": "execution.retention", "generation": 7,
+             "worker_instance": "worker", "dispatch_ids": []},
+        ]
     else:
         with pytest.raises(RuntimeError, match="PID identity changed" if ticks else "HELLO pid=123.*identity"):
             await front._bring_up()

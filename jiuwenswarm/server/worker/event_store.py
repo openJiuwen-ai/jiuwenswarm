@@ -62,6 +62,9 @@ class DispatchRecord:
     terminal: dict[str, Any] | None = None
     delivery_generation: int | None = None
     completion: dict[str, Any] | None = None
+    # A returned stream can still have a Front waiting for its terminal frame.
+    awaiting_completion_ack: bool = False
+    admitted_generation: int | None = None
     expired_sequence: int = 0
 
     @property
@@ -130,9 +133,14 @@ class WorkerEventStore:
             raise ValueError("duplicate active request_id")
         # Returned handlers can still own pending interactions and keep their
         # duplicate guard, but they no longer need a dispatch slot.
-        if sum(record.active for record in self.records.values()) >= 256:
+        cancelling = request.req_method == ReqMethod.CHAT_CANCEL
+        active = sum(record.active for record in self.records.values()
+                     if (record.request.req_method == ReqMethod.CHAT_CANCEL) == cancelling)
+        if active >= (8 if cancelling else 256):
             raise ValueError("worker dispatch limit reached")
-        if len(self.records) >= 2048:
+        # Stop must remain admissible even while every normal retained record
+        # awaits completion acknowledgement. These extra slots are bounded.
+        if len(self.records) >= (2056 if cancelling else 2048):
             raise ValueError("worker retained interaction limit reached")
         record = DispatchRecord(dispatch_id, request, scope)
         self.records[dispatch_id] = record
@@ -148,8 +156,14 @@ class WorkerEventStore:
         if not record.is_processing and not record.interactions and self._active.get(key) == dispatch_id:
             del self._active[key]
         while len(self.records) > 512:
-            removable = next((key for key, value in self.records.items()
-                              if not value.active and not value.is_processing and not value.interactions), None)
+            removable: str | None = None
+            for key, value in self.records.items():
+                if value.active or value.is_processing:
+                    continue
+                if value.interactions or value.awaiting_completion_ack:
+                    continue
+                removable = key
+                break
             if removable is None:
                 break
             del self.records[removable]
