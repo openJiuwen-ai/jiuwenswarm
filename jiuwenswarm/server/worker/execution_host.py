@@ -7,7 +7,6 @@ import logging
 from typing import Any
 from typing import Optional
 import asyncio
-import sys
 import time
 from weakref import WeakValueDictionary
 
@@ -49,7 +48,7 @@ from jiuwenswarm.agents.harness.common.tools.acp_output_tools import (
 from jiuwenswarm.common.utils import get_agent_root_dir
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_sandbox_endpoint
-from jiuwenswarm.common.config import get_sandbox_startup_mode_explicit
+from jiuwenswarm.common.config import is_internal_jiuwenbox_startup_enabled
 from jiuwenswarm.runtime.host_services import install_runtime_push_handler
 from jiuwenswarm.agents.harness.common.auto_harness import reset_harness_packages_state
 from jiuwenswarm.common.config import resolve_sandbox_api_token
@@ -759,9 +758,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 "jiuwenswarm.common.auth.remote_config",
             ),
         )
-        # WS 监听已经开放, 现在按 config.yaml::sandbox 的 runtime.enabled +
-        # startup_mode 决定要不要自动把 jiuwenbox 子进程也拉起来。失败不阻塞
-        # 启动 (用户依然可以在 TUI 里跑 /sandbox enable 重试)。
+        # Prepare the configured local JiuwenBox without blocking Worker readiness.
         preparation.register("sandbox", self._bootstrap_internal_jiuwenbox)
         self._sandbox_start_task = preparation.start("sandbox")
 
@@ -837,61 +834,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         return True
 
     async def _bootstrap_internal_jiuwenbox(self) -> bool | None:
-        """启动时按 ``config.yaml::sandbox`` 自动拉起 jiuwenbox 子进程。
-    
-        触发条件: ``config.yaml::sandbox.startup_mode`` **显式**写为 ``internal``。
-        这里刻意走 :func:`get_sandbox_startup_mode_explicit` 而不是
-        :func:`get_sandbox_startup_mode` —— 后者在字段缺失时默认回落到
-        ``internal``, 会让没在用沙箱的用户升级版本后突然多出 jiuwenbox 进程;
-        boot 阶段必须严格区分 "用户写过 internal" 和 "走默认值"。
-    
-        不再单独依赖 ``sandbox.enabled``:
-        - 老逻辑要 ``enabled=True`` AND ``startup_mode=internal`` 才拉, 但
-          ``enabled`` 是 ``/sandbox`` 命令的产物, 用户手改 yaml 设了 ``internal``
-          的话很容易漏配 ``enabled`` → boot 时一声不吭跳过, 体验差。
-        - 现在: 只要 ``startup_mode=internal`` 就拉; 成功后顺手把
-          ``sandbox.enabled`` 同步成 ``True``, ``/sandbox status`` 显示与实际
-          运行的 jiuwenbox 一致。
-        - ``/sandbox disable`` 仍然会停 jiuwenbox 并把 ``enabled`` 置 ``False``,
-          但**重启后会被本方法重新拉起** (因为 ``startup_mode`` 没改)。要让
-          disable 跨重启生效, 把 ``startup_mode`` 改为 ``external`` 或从 yaml
-          里删掉该字段即可。
-    
-        与 :meth:`_handle_sandbox_enable` 的其余差别:
-        - 不调用 ``agent_manager.recreate_agent``: 启动阶段还没有任何会话/agent
-          实例, 没东西需要重建; 后续会话首次进入时按现有 ``sandbox.url`` 直接装载。
-        - 严格 best-effort: 任何失败 (policy 缺失 / 端口/spawn 失败) 一律记
-          warning, 绝不让 agent-server 自身启动失败 (否则运维误配 yaml 会让整
-          产品起不来, 也无从修复)。
-        """
+        """Start the configured JiuwenBox service and persist its healthy endpoint."""
         try:
-            # 非 Linux 平台直接跳过 auto-start: jiuwenbox 依赖 bwrap / Landlock /
-            # 命名空间, Windows / macOS 起不来; 即便 spawn 成功后续 /sandbox 命
-            # 令也会被 :func:`_require_sandbox_supported` 拒掉, 留着只会浪费一
-            # 次失败的子进程启动。
-            if not sys.platform.startswith("linux"):
-                logger.info(
-                    "[AgentWebSocketServer] skipping jiuwenbox auto-start: "
-                    "/sandbox is only supported on Linux (current platform: %r)",
-                    sys.platform,
-                )
-                return
-            explicit_mode = get_sandbox_startup_mode_explicit()
-            if explicit_mode is None:
-                logger.info(
-                    "[AgentWebSocketServer] sandbox.startup_mode 未在 config.yaml "
-                    "中显式配置, skipping jiuwenbox auto-start (走默认 host 模式; "
-                    "如需 agent-server 自动拉起 jiuwenbox 子进程, 设置 "
-                    "sandbox.startup_mode: internal)"
-                )
-                return
-            if explicit_mode != "internal":
-                logger.info(
-                    "[AgentWebSocketServer] sandbox.startup_mode=%r, skipping "
-                    "jiuwenbox auto-start (external 模式由用户自行拉起 "
-                    "jiuwenbox-server)",
-                    explicit_mode,
-                )
+            if not is_internal_jiuwenbox_startup_enabled():
                 return
     
             # startup_mode=internal 已经定下来; 其余字段从归一后的 endpoint
@@ -899,13 +844,6 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             endpoint = get_sandbox_endpoint()
             url = endpoint.get("url") or "http://127.0.0.1:8321"
             sandbox_type = endpoint.get("type") or "jiuwenbox"
-            # ADX 不需要本机 jiuwenbox 进程; 仅通过 config 启用 SysOperation。
-            if str(sandbox_type).strip().lower() == "adx-environment":
-                logger.info(
-                    "[AgentWebSocketServer] sandbox.type=adx-environment, skipping "
-                    "jiuwenbox auto-start (tool lifecycle is managed through ADX)"
-                )
-                return
             raw_policy = endpoint.get("policy_file") or ""
             effective_policy_file = raw_policy or DEFAULT_SANDBOX_POLICY_FILE
             policy_path = resolve_sandbox_policy_path(effective_policy_file)
@@ -913,8 +851,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 logger.warning(
                     "[AgentWebSocketServer] sandbox auto-start skipped: "
                     "policy_file=%r 无法解析到一个存在的文件 "
-                    "(resolved=%s). 进 TUI 跑 /sandbox enable 重试或修复 "
-                    "config.yaml::sandbox.policy_file。",
+                    "(resolved=%s). 请检查 config.yaml::sandbox.policy_file。",
                     effective_policy_file,
                     policy_path,
                 )
@@ -955,7 +892,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 stderr_tail = self._jiuwenbox_runner.get_stderr_tail(10)
                 logger.warning(
                     "[AgentWebSocketServer] jiuwenbox auto-start failed at "
-                    "%s:%d (policy=%s); 进 TUI 跑 /sandbox enable 重试。"
+                    "%s:%d (policy=%s); 请检查沙箱环境和 config.yaml。"
                     " stderr tail:\n%s",
                     host,
                     port,
@@ -981,10 +918,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                     exc,
                 )
     
-            # auto-start 成功 → ``runtime.enabled`` 同步为 True, 这样 /sandbox
-            # status / TUI 显示的状态跟真实运行的 jiuwenbox 对齐。如果用户上次
-            # /sandbox disable 留下了 False, 这里会被覆盖 —— 这是已知的、属于
-            # 上面 docstring 提到的 "disable 不跨重启" 语义的一部分。
+            # Record successful enablement for legacy configs without the flag.
             try:
                 update_sandbox_runtime({"enabled": True})
             except Exception as exc:  # noqa: BLE001
@@ -1002,7 +936,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         except Exception:  # noqa: BLE001
             logger.exception(
                 "[AgentWebSocketServer] jiuwenbox auto-start raised an "
-                "unexpected error; skipping (用户可在 TUI 里 /sandbox enable 重试)"
+                "unexpected error; check the sandbox environment and config.yaml"
             )
             return False
 

@@ -9,14 +9,14 @@ from pathlib import Path, PureWindowsPath
 from types import MethodType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from agent_shield.tool_permission.fileguard.path_extract import (
+    extract_accesses_native,
+)
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.sys_operation.cwd import _cwd_state, get_cwd, get_workspace
 from openjiuwen.harness.tools.filesystem import (
     EditFileTool, GlobTool, GrepTool, ListDirTool, ReadFileTool, WriteFileTool,
     _resolve_tool_file_path,
-)
-from openjiuwen.harness.security.permission_engine.fileguard.path_extract import (
-    extract_accesses_native,
 )
 
 from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import (

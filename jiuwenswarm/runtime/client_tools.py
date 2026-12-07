@@ -259,7 +259,7 @@ class ApplicationInteractionRail(AgentRail):
 
     @staticmethod
     async def _deny_confirmation(request: Any) -> Any:
-        from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse
+        from openjiuwen.harness.security import PermissionConfirmResponse
 
         return PermissionConfirmResponse(approved=False)
 

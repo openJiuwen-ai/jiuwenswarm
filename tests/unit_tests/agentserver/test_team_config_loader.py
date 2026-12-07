@@ -38,6 +38,15 @@ def _agentos_test_config() -> dict:
     }, **_wrap_modes_team({"demo_team": {"agents": {"leader": {}, "teammate": {}}}})}
 
 
+@pytest.mark.parametrize("components, expected", [([], False), (["host_guard"], True)])
+def test_team_permission_rail_respects_always_on_components(components, expected):
+    config = _agentos_test_config()
+    config["permissions"] = {"enabled": False, "always_on_components": components}
+    spec = load_team_spec_dict(config_base=config)
+    assert spec["enable_permissions"] is expected
+    assert config["permissions"]["enabled"] is False
+
+
 @pytest.mark.parametrize("selector", ["shared#2", "backup-alias", "unique-backup"])
 def test_agentos_team_selected_backup_preserves_endpoint_and_credentials(monkeypatch, selector):
     """Port origin_index, alias and bare-name scenarios from agent_os."""

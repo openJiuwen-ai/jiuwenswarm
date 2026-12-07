@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,34 @@ from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
 from tests.unit_tests.agentserver.permissions.auto_permission_test_support import (
     FakeBaseRail,
 )
+
+
+def _published_guard(rail):
+    """Manager 形态下按已发布配置重建 SDK 路径判定面（与组件 configure 同参）。
+
+    rail 不再持有 ``_engine``；发布经 ``rail.update_config`` → ``manager``，
+    ``runtime.workspace_root`` / ``runtime.trusted_dirs`` 是路径判定的上下文通道
+    （P1-3）。本辅助用同一参数重建 checker，断言"已发布策略轴"这一契约。
+    """
+    from agent_shield.tool_permission.fileguard.file_guard import build_file_guard_checker
+
+    config = rail.base_rail._static_config
+    runtime = config.get("runtime") or {}
+    return build_file_guard_checker(
+        config,
+        workspace_root=Path(runtime["workspace_root"]) if runtime.get("workspace_root") else None,
+        trusted_dirs=[Path(item) for item in runtime.get("trusted_dirs") or []],
+    )
+
+
+def _access_level(guard, accesses):
+    """shield ``evaluate_accesses`` 语义：全部 ALLOW 时整体弃权返回 None。
+
+    develop 的 ``_resolve_one`` 恒返回具体结果；shield 的 None 弃权与 develop
+    的 ALLOW 等价（"路径层无异议"，file_guard.py b1 注释）。探针断言按此对齐。
+    """
+    result = guard.evaluate_accesses(accesses)
+    return "allow" if result is None else result.permission.value
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -45,15 +74,15 @@ def test_platform_root_reuses_core_trusted_dir_axes(tmp_path, native: bool) -> N
         workspace_root=primary,
         platform_trusted_root=platform,
     )
-    # Inspect the existing SDK policy axes, below Smart's extraction projection.
-    guard = rail.base_rail._engine._file_guard.checker
+    # Inspect the published SDK policy axes, below Smart's extraction projection.
+    guard = _published_guard(rail)
     target = platform / "skills" / "tool.py"
 
-    assert guard._resolve_one(target, "read")[0].value == "allow"
-    assert guard._resolve_one(target, "write")[0].value == "allow"
-    assert guard._resolve_one(target, "exec")[0].value == "ask"
+    assert _access_level(guard, [(target, "read")]) == "allow"
+    assert _access_level(guard, [(target, "write")]) == "allow"
+    assert _access_level(guard, [(target, "exec")]) == "ask"
     if not native:
-        assert guard._resolve_one(primary / "run.py", "exec")[0].value == "allow"
+        assert _access_level(guard, [(primary / "run.py", "exec")]) == "allow"
 
 
 def test_platform_root_does_not_override_more_specific_path_rules(tmp_path) -> None:
@@ -98,10 +127,10 @@ def test_platform_root_does_not_override_more_specific_path_rules(tmp_path) -> N
         workspace_root=primary,
         platform_trusted_root=platform,
     )
-    guard = rail.base_rail._engine._file_guard.checker
+    guard = _published_guard(rail)
 
-    assert guard._resolve_one(ask_root / "input.md", "read")[0].value == "ask"
-    assert guard._resolve_one(deny_root / "output.md", "write")[0].value == "deny"
+    assert guard.evaluate_accesses([(ask_root / "input.md", "read")]).permission.value == "ask"
+    assert guard.evaluate_accesses([(deny_root / "output.md", "write")]).permission.value == "deny"
 
 
 def test_trusted_dirs_replace_and_clear_delegate_to_native_file_guard(tmp_path) -> None:
@@ -156,8 +185,10 @@ def test_auto_builder_binds_core_and_auto_to_same_primary_root(tmp_path) -> None
     assert rail.workspace_root == primary.resolve()
     assert rail.platform_trusted_root == platform.resolve()
     assert rail.base_rail._host.resolve_workspace_dir() == primary
-    assert rail.base_rail._engine._workspace_root == primary
-    assert rail.base_rail._engine.trusted_dirs == [platform.resolve()]
+    # Manager 形态：工作区上下文经发布配置的 runtime.* 通道（P1-3）。
+    runtime = rail.base_rail._static_config.get("runtime") or {}
+    assert Path(runtime["workspace_root"]) == primary.resolve()
+    assert [Path(item) for item in runtime.get("trusted_dirs") or []] == [platform.resolve()]
 
 
 def test_auto_builder_exposes_only_installed_host_snapshot(tmp_path) -> None:
@@ -295,7 +326,7 @@ async def test_group_avatar_uses_installed_permission_epoch(
                 normalized_tool_name="read_file",
                 tool_args={"path": "README.md"},
                 user_input=None,
-                engine=rail.base_rail._engine,
+                permission_key=rail.base_rail.permission_key,
             )
         )
     finally:
@@ -334,29 +365,25 @@ async def test_avatar_uses_installed_engine_workspace(
     rail = build_permission_rail({"permissions": installed}, enable_auto_permission=True,
                                  installed_permissions=installed, workspace_root=root)
     monkeypatch.setattr("jiuwenswarm.common.utils.get_workspace_dir", lambda: tmp_path / "platform-root")
-    monkeypatch.setattr("openjiuwen.harness.security.PermissionEngine",
-                        lambda **_: pytest.fail("Smart rebuilt the installed engine"))
+    # manager 形态：owner_scopes 已安装分支按 rail key 判定，不再自建引擎实例。
     result = await rail.base_rail._host.permission_scene_hook(SimpleNamespace(
         normalized_tool_name="read_file", tool_args={"path": "README.md"},
-        user_input=None, engine=rail.base_rail._engine,
+        user_input=None, permission_key=rail.base_rail.permission_key,
     ))
     assert result[0] == expected
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine_kind", ["missing", "unsupported", "raises"])
-async def test_avatar_smart_rejects_unusable_engine(avatar_owner, engine_kind):
+@pytest.mark.parametrize("key_kind", ["missing", "unregistered"])
+async def test_avatar_smart_rejects_unusable_engine(avatar_owner, key_kind):
     from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import check_avatar_permission
 
-    def broken(*_, **__):
-        raise RuntimeError("engine unavailable")
-
-    engine = {"missing": None, "unsupported": object(),
-              "raises": SimpleNamespace(evaluate_global_policy_directly=broken)}[engine_kind]
+    # manager 形态下"不可用判定面"= 无 key（空串）或 key 未登记（KeyError → fail-closed deny）。
+    key = {"missing": "", "unregistered": "no-such-permission-key"}[key_kind]
     assert await check_avatar_permission(
         "read_file", {"path": "README.md"}, "web", None,
         permission_config={"owner_scopes": avatar_owner},
-        use_installed_permissions=True, installed_engine=engine,
+        use_installed_permissions=True, permission_key=key,
     ) == "deny"
 
 
@@ -377,7 +404,6 @@ async def test_avatar_default_helper_retains_dynamic_layers(avatar_owner, tmp_pa
     result = await check_avatar_permission(
         "read_file", {}, "web", "manual-session",
         permission_config={**current, "tools": {"read_file": "deny" if live_level == "allow" else "allow"}},
-        installed_engine=object(),  # Ignored unless the caller explicitly selects installed permissions.
     )
     assert result == live_level
     global_loader.assert_called_once_with()

@@ -213,9 +213,13 @@ async def test_react_stream_keeps_tool_round_and_answer(requests: list[dict[str,
         message["role"] == "tool" and message["tool_call_id"] == "call-weather"
         for message in requests[1]["messages"]
     )
-    assert [frame.payload["content"] for frame in frames if frame.type == "llm_output"] == [
-        "I will check.", "It is sunny in Beijing.",
-    ]
+    # core ea44cc800 起，tool_calls 以独立 llm_output 帧（无 content 键）发出；
+    # 只对携带 content 的帧断言，保持「内容帧顺序不变」的原始意图。
+    assert [
+        frame.payload["content"]
+        for frame in frames
+        if frame.type == "llm_output" and "content" in frame.payload
+    ] == ["I will check.", "It is sunny in Beijing."]
     [answer] = [frame.payload for frame in frames if frame.type == "answer"]
     assert answer["result_type"] == "answer"
     assert answer["output"] == "It is sunny in Beijing."

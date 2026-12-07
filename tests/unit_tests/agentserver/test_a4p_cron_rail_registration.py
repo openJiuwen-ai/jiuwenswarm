@@ -111,7 +111,12 @@ async def test_cron_permission_reload_creates_updates_registers_and_removes_rail
     config["permissions"]["tools"]["bash"] = "deny"
     adapter._update_permission_rail(config)
     assert adapter._permission_rail is rail
-    result = await rail._engine.check_permission(tool_name="bash", tool_args={"command": "date"})
+    # P3-2：判定经 manager 按 rail 的会话 key 寻址（rail 不再持有 _engine）。
+    from agent_shield.tool_permission import get_permission_manager
+
+    result = await get_permission_manager().check_permission(
+        "bash", {"command": "date"}, key=rail.permission_key,
+    )
     assert result.permission.value == "deny"
 
     # Turning A4P off must keep the guardrail; only permissions.enabled drops it.
