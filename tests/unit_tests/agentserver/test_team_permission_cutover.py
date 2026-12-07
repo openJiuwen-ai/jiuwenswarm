@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from types import SimpleNamespace
@@ -11,12 +12,263 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
 
-from jiuwenswarm.server.runtime.agent_adapter import team_permission_recovery
+from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue import (
+    RootPermissionQueue,
+    RootPermissionQueueError,
+)
+from jiuwenswarm.agents.harness.team import team_manager as manager_module
+from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+    TeamSmartPermissionSession,
+)
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.server.runtime.agent_adapter import (
+    team_helpers,
+    team_permission_recovery,
+)
+from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
+    RootPermissionDispatch,
+)
 from tests.unit_tests.agentserver.permissions.test_round_state_persistence import (
     sqlite_checkpoint,  # noqa: F401
 )
+
+
+def _host(role="teammate", *, batch=None, loop_session=None, team_name="cutover-team", db=None, prebuild=False):
+    from openjiuwen.core.foundation.llm import ToolCall
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+        RootDecisionContext,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (
+        ToolInvocationKeyV1,
+    )
+
+    member_id = "original-member"
+    if batch is None:
+        sid = "cutover-" + uuid4().hex
+        call = ToolCall(id="inert-call", type="function", name="cutover_probe", arguments="{}")
+        key = ToolInvocationKeyV1("tiv_" + uuid4().hex, sid, "original", "agent", sid, call.id)
+        batch = _smart_batch(member_id, [call], [key])
+    entries = list(batch.interrupted_tools.values())
+    requests = [entry.interrupt_requests[entry.tool_call.id] for entry in entries]
+    keys = tuple(ToolInvocationKeyV1.from_wire(request.metadata["tool_invocation_key"]) for request in requests)
+    sid, member_id = keys[0].root_session_id, requests[0].metadata["team_member_id"]
+    state = TeamSmartPermissionSession(sid, 1, team_name=team_name)
+    if prebuild:
+        state.context = RootDecisionContext(sid, keys[0].request_id, "web", ())
+    ids = iter(key.invocation_id for key in keys)
+    queue = RootPermissionQueue(id_factory=lambda: next(ids))
+    for entry, request, key in zip(entries, requests, keys, strict=True):
+        card = queue.begin(root_session_id=sid, request_id=key.request_id, execution_session_id=sid,
+                           tool_call_id=key.tool_call_id, tool_name=entry.tool_call.name)
+        assert card.key == key
+        queue.mark_pending(key, request=request, auto_manual=True, root_context=None)
+    queue.reconcile({"result_type": "interrupt", "interrupt_ids": [key.tool_call_id for key in keys],
+                     "state": [{"id": key.tool_call_id, "value": request}
+                               for key, request in zip(keys, requests, strict=True)]}, root_session_id=sid)
+    card = queue.get(keys[0])
+    loop = loop_session or SimpleNamespace(get_session_id=lambda: sid, get_state=lambda _key: batch,
+                                          get_agent_id=lambda: member_id if prebuild else "original-checkpoint-agent")
+    scope = SimpleNamespace(
+        session=state, member_id=member_id, member_name="leader" if loop_session else "member",
+        role=role, queue=queue, dispatch=RootPermissionDispatch(queue), agent=SimpleNamespace(loop_session=loop),
+        claimed=asyncio.Event(), wrappers=(), check_card=Mock(), check=Mock(), call_bindings={}, resume_extra=None,
+    )
+    state.members[member_id] = scope
+    leader = scope
+    if role != "leader":
+        leader_queue = RootPermissionQueue()
+        leader = SimpleNamespace(
+            member_id="leader", member_name="leader", role="leader", queue=leader_queue,
+            dispatch=RootPermissionDispatch(leader_queue), claimed=asyncio.Event(),
+            backend=SimpleNamespace(approve_tool=AsyncMock()), call_bindings={}, resume_extra=None,
+        )
+        state.members[leader.member_id] = leader
+    manager = TeamManager()
+    manager.bind_generation(sid, 1)
+    manager._smart_permission_sessions[sid] = state
+    manager.interact = AsyncMock()
+    incoming = InteractiveInput()
+    incoming.update(card.key.invocation_id, {"approved": True, "auto_confirm": False, "feedback": ""})
+    request = AgentRequest(
+        session_id=sid, request_id="permission-answer", channel_id="web",
+        params={"request_id": card.key.invocation_id, "answers": [{"selected_options": ["allow_once"]}]},
+    )
+    host = SimpleNamespace(sid=sid, state=state, scope=scope, leader=leader, manager=manager,
+                           card=card, incoming=incoming, request=request, keys=keys, interruption=batch,
+                           delivery=manager.interact if role == "leader" else leader.backend.approve_tool)
+    if prebuild:
+        scope.backend = SimpleNamespace(db=db or SimpleNamespace(
+            team=SimpleNamespace(get_team=AsyncMock(return_value=None)),
+        ))
+        host.entry = SimpleNamespace(current_session_id=sid, state="running", agent=SimpleNamespace(
+            spawn_manager=SimpleNamespace(spawned_handles={}, _spawning={}, recovery_tasks=(),
+                                          _approval_recovery_attempts={}),
+        ))
+        host.current = AsyncMock(return_value=True)
+    return host
+
+
+async def _resume(h: SimpleNamespace) -> None:
+    await team_helpers._resume_team_smart_permission(h.request, h.incoming, h.manager, h.state)
+
+
+@pytest.fixture
+def prebuild_leader(monkeypatch):
+    from openjiuwen.agent_teams.runtime.metadata import (
+        TEAM_DB_STATE_KEY,
+        TEAM_DB_STATE_PENDING_CREATE,
+    )
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    h = _host("leader", prebuild=True)
+    namespace = {TEAM_DB_STATE_KEY: TEAM_DB_STATE_PENDING_CREATE,
+                 "context": {"role": "leader", "member_name": h.scope.member_name},
+                 "spec": {"team_name": h.state.team_name, "agents": {"leader": {
+                     "card": AgentCard(id=h.scope.member_id, name=h.scope.member_name).model_dump(mode="json"),
+                 }}}}
+    monkeypatch.setattr(team_permission_recovery, "_read_team_namespace", AsyncMock(return_value=namespace))
+    return h
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["inactive", "active_card", "resuming", "partial_batch", "handoff", "locked"])
+async def test_prebuild_freeze_refuses_unsettled_or_incomplete_batch(prebuild_leader, fault):
+    from openjiuwen.core.foundation.llm import ToolCall
+    from openjiuwen.core.single_agent.interrupt.state import ToolInterruptEntry
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (
+        ToolInvocationKeyV1,
+    )
+    from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
+        RootPermissionDispatchHandoff,
+    )
+
+    h = prebuild_leader
+    key = h.keys[0]
+    if fault == "inactive":
+        h.state.active = False
+    elif fault in {"active_card", "resuming"}:
+        h.scope.dispatch.prepare_resume({"query": h.incoming}, root_session_id=h.sid,
+                                        loop_session=h.scope.agent.loop_session, client_tool_resume=False,
+                                        addressed_card=key)
+        if fault == "active_card":
+            h.scope.queue.claim_answer_for_call(root_session_id=h.sid, execution_session_id=h.sid,
+                                                tool_call_id=key.tool_call_id, tool_name=h.card.tool_name)
+    elif fault == "partial_batch":
+        other = ToolInvocationKeyV1("unlisted", h.sid, key.request_id, "agent", h.sid, "unlisted-inert-call")
+        call = ToolCall(id=other.tool_call_id, type="function", name="cutover_probe", arguments="{}")
+        request = InterruptRequest(interrupt_id="unlisted-interrupt", interrupt_kind="permission",
+                                   interrupt_owner=team_permission_recovery._OWNER,
+                                   metadata={"tool_invocation_key": other.to_wire(),
+                                             "team_member_id": h.scope.member_id, "auto_permission_manual": True})
+        h.interruption.ai_message.tool_calls.append(call)
+        h.interruption.interrupted_tools[call.id] = ToolInterruptEntry(
+            tool_call=call, paused_call=call, interrupt_requests={call.id: request},
+        )
+    elif fault == "handoff":
+        h.scope.dispatch.handoff = RootPermissionDispatchHandoff(asyncio.Lock(), h.sid)
+    else:
+        await h.scope.dispatch.lock.acquire()
+    try:
+        await team_permission_recovery.freeze_prebuild_leader_approval(h.state, h.entry, current=h.current)
+        assert not h.state.cutover_members and h.state.cutover_id is None
+        h.scope.queue.raise_if_quarantined(h.sid)
+    finally:
+        if fault == "locked":
+            h.scope.dispatch.lock.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["scope", "context", "native_arguments", "owner"])
+async def test_prebuild_freeze_rechecks_identity_and_batch_after_async_reads(prebuild_leader, changed):
+    from dataclasses import replace
+
+    h = prebuild_leader
+
+    async def current():
+        if changed == "scope":
+            h.state.members[h.scope.member_id] = SimpleNamespace(**vars(h.scope))
+        elif changed == "context":
+            h.state.context = replace(h.state.context, request_id="replacement-turn")
+        elif changed == "native_arguments":
+            h.interruption.interrupted_tools[h.keys[0].tool_call_id].tool_call.arguments = '{"changed": true}'
+        return changed != "owner"
+
+    await team_permission_recovery.freeze_prebuild_leader_approval(h.state, h.entry, current=current)
+    assert not h.state.cutover_members and h.state.cutover_id is None
+    h.scope.queue.raise_if_quarantined(h.sid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native_cutover", ["early_explicit"], indirect=True)
+async def test_prebuild_freeze_keeps_original_native_checkpoint_whole_and_unanswered(native_cutover):
+    from openjiuwen.core.session.agent_team import create_agent_team_session
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
+
+    native = native_cutover
+    parent = create_agent_team_session(session_id=native.sid)
+    await parent.pre_run()
+    child = parent.create_agent_session(card=native.leader_card, member_name="leader", share_stream_writer=False)
+    await child.pre_run()
+    before = await team_permission_recovery._read_member_state(native.sid, native.leader_card.id)
+    h = _host("leader", batch=child.get_state(INTERRUPTION_KEY), loop_session=child,
+              team_name=native.team, db=native.db, prebuild=True)
+    await team_permission_recovery.freeze_prebuild_leader_approval(h.state, h.entry, current=h.current)
+    record = h.state.cutover_members[h.scope.member_id]
+    assert record.scope is h.scope and record.handoff is None
+    assert record.keys == native.keys[native.leader_card.id]
+    assert record.checkpoint_agent_id == native.leader_card.id
+    assert all(h.scope.queue.get(key).state == "pending" for key in record.keys)
+    assert await team_permission_recovery._read_member_state(native.sid, native.leader_card.id) == before
+    assert await team_permission_recovery.read_team_permission_cutover(native.sid, native.team) is None
+    native.mail.get_messages.assert_not_awaited()
+    native.mail.mark_message_read.assert_not_awaited()
+    h.current.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_first_stop_freezes_new_leader_batch_and_still_captures_original_pause(prebuild_leader, monkeypatch):
+    from openjiuwen.agent_teams.runtime.gate import InteractGate
+
+    from tests.unit_tests.agentserver.test_team_smart_compatibility import (
+        _install_pause_runner,
+        _register_pause_producer,
+    )
+
+    h = prebuild_leader
+    finish, exhausted, commit = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    h.entry.interact_gate = InteractGate()
+    producer = _register_pause_producer(h.manager, h.state, h.entry, finish, exhausted, commit)
+
+    def check():
+        assert h.state.cutover_members[h.scope.member_id].handoff is None
+        assert h.state.paused_intent is not None
+        assert h.state._pause_completion.producer is producer
+
+    _install_pause_runner(monkeypatch, h.manager, h.entry, finish, check=check)
+    assert not h.state.cutover_members and h.state._pause_completion is None
+    pause = asyncio.create_task(h.manager.pause_session_runtime(h.sid, reason="user_pause", generation=1))
+    try:
+        await asyncio.wait_for(exhausted.wait(), 2)
+        witness = h.state._pause_completion
+        assert witness is not None and witness.entry is h.entry and witness.producer is producer
+        assert h.state.paused_intent is not None and h.state.context is None
+        assert h.state.cutover_members[h.scope.member_id].scope is h.scope
+        assert all(h.scope.queue.get(key).state == "pending" for key in h.keys)
+        assert not pause.done()
+        commit.set()
+        assert (await asyncio.wait_for(pause, 2)).resumable
+        assert h.state._pause_completion is witness
+    finally:
+        finish.set()
+        commit.set()
+        await asyncio.gather(producer, pause, return_exceptions=True)
 
 
 def _smart_batch(member_id, calls, keys, *, iteration=0):
