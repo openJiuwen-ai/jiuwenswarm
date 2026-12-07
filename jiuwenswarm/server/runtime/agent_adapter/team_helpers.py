@@ -468,7 +468,11 @@ _INTERACT_REASON_ERROR_MAP: dict[str, str] = {
     "not_active": "Team is initializing, please try again later",
     "session_mismatch": "Session state mismatch, please refresh and retry",
     "gate_closed": "Team is shutting down, please try again later",
-    "unknown_human_agent": "Member not found, please check the name",
+    "unknown_human_agent": (
+        "Member not found, please check the name. "
+        "Note: $ only addresses human members; "
+        "to reach an AI member, use @member_name instead."
+    ),
     "human_agent_not_enabled": "Human agent is not yet available, please try again later",
     "no_team_backend": "Team backend not ready, please try again later",
     "agent_unavailable": "Target member not available, please check the member name",
