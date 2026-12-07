@@ -331,7 +331,27 @@ function Remove-FailedInitializeStage([string]$Stage) {
         Write-Warning "Could not remove the failed CLI initialization staging directory: $($_.Exception.Message)"
     }
 }
-function Assert-PrefixIdle([string]$Source, [switch]$ExecutableOnly) {
+function Stop-BundledEmailMcp($ProcessInfo, [string]$Command) {
+    # npx can pass the entry as node_modules\.bin\..\@codefuturist\email-mcp\dist\main.js.
+    if ($Command -notmatch '^(?:"[^"]+"|[^\s"]+)\s+(?:"(?<entry>[^"]+)"|(?<entry>[^\s"]+))\s+stdio\s*$' -or
+        $Matches.entry -notmatch '^(?:[a-z]:\\|\\\\).*\\node_modules\\(?:\.bin\\+\.\.\\+)?@codefuturist\\email-mcp\\dist\\main\.js$') {
+        return $false
+    }
+
+    $process=Get-Process -Id $ProcessInfo.ProcessId -ErrorAction SilentlyContinue
+    if (-not $process) { return $true }
+    try {
+        # Pin the process handle and compare identity at CIM's microsecond precision.
+        [void]$process.Handle
+        if ([Math]::Abs(($process.StartTime - $ProcessInfo.CreationDate).Ticks) -ge 10) { return $false }
+        $process.Kill()
+        return $process.WaitForExit(3000)
+    } catch [InvalidOperationException] {
+        return $process.HasExited
+    } finally { $process.Dispose() }
+}
+
+function Assert-PrefixIdle([string]$Source, [switch]$ExecutableOnly, [switch]$StopBundledEmailMcp) {
     # Match a path argument or descendant, not a sibling such as node-runtime-backup.
     $reference='(?i)(?:^|[\s"''=])'+[regex]::Escape($Source)+'(?=$|[\\\s"''])'
     foreach ($process in @(Get-CimInstance -ClassName Win32_Process)) {
@@ -340,6 +360,8 @@ function Assert-PrefixIdle([string]$Source, [switch]$ExecutableOnly) {
         $command=([string]$process.CommandLine).Replace('/','\')
         if (($executable -and (Inside $executable $Source)) -or
             (-not $ExecutableOnly -and $command -match $reference)) {
+            if ($StopBundledEmailMcp -and $executable -ieq (Join-Path $Source 'node.exe') -and
+                (Stop-BundledEmailMcp $process $command)) { continue }
             throw "Close the CLI process using $Source before upgrading (PID $($process.ProcessId))."
         }
     }
@@ -360,7 +382,8 @@ function Preserve-Prefix([string]$Source, [string]$RuntimeName = '') {
     }
     if (-not ($attributes -band [IO.FileAttributes]::Directory)) { throw "Expected a runtime directory: $Source" }
     Check-Parents $Source
-    Assert-PrefixIdle $Source
+    # The installed updater may predate email-mcp cleanup. Setup has already checked the app mutex.
+    Assert-PrefixIdle $Source -StopBundledEmailMcp:($Mode -eq 'Preserve' -and $ReplacingElectronNode -and $Source -ieq $electronNode)
     Report-Progress 5 'Scanning CLI environment...' 'Checking the existing environment before replacement.' -Force
     $before=Inventory $Source
     if (-not $RuntimeName -and (Is-UnmodifiedBundle $Source (Text-Hash $before))) {

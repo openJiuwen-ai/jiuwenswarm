@@ -759,14 +759,18 @@ def test_failed_copy_keeps_source_and_incomplete_staging_for_retry(tmp_path, pre
     assert (pending[0] / "prefix" / "unknown-user-file").is_file()
 
 
-def test_busy_cli_blocks_upgrade_without_stopping_it(tmp_path, preservation_runner):
+@pytest.mark.parametrize("layout,replacing_electron_node", [
+    ("runtime/node-runtime", False),
+    ("resources/backend/runtime/node-runtime", True),
+])
+def test_busy_cli_blocks_upgrade_without_stopping_it(tmp_path, preservation_runner, layout, replacing_electron_node):
     import time
 
     node = shutil.which("node")
     if not node:
         pytest.skip("requires Node")
     app = tmp_path / "app"
-    source = _prefix(app)
+    source = _prefix(app, layout)
     shutil.copyfile(node, source / "node.exe")
     ready = tmp_path / "ready.txt"
     process = subprocess.Popen([
@@ -778,7 +782,7 @@ def test_busy_cli_blocks_upgrade_without_stopping_it(tmp_path, preservation_runn
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ready.exists()
-        result, report, _, path_result = preservation_runner(app)
+        result, report, _, path_result = preservation_runner(app, replacing_electron_node=replacing_electron_node)
         assert result.returncode != 0
         assert "Close the CLI process" in report.read_text(encoding="utf-8")
         assert process.poll() is None
@@ -786,6 +790,43 @@ def test_busy_cli_blocks_upgrade_without_stopping_it(tmp_path, preservation_runn
     finally:
         process.terminate()
         process.wait(timeout=10)
+
+
+def test_electron_upgrade_releases_only_its_bundled_email_mcp(tmp_path, preservation_runner):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("requires Node")
+    app = tmp_path / "old app"
+    source = _prefix(app, "resources/backend/runtime/node-runtime")
+    bundled_node = source / "node.exe"
+    shutil.copyfile(node, bundled_node)
+
+    package = tmp_path / "npm cache" / "node_modules"
+    (package / ".bin").mkdir(parents=True)
+    entry = package / ".bin" / ".." / "@codefuturist/email-mcp/dist/main.js"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("require('fs').writeFileSync(process.env.TEST_READY,'ready');setInterval(()=>{},1000)")
+
+    processes = []
+    try:
+        for executable in (bundled_node, node):
+            ready = tmp_path / f"ready-{len(processes)}"
+            processes.append(subprocess.Popen([executable, entry, "stdio"], env={**os.environ, "TEST_READY": str(ready)}))
+            deadline = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert ready.exists()
+
+        result, report, _, _ = preservation_runner(app, replacing_electron_node=True)
+        assert result.returncode == 0, report.read_text(encoding="utf-8")
+        assert processes[0].wait(timeout=3) != 0
+        assert processes[1].poll() is None
+        bundled_node.unlink()
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
 
 
 @pytest.mark.parametrize("reference,busy", [
