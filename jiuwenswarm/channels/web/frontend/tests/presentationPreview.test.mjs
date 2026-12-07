@@ -469,6 +469,11 @@ test('honours the layout-level showMasterSp flag unless the slide overrides it',
     return presentation.slides[0].nodes.map(node => node.name);
   };
 
+  const byDefault = await names(undefined, undefined);
+  assert.ok(byDefault.includes('Master watermark'), 'with neither slide nor layout setting showMasterSp the master shape is shown');
+  assert.ok(byDefault.includes('Layout art'));
+  assert.ok(byDefault.includes('Slide title'));
+
   const hidden = await names('0', undefined);
   assert.ok(!hidden.includes('Master watermark'), 'layout showMasterSp="0" hides the master shape');
   assert.ok(hidden.includes('Layout art'), 'layout showMasterSp="0" keeps the layout shape');
