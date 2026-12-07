@@ -17,6 +17,7 @@ import yaml
 from openjiuwen.harness.personal_context import PersonalContext
 from openjiuwen.harness.personal_context.config import PersonalContextConfig
 
+from jiuwenswarm.common.config import get_default_models
 from jiuwenswarm.server.personal_context import host_api as host_module
 from jiuwenswarm.server.personal_context.host_api import PersonalContextHostAPI
 
@@ -64,7 +65,7 @@ def _model_entry(model_name: str, *, provider: str = "OpenAI") -> dict[str, obje
 def _pin_models(
     monkeypatch: pytest.MonkeyPatch, entries: list[dict[str, object]]
 ) -> None:
-    monkeypatch.setattr(host_module, "get_default_models", lambda: entries)
+    monkeypatch.setattr(host_module, "get_default_models", lambda _config=None: entries)
 
 
 def _config(
@@ -1994,7 +1995,7 @@ async def test_patch_runtime_configuration_changes_only_strategy_profile(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [
+        lambda _config=None: [
             {
                 "model_client_config": {
                     "client_provider": "OpenAI",
@@ -2056,9 +2057,7 @@ async def test_patch_runtime_configuration_rejects_unknown_field_without_writing
     assert host._config_path.read_bytes() == before
 
 
-def test_resolve_model_reference_forces_personal_context_transport_retries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_selected_model_uses_shared_request_options_and_pcs_retry_setting() -> None:
     model_entry = {
         "model_client_config": {
             "client_provider": "OpenAI",
@@ -2067,14 +2066,15 @@ def test_resolve_model_reference_forces_personal_context_transport_retries(
             "model_name": "model-a",
             "max_retries": 0,
         },
-        "model_config_obj": {"temperature": 0.2},
+        "model_config_obj": {"temperature": 0.2, "reasoning_level": ""},
     }
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [model_entry])
 
-    client, request = host_module._resolve_model_reference(0)
+    client, request = host_module._model_configs_for_entry(model_entry, {"models": {"default": model_entry}})
 
-    assert client["max_retries"] == 2
-    assert request["model"] == "model-a"
+    assert client.max_retries == 2
+    assert request.model_name == "model-a"
+    assert request.temperature == 0.2
+    assert "reasoning_level" not in request.model_dump()
     assert model_entry["model_client_config"]["max_retries"] == 0
     assert model_entry["model_client_config"]["model_name"] == "model-a"
 
@@ -2085,35 +2085,46 @@ async def test_select_model_persists_index_and_stable_model_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    selected_base = "https://second.invalid/v1"
+    monkeypatch.setattr(host_module, "get_default_models", get_default_models)
     monkeypatch.setattr(
         host_module,
-        "get_default_models",
-        lambda: [
-            {
-                "model_client_config": {
-                    "client_provider": "OpenAI",
-                    "api_key": "key",
-                    "api_base": "https://example.invalid/v1",
-                    "model_name": "model-a",
-                },
-                "model_config_obj": {"temperature": 0.2},
-            },
+        "get_config",
+        lambda: {"models": {"defaults": [
             {
                 "model_client_config": {
                     "client_provider": "OpenAI",
                     "api_key": "key",
                     "api_base": "https://example.invalid/v1",
                     "model_name": "model-b",
+                    "endpoint_profile": "openrouter",
+                    "custom_headers": '{"X-Required-Proxy": "sentinel", "X-OpenRouter-Title": "Custom"}',
                 },
+                "model_id": "mdl_a",
+                "model_config_obj": {"temperature": 0.2},
+            },
+            {
+                "model_client_config": {
+                    "client_provider": "OpenAI",
+                    "api_key": "key",
+                    "api_base": selected_base,
+                    "model_name": "model-b",
+                },
+                "model_id": " mdl_b ",
+                "endpoint_profile": "vllm",
                 "model_config_obj": {"temperature": 0.3},
             },
-        ],
+        ]}},
     )
     host, core = fake_host
     await host.configure(_config(enabled=False, root_dir=tmp_path))
     # 配置期已把「首个可用模型」写进 model_index，因此这里必须切到另一个下标，
     # 否则 select_model 是幂等空操作、不会触发 set_configuration。
     assert host._stored_config["model_index"] == 0
+    headers = host._config.model_client.custom_headers
+    assert headers["X-Required-Proxy"] == "sentinel"
+    assert headers["X-OpenRouter-Title"] == "Custom"
+    assert "HTTP-Referer" in headers
     core.calls.clear()
 
     result = await host.select_model(model_index=1)
@@ -2124,13 +2135,20 @@ async def test_select_model_persists_index_and_stable_model_id(
     )
     assert result["model_index"] == 1
     assert saved["model_index"] == 1
-    assert saved["model_id"] == "openai:model-b"
+    assert saved["model_id"] == "mdl_b"
     assert "model_origin_index" not in saved
     assert "model_client" not in saved
     assert "model_request" not in saved
     assert applied.model_request.model_name == "model-b"
     assert applied.model_client.max_retries == 2
+    assert applied.model_client.endpoint_profile == "vllm"
     assert "max_retries" not in saved
+    selected_base = "https://updated.invalid/v1"
+    await host.set_agent_use_enabled(False)
+    core.calls.clear()
+    await host.select_model(1)
+    reapplied = next(value for name, value in core.calls if name == "set_configuration")
+    assert reapplied.model_client.api_base == selected_base
 
 
 @pytest.mark.asyncio
@@ -2142,7 +2160,7 @@ async def test_configure_rejects_old_model_origin_index(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [
+        lambda _config=None: [
             {
                 "model_client_config": {
                     "client_provider": "OpenAI",
@@ -2170,7 +2188,7 @@ async def test_select_model_rejects_missing_model_without_writing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [])
+    _pin_models(monkeypatch, [])
     host, _core = fake_host
     await host.configure(_config(enabled=False, root_dir=tmp_path))
     before = host._config_path.read_bytes()
@@ -2193,7 +2211,7 @@ async def test_runtime_model_strategy_without_usable_model_falls_back_to_rules(
     而不是把整份配置判为非法——一个失效的模型不该卡死整个个人上下文。
     """
 
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [])
+    _pin_models(monkeypatch, [])
     host, _core = fake_host
     await host.configure(_config(enabled=False, root_dir=tmp_path))
 
@@ -2227,7 +2245,7 @@ async def test_start_self_heals_saved_model_that_was_removed(
         yaml.safe_dump(stored, sort_keys=False),
         encoding="utf-8",
     )
-    monkeypatch.setattr(host_module, "get_default_models", lambda: [])
+    _pin_models(monkeypatch, [])
     host = PersonalContextHostAPI(home=home)
 
     await host.start()
@@ -2249,6 +2267,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
 
     def _entry(model_name: str) -> dict[str, object]:
         return {
+            "model_id": f"mdl_{model_name}",
             "model_client_config": {
                 "client_provider": "OpenAI",
                 "api_key": "key",
@@ -2262,7 +2281,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
     home.mkdir()
     stored = _config(enabled=True, root_dir=tmp_path)
     stored["strategy_profile"] = "balanced"
-    stored["model_index"] = 1
+    stored["model_index"] = 0
     stored["model_id"] = "openai:model-a"
     (home / "personal_context.yaml").write_text(
         yaml.safe_dump(stored, sort_keys=False),
@@ -2271,7 +2290,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [_entry("model-b"), _entry("model-a")],
+        lambda _config=None: [_entry("model-b"), _entry("model-a")],
     )
     host = PersonalContextHostAPI(home=home)
 
@@ -2279,7 +2298,7 @@ async def test_start_uses_stable_model_id_after_model_list_reorder(
 
     assert host._stored_config is not None
     assert host._stored_config["model_index"] == 1
-    assert host._stored_config["model_id"] == "openai:model-a"
+    assert host._stored_config["model_id"] == "mdl_model-a"
     assert host._config is not None
     assert host._config.model_request.model_name == "model-a"
 
@@ -2315,7 +2334,7 @@ async def test_start_recovers_when_stable_model_id_is_removed(
     monkeypatch.setattr(
         host_module,
         "get_default_models",
-        lambda: [_entry("model-a"), _entry("model-b")],
+        lambda _config=None: [_entry("model-a"), _entry("model-b")],
     )
     host = PersonalContextHostAPI(home=home)
 
