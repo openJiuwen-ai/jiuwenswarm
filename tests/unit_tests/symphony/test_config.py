@@ -325,7 +325,14 @@ def test_dependency_and_container_defaults_pin_the_same_core_commit():
     root = Path(__file__).resolve().parents[3]
     project = tomllib.loads((root / "pyproject.toml").read_text())
     lock = tomllib.loads((root / "uv.lock").read_text())
-    pin = project["tool"]["uv"]["sources"]["openjiuwen"]
+    package = next(package for package in lock["package"] if package["name"] == "openjiuwen")
+    pin = project["tool"]["uv"]["sources"].get("openjiuwen")
+    if pin is None:
+        assert package["source"] == {"registry": "https://pypi.org/simple"}
+        requirement = f"openjiuwen=={package['version']}"
+        assert requirement in project["project"]["dependencies"]
+        assert requirement in project["project"]["optional-dependencies"]["harmony"]
+        return
     assert len(pin["rev"]) == 40
     requirements = [*project["project"]["dependencies"],
                     *project["project"]["optional-dependencies"]["harmony"],
@@ -333,7 +340,6 @@ def test_dependency_and_container_defaults_pin_the_same_core_commit():
     direct_core = [item for item in requirements if item.startswith(("openjiuwen @", "openjiuwen[")) and " @ " in item]
     assert len(direct_core) == 6
     assert all(f'{pin["git"]}@{pin["rev"]}' in item for item in direct_core)
-    package = next(package for package in lock["package"] if package["name"] == "openjiuwen")
     assert package["source"]["git"] == f'{pin["git"]}?rev={pin["rev"]}#{pin["rev"]}'
     for dockerfile in ("docker/Dockerfile.claw", "docker/openshift/Dockerfile.claw"):
         source = (root / dockerfile).read_text()

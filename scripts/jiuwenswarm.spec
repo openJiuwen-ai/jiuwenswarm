@@ -233,7 +233,8 @@ datas += collect_data_files("jiuwen_memory_entry.portal", include_py_files=False
 datas += collect_data_files("jiuwen_memory_entry.core", include_py_files=True, includes=["**/*.py"])
 # Gateway reads the product version from the frozen WorkSwarm distribution metadata.
 datas += copy_metadata("workswarm")
-datas += copy_metadata("agent-gateway", recursive=True)
+gateway_bundle = runpy.run_path(os.path.join(SPEC_DIR, "verify_gateway_adapter_bundle.py"))
+datas += copy_metadata(gateway_bundle["gateway_distribution_name"](), recursive=True)
 datas += copy_metadata("fastmcp", recursive=True)
 datas += copy_metadata("mcp", recursive=True)
 datas += copy_metadata("openjiuwen", recursive=True)

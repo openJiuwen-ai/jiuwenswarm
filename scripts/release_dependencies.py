@@ -1,4 +1,4 @@
-"""Pin release dependencies to official repositories and immutable commits."""
+"""Pin release dependencies to exact PyPI versions or official Git commits."""
 
 from __future__ import annotations
 
@@ -9,18 +9,23 @@ import tomllib
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 
+_GATEWAY_REPOSITORIES = frozenset({
+    "https://gitcode.com/openJiuwen/agent-gateway.git",
+    "https://github.com/openJiuwen-ai/agent-gateway.git",
+})
 _OFFICIAL_REPOSITORIES = {
-    "openjiuwen": {
+    "openjiuwen": frozenset({
         "https://gitcode.com/openJiuwen/agent-core.git",
         "https://github.com/openJiuwen-ai/agent-core.git",
-    },
-    "agent-gateway": {
-        "https://gitcode.com/openJiuwen/agent-gateway.git",
-        "https://github.com/openJiuwen-ai/agent-gateway.git",
-    },
+    }),
+    "agent-gateway": _GATEWAY_REPOSITORIES,
+    "openjiuwen-agent-gateway": _GATEWAY_REPOSITORIES,
 }
+_PYPI_PACKAGES = {"openjiuwen", "openjiuwen-agent-gateway"}
+_PYPI_REGISTRY = "https://pypi.org/simple"
 
 
 def _official_pin(name: str, repository: str, revision: str, location: str) -> tuple[str, str]:
@@ -34,31 +39,46 @@ def _official_pin(name: str, repository: str, revision: str, location: str) -> t
     return repository, revision
 
 
+def _pypi_pin(requirement: Requirement, location: str) -> tuple[str, Version]:
+    specifiers = list(requirement.specifier)
+    if len(specifiers) != 1 or specifiers[0].operator != "==" or "*" in specifiers[0].version:
+        raise ValueError(f"Release blocked: {location} must pin {requirement.name} to one exact PyPI version.")
+    return _PYPI_REGISTRY, Version(specifiers[0].version)
+
+
 def validate_release_dependencies(project_root: Path) -> None:
     """Reject candidate dependencies before wheel, sdist, or frozen builds."""
     with (project_root / "pyproject.toml").open("rb") as source:
         config = tomllib.load(source)
     project = config["project"]
     uv = config.get("tool", {}).get("uv", {})
+    uv_sources = uv.get("sources", {})
+    uv_source_names = {canonicalize_name(name) for name in uv_sources}
     groups = {"project.dependencies": project.get("dependencies", [])}
     for name, requirements in project.get("optional-dependencies", {}).items():
         groups[f"project.optional-dependencies.{name}"] = requirements
     groups["tool.uv.override-dependencies"] = uv.get("override-dependencies", [])
 
-    pins: dict[str, set[tuple[str, str]]] = {}
+    pins: dict[str, set[tuple[str, str | Version]]] = {}
     for location, requirements in groups.items():
         for raw in requirements:
             requirement = Requirement(raw)
             name = canonicalize_name(requirement.name)
             if name not in _OFFICIAL_REPOSITORIES:
                 continue
-            if not requirement.url and location != "project.dependencies":
+            if not requirement.url:
+                # Only direct requirements without a separate uv source declare PyPI pins.
+                if location != "project.dependencies" or name in uv_source_names:
+                    continue
+                if name not in _PYPI_PACKAGES:
+                    raise ValueError(f"Release blocked: {name} has no supported PyPI distribution.")
+                pins.setdefault(name, set()).add(_pypi_pin(requirement, location))
                 continue
             direct_reference = urlsplit((requirement.url or "").removeprefix("git+"))
             repository, _, revision = direct_reference._replace(query="", fragment="").geturl().rpartition("@")
             pins.setdefault(name, set()).add(_official_pin(name, repository, revision, location))
 
-    for source_name, sdk_source in uv.get("sources", {}).items():
+    for source_name, sdk_source in uv_sources.items():
         name = canonicalize_name(source_name)
         if name not in _OFFICIAL_REPOSITORIES:
             continue
@@ -68,6 +88,8 @@ def validate_release_dependencies(project_root: Path) -> None:
             _official_pin(name, sdk_source.get("git", ""), sdk_source.get("rev", ""), "tool.uv.sources")
         )
 
+    pypi_pins = {name for name, refs in pins.items() if any(source == _PYPI_REGISTRY for source, _ in refs)}
+    pypi_locked = set()
     lock_path = project_root / "uv.lock"
     if lock_path.is_file():
         with lock_path.open("rb") as source:
@@ -76,7 +98,14 @@ def validate_release_dependencies(project_root: Path) -> None:
             name = canonicalize_name(package["name"])
             if name not in _OFFICIAL_REPOSITORIES:
                 continue
-            parsed = urlsplit(package.get("source", {}).get("git", ""))
+            source_config = package.get("source", {})
+            if "registry" in source_config:
+                if name not in _PYPI_PACKAGES or source_config["registry"].rstrip("/") != _PYPI_REGISTRY:
+                    raise ValueError(f"Release blocked: {name} must use a supported distribution from official PyPI.")
+                pins.setdefault(name, set()).add((_PYPI_REGISTRY, Version(package["version"])))
+                pypi_locked.add(name)
+                continue
+            parsed = urlsplit(source_config.get("git", ""))
             repository = parsed._replace(query="", fragment="").geturl()
             revision = parse_qs(parsed.query).get("rev", [""])[0]
             pin = _official_pin(name, repository, revision, "uv.lock")
@@ -84,5 +113,9 @@ def validate_release_dependencies(project_root: Path) -> None:
                 raise ValueError(f"Release blocked: {name} lock commit does not match its pinned revision.")
             pins.setdefault(name, set()).add(pin)
 
+    if pypi_pins - pypi_locked:
+        raise ValueError("Release blocked: exact PyPI pins must also be present in uv.lock.")
     if "openjiuwen" not in pins or any(len(revisions) != 1 for revisions in pins.values()):
-        raise ValueError("Release blocked: each protected dependency must use one consistent official revision.")
+        raise ValueError(
+            "Release blocked: each protected dependency must use one consistent PyPI version or Git revision."
+        )
