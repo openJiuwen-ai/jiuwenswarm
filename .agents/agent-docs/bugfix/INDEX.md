@@ -28,6 +28,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
+| [jiuwenswarm/agents/harness/common/rails/eternal_conversation](#module-jiuwenswarm-agents-harness-common-rails-eternal_conversation) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
@@ -43,7 +44,6 @@ generated: true
 | [jiuwenswarm/channels/web/frontend/src/components](#module-jiuwenswarm-channels-web-frontend-src-components) |
 | [jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/AppMarketPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AppMarketPanel) |
-| [jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ChatPanel](#module-jiuwenswarm-channels-web-frontend-src-components-ChatPanel) |
 | [jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket](#module-jiuwenswarm-channels-web-frontend-src-components-ConnectorMarket) |
 | [jiuwenswarm/channels/web/frontend/src/components/DesktopBrowserPane](#module-jiuwenswarm-channels-web-frontend-src-components-DesktopBrowserPane) |
@@ -94,7 +94,6 @@ generated: true
 | [jiuwenswarm/server/runtime/design](#module-jiuwenswarm-server-runtime-design) |
 | [jiuwenswarm/server/runtime/designer](#module-jiuwenswarm-server-runtime-designer) |
 | [jiuwenswarm/server/runtime/gateway_adapter](#module-jiuwenswarm-server-runtime-gateway_adapter) |
-| [jiuwenswarm/server/runtime/designer](#module-jiuwenswarm-server-runtime-designer) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
@@ -212,6 +211,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261128_1329_group-reinstall-team-memory](jiuwenswarm/server/runtime/agent_adapter/B_20261128_1329_group-reinstall-team-memory.md) | B | 专家团重装后恢复团队记忆访问 | zhengpeng | 无独立 D：沿用稳定团队身份和显式成员管理契约。 |
+| [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-prompt"></a>
 
@@ -236,6 +237,14 @@ generated: true
 | [B_20261201_1127_subagent-dispatch-registration-order](jiuwenswarm/agents/harness/common/rails/B_20261201_1127_subagent-dispatch-registration-order.md) | B | 恢复晚注册浏览器的同步派发 | ShowHsiang | 无独立 D：恢复已约定的同步子代理与专家计划共用 task_tool 的行为，不增加工具或模型协议。 |
 | [B_20261202_1418_cron-local-tool-calls](jiuwenswarm/agents/harness/common/rails/B_20261202_1418_cron-local-tool-calls.md) | B | 恢复 LOCAL 定时任务会话的工具调用 | XinchenZzz | 无独立 D：恢复 LOCAL 会话已有的工具调用语义，延续原有沙箱保护。 |
 | [B_20261203_1126_symphony-beam-history](jiuwenswarm/agents/harness/common/rails/B_20261203_1126_symphony-beam-history.md) | B | 恢复 Symphony Beam 编排卡片的历史回放 | lin-xiaoyu | 无独立 D：恢复现有工具结果和历史回放契约，修复方案在 Issue 排查中确认。 |
+
+<a id="module-jiuwenswarm-agents-harness-common-rails-eternal_conversation"></a>
+
+## jiuwenswarm/agents/harness/common/rails/eternal_conversation
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -455,8 +464,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261130_1120_rea-assigned-issue-closure](jiuwenswarm/channels/web/B_20261130_1120_rea-assigned-issue-closure.md) | B | 负责人名下 REA issue 批次核验与残留修复 | zhongxiaotian | 无独立 D：批次内均为既有 REA 安装、状态投影和输入协议缺陷修复，不改变能力卡分组、安装模式或平台支持规则。 |
-| [B_20261202_1126_file-size-unit-carry-residual](jiuwenswarm/channels/web/frontend/B_20261202_1126_file-size-unit-carry-residual.md) | B | 文件大小单位进位残留：7 处 formatBytes 仍显示 1024KB/1024MB | CharlesWang2030 | 无独立 D：前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。 |
 | [B_20261201_1627_skill-description-scalar-coercion](jiuwenswarm/server/B_20261201_1627_skill-description-scalar-coercion.md) | B | 技能 description 为 YAML 对象时前端渲染崩溃 | gunner_beat | 无独立 D：对 SKILL.md frontmatter 解析契约的坏数据防御补齐，无跨模块契约变化，无独立设计。 |
+| [B_20261202_1126_file-size-unit-carry-residual](jiuwenswarm/channels/web/frontend/B_20261202_1126_file-size-unit-carry-residual.md) | B | 文件大小单位进位残留：7 处 formatBytes 仍显示 1024KB/1024MB | CharlesWang2030 | 无独立 D：前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-ConnectorMarket"></a>
 
@@ -825,6 +834,7 @@ generated: true
 | [B_20261128_1105_npc-team-attachment-mode](jiuwenswarm/runtime/B_20261128_1105_npc-team-attachment-mode.md) | B | 原生 NPC Team 只读订阅模式错配 | kdgmpw | 无独立 D：修复现有原生 NPC Team 的只读观察契约。 |
 | [B_20261130_1225_team-worker-interruption](jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
 
@@ -861,6 +871,7 @@ generated: true
 | [B_20261126_1621_health-native-telemetry-exclusion](jiuwenswarm/server/B_20261126_1621_health-native-telemetry-exclusion.md) | B | 健康探测排除 FastAPI 原生遥测 | jrr | 无独立 D：对既有健康接口的小范围修复，无独立设计文档；依据 Issue 7091 及已确认的精确路径排除方案。 |
 | [B_20261127_1718_rea-live-mcp-availability](jiuwenswarm/channels/web/B_20261127_1718_rea-live-mcp-availability.md) | B | REA 能力状态必须以 Workswarm 实际 MCP 可调用为准 | zhongxiaotian | 无独立 D：修复现有 REA 安装与状态展示契约，不改变组件清单、可安装分类或卡片分组。 |
 | [B_20261130_1225_team-worker-interruption](jiuwenswarm/runtime/B_20261130_1225_team-worker-interruption.md) | B | Worker 退出后 Team 运行展示与停止确认收尾 | 刘瑜 | 无独立 D：修正既有中断、停止确认与快照可用性契约，不新增自动任务重放设计。 |
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-server-control"></a>
 
@@ -932,6 +943,7 @@ generated: true
 | [B_20261130_1426_agent-group-uninstall-session-recovery](jiuwenswarm/server/runtime/B_20261130_1426_agent-group-uninstall-session-recovery.md) | B | 专家团卸载后旧会话永久执行中，重装后仍不可对话 | weixin_44262710 | 无独立 D：依据 issue |
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261203_2358_expert-batch-metadata-off-loop](jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -998,6 +1010,7 @@ generated: true
 
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
+| [B_20261130_1156_design-mode-user-reference](jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 | [B_20261202_1753_plan-validation-retry](jiuwenswarm/server/runtime/designer/B_20261202_1753_plan-validation-retry.md) | B | 建图最终校验遇到残缺 JSON 后直接结束 | Huang, Zeyu | 无独立 D：沿用建图校验与模型调用的既有契约。 |
 
 <a id="module-jiuwenswarm-server-runtime-gateway_adapter"></a>
@@ -1008,14 +1021,6 @@ generated: true
 |---|---|---|---|---|
 | [B_20261130_2035_native-image-input-sdk-context](jiuwenswarm/server/runtime/agent_adapter/B_20261130_2035_native-image-input-sdk-context.md) | B | 原生图片输入在 SDK 常驻任务交接时丢失 | 刘瑜 | 无独立 D：恢复已有原生图片输入契约，使用当前 SDK 的公开 RunContext 传递本轮资源，不新增配置、协议或独立设计。 |
 | [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
-
-<a id="module-jiuwenswarm-server-runtime-designer"></a>
-
-## jiuwenswarm/server/runtime/designer
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [B_20261130_1156_design-mode-user-reference](jiuwenswarm/server/runtime/B_20261130_1156_design-mode-user-reference.md) | B | 设计模式下的用户参考图问题记录 | Huang, Zeyu | 无独立 D：按接手讨论沿用统一工作流，修复新建项目的参考图绑定、无人镜头、首帧及拒图错误处理。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 
@@ -1046,6 +1051,7 @@ generated: true
 | [B_20261202_0036_closed-document-rejects-messages](jiuwenswarm/server/runtime/session/B_20261202_0036_closed-document-rejects-messages.md) | B | 文档关闭后，另一个文档仍能给它的对话发任务 | zhiwen | 无独立 D：会话间消息的既有校验链不变，在发送入口和执行前各加一项文档是否打开的检查。无独立设计文档，取舍记录在本文。 |
 | [B_20261202_1702_macos-git-availability](jiuwenswarm/server/runtime/session/B_20261202_1702_macos-git-availability.md) | B | 修复 macOS 项目 Git 不可用时的分支名误报 | kdgmpw | 无独立 D：修复现有项目 Git 接口的错误归类，沿用项目与会话管理文档定义的 Git 状态。 |
 | [B_20261203_0854_team-reply-history](jiuwenswarm/server/B_20261203_0854_team-reply-history.md) | B | 修复集群模式历史恢复丢失轮内回复 | kdgmpw | 无独立 D：沿用既有模型调用和历史恢复协议，补齐团队回复的分段身份。 |
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-jiuwenswarm-server-runtime-skill"></a>
 
@@ -1089,6 +1095,7 @@ generated: true
 | [B_20261203_1615_team-round-status-owner](jiuwenswarm/channels/web/frontend/B_20261203_1615_team-round-status-owner.md) | B | Team 终态恢复与下一轮状态归属修复 | 刘瑜 | 无独立 D：修复既有轮次状态契约的竞态，无独立 D；延续 session.get_metadata、processing_status 和按事件身份恢复的现有约定。 |
 | [B_20261204_1057_control-thread-isolation](jiuwenswarm/server/ipc/B_20261204_1057_control-thread-isolation.md) | B | 业务阻塞下 ACK 积压和 IPC 心跳隔离补全 | 刘瑜 | 无独立 D：用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。 |
 | [B_20261204_1102_stream-completion-retention](jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md) | B | Issue 7768 已结束流恢复记录提前回收 | 刘瑜 | 无独立 D：在已接纳流不重复派发的现有契约内补齐完成确认与回收，无独立设计。 |
+| [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 

@@ -257,7 +257,9 @@ class AgentManager:
         self._foreground_preparation_tokens: list[tuple[Any, object]] = []
         from jiuwenswarm.server.runtime.agent_warm_pool import AgentWarmPool
 
-        self.warm_pool = AgentWarmPool(self)
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        self.warm_pool = AgentWarmPool(self, default_web_work=not is_enterprise())
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the process-owned Heartbeat service into single and Team agents."""

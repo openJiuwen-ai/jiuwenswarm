@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+import time
 from collections.abc import Iterable
 from concurrent.futures import Future
 from contextlib import closing
@@ -722,6 +723,71 @@ def start_bundled_memory_http() -> None:
     """Start the personal edition listener with host-side model configuration."""
     if not is_enterprise():
         managed_memory_http.start(*bundled_memory_http_config())
+
+
+async def warm_bundled_memory_http() -> None:
+    """Run one read-only query so the first user turn avoids cold index cost.
+
+    The first ``/v1/search`` after the listener starts pays the backend's
+    index/model warm-up (~500ms live). The warm pool already prepares the
+    default Web session at startup; issue the same read before a user asks so
+    that cost stays off the request path. Any failure is non-fatal: the real
+    request still performs its own prefetch.
+    """
+    if is_enterprise():
+        return
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        build_jiuwen_memory_provider,
+        memory_provider_identity,
+    )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        memory_plugin_default_enabled,
+        mutable_config,
+        resolve_memory_plugin_options,
+    )
+
+    if not memory_plugin_default_enabled():
+        return
+    host = get_config()
+    provider = None
+    try:
+        options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+        # Mirror the plugin Rail: select the builtin jiuwen memory and point it at the live listener.
+        config = mutable_config(host)
+        builtin = config.setdefault("memory", {}).setdefault("builtin", {})
+        builtin["provider"] = "jiuwen"
+        builtin["jiuwen"] = mutable_config(options)
+        provider = build_jiuwen_memory_provider(config)
+    except Exception as exc:  # noqa: BLE001 - warm-up is best effort
+        logger.debug("Managed memory warm-up skipped: %s", type(exc).__name__)
+        return
+    identity = memory_provider_identity(config)
+    started = time.perf_counter()
+    try:
+        await provider.initialize(
+            user_id=identity["user_id"],
+            scope_id=identity["scope_id"],
+            session_id=identity["session_id"],
+        )
+        await provider.prefetch(
+            "*",
+            user_id=identity["user_id"],
+            scope_id=identity["scope_id"],
+            agent_id=identity["agent_id"],
+            session_id=identity["session_id"],
+            project="default",
+        )
+        logger.info(
+            "Managed memory warm-up finished: duration_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
+    except Exception as exc:  # noqa: BLE001 - a warm-up must never block startup
+        logger.debug("Managed memory warm-up failed: %s", type(exc).__name__)
+    finally:
+        try:
+            await provider.shutdown()
+        except Exception:  # noqa: BLE001 - cleanup must stay best effort
+            logger.debug("Managed memory warm-up shutdown failed", exc_info=True)
 
 
 def public_memory_plugin_settings() -> dict[str, Any]:

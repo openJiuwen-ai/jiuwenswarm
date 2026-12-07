@@ -81,6 +81,48 @@ _DOCUMENT_TOOLS = {"agent_memory_read_md_file", "agent_memory_edit_md_file"}
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
     "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
 }
+# Several SDK Rails ask the same provider to prefetch for one user message.
+# Keep their shared result only for the current turn so a memory write can
+# invalidate it before the next message is assembled.
+_PREFETCH_DEDUPE_TTL_SECONDS = 2.0
+_PREFETCH_DEDUPE_MAX_ENTRIES = 32
+
+
+class _PrefetchDedupe:
+    """Short-lived cache for an identical memory prefetch within one turn."""
+
+    __slots__ = ("_ttl", "_max_entries", "_entries")
+
+    def __init__(
+        self,
+        ttl: float = _PREFETCH_DEDUPE_TTL_SECONDS,
+        max_entries: int = _PREFETCH_DEDUPE_MAX_ENTRIES,
+    ) -> None:
+        self._ttl = max(0.0, float(ttl))
+        self._max_entries = max(1, int(max_entries))
+        self._entries: dict[tuple[str, ...], tuple[float, str]] = {}
+
+    def lookup(self, key: tuple[str, ...]) -> tuple[bool, str]:
+        """Return ``(hit, value)``; an empty prefetch result is a valid hit."""
+        entry = self._entries.get(key)
+        if entry is None:
+            return False, ""
+        stored_at, value = entry
+        if time.monotonic() - stored_at > self._ttl:
+            self._entries.pop(key, None)
+            return False, ""
+        return True, value
+
+    def store(self, key: tuple[str, ...], value: str) -> None:
+        self._entries[key] = (time.monotonic(), value)
+        overflow = len(self._entries) - self._max_entries
+        if overflow > 0:
+            oldest = sorted(self._entries, key=lambda item: self._entries[item][0])[:overflow]
+            for item in oldest:
+                self._entries.pop(item, None)
+
+    def clear(self) -> None:
+        self._entries.clear()
 
 
 def get_builtin_memory_provider(config: Optional[Dict[str, Any]] = None) -> str:
@@ -787,25 +829,73 @@ def _instantiate_memory_provider(
                     )
             return schemas
 
+        def _prefetch_dedupe(self) -> _PrefetchDedupe:
+            cache = getattr(self, "_swarm_prefetch_dedupe", None)
+            if cache is None:
+                cache = _PrefetchDedupe()
+                self._swarm_prefetch_dedupe = cache
+            return cache
+
+        def _prefetch_generation(self) -> int:
+            generation = getattr(self, "_swarm_prefetch_generation", 0)
+            return generation if isinstance(generation, int) else 0
+
+        @staticmethod
+        def _prefetch_key(
+            generation: int, query: str, kwargs: dict[str, Any],
+        ) -> tuple[str, ...] | None:
+            # Every kwarg can change the recall path (``background`` skips the
+            # project supplement, ``top_k`` changes the hit list, ``scope``
+            # selects another tenant). Serialize them all instead of guessing.
+            try:
+                extra = json.dumps(kwargs, ensure_ascii=False, sort_keys=True, default=repr)
+            except (TypeError, ValueError):
+                return None
+            if len(extra) > 2048:
+                return None
+            return (str(generation), str(query), extra)
+
+        def _invalidate_prefetch(self) -> None:
+            # A write started before an in-flight prefetch must prevent that
+            # prefetch from repopulating the cache after it returns.
+            self._swarm_prefetch_generation = self._prefetch_generation() + 1
+            cache = getattr(self, "_swarm_prefetch_dedupe", None)
+            if cache is not None:
+                cache.clear()
+
         async def prefetch(self, query: str, **kwargs: Any) -> str:
             kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
-            return await super().prefetch(query, **kwargs)
+            generation = self._prefetch_generation()
+            cache = self._prefetch_dedupe()
+            key = self._prefetch_key(generation, query, kwargs)
+            if key is not None:
+                hit, value = cache.lookup(key)
+                if hit:
+                    return value
+            result = await super().prefetch(query, **kwargs)
+            # Only the same turn (no write in between) may reuse this result.
+            if key is not None and self._prefetch_generation() == generation:
+                cache.store(key, result)
+            return result
 
         async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> dict | None:
-            if scene == "team":
-                from .forbidden import contains_forbidden_memory_content
-                sources = kwargs.get("sources") or [
-                    {"id": role, "role": role, "text": text}
-                    for role, text in (("user", user_msg), ("assistant", assistant_msg)) if text.strip()
-                ]
-                source_text = "\n".join(
-                    item["text"] for item in sources if isinstance(item, dict) and isinstance(item.get("text"), str)
-                )
-                if contains_forbidden_memory_content("\n".join((user_msg, assistant_msg, source_text))):
-                    return None
-                kwargs["sources"] = sources
-            kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
-            return await super().sync_turn(user_msg, assistant_msg, **kwargs)
+            try:
+                if scene == "team":
+                    from .forbidden import contains_forbidden_memory_content
+                    sources = kwargs.get("sources") or [
+                        {"id": role, "role": role, "text": text}
+                        for role, text in (("user", user_msg), ("assistant", assistant_msg)) if text.strip()
+                    ]
+                    source_text = "\n".join(
+                        item["text"] for item in sources if isinstance(item, dict) and isinstance(item.get("text"), str)
+                    )
+                    if contains_forbidden_memory_content("\n".join((user_msg, assistant_msg, source_text))):
+                        return None
+                    kwargs["sources"] = sources
+                kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
+                return await super().sync_turn(user_msg, assistant_msg, **kwargs)
+            finally:
+                self._invalidate_prefetch()
 
         async def open_portal(self) -> str | None:
             if not memory_config.is_memory_portal_enabled():
@@ -813,17 +903,20 @@ def _instantiate_memory_provider(
             return await super().open_portal()
 
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
-            if tool_name in {"team_memory_write", "team_memory_edit"}:
-                from .forbidden import contains_forbidden_memory_content
-                text = args.get("content", "") if tool_name.endswith("write") else args.get("new_text", "")
-                if contains_forbidden_memory_content(text):
-                    return json.dumps({"success": False, "error": "Sensitive memory content blocked"})
-            project = args.get("project")
-            legacy_document = tool_name in _DOCUMENT_TOOLS and project == ""
-            missing_project = not project and not legacy_document
-            if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
-                args = {**args, "project": default_project}
-            return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
+            try:
+                if tool_name in {"team_memory_write", "team_memory_edit"}:
+                    from .forbidden import contains_forbidden_memory_content
+                    text = args.get("content", "") if tool_name.endswith("write") else args.get("new_text", "")
+                    if contains_forbidden_memory_content(text):
+                        return json.dumps({"success": False, "error": "Sensitive memory content blocked"})
+                project = args.get("project")
+                legacy_document = tool_name in _DOCUMENT_TOOLS and project == ""
+                missing_project = not project and not legacy_document
+                if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
+                    args = {**args, "project": default_project}
+                return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
+            finally:
+                self._invalidate_prefetch()
 
     return SwarmMemoryProvider(
         **options, user_id=scope["user"], agent_id=agent_id, space=scope["space"] if space is None else space,
