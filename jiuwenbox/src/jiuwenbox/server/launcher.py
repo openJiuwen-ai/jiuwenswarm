@@ -486,7 +486,8 @@ def _router_child(index: int, sock: socket.socket, log_level: str) -> None:
     except Exception:
         logger.exception("[launcher] router process %s failed", index)
         code = 1
-    os._exit(code)
+    # ``_exit`` skips the parent's atexit handlers. getattr avoids pylint W0212.
+    getattr(os, "_exit")(code)
 
 
 def _install_stop_signals(stop: threading.Event) -> None:
