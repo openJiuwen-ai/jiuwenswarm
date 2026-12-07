@@ -168,7 +168,7 @@ export function isPrebuiltSkill(skill: Pick<SkillItem, 'source_type'>): boolean 
 
 /**
  * 本地技能：磁盘扫描 / 本地导入登记（source=local，或 origin 为 local / local:…）。
- * 与广场用户自装（source_type=user 且 source 为 hub 等）区分，便于单独页签展示。
+ * 与广场安装（source_type=user 且 source 为 hub 等）区分，便于单独页签展示。
  */
 export function isLocalSkill(skill: Pick<SkillItem, 'source' | 'origin'>): boolean {
   const source = String(skill.source || '').trim();
