@@ -24,7 +24,7 @@ const member = (content = 'member reply', id = 'team-member-alice@1', second = 3
 });
 
 // Real wire broadcast envelope: {event_type, session_id, event:{content}}.
-const teamEvent = (content = 'broadcast reply', id = 'event-1', second = 4) => ({
+const teamEvent = (content = 'broadcast reply', id = 'event-1', second = 4, fromMember = 'alice') => ({
   id,
   role: 'system',
   content: `team.event:${JSON.stringify({
@@ -32,8 +32,8 @@ const teamEvent = (content = 'broadcast reply', id = 'event-1', second = 4) => (
     session_id: 'session-1',
     event: {
       type: 'team.message.broadcast',
-      message_id: 'event-1',
-      from_member: 'alice',
+      message_id: id,
+      from_member: fromMember,
       content,
       timestamp: 1,
     },
@@ -171,4 +171,74 @@ test('whitespace differences still match the flat history row', () => {
     [user(), leader('  hello   world  ')],
   );
   assert.deepEqual(result.map((message) => message.id), ['user-1', 'team-leader-1']);
+});
+
+test('two live bubbles with identical text both survive a single flat history row', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), flatAssistant('收到', 'message-2', 2)],
+    [
+      user(),
+      member('收到', 'team-member-alice@a', 3),
+      member('收到', 'team-member-bob@b', 4),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-member-alice@a', 'team-member-bob@b',
+  ]);
+});
+
+test('two live bubbles with identical text both survive when history has no flat row', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user()],
+    [
+      user(),
+      member('收到', 'team-member-alice@a', 3),
+      member('收到', 'team-member-bob@b', 4),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-member-alice@a', 'team-member-bob@b',
+  ]);
+});
+
+test('a restored team row from another member does not swallow the live bubble', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), member('收到', 'team-member-alice@hist', 3)],
+    [
+      user(),
+      member('收到', 'team-member-alice@live', 3),
+      member('收到', 'team-member-bob@live', 4),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-member-alice@hist', 'team-member-bob@live',
+  ]);
+});
+
+test('a leader repeating a member answer is not dropped', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), flatAssistant('已完成', 'message-2', 2)],
+    [
+      user(),
+      member('已完成', 'team-member-alice@1', 3),
+      leader('已完成', 'team-leader-1', 4),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-member-alice@1', 'team-leader-1',
+  ]);
+});
+
+test('two live broadcasts with identical text from different members both survive', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), flatAssistant('收到', 'message-2', 2)],
+    [
+      user(),
+      teamEvent('收到', 'event-alice', 3, 'alice'),
+      teamEvent('收到', 'event-bob', 4, 'bob'),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'event-alice', 'event-bob',
+  ]);
 });
