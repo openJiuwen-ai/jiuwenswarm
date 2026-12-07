@@ -35,6 +35,7 @@ progressive_tool_default_visible_tools:
   - paid_search
   - fetch_webpage
   - send_file_to_user
+  - aigc_mark_file
   - enter_plan_mode
   - exit_plan_mode
 

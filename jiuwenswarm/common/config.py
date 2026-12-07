@@ -528,6 +528,7 @@ DEFAULT_PROGRESSIVE_DEFAULT_VISIBLE_TOOLS: list[str] = [
     "paid_search",
     "fetch_webpage",
     "send_file_to_user",
+    "aigc_mark_file",
     "enter_plan_mode",
     "exit_plan_mode",
 ]
