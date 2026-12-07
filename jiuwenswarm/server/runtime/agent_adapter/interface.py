@@ -1452,6 +1452,9 @@ class JiuWenSwarm:
                 "kind": "cron",
                 "context": {"extra": {"cron": cron}},
             }
+            # 定时任务无人值守：不向模型暴露 ask_user 等交互能力（桌面
+            # fireCronJob 路径同样生效；gateway scheduler 已单独传 False）。
+            inputs["supports_user_interaction"] = False
 
         # Per-request workspace_dir scopes one prompt's cwd to the given
         # directory; threaded into inputs["cwd"] which downstream init_cwd
