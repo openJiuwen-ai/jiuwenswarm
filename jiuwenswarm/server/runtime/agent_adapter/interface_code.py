@@ -1983,7 +1983,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._build_session_messaging_route_rail,
             ),
             _RailBuildInfo("_lsp_rail", self._build_lsp_rail_via_config),
-            _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail),
+            _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail, {
+                "compact": compact_prompt,
+            }),
             *([_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
               if group is not None else self._permission_interrupt_rail_infos(config_base)),
             _RailBuildInfo("_code_filesystem_rail", self._build_filesystem_rail),
@@ -2479,7 +2481,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     rails.append(candidate)
                 spec.rails = rails
 
-    def _build_project_memory_rail(self) -> ProjectMemoryRail | None:
+    def _build_project_memory_rail(self, *, compact: bool = False) -> ProjectMemoryRail | None:
         """Build ProjectMemoryRail to auto-load JIUWENSWARM.md / CLAUDE.md etc.
 
         Code 模式专属 — 受 modes.code.memory.enabled 开关控制。
@@ -2521,10 +2523,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             else:
                 additional_dirs = []
 
+            uses_direct_prompt = getattr(self, "_uses_direct_code_base_prompt", None)
             rail = ProjectMemoryRail(
                 workspace=workspace,
                 language=language,
                 additional_directories=tuple(additional_dirs),
+                compact=compact and callable(uses_direct_prompt) and uses_direct_prompt(),
             )
             logger.info(
                 "[JiuwenSwarmCodeAdapter] ProjectMemoryRail create success "
@@ -2940,7 +2944,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 await self._instance.unregister_rail(self._project_memory_rail)
                 self._project_memory_rail = None
         elif self._project_memory_rail is None:
-            self._project_memory_rail = self._build_project_memory_rail()
+            self._project_memory_rail = self._build_project_memory_rail(compact=(
+                getattr(self, "_session_instance_agent_definition", None) is None
+            ))
             if self._project_memory_rail is not None:
                 await self._instance.register_rail(self._project_memory_rail)
         await self._reconcile_coding_memory()

@@ -565,6 +565,17 @@ class RuntimePromptRail(DeepAgentRail):
         # rather than the Agent's internal data workspace captured at startup.
         if self._uses_round_execution_paths():
             self._bind_execution_paths()
+        if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
+                ensure_multimodal_image_window_mutator,
+                multimodal_image_files_for_context,
+            )
+
+            ensure_multimodal_image_window_mutator(
+                ctx.context, multimodal_image_files_for_context(ctx),
+                context_engine=getattr(getattr(ctx, "agent", None), "context_engine", None),
+                render_user_xml=True,
+            )
         runtime_state = await self._refresh_dynamic_attachments(ctx)
         if not self.system_prompt_builder:
             return
