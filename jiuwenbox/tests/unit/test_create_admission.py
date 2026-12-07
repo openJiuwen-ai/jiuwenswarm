@@ -83,6 +83,34 @@ async def test_ready_sandbox_persists_policy_after_checkout(monkeypatch, tmp_pat
     assert '"ready"' in saved or "ready" in saved
 
 
+def test_resolved_policy_cache_forgets_the_oldest_and_a_new_default(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        "jiuwenbox.server.sandbox_manager._RESOLVED_POLICY_CACHE_LIMIT",
+        2,
+    )
+    manager = SandboxManager(runtime=SimpleNamespace(), audit_logger=Mock(), state_dir=tmp_path)
+    calls = {"n": 0}
+    real = manager.policy_engine.merge_policy
+
+    def merge(base, extra):
+        calls["n"] += 1
+        return real(base, extra)
+
+    monkeypatch.setattr(manager.policy_engine, "merge_policy", merge)
+    for name in ("a", "b", "c"):
+        manager._resolve_effective_policy({"name": name}, PolicyMode.APPEND)
+    assert len(manager._resolved_policy_cache) == 2
+    assert calls["n"] == 3
+    manager._resolve_effective_policy({"name": "c"}, PolicyMode.APPEND)
+    assert calls["n"] == 3
+    manager._resolve_effective_policy({"name": "a"}, PolicyMode.APPEND)
+    assert calls["n"] == 4
+
+    manager._replace_default_policy(manager.policy.model_copy(deep=True))
+    assert manager._resolved_policy_cache == {}
+    assert manager._policy_epoch == 2
+
+
 def test_identical_policy_bodies_merge_once(monkeypatch, tmp_path) -> None:
     manager = SandboxManager(runtime=SimpleNamespace(), audit_logger=Mock(), state_dir=tmp_path)
     calls = {"n": 0}

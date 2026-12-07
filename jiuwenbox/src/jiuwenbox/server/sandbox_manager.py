@@ -17,6 +17,7 @@ import os
 import textwrap
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from pathlib import Path
 _AUDIT_OUTPUT_LIMIT = 4096
 _CREATE_CONCURRENCY_ENV = "JIUWENBOX_CREATE_CONCURRENCY"
 _DEFAULT_CREATE_CONCURRENCY = 16
-_RESOLVED_POLICY_CACHE_LIMIT = 32
+_RESOLVED_POLICY_CACHE_LIMIT = 64
 
 
 def create_concurrency() -> int:
@@ -246,14 +247,18 @@ class SandboxManager:
             policy_path=policy_path,
         )
         base_policy = self.policy_reader.load_policy()
-        self.policy = self.update_store.resolve(base_policy) if self._policy_updates_enabled else base_policy
+        self._policy_epoch = 0
+        self._policy_cache_lock = threading.Lock()
+        self._resolved_policy_cache: OrderedDict[tuple[int, str, str], SecurityPolicy] = OrderedDict()
+        self._replace_default_policy(
+            self.update_store.resolve(base_policy) if self._policy_updates_enabled else base_policy
+        )
 
         self._lock = asyncio.Lock()
         self._create_concurrency = create_concurrency()
         self._create_semaphore: asyncio.Semaphore | None = None
         self._state_write_lock = threading.Lock()
         self._persist_tasks: set[asyncio.Task[None]] = set()
-        self._resolved_policy_cache: dict[tuple[int, str, str], SecurityPolicy] = {}
         self._sandboxes: dict[str, SandboxRef] = {}
         self._policies: dict[str, SecurityPolicy] = {}
         self._inflight_ops: dict[str, int] = {}
@@ -280,6 +285,13 @@ class SandboxManager:
             self._create_semaphore = sem
         return sem
 
+    def _replace_default_policy(self, policy: SecurityPolicy) -> None:
+        """Install ``policy`` as the default and drop resolved copies of the previous one."""
+        with self._policy_cache_lock:
+            self.policy = policy
+            self._policy_epoch += 1
+            self._resolved_policy_cache.clear()
+
     def _resolve_effective_policy(
         self,
         policy_data: SecurityPolicy | Mapping[str, object] | None,
@@ -287,12 +299,17 @@ class SandboxManager:
     ) -> SecurityPolicy:
         """Return a private copy of the merged, validated policy.
 
-        Identical request bodies reuse one validated object. Each sandbox
-        still gets its own copy, because later updates must not leak across
-        ids. stdout and stderr are not part of the key.
+        Identical request bodies reuse one validated object. The key is the
+        default-policy epoch, the mode, and the canonical request JSON. Each
+        sandbox still gets its own copy, because later updates must not leak
+        across ids. stdout and stderr are not part of the key. Replacing the
+        default policy bumps the epoch and clears the cache.
         """
-        key = (id(self.policy), policy_mode.value, _policy_material_key(policy_data))
-        cached = self._resolved_policy_cache.get(key)
+        key = (self._policy_epoch, policy_mode.value, _policy_material_key(policy_data))
+        with self._policy_cache_lock:
+            cached = self._resolved_policy_cache.get(key)
+            if cached is not None:
+                self._resolved_policy_cache.move_to_end(key)
         if cached is not None:
             return cached.model_copy(deep=True)
 
@@ -311,9 +328,18 @@ class SandboxManager:
             else:
                 policy = SecurityPolicy.model_validate(policy_payload)
         self.policy_engine.validate_policy(policy)
-        if len(self._resolved_policy_cache) >= _RESOLVED_POLICY_CACHE_LIMIT:
-            self._resolved_policy_cache.clear()
-        self._resolved_policy_cache[key] = policy
+        with self._policy_cache_lock:
+            if key[0] != self._policy_epoch:
+                return policy.model_copy(deep=True)
+            current = self._resolved_policy_cache.get(key)
+            if current is None:
+                self._resolved_policy_cache[key] = policy
+                self._resolved_policy_cache.move_to_end(key)
+                while len(self._resolved_policy_cache) > _RESOLVED_POLICY_CACHE_LIMIT:
+                    self._resolved_policy_cache.popitem(last=False)
+            else:
+                policy = current
+                self._resolved_policy_cache.move_to_end(key)
         return policy.model_copy(deep=True)
 
     def _load_state(self) -> None:
@@ -498,7 +524,7 @@ class SandboxManager:
         # idle_timeout / idle_check_interval by value when it was launched --
         # does not race the new one.
         await self.stop_idle_reaper()
-        self.policy = self.policy.model_copy(update={"timeout": new_timeout})
+        self._replace_default_policy(self.policy.model_copy(update={"timeout": new_timeout}))
         self.start_idle_reaper()
         return self.policy.timeout
 
@@ -2347,7 +2373,7 @@ class SandboxManager:
                 self.policy_engine.validate_conch_policy(candidate)
                 previous_timeout = self.policy.timeout
                 self.update_store.save(candidate)
-                self.policy = candidate
+                self._replace_default_policy(candidate)
                 default_policy = self.policy.model_dump(mode="json")
                 logger.info(
                     "default sandbox policy updated (mode=%s); "
