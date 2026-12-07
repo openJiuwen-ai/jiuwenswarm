@@ -16,6 +16,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import aclosing, contextmanager
+from contextvars import Context
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -37,6 +38,7 @@ from jiuwenswarm.runtime.interaction import (
     interaction_ids,
     team_control_outcome,
     team_control_result,
+    team_permission_delivery,
 )
 from jiuwenswarm.runtime.session import (
     RuntimeSessionCoordinator,
@@ -469,6 +471,8 @@ class AgentRuntime:
         ] = {}
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
+        self._retiring_team_cards: dict[tuple[str, int, str], tuple[str, AgentRequest | None]] = {}
+        self._team_card_notifications: set[asyncio.Task] = set()
         if team_execution_controller is not None:
             set_reporter = getattr(
                 team_execution_controller,
@@ -482,6 +486,7 @@ class AgentRuntime:
         self._pending_session_provisions: set[PreparedSessionProvision[Any]] = set()
         self._started = False
         self._closed = False
+        self._closing = False
         self.set_admission_controller(admission_controller)
 
     @property
@@ -1177,27 +1182,38 @@ class AgentRuntime:
     async def retire_member_permission_card(
         self, session_id: str, generation: int, control_id: str,
     ) -> bool:
-        """Retire a member's original card, or wait for an active delivery."""
-        snapshot = self.get_session_snapshot(session_id)
-        if snapshot is None or snapshot.generation != generation:
+        """Settle local retirement independently of the notification transport."""
+        key = session_id, generation, control_id
+        snapshot = None if self._closing else self.get_session_snapshot(session_id)
+        if (snapshot is None or snapshot.generation != generation
+                or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}):
+            self._retiring_team_cards.pop(key, None)
             return True
-        for owner in reversed(snapshot.executions):
-            if (owner.team is None or owner.generation != generation
-                    or control_id not in owner.waiting_control_ids):
-                continue
-            if not self._session_coordinator.retire_team_permission_control(
-                session_id, generation, owner.execution_id, control_id,
-            ):
-                continue
-            await self._clear_pending_interaction(session_id, control_id)
-            try:
-                await self._team_lifecycle().publish_member_permission_retired(
-                    session_id, generation=generation, channel_id=owner.channel_id, control_id=control_id,
+        receipt = self._retiring_team_cards.get(key)
+        if receipt is None:
+            for owner in reversed(snapshot.executions):
+                if owner.team is None or control_id not in owner.waiting_control_ids:
+                    continue
+                receipt = self._session_coordinator.retire_team_permission_control(
+                    session_id, generation, owner.execution_id, control_id,
                 )
-            except Exception:
-                logger.warning("Failed to publish retired Team permission card", exc_info=True)
-            return True
-        return not self._session_coordinator.has_control_target(session_id, control_id)
+                if receipt:
+                    self._retiring_team_cards[key] = receipt
+                    break
+            else:
+                return not self._session_coordinator.has_control_target(session_id, control_id)
+        # Keep the receipt across failure or cancellation of admission cleanup.
+        await self._clear_pending_interaction(session_id, control_id)
+        if self._retiring_team_cards.pop(key, None) is receipt and not self._closing:
+            _, delivery = receipt
+            if delivery is not None:
+                # A notification cannot acknowledge the request that triggered retirement.
+                task = asyncio.create_task(self._team_lifecycle().publish_member_permission_retired(
+                    session_id, generation=generation, delivery=delivery, control_id=control_id,
+                ), context=Context())
+                self._team_card_notifications.add(task)
+                task.add_done_callback(self._team_card_notifications.discard)
+        return True
 
     async def prepare_session_fork(
         self,
@@ -2126,6 +2142,7 @@ class AgentRuntime:
                             interaction_ids=asked_interaction_ids,
                             team=team_details,
                             control_outcome=team_control_result,
+                            permission_delivery=team_permission_delivery(request) if team_details is not None else None,
                         )
                     finally:
                         if work_kind is SessionWorkKind.TEAM_CONTROL:
@@ -2800,6 +2817,7 @@ class AgentRuntime:
                         interaction_ids=interaction_ids,
                         control_outcome=team_control_outcome,
                         channel_id=request.channel_id or "default",
+                        permission_delivery=team_permission_delivery(request),
                     )
                 else:
                     def operation() -> AsyncIterator[RuntimeEvent]:
@@ -4165,6 +4183,11 @@ class AgentRuntime:
                     "runtime has unfinished session provisions; "
                     "commit or abort them before close"
                 )
+            self._closing = True
+            notifications = tuple(self._team_card_notifications)
+            for task in notifications:
+                task.cancel()
+            self._retiring_team_cards.clear()
             cleanup_errors: list[BaseException] = []
             for snapshot in self._session_coordinator.snapshot_sessions():
                 quiesce_admission = getattr(
@@ -4210,6 +4233,8 @@ class AgentRuntime:
                 raise
             except BaseException as exc:
                 cleanup_errors.append(exc)
+            if notifications:
+                await asyncio.gather(*notifications, return_exceptions=True)
             try:
                 await self._session_provisioner.close_background_tasks()
             except BaseException as exc:

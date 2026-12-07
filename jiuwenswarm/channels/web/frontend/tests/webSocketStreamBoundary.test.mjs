@@ -984,7 +984,8 @@ test('retired Team Smart close consumes only its explicit session and card ident
   const second = 'smart-retirement-other';
   const connection = await mountConnection(context, [first, second]);
   const store = () => useChatStore.getState();
-  const smart = (id) => ({ request_id: id, source: 'permission_interrupt', questions: [{ card_id: id }] });
+  const smart = (id) => ({ request_id: id, source: 'permission_interrupt',
+    questions: [{ card_id: id, tool_call_id: 'same-sdk-call' }] });
   const old = smart('smart-old');
   const newer = smart('smart-new');
   const ordinary = { request_id: 'ordinary', source: 'ask_user_interrupt', questions: [{ question: 'Keep?' }] };

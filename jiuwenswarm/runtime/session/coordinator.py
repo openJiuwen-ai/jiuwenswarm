@@ -11,6 +11,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 
+from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.runtime.session.execution_registry import SessionExecutionRegistry
 from jiuwenswarm.runtime.session.model import (
     AnswerInFlightError,
@@ -131,13 +132,16 @@ class RuntimeSessionCoordinator:
         timeout_error: str = "execution deadline exceeded",
         team: TeamExecutionDetails | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
+        permission_delivery: AgentRequest | None = None,
     ) -> T:
         """Run owned work, retaining a Team question when its delivery is rejected."""
         record = self._require_open_session(session_id)
         team_target = None
         if work_kind is SessionWorkKind.TEAM_CONTROL and team is not None and team.control_id:
             team_target = self._control_target(record, (team.control_id,))
-        handle = self._new_execution(record, request_id, work_kind, team=team)
+        handle = self._new_execution(record, request_id, work_kind, team=team,
+                                     channel_id=permission_delivery.channel_id if permission_delivery else "default")
+        handle.permission_delivery = permission_delivery
         handle.retain_owner_task = wait_for_terminal
         value = await self._run_unary(
             record,
@@ -459,20 +463,24 @@ class RuntimeSessionCoordinator:
 
     def retire_team_permission_control(
         self, session_id: str, generation: int, execution_id: str, control_id: str,
-    ) -> bool:
-        """Remove one validated Team control using the existing execution owner."""
+    ) -> tuple[str, AgentRequest | None] | None:
+        """Remove one validated Team control and return its original delivery identity."""
         record = self._sessions.get(session_id)
-        if record is None or record.generation != generation:
-            return False
+        if (record is None or record.generation != generation
+                or record.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}):
+            return None
         owner = self._control_parent(record, control_id)
         if owner is None or owner.team is None:
-            return False
+            return None
         if not self._in_execution_lineage(owner, execution_id) or self._is_control_claimed(record, control_id):
-            return False
+            return None
         self._answered(owner, frozenset({control_id}), was_waiting=False)
         self._refresh_control_gate(record)
         self._refresh_session_state(record)
-        return True
+        delivery = owner.permission_delivery
+        if delivery and delivery.channel_id != owner.channel_id:
+            delivery = None
+        return owner.execution_id, delivery
 
     def _in_execution_lineage(self, owner: SessionExecutionHandle, execution_id: str) -> bool:
         ancestor = owner
@@ -761,6 +769,7 @@ class RuntimeSessionCoordinator:
         interaction_ids: Callable[[T], frozenset[str]] | None = None,
         control_outcome: Callable[[T], bool | None] | None = None,
         channel_id: str = "default",
+        permission_delivery: AgentRequest | None = None,
     ) -> AsyncIterator[T]:
         """Run a Team stream with explicit Team execution ownership.
 
@@ -775,6 +784,7 @@ class RuntimeSessionCoordinator:
         def contextual_operation(
             handle: SessionExecutionHandle,
         ) -> AsyncIterator[T] | Awaitable[AsyncIterator[T]]:
+            handle.permission_delivery = permission_delivery
             context = TeamExecutionContext(
                 session=SessionLifecycleContext(
                     session_id=handle.session_id,
