@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 import uuid
 
 import httpx
@@ -236,6 +237,36 @@ class AsyncSandboxTrackingClient:
         if "/" in suffix:
             return None
         return suffix or None
+
+
+async def _wait_until_server_ready(endpoint: str, timeout_s: float = 150.0) -> None:
+    """Block until the perf server accepts /health.
+
+    The router creates the Unix socket only after its process is up, and
+    /health stays 503 until the workers listen. Connecting before either
+    point raises ``No such file or directory``.
+    """
+    deadline = time.perf_counter() + timeout_s
+    timeout = httpx.Timeout(connect=2.0, read=5.0, write=5.0, pool=5.0)
+    limits = httpx.Limits(max_connections=1, max_keepalive_connections=1)
+    last_error = "not tried"
+    while True:
+        try:
+            async with httpx.AsyncClient(**_perf_client_kwargs(endpoint, timeout, limits)) as client:
+                response = await client.get("/health")
+            if response.status_code == 200:
+                return
+            last_error = f"HTTP {response.status_code}: {response.text}"
+        except httpx.HTTPError as exc:
+            last_error = str(exc)
+        if time.perf_counter() >= deadline:
+            pytest.fail(f"jiuwenbox at {endpoint} did not become ready ({last_error})")
+        await asyncio.sleep(0.2)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _perf_server_ready(server_endpoint):
+    await _wait_until_server_ready(server_endpoint)
 
 
 @pytest_asyncio.fixture

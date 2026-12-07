@@ -8,7 +8,9 @@ the number of parked sandboxes. ``0`` turns the pool off. The default is 8.
 The server accepts requests while those sandboxes are still being parked.
 ``JIUWENBOX_WARM_POOL_WORKERS`` is
 how many threads park sandboxes at once. The default is 4. Checkout talks to
-that same number of mount helpers.
+that same number of mount helpers. After a checkout the pool waits
+``JIUWENBOX_WARM_POOL_REFILL_DELAY_MS`` (default 300) before parking a
+replacement, unless fewer than a quarter of the slots are left.
 """
 
 from __future__ import annotations
@@ -34,8 +36,12 @@ logger = logging.getLogger(__name__)
 
 ENV_WARM_POOL = "JIUWENBOX_WARM_POOL"
 ENV_WARM_POOL_WORKERS = "JIUWENBOX_WARM_POOL_WORKERS"
+ENV_WARM_POOL_REFILL_DELAY_MS = "JIUWENBOX_WARM_POOL_REFILL_DELAY_MS"
 DEFAULT_WARM_POOL_SIZE = 8
 DEFAULT_WARM_POOL_WORKERS = 4
+DEFAULT_WARM_POOL_REFILL_DELAY_MS = 300
+# How often a full pool looks again. Short, so the delay above is not rounded up.
+_REFILL_POLL_SECONDS = 0.05
 
 
 def warm_pool_size() -> int:
@@ -48,6 +54,32 @@ def warm_pool_size() -> int:
     except ValueError:
         logger.warning("Ignoring invalid %s=%r", ENV_WARM_POOL, raw)
         return 0
+
+
+def warm_pool_refill_delay_s() -> float:
+    """How long to wait after a checkout before parking a replacement.
+
+    Unset means 0.3s. ``0`` refills immediately. A bad value falls back to 0.3s.
+    """
+    raw = os.environ.get(ENV_WARM_POOL_REFILL_DELAY_MS)
+    if raw is None or not raw.strip():
+        return DEFAULT_WARM_POOL_REFILL_DELAY_MS / 1000.0
+    try:
+        return max(0.0, int(raw.strip()) / 1000.0)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", ENV_WARM_POOL_REFILL_DELAY_MS, raw)
+        return DEFAULT_WARM_POOL_REFILL_DELAY_MS / 1000.0
+
+
+def warm_pool_low_watermark(size: int) -> int:
+    """Refill immediately once fewer than this many slots are parked.
+
+    A quarter of the pool, rounded up. Below that the next burst would miss
+    and fall through to a cold create.
+    """
+    if size <= 0:
+        return 0
+    return (size + 3) // 4
 
 
 def warm_pool_workers() -> int:
@@ -316,6 +348,8 @@ class WarmPool:
         self._state_lock = threading.Lock()
         self._stop = threading.Event()
         self._inflight = 0
+        self._last_checkout = 0.0
+        self._refill_delay = warm_pool_refill_delay_s()
         self._ready_logged = False
         self._helper = _MountPool(warm_pool_workers())
         self._template_mounts: list[dict] | None = None
@@ -451,9 +485,11 @@ class WarmPool:
             if not warm_pool_compatible(self._template, policy):
                 return False, None
             try:
-                return True, self._slots.get_nowait()
+                slot_id = self._slots.get_nowait()
             except queue.Empty:
                 return True, None
+            self._last_checkout = time.monotonic()
+            return True, slot_id
 
     def _drain_slots(self) -> list[str]:
         with self._state_lock:
@@ -472,10 +508,25 @@ class WarmPool:
         with self._state_lock:
             if self._stop.is_set():
                 return None
-            if self._slots.qsize() + self._inflight >= self._size:
+            queued = self._slots.qsize()
+            if queued + self._inflight >= self._size:
+                return None
+            if self._refill_paused(queued):
                 return None
             self._inflight += 1
             return self._template, self._epoch
+
+    def _refill_paused(self, queued: int) -> bool:
+        """True when a recent checkout should wait and the queue is still healthy.
+
+        Caller holds ``_state_lock``. No checkout yet (``_last_checkout`` is 0)
+        means the pool is still filling at startup and must not wait.
+        """
+        if self._refill_delay <= 0 or self._last_checkout <= 0:
+            return False
+        if queued < warm_pool_low_watermark(self._size):
+            return False
+        return (time.monotonic() - self._last_checkout) < self._refill_delay
 
     def _release_inflight(self) -> None:
         with self._state_lock:
@@ -522,7 +573,7 @@ class WarmPool:
                         self._finish_and_queue(*parked)
                         parked = None
                         continue
-                    self._stop.wait(0.5)
+                    self._stop.wait(_REFILL_POLL_SECONDS)
                     continue
                 template, epoch = launch
                 try:

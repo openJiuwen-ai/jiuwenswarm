@@ -11,12 +11,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import time
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from jiuwenbox import perf_trace
 from jiuwenbox.models.sandbox import worker_for_sandbox_id
 
 logger = logging.getLogger(__name__)
@@ -34,6 +37,17 @@ _HOP_HEADERS = {
     "host",
 }
 _COLLECTION = "/api/v1/sandboxes"
+# Workers finish their own startup (warm pool included) before they listen.
+# The public socket must not accept creates until every worker answers /health.
+_WORKER_READY_TIMEOUT_S = 120.0
+_WORKER_READY_INTERVAL_S = 0.05
+ENV_ROUTER_PROCS = "JIUWENBOX_ROUTER_PROCS"
+ENV_ROUTER_INDEX = "JIUWENBOX_ROUTER_INDEX"
+ENV_WORKER_BASE_PORT = "JIUWENBOX_WORKER_BASE_PORT"
+DEFAULT_ROUTER_PROCS = 4
+DEFAULT_WORKER_BASE_PORT = 8330
+# Present only when the caller chose a sandbox id. Other create bodies skip JSON.
+_SANDBOX_ID_MARK = b'"sandbox_id"'
 
 
 def split_count(total: int, workers: int, index: int) -> int:
@@ -42,6 +56,42 @@ def split_count(total: int, workers: int, index: int) -> int:
         return total
     base, extra = divmod(max(0, total), workers)
     return base + (1 if index < extra else 0)
+
+
+def router_proc_count() -> int:
+    """How many processes share the public listen socket. Unset means 4."""
+    raw = os.environ.get(ENV_ROUTER_PROCS, "").strip()
+    if not raw:
+        return DEFAULT_ROUTER_PROCS
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", ENV_ROUTER_PROCS, raw)
+        return DEFAULT_ROUTER_PROCS
+    return max(1, value)
+
+
+def router_index() -> int:
+    """This router process's place in the group. Unset means 0."""
+    raw = os.environ.get(ENV_ROUTER_INDEX, "").strip()
+    if not raw:
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", ENV_ROUTER_INDEX, raw)
+        return 0
+
+
+def round_robin_origin(worker_count: int) -> int:
+    """First worker this process should hand a create to.
+
+    Processes step through the same workers. Starting them apart keeps the
+    first wave from all landing on worker 0.
+    """
+    if worker_count <= 0:
+        return 0
+    return (router_index() * worker_count) // router_proc_count()
 
 
 def forward_connection_limit() -> int:
@@ -61,9 +111,24 @@ def _open_worker_client() -> httpx.AsyncClient:
 
 @asynccontextmanager
 async def _router_lifespan(application: FastAPI):
+    # Bind the public socket before workers are up. Waiting here deletes the
+    # socket (stale unlink) and only recreates it after the wait, so clients
+    # see "No such file or directory" for the whole startup.
+    perf_trace.configure_from_env()
+    # Prewarm and forwarding would otherwise log one httpx line per upstream call.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    application.state.worker_ready = [asyncio.Event() for _ in application.state.worker_bases]
+    application.state.workers_deadline = time.perf_counter() + _WORKER_READY_TIMEOUT_S
+    watcher = asyncio.create_task(_wait_for_workers(application))
     try:
         yield
     finally:
+        watcher.cancel()
+        try:
+            await watcher
+        except asyncio.CancelledError:
+            pass
         for client in application.state.worker_clients:
             await client.aclose()
 
@@ -79,7 +144,7 @@ def create_router_app(bases: list[str], client: httpx.AsyncClient | None = None)
     app.state.worker_bases = list(bases)
     app.state.client = client
     app.state.worker_clients = [] if client is not None else [_open_worker_client() for _ in bases]
-    app.state.round_robin = 0
+    app.state.round_robin = round_robin_origin(len(bases))
 
     @app.get("/health")
     async def health(request: Request) -> Response:
@@ -87,9 +152,10 @@ def create_router_app(bases: list[str], client: httpx.AsyncClient | None = None)
 
     @app.api_route(_COLLECTION, methods=["GET", "HEAD", "POST"])
     async def collection(request: Request) -> Response:
-        body = await request.body()
         if request.method == "POST":
-            index = _create_target(app, body)
+            with perf_trace.span("router.recv", "-"):
+                body = await request.body()
+                index = _create_target(app, body)
             return await _proxy(request, index, body)
         return await _list_sandboxes(request)
 
@@ -117,10 +183,11 @@ def _owner(app: FastAPI, sandbox_id: str) -> int:
 
 
 def _create_target(app: FastAPI, body: bytes) -> int:
-    sandbox_id = _custom_sandbox_id(body)
     count = len(app.state.worker_bases)
-    if sandbox_id:
-        return worker_for_sandbox_id(sandbox_id, count)
+    if _SANDBOX_ID_MARK in body:
+        sandbox_id = _custom_sandbox_id(body)
+        if sandbox_id:
+            return worker_for_sandbox_id(sandbox_id, count)
     index = app.state.round_robin % count
     app.state.round_robin = index + 1
     return index
@@ -141,19 +208,107 @@ def _custom_sandbox_id(body: bytes) -> str | None:
     return raw.strip()
 
 
-def _client(request: Request, index: int) -> httpx.AsyncClient:
-    shared = request.app.state.client
+def _pool_client(app: FastAPI, index: int) -> httpx.AsyncClient:
+    shared = app.state.client
     if shared is not None:
         return shared
-    return request.app.state.worker_clients[index]
+    return app.state.worker_clients[index]
+
+
+def _client(request: Request, index: int) -> httpx.AsyncClient:
+    return _pool_client(request.app, index)
+
+
+def _mark_worker_ready(app: FastAPI, index: int) -> None:
+    events = getattr(app.state, "worker_ready", None)
+    if events is not None:
+        events[index].set()
+
+
+async def _ensure_worker(app: FastAPI, index: int) -> None:
+    """Wait until this worker has answered /health, but not past the startup deadline."""
+    events = getattr(app.state, "worker_ready", None)
+    if not events or events[index].is_set():
+        return
+    remaining = getattr(app.state, "workers_deadline", 0.0) - time.perf_counter()
+    if remaining <= 0:
+        return
+    try:
+        await asyncio.wait_for(events[index].wait(), remaining)
+    except TimeoutError:
+        return
+
+
+async def _worker_ready(app: FastAPI, index: int) -> bool:
+    base = app.state.worker_bases[index].rstrip("/")
+    try:
+        response = await _pool_client(app, index).get(f"{base}/health")
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 200
+
+
+async def _wait_for_workers(app: FastAPI) -> None:
+    """Poll until every worker accepts connections. Requests stop waiting on their own deadline."""
+    count = len(app.state.worker_bases)
+    if count == 0:
+        return
+    pending = set(range(count))
+    started = time.perf_counter()
+    deadline = started + _WORKER_READY_TIMEOUT_S
+    next_log = started + 5.0
+    logger.info("[router] waiting for %d workers to accept requests", count)
+    while pending:
+        indexes = tuple(pending)
+        ready = await asyncio.gather(*(_worker_ready(app, index) for index in indexes))
+        ready_now = [index for index, ok in zip(indexes, ready) if ok]
+        for index in ready_now:
+            pending.discard(index)
+        if app.state.client is None and ready_now:
+            await asyncio.gather(*(_prewarm_worker(app, index) for index in ready_now))
+        for index in ready_now:
+            _mark_worker_ready(app, index)
+            logger.info("[router] worker %s is accepting requests", index)
+        if not pending:
+            return
+        now = time.perf_counter()
+        if now >= deadline:
+            still = ", ".join(str(index) for index in sorted(pending))
+            logger.error(
+                "[router] workers still not accepting requests after %.0fs: %s",
+                _WORKER_READY_TIMEOUT_S,
+                still,
+            )
+            # Keep polling. Requests stop blocking at workers_deadline, and a
+            # worker that comes up later is still marked ready.
+            deadline = now + _WORKER_READY_TIMEOUT_S
+        if now >= next_log:
+            still = ", ".join(str(index) for index in sorted(pending))
+            logger.info("[router] still waiting for workers %s", still)
+            next_log = now + 5.0
+        await asyncio.sleep(_WORKER_READY_INTERVAL_S)
+
+
+def _without_hop(headers) -> dict[str, str]:
+    """Copy headers, dropping hop-by-hop names.
+
+    Starlette and httpx already yield lowercase names. ``islower`` avoids
+    allocating a second string on that path.
+    """
+    kept: dict[str, str] = {}
+    for key, value in headers.items():
+        folded = key if key.islower() else key.lower()
+        if folded not in _HOP_HEADERS:
+            kept[key] = value
+    return kept
 
 
 def _forward_headers(request: Request) -> dict[str, str]:
-    return {key: value for key, value in request.headers.items() if key.lower() not in _HOP_HEADERS}
+    return _without_hop(request.headers)
 
 
 def _response_headers(response: httpx.Response) -> dict[str, str]:
-    return {key: value for key, value in response.headers.items() if key.lower() not in _HOP_HEADERS}
+    return _without_hop(response.headers)
 
 
 def _target_url(request: Request, index: int) -> str:
@@ -172,14 +327,16 @@ def _unavailable(index: int) -> JSONResponse:
 
 
 async def _proxy(request: Request, index: int, body: bytes) -> Response:
+    await _ensure_worker(request.app, index)
     client = _client(request, index)
     try:
-        upstream = await client.request(
-            request.method,
-            _target_url(request, index),
-            content=body,
-            headers=_forward_headers(request),
-        )
+        with perf_trace.span("router.forward", "-"):
+            upstream = await client.request(
+                request.method,
+                _target_url(request, index),
+                content=body,
+                headers=_forward_headers(request),
+            )
     except httpx.HTTPError:
         logger.warning("Worker %s failed for %s %s", index, request.method, request.url.path, exc_info=True)
         return _unavailable(index)
@@ -260,6 +417,40 @@ async def _health(request: Request) -> Response:
     )
 
 
-def worker_bases(count: int, base_port: int = 8330) -> list[str]:
+def worker_bases(count: int, base_port: int = DEFAULT_WORKER_BASE_PORT) -> list[str]:
     """Local HTTP addresses for ``count`` workers starting at ``base_port``."""
     return [f"http://127.0.0.1:{base_port + index}" for index in range(count)]
+
+
+def _worker_base_port() -> int:
+    raw = os.environ.get(ENV_WORKER_BASE_PORT, "").strip()
+    if not raw:
+        return DEFAULT_WORKER_BASE_PORT
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r", ENV_WORKER_BASE_PORT, raw)
+        return DEFAULT_WORKER_BASE_PORT
+
+
+def router_app() -> FastAPI:
+    """Build one router process. Pools and the create cursor stay private to it."""
+    from jiuwenbox.models.sandbox import configured_worker_count
+
+    return create_router_app(worker_bases(configured_worker_count(), _worker_base_port()))
+
+
+async def _prewarm_worker(app: FastAPI, index: int) -> None:
+    """Open the keepalive pool so the first create wave does not dial."""
+    slots = forward_connection_limit()
+    base = app.state.worker_bases[index].rstrip("/")
+    client = _pool_client(app, index)
+
+    async def one() -> None:
+        try:
+            await client.get(f"{base}/health")
+        except httpx.HTTPError:
+            return
+
+    await asyncio.gather(*(one() for _ in range(slots)))
+    logger.info("[router] worker %s keepalive pool warmed (%d)", index, slots)

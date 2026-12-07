@@ -12,6 +12,7 @@ import selectors
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from jiuwenbox.models.policy import SecurityPolicy
@@ -231,6 +232,35 @@ def test_warm_pool_matches_helpers_to_workers(monkeypatch):
     pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 2)
     assert len(pool._threads) == 3
     assert len(pool._helper._helpers) == 3
+
+
+def test_refill_waits_after_a_checkout_while_slots_remain() -> None:
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 8)
+    for index in range(4):
+        pool.stage_slot(f"s{index}")
+    pool._last_checkout = time.monotonic()
+    assert pool._reserve_launch() is None
+    pool._last_checkout = time.monotonic() - 10
+    assert pool._reserve_launch() is not None
+    pool._release_inflight()
+
+
+def test_refill_runs_immediately_below_the_watermark() -> None:
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 8)
+    pool.stage_slot("only")
+    pool._last_checkout = time.monotonic()
+    assert pool._reserve_launch() is not None
+    pool._release_inflight()
+
+
+def test_refill_delay_zero_does_not_pause(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENBOX_WARM_POOL_REFILL_DELAY_MS", "0")
+    pool = WarmPool(_PoolRuntime(), SecurityPolicy(), 8)
+    for index in range(4):
+        pool.stage_slot(f"s{index}")
+    pool._last_checkout = time.monotonic()
+    assert pool._reserve_launch() is not None
+    pool._release_inflight()
 
 
 def test_warm_pool_workers_default_to_four(monkeypatch):

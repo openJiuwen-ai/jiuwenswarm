@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -16,7 +17,15 @@ from jiuwenbox.models.sandbox import (
     worker_for_sandbox_id,
 )
 from jiuwenbox.server.launcher import build_worker_env
-from jiuwenbox.server.worker_router import create_router_app, forward_connection_limit, split_count
+from jiuwenbox import perf_trace
+from jiuwenbox.server.worker_router import (
+    _wait_for_workers,
+    create_router_app,
+    forward_connection_limit,
+    round_robin_origin,
+    router_proc_count,
+    split_count,
+)
 from tests.performance.conftest import _perf_client_kwargs, dedicated_perf_limits
 
 
@@ -90,8 +99,24 @@ class _Upstream:
         return httpx.Response(200, json={"port": request.url.port, "path": path})
 
 
+def test_router_proc_count_defaults_and_rejects_junk(monkeypatch) -> None:
+    monkeypatch.delenv("JIUWENBOX_ROUTER_PROCS", raising=False)
+    monkeypatch.delenv("JIUWENBOX_ROUTER_INDEX", raising=False)
+    assert router_proc_count() == 4
+    assert round_robin_origin(16) == 0
+    monkeypatch.setenv("JIUWENBOX_ROUTER_PROCS", "0")
+    assert router_proc_count() == 1
+    monkeypatch.setenv("JIUWENBOX_ROUTER_PROCS", "nope")
+    assert router_proc_count() == 4
+    monkeypatch.setenv("JIUWENBOX_ROUTER_PROCS", "4")
+    monkeypatch.setenv("JIUWENBOX_ROUTER_INDEX", "3")
+    assert round_robin_origin(16) == 12
+
+
 @pytest.mark.asyncio
-async def test_router_round_robin_hash_list_and_health() -> None:
+async def test_router_round_robin_hash_list_and_health(monkeypatch) -> None:
+    monkeypatch.delenv("JIUWENBOX_ROUTER_INDEX", raising=False)
+    monkeypatch.delenv("JIUWENBOX_ROUTER_PROCS", raising=False)
     upstream = _Upstream()
     transport = httpx.MockTransport(upstream.handler)
     client = httpx.AsyncClient(transport=transport)
@@ -128,6 +153,112 @@ async def test_router_reports_a_down_worker() -> None:
     body = json.loads(response.content)
     assert response.status_code == 503
     assert body["error"] == "worker_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_router_cursor_starts_at_the_staggered_worker(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENBOX_ROUTER_PROCS", "2")
+    monkeypatch.setenv("JIUWENBOX_ROUTER_INDEX", "1")
+    upstream = _Upstream()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream.handler))
+    app = create_router_app(["http://127.0.0.1:8330", "http://127.0.0.1:8331"], client)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://router") as router:
+        response = await router.post("/api/v1/sandboxes", json={})
+    assert response.status_code == 201
+    assert response.json()["port"] == 8331
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_router_records_recv_and_forward(tmp_path) -> None:
+    upstream = _Upstream()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(upstream.handler))
+    app = create_router_app(["http://127.0.0.1:8330"], client)
+    log_path = tmp_path / "perf.log"
+    perf_trace.configure(str(log_path))
+    try:
+        async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://router") as router:
+            response = await router.post("/api/v1/sandboxes", json={})
+        assert response.status_code == 201
+    finally:
+        perf_trace.configure(None)
+        await client.aclose()
+    body = [
+        line for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    ]
+    steps = [line.split("\t")[4] for line in body]
+    assert steps == ["router.recv", "router.forward"]
+    for line in body:
+        start_ms, elapsed_ms, abs_ms, sandbox_id, _step = line.split("\t")
+        assert float(elapsed_ms) >= 0
+        assert float(abs_ms) >= float(start_ms)
+        assert sandbox_id == "-"
+
+
+@pytest.mark.asyncio
+async def test_router_prewarms_the_worker_pool(monkeypatch) -> None:
+    monkeypatch.setenv("JIUWENBOX_CREATE_CONCURRENCY", "2")
+    hits = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits["n"] += 1
+        return httpx.Response(200, json={"status": "ok"})
+
+    app = create_router_app(["http://127.0.0.1:8330"])
+    mock = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    real = app.state.worker_clients[0]
+    app.state.worker_clients[0] = mock
+    try:
+        await _wait_for_workers(app)
+    finally:
+        await mock.aclose()
+        await real.aclose()
+    # One readiness probe, then one keepalive request per create slot.
+    assert hits["n"] == 3
+
+
+@pytest.mark.asyncio
+async def test_router_waits_until_the_worker_accepts() -> None:
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if request.url.path != "/health" or attempts["n"] < 3:
+            raise httpx.ConnectError("down", request=request)
+        return httpx.Response(200, json={"status": "ok"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app = create_router_app(["http://127.0.0.1:8330"], client)
+    await _wait_for_workers(app)
+    assert attempts["n"] == 3
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_proxy_holds_the_create_until_the_worker_is_ready() -> None:
+    called = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.set()
+        return httpx.Response(201, json={"id": "created", "port": request.url.port})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app = create_router_app(["http://127.0.0.1:8330"], client)
+    app.state.worker_ready = [asyncio.Event()]
+    app.state.workers_deadline = time.perf_counter() + 2.0
+
+    async def release() -> None:
+        await asyncio.sleep(0.05)
+        assert not called.is_set()
+        app.state.worker_ready[0].set()
+
+    asyncio.create_task(release())
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://router") as router:
+        response = await router.post("/api/v1/sandboxes", json={})
+    assert response.status_code == 201
+    assert called.is_set()
+    await client.aclose()
 
 
 @pytest.mark.asyncio
