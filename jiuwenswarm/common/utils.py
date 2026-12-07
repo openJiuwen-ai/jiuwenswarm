@@ -1046,20 +1046,31 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
 
 
 def _read_external_cli_state_sidecar(workspace_dir: Path) -> Optional[dict[str, Any]]:
-    """读取状态旁路文件；缺失/解析失败/无启用 agent 时返回 None。"""
+    """读取状态旁路文件；缺失/解析失败/确认空态时返回 None。
+
+    agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图
+    （#6753）——此时返回不含 agents 的恢复态，覆盖式重部署只回写该节点；
+    只有 agents 与 disabled_modes 双双为空才是确认空态。
+    """
     try:
         sidecar = external_cli_state_sidecar_path(workspace_dir)
         if not sidecar.exists():
             return None
         payload = json.loads(sidecar.read_text(encoding="utf-8"))
         agents = payload.get("agents") if isinstance(payload, dict) else None
+        disabled_modes = payload.get("disabled_modes") if isinstance(payload, dict) else None
+        disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
         if not isinstance(agents, list) or not agents:
-            return None
+            if not disabled_state:
+                return None
+            return {"agents": [], "histories": {}, "transport": payload.get("transport"),
+                    "disabled_modes": disabled_state}
         histories = payload.get("histories")
         return {
             "agents": agents,
             "histories": histories if isinstance(histories, dict) else {},
             "transport": payload.get("transport"),
+            "disabled_modes": disabled_state,
         }
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"读取三方 agent 状态旁路文件失败: {exc}")
@@ -1376,6 +1387,10 @@ def _filter_restorable_external_cli_state(state: dict[str, Any]) -> Optional[dic
             ],
         )
     if not kept:
+        # 全部条目被丢弃时落回模板默认；全禁的 disabled_modes 仍要透传——
+        # 内置模式意图不随条目校验丢失（#6753 检视）。
+        if isinstance(state, dict) and state.get("disabled_modes"):
+            return {**state, "agents": []}
         return None
     return {**state, "agents": kept}
 
