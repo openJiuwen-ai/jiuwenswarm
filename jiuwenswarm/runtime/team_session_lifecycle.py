@@ -4,20 +4,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any, Protocol
 
 from jiuwenswarm.common.host_services import send_runtime_push
+from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.runtime.session.model import (
     ExecutionLifecycleContext,
     SessionLifecycleContext,
     RuntimeSessionSnapshot,
+    RuntimeSessionState,
 )
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata_async
 
 logger = logging.getLogger(__name__)
+
+_RETIREMENT_RETRY_DELAYS = (0, 0.25, 1.0)
 
 
 class _TeamLifecycleManager(Protocol):
@@ -255,21 +260,36 @@ class TeamSessionLifecycleAdapter:
             logger.warning("Team pause completion push not delivered: session_id=%s", session_id)
 
     async def publish_member_permission_retired(
-        self, session_id: str, *, generation: int, channel_id: str, control_id: str,
+        self, session_id: str, *, generation: int, delivery: AgentRequest, control_id: str,
     ) -> None:
-        """Close only a retired Smart card through the surviving host transport."""
-        snapshot = self._coordinator.snapshot_session(session_id)
-        if not session_id or not channel_id.strip() or not control_id.strip():
+        """Retry the exact retirement through the original caller's Host route."""
+        if delivery.session_id != session_id or not delivery.channel_id.strip():
             return
-        if len(control_id) > 512 or snapshot is None or snapshot.generation != generation:
+        if not control_id.strip() or len(control_id) > 512:
             return
-        await self._push_pause_event(session_id, {
+        event = {
             "event_type": "team.permission.retired",
             "session_id": session_id,
             "source": "permission_interrupt",
             "team_smart_permission_retired": True,
             "question_request_ids": [control_id],
-        }, channel_id=channel_id)
+        }
+        for delay in _RETIREMENT_RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            snapshot = self._coordinator.snapshot_session(session_id)
+            if (snapshot is None or snapshot.generation != generation
+                    or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}):
+                return
+            try:
+                async with asyncio.timeout(2):
+                    if await send_runtime_push({
+                        "request_id": "", "session_id": session_id, "channel_id": delivery.channel_id,
+                        "agent_ref": delivery.agent_ref, "metadata": delivery.metadata, "payload": event,
+                    }):
+                        return
+            except Exception:
+                logger.debug("Team permission retirement notification failed", exc_info=True)
+        logger.warning("Team permission retirement notification did not reach the host transport")
 
     async def _publish_paused_members(self, session_id: str, *, channel_id: str | None) -> None:
         """Record paused member states for replay and push them to live clients.
