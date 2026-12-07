@@ -282,8 +282,28 @@ def _affinity_enabled(raw: dict[str, Any]) -> bool:
 
 
 def _flatten_symphony(raw: dict[str, Any]) -> dict[str, str]:
-    from jiuwenswarm.common.config_panel.config_set_handlers import flatten_symphony_for_config_panel
-    return flatten_symphony_for_config_panel(raw)
+    """Project Front-safe Symphony switches without loading Runtime config code."""
+    symphony = raw.get("symphony") if isinstance(raw.get("symphony"), dict) else {}
+    orchestration = symphony.get("orchestration") if isinstance(symphony.get("orchestration"), dict) else {}
+    experience = orchestration.get("experience") if isinstance(orchestration.get("experience"), dict) else {}
+    retrieval = symphony.get("retrieval") if isinstance(symphony.get("retrieval"), dict) else {}
+    output = retrieval.get("output") if isinstance(retrieval.get("output"), dict) else {}
+
+    def value_or_default(source: dict[str, Any], key: str, default: Any) -> Any:
+        value = source.get(key)
+        return default if value is None else value
+
+    return {
+        "symphony_enabled": _bool_text(orchestration.get("enabled"), False),
+        "symphony_evolution_enabled": _bool_text(experience.get("enabled"), False),
+        "skill_retrieval_enabled": _bool_text(retrieval.get("enabled"), False),
+        "skill_retrieval_max_results": str(value_or_default(output, "max_results", 10)),
+        "skill_retrieval_max_output_chars": str(value_or_default(output, "max_chars", 12000)),
+        "skill_retrieval_max_list_entries": str(value_or_default(output, "max_list_entries", 40)),
+        "skill_retrieval_incremental_notice_max_chars": str(
+            value_or_default(output, "incremental_notice_max_chars", 4000)
+        ),
+    }
 
 
 def _flatten_recommendation(raw: dict[str, Any]) -> dict[str, str]:
@@ -635,7 +655,7 @@ def get_panel() -> dict[str, Any]:
         # is the payload the browser actually receives, so they have to be here too.
         # Keep these fields in the packaged panel payload: the Web UI uses them
         # to decide whether PTC belongs in the user-visible mode selector.
-        from jiuwenswarm.agents.harness.ptc.config import (
+        from jiuwenswarm.common.ptc_config import (
             PTC_REQUIRES_FULL_ACCESS_ENFORCED,
             is_ptc_enabled,
         )
@@ -687,7 +707,7 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
         payload.setdefault("permissions_profile", "full_access")
-        from jiuwenswarm.agents.harness.ptc.config import (
+        from jiuwenswarm.common.ptc_config import (
             PTC_REQUIRES_FULL_ACCESS_ENFORCED,
             is_ptc_enabled,
         )

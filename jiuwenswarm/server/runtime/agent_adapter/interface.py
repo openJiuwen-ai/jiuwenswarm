@@ -2087,7 +2087,10 @@ class JiuWenSwarm:
             if agent_definition is not None or mode == "minimal"
             else None
         )
-        adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
+        if mode == "ptc":
+            adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
+        else:
+            adapter = self._ensure_adapter(mode=mode)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)

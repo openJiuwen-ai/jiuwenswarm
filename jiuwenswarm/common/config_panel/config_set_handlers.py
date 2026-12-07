@@ -2134,7 +2134,7 @@ async def config_get_handler(
         resolved = get_config()
         models_cfg = resolved.get("models") or {}
         payload["enable_free_models"] = "true" if models_cfg.get("enable_free_models", False) else "false"
-        from jiuwenswarm.agents.harness.ptc.config import (
+        from jiuwenswarm.common.ptc_config import (
             PTC_REQUIRES_FULL_ACCESS_ENFORCED,
             is_ptc_enabled,
         )

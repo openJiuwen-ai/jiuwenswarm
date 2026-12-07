@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -14,10 +13,13 @@ try:
 except (ImportError, AttributeError):
     _gateway_is_ptc_mode = None
 
-from jiuwenswarm.common.permission_mode import permission_profile
-
-PTC_ENABLED_ENV_VAR = "JIUWENSWARM_PTC_ENABLED"
-PTC_DEFAULT_ENABLED = False
+from jiuwenswarm.common.ptc_config import (
+    PTC_DEFAULT_ENABLED,
+    PTC_ENABLED_ENV_VAR,
+    PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+    is_ptc_enabled,
+    is_ptc_permission_satisfied,
+)
 
 PTC_MODE_DISABLED = "PTC_MODE_DISABLED"
 PTC_GATEWAY_UNAVAILABLE = "PTC_GATEWAY_UNAVAILABLE"
@@ -36,10 +38,6 @@ _PTC_MODE_ALIASES = frozenset(
         "ptc.code.plan",
     }
 )
-
-# P0 hard gate (Plan A): PTC requires full_access until P2 lands
-# PermissionFutureHolder in-place approval.
-PTC_REQUIRES_FULL_ACCESS_ENFORCED = True
 
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on", "enabled"})
 _FALSE_STRINGS = frozenset({"0", "false", "no", "off", "disabled"})
@@ -113,33 +111,6 @@ def is_ptc_mode(mode: Any) -> bool:
         return bool(_gateway_is_ptc_mode(mode))
     value = getattr(mode, "value", mode)
     return str(value or "").strip().lower() in _PTC_MODE_ALIASES
-
-
-def is_ptc_enabled(config: Mapping[str, Any] | None = None) -> bool:
-    """Return whether PTC mode is enabled.
-
-    Priority: ``JIUWENSWARM_PTC_ENABLED`` env var > ``config["ptc"]["enabled"]`` > False.
-    """
-    env_raw = os.getenv(PTC_ENABLED_ENV_VAR)
-    if env_raw is not None and env_raw.strip():
-        return _parse_bool(env_raw, default=PTC_DEFAULT_ENABLED)
-    root = _resolve_root_config(config)
-    ptc_section = root.get("ptc")
-    if isinstance(ptc_section, Mapping):
-        return _parse_bool(ptc_section.get("enabled"), default=PTC_DEFAULT_ENABLED)
-    return PTC_DEFAULT_ENABLED
-
-
-def is_ptc_permission_satisfied(config: Mapping[str, Any] | None = None) -> bool:
-    """Return whether the current permission profile satisfies PTC requirements.
-
-    In P0 (Plan A), PTC requires ``full_access`` (``permissions.enabled != True``).
-    """
-    if not PTC_REQUIRES_FULL_ACCESS_ENFORCED:
-        return True
-    root = _resolve_root_config(config)
-    permissions_cfg = root.get("permissions")
-    return permission_profile(permissions_cfg) == "full_access"
 
 
 def load_ptc_config(config: Mapping[str, Any] | None = None) -> PTCConfig:
