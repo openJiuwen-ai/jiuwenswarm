@@ -209,7 +209,9 @@ if [ "$DO_BUNDLE_PYTHON" = "1" ]; then
             --find-links "$WHEELS_DIR" -r "$SCRIPT_DIR/linux/requirements-python-runtime.txt" | tail -5
         # 自包含化：venv 的 bin/python3.13 是指向构建机解释器的软链，普通 cp 会顺链
         # 写回源文件（源=目标）返 1，set -e 下静默中止后续拷贝——必须 --remove-destination。
-        PY_BASE="$(command -v python3.13 || echo /usr/local/bin/python3.13)"
+        # PY_BASE 复用已解析并通过版本校验的 PY_BIN，不再单独探测 python3.13：
+        # 只有 python3(>=3.13) 的构建机上旧探测会落到不存在的路径（NT-11864-003）。
+        PY_BASE="$(command -v "$PY_BIN")"
         cp -f --remove-destination "$PY_BASE" "$PY_TARGET/bin/python3.13"
         ln -sf python3.13 "$PY_TARGET/bin/python3"
         mkdir -p "$PY_TARGET/lib"
@@ -557,7 +559,9 @@ esac
 [ -d "$INSTALL_DIR" ] && rm -rf "$INSTALL_DIR"
 # 系统 .desktop 仍在说明是升级/并存包拥有该文件，不动用户桌面副本。
 if [ ! -f /usr/share/applications/$PACKAGE_NAME.desktop ]; then
-    for home in /home/*; do
+    # getent 枚举全部真实 HOME（覆盖自定义 HOME 与 root 图形会话），缺 getent 时退回
+    # /home/*；目录不存在的条目（如未挂载的网络 HOME）由循环内 [ -d ] 跳过。
+    { command -v getent >/dev/null 2>&1 && getent passwd | cut -d: -f6; ls -d /home/* 2>/dev/null; } | sort -u | while IFS= read -r home; do
         [ -d "\$home" ] || continue
         for desktop in "\$home/Desktop" "\$home/桌面"; do
             # 末尾 || true：set -e 下最后一轮 [ -f ] 失败会让 for 整体返回非零。

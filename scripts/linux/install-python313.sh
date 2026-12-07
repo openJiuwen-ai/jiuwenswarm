@@ -4,6 +4,8 @@
 #
 # 用法：
 #   sudo bash scripts/linux/install-python313.sh
+#   # 离线重建可复用本地源码包：
+#   sudo PYTHON_SRC_TARBALL=/path/to/Python-3.13.13.tgz bash scripts/linux/install-python313.sh
 #
 # 验证：
 #   /usr/local/bin/python3.13 --version
@@ -24,10 +26,16 @@ apt-get install -y --no-install-recommends \
     libbz2-dev liblzma-dev libncurses5-dev \
     tk-dev uuid-dev
 
-# 下载源码
+# 准备源码：PYTHON_SRC_TARBALL 指向本地已缓存的 tarball 时直接复用（离线重建），
+# 否则下载。mktemp 目录每次全新，不存在“上次下载残留”，不做恒真的存在性判断。
 WORKDIR="$(mktemp -d)"
 cd "$WORKDIR"
-if [[ ! -f "$TARBALL" ]]; then
+if [ -n "${PYTHON_SRC_TARBALL:-}" ]; then
+    [ -f "$PYTHON_SRC_TARBALL" ] || {
+        echo "ERROR: PYTHON_SRC_TARBALL not found: $PYTHON_SRC_TARBALL" >&2; exit 1; }
+    echo "[2/4] Using local source tarball: $PYTHON_SRC_TARBALL" >&2
+    cp "$PYTHON_SRC_TARBALL" "$TARBALL"
+else
     echo "[2/4] Downloading Python $PY_VER source..." >&2
     curl -fLO "https://www.python.org/ftp/python/${PY_VER}/${TARBALL}"
 fi
