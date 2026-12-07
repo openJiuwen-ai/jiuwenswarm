@@ -271,6 +271,342 @@ async def test_first_stop_freezes_new_leader_batch_and_still_captures_original_p
         await asyncio.gather(producer, pause, return_exceptions=True)
 
 
+def _assert_exact_quarantine(h: SimpleNamespace) -> None:
+    record = h.state.cutover_members[h.scope.member_id]
+    assert record.scope is h.scope
+    assert record.handoff is h.scope.dispatch.handoff
+    assert record.handoff.answer.card.key == h.card.key
+    assert record.keys == (h.card.key,)
+    assert record.checkpoint_agent_id == "original-checkpoint-agent"
+    assert h.scope.queue.get(h.card.key).state == "resuming"
+    assert not h.scope.dispatch.lock.locked()
+    with pytest.raises(RootPermissionQueueError, match="quarantin"):
+        h.scope.queue.raise_if_quarantined(h.sid)
+
+
+@pytest.mark.asyncio
+async def test_binding_guard_rejects_quarantine_before_native_interruption_or_claim(monkeypatch):
+    from openjiuwen.core.runner.callback import AbortError
+
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+        _TeamPermissionBindingRail,
+    )
+
+    h = _host()
+    rail = _TeamPermissionBindingRail(h.scope)
+    bind = Mock()
+    claim = Mock(wraps=h.scope.queue.claim_answer_for_call)
+    monkeypatch.setattr(rail, "_bind", bind)
+    monkeypatch.setattr(h.scope.queue, "claim_answer_for_call", claim)
+    before = h.scope.agent.loop_session.get_state(None)
+    assert h.scope.queue.begin_cutover(root_session_id=h.sid)
+    with pytest.raises(AbortError, match="queue_quarantined"):
+        await rail.before_invoke(SimpleNamespace())
+    bind.assert_not_called()
+    claim.assert_not_called()
+    assert h.scope.agent.loop_session.get_state(None) is before
+    assert h.scope.queue.get(h.card.key).state == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+@pytest.mark.parametrize("fault", ["exception", "claim_timeout"])
+async def test_host_delivery_failure_quarantines_exact_original_record(monkeypatch, role, fault):
+    h = _host(role)
+    if fault == "exception":
+        error, message = RuntimeError, "delivery outcome unknown"
+        h.delivery.side_effect = error(message)
+    else:
+        error, message = ValueError, "team_permission_claim_unconfirmed"
+        h.delivery.return_value = (True, "") if role == "leader" else True
+
+        async def wait_without_claim(awaitable, timeout):
+            assert timeout == 30
+            return await asyncio.wait_for(awaitable, timeout=0)
+
+        monkeypatch.setattr(team_helpers, "asyncio", SimpleNamespace(**{**vars(asyncio), "wait_for": wait_without_claim}))
+    with pytest.raises(error, match=message):
+        await _resume(h)
+
+    _assert_exact_quarantine(h)
+    replacement = SimpleNamespace(member_id=h.scope.member_id)
+    assert h.state.owns_cutover_scope(h.scope)
+    assert not h.state.owns_cutover_scope(replacement)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+async def test_host_cancel_quarantines_delivery_and_shields_original_teammate_task(role):
+    h = _host(role)
+    entered, release = asyncio.Event(), asyncio.Event()
+    delivery_cancelled = []
+
+    async def deliver(*_args, **_kwargs):
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            delivery_cancelled.append(True)
+            raise
+        return (True, "") if role == "leader" else True
+
+    h.delivery.side_effect = deliver
+    outer = asyncio.create_task(_resume(h))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        outer.cancel()
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        _assert_exact_quarantine(h)
+        record = h.state.cutover_members[h.scope.member_id]
+        if role == "teammate":
+            assert record.handoff.delivery_task is not None
+            assert not record.handoff.delivery_task.done()
+            assert not delivery_cancelled
+            release.set()
+            assert await asyncio.wait_for(record.handoff.delivery_task, 2) is True
+            h.leader.backend.approve_tool.assert_awaited_once_with(
+                "member", h.card.key.tool_call_id, True, feedback="", auto_confirm=False,
+            )
+        else:
+            assert record.handoff.delivery_task is None
+            assert delivery_cancelled == [True]
+    finally:
+        release.set()
+        if not outer.done():
+            outer.cancel()
+        await asyncio.gather(outer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+async def test_definite_false_delivery_releases_reservation_for_same_card_retry(role):
+    h = _host(role)
+    h.delivery.return_value = (False, "definite refusal") if role == "leader" else False
+    with pytest.raises(ValueError, match="definite refusal|delivery_rejected"):
+        await _resume(h)
+    assert h.scope.queue.get(h.card.key).state == "pending"
+    assert h.scope.dispatch.handoff is None
+    assert not h.state.cutover_members and h.state.cutover_id is None
+    assert not h.scope.dispatch.lock.locked()
+
+    async def accept(*_args, **_kwargs):
+        claim = h.scope.queue.claim_answer_for_call(
+            root_session_id=h.sid, execution_session_id=h.sid,
+            tool_call_id=h.card.key.tool_call_id, tool_name=h.card.tool_name,
+        )
+        assert not claim.quarantined
+        h.scope.claimed.set()
+        h.scope.dispatch.close_claimed(h.card.key)
+        return (True, "") if role == "leader" else True
+
+    h.delivery.side_effect = accept
+    await _resume(h)
+    assert h.scope.queue.get(h.card.key).state == "active"
+    assert not h.state.cutover_members
+
+
+@pytest.fixture
+async def manager_cutover(monkeypatch):
+    from functools import partial
+
+    h = _host()
+    h.calls = []
+    h.entered, h.release = asyncio.Event(), asyncio.Event()
+
+    async def delivery(*_args, **_kwargs):
+        h.entered.set()
+        await h.release.wait()
+        h.calls.append("delivery-drained")
+        return True
+
+    h.leader.backend.approve_tool.side_effect = delivery
+    outer = asyncio.create_task(_resume(h))
+    try:
+        await asyncio.wait_for(h.entered.wait(), 2)
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        _assert_exact_quarantine(h)
+        h.original_cutover_id = h.state.cutover_id
+
+        async def drained_member():
+            return None
+
+        member = asyncio.create_task(drained_member())
+        await member
+        h.state.pause({"member": InProcessSpawnHandle(_task=member)})
+        producer_release = asyncio.Event()
+
+        async def producer():
+            await producer_release.wait()
+            h.state.observe_stream_exhausted()
+
+        producer_task = asyncio.create_task(producer())
+        spawn = SimpleNamespace(
+            _spawning={}, recovery_tasks=[], _approval_recovery_attempts={}, spawned_handles={},
+        )
+        h.entry = SimpleNamespace(
+            current_session_id=h.sid, state="running", agent=SimpleNamespace(spawn_manager=spawn),
+            interact_gate=SimpleNamespace(closed=True, inflight=0),
+        )
+        h.state.begin_pause_completion(h.entry, producer_task, 0)
+        h.entry.state = "paused"
+        producer_release.set()
+        await producer_task
+        h.stopped = False
+
+        async def get_entry(_team):
+            h.calls.append("pool-absent" if h.stopped else "pool-original")
+            return None if h.stopped else h.entry
+
+        monkeypatch.setattr(manager_module, "_runner_team_runtime_manager", lambda _: SimpleNamespace(
+            pool=SimpleNamespace(get=get_entry),
+        ))
+
+        async def stop(*args):
+            assert args == (h.sid, h.state.team_name, "permission-cutover")
+            assert h.manager._get_lifecycle_lock(h.sid).locked()
+            assert h.state.cutover_members[h.scope.member_id].handoff.delivery_task.done()
+            h.calls.append("hard-stop")
+            h.stopped = True
+            return True
+
+        async def commit(**kwargs):
+            assert h.stopped
+            assert kwargs["cutover_id"] == h.original_cutover_id
+            assert kwargs["batches"] == {h.scope.member_id: ("original-checkpoint-agent", (h.card.key,))}
+            kwargs["assert_owner"]()
+            assert h.scope.queue.get(h.card.key).state == "resuming"
+            h.calls.append("checkpoint-and-mail")
+
+        async def retire(*_args):
+            assert h.scope.queue.get(h.card.key) is None
+            h.calls.append("retire")
+            return True
+
+        h.backend = AsyncMock(side_effect=commit)
+        monkeypatch.setattr(team_permission_recovery, "complete_team_permission_cutover", h.backend)
+        monkeypatch.setattr(h.manager, "_stop_runner_team_runtime", stop)
+        monkeypatch.setattr(h.manager, "_stop_runner_team_agent_transport", AsyncMock(
+            side_effect=lambda *_: h.calls.append("transport"),
+        ))
+        monkeypatch.setattr(h.manager, "_cleanup_runtime_locals", AsyncMock(
+            side_effect=lambda *_args, **_kwargs: h.calls.append("locals"),
+        ))
+        h.state.runtime = SimpleNamespace(retire_member_permission_card=AsyncMock(side_effect=retire))
+        h.complete = partial(h.manager.complete_smart_permission_cutover, h.state, h.state.team_name, None)
+        yield h
+    finally:
+        h.release.set()
+        outer.cancel()
+        await asyncio.gather(outer, return_exceptions=True)
+        handoff = h.scope.dispatch.handoff
+        if handoff is not None and handoff.delivery_task is not None:
+            await asyncio.gather(handoff.delivery_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_manager_drains_original_delivery_before_stop_checkpoint_queue_and_cleanup(manager_cutover):
+    h = manager_cutover
+    task = asyncio.create_task(h.complete())
+    try:
+        await asyncio.sleep(0)
+        assert h.calls == []
+        assert h.scope.queue.get(h.card.key).state == "resuming"
+        h.release.set()
+        await asyncio.wait_for(task, 2)
+        assert h.calls == ["delivery-drained", "pool-original", "hard-stop", "pool-absent",
+                           "checkpoint-and-mail", "retire", "transport", "locals"]
+        assert not h.state.cutover_members and h.state.cutover_id is None
+        assert h.scope.queue.get(h.card.key) is None
+    finally:
+        h.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_repeated_stop_keeps_original_cutover_pause_completion_identity(manager_cutover, monkeypatch):
+    h = manager_cutover
+    witness = h.state._pause_completion
+    original_members = dict(h.state.cutover_members)
+    h.release.set()
+    await h.scope.dispatch.handoff.delivery_task
+    h.state.active = True  # The successful first pause leaves the admission owner live.
+    h.manager._active_team_names[h.sid] = h.state.team_name
+    h.manager._runner_team_agents[h.sid] = h.entry.agent
+    monkeypatch.setattr(manager_module, "_persist_session_paused_flag", Mock())
+    monkeypatch.setattr(h.manager, "_pause_swarmflow_runs", AsyncMock())
+    monkeypatch.setattr(h.manager, "_broadcast_running_task_freeze", AsyncMock())
+    pause = AsyncMock(return_value=True)
+    monkeypatch.setattr(manager_module.Runner, "pause_agent_team", pause)
+    monkeypatch.setattr(manager_module.Runner, "list_active_teams", AsyncMock(return_value=[SimpleNamespace(
+        current_session_id=h.sid, team_name=h.state.team_name, state=manager_module.RuntimeState.PAUSED,
+    )]))
+    for outcome in ("parked", "already_paused"):
+        result = await h.manager.pause_session_runtime(h.sid, reason="user_pause", generation=1)
+        assert result.resumable and result.outcome == outcome
+        assert h.state._pause_completion is witness
+        assert h.state.cutover_members == original_members
+        assert all(h.state.cutover_members[key] is record for key, record in original_members.items())
+        assert h.scope.queue.get(h.card.key).state == "resuming"
+    pause.assert_awaited_once()
+    h.backend.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["state", "generation", "cutover", "delete"])
+async def test_manager_refuses_original_cutover_after_authoritative_owner_changes(manager_cutover, changed):
+    h = manager_cutover
+    task = asyncio.create_task(h.complete())
+    try:
+        await asyncio.sleep(0)
+        if changed == "state":
+            h.manager._smart_permission_sessions[h.sid] = TeamSmartPermissionSession(h.sid, 1)
+        elif changed == "generation":
+            h.manager._session_generations[h.sid] = 2
+        elif changed == "cutover":
+            h.state.cutover_id = "replacement-cutover"
+        else:
+            h.manager._terminal_delete_sessions.add(h.sid)
+        h.release.set()
+        with pytest.raises(ValueError, match="owner_changed"):
+            await asyncio.wait_for(task, 2)
+        assert h.calls == ["delivery-drained"]
+        h.backend.assert_not_awaited()
+        assert h.scope.queue.get(h.card.key).state == "resuming"
+    finally:
+        h.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_manager_keeps_exact_queue_on_checkpoint_failure_and_retries_after_stop(manager_cutover):
+    h = manager_cutover
+    commit = h.backend.side_effect
+
+    async def fail_commit(**kwargs):
+        await commit(**kwargs)
+        raise OSError("checkpoint unavailable")
+
+    h.backend.side_effect = fail_commit
+    h.release.set()
+    with pytest.raises(OSError, match="checkpoint unavailable"):
+        await h.complete()
+    assert h.state.cutover_stopped
+    assert h.state.cutover_id == h.original_cutover_id
+    assert h.scope.queue.get(h.card.key).state == "resuming"
+    assert not h.state.cutover_members[h.scope.member_id].queue_released
+    assert "retire" not in h.calls and "locals" not in h.calls
+    h.backend.side_effect = commit
+    await h.complete()
+    assert h.calls.count("hard-stop") == 1
+    assert h.calls.count("checkpoint-and-mail") == 2
+    assert h.calls[-3:] == ["retire", "transport", "locals"]
+    assert h.scope.queue.get(h.card.key) is None
+
+
 def _smart_batch(member_id, calls, keys, *, iteration=0):
     from openjiuwen.core.foundation.llm import AssistantMessage
     from openjiuwen.core.single_agent.interrupt.state import (
@@ -413,7 +749,6 @@ async def native_cutover(tmp_path, monkeypatch, request, sqlite_checkpoint):  # 
     ))
     await fresh()
     return h
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["second_member", "mail_read"])
