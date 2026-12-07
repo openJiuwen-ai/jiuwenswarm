@@ -56,11 +56,15 @@ def valid_session_state_view(value: object) -> bool:
         return False
     if not isinstance(value["session_id"], str) or not is_valid_session_id(value["session_id"]):
         return False
-    if type(value["loaded"]) is not bool or not isinstance(value["executions"], (list, tuple)):
+    if not isinstance(value["loaded"], bool) or not isinstance(value["executions"], (list, tuple)):
         return False
     if not value["loaded"]:
         return value["generation"] is None and value["state"] is None and not value["executions"]
-    if type(value["generation"]) is not int or value["generation"] < 1:
+    if (
+        not isinstance(value["generation"], int)
+        or isinstance(value["generation"], bool)
+        or value["generation"] < 1
+    ):
         return False
     if not isinstance(value["state"], str) or value["state"] not in _SESSION_STATES:
         return False

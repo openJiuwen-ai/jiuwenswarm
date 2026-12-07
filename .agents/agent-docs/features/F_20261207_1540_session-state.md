@@ -214,6 +214,12 @@ python -m pytest tests/unit_tests/extensions_v2/test_session_state.py tests/unit
 
 此证据不代表浏览器、跨进程完整 Worker/Front、真实模型、企业部署或远端 CI 验收；没有改动这些执行链。Windows 测试数据根使用隔离目录和非管理员 NTFS Junction，未改变生产路径迁移逻辑。代码、依赖或装配发生实质变化时须重验受影响路径；后续纯文档修订不作为新业务验收。
 
+### 2026-12-07 CodeCheck 类型判断修订
+
+按 G.TYP.08 将 loaded、generation 的类型判断统一改为 isinstance；generation 仍显式排除 bool，避免 Python 的 bool 继承 int 导致 True 被当成代次 1。既有无效输出用例覆盖 loaded=1 和 generation=True 的拒绝，原正常状态及未加载分支保持。
+
+修订后同一组定向回归为 **121 passed in 51.88s**，日志和 JUnit XML 位于 `artifacts/session-state-development-20261207/codecheck-fix/`。未运行本地静态检查，远端 CodeCheck 结果须以新提交的重跑为准。
+
 ## 7. 参考资料
 
 - [当前规约 S_22](../specs/jiuwenswarm/extensions_v2/S_22_session-state.md)
