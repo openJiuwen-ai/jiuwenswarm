@@ -55,9 +55,9 @@ _ZH_PROMPT_TEMPLATE = """# 程序化工具调用（PTC）
 - 使用 `tools.tool_search(...)`（具体签名见 `run_code` 描述）检索下方长尾工具的精确 Schema，随后在同一脚本内通过 `tools.tool_call({ name, args })` 执行。
 {deferred_catalogue}"""
 
-_EN_RUN_CODE_HEADER = """Execute a pure JavaScript (ES2024+) statement/function body inside an isolated V8 runtime to batch
-multi-step tool calls, filtering, loops, and aggregation locally. The runtime automatically provides the async wrapper,
-so write only the body.
+_EN_RUN_CODE_HEADER = """Execute a pure JavaScript (ES2024+) statement/function body inside an isolated V8
+runtime to batch multi-step tool calls, filtering, loops, and aggregation locally.
+The runtime automatically provides the async wrapper, so write only the body.
 
 Rules & Runtime Primitives:
 - Pure JS ONLY: top-level `await` and `return` are supported. The runtime automatically provides the async wrapper. Do not wrap the code in `(async () => { ... })()` or another async IIFE, and do not add Markdown code fences. NEVER write TypeScript annotations (`: string`, `interface`, `as Type`), `import`/`export`, `require`, or Node/browser globals (`fs`, `fetch`, `process`, `Buffer`, `setTimeout`, `window`).
