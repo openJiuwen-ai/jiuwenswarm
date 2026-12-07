@@ -6,7 +6,6 @@ import asyncio
 import errno
 import logging
 import os
-import sys
 import time
 import uuid
 
@@ -273,12 +272,11 @@ async def _probe_health(endpoint: str) -> httpx.Response:
 def _note_not_ready(endpoint: str, detail: str, reported: str | None) -> str:
     if detail == reported:
         return reported or detail
-    message = f"jiuwenbox at {endpoint} is not ready: {detail}"
-    print(message, file=sys.stderr, flush=True)
+    logger.warning("jiuwenbox at %s is not ready: %s", endpoint, detail)
     return detail
 
 
-async def _wait_until_server_ready(
+async def wait_until_server_ready(
     endpoint: str,
     timeout_s: float = 150.0,
     *,
@@ -292,7 +290,7 @@ async def _wait_until_server_ready(
 
     Connection refused means nothing is listening on a socket that already
     exists. That is a dead server, so the wait fails after a few seconds
-    and prints the error instead of retrying in silence.
+    and logs the error instead of retrying in silence.
     """
     deadline = time.perf_counter() + timeout_s
     refused_since: float | None = None
@@ -330,14 +328,14 @@ async def _wait_until_server_ready(
 async def _perf_server_ready(server_endpoint):
     global _READY_FAILURE
     if _READY_FAILURE is not None:
-        pytest.exit(_READY_FAILURE, returncode=1)
+        pytest.fail(_READY_FAILURE)
     try:
-        await _wait_until_server_ready(server_endpoint)
+        await wait_until_server_ready(server_endpoint)
+    except KeyboardInterrupt:
+        raise
     except BaseException as exc:
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            raise
         _READY_FAILURE = str(exc)
-        pytest.exit(_READY_FAILURE, returncode=1)
+        raise
 
 
 @pytest_asyncio.fixture
