@@ -595,9 +595,10 @@ for (const [name, enabled, detectionStatus, referenceVersion, expected] of [
 test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#6753)', async () => {
   const managed = 'D:\\每日构建\\20261202\\venv\\Lib\\site-packages\\codex_cli_bin\\bin\\codex.exe';
   const switchSelector = '[data-testid="settings-panel-external-cli-agent-enable-switch"][data-variant="codex"]';
-  // 场景一：探测走 PATH 兜底命中外部 codex（path ≠ builtin_path）→ 未安装、开关锁死
+  // 场景一：探测走 PATH 兜底命中外部 codex（path ≠ builtin_path）→ 未安装、开关锁死。
+  // 内置模式的禁用者经 disabled_modes 恢复 use_builtin=true，卡片处于内置模式。
   const envPath = await mountCliSection(
-    { external_cli_agent_codex_enabled: 'false' },
+    { external_cli_agent_codex_enabled: 'false', external_cli_agent_codex_use_builtin: 'true' },
     (agent, path, builtin) => Promise.resolve({
       cli_agent: agent, status: 'ok', path: 'D:\\codex\\codex.exe', version: '0.171.0',
       reference_version: '0.171.0', builtin_path: managed,
@@ -647,9 +648,30 @@ test('a PATH-fallback probe cannot mark a disabled builtin agent installed (#675
     assertCliStatus('codex', 'disabled');
     const sw = document.querySelector(switchSelector);
     assert.ok(sw, 'codex switch');
-    assert.equal(sw.disabled, false, '已配置本地路径的禁用态开关应可点');
+    assert.equal(sw.disabled, false, '已安装未启用时开关应可点');
   } finally {
-    envLocal.cleanup();
+    envManaged.cleanup();
+  }
+  // 场景三：本地路径模式的禁用者——刷新页面后 flatten 对禁用者不回显
+  // cli_path（external_cli_read.py:89/104），自动探测走 PATH 兜底命中本地
+  // 可执行文件（ok + reference_version），但卡片处于本地模式、不属于
+  // "内置不完整"：状态行保持"已关闭"，不得退化为"未安装"引导重装
+  // （#6753 检视：builtinComplete 只在内置模式生效）。
+  const envLocalRefresh = await mountCliSection(
+    { external_cli_agent_codex_enabled: 'false' },
+    (agent, path, builtin) => Promise.resolve({
+      cli_agent: agent, status: 'ok', path: 'D:\\codex\\codex.exe', version: '0.171.0',
+      reference_version: '0.144.4', builtin_path: managed,
+    }),
+  );
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assertCliStatus('codex', 'disabled');
+    const sw = document.querySelector(switchSelector);
+    assert.ok(sw, 'codex switch');
+    assert.equal(sw.disabled, false, '本地路径模式的禁用态开关应可点');
+  } finally {
+    envLocalRefresh.cleanup();
   }
 });
 

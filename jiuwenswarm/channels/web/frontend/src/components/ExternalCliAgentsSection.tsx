@@ -1246,18 +1246,12 @@ export function ExternalCliAgentsSection({
         const builtinComplete = Boolean(
           result?.reference_version?.trim() && result?.path && result?.path === result?.builtin_path,
         );
-        // 但用户刻意配置的本地路径（禁用时保留在 cli_path 里）不算未安装：
-        // 本地 CLI 可用，禁用后显示"已关闭"而不是引导重装内置包——探测结果
-        // 的 path 是本地地址、与托管路径不等，不能证明内置缺失（#6753 检视）。
-        // 自定义（上传）agent 同理排除：它的 reference_version/builtin_path
-        // 恒为空（内置 SDK 对它没有意义），builtinComplete 恒为 false，
-        // 禁用后沿用"已安装/已关闭"的既有语义（#6753 检视）。
-        const configuredLocalPath = Boolean((draftValues[cliPathKey] ?? '').trim());
-        // 未启用而内置不完整时，即便启用尝试的 PATH 兜底探测命中了外部 codex，
-        // 也按"未安装"呈现（状态行 + 一键安装提示框）引导安装，而不是"已关闭"——
-        // 已关闭是已安装态（#6753）。
-        const showNotInstalled = !installed
-          || (!enabled && !custom && !builtinComplete && !configuredLocalPath);
+        // 该判定仅在卡片处于内置模式时生效：本地（自定义路径）模式下探测的
+        // path 是本地地址、与托管路径不等，不代表内置缺失——刷新后禁用者的
+        // cli_path 为空（flatten 对禁用者不回显路径），没有模式守卫会把已
+        // 配置且可用的本地路径 agent 误判为未安装（#6753 检视）；自定义
+        // （上传）agent 的 builtinComplete 也恒为 false，同样由此守卫豁免。
+        const showNotInstalled = !installed || (!enabled && useBuiltin && !builtinComplete);
         const installStatus = installStatuses?.[cliAgent];
         // This agent's own dependency install is running: only its card goes
         // busy, other agents' cards stay fully usable (installs are per-agent).
