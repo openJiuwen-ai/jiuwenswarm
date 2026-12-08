@@ -158,6 +158,59 @@ async def test_enterprise_explicit_empty_mcp_disables_presets(enterprise):
 
 
 @pytest.mark.asyncio
+async def test_register_failure_aborts_when_connector_is_enabled(enterprise):
+    """An enabled connector that cannot register stops this turn."""
+    child = _child([{"name": "preset-mcp-demo", "enabled": True}])
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    request = SimpleNamespace(
+        channel_id="web",
+        params={"mcp": ["preset-mcp-demo", "harmonyos-mcp"]},
+    )
+
+    async def register(name: str) -> None:
+        if name == "preset-mcp-demo":
+            raise RuntimeError("connection refused")
+
+    child.register_mcp_by_name.side_effect = register
+
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: preset-mcp-demo"):
+        await adapter.reconcile_session_mcp(
+            "session-a",
+            ["preset-mcp-demo", "harmonyos-mcp"],
+            execution_request=request,
+        )
+
+    assert child._session_selected_mcp == {"harmonyos-mcp"}
+    assert {call.args[0] for call in child.register_mcp_by_name.await_args_list} == {
+        "preset-mcp-demo",
+        "harmonyos-mcp",
+    }
+    child.discard_transient_skill_retrieval_session_profile.assert_called_once_with()
+    child.unregister_mcp_by_name.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unregister_failure_does_not_abort_when_connector_is_off(enterprise):
+    """Turning a connector off logs the failure and lets the turn continue."""
+    child = _child([])
+    child._session_selected_mcp.add("preset-mcp-demo")
+    child.unregister_mcp_by_name.side_effect = RuntimeError("connection refused")
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+
+    await adapter.reconcile_session_mcp(
+        "session-a",
+        [],
+        execution_request=SimpleNamespace(channel_id="web", params={"mcp": []}),
+    )
+
+    assert child._session_selected_mcp == set()
+    child.unregister_mcp_by_name.assert_awaited_once_with("preset-mcp-demo")
+    child.discard_transient_skill_retrieval_session_profile.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_enterprise_explicit_mcp_can_keep_preset_enabled(enterprise):
     child = _child([{"name": "policy-mcp", "enabled": True}])
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
