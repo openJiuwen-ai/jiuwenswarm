@@ -14,7 +14,8 @@ a2ui:
 
 symphony:
   capability:
-    # sources 缺省时使用工作区 skills 目录。Skill 和专家来源可以共用一棵分类树。
+    # sources 缺省时使用工作区 skills 及已存在的 plugins/agent_templates/{local,built_in}。
+    # 显式填写 sources 会整体替换默认目录。
     # sources:
     #   - type: skill
     #     root: /path/to/skills
