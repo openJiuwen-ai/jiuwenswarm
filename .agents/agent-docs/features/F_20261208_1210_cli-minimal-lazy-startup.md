@@ -177,3 +177,31 @@ Minimal 的 CLI 回复中位数 base/candidate 为 8.455/8.101 秒；范围分�
 本轮完整日志和脚本单列于 `cli-minimal-next-final-20261208-1820`，不混入旧候选或 importtime 诊断。仍未验证默认 profile 迁移、Linux/macOS、Web/TUI/IM 完整联调和远端 CI，也不把旧版实模型成功当作本轮远端模型性能证据。
 
 本轮 Minimal 回复均值减少约 0.332 秒，Agent→派发阶段减少约 0.101 秒。SkillManager 构造原本仅约 0.003 秒；整个总耗时差值包含其他启动窗口和调度的变化，不能全部归因于本轮 Skill 按需初始化。 样本范围明显重叠，控制组亦有波动，当前数据不能作为稳定端到端提速的充分证明。
+
+
+### develop 提示词更新合并后的复验（dc9e2c4）
+
+上一节 develop 对应 5f36e05 快照；测量后目标更新为 `dc9e2c4df2acf824e27321d355e3a7b7c1c5aa0b`，因此重新冻结对照。候选合并提交为 `a87d3db3527462159c79e4c516e6eac267ef31a6`，旧 PR 加新目标的对照为 `8c53af9d78a9ceae79cc7196f3607ca12ba3a0ae`。两者均保留共享上下文函数的真实别名和上游新加的 `_build_context_assemble_rail(compact=...)` / `include_tools=not compact` 语义，没有把配置帮助函数复制回重型模块。
+
+新目标与此前锁定目标的依赖声明及锁文件一致。合并后最终源码扩大回归 **1868 passed，2 skipped in 282.21s**，包含最新 Work/Code 提示词、compact 装配及上下文测试。重新构建安装的候选 1953 个 Python 文件与提交、源码、包内和安装位置一致；真实 CLI Skill 读取、Runtime client 选中 Skill、CLI 拒绝工具三个场景及 106 名称的冷导出比较均通过。
+
+本批次未证明端到端收益：Minimal 均值增加约 0.391 秒，code.normal 控制组均值也增加约 0.356 秒；Minimal 无探针单次只相差约 0.009 秒。全部样本保留，包括候选 10.717 秒的慢样本。普通回复的 SkillManager/Team 导入和构造已排除，但不能把模块边界变化或先前批次的小幅下降宣称为稳定总耗时提升。
+
+测量代码提交 `a87d3db3527462159c79e4c516e6eac267ef31a6`，base 为本轮上述固定目标叠加旧 PR 的同步结果。使用实际安装 WHL，包内 Python 文件与提交、源码及安装位置均已核对；后续只追加本段文档，不改测量代码。develop 四组共 24 次启动全部退出 0：每组额外预热一次，Minimal n=5、code.normal n=3，另有每组一次无探针；各次均为新 OS 进程，串行交错顺序，复用前一轮隔离测试 profile，系统文件缓存保持自然状态。预热不进入均值，不据此比较空 profile 或完全冷文件缓存。
+
+单位秒，正式样本均值，全部保留：
+
+| 构成 | 模式 | n | 解释器/核心 | 注册 | 注册后依赖 | Runner/扩展 | Agent→派发 | 派发累计 | Agent 首段正文 | CLI 首段回复 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| base | minimal | 5 | 1.208 | 3.069 | 0.431 | 0.791 | 2.316 | 7.815 | 8.602 | 8.602 |
+| candidate | minimal | 5 | 1.208 | 3.149 | 0.476 | 0.823 | 2.455 | 8.111 | 8.994 | 8.994 |
+| base | code.normal | 3 | 1.103 | 2.902 | 0.419 | 0.744 | 4.226 | 9.394 | 10.094 | 10.094 |
+| candidate | code.normal | 3 | 1.148 | 3.175 | 0.432 | 0.766 | 4.167 | 9.689 | 10.450 | 10.450 |
+
+Minimal 的 CLI 回复中位数 base/candidate 为 8.731/8.938 秒；范围分别为 8.167–9.095、7.884–10.717 秒。无探针单次为 8.809/8.818 秒，仅作链路与探针核对，不单独作为稳定提速证据。
+
+首次模型派发前的 Facade import 均值 base/candidate 为 0.704/0.785 秒，Facade 构造为 0.007/0.003 秒，SkillManager 构造为 0.004/0.000 秒；这些是嵌套 span，不与五阶段重复累加，整个端到端降幅也不全部归因于 Skill 延迟。所有 candidate Minimal 普通回复快照均未加载 SkillManager、Team bootstrap、完整 Deep/Code、Code planning、计划审批或 CUA 审批，仍为真实 MinimalAdapter 与三个原工具。
+
+本地固定 OpenAI HTTP/SSE 返回用于隔离网络与文本生成波动；实际经过 CLI → Runtime → Agent → Model → HTTP。五阶段之和到首次 Model.stream，Agent 首段正文和父进程读到 CLI 回复分别记录。注册窗口包含伴随 import，Runner 窗口包含持久化及共享启动，不等于纯 Runner.start。n=5/3 的小样本和单次无探针不能承诺稳定 P95；code.normal 只是控制组，不将其波动归因为本轮提速。
+
+本轮完整日志和脚本单列于 `cli-minimal-next-final-20261208-1820`，不混入旧候选或 importtime 诊断。仍未验证默认 profile 迁移、Linux/macOS、Web/TUI/IM 完整联调和远端 CI，也不把旧版实模型成功当作本轮远端模型性能证据。
