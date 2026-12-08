@@ -77,26 +77,26 @@ def test_release_validates_pypi_pins(tmp_path, name, specifier, locked_version, 
             validate_release_dependencies(tmp_path)
 
 
-OBS_BUCKET = "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com"
-OBS_DIGEST = "1" * 64
+CORE_WHEEL_HOST = "https://packages.example.com"
+CORE_WHEEL_DIGEST = "1" * 64
 
 
-def _obs_project(root, directory=""):
+def _https_core_project(root, base_url=CORE_WHEEL_HOST):
     _project(root)
-    url = f"{OBS_BUCKET}/{directory}openjiuwen-0.1.22-py3-none-any.whl"
-    pinned = f"{url}#sha256={OBS_DIGEST}"
+    url = f"{base_url}/openjiuwen-0.1.22-py3-none-any.whl"
+    pinned = f"{url}#sha256={CORE_WHEEL_DIGEST}"
     manifest = root / "pyproject.toml"
     manifest.write_text(manifest.read_text().replace(f"git+{OFFICIAL}@{REVISION}", pinned))
     (root / "uv.lock").write_text(
         '[[package]]\nname = "openjiuwen"\nversion = "0.1.22"\n'
         f'source = {{ url = "{url}" }}\n'
-        f'wheels = [{{ url = "{url}", hash = "sha256:{OBS_DIGEST}" }}]\n'
+        f'wheels = [{{ url = "{url}", hash = "sha256:{CORE_WHEEL_DIGEST}" }}]\n'
     )
     return pinned
 
 
-def test_obs_core_hash_reaches_wheel_metadata(tmp_path):
-    pinned = _obs_project(tmp_path)
+def test_https_core_hash_reaches_wheel_metadata(tmp_path):
+    pinned = _https_core_project(tmp_path)
     subprocess.run(
         [sys.executable, "-c", "import setuptools.build_meta as b; b.build_wheel('dist')"],
         cwd=tmp_path, check=True, capture_output=True, text=True,
@@ -108,43 +108,52 @@ def test_obs_core_hash_reaches_wheel_metadata(tmp_path):
 
 
 @pytest.mark.parametrize("matching", [True, False])
-def test_obs_core_requires_consistent_uv_override(tmp_path, matching):
-    pinned = _obs_project(tmp_path)
-    override = pinned if matching else pinned.replace(OBS_DIGEST, "2" * 64)
+def test_https_core_requires_consistent_uv_override(tmp_path, matching):
+    pinned = _https_core_project(tmp_path)
+    override = pinned if matching else pinned.replace(CORE_WHEEL_DIGEST, "2" * 64)
     with (tmp_path / "pyproject.toml").open("a", encoding="utf-8") as config:
         config.write(f'[tool.uv]\noverride-dependencies = ["openjiuwen[cua] @ {override}"]\n')
         config.write(f'[tool.uv.sources]\nopenjiuwen = {{ url = "{pinned}" }}\n')
     if matching:
         validate_release_dependencies(tmp_path)
     else:
-        with pytest.raises(ValueError, match="declare the pinned OBS Core wheel"):
+        with pytest.raises(ValueError, match="declare the pinned HTTPS Core wheel"):
             validate_release_dependencies(tmp_path)
 
 
-@pytest.mark.parametrize("directory", ["", "release-candidates/build-42/"])
-def test_obs_core_accepts_new_bucket_layout(tmp_path, directory):
-    _obs_project(tmp_path, directory)
+@pytest.mark.parametrize("base_url", [
+    "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com",
+    "https://downloads.example.org/release-candidates/build-42",
+])
+def test_https_core_accepts_different_hosts_and_paths(tmp_path, base_url):
+    _https_core_project(tmp_path, base_url)
     validate_release_dependencies(tmp_path)
 
 
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
-    ("pyproject.toml", "openjiuwen-ci.obs.", "other.obs.", "official repository"),
-    ("pyproject.toml", "openjiuwen-0.1.22-", "other-0.1.22-", "versioned OBS Core wheel"),
-    ("pyproject.toml", "#sha256=" + OBS_DIGEST, "", "versioned OBS Core wheel"),
-    ("pyproject.toml", "#sha256=" + OBS_DIGEST, "#sha256=1234", "versioned OBS Core wheel"),
+    ("pyproject.toml", "https://", "http://", "official repository"),
+    ("pyproject.toml", "https://", "https://user@", "versioned HTTPS Core wheel"),
+    ("pyproject.toml", "openjiuwen-0.1.22-", "other-0.1.22-", "versioned HTTPS Core wheel"),
+    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "", "versioned HTTPS Core wheel"),
+    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "#sha256=1234", "versioned HTTPS Core wheel"),
     ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),
-    ("pyproject.toml", OBS_DIGEST, OBS_DIGEST + " ; python_version < '3.14'", "declare the pinned OBS"),
-    ("pyproject.toml", "0.1.22", "0.1_22", "versioned OBS Core wheel"),
-    ("uv.lock", OBS_DIGEST, "2" * 64, "wheel URL and SHA-256"),
-    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"', "canonical OBS Core wheel version"),
-    ("uv.lock", 'version = "0.1.22"', "", "valid OBS Core wheel and lock version"),
-    ("uv.lock", 'source = { url = "https://openjiuwen-ci', 'source = { url = "https://other', "source URL"),
-    ("uv.lock", 'wheels = [{ url = "https://openjiuwen-ci', 'wheels = [{ url = "https://other', "wheel URL and SHA-256"),
-    ("uv.lock", 'wheels = [', 'wheels = ["bad"]\nignored = [', "exactly one OBS Core wheel record"),
+    (
+        "pyproject.toml",
+        CORE_WHEEL_DIGEST,
+        CORE_WHEEL_DIGEST + " ; python_version < '3.14'",
+        "declare the pinned HTTPS Core wheel",
+    ),
+    ("pyproject.toml", "0.1.22", "0.1_22", "versioned HTTPS Core wheel"),
+    ("uv.lock", CORE_WHEEL_DIGEST, "2" * 64, "wheel URL and SHA-256"),
+    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"', "canonical HTTPS Core wheel version"),
+    ("uv.lock", 'version = "0.1.22"', "", "valid HTTPS Core wheel and lock version"),
+    ("uv.lock", 'source = { url = "https://packages.example.com', 'source = { url = "https://other', "source URL"),
+    ("uv.lock", 'wheels = [{ url = "https://packages.example.com', 'wheels = [{ url = "https://other', "wheel URL and SHA-256"),
+    ("uv.lock", 'wheels = [', 'wheels = ["bad"]\nignored = [', "exactly one HTTPS Core wheel record"),
     ("uv.lock", 'name = "openjiuwen"', 'name = "another"', "must be present in uv.lock"),
 ])
-def test_obs_core_rejects_invalid_pins(tmp_path, file, before, after, message):
-    _obs_project(tmp_path)
+def test_https_core_rejects_invalid_pins(tmp_path, file, before, after, message):
+    _https_core_project(tmp_path)
     path = tmp_path / file
     contents = path.read_text()
     assert before in contents
@@ -153,8 +162,8 @@ def test_obs_core_rejects_invalid_pins(tmp_path, file, before, after, message):
         validate_release_dependencies(tmp_path)
 
 
-def test_obs_core_rejects_extra_uv_source_keys(tmp_path):
-    pinned = _obs_project(tmp_path)
+def test_https_core_rejects_extra_uv_source_keys(tmp_path):
+    pinned = _https_core_project(tmp_path)
     with (tmp_path / "pyproject.toml").open("a", encoding="utf-8") as config:
         config.write(f'[tool.uv.sources]\nopenjiuwen = {{ url = "{pinned}", extra = "cua" }}\n')
     with pytest.raises(ValueError, match="must contain only the pinned URL"):
