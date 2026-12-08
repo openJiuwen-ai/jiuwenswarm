@@ -48,10 +48,12 @@ generated: true
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
 | [jiuwenswarm/agents/harness/common/rails/eternal_conversation](#module-jiuwenswarm-agents-harness-common-rails-eternal_conversation) |
+| [jiuwenswarm/agents/harness/common/rails/interrupt](#module-jiuwenswarm-agents-harness-common-rails-interrupt) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/common/tools/cron](#module-jiuwenswarm-agents-harness-common-tools-cron) |
+| [jiuwenswarm/agents/harness/minimal](#module-jiuwenswarm-agents-harness-minimal) |
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/harness/team/rails](#module-jiuwenswarm-agents-harness-team-rails) |
@@ -59,6 +61,7 @@ generated: true
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
 | [jiuwenswarm/channels/desktop/office_addins](#module-jiuwenswarm-channels-desktop-office_addins) |
+| [jiuwenswarm/channels/process_cli](#module-jiuwenswarm-channels-process_cli) |
 | [jiuwenswarm/channels/tui](#module-jiuwenswarm-channels-tui) |
 | [jiuwenswarm/channels/tui/frontend](#module-jiuwenswarm-channels-tui-frontend) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
@@ -125,6 +128,7 @@ generated: true
 | [jiuwenswarm/server/management](#module-jiuwenswarm-server-management) |
 | [jiuwenswarm/server/personal_context](#module-jiuwenswarm-server-personal_context) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
+| [jiuwenswarm/server/runtime/a2ui](#module-jiuwenswarm-server-runtime-a2ui) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
 | [jiuwenswarm/server/runtime/assets](#module-jiuwenswarm-server-runtime-assets) |
 | [jiuwenswarm/server/runtime/commands](#module-jiuwenswarm-server-runtime-commands) |
@@ -477,6 +481,7 @@ generated: true
 | [B_20261203_1126_symphony-beam-history](bugfix/jiuwenswarm/agents/harness/common/rails/B_20261203_1126_symphony-beam-history.md) | B | 恢复 Symphony Beam 编排卡片的历史回放 | lin-xiaoyu | 无独立 D：恢复现有工具结果和历史回放契约，修复方案在 Issue 排查中确认。 |
 | [S_01_tool-discovery-language](specs/jiuwenswarm/agents/harness/common/tools/S_01_tool-discovery-language.md) | S | 渐进式工具发现语言与原始执行契约 | MengHan18 | — |
 | [S_02_web-retrieval](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_web-retrieval.md) | S | SDK Web 检索接入与免费来源配置 | ShowHsiang | — |
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-rails-eternal_conversation"></a>
 
@@ -485,6 +490,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+
+<a id="module-jiuwenswarm-agents-harness-common-rails-interrupt"></a>
+
+## jiuwenswarm/agents/harness/common/rails/interrupt
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -532,6 +545,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261027_1553_reminder-tool-routing](bugfix/jiuwenswarm/agents/harness/common/tools/cron/B_20261027_1553_reminder-tool-routing.md) | B | Code 模式中文提醒错误路由到 heartbeat | MengHan18 | 无独立 D：针对 Issue 5615 的局部工具选路缺陷修复，无独立设计。 |
+
+<a id="module-jiuwenswarm-agents-harness-minimal"></a>
+
+## jiuwenswarm/agents/harness/minimal
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 
@@ -627,6 +648,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261128_1728_addin-atomic-write](bugfix/jiuwenswarm/channels/desktop/office_addins/B_20261128_1728_addin-atomic-write.md) | B | Office 加载项文件写入并发与占用失败 | openjiuwen_ai | 无独立 D：局部修复以仓库既有的唯一临时文件 + os.replace 原子写约定为依据，无独立设计。 |
 | [B_20261201_1720_pane-borrows-desktop-login](bugfix/jiuwenswarm/channels/web/B_20261201_1720_pane-borrows-desktop-login.md) | B | Office 侧边栏连接不带登录身份，登录送的免费模型不可选 | zhiwen | 无独立 D：网关按握手读取登录身份的既有约定不变；桌面本地服务在转发侧边栏握手时补上桌面窗口的登录。无独立设计文档，取舍记录在本文。 |
+
+<a id="module-jiuwenswarm-channels-process_cli"></a>
+
+## jiuwenswarm/channels/process_cli
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-channels-tui"></a>
 
@@ -1336,6 +1365,7 @@ generated: true
 | [B_20261208_0913_7871-team-stream-cleanup](bugfix/jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md) | B | Issue 7871 团队暂停拒绝后输出流回收异常 | kdgmpw | 无独立 D：修复请求输出流资源的释放顺序，并用现有 E2A 错误信封传递轮次校验拒绝。 |
 | [S_02_app-role-npc-team](specs/jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
 | [S_04_team-automatic-recovery](specs/jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
 
@@ -1506,6 +1536,14 @@ generated: true
 | [S_03_memory-portal](specs/jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 | [S_04_team-automatic-recovery](specs/jiuwenswarm/server/runtime/S_04_team-automatic-recovery.md) | S | 普通持久 Team 的 Worker 换代自动续跑 | MengHan18 | — |
 
+<a id="module-jiuwenswarm-server-runtime-a2ui"></a>
+
+## jiuwenswarm/server/runtime/a2ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
+
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
 ## jiuwenswarm/server/runtime/agent_adapter
@@ -1569,6 +1607,7 @@ generated: true
 | [S_04_coding-document-memory](specs/jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md) | S | Coding 文档记忆接入契约 | Wang Tao | — |
 | [S_05_managed-chat-browser](specs/jiuwenswarm/server/runtime/agent_adapter/S_05_managed-chat-browser.md) | S | 单 Agent 会话的托管 Chrome | ShowHsiang | — |
 | [S_06_tool-call-timeouts](specs/jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-server-runtime-assets"></a>
 

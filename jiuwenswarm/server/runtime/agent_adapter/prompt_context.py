@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from openjiuwen.core.events import Event, SessionContext
 
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
     is_interrupt_resume_payload,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
@@ -23,7 +23,6 @@ from jiuwenswarm.extensions_v2.event_types.prompt_context import (
     freeze_prompt_context_input,
     valid_prompt_context_output,
 )
-from jiuwenswarm.server.runtime.a2ui.integration import build_user_prompt_if_a2ui_event
 from jiuwenswarm.server.runtime.a2ui.protocol import is_a2ui_client_event
 from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
 
@@ -31,6 +30,15 @@ if TYPE_CHECKING:
     from jiuwenswarm.common.schema.agent import AgentRequest
 
 logger = logging.getLogger(__name__)
+
+
+def build_user_prompt_if_a2ui_event(content, *, channel, language):
+    """Resolve the Web integration only for a Web payload."""
+    if str(channel or "").strip().lower() != "web":
+        return None
+    from jiuwenswarm.server.runtime.a2ui.integration import build_user_prompt_if_a2ui_event as build
+
+    return build(content, channel=channel, language=language)
 
 
 async def prepare_prompt_context(

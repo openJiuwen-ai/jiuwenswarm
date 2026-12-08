@@ -210,17 +210,18 @@ class UserTurn:
             event, or the value unchanged when it is not renderable text (an
             ``InteractiveInput`` resume carries its own structure).
         """
-        from jiuwenswarm.server.runtime.a2ui.integration import (
-            build_user_prompt_if_a2ui_event,
-        )
+        if str(self.channel or "").strip().lower() == "web":
+            from jiuwenswarm.server.runtime.a2ui.integration import (
+                build_user_prompt_if_a2ui_event,
+            )
 
-        a2ui_prompt = build_user_prompt_if_a2ui_event(
-            self.text,
-            channel=self.channel,
-            language=self.language,
-        )
-        if a2ui_prompt is not None:
-            return a2ui_prompt
+            a2ui_prompt = build_user_prompt_if_a2ui_event(
+                self.text,
+                channel=self.channel,
+                language=self.language,
+            )
+            if a2ui_prompt is not None:
+                return a2ui_prompt
 
         if not isinstance(self.text, (str, dict)):
             # InteractiveInput and friends resume an interrupt; they are their

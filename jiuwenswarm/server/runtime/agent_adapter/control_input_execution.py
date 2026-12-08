@@ -66,7 +66,7 @@ class ControlInputExecutionService:
             self.session_id = facade._session_manager.get_session_id(request.session_id)
             params = request.params if isinstance(request.params, dict) else {}
             await ports.restore_equipment(self.session_id, params)
-            from jiuwenswarm.server.runtime.a2ui.integration import (
+            from jiuwenswarm.server.runtime.agent_adapter.a2ui_snapshot import (
                 begin_enterprise_a2ui,
                 refresh_enterprise_a2ui,
             )
@@ -141,7 +141,7 @@ class ControlInputExecutionService:
                 self.completion.status = "error"
             raise
         finally:
-            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+            from jiuwenswarm.server.runtime.agent_adapter.a2ui_snapshot import end_enterprise_a2ui
 
             end_enterprise_a2ui(_a2ui_turn)
             try:

@@ -407,7 +407,7 @@ class StreamExecutionService:
             cid = request.channel_id
 
             # 仅企业版挂当前 Agent 快照；个人版与缺方法的 facade mock 都不改 yaml 读源。
-            from jiuwenswarm.server.runtime.a2ui.integration import (
+            from jiuwenswarm.server.runtime.agent_adapter.a2ui_snapshot import (
                 begin_enterprise_a2ui,
                 refresh_enterprise_a2ui,
             )
@@ -534,7 +534,7 @@ class StreamExecutionService:
             completion.complete("error")
             raise
         finally:
-            from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
+            from jiuwenswarm.server.runtime.agent_adapter.a2ui_snapshot import end_enterprise_a2ui
 
             end_enterprise_a2ui(_a2ui_turn)
             completion.complete()

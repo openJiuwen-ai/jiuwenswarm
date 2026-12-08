@@ -20,8 +20,9 @@ The global index is zero based, as in the Runtime model catalog. These flags
 require a task prompt and cannot be combined with machine protocol entrypoints.
 REPL model selection continues to use `/model`.
 
-Noninteractive commands with a task prompt support only normal single-Agent
-modes, such as `--mode agent.code.normal` and `--mode agent.work.normal`.
+Noninteractive commands with a task prompt support normal single-Agent
+modes, such as `--mode agent.code.normal` and `--mode agent.work.normal`,
+as well as the Minimal profile with `--mode minimal`.
 Selecting Plan or Team with `--mode`, including historical aliases, exits with
 code `2` before Runtime starts. This also applies to `--session` continuation
 and every `--output` format. Interactive mode switching and `/plan` remain
@@ -31,6 +32,19 @@ protocol, reject `--mode`, and are unaffected by this restriction.
 Select the environment with a complete `--mode`: `agent.code.normal` for code
 and `agent.work.normal` for general work. The separate `--work-mode` CLI option
 has been removed.
+
+Minimal uses the existing MinimalAdapter with three tools: `bash`, `read_file`,
+and `skill_tool`. Permission checks and context compression remain active. The
+default stays `code.normal`:
+
+```cmd
+jiuwenswarm-process "Reply with CLI_OK only" --mode minimal --timeout 120
+```
+
+In the interactive CLI, use `/mode minimal`; argument completion includes it.
+Minimal always uses the `code` work profile and does not support `/plan`.
+This change only adds CLI mode selection and documentation; backend imports,
+initialization, and execution continue to use their existing implementation.
 
 ## 2. Windows CMD examples
 
@@ -132,3 +146,7 @@ Official references: [CLI commands](https://learn.chatgpt.com/docs/developer-com
 ---
 
 [Documentation index](../README_EN.md) · [Project home](../../README.md)
+
+## On-demand initialization
+
+Ordinary CLI text requests in the personal edition do not initialize the Web A2UI integration in advance. In Minimal mode, the Skill manager is prepared when first needed: selected Skills are validated and read before the model request, and skill_tool prepares its manager after authorization and before execution. No additional startup option is required. Permission checks, session history recovery, and context compression remain active.

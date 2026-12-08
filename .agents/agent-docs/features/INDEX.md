@@ -30,14 +30,17 @@ generated: true
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
+| [jiuwenswarm/agents/harness/common/rails/interrupt](#module-jiuwenswarm-agents-harness-common-rails-interrupt) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
+| [jiuwenswarm/agents/harness/minimal](#module-jiuwenswarm-agents-harness-minimal) |
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/harness/team/rails](#module-jiuwenswarm-agents-harness-team-rails) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
+| [jiuwenswarm/channels/process_cli](#module-jiuwenswarm-channels-process_cli) |
 | [jiuwenswarm/channels/tui/frontend](#module-jiuwenswarm-channels-tui-frontend) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
@@ -70,6 +73,7 @@ generated: true
 | [jiuwenswarm/server/jiuwenmate](#module-jiuwenswarm-server-jiuwenmate) |
 | [jiuwenswarm/server/management](#module-jiuwenswarm-server-management) |
 | [jiuwenswarm/server/runtime](#module-jiuwenswarm-server-runtime) |
+| [jiuwenswarm/server/runtime/a2ui](#module-jiuwenswarm-server-runtime-a2ui) |
 | [jiuwenswarm/server/runtime/agent_adapter](#module-jiuwenswarm-server-runtime-agent_adapter) |
 | [jiuwenswarm/server/runtime/marketplace](#module-jiuwenswarm-server-runtime-marketplace) |
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
@@ -221,6 +225,15 @@ generated: true
 | [F_20261027_2015_bilingual-progressive-tool-discovery](jiuwenswarm/agents/harness/common/tools/F_20261027_2015_bilingual-progressive-tool-discovery.md) | F | 中英文渐进式工具发现 | MengHan18 | 无独立 D：针对 Issue 5615 后续扩展的已确认实现，未建立独立仓内设计编号 |
 | [F_20261103_1124_sdk-web-retrieval](F_20261103_1124_sdk-web-retrieval.md) | F | 接入 SDK Web 质量控制与检索预算 | ShowHsiang | 无独立 D：用户在对话中确认实际搜索案例分析后的调整策略，无独立设计文档。 |
 | [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
+
+<a id="module-jiuwenswarm-agents-harness-common-rails-interrupt"></a>
+
+## jiuwenswarm/agents/harness/common/rails/interrupt
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
@@ -241,6 +254,14 @@ generated: true
 | [F_20261116_0500_office-document-reader-tools](F_20261116_0500_office-document-reader-tools.md) | F | 补齐结构化办公文档只读工具 (read_docx 与 read_spreadsheet) | zhuxiangju | 无独立 D：补齐办公文档 Word 与 Excel/CSV 结构化只读能力的工程落地。 |
 | [F_20261116_2130_safe-archive-tools](F_20261116_2130_safe-archive-tools.md) | F | 补齐安全归档与压缩包工具集 (inspect_archive 与 extract_archive) | zhuxiangju | 无独立 D：安全高效的压缩包预览与解压工具落地，严密防范路径穿越。 |
 | [F_20261116_2200_pptx-reading-tool](F_20261116_2200_pptx-reading-tool.md) | F | read_pptx PowerPoint Presentation Reading Tool | zhuxiangju | 无独立 D：Atomic tool addition for PowerPoint presentation ingestion |
+
+<a id="module-jiuwenswarm-agents-harness-minimal"></a>
+
+## jiuwenswarm/agents/harness/minimal
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 
@@ -298,6 +319,14 @@ generated: true
 |---|---|---|---|---|
 | [F_20261103_1106_app-market-containers-and-editing](app-market-implementation.md) | F | 应用市场浏览器容器与编辑会话 | default | 无独立 D：用户明确授权初步本地实现，无独立设计文档。 |
 | [F_20261126_1110_presentation-team-companion](F_20261126_1110_presentation-team-companion.md) | F | 应用形态支持 Team 会话与成员窗口 | zhanglongmin | 无独立 D：为应用形态增加 Team 会话创建、成员子窗口与队长公开回复；在既有 in-app overlay 双源架构上设计 Host/Frame 管线与成员子窗口协议，无独立设计。 |
+
+<a id="module-jiuwenswarm-channels-process_cli"></a>
+
+## jiuwenswarm/channels/process_cli
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-channels-tui-frontend"></a>
 
@@ -563,6 +592,7 @@ generated: true
 | [F_20261130_1419_ag-ui-host-execution](F_20261130_1419_ag-ui-host-execution.md) | F | AG-UI 应用调用与客户端工具恢复 | yukuanj | 无独立 D：本仓按 Gateway 与宿主的执行契约实施，当前分支没有对应的独立 D 文档。 |
 | [F_20261205_0004_session-model-mode](F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-runtime-tool_calls"></a>
 
@@ -635,6 +665,14 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [F_20261204_1150_tool-call-timeout](F_20261204_1150_tool-call-timeout.md) | F | Swarm 单工具超时配置接入 | lizhiyuan | 无独立 D：依据用户桌面 design.md 第二部分及会话最终确认实施；旧未提交提案不作为本次提交内容。 |
 
+<a id="module-jiuwenswarm-server-runtime-a2ui"></a>
+
+## jiuwenswarm/server/runtime/a2ui
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
+
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
 ## jiuwenswarm/server/runtime/agent_adapter
@@ -659,6 +697,7 @@ generated: true
 | [F_20261204_1022_session-hitt-toggle](F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 | [F_20261205_1755_session-leader-harness](F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
 | [F_20261202_1605_ptc-mode-p0](F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](../designs/active/D-20261202-1105-ptc-mode/design.md) |
+| [F_20261208_1210_cli-minimal-lazy-startup](F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与 Swarm 按需初始化 | 刘瑜 | 无独立 D：用户在回退验收后明确要求重新落实按需初始化，并限定只改 Swarm；复用现有 Runtime、MinimalAdapter 与锁定 Core，不更改协议、权限或持久化语义。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

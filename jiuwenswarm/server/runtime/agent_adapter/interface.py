@@ -21,6 +21,8 @@ import inspect
 import logging
 import re
 import time
+import threading as _threading
+from importlib import import_module as _import_module
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Tuple
 
@@ -88,7 +90,6 @@ from jiuwenswarm.server.runtime.session.session_manager import SessionManager
 from jiuwenswarm.runtime.session.model import (
     TEAM_ATTACH_ONLY_PARAM,
 )
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 from jiuwenswarm.server.utils.utils import is_team_params
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
@@ -126,7 +127,6 @@ from jiuwenswarm.server.runtime.agent_adapter.method_guard import (
 )
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.agent_adapter.prompt_context import prepare_prompt_context
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillRpcError
 from jiuwenswarm.common.input_guard import InputTooLongError
 from jiuwenswarm.common.utils import (
     apply_free_search_runtime_defaults,
@@ -137,7 +137,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import defer
 from jiuwenswarm.agents.harness.common.auto_memory import (
     _execute_auto_memory_extraction,
 )
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
     EVOLUTION_INTERRUPT_METADATA_SOURCES,
     is_interrupt_resume_payload,
 )
@@ -148,6 +148,8 @@ should_finalize_a2ui_content = deferred(
 
 
 async def finalize_assistant_response_if_a2ui(*args, **kwargs):
+    if "channel" in kwargs and str(kwargs["channel"] or "").strip().lower() != "web":
+        return args[0] if args else kwargs["content"]
     from jiuwenswarm.server.runtime.a2ui.integration import finalize_assistant_response_if_a2ui as finalize
 
     return await finalize(*args, **kwargs)
@@ -1832,7 +1834,10 @@ class JiuWenSwarm:
             raise ValueError("process CLI run options require a single-Agent adapter")
         await configure(max_turns=max_turns, host_tools=host_tools)
 
-    def __init__(self) -> None:
+    def __init__(self, *, _defer_skill_manager: bool = False) -> None:
+        self._defer_skill_manager = _defer_skill_manager
+        self._skill_manager_init_lock = _threading.Lock()
+        self._skill_manager_instance: Any = None
         self._adapter: AgentAdapter | None = None
         self._hook_services = None
         self._control_input_executions: set[Any] = set()
@@ -1841,7 +1846,10 @@ class JiuWenSwarm:
         # the current state before its first rail synchronization.
         self._personal_context_runtime_enabled: bool = False
         self._sdk_name: str | None = None
-        self._skill_manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))
+        if not _defer_skill_manager:
+            self._skill_manager = _skill_symbol("SkillManager")(
+                workspace_dir=str(get_agent_workspace_dir())
+            )
         self._management_requests = None
         self._connector_source_manager = self._build_connector_source_manager()
         self._session_manager = SessionManager()
@@ -1856,6 +1864,27 @@ class JiuWenSwarm:
             str | None,
             dict[str, Any] | None,
         ] | None = None
+
+    @property
+    def _skill_manager(self) -> Any:
+        return self._get_skill_manager()
+
+    @_skill_manager.setter
+    def _skill_manager(self, manager: Any) -> None:
+        self._skill_manager_instance = manager
+
+    def _get_skill_manager(self) -> Any:
+        manager = getattr(self, "_skill_manager_instance", None)
+        if manager is None:
+            with self._skill_manager_init_lock:
+                manager = self._skill_manager_instance
+                if manager is None:
+                    manager = _skill_symbol("SkillManager")(
+                        workspace_dir=str(get_agent_workspace_dir())
+                    )
+                    manager.set_skillnet_install_complete_hook(self._on_skillnet_install_complete)
+                    self._skill_manager_instance = manager
+        return manager
 
     def set_hook_services(self, services) -> None:
         """Bind execution hooks supplied by the Host composition root."""
@@ -1962,7 +1991,10 @@ class JiuWenSwarm:
             hook_setter = getattr(self._adapter, "set_hook_services", None)
             if callable(hook_setter):
                 hook_setter(self._get_hook_services())
-            if hasattr(self._adapter, "set_skill_manager"):
+            skill_factory = getattr(self._adapter, "set_skill_manager_factory", None)
+            if mode == "minimal" and self._defer_skill_manager and callable(skill_factory):
+                skill_factory(self._get_skill_manager)
+            elif hasattr(self._adapter, "set_skill_manager"):
                 self._adapter.set_skill_manager(self._skill_manager)
             if hasattr(self._adapter, "set_connector_source_manager"):
                 self._adapter.set_connector_source_manager(
@@ -1983,15 +2015,17 @@ class JiuWenSwarm:
                 self._adapter.set_permissions_external_input_context_builder(
                     self._permissions_external_input_context_builder
                 )
-            self._skill_manager.set_skillnet_install_complete_hook(
-                self._on_skillnet_install_complete
-            )
+            manager = self._skill_manager_instance
+            if manager is not None:
+                manager.set_skillnet_install_complete_hook(self._on_skillnet_install_complete)
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
 
     @staticmethod
     def _begin_enterprise_a2ui(adapter: Any):
         """企业版本轮开始时挂上当前 Agent 的 A2UI 快照。个人版返回 None。"""
+        if not is_enterprise():
+            return None
         from jiuwenswarm.server.runtime.a2ui.integration import begin_enterprise_a2ui
 
         return begin_enterprise_a2ui(adapter)
@@ -1999,6 +2033,8 @@ class JiuWenSwarm:
     @staticmethod
     def _refresh_enterprise_a2ui(adapter: Any) -> None:
         """企业版本轮中途就地更新同一份快照。个人版不改读源。"""
+        if not is_enterprise():
+            return
         from jiuwenswarm.server.runtime.a2ui.integration import refresh_enterprise_a2ui
 
         refresh_enterprise_a2ui(adapter)
@@ -4601,7 +4637,26 @@ class JiuWenSwarm:
 
 
 
+_LAZY_SKILL_EXPORTS = ("SkillManager", "SkillRpcError")
+
+
+def _skill_symbol(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    module = _import_module("jiuwenswarm.server.runtime.skill.skill_manager")
+    for symbol in _LAZY_SKILL_EXPORTS:
+        if symbol not in globals():
+            globals()[symbol] = getattr(module, symbol)
+    return globals()[name]
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_SKILL_EXPORTS))
+
+
 def __getattr__(name: str):
+    if name in _LAZY_SKILL_EXPORTS:
+        return _skill_symbol(name)
     if name == "package_manager":
         from jiuwenswarm.server.runtime import extension_package_manager
 
@@ -4631,5 +4686,9 @@ def _validate_permission_card_alias(request_id: str, answers: list[dict]) -> boo
             raise RootPermissionQueueError("permission_card_alias_conflict")
         return True
     return False
+
+
+# Keep wildcard imports compatible with the previously eager Skill exports.
+__all__ = sorted({name for name in globals() if not name.startswith("_")} | set(_LAZY_SKILL_EXPORTS))
 
 
