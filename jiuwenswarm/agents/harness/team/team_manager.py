@@ -1485,6 +1485,19 @@ class TeamManager:
         current = self._active_rounds.get(session_id)
         return current is not None and current.request_id == request_id
 
+    def active_round_request_id(self, session_id: str) -> str | None:
+        """Return the request id of the round currently admitted for the session.
+
+        A mailbox-driven round (a follow-up submitted without waiter) runs in
+        the Runner pool without any live Session execution, so a pause fence
+        cannot learn its id from the execution snapshot. Callers that snapshot
+        "what is running now" (e.g. the team pause fence) pin this id into
+        their expected set at snapshot time; this method must never be read
+        at the fence decision point itself, or every fence check passes.
+        """
+        current = self._active_rounds.get(session_id)
+        return current.request_id if current is not None else None
+
     def is_round_ended_request(self, session_id: str, request_id: str) -> bool:
         """Whether this request's Team round was already released.
 
