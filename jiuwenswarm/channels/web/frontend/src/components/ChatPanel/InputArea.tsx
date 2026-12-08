@@ -5269,13 +5269,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           </div>
                         )}
                         <LeaderHarnessOption
-                          visible={isTeamMode}
+                          visible={isTeamMode && !enterprise}
                           value={teamLeaderHarness}
                           config={teamLeaderHarnessConfig}
                           disabled={teamDispatchToggleDisabled}
                           onChange={setTeamLeaderHarness}
                         />
-                        {isTeamMode && (
+                        {isTeamMode && !enterprise && (
                           <div
                             className={cx(
                               'chat-mode-select__option',
