@@ -8,7 +8,7 @@
 | 编号 / slug | S_17 / host-assembly-and-interaction-conversion |
 | 关联模块（agent-core 仓） | `openjiuwen/harness/security/host.py`（`ToolPermissionHost` 回调接口——本 spec 管宿主侧实现）、`openjiuwen/harness/security/models.py`（`PermissionConfirmResponse`）、`openjiuwen/harness/security/skill_authorization`（`SKILL_APPROVAL_CARD_EXTENSION_KEY` / 子代理审批注册表） |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py`（1757 行：`build_permission_rail` / `convert_interactions_to_ask_user_question` / scene hook / hosted confirm 闭包族）、`common/rails/permissions/config_loader.py`（`get_effective_permissions_config` / `merge_session_permissions_overlay` / `persist_permissions_mutate`）、`common/rails/permissions/owner_scopes.py`（`TOOL_PERMISSION_CONTEXT` / `check_avatar_permission`）、`common/rails/permissions/tool_permission_context.py`（`TOOL_PERMISSION_CHANNEL_ID`）、`common/rails/subagent_skill_authorization_rail.py`（`emit_subagent_approval`）、`openjiuwen_streaming_tool_patch.py`（`streaming_tool_wait_timeout_paused`）、`code/rails/code_plan_approval_interrupt_rail.py`（plan approval 提取） |
-| 最近一次修订日期 | 2026-12-04（新增 N9.1：DeepResearch 答复归属与等待保持；2026-11-30 N1 边界改写：team 权限链路接入 always_on 底线，team 级 `enable_permissions` 不再门控装配、只折算进引擎 enabled，见 F_03；2026-11-28 曾改写 N1 + 新增 N23，见 F_02） |
+| 最近一次修订日期 | 2026-11-30（N1 边界改写：team 权限链路接入 always_on 底线，team 级 `enable_permissions` 不再门控装配、只折算进引擎 enabled，见 F_03；2026-11-28 曾改写 N1 + 新增 N23，见 F_02） |
 | 关联 feature | issue #1976（ask_user 豁免）、#2331（非数组 options 防字符迭代）、F_02_permission-always-on-components.md（disabled 底线白名单）、F_03_team-permission-always-mounted-floor.md（team 链路接入） |
 
 ## 范围 / 边界
@@ -45,7 +45,6 @@
 - **N7（ACP 响应三分类）**：error dict → reject（`[PERMISSION_DENIED] {message}`）；`outcome=="selected"` → allow-once（approved, 无记忆）/ allow-always（approved + auto_confirm）/ 其它 reject；`outcome=="cancelled"` → reject（`[PERMISSION_REJECTED] ... cancelled`）；请求异常或非 dict → None（[[S_16]] N10 按宿主失败拒绝）。
 - **N8（ask_user 豁免，issue #1976）**：`_permission_scene_hook` 对 `normalized_tool_name == "ask_user"` 且非 `group_digital_avatar` 场景直接 `("approve",)`——权限 rail 拦截一切工具，resume 时会把 ask_user 答案误当 ConfirmPayload 解析失败再弹权限卡死循环；豁免让 ask_user rail 的答案直达模型。数字分身场景例外（仍拦截）。
 - **N9（deepresearch workflow 状态豁免）**：`deepresearch_execute` 的 user_input 为 dict 且 status ∈ {answered, skipped, cancelled, error} 且 answers 为 list → approve——结构化卡答案须直达 DeepResearchExecutionRail，不被权限 rail 再解析。首查（user_input None）与显式权限响应仍走正常权限路径。
-- **N9.1（DeepResearch 按当前交互归属恢复）**：`DeepResearchExecutionRail._resume_input` 在 `wait_feedback` / `wait_outline` 只消费 `{workflow_id}_interaction_{revision}` 对应的输入。恢复调用可经已登记 alias 还原 workflow，但同 workflow 的旧 revision、其他工具的权限/问答、无归属裸答复均不得消费；输入唯一或形状合法不构成归属证据。未答本卡时返回原交互，保持 phase、revision 和 SDK conversation/checkpoint，不启动或恢复 SDK。确属本卡但解析失败仍按原契约返回 `interaction_invalid` 明确错误，不重复发送已作答的同 ID 卡片。内部 state 的 `pending_interaction` 保存原问题、选项与大纲预览；推进、取消或错误终态时清除。旧 state 无快照时从 checkpoint/cache 恢复大纲或按原问题重建当前卡，用户答复当前卡后恢复原研究；无映射旧卡不再猜测接受。参见 [B_18](../bugfix/B_18_deepresearch-resume-input-ownership.md)。
 - **N10（数字分身场景）**：`TOOL_PERMISSION_CONTEXT.scene == "group_digital_avatar"`——user_input 非 None（交互审批）→ reject（不支持交互审批）；否则 `check_avatar_permission`：allow → approve，否则 reject。
 - **N11（owner_scopes allow 须无 ACTIVE Skill overlay）**：owner_level == "allow" 时若 `_has_active_skill_overlay` 为真 → 返回 None 回落 engine（防 owner allow 绕过 overlay 收紧）；**判定失败按存在处理**（返回 True，不放宽）。owner_level 非 allow → reject（`[PERMISSION_DENIED] 该工具未被授权 (owner_scopes: ...)`）。principal_user_id / channel_id / owner_scopes 配置缺失 → None（回落主序）。
 - **N12（agent_template 快照返回 None）**：`_get_permissions_snapshot` 在 `config_source=="agent_template"` 时返回 None——工具校验跑在 DeepAgent supervisor Task（不继承请求 Task 的 PERMISSIONS_AGENT_BASE），走 get_effective 会回落 yaml（常 enabled:false）覆盖模板配置；返回 None 保 `_static_config`（请求开头 `_update_permission_rail` 与 persist 的 update_config 会刷新它）。
@@ -130,10 +129,7 @@
 | OfficeClaw worker 嵌套代理 ASK | parent-card hosted 审批（web/officeclaw/tui） | N4 |
 | ACP 客户端权限请求 | 原生 JSON-RPC，不劫持为 ask_user 卡 | N4/N5 |
 | ask_user 答案回流被权限 rail 截获 | scene hook 豁免 approve | N8 |
-| deepresearch_execute 结构化答案 | 状态豁免直达 workflow rail；仅当前交互 ID 的答案可恢复 | N9 / N9.1 |
-| 同批次权限卡与 DeepResearch 卡，任意回答顺序 | 其他卡答案不推进研究；保留原卡与 revision | test_deepresearch_execute_tool.py |
-| 旧卡缺映射、旧 revision 或未答本卡 | 重挂当前卡，保留 checkpoint；正确作答后续跑 | test_deepresearch_execute_tool.py |
-| 本卡答复格式错误 | 保留 `interaction_invalid` 明确失败，不重弹已作答同 ID 卡 | test_deepresearch_execute_tool.py |
+| deepresearch_execute 结构化答案 | 状态豁免直达 workflow rail | N9 |
 | 数字分身场景 ask_user | 不豁免，仍拦截 | N8/N10 |
 | owner allow + ACTIVE Skill overlay | 回落 engine 不放宽 | N11 |
 | owner_scopes 判定异常 | 按存在 overlay 处理 | N11 |
