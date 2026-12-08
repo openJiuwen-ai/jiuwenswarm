@@ -14,6 +14,7 @@ from jiuwenswarm.agents.harness.common.tool_progress_context import (
     bind_tool_progress,
     reset_tool_progress,
 )
+from jiuwenswarm.agents.harness.common.tools.symphony_toolkits import TEAM_EXPERT_PLANNING_UNSUPPORTED
 from jiuwenswarm.common.utils import logger
 
 
@@ -31,6 +32,14 @@ class SymphonyToolStreamHandler:
     @classmethod
     def matches(cls, tool_call: Any) -> bool:
         return cls._tool_name(tool_call) == cls.COMPOSE_TOOL_NAME
+
+    @classmethod
+    def is_model_only_result(cls, tool_call: Any, raw_output: Any) -> bool:
+        return (
+            cls.matches(tool_call)
+            and isinstance(raw_output, dict)
+            and raw_output.get("reason") == TEAM_EXPERT_PLANNING_UNSUPPORTED
+        )
 
     def bind_progress(
         self,

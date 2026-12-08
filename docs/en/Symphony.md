@@ -122,7 +122,7 @@ Skill Orchestration builds a skill chain from the original task, retrieved candi
 
 Core can select expert assignments when specialist working rules, context isolation, complementary roles or independent verification provide a clear benefit. With `type=expert`, one task plan can assign work to installed experts from the published expert layer and to temporary inline roles. Prior retrieval and a matching installed expert are optional: the plan may consist entirely of inline roles. The planner follows the session's mode. Each node represents a task, and the tool result records each deliverable and its destination input. The Web flowchart draws one arrow per directed dependency, which can carry multiple deliverables.
 
-In Team mode, calling `symphony_compose_graph` with `type=expert` prompts the Leader to divide the work with a swarm skill. Skill orchestration remains available with `type=skill`.
+In Team mode, calling `symphony_compose_graph` with `type=expert` returns guidance to the Leader through a model-only tool result. The guidance recommends dividing the work with a swarm skill. Skill orchestration remains available with `type=skill`.
 
 To give the host examples of work suited to specialists, set `SYMPHONY_EXPERT_DOMAIN_HINTS` in your instance’s `.env` to a comma-separated list of domains. The host prompt keeps complete entries in order up to 160 Unicode characters, including spaces and separators. Leave it empty to omit the examples. The host can also plan work in other domains.
 
