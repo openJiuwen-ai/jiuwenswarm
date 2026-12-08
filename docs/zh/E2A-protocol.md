@@ -426,6 +426,10 @@ Agent → 网关 → 客户端的**每一条**出站记录（含流式多帧）�
 
 ---
 
+### 团队暂停被轮次校验拒绝
+
+团队暂停发现当前活动轮次不在暂停快照中时，AgentServer 返回 `e2a.error`，`status` 为 `failed`。`body.details` 保留 `chat.interrupt_result` 的业务字段，其中 `outcome` 为 `round_fence_refused`，`success` 和 `work_stopped` 均为 `false`。Runtime 和 Gateway 保留现有输出流。
+
 ## 13. 安全建议
 
 - 优先 `credential_ref` / `api_key_ref`，由网关换票；日志勿完整打印 `bearer_token`。

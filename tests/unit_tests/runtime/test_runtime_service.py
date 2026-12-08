@@ -1878,8 +1878,10 @@ async def test_team_pause_does_not_push_completion_to_replaced_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fence_refused", [False, True])
 async def test_team_pause_fallback_is_fenced_to_snapshot_rounds(
     monkeypatch: pytest.MonkeyPatch,
+    fence_refused: bool,
 ) -> None:
     """The compat adapter pause must carry the snapshotted generation and rounds.
 
@@ -1891,11 +1893,20 @@ async def test_team_pause_fallback_is_fenced_to_snapshot_rounds(
         TEAM_PAUSE_FENCE_GENERATION_PARAM,
         TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM,
     )
+    from jiuwenswarm.server.front.protocol import encode_response
 
     captured: dict[str, Any] = {}
 
     async def cancel_agent(agent: object, request: AgentRequest, *, allow_create: bool = False):
         captured["params"] = dict(request.params)
+        if fence_refused:
+            return AgentResponse(request_id="pause", channel_id="web", payload={
+                "event_type": "chat.interrupt_result",
+                "success": False,
+                "work_stopped": False,
+                "resumable": False,
+                "outcome": "round_fence_refused",
+            })
         return AgentResponse(request_id="pause", channel_id="web", payload={"success": True})
 
     snapshot = SimpleNamespace(
@@ -1945,11 +1956,21 @@ async def test_team_pause_fallback_is_fenced_to_snapshot_rounds(
         )
     )
 
-    assert response.ok is True
     assert captured["params"][TEAM_PAUSE_FENCE_GENERATION_PARAM] == 2
     # Observation-only executions never owned the round, so only the
     # business request fences the fallback pause.
     assert captured["params"][TEAM_PAUSE_FENCE_REQUEST_IDS_PARAM] == ["req-round-16"]
+    if fence_refused:
+        assert response.ok is False
+        assert response.payload["success"] is False
+        wire = encode_response(response, response_id="pause-response")
+        assert wire["status"] == "failed"
+        assert wire["body"]["details"]["outcome"] == "round_fence_refused"
+        coordinator.cancel_execution.assert_not_awaited()
+        publish.assert_not_awaited()
+        return
+
+    assert response.ok is True
     # The drain is bound to the snapshotted business execution: the newer
     # rounds the fence protects are never cancelled here.
     coordinator.cancel_execution.assert_awaited_once_with(

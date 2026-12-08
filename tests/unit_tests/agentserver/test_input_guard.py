@@ -155,12 +155,14 @@ def test_config_parses_falsy_switch(raw):
     assert parse_input_guard_config({"enabled": raw}).enabled is False
 
 
-@pytest.mark.parametrize("raw", [0, -0.1, 1.1, "abc", None, True])
+@pytest.mark.parametrize(
+    "raw", [0, -0.1, 1.1, "abc", None, True, float("inf"), 10**400]
+)
 def test_config_rejects_invalid_ratio(raw):
     assert parse_input_guard_config({"max_input_ratio": raw}).max_input_ratio == 0.95
 
 
-@pytest.mark.parametrize("raw", [-1, "abc", None, True])
+@pytest.mark.parametrize("raw", [-1, "abc", None, True, float("inf")])
 def test_config_rejects_invalid_limits(raw):
     config = parse_input_guard_config(
         {"max_input_tokens": raw, "reserved_output_tokens": raw}
