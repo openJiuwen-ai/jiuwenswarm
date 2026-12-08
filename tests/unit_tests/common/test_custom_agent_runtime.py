@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -122,6 +123,39 @@ def test_remove_uninstalls_the_agent(workspace: Path, tmp_path: Path) -> None:
     assert not (runtime.custom_agents_root() / "acme").exists()
     with pytest.raises(runtime.CustomAgentError, match="not found"):
         runtime.remove_custom_agent("acme")
+
+
+def test_remove_renames_under_the_lock_and_deletes_outside_it(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, tmp_path: Path
+) -> None:
+    runtime.install_custom_agent(_wheel(tmp_path))
+    observed: list[tuple[str, bool]] = []
+    agent_dir = runtime.custom_agents_root() / "acme"
+    real_replace, real_rmtree = os.replace, shutil.rmtree
+
+    def fake_replace(src, dst):
+        if Path(src) == agent_dir:
+            observed.append(("rename", runtime._REGISTRY_LOCK.locked()))
+        return real_replace(src, dst)
+
+    def fake_rmtree(path, ignore_errors=False):
+        if ".removing-" in str(path):
+            observed.append(("rmtree", runtime._REGISTRY_LOCK.locked()))
+        return real_rmtree(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(runtime.os, "replace", fake_replace)
+    monkeypatch.setattr(shutil, "rmtree", fake_rmtree)
+
+    runtime.remove_custom_agent("acme")
+
+    # The atomic rename runs under the registry lock (a concurrent reinstall
+    # of the same name cannot publish a fresh directory the deletion could
+    # walk and destroy), while the slow rmtree of the renamed-aside directory
+    # runs OUTSIDE the lock so one large agent directory cannot stall every
+    # other install/uninstall on the same lock.
+    assert observed == [("rename", True), ("rmtree", False)]
+    assert runtime.list_custom_agents() == []
+    assert not list(runtime.custom_agents_root().glob(".removing-*"))
 
 
 def test_settings_panel_lists_custom_agent_switches(workspace: Path, tmp_path: Path) -> None:
