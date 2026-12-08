@@ -20,14 +20,24 @@
 终端模型参数仅用于带任务文本的非交互入口；REPL 继续使用 `/model`。
 这些参数不能与 `--query-json`、`--run-json`、`--run-jsonl` 混用。
 
-带任务文本的非交互命令仅支持单 Agent 普通模式，例如 `--mode agent.code.normal`
-和 `--mode agent.work.normal`。通过 `--mode` 指定 Plan 或 Team 模式（包括历史别名）
+带任务文本的非交互命令支持单 Agent 普通模式，例如 `--mode agent.code.normal`
+和 `--mode agent.work.normal`，以及 `--mode minimal` 极简模式。通过 `--mode` 指定 Plan 或 Team 模式（包括历史别名）
 会在启动 Runtime 前以退出码 `2` 拒绝；此限制也适用于 `--session` 续接命令及所有
 `--output` 格式。交互式 CLI 的模式切换和 `/plan` 保持可用。
 机器 JSON/JSONL 入口已有独立的模式与交互协议，不接受 `--mode`，不受本次限制影响。
 
 工作环境统一通过完整的 `--mode` 选择：`agent.code.normal` 表示编程环境，
 `agent.work.normal` 表示通用工作环境。终端不再接受独立的 `--work-mode` 参数。
+
+极简模式复用已有 MinimalAdapter，提供 `bash`、`read_file`、`skill_tool` 三个工具，
+保留权限控制和上下文压缩；默认仍为 `code.normal`。直接运行：
+
+```cmd
+jiuwenswarm-process "只回复 CLI_OK" --mode minimal --timeout 120
+```
+
+交互式 CLI 可通过 `/mode minimal` 切换，支持参数补全。Minimal 的工作环境固定为 `code`，
+不支持 `/plan`。Minimal 通过独立的共享配置模块构建上下文和 KV affinity，避免为配置导入完整 Work/Code 适配器；计划审批和 CUA 展示辅助模块在实际需要时加载。权限控制与上下文压缩继续生效；Core 注册、Runner 和必要共享依赖仍会加载。
 
 ## 2. 完整 CMD 示例
 

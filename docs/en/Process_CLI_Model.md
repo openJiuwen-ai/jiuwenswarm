@@ -20,8 +20,9 @@ The global index is zero based, as in the Runtime model catalog. These flags
 require a task prompt and cannot be combined with machine protocol entrypoints.
 REPL model selection continues to use `/model`.
 
-Noninteractive commands with a task prompt support only normal single-Agent
-modes, such as `--mode agent.code.normal` and `--mode agent.work.normal`.
+Noninteractive commands with a task prompt support normal single-Agent
+modes, such as `--mode agent.code.normal` and `--mode agent.work.normal`,
+as well as the Minimal profile with `--mode minimal`.
 Selecting Plan or Team with `--mode`, including historical aliases, exits with
 code `2` before Runtime starts. This also applies to `--session` continuation
 and every `--output` format. Interactive mode switching and `/plan` remain
@@ -31,6 +32,21 @@ protocol, reject `--mode`, and are unaffected by this restriction.
 Select the environment with a complete `--mode`: `agent.code.normal` for code
 and `agent.work.normal` for general work. The separate `--work-mode` CLI option
 has been removed.
+
+Minimal uses the existing MinimalAdapter with three tools: `bash`, `read_file`,
+and `skill_tool`. Permission checks and context compression remain active. The
+default stays `code.normal`:
+
+```cmd
+jiuwenswarm-process "Reply with CLI_OK only" --mode minimal --timeout 120
+```
+
+In the interactive CLI, use `/mode minimal`; argument completion includes it.
+Minimal always uses the `code` work profile and does not support `/plan`.
+Minimal builds context and KV affinity settings through a shared configuration
+module, avoiding full Work/Code adapter imports for configuration. Plan approval
+and CUA display helpers load when needed. Permission checks and context compression
+remain active; Core registration, Runner, and required shared dependencies still load.
 
 ## 2. Windows CMD examples
 

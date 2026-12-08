@@ -137,7 +137,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deferred_capabilities import defer
 from jiuwenswarm.agents.harness.common.auto_memory import (
     _execute_auto_memory_extraction,
 )
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
     EVOLUTION_INTERRUPT_METADATA_SOURCES,
     is_interrupt_resume_payload,
 )

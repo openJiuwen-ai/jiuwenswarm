@@ -248,12 +248,12 @@ class MinimalAdapter:
         return inject_session_into_selection(resolved, scope), identity
 
     def _affinity_config(self, model: Any) -> Any:
-        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _deep_agent_kv_cache_affinity_config
+        from jiuwenswarm.server.runtime.agent_adapter.model_context_config import _deep_agent_kv_cache_affinity_config
         return _deep_agent_kv_cache_affinity_config(self._config_cache, model)
 
     def _context_config(self, model: Any) -> Any:
         # These are shared configuration functions, not a Work adapter build.
-        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        from jiuwenswarm.server.runtime.agent_adapter.model_context_config import (
             _ContextEngineModelState, _deep_agent_context_engine_config_for_model,
         )
         config = _deep_agent_context_engine_config_for_model(
