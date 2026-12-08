@@ -2900,6 +2900,7 @@
         "ptcDesc": "Batch multi-step tool calls and local aggregation in an isolated JS runtime"
       },
       "permission": {
+        "teamHittFallback": "Human-in-the-Team is enabled, so this Team uses ordinary approval. Disable it to use Smart Approval; other mixed capabilities are checked by the server.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
         "automatic": "Smart Approval",
@@ -3727,15 +3728,15 @@
     "template": {
       "trend": {
         "title": "Daily industry news",
-        "description": "Every day at 8am, send me the latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
+        "description": "Send me today's latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
       },
       "newspaper": {
         "title": "Market sentiment tracking",
-        "description": "Every day at noon, search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
+        "description": "Search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
       },
       "briefcase": {
         "title": "Weekly work report",
-        "description": "Every Friday at 6pm, generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
+        "description": "Generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
       }
     },
     "status": {
@@ -6387,7 +6388,11 @@
       "memoryAccess": {
         "managedHttp": "Built-in HTTP service",
         "serviceRunning": "Service running",
-        "serviceStopped": "Service not running"
+        "serviceStopped": "Service not running",
+        "localService": "Local memory service",
+        "localConfigured": "Configured. The service starts when memory is used.",
+        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
+        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
       },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
@@ -6512,7 +6517,9 @@
       "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
-      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "removeRow": "Remove row",
+      "addRow": "Add row"
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",

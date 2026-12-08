@@ -37,6 +37,21 @@ def sessions_dir(tmp_path, monkeypatch):
 
 
 
+def test_session_lists_skip_prewarm_marker_directory(sessions_dir: Path) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        collect_all_sessions_metadata,
+        get_all_sessions_metadata,
+    )
+
+    (sessions_dir / ".prewarm").mkdir()
+    (sessions_dir / "legacy.session").mkdir()
+
+    sessions, total = get_all_sessions_metadata(limit=1)
+    assert total == 1
+    assert [session["session_id"] for session in sessions] == ["legacy.session"]
+    assert [session["session_id"] for session in collect_all_sessions_metadata()] == ["legacy.session"]
+
+
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 

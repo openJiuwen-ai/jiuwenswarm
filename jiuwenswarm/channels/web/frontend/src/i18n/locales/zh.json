@@ -2900,6 +2900,7 @@
         "ptcDesc": "在隔离 JS 运行时中批量编排多步工具调用与本地汇总"
       },
       "permission": {
+        "teamHittFallback": "人类成员功能已开启，本团队沿用普通审批。使用智能审批前，请关闭人类成员功能；其他混合能力仍由服务端检查。",
         "default": "默认权限",
         "defaultDesc": "编辑外部文件和使用互联网时始终询问",
         "automatic": "智能审批",
@@ -3727,15 +3728,15 @@
     "template": {
       "trend": {
         "title": "每日行业资讯",
-        "description": "每天早上8点，给我推送当天【你所在行业，例如：人工客服/金融/新能源】点最新行业资讯动态，整理成结构化文档发出。"
+        "description": "给我推送当天【你所在行业，例如：人工客服/金融/新能源】最新行业资讯动态，整理成结构化文档发出。"
       },
       "newspaper": {
         "title": "市场舆情追踪",
-        "description": "每天中午12点，帮我搜索并汇总竞争对手【某公司或某某产品】过去24小时在全网点最新动态和舆情报道"
+        "description": "帮我搜索并汇总竞争对手【某公司或某某产品】过去24小时在全网点最新动态和舆情报道"
       },
       "briefcase": {
         "title": "工作周报",
-        "description": "每周五下午6点，帮我根据本周聊天、文档、表格，生成我的周报，任务进度，下周事项工作安排，并且以文档形式发出。"
+        "description": "帮我根据本周聊天、文档、表格，生成我的周报，任务进度，下周事项工作安排，并且以文档形式发出。"
       }
     },
     "status": {
@@ -6384,7 +6385,11 @@
       "memoryAccess": {
         "managedHttp": "内置 HTTP 服务",
         "serviceRunning": "服务运行中",
-        "serviceStopped": "服务未启动"
+        "serviceStopped": "服务未启动",
+        "localService": "本机记忆服务",
+        "localConfigured": "已配置接入，使用记忆时按需启动服务。",
+        "localUnconfigured": "请运行 jiuwen-memory connect jiuwenswarm 完成本机记忆接入。",
+        "localUnsupported": "请安装支持 Swarm Local 记忆的 jiuwenmemory 版本。"
       },
       "breadcrumbMcp": "连接器详情",
       "mcpDisconnectedBanner": "当前插件依赖的连接器未连接，无法正常使用",
@@ -6509,7 +6514,9 @@
       "customConfigReserved": "自定义配置不能包含基础字段。",
       "addJson": "添加JSON代码",
       "addJsonHint": "请从 MCP Servers 的介绍页面复制配置 JSON（优先使用 NPX 或 UVX 配置），并粘贴到输入框中。",
-      "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。"
+      "addJsonHintHttpOnly": "请粘贴远程 MCP Servers 配置 JSON（需含 url；可含 streamable-http / sse；不支持 stdio / NPX / UVX）。",
+      "removeRow": "移除该行",
+      "addRow": "添加一行"
     },
     "upload": {
       "hint": "支持 .zip 包，按 manifest.json 中的 package_type 自动识别：Agent 插件（plugin）与 系统插件（extension）。",

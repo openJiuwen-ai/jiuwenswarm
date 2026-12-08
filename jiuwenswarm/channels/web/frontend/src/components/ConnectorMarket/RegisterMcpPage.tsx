@@ -649,6 +649,7 @@ function KeyValueField({
   keyTestId?: string;
   valueTestId?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="mb-4">
       <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
@@ -678,15 +679,20 @@ function KeyValueField({
             )}
             <button
               type="button"
+              disabled={rows.length <= 1}
               onClick={() => onChange(rows.filter((r) => r.id !== row.id))}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border text-text-muted hover:border-border-hover"
+              aria-label={t('connectorMarket.registerMcp.removeRow')}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border text-text-muted hover:border-border-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border"
+              data-testid={keyTestId ? `${keyTestId}-remove-btn-${row.id}` : undefined}
             >
               <Minus size={13} />
             </button>
             <button
               type="button"
               onClick={() => onChange([...rows, newRow()])}
+              aria-label={t('connectorMarket.registerMcp.addRow')}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border text-text-muted hover:border-border-hover"
+              data-testid={keyTestId ? `${keyTestId}-add-btn-${row.id}` : undefined}
             >
               <Plus size={13} />
             </button>

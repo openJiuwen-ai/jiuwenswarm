@@ -6,13 +6,17 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 from jiuwenswarm.runtime.session.model import TEAM_EXECUTION_CONTEXT_METADATA_KEY
+from jiuwenswarm.server.runtime.agent_adapter.execution_driver import ExecutionDriver
 from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
 from jiuwenswarm.server.runtime.agent_adapter.request_context import RequestContext
+from jiuwenswarm.server.runtime.agent_adapter.stream_projection import StreamResponsePipeline
 from jiuwenswarm.server.runtime.agent_adapter.stream_projector import StreamProjector
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
 
@@ -75,6 +79,70 @@ def make_committer(write, request_id="request"):
         write_record=write, decorate_web=decorate, decorate_heartbeat=decorate,
         decorate_cross_session=decorate, resolve_final_timestamp=timestamp,
     )
+
+
+@pytest.mark.asyncio
+async def test_closing_response_detaches_full_waiter_before_reasoning_write():
+    manager = TeamManager()
+    queue = asyncio.Queue(maxsize=1)
+    queue.put_nowait({"event_type": "chat.reasoning"})
+    history_started, release_history = asyncio.Event(), asyncio.Event()
+    release_admission = AsyncMock()
+    manager.begin_round("session", "request", terminal_armed=True, release_admission=release_admission)
+
+    async def produce():
+        manager.add_waiter("session", "request", queue)
+        try:
+            yield SimpleNamespace(payload={})
+            await asyncio.Future()
+        finally:
+            manager.remove_waiter("session", "request")
+
+    driver = ExecutionDriver(produce, capacity=1)
+
+    async def consume():
+        _, chunk = await driver.queue.get()
+        yield chunk
+
+    async def write(**record):
+        history_started.set()
+        await release_history.wait()
+
+    committer = make_committer(write)
+    committer.pending_reasoning_chunks.append("partial reasoning")
+    pipeline = SimpleNamespace(
+        driver=driver,
+        _consume=consume,
+        completion=SimpleNamespace(observe=lambda chunk: None),
+        cid="web",
+        projector=SimpleNamespace(team_a2ui_tasks={}),
+        history_committer=committer,
+        is_proactive_request=False,
+        _persist_undelivered_inputs=AsyncMock(),
+    )
+    stream = StreamResponsePipeline.run(pipeline)
+    await anext(stream)
+    terminal = asyncio.create_task(manager.broadcast_event("session", {
+        "event_type": "chat.processing_status",
+        "is_processing": False,
+        "is_complete": True,
+    }))
+    await asyncio.sleep(0)
+    closing = asyncio.create_task(stream.aclose())
+    try:
+        await asyncio.wait_for(history_started.wait(), timeout=2)
+        assert driver.done.is_set()
+        assert not manager.has_waiters("session")
+        assert not closing.done()
+        await asyncio.wait_for(terminal, timeout=2)
+        release_admission.assert_awaited_once()
+        assert not manager.is_round_active("session")
+    finally:
+        release_history.set()
+        await asyncio.wait_for(closing, timeout=2)
+        await asyncio.gather(terminal, return_exceptions=True)
+    assert not committer.pending_reasoning_chunks
+    pipeline._persist_undelivered_inputs.assert_awaited_once()
 
 
 @pytest.mark.asyncio

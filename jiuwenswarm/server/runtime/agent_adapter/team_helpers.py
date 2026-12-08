@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, aclosing
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
@@ -30,6 +30,7 @@ from openjiuwen.agent_teams.schema.team import TeamRole
 from openjiuwen.agent_teams.schema.status import ExecutionStatus
 from openjiuwen.agent_teams.monitor import TeamMonitor, TeamStreamLogger
 from openjiuwen.core.runner import Runner
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.common.logging import server_logger, team_logger
 from openjiuwen.core.session.agent_team import create_agent_team_session
 from openjiuwen.harness import DeepAgent
@@ -863,6 +864,10 @@ async def _deliver_followup_interact_across_boundary(
     )
 
 
+TEAM_PREPARED_TURN_KEY = "team_prepared_turn"
+_TEAM_PERMISSION_CARD = "_team_permission_card"
+
+
 def _build_team_event_chunk_meta(event: Any) -> tuple[dict | None, dict]:
     """从 team event 统一推导 (agent_ref, metadata)，供所有 team 事件产出路径调用。
 
@@ -891,6 +896,9 @@ def _build_team_event_chunk_meta(event: Any) -> tuple[dict | None, dict]:
         agent_ref = None
     fan_out = _build_logical_targets(event)
     metadata = {"fan_out_targets": fan_out} if fan_out else {}
+    permission_card = event.pop(_TEAM_PERMISSION_CARD, None)
+    if permission_card is not None:
+        metadata[_TEAM_PERMISSION_CARD] = permission_card
     return agent_ref, metadata
 
 
@@ -926,8 +934,6 @@ async def _prepare_first_team_request(
     allow_cold_ask_user_resume: bool = False,
 ) -> _FirstTeamRequestPreparation:
     """Apply first-request preprocessing shared by cold starts and fallback starts."""
-    from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
-
     hide_dm = False
     debug = False
     if isinstance(query, InteractiveInput):
@@ -1746,7 +1752,7 @@ def _resolve_user_turn(
     Returns:
         The ``UserTurn`` for this request.
     """
-    turn = inputs.get(TEAM_USER_TURN_KEY)
+    turn = inputs.get(TEAM_PREPARED_TURN_KEY, inputs.get(TEAM_USER_TURN_KEY))
     if isinstance(turn, UserTurn):
         # 团队路径与单 agent 必须用同一回合语言：adapter 预构造的 turn 带的是
         # 入口解析值，这里按调用方重算结果覆盖，避免 lead-in 仍停在 UI 语言。
@@ -4095,6 +4101,12 @@ async def _consume_attach_only_stream(
         )
 
 
+def _team_smart_state_from_spec(team_spec: Any) -> Any | None:
+    context = getattr(team_spec, "build_context", None)
+    extras = getattr(context, "extras", None)
+    return extras.get("swarm.team_smart_permission_session") if isinstance(extras, dict) else None
+
+
 async def _start_team_stream_round(
     *,
     channel_id: str | None,
@@ -4122,6 +4134,9 @@ async def _start_team_stream_round(
     resume_only: bool = False,
 ) -> asyncio.Queue | None:
     """Start a team stream round and register its waiter queue."""
+    check_cutover = getattr(team_manager, "assert_smart_permission_cutover_ready", None)
+    if callable(check_cutover):
+        await check_cutover(session_id, team_name, team_spec)
     # Sync team observability with current config before streaming.
     # Runner.run_agent_team_streaming auto-attaches handlers when
     # is_initialized() is True; this call ensures init/shutdown
@@ -4191,7 +4206,11 @@ async def _start_team_stream_round(
         and not (getattr(team_spec, "metadata", None) or {}).get("app_role_team")
     )
     bounded_waiter = exclusive_waiter or request_scoped_waiter
-    if normal_conversation and persistent_team and not bounded_waiter:
+    # A Smart Team needs a trusted continuation to rebuild member approval state.
+    # Leave its checkpoint to the same user-turn admission path used after Stop.
+    smart_permission = _team_smart_state_from_spec(team_spec)
+    persistent_normal_team = normal_conversation and persistent_team
+    if persistent_normal_team and not bounded_waiter and smart_permission is None:
         recipe = {
             "team_name": team_name, "channel_id": channel_id or "web",
             "mode": metadata.get("mode") or "team.code.normal",
@@ -4389,12 +4408,315 @@ async def recover_interrupted_team(
         raise
 
 
+def _team_smart_card(state: Any, card_id: str) -> tuple[Any, Any] | None:
+    for scope in state.members.values():
+        for key in scope.queue.snapshot_scope(root_session_id=state.session_id):
+            card = scope.queue.get(key)
+            if key.invocation_id == card_id and card is not None:
+                return scope, card
+    return None
+
+
+def _project_team_smart_permission(parsed: dict, manager: Any, session_id: str,
+                                   *, role: str, member_name: str) -> bool:
+    """Project only a card proven to belong to a live member's original queue."""
+    if parsed.get("event_type") != "chat.ask_user_question" or parsed.get("source") != "permission_interrupt":
+        return False
+    state = manager.get_smart_permission_session(session_id)
+    if state is None:
+        return False
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import ToolInvocationKeyV1
+
+    questions = parsed.get("questions") or []
+    interrupt_id = parsed.get("interrupt_id")
+    if not questions or not interrupt_id:
+        return False
+    call_id = questions[0].get("card_id")
+    for scope in state.members.values():
+        if scope.role != role or (role != "leader" and scope.member_name != member_name):
+            continue
+        loop_session = scope.agent.loop_session
+        interruption = loop_session.get_state(INTERRUPTION_KEY) if loop_session is not None else None
+        for entry in getattr(interruption, "interrupted_tools", {}).values():
+            native = entry.interrupt_requests.get(call_id)
+            if native is None or native.interrupt_id != interrupt_id:
+                continue
+            key = ToolInvocationKeyV1.from_wire(native.metadata.get("tool_invocation_key"))
+            card = scope.queue.get(key)
+            if card is None or card.state != "pending":
+                continue
+            question = dict(questions[0])
+            from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction import (
+                sanitize_permission_ui_payload,
+            )
+            question["tool_payload"] = sanitize_permission_ui_payload(card.request.metadata.get("tool_args"))
+            question["card_id"] = key.invocation_id
+            question["header"] = f"{scope.member_name}: {card.tool_name}"
+            parsed.update(
+                request_id=key.invocation_id, interaction_id=key.invocation_id,
+                control_id=key.invocation_id, questions=[question],
+            )
+            parsed[_TEAM_PERMISSION_CARD] = (state.generation, scope.member_id, key)
+            return True
+    return False
+
+
+def _discarded_team_permission_id(event: Any) -> str | None:
+    """Consume the private locator at the last Team interaction admission boundary."""
+    locator = event.metadata.pop(_TEAM_PERMISSION_CARD, None) if event.metadata else None
+    if locator is None:
+        return None
+    generation, member_id, key = locator
+    state = get_team_manager(event.channel_id).get_smart_permission_session(event.session_id)
+    scope = state.members.get(member_id) if state is not None and state.generation == generation else None
+    card = scope.queue.get(key) if scope is not None else None
+    return None if card is not None and card.state == "pending" else key.invocation_id
+
+
+async def _resume_team_smart_permission(request: Any, incoming: Any, manager: Any, state: Any) -> None:
+    from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
+        ROOT_PERMISSION_ANSWER_KEY, RootPermissionDispatch, validate_permission_answer_items,
+    )
+    params = getattr(request, "params", None) or {}
+    if "answers" in params:
+        validate_permission_answer_items(params["answers"])
+    card_id = params.get("request_id") or next(iter(incoming.user_inputs), None)
+    selected = _team_smart_card(state, card_id)
+    if selected is None:
+        raise ValueError("team_permission_card_not_found")
+    scope, card = selected
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
+        ROOT_PERMISSION_WRAPPERS_KEY,
+    )
+    handoff = await scope.dispatch.acquire(state.session_id)
+    try:
+        prepared = scope.dispatch.prepare_resume(
+            {"query": incoming}, root_session_id=state.session_id, addressed_card=card.key,
+            loop_session=scope.agent.loop_session, client_tool_resume=False,
+        )
+        RootPermissionDispatch.prepare(prepared, handoff)
+        if handoff.answer.payload["approved"]:
+            scope.check_card(card)
+        else:
+            scope.check()
+        if scope.role != "leader":
+            leader = next((member for member in state.members.values() if member.role == "leader"), None)
+            if leader is None:
+                raise ValueError("team_permission_leader_unavailable")
+    except BaseException:
+        scope.dispatch.abort_preparation(handoff)
+        raise
+    scope.dispatch.handoff = handoff
+    claimed = scope.claimed = asyncio.Event()
+    scope.wrappers = prepared.get("run", {}).get("context", {}).get("extra", {}).get(ROOT_PERMISSION_WRAPPERS_KEY, ())
+    token = set_session_id(state.session_id)
+    try:
+        try:
+            if scope.role == "leader":
+                delivered, reason = await manager.interact(state.session_id, prepared["query"])
+            else:
+                answer = prepared[ROOT_PERMISSION_ANSWER_KEY].payload
+                handoff.delivery_task = asyncio.create_task(leader.backend.approve_tool(
+                    scope.member_name, card.key.tool_call_id, answer["approved"],
+                    feedback=answer.get("feedback", ""), auto_confirm=False,
+                ))
+                delivered = await asyncio.shield(handoff.delivery_task)
+                reason = "delivery_rejected"
+        except Exception:
+            if claimed.is_set():
+                return
+            state.quarantine_delivery(scope, handoff)
+            raise
+        finally:
+            reset_session_id(token)
+            handoff.lock.release()
+        if state.owns_cutover_scope(scope):
+            raise ValueError("team_permission_claim_unconfirmed")
+        if not delivered and not claimed.is_set():
+            scope.dispatch.abort_preparation(handoff)
+            scope.wrappers = ()
+            raise ValueError(reason or "team_permission_delivery_failed")
+        handoff.accepted = True
+        try:
+            await asyncio.wait_for(claimed.wait(), timeout=30)
+        except TimeoutError:
+            if claimed.is_set():
+                return
+            state.quarantine_delivery(scope, handoff)
+            raise ValueError("team_permission_claim_unconfirmed") from None
+    except asyncio.CancelledError:
+        if claimed.is_set():
+            # The cancelled request cannot publish its receipt for the card the SDK already consumed.
+            state.retired.append(card.key)
+            await state.flush_retired()
+        else:
+            state.quarantine_delivery(scope, handoff)
+        raise
+
+
+async def _has_persisted_team_smart_rail(session_id: str, team_name: str) -> bool:
+    """Read the same per-Team spec that the SDK will restore for this session."""
+    from openjiuwen.agent_teams.runtime.metadata import read_team_namespace
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+
+    checkpoint = create_agent_team_session(session_id=session_id)
+    await checkpoint.pre_run()
+    bucket = read_team_namespace(checkpoint, team_name) or {}
+    spec = bucket.get("spec") or {}
+    leader_spec = (spec.get("agents") or {}).get("leader") or {}
+    return any(
+        rail.get("type") == TEAM_PERMISSION and (rail.get("params") or {}).get("team_smart") is True
+        for rail in leader_spec.get("rails") or ()
+    )
+
+
+def _obsolete_team_permission_answer(request: Any) -> AgentResponseChunk:
+    """Reject the obsolete control request without displaying a conversation error."""
+    from jiuwenswarm.runtime.interaction import expired_permission_card_payload
+
+    return AgentResponseChunk(
+        request_id=request.request_id, channel_id=request.channel_id, is_complete=True,
+        payload={**expired_permission_card_payload(), "team_permission_answer_failed": True},
+    )
+
+
 async def process_team_message_stream(
     request: Any,
     inputs: dict[str, Any],
     deep_agent: DeepAgent,
 ) -> AsyncIterator[AgentResponseChunk]:
     from jiuwenswarm.server.runtime.video_task.design_execution import bind_design_voice_task
+    from jiuwenswarm.common import config as swarm_config
+    from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
+    from jiuwenswarm.common.team_runtime_registry import get_existing_team_manager
+    from jiuwenswarm.enterprise.edition import is_enterprise
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+        AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED, HOST_USER_ORIGIN_EXTERNAL,
+    )
+    from jiuwenswarm.runtime.session.model import (
+        TEAM_ATTACH_ONLY_PARAM, TEAM_EXECUTION_CONTEXT_METADATA_KEY, TeamExecutionContext,
+    )
+
+    params = getattr(request, "params", None) or {}
+    session_id = getattr(request, "session_id", None) or "default"
+    attach_only = params.get(TEAM_ATTACH_ONLY_PARAM) is True
+    manager = None if attach_only else get_existing_team_manager()
+    state = manager.get_smart_permission_session(session_id) if manager is not None else None
+    query = None if attach_only else inputs.get("query")
+    permission_reply = isinstance(query, InteractiveInput) and params.get("source") == "permission_interrupt"
+    permissions = swarm_config.get_config().get("permissions", {})
+    original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
+    fresh = (isinstance(original_user_turn, UserTurn)
+             and original_user_turn.origin_kind == HOST_USER_ORIGIN_EXTERNAL)
+    eligible = (
+        not is_enterprise() and fresh
+        and isinstance(original_user_turn.text, str) and original_user_turn.text.strip()
+        and not isinstance(query, InteractiveInput) and not attach_only
+        and request.channel_id == "web"
+        and params.get("mode") in {"team.work.normal", "team.code.normal", "team", "code.team"}
+        and params.get("team_dispatch_mode", "autonomous") == "autonomous"
+    )
+    execution = (getattr(request, "metadata", None) or {}).get(TEAM_EXECUTION_CONTEXT_METADATA_KEY)
+    has_smart_turn = state is not None or eligible
+    if manager is not None and has_smart_turn and isinstance(execution, TeamExecutionContext):
+        manager.bind_generation(session_id, execution.session.generation)
+        state = manager.get_smart_permission_session(session_id)
+    if eligible and manager is not None:
+        state = manager.get_paused_smart_permission_session(session_id) or state
+    if state is None and permission_reply and any(
+        str(card_id).startswith("tiv_") for card_id in (query.user_inputs or {})
+    ):
+        paused = manager.get_paused_smart_permission_session(session_id) if manager is not None else None
+        if paused is not None and (
+            not isinstance(execution, TeamExecutionContext) or paused.generation == execution.session.generation
+        ):
+            raise ValueError("team_smart_permission_cold_resume_unsupported")
+        yield _obsolete_team_permission_answer(request)
+        return
+    reload_candidate = state is not None and state.active and eligible
+    if reload_candidate and manager.can_reload_smart_permissions(session_id, state):
+        if not is_auto_permission_enabled(permissions):
+            if not await manager.stop_session_runtime(
+                session_id, generation=state.generation, idle_permission_state=state,
+            ):
+                raise ValueError("team_permission_profile_change_in_progress")
+            state = None
+        elif state.pending_permissions is not None:
+            state.install_pending_permissions()
+    if state is None and eligible and is_auto_permission_enabled(permissions):
+        manager = get_team_manager(request.channel_id)
+        async with manager.get_startup_lock(session_id):
+            state = manager.get_smart_permission_session(session_id)
+            if state is not None and isinstance(execution, TeamExecutionContext):
+                manager.bind_generation(session_id, execution.session.generation)
+                state = manager.get_smart_permission_session(session_id)
+            not_initialized = (state is None and not manager.is_session_initialized(session_id)
+                               and not manager.has_stream_task(session_id))
+            if (not_initialized and not manager.is_runtime_pending(session_id)
+                    and not manager.is_runtime_active(session_id)):
+                team_name = get_session_metadata(session_id, cache_bust=True, enable_writeback=False).get("team_name")
+                if not team_name or await _has_persisted_team_smart_rail(session_id, team_name):
+                    if isinstance(execution, TeamExecutionContext):
+                        manager.bind_generation(session_id, execution.session.generation)
+                    state = manager.accept_smart_permission_turn(
+                        session_id, request.request_id, original_user_turn, permissions=permissions,
+                    )
+                    if team_name:
+                        state.team_name = team_name
+                        state.recover_checkpoints = True
+                        state.context = replace(
+                            state.context, auto_review_block_reason=AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED,
+                        )
+    if state is not None:
+        if permission_reply:
+            try:
+                await _resume_team_smart_permission(request, inputs["query"], manager, state)
+            except Exception as exc:
+                error = str(exc)
+                if isinstance(exc, ValueError) and error == "team_permission_card_not_found":
+                    yield _obsolete_team_permission_answer(request)
+                else:
+                    yield AgentResponseChunk(
+                        request_id=request.request_id, channel_id=request.channel_id,
+                        payload={"event_type": "chat.error", "error": error, "team_permission_answer_failed": True},
+                        is_complete=True,
+                    )
+                return
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "team.input.accepted", "request_id": request.request_id,
+                         "session_id": session_id}, is_complete=False,
+            )
+            # Web settles its permission-card submission on the existing runtime receipt.
+            yield AgentResponseChunk(
+                request_id=request.request_id, channel_id=request.channel_id,
+                payload={"event_type": "runtime.accepted", "request_id": request.request_id,
+                         "session_id": session_id}, is_complete=False,
+            )
+            yield _team_processing_done_chunk(
+                request.request_id, request.channel_id, session_id,
+                original_event="team.input.accepted", reason="permission_answer_delivered",
+            )
+            return
+        if isinstance(inputs.get("query"), InteractiveInput):
+            leader = next((scope for scope in state.members.values() if scope.role == "leader"), None)
+            if leader is None:
+                raise ValueError("team_question_live_leader_required")
+            prepared = leader.dispatch.prepare_resume(
+                {"query": inputs["query"]}, root_session_id=session_id,
+                loop_session=leader.agent.loop_session, client_tool_resume=False,
+            )
+            leader.resume_extra = prepared.get("run", {}).get("context", {}).get("extra", {})
+            from jiuwenswarm.agents.harness.common.rails.permissions.root_ask_user import ASK_USER_RESUME_DTO_KEY
+            clarification = leader.resume_extra.get(ASK_USER_RESUME_DTO_KEY)
+            if clarification is not None:
+                state.clarify(request.request_id, clarification)
+        if eligible or state.paused_intent is None:
+            state = manager.accept_smart_permission_turn(session_id, request.request_id, original_user_turn)
+        from jiuwenswarm.runtime.context import get_current_runtime
+        if state.runtime is None and isinstance(execution, TeamExecutionContext):
+            state.runtime = get_current_runtime()
 
     async with bind_design_voice_task(request, inputs):
         async with aclosing(_process_team_message_stream_with_design(request, inputs, deep_agent)) as stream:
@@ -4723,6 +5045,19 @@ async def _process_team_message_stream(
     human_text = extract_permission_user_content(inputs.get("query"))
     if human_text:
         run_context = team_memory_user_context(run_context, human_text)
+    memory_context_extra = (
+        run_context.get("extra") if isinstance(run_context, dict) else getattr(run_context, "extra", None)
+    )
+    if not isinstance(memory_context_extra, Mapping):
+        memory_context_extra = {}
+    server_logger.info(
+        "[TeamMemoryTrace] input_context request_id=%s session_id=%s execution_context=%s "
+        "human_envelope=%s run_context=%s raw_query_origin=%s raw_query_present=%s",
+        getattr(request, "request_id", ""), session_id, has_execution_context,
+        bool(human_text), run_context is not None,
+        memory_context_extra.get("raw_query_origin", ""),
+        bool(memory_context_extra.get("raw_query")),
+    )
 
     # Attach-only subscription: entering a running Team Session observes the
     # live stream without submitting input. It must short-circuit before the
@@ -4808,8 +5143,12 @@ async def _process_team_message_stream(
     # stream is alive: a waiter from them must not flip a fresh input into a
     # follow-up, which would deliver into a stopped runtime and stall on
     # ``gate_closed``.
+    get_cutover = getattr(team_manager, "get_smart_permission_cutover", None)
+    cutover = get_cutover(session_id) if callable(get_cutover) else None
+    if cutover is not None and cutover.paused_intent is None:
+        raise ValueError("team_permission_recovery_stop_required")
     has_active_waiters = team_manager.has_input_waiters(session_id)
-    is_first_request = (
+    is_first_request = cutover is not None or (
         not await _team_session_has_runtime(team_manager, session_id)
         and not has_active_waiters
         and not team_manager.is_session_initialized(session_id)
@@ -5363,6 +5702,7 @@ async def _process_team_message_stream(
             request=request,
             leader_harness=team_leader_harness,
         )
+        smart_fallback = (getattr(team_spec, "metadata", None) or {}).pop("team_smart_permission_fallback", False)
         if (
             str(getattr(team_spec, "bootstrap_mode", "")) == "framework"
             and _framework_bootstrap_will_build(session_id)
@@ -5428,6 +5768,7 @@ async def _process_team_message_stream(
                     )
                     await _release_team_create_off_loop(enterprise_create_lease)
                     return
+
         from jiuwenswarm.server.runtime.session.execution_settings import prepare_session_execution
 
         try:
@@ -6125,7 +6466,15 @@ async def _process_team_message_stream(
                     session_id,
                     _resolve_channel_id(channel_id),
                 )
+            from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import (
+                prepare_team_permission_recovery,
+            )
+
+            paused_permission_state = None
             try:
+                paused_permission_state = await prepare_team_permission_recovery(
+                    team_manager, session_id, team_name, team_spec, rid,
+                )
                 request_queue = await _start_team_stream_round(
                     channel_id=channel_id,
                     session_id=session_id,
@@ -6160,6 +6509,8 @@ async def _process_team_message_stream(
                     config_base=team_runtime_config,
                 )
             except BaseException:
+                if paused_permission_state is not None:
+                    paused_permission_state.finish_recovery_start(rid, started=False)
                 _remove_team_waiter(
                     team_manager,
                     session_id,
@@ -6178,8 +6529,24 @@ async def _process_team_message_stream(
                 team_manager.clear_pending_runtime(session_id)
                 await _finish_round_submission(accepted=False)
                 raise
+            if paused_permission_state is not None:
+                paused_permission_state.finish_recovery_start(rid, started=True)
             await startup.aclose()
             await _finish_round_submission(accepted=True)
+            if smart_fallback:
+                from jiuwenswarm.common.i18n import t
+
+                content = t("team.smart_permission.mixed_fallback", language=language)
+                event = {
+                    "event_type": "chat.notice",
+                    "notice_type": "team_smart_permission_fallback",
+                    "session_id": session_id,
+                    "content": content,
+                    "message": content,
+                }
+                _persist_team_notice(channel_id, session_id, request_id=f"team-smart-fallback-{rid}",
+                                     content=content, event=event)
+                yield AgentResponseChunk(request_id=rid, channel_id=channel_id, payload=event, is_complete=False)
             if enterprise_create_lease is not None:
                 # 流任务已经接过这次建队。预留跟着流走，这次 HTTP 结束不再释放。
                 stream_kept_lease = True
@@ -6325,10 +6692,13 @@ async def _process_team_message_stream(
                         except asyncio.QueueEmpty:
                             break
                         drained += 1
+                        agent_ref, metadata = _build_team_event_chunk_meta(event)
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=channel_id,
                             payload=event,
+                            agent_ref=agent_ref,
+                            metadata=metadata,
                             is_complete=False,
                         )
                         if isinstance(event, dict):
@@ -6390,8 +6760,6 @@ async def _process_team_message_stream(
         from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
 
         end_enterprise_a2ui(_a2ui_turn)
-        if not stream_kept_lease:
-            await _release_team_create_off_loop(enterprise_create_lease)
         if request_queue is not None:
             _remove_team_waiter(
                 team_manager,
@@ -6406,6 +6774,8 @@ async def _process_team_message_stream(
                     "[TeamHelpers] cleared waiter set: session_id=%s",
                     session_id,
                 )
+        if not stream_kept_lease:
+            await _release_team_create_off_loop(enterprise_create_lease)
         cancelled_submitted_heartbeat = (
             event_stream_cancelled
             and is_heartbeat_request
@@ -6652,6 +7022,8 @@ async def _consume_stream_with_query(
     _envs = envs or {}
     hide_dm: bool = bool(_envs.get("hide_dm", False))
     received_chunks = 0
+    team_manager = get_team_manager(channel_id)
+    smart_state = _team_smart_state_from_spec(team_spec)
     first_model_output_at: float | None = None
     emitted_ask_user_request_ids: set[str] = set()
     terminal_broadcasted = False
@@ -6775,6 +7147,8 @@ async def _consume_stream_with_query(
         delivered = await _broadcast_event(channel_id, session_id, event)
         if writer is None:
             return
+        if _TEAM_PERMISSION_CARD in event:
+            event = {k: v for k, v in event.items() if k != _TEAM_PERMISSION_CARD}
         try:
             if delivered:
                 await writer.handover(event)
@@ -6969,6 +7343,8 @@ async def _consume_stream_with_query(
                 try:
                     chunk = await anext(runner_stream)
                 except StopAsyncIteration:
+                    if smart_state is not None:
+                        smart_state.observe_stream_exhausted()
                     break
             received_chunks += 1
             if recovery_token is not None and _is_team_recovered_chunk(chunk):
@@ -7111,6 +7487,18 @@ async def _consume_stream_with_query(
                 # use their own organization relay and conversation runtime.
                 if not is_leader and parsed.get("event_type") == "chat.reasoning":
                     continue
+                if smart_state is not None:
+                    await smart_state.flush_retired()
+                    if _is_teammate_permission_card(parsed) and (
+                        team_manager.get_smart_permission_session(session_id) is not smart_state
+                        or not _project_team_smart_permission(
+                            parsed, team_manager, session_id,
+                            role="leader" if is_leader else "teammate",
+                            member_name=str(getattr(chunk, "source_member", "") or ""),
+                        )
+                    ):
+                        logger.debug("[TeamHelpers] dropped stale smart Team permission frame: %s", session_id)
+                        continue
                 if _is_duplicate_ask_user_question(parsed, emitted_ask_user_request_ids):
                     continue
                 # Teammate questions stay off the frontend, except the user

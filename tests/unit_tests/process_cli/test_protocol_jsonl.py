@@ -47,6 +47,30 @@ def test_jsonl_round_trip_has_events_then_one_final_result() -> None:
     assert '"type":"result"' in encoded.splitlines()[1]
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+def test_round_trip_keeps_unicode_line_separators(separator: str) -> None:
+    text = f"line one{separator}line two"
+    records = (
+        OneShotEvent(
+            sequence=0,
+            request_id="request-1",
+            session_id="session-1",
+            event_type="chat.delta",
+            payload={"event_type": "chat.delta", "delta": text},
+        ),
+        OneShotRunResult(
+            sequence=1,
+            request_id="request-1",
+            session_id="session-1",
+            status=RunStatus.COMPLETED.value,
+            exit_code=0,
+            output=text,
+        ),
+    )
+
+    assert decode_jsonl(encode_jsonl(records)) == records
+
+
 def test_each_record_can_be_encoded_before_the_run_finishes() -> None:
     event, result = _records()
 
