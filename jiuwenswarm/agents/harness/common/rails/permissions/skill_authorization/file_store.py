@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -10,12 +11,12 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from weakref import WeakValueDictionary
 
 import portalocker
@@ -31,7 +32,7 @@ from openjiuwen.harness.security.skill_authorization import (
 from jiuwenswarm.common.paths import get_agent_sessions_dir, get_profile_data_dir
 
 logger = logging.getLogger(__name__)
-_SCHEMA = 1
+_SCHEMA = 2
 _PRIVATE_DIR = ".skill_authorization"
 _LOCK_TIMEOUT = 0.3
 _MAX_BYTES = 256 * 1024
@@ -39,6 +40,8 @@ _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_IO_LOCKS: WeakValueDictionary = WeakValueDictionary()
 _REVOCATION_LOCK = threading.Lock()
 _PENDING_REVOCATIONS: dict[Path, object] = {}
+_WORKER_LOCK = threading.Lock()
+_WORKER_OWNERS: dict[Path, tuple[str, BinaryIO]] = {}
 # Request identity only, never authorization data. Supervisor tasks do not
 # automatically inherit the HTTP request's tenant path bindings.
 _session_file_context: ContextVar[tuple[str, Path] | None] = ContextVar(
@@ -185,6 +188,77 @@ def _open_directory(directory: Path) -> Iterator[int | Path]:
             os.close(directory_fd)
 
 
+def _owner_file(token: str) -> str:
+    if not isinstance(token, str) or len(token) != 32 or any(ch not in "0123456789abcdef" for ch in token):
+        raise ValueError("Invalid Skill authorization worker owner")
+    return f"owner-{token}.lock"
+
+
+def _claim_worker(directory: Path) -> str:
+    """Hold one liveness lock per shared profile for the lifetime of this worker."""
+    with _WORKER_LOCK:
+        owner = _WORKER_OWNERS.get(directory)
+        if owner is not None:
+            if _worker_is_live(directory, owner[0]):
+                return owner[0]
+            owner[1].close()
+            del _WORKER_OWNERS[directory]
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+        token = secrets.token_hex(16)
+        name = _owner_file(token)
+        with _open_directory(directory) as fd:
+            lock_fd = _open_at(fd, name, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            lock = os.fdopen(lock_fd, "r+b")
+            try:
+                portalocker.lock(lock, portalocker.LOCK_EX | portalocker.LOCK_NB)
+            except (OSError, portalocker.exceptions.LockException):
+                lock.close()
+                with suppress(OSError):
+                    (directory / name).unlink()
+                raise
+        _WORKER_OWNERS[directory] = (token, lock)
+        return token
+
+
+def _worker_is_live(directory: Path, token: str) -> bool:
+    name = _owner_file(token)
+    try:
+        with _open_directory(directory) as fd:
+            lock_fd = _open_at(fd, name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(lock_fd, "rb") as probe:
+                try:
+                    # Other probes can share this lock. Only a worker holding
+                    # the exclusive lock can make its authorization valid.
+                    portalocker.lock(probe, portalocker.LOCK_SH | portalocker.LOCK_NB)
+                except portalocker.exceptions.AlreadyLocked:
+                    return True
+                portalocker.unlock(probe)
+                return False
+    except FileNotFoundError:
+        return False
+
+
+def _close_worker_locks(*, remove_files: bool) -> None:
+    for directory, (token, lock) in list(_WORKER_OWNERS.items()):
+        lock.close()
+        if remove_files:
+            with suppress(OSError):
+                (directory / _owner_file(token)).unlink()
+    _WORKER_OWNERS.clear()
+
+
+def _reset_worker_locks_after_fork() -> None:
+    global _WORKER_LOCK
+    # Close the inherited descriptors without unlocking the parent's flock.
+    _WORKER_LOCK = threading.Lock()
+    _close_worker_locks(remove_files=False)
+
+
+atexit.register(_close_worker_locks, remove_files=True)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_worker_locks_after_fork)
+
+
 @contextmanager
 def _locked_directory_fd(
     directory: Path, *, create: bool = False
@@ -269,12 +343,16 @@ def _atomic_json(directory_fd: int | Path, name: str, data: dict) -> None:
 
 
 def _file_operation(method: Callable) -> Callable:
+    read_only = method.__name__ in {"get_grant", "list_grants"}
+    claim_owner = method.__name__ in {"create_pending_grant", "enter_skill_execution"}
+
     @wraps(method)
     def call(self, session_id, *args, **kwargs):
         return self.operate(
             session_id,
             lambda store, doc: method(store, session_id, *args, **kwargs),
-            write=method.__name__ not in {"get_grant", "list_grants"},
+            write=not read_only,
+            claim_owner=claim_owner,
         )
 
     return call
@@ -336,10 +414,9 @@ class FileSkillGrantStore(SkillGrantStore):
             ) from exc
 
     def get_authorization_generation(self, session_id: str) -> int:
-        """Bind approvals to this session incarnation and the shared feature epoch."""
-        # The first read must persist the nonce before an approval can wait.
+        """Bind an approval to the session, the shared epoch and a live worker."""
         return self.operate(
-            session_id, lambda store, doc: store.authorization_generation
+            session_id, lambda store, doc: store.authorization_generation, claim_owner=True,
         )
 
     @property
@@ -394,7 +471,9 @@ class FileSkillGrantStore(SkillGrantStore):
             raise ValueError("Invalid Skill authorization revocation marker")
         return token
 
-    def operate(self, session_id: str, action: Callable, *, write: bool = True) -> Any:
+    def operate(
+        self, session_id: str, action: Callable, *, write: bool = True, claim_owner: bool = False,
+    ) -> Any:
         """Read under lock, execute SDK transitions, persist only changed state."""
         sid = str(session_id or "").strip()
         session = self.session_directory(sid)
@@ -412,7 +491,7 @@ class FileSkillGrantStore(SkillGrantStore):
             key = self._revocation_key(sid)
             revocation = self._read_revocation(fd, key)
             doc, raw = _read_json(fd, "state.json")
-            if doc and (doc.get("schema") != _SCHEMA or doc.get("session_id") != sid):
+            if doc and (doc.get("schema") not in {1, _SCHEMA} or doc.get("session_id") != sid):
                 raise ValueError("Invalid Skill authorization state schema or session")
             if doc.get("deleted"):
                 raise RuntimeError("Skill authorization session has been deleted")
@@ -423,10 +502,22 @@ class FileSkillGrantStore(SkillGrantStore):
                     "epoch": epoch,
                     "nonce": secrets.randbits(63),
                 }
-            revoked = doc.get("revocation") != revocation
+            owner = doc.get("worker_owner")
+            owner_directory = self.data_root().resolve() / _PRIVATE_DIR
+            owner_expired = owner is not None and not _worker_is_live(owner_directory, owner)
+            revoked = doc.get("revocation") != revocation or doc["schema"] != _SCHEMA or owner_expired
             if revoked:
+                doc["schema"] = _SCHEMA
                 doc["revocation"] = revocation
                 doc["nonce"] = secrets.randbits(63)
+                doc.pop("worker_owner", None)
+                if write and owner_expired:
+                    with suppress(OSError):
+                        (owner_directory / _owner_file(owner)).unlink()
+                owner = None
+            if claim_owner and owner is None:
+                owner = _claim_worker(owner_directory)
+                doc["worker_owner"] = owner
             generation = (epoch << 64) | int(doc["nonce"])
             store = _TransactionStore(sid, doc, generation)
             if revoked:
@@ -443,6 +534,8 @@ class FileSkillGrantStore(SkillGrantStore):
                 doc.pop("active_skill", None)
             if self.read_epoch() != epoch or self._read_revocation(fd, key) != revocation:
                 raise RuntimeError("Skill authorization changed during the operation")
+            if owner is not None and not _worker_is_live(owner_directory, owner):
+                raise RuntimeError("Skill authorization worker exited during the operation")
             if (
                 write
                 and json.dumps(doc, ensure_ascii=False, separators=(",", ":")) != raw
@@ -450,6 +543,8 @@ class FileSkillGrantStore(SkillGrantStore):
                 _atomic_json(fd, "state.json", doc)
                 if self._read_revocation(fd, key) != revocation:
                     raise RuntimeError("Skill authorization changed while writing state")
+                if owner is not None and not _worker_is_live(owner_directory, owner):
+                    raise RuntimeError("Skill authorization worker exited while writing state")
             return result
 
     create_pending_grant = _file_operation(SkillGrantStore.create_pending_grant)

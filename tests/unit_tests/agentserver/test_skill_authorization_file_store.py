@@ -31,7 +31,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.fil
 
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import file_store
+
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(file_store, "_WORKER_OWNERS", {})
     sessions = tmp_path / "sessions"
     (sessions / "session").mkdir(parents=True)
     a, b = [
@@ -40,6 +43,7 @@ def stores(tmp_path, monkeypatch):
     ]
     original = get_skill_grant_store()
     yield a, b
+    file_store._close_worker_locks(remove_files=True)
     set_skill_grant_store(original)
 
 
@@ -205,6 +209,80 @@ async def test_cancellation_fences_main_and_child_while_state_is_locked(stores, 
     with pytest.raises(RuntimeError, match="authorization changed"):
         reader.create_pending_grant("session", "child", manifest, decision=GrantDecision.LOCAL,
                                     authorization_generation=generation)
+
+
+def _worker_with_grants(root, manifest, pipe):
+    store = FileSkillGrantStore(sessions_root=lambda: root / "sessions", data_root=lambda: root)
+    activate(store, manifest, decision=GrantDecision.SESSION)
+    activate(store, manifest, scope="child")
+    store.update_active_skill_state("session", lambda _: {"active_skill": manifest.skill_name})
+    pipe.send(store.get_authorization_generation("session"))
+    if pipe.recv() == "cancel":
+        store.stage_revocation("session")
+        try:
+            store.publish_revocation("session")
+        except OSError:
+            pipe.send("write_failed")
+    pipe.recv()
+
+
+@pytest.mark.parametrize("fault", [False, True], ids=["worker_lost", "worker_lost_after_failed_revocation"])
+def test_replacement_worker_retires_temporary_grants(stores, manifest, fault):
+    reader, _ = stores
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    worker = ctx.Process(target=_worker_with_grants, args=(reader.data_root(), manifest, child))
+    worker.start()
+    child.close()
+    try:
+        assert parent.poll(20)
+        old_generation = parent.recv()
+        assert reader.get_active("session", "main") is not None
+        assert reader.get_active("session", "child") is not None
+        marker = reader.session_directory("session") / ".skill_authorization" / "revocation.json"
+        if fault:
+            marker.mkdir()
+            parent.send("cancel")
+            assert parent.poll(20) and parent.recv() == "write_failed"
+        worker.terminate()
+        worker.join(20)
+        assert not worker.is_alive()
+        if fault:
+            marker.rmdir()
+        assert not marker.exists()
+        assert reader.get_active("session", "main") is None
+        assert reader.get_active("session", "child") is None
+        assert reader.get_active_skill_state("session") is None
+        assert reader.get_grant("session", "main", manifest.skill_name).status == GrantStatus.APPROVED_INACTIVE
+        assert reader.get_authorization_generation("session") != old_generation
+        with pytest.raises(RuntimeError, match="authorization changed"):
+            reader.create_pending_grant("session", "child", manifest, decision=GrantDecision.LOCAL,
+                                        authorization_generation=old_generation)
+        activate(reader, manifest)
+        assert reader.get_active("session", "main") is not None
+    finally:
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(20)
+        parent.close()
+
+
+def test_legacy_state_retires_unowned_grants_without_dropping_session_approval(stores, manifest):
+    writer, reader = stores
+    activate(writer, manifest, decision=GrantDecision.SESSION)
+    activate(writer, manifest, scope="child")
+    state_file = writer.session_directory("session") / ".skill_authorization" / "state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["schema"] = 1
+    del state["worker_owner"]
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    assert reader.get_active("session", "main") is None
+    assert reader.get_active("session", "child") is None
+    assert reader.get_grant("session", "main", manifest.skill_name).status == GrantStatus.APPROVED_INACTIVE
+    assert reader.get_authorization_generation("session") != state["nonce"]
+    activate(reader, manifest)
+    assert reader.get_active("session", "main") is not None
 
 
 @pytest.mark.asyncio
