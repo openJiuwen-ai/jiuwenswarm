@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
@@ -19,7 +19,19 @@ class TeamPlanAdmissionError(ValueError):
     """The current Team cannot safely start Plan work."""
 
 
-def _snapshot(session_id: str) -> tuple[Any, ...]:
+class _ApprovalSnapshot(NamedTuple):
+    mode: str | None
+    mode_revision: int | None
+    stored_team_name: str | None
+    runtime_owner: Any
+    live_team_name: str | None
+    binding_status: str | None
+    auto_enabled: bool
+    scopes: tuple[tuple[Any, ...] | None, ...]
+    leader_identity: int | None
+
+
+def _snapshot(session_id: str) -> _ApprovalSnapshot:
     meta = lifecycle.raw_metadata(session_id) or {}
     manager = get_existing_team_manager()
     binding = (manager.get_runtime_team_snapshot().get(session_id) or {}) if manager is not None else {}
@@ -27,18 +39,21 @@ def _snapshot(session_id: str) -> tuple[Any, ...]:
     paused = manager.get_paused_smart_permission_session(session_id) if manager is not None else None
     cutover = manager.get_smart_permission_cutover(session_id) if manager is not None else None
     leader = manager.get_team_agent(session_id) if manager is not None else None
-    return (
-        meta.get("mode"), meta.get("mode_revision"), meta.get("team_name"),
-        lifecycle.state("session", session_id).get("runtime_owner"),
-        binding.get("team_name"), binding.get("state"),
-        is_auto_permission_enabled(get_config().get("permissions", {})),
-        tuple(
+    return _ApprovalSnapshot(
+        mode=meta.get("mode"),
+        mode_revision=meta.get("mode_revision"),
+        stored_team_name=meta.get("team_name"),
+        runtime_owner=lifecycle.state("session", session_id).get("runtime_owner"),
+        live_team_name=binding.get("team_name"),
+        binding_status=binding.get("state"),
+        auto_enabled=is_auto_permission_enabled(get_config().get("permissions", {})),
+        scopes=tuple(
             None if state is None else (
                 id(state), state.team_name, state.generation, getattr(state, "revision", None),
             )
             for state in (live, paused, cutover)
         ),
-        id(leader) if leader is not None else None,
+        leader_identity=id(leader) if leader is not None else None,
     )
 
 
@@ -67,12 +82,12 @@ async def prepare_team_plan_admission(
     return recheck
 
 
-async def _check_approval_mode(session_id: str, snapshot: tuple[Any, ...]) -> None:
-    _, _, stored_name, _, live_name, status, auto_enabled, scopes, _ = snapshot
+async def _check_approval_mode(session_id: str, snapshot: _ApprovalSnapshot) -> None:
+    stored_name, live_name = snapshot.stored_team_name, snapshot.live_team_name
     if stored_name and live_name and stored_name != live_name:
         raise TeamPlanAdmissionError("The Team binding changed. Retry the request.")
     team_name = stored_name or live_name
-    for scope in scopes:
+    for scope in snapshot.scopes:
         if scope is not None:
             if scope[1] and team_name and scope[1] != team_name:
                 raise TeamPlanAdmissionError("The Team approval binding changed. Retry the request.")
@@ -81,7 +96,7 @@ async def _check_approval_mode(session_id: str, snapshot: tuple[Any, ...]) -> No
     from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
 
     manager = get_existing_team_manager()
-    if manager is not None and status == "active":
+    if manager is not None and snapshot.binding_status == "active":
         leader = manager.get_team_agent(session_id)
         spec = getattr(leader, "spec", None)
         if spec is not None and spec.team_name == team_name:
@@ -97,7 +112,7 @@ async def _check_approval_mode(session_id: str, snapshot: tuple[Any, ...]) -> No
                 )
             ):
                 return
-    await _check_persisted_approval_mode(session_id, team_name, auto_enabled)
+    await _check_persisted_approval_mode(session_id, team_name, snapshot.auto_enabled)
 
 
 async def _read_team_state(session_id: str) -> Mapping[str, Any]:
@@ -166,12 +181,14 @@ async def _check_persisted_approval_mode(session_id: str, team_name: str | None,
         (rail.get("params") or {}).get("team_smart", False) for rail in rails
         if rail["type"] == TEAM_PERMISSION
     ]
-    if any(type(flag) is not bool for flag in smart_flags):
+    if any(not isinstance(flag, bool) for flag in smart_flags):
         raise TeamPlanAdmissionError("Could not verify the Team approval mode for Plan.")
     capsule = _validate_cutover_capsule(values.get(CUTOVER_KEY), session_id, team_name)
-    if (capsule is not None and capsule["phase"] != "completed") or (any(smart_flags) and auto_enabled):
+    has_pending_cutover = capsule is not None and capsule["phase"] != "completed"
+    has_smart_rails = any(smart_flags)
+    if has_pending_cutover or (has_smart_rails and auto_enabled):
         raise TeamPlanAdmissionError("Finish Team Smart approvals before entering Plan.")
-    if any(smart_flags):
+    if has_smart_rails:
         await _check_ordinary_recovery(session_id, team_name, namespace, validated_spec, leader)
 
 
