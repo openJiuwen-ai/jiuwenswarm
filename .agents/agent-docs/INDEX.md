@@ -54,6 +54,7 @@ generated: true
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/common/tools/cron](#module-jiuwenswarm-agents-harness-common-tools-cron) |
+| [jiuwenswarm/agents/harness/minimal](#module-jiuwenswarm-agents-harness-minimal) |
 | [jiuwenswarm/agents/harness/ptc](#module-jiuwenswarm-agents-harness-ptc) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/harness/team/rails](#module-jiuwenswarm-agents-harness-team-rails) |
@@ -550,6 +551,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261027_1553_reminder-tool-routing](bugfix/jiuwenswarm/agents/harness/common/tools/cron/B_20261027_1553_reminder-tool-routing.md) | B | Code 模式中文提醒错误路由到 heartbeat | MengHan18 | 无独立 D：针对 Issue 5615 的局部工具选路缺陷修复，无独立设计。 |
+
+<a id="module-jiuwenswarm-agents-harness-minimal"></a>
+
+## jiuwenswarm/agents/harness/minimal
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与启动依赖按需加载 | 刘瑜 | 无独立 D：用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。 |
 
 <a id="module-jiuwenswarm-agents-harness-ptc"></a>
 

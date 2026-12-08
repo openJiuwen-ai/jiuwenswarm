@@ -226,3 +226,37 @@ def test_cron_can_skip_cua_approval_without_importing_it(tmp_path):
         assert adapter._build_cua_delegation_approval_rail() is None
         assert target not in sys.modules
     """)
+
+
+def test_minimal_facade_does_not_load_skill_management_or_team_storage(tmp_path):
+    _fresh_python(tmp_path, """
+        import asyncio
+        import importlib.abc
+        import sys
+        blocked = {
+            'jiuwenswarm.server.runtime.skill.skill_manager',
+            'jiuwenswarm.agents.harness.team.bootstrap',
+        }
+        class BlockOptional(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname in blocked:
+                    raise AssertionError('Unexpected Minimal startup dependency: ' + fullname)
+        sys.meta_path.insert(0, BlockOptional())
+        from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+        facade = JiuWenSwarm(_defer_skill_manager=True)
+        assert facade._skill_manager_instance is None
+        assert not blocked.intersection(sys.modules)
+        asyncio.run(facade.cleanup())
+    """)
+
+
+def test_lazy_facade_skill_exports_preserve_cold_wildcard_and_identity(tmp_path):
+    _fresh_python(tmp_path, """
+        namespace = {}
+        exec('from jiuwenswarm.server.runtime.agent_adapter.interface import *', namespace)
+        from jiuwenswarm.server.runtime.agent_adapter import interface
+        from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError
+        assert namespace['SkillManager'] is SkillManager is interface.SkillManager
+        assert namespace['SkillRpcError'] is SkillRpcError is interface.SkillRpcError
+        assert namespace['JiuWenSwarm'] is interface.JiuWenSwarm
+    """)

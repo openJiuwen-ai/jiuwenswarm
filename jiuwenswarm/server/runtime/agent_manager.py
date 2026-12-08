@@ -748,7 +748,7 @@ class AgentManager:
             sub_mode_key or None,
             project_dir or None,
         )
-        agent = agent_class()
+        agent = agent_class(_defer_skill_manager=True) if mode_key == "minimal" else agent_class()
         agent.set_heartbeat_service(self._heartbeat_service)
         setter = getattr(agent, "set_personal_context_runtime_enabled", None)
         if callable(setter):
