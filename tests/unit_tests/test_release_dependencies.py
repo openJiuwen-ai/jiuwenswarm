@@ -102,9 +102,10 @@ def test_release_validates_pypi_pins(tmp_path, name, specifier, locked_version, 
 
 CORE_WHEEL_HOST = "https://packages.example.com"
 CORE_WHEEL_DIGEST = "1" * 64
+CORE_WHEEL_VERSION = "1.2.3"
 
 
-def _https_core_project(root, base_url=CORE_WHEEL_HOST, *, wheel_version="0.1.22", lock_version=None):
+def _https_core_project(root, base_url=CORE_WHEEL_HOST, *, wheel_version=CORE_WHEEL_VERSION, lock_version=None):
     _project(root)
     url = f"{base_url}/openjiuwen-{wheel_version}-py3-none-any.whl"
     if lock_version is None:
@@ -120,8 +121,9 @@ def _https_core_project(root, base_url=CORE_WHEEL_HOST, *, wheel_version="0.1.22
     return pinned
 
 
-def test_https_core_hash_reaches_wheel_metadata(tmp_path):
-    pinned = _https_core_project(tmp_path)
+@pytest.mark.parametrize("wheel_version", [CORE_WHEEL_VERSION, "10.20.30"])
+def test_https_core_hash_reaches_wheel_metadata(tmp_path, wheel_version):
+    pinned = _https_core_project(tmp_path, wheel_version=wheel_version)
     subprocess.run(
         [sys.executable, "-c", "import setuptools.build_meta as b; b.build_wheel('dist')"],
         cwd=tmp_path, check=True, capture_output=True, text=True,
@@ -166,7 +168,7 @@ def test_https_core_accepts_equivalent_versions(tmp_path, wheel_version, lock_ve
 
 
 def test_https_core_rejects_invalid_wheel_version(tmp_path):
-    _https_core_project(tmp_path, wheel_version="invalid", lock_version="0.1.22")
+    _https_core_project(tmp_path, wheel_version="invalid", lock_version=CORE_WHEEL_VERSION)
     with pytest.raises(ValueError, match="valid HTTPS Core wheel and lock version"):
         validate_release_dependencies(tmp_path)
 
@@ -174,7 +176,7 @@ def test_https_core_rejects_invalid_wheel_version(tmp_path):
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
     ("pyproject.toml", "https://", "http://", "official repository"),
     ("pyproject.toml", "https://", "https://user@", "versioned HTTPS Core wheel"),
-    ("pyproject.toml", "openjiuwen-0.1.22-", "other-0.1.22-", "versioned HTTPS Core wheel"),
+    ("pyproject.toml", f"openjiuwen-{CORE_WHEEL_VERSION}-", "wrong-package-", "versioned HTTPS Core wheel"),
     ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "", "versioned HTTPS Core wheel"),
     ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "#sha256=1234", "versioned HTTPS Core wheel"),
     ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),
@@ -185,8 +187,8 @@ def test_https_core_rejects_invalid_wheel_version(tmp_path):
         "declare the pinned HTTPS Core wheel",
     ),
     ("uv.lock", CORE_WHEEL_DIGEST, "2" * 64, "wheel URL and SHA-256"),
-    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"', "HTTPS Core wheel version"),
-    ("uv.lock", 'version = "0.1.22"', "", "valid HTTPS Core wheel and lock version"),
+    ("uv.lock", f'version = "{CORE_WHEEL_VERSION}"', 'version = "9.8.7"', "HTTPS Core wheel version"),
+    ("uv.lock", f'version = "{CORE_WHEEL_VERSION}"', "", "valid HTTPS Core wheel and lock version"),
     ("uv.lock", 'source = { url = "https://packages.example.com', 'source = { url = "https://other', "source URL"),
     ("uv.lock", 'wheels = [{ url = "https://packages.example.com', 'wheels = [{ url = "https://other', "wheel URL and SHA-256"),
     ("uv.lock", 'wheels = [', 'wheels = ["bad"]\nignored = [', "exactly one HTTPS Core wheel record"),
