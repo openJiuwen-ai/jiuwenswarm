@@ -191,16 +191,7 @@ const ROUTES: Record<string, RouteRow> = {
     path: '/sessions/{session_id}/topic-starters/events',
     kind: 'unary',
   },
-  'topic_starters.status': {
-    verb: 'GET',
-    path: '/topic-starters/status',
-    kind: 'unary',
-  },
-  'topic_starters.select_model': {
-    verb: 'POST',
-    path: '/topic-starters/actions/select-model',
-    kind: 'unary',
-  },
+  // status / select_model 不走企业 HTTP：个人版设置页走 WebSocket；企业模型用模板 id。
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },
