@@ -282,13 +282,31 @@ def reconcile_session_history_error(session_id: str, records: list[dict[str, Any
     _refresh_written_cache(session_id, written, options)
 
 
+MODEL_SOURCE_DEFAULT = "default"
+"""Stored model name only mirrors the global default and must follow it."""
+
+MODEL_SOURCE_EXPLICIT = "explicit"
+"""Stored model name was chosen for this session and outranks the default."""
+
+
+def model_binding_is_explicit(metadata: Any) -> bool:
+    """Whether a persisted model name is a deliberate session binding.
+
+    Only an explicit binding may outrank the current global default. A name
+    copied from the default when the session was created must follow later
+    default changes instead of pinning the old model forever.
+    """
+    return isinstance(metadata, dict) and metadata.get("model_source") == MODEL_SOURCE_EXPLICIT
+
+
 def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str, Any]:
     """Persist a named model and clear the stable selection in one write."""
     from jiuwenswarm.server.runtime.session import lifecycle
 
     try:
         return patch_session_metadata(
-            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False},
+            session_id, {"model_selection": None, "model": model_name, "moa_enabled": False,
+                         "model_source": MODEL_SOURCE_EXPLICIT},
         )
     except FileNotFoundError as exc:
         # Preserve the protocol error for concurrent archive or deletion.
@@ -1709,6 +1727,7 @@ def init_session_metadata(
         "project_id": project_id,
         "persist_session": bool(persist_session),
         "model": model,
+        "model_source": MODEL_SOURCE_DEFAULT,
         "moa_enabled": moa_enabled is True,
         "cron_id": cron_id,
         "last_user_message_at": _current_timestamp(),
@@ -1908,6 +1927,7 @@ def update_session_metadata(
             "project_id": project_id or "",
             "persist_session": False,
             "model": model or "",
+            "model_source": MODEL_SOURCE_DEFAULT,
             "moa_enabled": moa_enabled is True,
             "cron_id": "",
             "last_user_message_at": last_user_message_at if last_user_message_at is not None else _current_timestamp(),
@@ -2181,6 +2201,11 @@ def sync_session_request_metadata(
             "project_id": project_id or "",
             "persist_session": persist_session if isinstance(persist_session, bool) else False,
             "model": model if (model is not None and explicit_model_provided) else "",
+            "model_source": (
+                MODEL_SOURCE_EXPLICIT
+                if (model is not None and explicit_model_provided)
+                else MODEL_SOURCE_DEFAULT
+            ),
             "cron_id": cron_id or "",
             "last_user_message_at": last_user_message_at if last_user_message_at is not None else now,
             "pinned": False,
@@ -2262,6 +2287,7 @@ def sync_session_request_metadata(
         # 不覆盖用户在该会话用 /model 切换过的模型
         if model is not None and explicit_model_provided:
             metadata["model"] = model
+            metadata["model_source"] = MODEL_SOURCE_EXPLICIT
         # last_user_message_at：覆盖式
         if last_user_message_at is not None:
             metadata["last_user_message_at"] = last_user_message_at

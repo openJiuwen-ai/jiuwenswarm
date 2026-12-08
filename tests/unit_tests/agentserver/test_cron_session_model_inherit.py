@@ -11,8 +11,8 @@
 - 工具描述保持 openjiuwen 原样（不含 model_name 入参）；
 - 新版格式（schedule/payload/delivery）创建时显式传入的 model_name 仍被透传
   （会话无模型时兜底生效）；
-- 创建 cron 时无条件用 chat-session 的模型配置覆盖 model_name，保证 cron 执行
-  与创建它的会话使用同一模型配置。
+- 创建 cron 时仅当会话模型是该会话显式选择的绑定（model_source=explicit）才覆盖
+  model_name；从全局默认继承来的模型名不冻结，运行时跟随当前默认模型。
 """
 
 from __future__ import annotations
@@ -268,7 +268,7 @@ def test_inherit_session_mcp_without_context() -> None:
 def test_inherit_session_model_reuses_session_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
-        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free"},
+        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free", "model_source": "explicit"},
     )
     # validate_cron_model 返回 canonical 值（这里模拟其解析成功）
     monkeypatch.setattr(
@@ -287,7 +287,7 @@ def test_inherit_session_model_overrides_explicit(monkeypatch: pytest.MonkeyPatc
     """直接复用：即使显式传入 model_name，也被 chat-session 的模型配置覆盖。"""
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
-        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free"},
+        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free", "model_source": "explicit"},
     )
     monkeypatch.setattr(
         "jiuwenswarm.runtime.cron.models.validate_cron_model",
@@ -331,7 +331,7 @@ def test_inherit_session_model_no_session_model(monkeypatch: pytest.MonkeyPatch)
 def test_inherit_session_model_validation_failure_keeps_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
-        lambda sid, cache_bust=False: {"model": "no-such-model"},
+        lambda sid, cache_bust=False: {"model": "no-such-model", "model_source": "explicit"},
     )
     # validate_cron_model 对未知模型抛错 → 复用失败不应阻断创建
     def _reject(raw: Any) -> Any:
@@ -352,7 +352,7 @@ def test_inherit_session_model_validation_failure_keeps_payload(monkeypatch: pyt
 def test_invalid_session_selection_keeps_legacy_model_inheritance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
-        lambda *args, **kwargs: {"model": "mimo-v2.5-free", "model_selection": {}},
+        lambda *args, **kwargs: {"model": "mimo-v2.5-free", "model_source": "explicit", "model_selection": {}},
     )
     monkeypatch.setattr(
         "jiuwenswarm.runtime.cron.models.validate_cron_model", lambda raw: raw,
@@ -403,7 +403,7 @@ async def test_update_job_does_not_inherit_session_model(monkeypatch: pytest.Mon
     # 会话有模型配置（模拟创建该 cron 后用户换了模型再更新），update 不应继承它
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
-        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free"},
+        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free", "model_source": "explicit"},
     )
     fake_tools = _FakeCronTools()
     backend = _CronToolsCronBackend(fake_tools)
@@ -419,3 +419,17 @@ async def test_update_job_does_not_inherit_session_model(monkeypatch: pytest.Mon
     _job_id, payload = fake_tools.update_payloads[0]
     # patch 未显式传 model_name → payload 不应出现 model_name，cron 落库的模型保持不变
     assert "model_name" not in payload, "update 不应继承/覆盖 cron 的模型配置"
+
+
+def test_inherited_default_model_does_not_freeze_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default snapshot is not a choice: a new job follows the current default."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda sid, cache_bust=False: {"model": "mimo-v2.5-free", "model_source": "default"},
+    )
+    context = CronToolContext(channel_id="web", session_id="web_sess_1")
+    payload = _CronToolsCronBackend._inherit_session_model(
+        {"name": "x", "cron_expr": "0 9 * * *"},
+        context=context,
+    )
+    assert "model_name" not in payload

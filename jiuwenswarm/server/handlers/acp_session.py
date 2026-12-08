@@ -13,6 +13,7 @@ from jiuwenswarm.acp.session_protocol import ACP_SESSION_EXTENSION
 from jiuwenswarm.runtime.model_catalog import ModelCatalogError, resolve_model_selection
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session.session_metadata import (
+    MODEL_SOURCE_EXPLICIT,
     get_session_metadata,
     init_session_metadata,
     patch_session_metadata,
@@ -61,7 +62,9 @@ def _session_payload(runtime, user_id: str, args: dict) -> dict:
             current = resolve_model_selection(catalog, args.get("modelId")).selection_key
         except ModelCatalogError as exc:
             raise ValueError(exc.message) from exc
-        patch_session_metadata(session_id, {"model": current})
+        patch_session_metadata(
+            session_id, {"model": current, "model_source": MODEL_SOURCE_EXPLICIT},
+        )
 
     from jiuwenswarm.server.runtime.acp_thinking import thinking_config_options
 

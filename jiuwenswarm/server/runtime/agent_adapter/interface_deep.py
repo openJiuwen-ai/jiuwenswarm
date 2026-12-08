@@ -8567,7 +8567,15 @@ class JiuWenSwarmDeepAdapter:
                 exc_info=True,
             )
             return ""
+        from jiuwenswarm.server.runtime.session.session_metadata import model_binding_is_explicit
+
         stored = metadata.get("model") if isinstance(metadata, dict) else None
+        if not model_binding_is_explicit(metadata):
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] session %s stores inherited model %r; using the global default",
+                sid, stored,
+            )
+            return ""
         return stored.strip() if isinstance(stored, str) else ""
 
     def _resolve_model_by_name(self, requested_model_name: str = "") -> Model | None:
@@ -14515,8 +14523,11 @@ class JiuWenSwarmDeepAdapter:
             if isinstance(session_value, str) and session_value.strip():
                 normalized_metadata[key] = session_value.strip()
         if not str(normalized_metadata.get("model_name") or "").strip():
+            from jiuwenswarm.server.runtime.session.session_metadata import model_binding_is_explicit
+
             session_model = session_metadata.get("model")
-            if isinstance(session_model, str) and session_model.strip():
+            if (model_binding_is_explicit(session_metadata)
+                    and isinstance(session_model, str) and session_model.strip()):
                 normalized_metadata["model_name"] = session_model.strip()
         # 提取创建者 user_id，供 cron tool 透传给创建者标识。
         # agent 内部调用 cron_create_job 时无 web 连接 user_id 来源，优先取
