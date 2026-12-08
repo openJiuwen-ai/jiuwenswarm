@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import inspect
 import logging
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
 _installed = False
 _script_safety_missing = False
+_script_safety_error_logged = False
 
 _COMPACT_BASH_DESCRIPTION = {
     "cn": (
@@ -78,14 +80,18 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
 }
 
 
-def _check_script_safety(command: str) -> str | None:
+def _check_script_safety(
+        command: str, workdir: str | Path | None = None,
+) -> str | None:
     """Reject unsafe generated scripts before cmd/PowerShell runs them.
 
     The helper lives in agent-core so file tools and shell tools share one
     scanner.  Older openjiuwen builds do not ship it yet; in that case the
-    check degrades to a warning instead of breaking the command path.
+    check degrades to a warning instead of breaking the command path.  Once
+    the scanner exists, an unexpected scan failure blocks the command instead
+    of silently sharing the "no finding" return value.
     """
-    global _script_safety_missing
+    global _script_safety_missing, _script_safety_error_logged
     if _script_safety_missing:
         return None
     try:
@@ -97,12 +103,24 @@ def _check_script_safety(command: str) -> str | None:
         )
         return None
     try:
-        from openjiuwen.core.sys_operation.cwd import get_cwd
+        from jiuwenswarm.agents.harness.common.tools.command_tools import _context_cwd
 
-        return check_script_invocation(command, get_cwd())
-    except Exception:  # noqa: BLE001 - never break the shell path on a probe error
-        logger.warning("[CommandGuard] script safety check failed", exc_info=True)
-        return None
+        base = Path(workdir).expanduser() if workdir else _context_cwd()
+        if not base.is_absolute():
+            base = _context_cwd() / base
+        return check_script_invocation(command, base)
+    except Exception:
+        if not _script_safety_error_logged:
+            _script_safety_error_logged = True
+            logger.warning(
+                "[CommandGuard] script safety check failed; blocking unverifiable command",
+                exc_info=True,
+            )
+        else:
+            logger.warning(
+                "[CommandGuard] script safety check failed; blocking unverifiable command",
+            )
+        return "[SCRIPT_SAFETY] blocked: cannot verify generated script safety"
 
 
 def _pre_execute_shell_command(
@@ -134,7 +152,7 @@ def _pre_execute_shell_command(
             "[CommandGuard] blocked tool=%s reason=unsafe generated script",
             tool_name,
         )
-        return script_error
+        return f"[ERROR]: {script_error}"
     worktree_block = _check_worktree_path_safety(command)
     if worktree_block:
         return f"[ERROR]: {worktree_block}"
