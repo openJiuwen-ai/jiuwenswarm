@@ -3428,6 +3428,15 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         )
         self._write_json(status, payload)
 
+    def _write_splash_hint(self) -> None:
+        from jiuwenswarm.channels.web.webui_startup import webui_splash_candidates
+
+        self._write_json(200, {
+            "candidates": _splash_candidates(),
+            "appearance": _appearance_providers(),
+            "webuiCandidates": webui_splash_candidates(_get_user_workspace_dir()),
+        })
+
     def do_GET(self) -> None:  # noqa: N802
         if self._dispatch_enterprise():
             return
@@ -3450,7 +3459,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
         if parsed.path == SPLASH_HINT_PATH:
-            self._write_json(200, {"candidates": _splash_candidates(), "appearance": _appearance_providers()})
+            self._write_splash_hint()
             return
         if parsed.path == "/oauth/hub/done":
             body = (
@@ -3666,6 +3675,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def send_head(self):
+        from jiuwenswarm.channels.web.webui_startup import webui_deployment_path
+
         # 内嵌 NUL 必须在 resolve() 之前显式拦截：POSIX 上 Path.resolve() 会抛
         # ValueError，但 Windows 上各 Python 版本行为不一致（3.11 静默在 NUL 处截断、
         # 3.12 抛异常、3.13 原样返回含 NUL 的路径），靠捕获异常无法跨平台覆盖。
@@ -3673,11 +3684,21 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         # 400：handle_one_request 只捕获 TimeoutError，异常会穿透到 socketserver，
         # 连接被直接关掉且客户端收不到任何 HTTP 响应。
         parsed = urlparse(self.path)
+        deployment_path = webui_deployment_path()
+        if deployment_path and (parsed.path == deployment_path or parsed.path.startswith(deployment_path + "/")):
+            parsed = parsed._replace(path=parsed.path.removeprefix(deployment_path) or "/")
+            self.path = parsed.geturl()
         req_path = unquote(parsed.path)
         if "\x00" in req_path:
             self._static_cache_control = None
             self._write_json(400, {"error": "invalid_path"})
             return None
+        if req_path == "/webui/current.json":
+            if self._check_desktop_access():
+                return None
+            return self._webui_current_head()
+        if req_path.startswith("/webui/releases/"):
+            return self._webui_resource_head(parsed.path)
 
         try:
             rel_path = req_path.lstrip("/") or "index.html"
@@ -3759,8 +3780,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         return super().send_head()
 
     def _injected_index(self, file_path: Path):
-        body = _inject_user_web_runtime_config(
-            file_path.read_text(encoding="utf-8")
+        from jiuwenswarm.channels.web.webui_startup import inject_webui_startup, webui_deployment_path
+
+        locale = "en" if self.headers.get("Accept-Language", "").lstrip().lower().startswith("en") else "zh"
+        document = _inject_user_web_runtime_config(file_path.read_text(encoding="utf-8"))
+        body = inject_webui_startup(
+            document, _get_user_workspace_dir(), locale, deployment_path=webui_deployment_path(),
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -3768,6 +3793,53 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         self._static_cache_control = self._REVALIDATE_CACHE_CONTROL
         self.end_headers()
         return io.BytesIO(body)
+
+    def _webui_current_head(self):
+        from jiuwenswarm.channels.web.webui_startup import (
+            public_webui_startup,
+            read_webui_startup,
+            wait_for_webui_startup,
+            webui_deployment_path,
+        )
+
+        try:
+            root = _get_user_workspace_dir()
+            if self.command == "GET" and self.headers.get("Prefer") == "wait=15":
+                startup = wait_for_webui_startup(root, timeout=15)
+            else:
+                startup = read_webui_startup(root)
+        except (OSError, ValueError):
+            self.send_error(503, "WebUI release unavailable")
+            return None
+        if startup is None:
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return None
+        body = json.dumps(public_webui_startup(startup, webui_deployment_path()), ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return io.BytesIO(body)
+
+    def _webui_resource_head(self, url: str):
+        from jiuwenswarm.channels.web.webui_startup import is_release_index, published_resource
+
+        resource = published_resource(_get_user_workspace_dir(), url)
+        if resource is None:
+            self._static_cache_control = "no-store"
+            self.send_error(404, "File not found")
+            return None
+        data, content_type = resource
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._static_cache_control = self._IMMUTABLE_CACHE_CONTROL if is_release_index(url) else "no-store"
+        self.end_headers()
+        return io.BytesIO(data)
 
 
 def _normalize_api_target(value: str) -> str:

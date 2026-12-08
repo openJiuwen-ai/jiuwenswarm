@@ -1,4 +1,10 @@
 {
+  "webuiExtensions": {
+    "startupFailed": "无法加载本次部署的工作台扩展。",
+    "packageInUse": "有工作台扩展正在使用，变更尚未在此页面生效。",
+    "actionFailed": "扩展未能完成此操作。",
+    "retry": "重试"
+  },
   "pluginReplacement": {
     "title": "插件已存在",
     "message": "本地已存在插件 {{id}}（版本 {{localVersion}}）。是否使用广场版本 {{hubVersion}} 替换？本地修改将被覆盖。",

@@ -206,6 +206,7 @@ import { clearConversationPluginPanelTabs } from '../features/webui/react/plugin
 import { browserClientCapabilities } from '../features/webui/client/browserClient';
 import { dedupeSessionMetadataRequest, metadataRequestKey } from '../services/sessionMetadataDedup';
 import { isTeamRosterToolName } from './teamRosterTools';
+import { useOptionalWebUIAppContext } from '../features/webui/react/WebUIProvider';
 
 import {
   memberToolCallFields,
@@ -1100,6 +1101,8 @@ const ARCHIVE_EVENT_REFRESH_DEBOUNCE_MS = 300;
 
 export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   useOrganizationEvents();
+  // The runtime of this page, provided by WebUIAppRoot around the app; absent without a WebUI host.
+  const webUIRuntime = useOptionalWebUIAppContext()?.runtime;
   const { t } = useTranslation();
   const {
     activeSessionId,
@@ -5574,6 +5577,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (deletedSessionId) {
           resetHostPanelSignals(deletedSessionId);
           clearPanelNavigationSession(deletedSessionId);
+          // Only a deleted conversation drops its instances from the runtime of this page; a disconnect
+          // keeps them until the service replays them.
+          webUIRuntime?.clearSession(deletedSessionId);
           clearConversationPluginPanelTabs(deletedSessionId);
           deleteSessionViewport(deletedSessionId);
           committedStateRevisionRef.current.delete(deletedSessionId);
@@ -7164,6 +7170,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     shouldDropDuplicatedEvent,
     t,
     takeTeamMemberOutputEventId,
+    webUIRuntime,
   ]);
 
   useEffect(() => {

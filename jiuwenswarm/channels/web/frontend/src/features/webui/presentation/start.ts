@@ -2,17 +2,30 @@ import { isRecord } from '../protocol/utils.ts';
 import { webUIInstanceKey } from '../contracts/normalized.ts';
 import type { WebUIRuntime } from '../runtime/types.ts';
 import type { PresentationDeclaration } from './hostContext.ts';
+import type { WebUIClientLike } from '../transport/webClientTransport.ts';
 import { presentationDeclaration } from './declaration.ts';
 
 export const PRESENTATION_START_EVENT = 'webui.presentation.start';
 export const PRESENTATION_RESULT_METHOD = 'webui.presentation.result';
+
+export interface PresentationCommands {
+  onStart(listener: (payload: unknown) => void): () => void;
+  reportResult(params: { request_id: string; code: string }): Promise<unknown>;
+}
+
+export function bindPresentationCommands(client: Pick<WebUIClientLike, 'on' | 'request'>): PresentationCommands {
+  return {
+    onStart: (listener) => client.on(PRESENTATION_START_EVENT, (event) => listener(event.payload)),
+    reportResult: (params) => client.request(PRESENTATION_RESULT_METHOD, params),
+  };
+}
 
 export interface PresentationStartOptions {
   runtime: Pick<WebUIRuntime, 'getInstance'>;
   language(): string;
   desktop(): boolean;
   activate(declaration: PresentationDeclaration): Promise<void>;
-  result(params: { request_id: string; code: string }): Promise<unknown>;
+  result: PresentationCommands['reportResult'];
 }
 
 /** A command contains an identity, never a URL or code to execute. */
