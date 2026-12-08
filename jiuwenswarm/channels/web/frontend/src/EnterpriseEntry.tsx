@@ -71,7 +71,6 @@ function applyScope(selected: EnterpriseAgentContext): void {
     userId: selected.user_id,
     groupId: selected.group_id,
     botId: selected.bot_id,
-    agentName: selected.agent_name,
     agentId: selected.agent_id ?? selected.agent_name,
     runtimeTemplateId: selected.runtime_template_id,
     agentTemplateId: selected.agent_template_id,
@@ -100,7 +99,6 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
   const [context, setContext] = useState<EnterpriseContextSnapshot | null>(null);
   const [contextError, setContextError] = useState('');
   const [contextSwitching, setContextSwitching] = useState(false);
-  const [emptyReason, setEmptyReason] = useState<'no_grant' | 'no_agent_template' | null>(null);
 
   const logout = useCallback(() => {
     if (provider) void provider.logout();
@@ -130,7 +128,6 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
         }
         const listed = await provider.listAgentContexts();
         const rawContexts = Array.isArray(listed) ? listed : listed.contexts;
-        if (!Array.isArray(listed)) setEmptyReason(listed.emptyReason ?? null);
         const contexts = rawContexts
           .map((item) => normalizeContext(item))
           .filter((item): item is EnterpriseAgentContext => item !== null);
@@ -216,6 +213,37 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
             setContextError(switchError instanceof Error ? switchError.message : t('enterpriseEntry.switchFailed'));
           });
       },
+      onCustomContextApply: (input) => {
+        if (contextSwitching) return;
+        const botId = input.botId.trim();
+        const groupId = input.groupId.trim();
+        const userId = input.userId.trim();
+        const clusterId = input.clusterId.trim();
+        if (!botId || !groupId || !userId || !clusterId) {
+          setContextError(t('sessionSidebar.enterpriseContext.customRequired'));
+          return;
+        }
+        const matched = context.contexts.find((item) => item.cluster_id === clusterId);
+        setContextSwitching(true);
+        setContextError('');
+        const selected: EnterpriseAgentContext = {
+          bot_id: botId,
+          group_id: groupId,
+          user_id: userId,
+          cluster_id: clusterId,
+          cluster_name: matched?.cluster_name || clusterId,
+          agent_name: botId,
+          group_name: groupId,
+        };
+        void ensureActiveCluster(provider, clusterId)
+          .then(() => {
+            window.location.replace(contextUrl(selected, true, chatRoutePath({ kind: 'chat-new' })));
+          })
+          .catch((switchError) => {
+            setContextSwitching(false);
+            setContextError(switchError instanceof Error ? switchError.message : t('enterpriseEntry.switchFailed'));
+          });
+      },
       onLogout: logout,
     };
   }, [context, contextError, contextSwitching, logout, provider, t]);
@@ -265,15 +293,9 @@ export function EnterpriseEntry({ children }: { children: ReactNode }) {
           </div>
           <div className="enterprise-entry-empty__eyebrow" lang="en">ENTERPRISE WORKSPACE</div>
           <h1 id="enterprise-entry-empty-title" data-testid="enterprise-entry-title">
-            {emptyReason === 'no_agent_template'
-              ? t('enterpriseEntry.emptyTitleNoTemplate')
-              : t('enterpriseEntry.emptyTitle')}
+            {t('enterpriseEntry.emptyTitle')}
           </h1>
-          <p data-testid="enterprise-entry-status">
-            {emptyReason === 'no_agent_template'
-              ? t('enterpriseEntry.noContextNoTemplate')
-              : t('enterpriseEntry.noContext')}
-          </p>
+          <p data-testid="enterprise-entry-status">{t('enterpriseEntry.noContext')}</p>
           <button
             className="enterprise-entry-empty__login"
             type="button"

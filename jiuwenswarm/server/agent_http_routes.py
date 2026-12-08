@@ -486,9 +486,9 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     平台展示身份（``agent_id`` / 模板 id）由 Gateway 经
     ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` /
     ``X-Agent-Template-Id`` 透传，这里重建为 ``metadata.agent_identity``，
-    供租户作用域写入工作区留痕。``agent_name`` 不经 HTTP 头透传（Gateway
-    为避免非 ASCII 头失败仅保留在自身 metadata），展示名走 WS query 等
-    路径；它与路由层 ``X-Agent-Id`` 是两个概念。
+    供租户作用域写入工作区留痕。展示名 ``agent_name`` 不进入身份链路，由
+    Manager 的 ``agent-contexts`` 接口直接提供给用户面；它与路由层
+    ``X-Agent-Id`` 是两个概念。
     """
     from agent_gateway.common.request_identity import apply_agent_identity_metadata
     from jiuwenswarm.common.request_identity import (
