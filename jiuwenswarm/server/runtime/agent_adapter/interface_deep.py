@@ -6675,9 +6675,12 @@ class JiuWenSwarmDeepAdapter:
         so they survive. MCP-server forms (stdio/remote/hybrid) register/
         unregister; cli/skill-only forms surface via ``_skill_scan_dirs``
         (filtered by the live selection after cold-start assembly), picked up
-        by the refresh_skill_rails on change. Because reconcile can be the
-        first session-child creation point, it also forwards the current
-        request's disk-history boundary into context warmup.
+        by the refresh_skill_rails on change. A requested name that fails to
+        register is left out of the live set and raised, so this chat.send
+        stops. Removing a name that is no longer needed only logs and
+        continues. Because reconcile can be the first session-child
+        creation point, it also forwards the current request's disk-history
+        boundary into context warmup.
 
         In enterprise mode, template MCP names from the routed Agent policy are
         still loaded into the session adapter cache (for register_by_name). When
@@ -6765,9 +6768,10 @@ class JiuWenSwarmDeepAdapter:
                 changed = True
             except Exception as exc:  # noqa: BLE001
                 failed_names.add(name)
-                logger.warning(
+                logger.error(
                     "[JiuWenSwarmDeepAdapter] reconcile add '%s' failed: %s",
                     name, exc,
+                    exc_info=True,
                 )
         # Remove: self-loaded but not in needed. None (absent) and [] both
         # land here as needed_set=∅ → unload all self-loaded. init's config.yaml
@@ -6807,8 +6811,17 @@ class JiuWenSwarmDeepAdapter:
             # the immutable appendix. Keep the live-session freeze, but do not
             # persist that optimistic snapshot after a transient registration
             # failure. A restored profile remains the authoritative state.
+            # The failed name stays out of ``selected``. The session asked for
+            # this connector, so surface the same error the connect path used
+            # and stop this turn. Unregister failures above stay non-fatal:
+            # turning a connector off must not block the chat.
             child.discard_transient_skill_retrieval_session_profile()
-            raise RuntimeError("Requested MCP capability unavailable: " + ", ".join(sorted(failed_names)))
+            skipped = ", ".join(sorted(failed_names))
+            logger.error(
+                "[JiuWenSwarmDeepAdapter] reconcile skipped unavailable MCP: %s",
+                skipped,
+            )
+            raise RuntimeError(f"Requested MCP capability unavailable: {skipped}")
 
     def _start_mcp_prewarm(self) -> None:
         """后台预热 connected MCP 的进程级连接缓存（仅 web root adapter）。
