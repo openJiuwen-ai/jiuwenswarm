@@ -135,14 +135,16 @@ async def _delivered_answers(db, team_name: str, member_name: str, leader_name: 
     return delivered
 
 
-async def _read_roster_cards(db, team_name, team, *, require_all=False, assert_owner=None):
+async def _read_roster_cards(db, team_name, team, *, require_all=False, require_cards=False, assert_owner=None):
     if not team.leader_member_name:
         raise ValueError("team_permission_recovery_team_unavailable")
     roster = await db.member.get_team_members(team_name)
     if assert_owner is not None:
         assert_owner()
     native = [member for member in roster if member.role in (TeamRole.LEADER, TeamRole.TEAMMATE)]
-    if require_all and (not native or any(not member.agent_card for member in native)):
+    if require_all and not native:
+        raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+    if (require_all or require_cards) and any(not member.agent_card for member in native):
         raise ValueError("team_permission_recovery_checkpoint_identity_missing")
     return [(member, AgentCard.model_validate_json(member.agent_card)) for member in native if member.agent_card]
 
@@ -159,7 +161,7 @@ async def retire_abandoned_teammate_approvals(state, team_spec) -> None:
             # Core can stop a Leader before BuildTeam creates any teammate rows.
             _pending_create_leader(await _read_team_namespace(session_id, team_name), team_name)
             return
-        cards = await _read_roster_cards(db, team_name, team)
+        cards = await _read_roster_cards(db, team_name, team, require_cards=True)
         counts = Counter(card.id for _, card in cards)
         parent = create_agent_team_session(session_id=session_id)
         await parent.pre_run()

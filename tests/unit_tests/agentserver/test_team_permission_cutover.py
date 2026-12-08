@@ -931,3 +931,33 @@ async def test_prebuild_leader_refuses_unknown_member_agent_and_database_state(n
     h.db.member.get_team_members.assert_not_awaited()
     h.mail.get_messages.assert_not_awaited()
     h.mail.mark_message_read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [0, -1])
+async def test_retirement_refuses_entire_roster_before_opening_checkpoints(native_cutover, monkeypatch, index):
+    h = native_cutover
+    roster = await h.db.member.get_team_members(h.team)
+    roster[index].agent_card = None
+    open_checkpoint = Mock(side_effect=AssertionError("retirement touched a checkpoint"))
+    monkeypatch.setattr(team_permission_recovery, "create_agent_team_session", open_checkpoint)
+    state = SimpleNamespace(session_id=h.sid, team_name=h.team)
+
+    with pytest.raises(ValueError, match="checkpoint_identity_missing"):
+        await team_permission_recovery.retire_abandoned_teammate_approvals(state, h.ordinary)
+    open_checkpoint.assert_not_called()
+    h.mail.get_messages.assert_not_awaited()
+    h.mail.mark_message_read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retirement_card_check_preserves_empty_and_non_native_rosters(native_cutover):
+    h = native_cutover
+    roster = await h.db.member.get_team_members(h.team)
+    roster.append(SimpleNamespace(role="human", member_name="human", agent_card=None))
+    team = await h.db.team.get_team(h.team)
+    assert len(await team_permission_recovery._read_roster_cards(h.db, h.team, team, require_cards=True)) == 3
+    roster[:] = roster[-1:]
+    assert await team_permission_recovery._read_roster_cards(h.db, h.team, team, require_cards=True) == []
+    with pytest.raises(ValueError, match="checkpoint_identity_missing"):
+        await team_permission_recovery._read_roster_cards(h.db, h.team, team, require_all=True)
