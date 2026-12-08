@@ -8,7 +8,7 @@ from typing import Iterator
 from openjiuwen.core.events import SessionContext
 
 from jiuwenswarm.extensions_v2.event_types.session_tags import (
-    MAX_SESSION_TAGS, SessionTagError, SessionTagResult, normalize_tag, valid_tags,
+    MAX_SESSION_TAGS, SessionTagError, SessionTagResult, TagAction, normalize_tag_input, valid_tags,
 )
 from jiuwenswarm.server.runtime.session import lifecycle
 from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
@@ -77,28 +77,39 @@ def read_session_tags(context: SessionContext) -> list[str]:
 
 
 def update_session_tag(
-    context: SessionContext, tag: str, action: str, generation: int | None = None,
+    context: SessionContext, tag: str, action: TagAction, generation: int | None = None,
+    *, new_tag: str | None = None,
 ) -> SessionTagResult:
     """Apply one idempotent set operation under the normal persistence fences."""
     from jiuwenswarm.server.runtime.session.session_metadata import (
         _MetadataWriteOptions, _write_metadata_unfenced, invalidate_session_metadata_view,
     )
 
-    normalized = normalize_tag(tag)
-    if action not in ("add", "remove"):
-        raise SessionTagError("INVALID_TAG_ACTION")
+    arguments = normalize_tag_input(tag, action, new_tag=new_tag)
+    normalized = arguments["tag"]
     try:
         with _locked_metadata(context) as (_, metadata):
             lifecycle.write_guard(context.session_id, generation)
             tags = _labels(metadata)
-            changed = (normalized not in tags) if action == "add" else (normalized in tags)
-            if changed:
+            if action == "rename":
+                if normalized not in tags:
+                    raise SessionTagError("TAG_NOT_FOUND")
+                target = arguments["new_tag"]
+                changed = normalized != target
+                if changed:
+                    if target in tags:
+                        raise SessionTagError("TAG_ALREADY_EXISTS")
+                    tags[tags.index(normalized)] = target
+            else:
+                changed = (normalized not in tags) if action == "add" else (normalized in tags)
+            if changed and action != "rename":
                 if action == "add":
                     if len(tags) >= MAX_SESSION_TAGS:
                         raise SessionTagError("TAG_LIMIT_EXCEEDED")
                     tags.append(normalized)
                 else:
                     tags.remove(normalized)
+            if changed:
                 # Only labels change; activity, counters and all other fields retain their values.
                 # Reuse the metadata writer's partial merge and bounded Windows
                 # replacement retry; lifecycle.atomic_json alone has no such retry.

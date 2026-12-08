@@ -1167,8 +1167,8 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [F_20261119_1624_beta3-extensions-develop-port](features/F_20261119_1624_beta3-extensions-develop-port.md) | F | beta3 扩展能力线性迁入 develop | lizhiyuan | 无独立 D：按用户明确确认的逐笔迁移、保留 develop 行为和 Gateway 跨仓边界执行；本次没有另立设计，原扩展契约沿用模块内规约。 |
-| [F_20261208_1630_session-tag](features/F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签增删 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加和删除共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
-| [F_20261208_1630_session-tags](features/F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围仅当前会话标签读取、添加、删除。 |
+| [F_20261208_1630_session-tag](features/F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签写入与重命名 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加、删除及用户后续追加的原子重命名共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
+| [F_20261208_1630_session-tags](features/F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围为当前会话标签读取、添加、删除及用户追加的原子重命名。 |
 | [B_20261126_2208_application-menu-slot-flicker](bugfix/jiuwenswarm/extensions_v2/B_20261126_2208_application-menu-slot-flicker.md) | B | 左侧导航栏 application.menu 槽位切换会话时入口闪烁 | kusanagima | 无独立 D：依据 GitCode issue |
 | [B_20261127_1615_team-leader-context-usage](bugfix/jiuwenswarm/server/B_20261127_1615_team-leader-context-usage.md) | B | TokenWeather 在集群会话中缺少主 Agent 上下文用量 | lizhiyuan | 无独立 D：在现有插件用量查询与事件契约上修复集群主 Agent 的归属判断，无独立设计文档。 |
 | [B_20261128_1406_system-plugin-zip-confirmation](bugfix/jiuwenswarm/extensions_v2/B_20261128_1406_system-plugin-zip-confirmation.md) | B | 上传系统插件 ZIP 时缺少多插件开启提醒 | lizhiyuan | 无独立 D：沿用插件广场已有的启用状态判断与确认弹窗，在上传入口补齐同一交互。 |
@@ -1642,8 +1642,8 @@ generated: true
 | [F_20261202_1605_ptc-mode-p0](features/F_20261202_1605_ptc-mode-p0.md) | F | PTC 模式 P0 实施（I-01～I-04：模式矩阵、入口闸门、主进程内嵌 V8 运行时与双通道历史隔离） | yangzequ | [D-20261202-1105-ptc-mode](designs/active/D-20261202-1105-ptc-mode/design.md) |
 | [F_20261202_1750_session-state-diagnostics](features/F_20261202_1750_session-state-diagnostics.md) | F | 会话状态、历史恢复与 metadata 写入诊断日志 | douran | 无独立 D：用户明确要求补充现有路径的诊断日志，本次沿用现有状态与投递契约。 |
 | [F_20261205_0004_session-model-mode](features/F_20261205_0004_session-model-mode.md) | F | 会话 Auto/Manual 选模模式持久化 | slichengsong | 无独立 D：依据 spec-home 的 specs/2026-12-02/01-auto-model-routing.md 实施，该跨仓设计未分配 D 标识。 |
-| [F_20261208_1630_session-tag](features/F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签增删 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加和删除共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
-| [F_20261208_1630_session-tags](features/F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围仅当前会话标签读取、添加、删除。 |
+| [F_20261208_1630_session-tag](features/F_20261208_1630_session-tag.md) | F | session.tag / ops.session.tag 当前会话标签写入与重命名 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的本地 HTML 方案实施；无独立编号 D 文档。添加、删除及用户后续追加的原子重命名共用一个带 action 的 Ops/Event，列表查询与筛选排除。 |
+| [F_20261208_1630_session-tags](features/F_20261208_1630_session-tags.md) | F | session.tags / ops.session.tags 当前会话标签查询 | 刘瑜 | 无独立 D：按 2026-12-08 用户确认的会话标签 HTML 方案实施；无独立编号 D 文档。范围为当前会话标签读取、添加、删除及用户追加的原子重命名。 |
 | [B_20261125_0115_cron-pin-sidebar-blackhole](bugfix/jiuwenswarm/server/runtime/session/B_20261125_0115_cron-pin-sidebar-blackhole.md) | B | 缺 cron_id 的 cron 执行会话置顶后从侧边栏所有区域消失且无法取消置顶 | CharlesWang2030 | 无独立 D：由缺陷分析归档 JW-78 逆向定位，无独立设计文档；方案取舍（入口拒绝 vs 准入放宽 vs 元数据自愈）记录在本文档决策节。 |
 | [B_20261126_0954_native-npc-team-first-turn](bugfix/jiuwenswarm/server/runtime/session/B_20261126_0954_native-npc-team-first-turn.md) | B | 原生 NPC 队伍首轮发言失败 | kdgmpw | 无独立 D：修复现有原生 NPC Team 装配契约。 |
 | [B_20261126_1308_session-metadata-corrupted-marker](bugfix/jiuwenswarm/server/runtime/session/B_20261126_1308_session-metadata-corrupted-marker.md) | B | 损坏 metadata.json 的会话在列表中伪装成合法旧会话，团队身份字段静默丢失 | zhangpu | 无独立 D：防御性呈现契约修复，复用 _read_metadata 既有读路径补显式失败状态并在合成层打标、投影层透传，无独立设计文档。 |

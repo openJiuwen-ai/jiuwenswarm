@@ -15,7 +15,7 @@ from openjiuwen.core.events import Event, EventHandlerOps, ExtensionEventBus, Se
 
 from jiuwenswarm.extensions_v2.event_types.session_tags import (
     SESSION_TAG_EVENT, SESSION_TAGS_EVENT, SessionTagDenied, SessionTagError,
-    SessionTagResult, normalize_tag, valid_tag_output, valid_tags_output,
+    SessionTagResult, TagAction, normalize_tag_input, valid_tag_output, valid_tags_output,
 )
 from jiuwenswarm.extensions_v2.query_dispatch import detached_copy
 from jiuwenswarm.server.runtime.session.session_tags import read_session_tags, session_tag_snapshot, update_session_tag
@@ -33,6 +33,7 @@ class _TagFrame:
     receipt: SessionTagResult | None = None
     failure: BaseException | None = None
     committing: bool = False
+    source_tag: str | None = None
 
 
 _FRAME: ContextVar[_TagFrame | None] = ContextVar("session_tag_call", default=None)
@@ -60,9 +61,16 @@ async def commit_tag(event: Event, ops: EventHandlerOps | None) -> dict:
     if frame.committing:
         raise SessionTagError("TAG_REENTRANT")
     frame.committing = True
-    worker = asyncio.create_task(asyncio.to_thread(
-        update_session_tag, frame.context, event.event_input["tag"], frame.action, frame.generation,
-    ))
+    if frame.action == "rename":
+        operation = asyncio.to_thread(
+            update_session_tag, frame.context, event.event_input["tag"], frame.action, frame.generation,
+            new_tag=event.event_input["new_tag"],
+        )
+    else:
+        operation = asyncio.to_thread(
+            update_session_tag, frame.context, event.event_input["tag"], frame.action, frame.generation,
+        )
+    worker = asyncio.create_task(operation)
     try:
         try:
             frame.receipt = await asyncio.shield(worker)
@@ -118,21 +126,21 @@ class SessionTagService:
             frame.active = False
             _READS.reset(token)
 
-    async def tag(self, ops: EventHandlerOps, tag: str, *, action: str = "add") -> SessionTagResult:
+    async def tag(
+        self, ops: EventHandlerOps, tag: str, *, action: TagAction = "add", new_tag: str | None = None,
+    ) -> SessionTagResult:
         """Mutate one label through policy and return only a real CORE receipt."""
         context = self._context(ops)
-        normalized = normalize_tag(tag)
-        if action not in ("add", "remove"):
-            raise SessionTagError("INVALID_TAG_ACTION")
+        arguments = normalize_tag_input(tag, action, new_tag=new_tag)
         if current_tag_frame() is not None:
             raise SessionTagError("TAG_REENTRANT")
         _, generation = await asyncio.to_thread(session_tag_snapshot, context)
-        frame = _TagFrame(context, action, asyncio.current_task(), generation)
+        frame = _TagFrame(context, action, asyncio.current_task(), generation, source_tag=arguments["tag"])
         token = _FRAME.set(frame)
         try:
             try:
                 output = await self.bus.trigger(
-                    Event(SESSION_TAG_EVENT, {"tag": normalized, "action": action}), context,
+                    Event(SESSION_TAG_EVENT, arguments), context,
                 )
             except asyncio.CancelledError:
                 raise

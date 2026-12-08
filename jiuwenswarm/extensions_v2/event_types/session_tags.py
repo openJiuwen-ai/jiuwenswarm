@@ -3,7 +3,7 @@
 """Current-session label contracts and event registration."""
 
 from collections.abc import Mapping
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 import unicodedata
 
 from openjiuwen.core.events import ExtensionEventBus
@@ -14,13 +14,15 @@ SESSION_TAGS_EVENT = "session.tags"
 SESSION_TAG_EVENT = "session.tag"
 MAX_TAG_LENGTH = 64
 MAX_SESSION_TAGS = 32
+TagAction = Literal["add", "remove", "rename"]
 
 
 class SessionTagInput(TypedDict):
     """One label change; the target Session is host-bound outside the payload."""
 
     tag: str
-    action: Literal["add", "remove"]
+    action: TagAction
+    new_tag: NotRequired[str]
 
 
 class SessionTagResult(TypedDict):
@@ -56,6 +58,20 @@ def normalize_tag(value: object) -> str:
     return normalized
 
 
+def normalize_tag_input(tag: object, action: TagAction, *, new_tag: object = None) -> SessionTagInput:
+    """Validate operation-specific arguments while keeping legacy inputs intact."""
+    if action not in ("add", "remove", "rename"):
+        raise SessionTagError("INVALID_TAG_ACTION")
+    value: SessionTagInput = {"tag": normalize_tag(tag), "action": action}
+    if action == "rename":
+        if new_tag is None:
+            raise SessionTagError("INVALID_TAG_INPUT")
+        value["new_tag"] = normalize_tag(new_tag)
+    elif new_tag is not None:
+        raise SessionTagError("INVALID_TAG_INPUT")
+    return value
+
+
 def valid_tags(value: object) -> bool:
     if not isinstance(value, (list, tuple)) or len(value) > MAX_SESSION_TAGS:
         return False
@@ -73,12 +89,17 @@ def valid_tag_input(value: object) -> bool:
     from jiuwenswarm.extensions_v2.session_tags.dispatch import current_tag_frame
 
     frame = current_tag_frame()
-    if frame is None or not isinstance(value, Mapping) or set(value) != {"tag", "action"}:
+    if frame is None or not isinstance(value, Mapping):
+        return False
+    expected = {"tag", "action", "new_tag"} if frame.action == "rename" else {"tag", "action"}
+    if set(value) != expected:
         return False
     if value["action"] != frame.action:
         return False
+    if frame.action == "rename" and value["tag"] != frame.source_tag:
+        return False
     try:
-        normalize_tag(value["tag"])
+        normalize_tag_input(value["tag"], value["action"], new_tag=value.get("new_tag"))
         return True
     except SessionTagError:
         return False
