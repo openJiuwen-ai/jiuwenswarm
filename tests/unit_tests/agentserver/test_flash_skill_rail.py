@@ -382,7 +382,6 @@ async def test_search_skill_gating_default_hides_guidance(tmp_path) -> None:
 
     overview = builder.sections["skill_overview"].content["cn"]
     assert "search_skill" not in overview
-    assert "暂不可检索" in overview
 
 
 @pytest.mark.asyncio
@@ -455,6 +454,4 @@ def test_render_catalog_fallback_branches_respect_gate() -> None:
 
     off = FlashSkillRail(disabled_tools_provider=lambda: ["search_skill"])
     assert "search_skill" not in off._render_catalog(None, "cn")
-    assert "暂不可检索" in off._render_catalog(None, "cn")
     assert "search_skill" not in off._render_catalog([], "cn")
-    assert "暂不可检索" in off._render_catalog([], "cn")

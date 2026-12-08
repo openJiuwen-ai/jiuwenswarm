@@ -240,11 +240,12 @@ _OVERVIEW_EN = (
     "description; otherwise complete the task with base tools."
 )
 
-# 检索未开启（skill_selection.enabled=False）时的技能总则：去掉 search_skill 引导。
+# search_skill 不可见时的技能总则：去掉 search_skill 引导（本地检索 search_installed_skills
+# 由 skill_selection 模块单独注入，本段不否定任何检索能力）。
 _OVERVIEW_CN_NO_SEARCH = """# 技能总则
 技能是针对特定领域任务的可复用流程包（SKILL.md + 资源）。本系统通过技能目录发现并加载技能。
 - 存在方式：下方「技能清单」列出当前已启用的技能；清单未列出的技能不常驻。
-- 发现路径：任务匹配清单中某个技能的描述时加载它；清单中的技能按需加载，清单未涵盖的技能暂不可检索。
+- 发现路径：任务匹配清单中某个技能的描述时加载它；清单中的技能按需加载。
 - 触发语义：仅在任务确实匹配技能描述时加载；不相关的任务不加载技能，直接用基础工具完成。"""
 
 _OVERVIEW_EN_NO_SEARCH = (
@@ -254,7 +255,7 @@ _OVERVIEW_EN_NO_SEARCH = (
     "- Existence: the catalog below lists currently enabled skills; skills not "
     "listed are not resident.\n"
     "- Discovery: load a skill when the task matches its description; load listed "
-    "skills on demand — skills not covered by the catalog are not searchable for now.\n"
+    "skills on demand.\n"
     "- Triggering: load a skill only when the task genuinely matches its "
     "description; otherwise complete the task with base tools."
 )
@@ -583,7 +584,7 @@ class FlashSkillRail(DeepAgentRail):
                     "需要用技能时，先用 search_skill 检索，再经 skill_tool 加载。"
                     if search_on
                     else "当前技能清单不可用（manifest.yaml 缺失或解析失败）。"
-                    "技能暂不可检索，请用基础工具完成当前任务。"
+                    "请用基础工具完成当前任务。"
                 )
             else:
                 note = (
@@ -591,7 +592,7 @@ class FlashSkillRail(DeepAgentRail):
                     "To use a skill, search with search_skill first, then load it via skill_tool."
                     if search_on
                     else "The skill catalog is unavailable (manifest.yaml missing or unparsable). "
-                    "Skills are not searchable for now; complete the task with base tools."
+                    "Complete the task with base tools."
                 )
             return header + note
         if not enabled:
@@ -601,7 +602,7 @@ class FlashSkillRail(DeepAgentRail):
                     "需要用技能时，先用 search_skill 检索，再经 skill_tool 加载。"
                     if search_on
                     else "当前没有默认启用的技能（manifest.yaml 中 default_enabled 均为关闭）。"
-                    "技能暂不可检索，请用基础工具完成当前任务。"
+                    "请用基础工具完成当前任务。"
                 )
             else:
                 note = (
@@ -609,7 +610,7 @@ class FlashSkillRail(DeepAgentRail):
                     "To use a skill, search with search_skill first, then load it via skill_tool."
                     if search_on
                     else "No skills are enabled by default (all default_enabled entries are off). "
-                    "Skills are not searchable for now; complete the task with base tools."
+                    "Complete the task with base tools."
                 )
             return header + note
         shown = enabled[: self._max_entries]
@@ -627,11 +628,11 @@ class FlashSkillRail(DeepAgentRail):
                 )
             else:
                 tail = (
-                    f"\n以下仅展示前 {self._max_entries} 条，其余 {hidden} 个技能描述较长未全部列出。"
+                    f"\n以下仅展示前 {self._max_entries} 条，其余 {hidden} 个未列出。"
                     if language == "cn"
                     else (
                         f"\nOnly the first {self._max_entries} skills are shown; "
-                        f"the other {hidden} have longer descriptions and are not fully listed."
+                        f"the other {hidden} are not listed."
                     )
                 )
             lines.append(tail)
