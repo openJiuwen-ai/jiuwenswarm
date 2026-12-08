@@ -79,6 +79,7 @@ test('oauth start tolerates an empty error response', async () => {
   const previousWindow = globalThis.window;
   const previousFetch = globalThis.fetch;
   globalThis.window = {
+    location: new URL('http://localhost/'),
     setTimeout: (callback) => setTimeout(callback, 0),
     dispatchEvent: () => true,
   };
@@ -99,6 +100,7 @@ for (const provider of ['gitcode', 'github']) {
     const stored = new Map();
     let fetchCalls = 0;
     globalThis.window = {
+      location: new URL('http://localhost/'),
       setTimeout: (callback) => setTimeout(callback, 0),
       dispatchEvent: () => true,
     };
@@ -155,6 +157,7 @@ for (const provider of ['gitcode', 'github']) {
       let calls = 0;
       Date.now = () => now;
       globalThis.window = {
+        location: new URL('http://localhost/'),
         setTimeout: (callback, delay) =>
           setTimeout(() => {
             now += delay;
