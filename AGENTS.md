@@ -127,7 +127,7 @@ core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本
 | B | 故障现象、根因、修复决策与回归证据 | `bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md` |
 | S | 当前有效契约、接口、状态与不变量 | `specs/<module>/S_NN_<slug>.md`，沿用已有编号 |
 
-受管文档（含说明与生成索引）必须有 YAML frontmatter。author 使用创建时仓库有效的 Git user.name，不记录作者邮箱；后续普通修改不覆盖原作者。
+受管文档（含说明与生成索引）必须有 YAML frontmatter。新建时用当前仓库有效的 Git user.name 和 user.email 填写 author 和 author_email。新模板以 `author_pending: true` 标识待署名资料，首次同步可用 `--document` 或限定范围的 `--scope`。工具确认署名后移除标记。后续维护保留原署名，历史缺失邮箱留待核实。
 不再使用 owner 字段；历史 owner 就是 author，迁移时优先将原值保留为 author，不丢失或用 Git 推断值覆盖。只有原 owner/author 均不存在且无法可靠追溯时才以 null 和 author_note 明示；模板占位在创建时由工具填入。
 F/B 必须显式声明 designs；有 D 填完整标识列表，无独立 D 填 [] 并写 design_note，历史待核实用 null 并说明。
 modules/files 记录实际模块和代码范围，不能用作者表示长期维护权或把历史设计当成当前实现事实。
