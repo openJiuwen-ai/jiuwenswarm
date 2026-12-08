@@ -39,6 +39,8 @@ jiuwenswarm-process "只回复 CLI_OK" --mode minimal --timeout 120
 交互式 CLI 可通过 `/mode minimal` 切换，支持参数补全。Minimal 的工作环境固定为 `code`，
 不支持 `/plan`。Minimal 通过独立的共享配置模块构建上下文和 KV affinity，避免为配置导入完整 Work/Code 适配器；计划审批和 CUA 展示辅助模块在实际需要时加载。权限控制与上下文压缩继续生效；Core 注册、Runner 和必要共享依赖仍会加载。
 
+Work 的计划审批 rail，以及 Work/Code 共用的 CUA 审批 rail，如果在装配时导入或初始化失败，会终止本次 Agent 构建并报告错误。Cron 原有的 CUA 审批跳过规则保持不变。
+
 ## 2. 完整 CMD 示例
 
 以下示例中的模型名称、服务地址和密钥应换成测试机的真实配置。

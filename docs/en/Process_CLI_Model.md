@@ -48,6 +48,10 @@ module, avoiding full Work/Code adapter imports for configuration. Plan approval
 and CUA display helpers load when needed. Permission checks and context compression
 remain active; Core registration, Runner, and required shared dependencies still load.
 
+If Work's plan approval rail or the CUA approval rail shared by Work/Code fails to import
+or initialize during assembly, Agent construction stops and reports the error.
+Cron retains its existing CUA approval skip.
+
 ## 2. Windows CMD examples
 
 Select a configured connection:

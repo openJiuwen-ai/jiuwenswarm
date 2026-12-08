@@ -13111,39 +13111,28 @@ class JiuWenSwarmDeepAdapter:
             return None
 
     @staticmethod
-    def _build_work_plan_approval_rail() -> Any | None:
-        """构建 work plan 的审批 rail（``exit_plan_mode`` 即时弹窗）。"""
-        try:
-            from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail import (
-                PlanApprovalInterruptRail,
-            )
+    def _build_work_plan_approval_rail() -> Any:
+        """Build plan approval, failing construction if the gate is unavailable."""
+        from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail import (
+            PlanApprovalInterruptRail,
+        )
 
-            return PlanApprovalInterruptRail()
-        except Exception as exc:
-            logger.warning(
-                "[JiuWenSwarmDeepAdapter] PlanApprovalInterruptRail create failed: %s", exc
-            )
-            return None
+        return PlanApprovalInterruptRail()
 
     def _build_cua_delegation_approval_rail(self) -> Any | None:
         """Ask the user before ``task_tool`` hands a task to cua_agent.
 
         Cron runs have no interactive approval, the same as the permission
-        rail, so they are left without it.
+        rail, so they are left without it. Other runs must fail construction
+        if the approval gate cannot be imported or initialized.
         """
         if self._is_cron_execution:
             return None
-        try:
-            from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
-                CuaDelegationApprovalRail,
-            )
+        from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
+            CuaDelegationApprovalRail,
+        )
 
-            return CuaDelegationApprovalRail(language=self._resolve_cua_card_language)
-        except Exception as exc:
-            logger.warning(
-                "[%s] CuaDelegationApprovalRail create failed: %s", type(self).__name__, exc
-            )
-            return None
+        return CuaDelegationApprovalRail(language=self._resolve_cua_card_language)
 
     def _resolve_cua_card_language(self) -> str:
         """Resolve user-facing approval language independently of Work runtime."""

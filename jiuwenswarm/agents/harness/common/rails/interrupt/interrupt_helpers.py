@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from importlib import import_module
+from importlib import import_module as _import_module
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -55,6 +55,60 @@ from jiuwenswarm.common.utils import logger
 from jiuwenswarm.enterprise import is_enterprise
 
 
+# Preserve the historical wildcard surface, including re-exported names.
+__all__ = [
+    "ALLOW_ONCE",
+    "ALWAYS_ALLOW",
+    "Any",
+    "CUA_SUBAGENT_TYPE",
+    "Callable",
+    "EVOLUTION_INTERRUPT_METADATA_SOURCES",
+    "EVOLUTION_INTERRUPT_SOURCE",
+    "INTERRUPTION_KEY",
+    "InterruptKind",
+    "LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE",
+    "Mapping",
+    "Path",
+    "REJECT",
+    "RootPermissionCard",
+    "RootPermissionQueue",
+    "SESSION_ALLOW",
+    "SKILL_EVOLUTION_APPROVAL_SCHEMA",
+    "SKILL_EVOLUTION_APPROVAL_TOOL_KINDS",
+    "ToolInvocationKeyV1",
+    "annotations",
+    "answers_paused_calls",
+    "apply_permission_trusted_dirs",
+    "build_permission_rail",
+    "build_plan_approval_actions",
+    "build_plan_approval_options_from_message",
+    "build_verified_permission_ask_user_question",
+    "convert_interactions_to_ask_user_question",
+    "copy",
+    "deepcopy",
+    "extract_plan_approval_content",
+    "extract_question_from_interaction",
+    "has_interrupt_resume_payload",
+    "has_pending_skill_evolution_approval",
+    "is_cua_delegation_approval_message",
+    "is_enterprise",
+    "is_interrupt_resume_payload",
+    "is_plan_approval_message",
+    "json",
+    "logger",
+    "merge_permission_trusted_dirs",
+    "pending_interrupts",
+    "question_interactions",
+    "re",
+    "redact_secret_values",
+    "resolve_permission_action",
+    "resolve_permission_workspace_dir",
+    "sanitize_permission_ui_payload",
+    "single_use_permission_options",
+    "strip_inline_plan_approval_choices",
+]
+
+
 _PLAN_APPROVAL_MODULE = (
     "jiuwenswarm.agents.harness.code.rails."
     "code_plan_approval_interrupt_rail"
@@ -76,7 +130,7 @@ def _lazy_interrupt_helper(name: str) -> Any:
     """Resolve and cache an optional helper while honoring existing overrides."""
     if name in globals():
         return globals()[name]
-    value = getattr(import_module(_LAZY_HELPERS[name]), name)
+    value = getattr(_import_module(_LAZY_HELPERS[name]), name)
     globals()[name] = value
     return value
 
