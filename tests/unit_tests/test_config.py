@@ -417,16 +417,38 @@ def test_saved_discovery_setting_controls_all_product_gates(temp_config_file, mo
         assert symphony_config_module.load_symphony_config(saved).orchestration.enabled is enabled
 
 
-def test_configured_read_image_multimodal_preserves_explicit_value() -> None:
-    assert get_configured_read_image_multimodal(
-        {"react": {"enable_read_image_multimodal": False}}
-    ) is False
+@pytest.mark.parametrize(
+    ("react", "expected"),
+    [
+        ({}, False),
+        ({"enable_read_image_multimodal": None}, False),
+        ({"enable_read_image_multimodal": False}, False),
+        ({"enable_read_image_multimodal": True}, True),
+        ({"enable_read_image_multimodal": "auto"}, None),
+    ],
+)
+def test_configured_read_image_multimodal_requires_explicit_auto(react, expected) -> None:
+    assert get_configured_read_image_multimodal({"react": react}) is expected
 
 
-def test_configured_read_image_multimodal_returns_none_for_auto() -> None:
-    assert get_configured_read_image_multimodal(
-        {"react": {"enable_read_image_multimodal": None}}
-    ) is None
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True), ("1", True), (" yes ", True), ("on", True),
+        ("false", False), ("0", False), ("off", False), ("", False),
+        (" AUTO ", None), ("Auto", None),
+    ],
+)
+def test_configured_read_image_multimodal_accepts_env_values(monkeypatch, value, expected) -> None:
+    monkeypatch.setenv("TEST_READ_IMAGE_MULTIMODAL", value)
+    config = resolve_env_vars({"react": {"enable_read_image_multimodal": "${TEST_READ_IMAGE_MULTIMODAL}"}})
+    assert get_configured_read_image_multimodal(config) is expected
+
+
+def test_configured_read_image_multimodal_warns_on_invalid_values(caplog) -> None:
+    config = {"react": {"enable_read_image_multimodal": "unknown-option"}}
+    assert get_configured_read_image_multimodal(config) is False
+    assert "Invalid react.enable_read_image_multimodal setting" in caplog.text
 
 
 def test_reset_external_cli_agents_removes_runtime_config_and_preserves_other_values(

@@ -23,6 +23,7 @@ class OutputHandoff:
         self.drained = asyncio.Event()
         self._iterator = aiter(stream)
         self._close_error: BaseException | None = None
+        self.checkpoint_session: Any | None = None
 
     async def wait(self) -> None:
         await self.drained.wait()

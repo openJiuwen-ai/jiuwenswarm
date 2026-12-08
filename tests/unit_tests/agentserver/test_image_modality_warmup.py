@@ -38,6 +38,10 @@ def _model_entry(model_name: str, api_base: str = "https://api.example.invalid")
     }
 
 
+def _auto_config(*entries: dict) -> dict:
+    return {"react": {"enable_read_image_multimodal": "auto"}, "models": {"defaults": list(entries)}}
+
+
 @pytest.fixture(autouse=True)
 def _personal_edition(monkeypatch: pytest.MonkeyPatch):
     """Default these unit tests to personal edition; enterprise cases override."""
@@ -46,7 +50,7 @@ def _personal_edition(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 async def test_warmup_probes_each_configured_model_once():
-    config = {"models": {"defaults": [_model_entry("model-a"), _model_entry("model-b")]}}
+    config = _auto_config(_model_entry("model-a"), _model_entry("model-b"))
     probed: list[tuple[str, str]] = []
 
     async def _fake_probe(model):
@@ -65,7 +69,7 @@ async def test_warmup_probes_each_configured_model_once():
 @pytest.mark.asyncio
 async def test_warmup_dedupes_entries_sharing_a_probe_key():
     """Two entries on the same endpoint+model share one cache key, so probe once."""
-    config = {"models": {"defaults": [_model_entry("model-a"), _model_entry("model-a")]}}
+    config = _auto_config(_model_entry("model-a"), _model_entry("model-a"))
     call_count = 0
 
     async def _fake_probe(model):
@@ -80,30 +84,30 @@ async def test_warmup_dedupes_entries_sharing_a_probe_key():
 
 
 @pytest.mark.asyncio
-async def test_warmup_skipped_when_switch_is_explicit():
-    """A pinned enable_read_image_multimodal means no agent ever reads a verdict."""
+@pytest.mark.parametrize(
+    "react",
+    [
+        {},
+        {"enable_read_image_multimodal": None},
+        {"enable_read_image_multimodal": False},
+        {"enable_read_image_multimodal": True},
+    ],
+)
+async def test_warmup_skips_model_construction_without_explicit_auto(react):
     config = {
         "models": {"defaults": [_model_entry("model-a")]},
-        "react": {"enable_read_image_multimodal": False},
+        "react": react,
     }
-    call_count = 0
-
-    async def _fake_probe(model):
-        nonlocal call_count
-        call_count += 1
-        return True
-
-    with patch.object(image_modality_warmup, "probe_image_support", _fake_probe):
-        await warm_image_modality_cache(config, reason="test")
-
-    assert call_count == 0
+    with patch.object(image_modality_warmup, "_build_probe_models") as build_models:
+        assert await warm_image_modality_cache(config, reason="startup", report_status=True) is True
+    build_models.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_warmup_skipped_in_enterprise_edition(monkeypatch: pytest.MonkeyPatch):
     """Enterprise process warmup has no routed model yet; do not probe placeholders."""
     monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
-    config = {"models": {"defaults": [_model_entry("model-a")]}}
+    config = _auto_config(_model_entry("model-a"))
     call_count = 0
 
     async def _fake_probe(model):
@@ -121,7 +125,7 @@ async def test_warmup_skipped_in_enterprise_edition(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.asyncio
 async def test_warmup_swallows_probe_failures():
-    config = {"models": {"defaults": [_model_entry("model-a"), _model_entry("model-b")]}}
+    config = _auto_config(_model_entry("model-a"), _model_entry("model-b"))
 
     async def _failing_probe(model):
         raise RuntimeError("probe exploded")
@@ -133,7 +137,7 @@ async def test_warmup_swallows_probe_failures():
 
 @pytest.mark.asyncio
 async def test_negative_vision_verdict_is_ready_but_unknown_verdict_is_not():
-    config = {"models": {"defaults": [_model_entry("model-a")]}}
+    config = _auto_config(_model_entry("model-a"))
 
     async def negative(_model):
         return False
@@ -160,7 +164,7 @@ async def test_warmup_without_configured_models_is_a_noop():
         patch.object(image_modality_warmup, "probe_image_support", _fake_probe),
         patch.object(image_modality_warmup, "get_default_models", lambda config: []),
     ):
-        await warm_image_modality_cache({}, reason="test")
+        await warm_image_modality_cache(_auto_config(), reason="test")
 
     assert call_count == 0
 
@@ -168,7 +172,7 @@ async def test_warmup_without_configured_models_is_a_noop():
 @pytest.mark.asyncio
 async def test_refresh_drops_stale_verdicts_before_probing():
     """A model entry may now point at a different backend behind the same key."""
-    config = {"models": {"defaults": [_model_entry("model-a")]}}
+    config = _auto_config(_model_entry("model-a"))
     call_order: list[str] = []
 
     def _fake_reset():
@@ -324,7 +328,7 @@ async def test_declared_incapable_model_is_never_probed():
     """``supports_vision: false`` spends no probe call and caches the verdict."""
     entry = _model_entry("text-only-model")
     entry["model_client_config"]["supports_vision"] = False
-    config = {"models": {"defaults": [entry, _model_entry("model-b")]}}
+    config = _auto_config(entry, _model_entry("model-b"))
     probed: list[tuple[str, str]] = []
     cached: list[tuple[tuple[str, str], bool]] = []
 

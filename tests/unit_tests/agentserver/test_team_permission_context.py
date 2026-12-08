@@ -1,22 +1,35 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Team mode installs the same permission context bindings as a single agent."""
+"""Cover Team permission context, admission and recovery."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 from typing import Any
 
 import pytest
+from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
+
+from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
+    PermissionContext,
+    TOOL_PERMISSION_CONTEXT,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
 
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import (
     TOOL_PERMISSION_CHANNEL_ID,
 )
-from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.server.runtime.agent_adapter import team_helpers
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+from jiuwenswarm.server.runtime.agent_adapter import team_helpers, team_permission_recovery
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
+from jiuwenswarm.server.runtime.agent_adapter.user_turn import TEAM_USER_TURN_KEY, UserTurn
 
 
 @pytest.fixture
@@ -62,6 +75,32 @@ def _team_request() -> AgentRequest:
         session_id="sess-team-acp",
         params={"query": "分析这个仓库", "mode": "team"},
     )
+
+
+@pytest.mark.anyio
+async def test_smart_team_keeps_host_words_before_image_fallback(monkeypatch):
+    adapter = _make_adapter()
+    adapter._prepare_react_image_tool_prompt = lambda _request, inputs, **_kwargs: {
+        **inputs, "query": inputs["query"] + "\nHost image fallback instruction",
+    }
+    original = UserTurn("Analyze this image without uploading it", "web", "en", {},
+                        origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    observed = {}
+
+    async def stream(_request, inputs, _agent):
+        observed["original"] = inputs[TEAM_USER_TURN_KEY]
+        observed["delivered"] = team_helpers._resolve_user_turn(inputs, channel_id="web", language="en")
+        return
+        yield
+
+    monkeypatch.setattr(team_helpers, "process_team_message_stream", stream)
+    async for _chunk in adapter.process_message_stream_impl(
+        _team_request(), {"query": original.render(), TEAM_USER_TURN_KEY: original},
+    ):
+        pass
+    assert observed["original"] is original
+    assert observed["original"].text == "Analyze this image without uploading it"
+    assert "Host image fallback instruction" in observed["delivered"].text
 
 
 async def _drain(adapter: JiuWenSwarmDeepAdapter, request: AgentRequest) -> None:
@@ -178,3 +217,396 @@ async def test_team_background_task_keeps_binding_after_request_ends(
 
     assert observed == ["acp"]
     assert TOOL_PERMISSION_CHANNEL_ID.get() != "acp"
+
+
+@pytest.mark.anyio
+async def test_default_change_retires_live_smart_group_on_next_idle_adapter_turn(monkeypatch):
+    from unittest.mock import AsyncMock
+    import jiuwenswarm.common.config as config_module
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
+    from jiuwenswarm.agents.harness.team.team_manager import get_team_manager, reset_team_manager
+
+    reset_team_manager()
+    manager = get_team_manager("web")
+    sid = "sess-team-acp"
+    auto = {"enabled": True, "mode": "auto"}
+    default = {"enabled": True, "mode": "manual"}
+    original = UserTurn("Start the project", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    state = manager.accept_smart_permission_turn(sid, "start", original, permissions=auto)
+    manager.notify_permissions_changed(default)
+    monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": default})
+    monkeypatch.setattr(manager, "find_paused_runner_team_name", AsyncMock(return_value=None))
+    observed = []
+
+    async def execute(_request, _inputs, _agent):
+        observed.append(manager.get_smart_permission_session(sid))
+        if False:
+            yield
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", execute)
+    adapter = _make_adapter()
+    try:
+        manager.begin_request(sid, "running")
+        for rid in ("busy-turn", "idle-turn"):
+            if rid == "idle-turn":
+                manager.end_request(sid, "running")
+            turn = original.with_text(rid)
+            request = AgentRequest(request_id=rid, channel_id="web", session_id=sid,
+                                   params={"mode": "team.work.normal", "query": rid})
+            async for _ in adapter.process_message_stream_impl(
+                request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn},
+            ):
+                pass
+        assert observed == [state, None]
+        assert not state.active
+    finally:
+        reset_team_manager()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "persisted_smart, current_mode, attach_only, external, expect_recovery",
+    [
+        (True, "auto", False, True, True),
+        (False, "auto", False, True, False),
+        (True, "manual", False, True, False),
+        (True, "auto", True, True, False),
+        (True, "auto", False, False, False),
+    ],
+)
+async def test_team_smart_cold_admission(
+    monkeypatch, persisted_smart, current_mode, attach_only, external, expect_recovery,
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from openjiuwen.agent_teams.runtime.metadata import write_team_namespace
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+        AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED, HOST_USER_ORIGIN_EXTERNAL, HOST_USER_ORIGIN_INTERNAL,
+    )
+    from jiuwenswarm.agents.harness.team.team_manager import get_team_manager, reset_team_manager
+    from jiuwenswarm.agents.swarm.providers.member_rails import TEAM_PERMISSION
+    from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
+    import jiuwenswarm.common.config as config_module
+
+    reset_team_manager()
+    manager = get_team_manager("web")
+    sid = "cold-team"
+    permissions = {"enabled": True, "mode": current_mode}
+    monkeypatch.setattr(config_module, "get_config", lambda: {"permissions": permissions})
+    monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *a, **kw: {"team_name": "existing-team"})
+    checkpoint = team_helpers.create_agent_team_session(session_id=sid)
+    checkpoint.pre_run = AsyncMock()
+
+    def persist(name, smart):
+        rail = {"type": TEAM_PERMISSION, "params": {"team_smart": smart}}
+        write_team_namespace(checkpoint, name, {"spec": {"agents": {"leader": {"rails": [rail]}}}})
+
+    persist("existing-team", persisted_smart)
+    persist("different-team", True)
+    restore = Mock(return_value=checkpoint)
+    monkeypatch.setattr(team_helpers, "create_agent_team_session", restore)
+    states = []
+
+    async def execute(_request, _inputs, _agent):
+        states.append(manager.get_smart_permission_session(sid))
+        if False:
+            yield
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", execute)
+
+    async def issue(rid):
+        turn = UserTurn("Continue " + rid, "web", "en", {},
+                        origin_kind=HOST_USER_ORIGIN_EXTERNAL if external else HOST_USER_ORIGIN_INTERNAL)
+        request = AgentRequest(request_id=rid, channel_id="web", session_id=sid,
+                               params={"mode": "team.work.normal", TEAM_ATTACH_ONLY_PARAM: attach_only})
+        async for _ in team_helpers.process_team_message_stream(
+            request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn}, None,
+        ):
+            pass
+
+    try:
+        await asyncio.gather(issue("first"), issue("second"))
+        if expect_recovery:
+            restore.assert_called_once_with(session_id=sid)
+            checkpoint.pre_run.assert_awaited_once()
+            state = states[0]
+            assert state is states[1]
+            assert state.team_name == "existing-team"
+            assert state.installed_permissions == permissions
+            assert state.context.auto_review_block_reason == AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED
+            assert [turn.text for turn in state.context.trusted_turns] == ["Continue first", "Continue second"]
+            old_answer = team_helpers.InteractiveInput()
+            old_answer.update("tiv_old", {"approved": True})
+            stale = AgentRequest(request_id="old-answer", channel_id="web", session_id=sid,
+                                 params={"source": "permission_interrupt", "mode": "team.work.normal"})
+            responses = [chunk async for chunk in team_helpers.process_team_message_stream(
+                stale, {"query": old_answer}, None,
+            )]
+            assert responses[0].payload["error"] == "permission_card_expired"
+        else:
+            assert states == [None, None]
+            if attach_only or not external or current_mode == "manual":
+                restore.assert_not_called()
+    finally:
+        reset_team_manager()
+
+
+SESSION = "team-permission-recovery"
+TEAM = "team-under-test"
+
+
+@pytest.fixture
+def resume(monkeypatch):
+    from jiuwenswarm.common import config, team_runtime_registry
+
+    manager = TeamManager()
+    manager.bind_generation(SESSION, 1)
+    permissions = {"enabled": True, "mode": "auto"}
+    monkeypatch.setattr(config, "get_config", lambda: {"permissions": permissions})
+    monkeypatch.setattr(team_runtime_registry, "get_existing_team_manager", lambda: manager)
+    # The round transport is covered by the Team teardown/fallback integration tests.
+    async def adapter_transport(*args):
+        if False:
+            yield
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", adapter_transport)
+    monkeypatch.setattr(manager, "can_reload_smart_permissions", lambda *_: False)
+    original = UserTurn("Allow writing marker", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    state = manager.accept_smart_permission_turn(SESSION, "initial", original, permissions=permissions)
+    state.team_name = TEAM
+
+    async def admit(request_id, text):
+        turn = UserTurn(text, "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+        request = AgentRequest(session_id=SESSION, request_id=request_id, channel_id="web",
+                               params={"mode": "team.work.normal"})
+        async for _ in team_helpers.process_team_message_stream(
+            request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn}, None,
+        ):
+            pass
+
+    async def start(request_id, owner="owner"):
+        token = TOOL_PERMISSION_CONTEXT.set(PermissionContext(channel_id="web", principal_user_id=owner))
+        try:
+            async with manager.get_startup_lock(SESSION):
+                return await team_permission_recovery.prepare_team_permission_recovery(
+                    manager, SESSION, TEAM, None, request_id,
+                )
+        finally:
+            TOOL_PERMISSION_CONTEXT.reset(token)
+
+    return SimpleNamespace(manager=manager, state=state, admit=admit, start=start)
+
+
+@pytest.mark.asyncio
+async def test_enterprise_team_does_not_admit_personal_smart_approval(monkeypatch):
+    from jiuwenswarm.common import config, team_runtime_registry
+
+    manager = TeamManager()
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(config, "get_config", lambda: {"permissions": {"enabled": True, "mode": "auto"}})
+    monkeypatch.setattr(team_runtime_registry, "get_existing_team_manager", lambda: manager)
+
+    async def transport(*args):
+        assert manager.get_smart_permission_session(SESSION) is None
+        yield AgentResponseChunk(
+            request_id="enterprise-turn", channel_id="web", payload={"event_type": "team.input.accepted"},
+            is_complete=False,
+        )
+
+    monkeypatch.setattr(team_helpers, "_process_team_message_stream_with_design", transport)
+    turn = UserTurn("Continue the task", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    request = AgentRequest(session_id=SESSION, request_id="enterprise-turn", channel_id="web",
+                           params={"mode": "team.work.normal"})
+
+    results = [chunk async for chunk in team_helpers.process_team_message_stream(
+        request, {"query": turn.render(), TEAM_USER_TURN_KEY: turn}, None,
+    )]
+
+    assert [chunk.payload["event_type"] for chunk in results] == ["team.input.accepted"]
+    assert manager.get_smart_permission_session(SESSION) is None
+
+
+@pytest.mark.asyncio
+async def test_early_input_keeps_original_member_permission_inactive(resume, monkeypatch):
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(team_permission_recovery, "retire_abandoned_teammate_approvals", checkpoint)
+    drained = asyncio.Event()
+    old_task = asyncio.create_task(drained.wait())
+    try:
+        resume.state.pause({"member": InProcessSpawnHandle(_task=old_task)})
+        await resume.admit("continue", "Continue")
+        assert resume.manager.get_paused_smart_permission_session(SESSION) is resume.state
+        assert [turn.text for turn in resume.state.paused_intent.turns] == ["Allow writing marker", "Continue"]
+        assert resume.state.context is None and resume.state.owner is None
+        resume.state.active = True  # Runner has parked, but the captured member did not exit.
+        with pytest.raises(ValueError, match="waiting_for_previous_member"):
+            await resume.start("continue")
+        checkpoint.assert_not_awaited()
+        assert resume.state.context is None and resume.state.owner is None
+    finally:
+        drained.set()
+        await old_task
+    assert await resume.start("continue") is resume.state
+    resume.state.finish_recovery_start("continue", started=True)
+    assert resume.state.context.auto_review_block_reason == ""
+    assert resume.state.paused_intent is None and not resume.state.paused_handles
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first_starts", "paused_path"), [
+    pytest.param(True, None, id="True"), pytest.param(False, None, id="False"),
+    pytest.param(True, "retire", id="paused-retire"), pytest.param(True, "cutover", id="paused-cutover"),
+])
+async def test_concurrent_withdrawal_survives_first_activation_and_retry(resume, monkeypatch, first_starts, paused_path):
+    reading = asyncio.Event()
+    release = asyncio.Event()
+
+    async def finish_original(state, _spec):
+        assert state is resume.state and resume.manager.get_startup_lock(SESSION).locked()
+        assert state.context is None and state.owner is None
+        reading.set()
+        await release.wait()
+
+    async def complete(state, team_name, spec):
+        assert team_name == state.team_name
+        await finish_original(state, spec)
+        state.cutover_members.clear()
+        state.cutover_id = None
+
+    retire = AsyncMock(side_effect=finish_original)
+    cutover = AsyncMock(side_effect=complete)
+    monkeypatch.setattr(team_permission_recovery, "retire_abandoned_teammate_approvals", retire)
+    monkeypatch.setattr(resume.manager, "complete_smart_permission_cutover", cutover)
+    monkeypatch.setattr(team_permission_recovery, "read_team_permission_cutover", AsyncMock(return_value=None))
+    resume.state.pause({})
+    resume.state.active = paused_path is None
+    if paused_path == "cutover":
+        resume.state.cutover_id = "original-cutover"
+        resume.state.cutover_members["original-member"] = object()
+    await resume.admit("page-a", "Continue")
+    attempt = asyncio.create_task(resume.start("page-a", "owner-a"))
+    try:
+        await asyncio.wait_for(reading.wait(), 2)
+        await resume.admit("page-b", "Do not write marker")
+        assert resume.state.context is None and resume.state.owner is None
+        release.set()
+        assert await asyncio.wait_for(attempt, 2) is resume.state
+    finally:
+        if not attempt.done():
+            attempt.cancel()
+            await asyncio.gather(attempt, return_exceptions=True)
+    expected, unexpected = (cutover, retire) if paused_path == "cutover" else (retire, cutover)
+    expected.assert_awaited_once()
+    unexpected.assert_not_awaited()
+    assert resume.state.context.request_id == "page-a"
+    assert resume.state.context.trusted_turns[-1].text == "Do not write marker"
+    assert resume.state.owner.principal_user_id == "owner-a"
+    resume.state.finish_recovery_start("page-a", started=first_starts)
+    if not first_starts:
+        assert resume.state.context is None and resume.state.owner is None
+        assert await resume.start("page-b", "owner-b") is resume.state
+        resume.state.finish_recovery_start("page-a", started=False)
+        assert resume.state.context.request_id == "page-b"
+        assert resume.state.context.trusted_turns[-1].text == "Do not write marker"
+        assert resume.state.owner.principal_user_id == "owner-b"
+        resume.state.finish_recovery_start("page-b", started=True)
+    assert resume.state.paused_intent is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["retire", "read_answer", "mixed", "retry"])
+async def test_team_recovery_retains_or_commits_native_checkpoint(monkeypatch, case):
+    from openjiuwen.core.context_engine import ContextEngine
+    from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
+    from openjiuwen.core.session.agent_team import create_agent_team_session
+    from openjiuwen.core.session.checkpointer.inmemory import InMemoryCheckpointer
+    from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
+    from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, ToolInterruptionState, ToolInterruptEntry
+    from openjiuwen.core.single_agent.schema.agent_card import AgentCard
+
+    from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import ToolInvocationKeyV1
+
+    sid = "recovery-" + uuid4().hex
+    checkpoint = InMemoryCheckpointer()
+    card = AgentCard(id="original-member", name="member")
+    parent = create_agent_team_session(session_id=sid)
+
+    def open_child(**kwargs):
+        return parent.create_agent_session(_checkpointer=checkpoint, **kwargs)
+
+    child = open_child(card=card, member_name="member", share_stream_writer=False)
+    await child.pre_run()
+    call = ToolCall(id="old-call", type="function", name="bash", arguments='{"command": "printf ok"}')
+    key = ToolInvocationKeyV1("old-invocation", sid, "old-request", "agent", sid, call.id)
+    request = InterruptRequest(
+        interrupt_id="intr_old", interrupt_kind="permission", interrupt_owner=team_permission_recovery._OWNER,
+        metadata={"team_member_id": card.id, "auto_permission_manual": True, "tool_invocation_key": key.to_wire()},
+    )
+    requests = {call.id: request}
+    if case == "mixed":
+        requests["question"] = InterruptRequest(interrupt_id="intr_question", interrupt_kind="question",
+                                                interrupt_owner="question-rail")
+    assistant = AssistantMessage(content="", tool_calls=[call])
+    interrupt = ToolInterruptionState(
+        ai_message=assistant, iteration=1,
+        interrupted_tools={call.id: ToolInterruptEntry(tool_call=call, paused_call=call, interrupt_requests=requests)},
+    )
+    engine = ContextEngine()
+    await engine.create_context(session=child)
+    await engine.save_contexts(child)
+    child.update_state({INTERRUPTION_KEY: interrupt})
+    await child.commit()
+
+    leader_card = AgentCard(id="original-leader", name="leader")
+    leader_child = open_child(card=leader_card, member_name="leader", share_stream_writer=False)
+    await leader_child.pre_run()
+    leader_child.update_state({INTERRUPTION_KEY: interrupt})
+    await leader_child.commit()
+    leader = SimpleNamespace(role="teammate", member_name="leader", agent_card=leader_card.model_dump_json())
+    row = SimpleNamespace(role="teammate", member_name="member", agent_card=card.model_dump_json())
+    answer = SimpleNamespace(protocol="json", content=json.dumps({"type": "tool_approval_result",
+                              "tool_call_id": call.id, "approved": True}), is_read=True)
+    mail = AsyncMock(return_value=[answer] if case == "read_answer" else [])
+    db = SimpleNamespace(team=SimpleNamespace(get_team=AsyncMock(return_value=SimpleNamespace(
+                             leader_member_name="leader"))),
+                         member=SimpleNamespace(get_team_members=AsyncMock(return_value=[leader, row])),
+                         message=SimpleNamespace(get_messages=mail), initialize=AsyncMock())
+    monkeypatch.setattr(team_permission_recovery, "get_shared_db", lambda _: db)
+    monkeypatch.setattr(team_permission_recovery, "create_agent_team_session",
+                        lambda **_: SimpleNamespace(pre_run=AsyncMock(), create_agent_session=open_child))
+
+    async def persist(*, context_engine, session):
+        await session.commit()
+        return True
+
+    save = AsyncMock(side_effect=persist)
+    monkeypatch.setattr(team_permission_recovery, "save_context_snapshot", save)
+    state = SimpleNamespace(session_id=sid, team_name=TEAM, members={}, paused_intent=None)
+    spec = SimpleNamespace(resolve_db_config=lambda: None)
+
+    if case == "mixed":
+        with pytest.raises(ValueError, match="mixed_or_unmatched_batch"):
+            await team_permission_recovery.retire_abandoned_teammate_approvals(state, spec)
+    else:
+        if case == "retry":
+            save.side_effect = RuntimeError("commit failed")
+            with pytest.raises(RuntimeError, match="commit failed"):
+                await team_permission_recovery.retire_abandoned_teammate_approvals(state, spec)
+            save.side_effect = persist
+        await team_permission_recovery.retire_abandoned_teammate_approvals(state, spec)
+        await team_permission_recovery.retire_abandoned_teammate_approvals(state, spec)
+    restored = open_child(card=card, member_name="member", share_stream_writer=False)
+    await restored.pre_run()
+    if case in {"mixed", "read_answer"}:
+        assert restored.get_state(INTERRUPTION_KEY) == interrupt
+        save.assert_not_awaited()
+    else:
+        assert restored.get_state(INTERRUPTION_KEY) is None
+        await engine.create_context(session=restored)
+        messages = engine.get_context(session_id=sid).get_messages()
+        assert len([m for m in messages if getattr(m, "tool_call_id", None) == call.id]) == 1
+        assert save.await_count == (2 if case == "retry" else 1)
+    mail.assert_awaited_with(TEAM, "member", unread_only=False, from_member_name="leader")
+    original_leader = open_child(card=leader_card, member_name="leader", share_stream_writer=False)
+    await original_leader.pre_run()
+    assert original_leader.get_state(INTERRUPTION_KEY) == interrupt

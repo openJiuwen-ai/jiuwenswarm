@@ -403,10 +403,27 @@ def get_config():
     return apply_runtime_model_config(config_base)
 
 
+def resolve_read_image_multimodal(value: Any) -> bool | None:
+    """Translate Swarm's image policy into the bool-or-None accepted by core."""
+    if isinstance(value, str):
+        value = value.strip().lower()
+        if value == "auto":
+            return None
+    if value is None or value == "":
+        return False
+
+    enabled = parse_model_bool(value)
+    if enabled is not None:
+        return enabled
+
+    logger.warning("Invalid react.enable_read_image_multimodal setting; defaulting to false")
+    return False
+
+
 def get_configured_read_image_multimodal(
     config: dict[str, Any] | None = None,
 ) -> bool | None:
-    """Return the explicit native-image policy, or ``None`` for auto mode."""
+    """Default to text-only; return ``None`` for explicitly enabled probing."""
 
     resolved = config if isinstance(config, dict) else get_config()
     react = resolved.get("react")
@@ -415,7 +432,7 @@ def get_configured_read_image_multimodal(
         if isinstance(react, dict)
         else None
     )
-    return value if isinstance(value, bool) else None
+    return resolve_read_image_multimodal(value)
 
 
 def get_config_raw():

@@ -15,7 +15,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from openjiuwen.core.foundation.llm import (
     AssistantMessage,
@@ -36,6 +36,9 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails._multimodal import should_enable_read_image_multimodal
 from openjiuwen.harness.tools import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.runtime.session.context_snapshot import CheckpointProof
 from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
@@ -345,6 +348,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
     # ctx.extra persists across all events within a single invoke, so sub-agent
     # checkpoints inherit the parent's session_id (correct: parent abort → sub stops).
     _SID_KEY = "__jiuwenswarm_session_id__"
+    _TOOL_CHECKPOINT_PROOF_KEY = "__jiuwenswarm_tool_checkpoint_proof__"
     _SHELL_SID_TOKEN_KEY = "__jiuwenswarm_shell_session_token__"
 
     # Pause checkpoints must never block forever: a lost resume (e.g. the
@@ -881,8 +885,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         try:
             if isinstance(ctx.inputs, InvokeInputs) and ctx.session is not None:
                 await self._project_complete_interruption(ctx)
-                if ctx.inputs.result is not None:
-                    await self._save_effective_context(ctx)
+                if ctx.inputs.result is not None and not self._has_owned_round_checkpoint(ctx):
+                    await self._save_effective_context(ctx, source="after_invoke")
         finally:
             token = ctx.extra.pop(self._SHELL_SID_TOKEN_KEY, None)
             if token is not None:
@@ -897,6 +901,25 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                         "[StreamEventRail] reset_shell_session_id failed",
                         exc_info=True,
                     )
+
+    def _has_owned_round_checkpoint(self, ctx: AgentCallbackContext) -> bool:
+        from jiuwenswarm.runtime.checkpoint_budget import OWNED_ROUND_CHECKPOINT
+
+        result = ctx.inputs.result
+        if not isinstance(result, dict) or result.get("result_type") != "answer":
+            return False
+        owner = self._deep_agent
+        if owner is None or ctx.session is not getattr(owner, "loop_session", None):
+            return False
+        work = getattr(getattr(owner, "active_round", None), "work", None)
+        request_id = getattr(work, "request_id", None)
+        inputs = getattr(work, "inputs", None)
+        return (
+            getattr(work, "kind", None) == "user"
+            and isinstance(request_id, str)
+            and isinstance(inputs, dict)
+            and inputs.get(OWNED_ROUND_CHECKPOINT) == request_id
+        )
 
     async def _project_complete_interruption(
         self,
@@ -1062,23 +1085,39 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if not self._read_image_multimodal_enabled():
                 strip_image_content_from_model_context(ctx.context)
             await self._fix_incomplete_tool_context(ctx)
-        await self._save_effective_context(ctx)
+        proof = ctx.extra.pop(self._TOOL_CHECKPOINT_PROOF_KEY, None)
+        await self._save_effective_context(ctx, source="before_model_call", previous_proof=proof)
         await self._emit_llm_call_signal(ctx, "llm_call_start")
 
     async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
         # Native Core fires this only after all tool results have been installed.
-        await self._save_effective_context(ctx)
+        proof = await self._save_effective_context(ctx, source="after_react_iteration")
+        if proof is not None:
+            ctx.extra[self._TOOL_CHECKPOINT_PROOF_KEY] = proof
 
-    async def _save_effective_context(self, ctx: AgentCallbackContext) -> None:
+    async def _save_effective_context(
+        self, ctx: AgentCallbackContext, *, source: str = "explicit", previous_proof: CheckpointProof | None = None,
+    ) -> CheckpointProof | None:
         sid = self._resolve_sid(ctx, ctx.session)
         if self._main_sessions.get(sid) is not ctx.session or self._deep_agent is None:
             return
         react = getattr(self._deep_agent, "react_agent", None)
         if react is None or ctx.session is None:
             return
-        from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
+        from jiuwenswarm.server.runtime.session.context_snapshot import (
+            CheckpointProof, matches_committed_checkpoint, save_context_snapshot,
+        )
 
-        await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
+        engine = react.context_engine
+        if isinstance(previous_proof, CheckpointProof) and await matches_committed_checkpoint(
+            engine, ctx.session, previous_proof,
+        ):
+            return None
+        saved = await save_context_snapshot(
+            context_engine=engine, session=ctx.session, source=source,
+            capture_proof=source == "after_react_iteration",
+        )
+        return saved if isinstance(saved, CheckpointProof) else None
 
     @staticmethod
     def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:

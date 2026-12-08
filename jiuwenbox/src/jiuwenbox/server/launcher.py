@@ -28,6 +28,8 @@ logger = logging.getLogger("jiuwenbox.server.launcher")
 ENV_LISTEN = "JIUWENBOX_LISTEN"
 ENV_UDS_PATH = "JIUWENBOX_UDS_PATH"
 ENV_UDS_MODE = "JIUWENBOX_UDS_MODE"
+# Owner read/write only. ``JIUWENBOX_UDS_MODE`` can still widen this.
+DEFAULT_UDS_MODE = "0600"
 # Mirrors ``app.ENV_SAVE_LOGS_DIR``; intentionally re-declared here to keep
 # the launcher independent of the FastAPI app module (``main`` runs before
 # anything imports ``jiuwenbox.server.app`` lazily inside ``uvicorn.run``).
@@ -415,8 +417,8 @@ def _worker_base_port() -> int:
 
 
 def _chmod_public_uds(path: str) -> None:
-    """Match the single-process server: uvicorn's umask is too tight for the host."""
-    mode_str = os.environ.get(ENV_UDS_MODE, "0666")
+    """Apply ``JIUWENBOX_UDS_MODE`` after bind. Default is owner-only ``0600``."""
+    mode_str = os.environ.get(ENV_UDS_MODE, DEFAULT_UDS_MODE)
     try:
         mode_value = int(mode_str, 8)
     except ValueError as exc:
@@ -440,11 +442,16 @@ def _bind_public_socket(*, host: str, port: int, uds: str | None) -> socket.sock
     """Bind the public listener. Children inherit this fd and all accept on it."""
     if uds:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        # ``bind`` creates the inode as ``0666 & ~umask``. Force ``0600`` at
+        # creation so the socket is never briefly group- or world-accessible.
+        old_umask = os.umask(0o077)
         try:
             sock.bind(uds)
         except OSError:
             sock.close()
             raise
+        finally:
+            os.umask(old_umask)
         _chmod_public_uds(uds)
     else:
         family = socket.AF_INET6 if host and ":" in host else socket.AF_INET

@@ -6,6 +6,7 @@ from jiuwenswarm.common.llm_provider_compat_patch import (
     _drop_orphan_tool_calls,
     _patch_anthropic_modelarts,
     _patch_openai_modelarts_tool_choice,
+    _patch_openai_tool_call_fragments,
 )
 
 
@@ -160,3 +161,27 @@ def test_history_tool_calls_without_id_and_name_are_dropped_before_sending():
     assert sent[0]["tool_calls"] == [good]
     assert history[0]["tool_calls"] == [good, orphan]
     assert _drop_orphan_tool_calls(sent) is sent
+
+
+def test_gateway_stream_line_patch_forwards_upstream_kwargs():
+    received = {}
+
+    class _Client:
+        def _parse_stream_chunk(self, chunk):
+            return chunk
+
+        def _build_request_params(self, *args, **kwargs):
+            del args, kwargs
+            return {}
+
+    def _parse_gateway_stream_line(line, *, model_name=""):
+        received["line"] = line
+        received["model_name"] = model_name
+        return None
+
+    client_module = SimpleNamespace(_parse_gateway_stream_line=_parse_gateway_stream_line)
+    _patch_openai_tool_call_fragments(_Client, client_module)
+
+    client_module._parse_gateway_stream_line("data: {}", model_name="deepseek-v4.1-flash-1017")
+
+    assert received == {"line": "data: {}", "model_name": "deepseek-v4.1-flash-1017"}

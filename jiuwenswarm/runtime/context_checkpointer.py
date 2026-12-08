@@ -13,6 +13,8 @@ import weakref
 
 from openjiuwen.core.session.checkpointer.base import Checkpointer
 from openjiuwen.core.session.agent import Session as NativeSession
+from openjiuwen.core.session.state.agent_state import StateCollection
+from jiuwenswarm.runtime.checkpoint_budget import checkpoint_phase
 
 OWNER_KEY = "jiuwenswarm_context_checkpoint_owner_v1"
 _prepared = ContextVar("swarm_prepared_context_checkpoint", default=None)
@@ -48,6 +50,13 @@ def bind_context_checkpoint(context_engine: Any, session: Any) -> _Binding | Non
     return binding
 
 
+def owns_context_checkpoint(context_engine: Any, session: Any) -> bool:
+    if not isinstance(session, NativeSession):
+        return False
+    binding = _by_session.get(session)
+    return binding is not None and binding.engine() is context_engine and _by_key.get(binding.key) is binding
+
+
 @contextmanager
 def prepared_context_checkpoint(binding: _Binding | None):
     """Avoid preparing twice when the host explicitly saves and commits a window."""
@@ -69,7 +78,13 @@ async def context_checkpoint_lock(binding: _Binding | None):
 
 class _CheckpointState:
     def __init__(self, state: Any):
-        self.value = deepcopy(state.dump())
+        value = state.dump()
+        if type(state) is StateCollection:
+            # Core already copies global and agent state in dump(); trace state is live.
+            value["trace_state"] = deepcopy(value["trace_state"])
+            self.value = value
+        else:
+            self.value = deepcopy(value)
 
     def dump(self) -> dict[str, Any]:
         return self.value
@@ -99,6 +114,13 @@ class _CheckpointSession:
         return self.frozen_state
 
 
+async def _persist_frozen_checkpoint(method: Any, native_session: Any) -> Any:
+    with checkpoint_phase("freeze"):
+        frozen = _CheckpointSession(native_session)
+    with checkpoint_phase("commit"):
+        return await method(frozen)
+
+
 class ContextCheckpointer(Checkpointer):
     """Delegate native storage, adding host preparation at both agent commits."""
 
@@ -114,24 +136,31 @@ class ContextCheckpointer(Checkpointer):
         from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 
         method = self.delegate.interrupt_agent_execute if interrupted else self.delegate.post_agent_execute
+        source = "interrupt" if interrupted else None
         key = (str(native_session.session_id()), str(native_session.agent_id()))
         owner = native_session.state().get_global(OWNER_KEY)
         if isinstance(owner, dict) and (owner.get("session_id"), owner.get("agent_id")) == key:
             if _prepared.get() == owner.get("token"):
                 # The explicit save already holds both the Session and Worker locks.
-                async with admit_context_checkpoint(key[0]):
-                    return await method(_CheckpointSession(native_session))
+                async with admit_context_checkpoint(key[0], source=source):
+                    binding = _by_key.get(key)
+                    if binding is None or binding.token != owner.get("token"):
+                        raise HistoryReplayError(
+                            "The context checkpoint owner is no longer active", code="HISTORY_RESTORE_CHANGED"
+                        )
+                    return await _persist_frozen_checkpoint(method, native_session)
             binding = _by_key.get(key)
             if binding is not None:
                 if binding.token != owner.get("token"):
                     raise HistoryReplayError(
                         "The context checkpoint owner is no longer active", code="HISTORY_RESTORE_CHANGED"
                     )
-                async with binding.lock, admit_context_checkpoint(key[0]):
+                async with binding.lock, admit_context_checkpoint(key[0], source=source):
                     return await self._commit_bound(native_session, method, binding, owner)
         # Persisted owner tokens can outlive the Worker that bound the window.
-        async with admit_context_checkpoint(key[0]):
-            return await method(native_session)
+        async with admit_context_checkpoint(key[0], source=source):
+            with checkpoint_phase("commit"):
+                return await method(native_session)
 
     async def _commit_bound(self, native_session: Any, method: Any, binding: _Binding,
                             owner: dict[str, Any]) -> Any:
@@ -149,13 +178,14 @@ class ContextCheckpointer(Checkpointer):
         previous_reference = session.get_state(SNAPSHOT_KEY)
         previous_context = session.get_state("context")
         try:
-            states = await engine.save_contexts(session)
+            with checkpoint_phase("collect"):
+                states = await engine.save_contexts(session)
             states = await prepare_context_snapshot(context_engine=engine, session=session, states=states)
             session.update_state({"context": None})
             session.update_state({"context": states})
             if _by_key.get(binding.key) is not binding:
                 raise HistoryReplayError("The context checkpoint owner changed", code="HISTORY_RESTORE_CHANGED")
-            return await method(_CheckpointSession(native_session))
+            return await _persist_frozen_checkpoint(method, native_session)
         except BaseException:
             session.update_state({SNAPSHOT_KEY: None, "context": None})
             session.update_state({SNAPSHOT_KEY: previous_reference, "context": previous_context})
