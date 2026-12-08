@@ -77,22 +77,20 @@ def test_release_validates_pypi_pins(tmp_path, name, specifier, locked_version, 
             validate_release_dependencies(tmp_path)
 
 
-OBS_CORE_URL = (
-    "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/"
-    "0.1.22/dist/openjiuwen-0.1.22-py3-none-any.whl"
-)
+OBS_BUCKET = "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com"
 OBS_DIGEST = "1" * 64
 
 
-def _obs_project(root):
+def _obs_project(root, directory=""):
     _project(root)
-    pinned = f"{OBS_CORE_URL}#sha256={OBS_DIGEST}"
+    url = f"{OBS_BUCKET}/{directory}openjiuwen-0.1.22-py3-none-any.whl"
+    pinned = f"{url}#sha256={OBS_DIGEST}"
     manifest = root / "pyproject.toml"
     manifest.write_text(manifest.read_text().replace(f"git+{OFFICIAL}@{REVISION}", pinned))
     (root / "uv.lock").write_text(
         '[[package]]\nname = "openjiuwen"\nversion = "0.1.22"\n'
-        f'source = {{ url = "{OBS_CORE_URL}" }}\n'
-        f'wheels = [{{ url = "{OBS_CORE_URL}", hash = "sha256:{OBS_DIGEST}" }}]\n'
+        f'source = {{ url = "{url}" }}\n'
+        f'wheels = [{{ url = "{url}", hash = "sha256:{OBS_DIGEST}" }}]\n'
     )
     return pinned
 
@@ -125,16 +123,13 @@ def test_obs_core_requires_consistent_uv_override(tmp_path, matching):
 
 @pytest.mark.parametrize("directory", ["", "release-candidates/build-42/"])
 def test_obs_core_accepts_new_bucket_layout(tmp_path, directory):
-    _obs_project(tmp_path)
-    for path in (tmp_path / "pyproject.toml", tmp_path / "uv.lock"):
-        contents = path.read_text().replace("agent-os/dependencies/agent-core/0.1.22/dist/", directory)
-        path.write_text(contents)
+    _obs_project(tmp_path, directory)
     validate_release_dependencies(tmp_path)
 
 
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
     ("pyproject.toml", "openjiuwen-ci.obs.", "other.obs.", "official repository"),
-    ("pyproject.toml", "/dist/openjiuwen-", "/dist/other-", "versioned OBS Core wheel"),
+    ("pyproject.toml", "openjiuwen-0.1.22-", "other-0.1.22-", "versioned OBS Core wheel"),
     ("pyproject.toml", "#sha256=" + OBS_DIGEST, "", "versioned OBS Core wheel"),
     ("pyproject.toml", "#sha256=" + OBS_DIGEST, "#sha256=1234", "versioned OBS Core wheel"),
     ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),
