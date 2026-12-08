@@ -19,8 +19,8 @@ _MESSAGES = {
         "The current state does not allow this operation. Wait for the task to finish and retry.",
     ),
     "file_error": (
-        "文件读取失败，请检查文件是否存在以及访问权限。",
-        "Could not read the file. Check that it exists and that access is allowed.",
+        "无法读取或解析文件，请检查文件格式、大小和访问权限。",
+        "Could not read or parse the file. Check its format, size and access permissions.",
     ),
     "fetch_error": (
         "数据来源采集失败，请检查来源地址、网络和授权后重试。",
