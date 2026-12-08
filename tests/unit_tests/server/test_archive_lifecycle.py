@@ -144,6 +144,7 @@ def archive(tmp_path, monkeypatch):
     root = tmp_path / "agent"
     active = root / "sessions"
     active.mkdir(parents=True)
+    (root / "work").mkdir()
     for module in (lc, project_store):
         monkeypatch.setattr(module, "get_agent_root_dir", lambda: root)
     for module in (lc, sm):

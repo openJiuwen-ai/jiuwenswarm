@@ -10,6 +10,7 @@ IMAGE_NAME="${JIUWENBOX_IMAGE_NAME:-jiuwenbox}"
 IMAGE_TAG="${JIUWENBOX_IMAGE_TAG:-latest}"
 IMAGE_REF="${IMAGE_NAME}:${IMAGE_TAG}"
 CONTAINER_NAME="${JIUWENBOX_CONTAINER_NAME:-jiuwenbox}"
+HOST_BIND_IP="${JIUWENBOX_HOST_BIND_IP:-127.0.0.1}"
 HOST_PORT="${JIUWENBOX_HOST_PORT:-8321}"
 PROXY_PORT="${JIUWENBOX_PROXY_PORT:-8322}"
 
@@ -61,6 +62,8 @@ Examples (HTTP, default):
   scripts/run_docker.sh
   scripts/run_docker.sh src/jiuwenbox/configs/default-policy.yaml
   JIUWENBOX_HOST_PORT=18321 scripts/run_docker.sh
+  # Publish on all interfaces only when explicitly requested (set a token too):
+  JIUWENBOX_HOST_BIND_IP=0.0.0.0 scripts/run_docker.sh
 
 Examples (Unix Domain Socket):
   mkdir -p /tmp/jiuwenbox-sock
@@ -157,8 +160,8 @@ echo "Starting jiuwenbox container:"
 echo "  image:     $IMAGE_REF"
 echo "  container: $CONTAINER_NAME"
 if [[ "$LISTEN_MODE" = "http" ]]; then
-  echo "  listen:    http -> http://127.0.0.1:${HOST_PORT}"
-  DOCKER_PORT_ARGS+=(-p "${HOST_PORT}:8321")
+  echo "  listen:    http -> http://${HOST_BIND_IP}:${HOST_PORT}"
+  DOCKER_PORT_ARGS+=(-p "${HOST_BIND_IP}:${HOST_PORT}:8321")
 else
   echo "  listen:    uds -> ${UDS_HOST_DIR}/$(basename "$LISTEN_SOCKET_PATH")"
   # 校验: socket 容器路径必须在容器内挂载点下面, 否则宿主看不见。
@@ -177,8 +180,8 @@ else
 fi
 # 代理端口在两种模式下都映射: Inference Privacy Proxy 是独立 TCP listener,
 # 与管理 API 传输方式无关; 即便管理面走 UDS, 代理仍可能需要从宿主转出流量。
-DOCKER_PORT_ARGS+=(-p "${PROXY_PORT}:8322")
-echo "  proxy:     http://127.0.0.1:${PROXY_PORT} (inference privacy proxy)"
+DOCKER_PORT_ARGS+=(-p "${HOST_BIND_IP}:${PROXY_PORT}:8322")
+echo "  proxy:     http://${HOST_BIND_IP}:${PROXY_PORT} (inference privacy proxy)"
 
 # 把 listen / uds-mode 显式 -e 给容器, 让容器 entrypoint 拿到一致的视图。
 # 注意: 这里 -e 后面的"键名"必须仍是 JIUWENBOX_LISTEN / JIUWENBOX_UDS_MODE,

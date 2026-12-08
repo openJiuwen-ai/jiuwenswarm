@@ -109,6 +109,11 @@ def _create_project(
         return None, "project_dir must be an absolute path", "BAD_REQUEST"
     if project_dir and not os.path.isdir(project_dir):
         return None, "project directory does not exist", "PROJECT_DIR_MISSING"
+    if project_dir:
+        try:
+            project_dir = str(project_store.resolve_project_dir(project_dir))
+        except ValueError as exc:
+            return None, str(exc), "BAD_REQUEST"
 
     work_mode, mode_error = resolve_request_work_mode(params, channel_id)
     if mode_error is not None:

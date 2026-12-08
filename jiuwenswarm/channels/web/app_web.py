@@ -52,6 +52,7 @@ _resolve_agent_http_base = resolve_agent_http_base
 _resolve_agent_upload_base = resolve_agent_upload_base
 
 from jiuwenswarm.channels.web.pane_logins import PaneLogins, PaneSuite  # noqa: E402
+from jiuwenswarm.common.path_boundaries import is_allowed_project_dir, path_contains
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 
 if TYPE_CHECKING:
@@ -1863,17 +1864,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                     resolved = Path(raw).expanduser().resolve()
                 except (OSError, RuntimeError):
                     continue
-                if resolved.is_absolute():
+                if resolved.is_absolute() and is_allowed_project_dir(resolved):
                     dirs.append(resolved)
         cls._registered_project_dir_cache = (mtime, dirs)
         return dirs
 
     @staticmethod
     def _is_path_under(root: Path, target: Path) -> bool:
-        try:
-            return os.path.commonpath([str(root), str(target)]) == str(root)
-        except ValueError:
-            return False
+        return path_contains(root, target)
 
     @classmethod
     def _is_path_under_allowed_root(cls, target: Path) -> bool:
@@ -1902,7 +1900,17 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         if "\x00" in rel_path:
             raise _BadRequestError("invalid_path")
         try:
-            return (self.project_root / rel_path).resolve()
+            project_root = Path(self.project_root).expanduser().resolve()
+            candidate = Path(rel_path).expanduser()
+            if candidate.is_absolute():
+                # Resolve first, then apply the same allowlist used by every file
+                # endpoint. Session uploads, team artifacts and organization
+                # summaries are legitimate absolute paths outside project roots.
+                return candidate.resolve()
+            target = (project_root / candidate).resolve()
+            if not self._is_path_under(project_root, target):
+                raise _BadRequestError("forbidden_path")
+            return target
         except (OSError, ValueError) as exc:
             raise _BadRequestError("invalid_path") from exc
 
