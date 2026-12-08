@@ -262,7 +262,7 @@ async def test_chat_send_without_defaults_neither_seeds_nor_persists(equipment_p
     equipment_ports.save.assert_not_called()
 
 
-@pytest.mark.parametrize("request", [
+@pytest.mark.parametrize("agent_request", [
     AgentRequest(
         request_id="goal", session_id="fresh-session", channel_id="web",
         req_method=ReqMethod.COMMAND_GOAL, params={"action": "get"},
@@ -277,11 +277,11 @@ async def test_chat_send_without_defaults_neither_seeds_nor_persists(equipment_p
     ),
 ])
 @pytest.mark.asyncio
-async def test_restore_chat_send_equipment_ignores_other_requests(equipment_ports, request) -> None:
+async def test_restore_chat_send_equipment_ignores_other_requests(equipment_ports, agent_request) -> None:
     """Only a chat.send with dict params and a Session reads or writes equipment."""
     runtime = AgentRuntime(agent_manager=FakeAgentManager())
 
-    await runtime._restore_chat_send_equipment(request)
+    await runtime._restore_chat_send_equipment(agent_request)
 
     equipment_ports.snapshot.assert_not_called()
     equipment_ports.save.assert_not_called()
