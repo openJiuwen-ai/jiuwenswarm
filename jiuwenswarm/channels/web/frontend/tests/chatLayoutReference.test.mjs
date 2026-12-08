@@ -5,6 +5,13 @@ import test from 'node:test';
 const frontendRoot = new URL('../', import.meta.url);
 const readSource = (path) => readFile(new URL(path, frontendRoot), 'utf8');
 
+test('narrow chat composers wrap the toolbar before model and send controls overlap', async () => {
+  const css = await readSource('src/components/ChatPanel/ChatPanel.css');
+  const compact = css.match(/^@container \(max-width: 300px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(compact, /\.chat-input-toolbar\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(compact, /\.chat-input-actions\s*\{[^}]*flex-shrink:\s*0/);
+});
+
 test('conversation sidebar matches the 1-1 and 1-2 reference width', async () => {
   const css = await readSource('src/multi-session/sidebar/ConversationSidebar.css');
   assert.match(css, /--conversation-sidebar-width:\s*320px/);
