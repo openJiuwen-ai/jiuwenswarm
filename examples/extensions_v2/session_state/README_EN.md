@@ -12,6 +12,12 @@ Source examples are not automatically installed at Worker startup. Enter
 `/session_state` in the target Session to receive JSON. The host state reader must
 be assembled.
 
+The host must bind trusted `channel_id` and `user_id` consistently with the Session
+record. Each field must match when present; omission is compatible only when both
+sides omit that field. One-sided omission raises `STATE_ACCESS_DENIED`; the plugin
+must not invent identities. A Runtime owned by a replaced manager raises
+`STATE_UNAVAILABLE`, without rebuilding it as a query side effect.
+
 ```json
 {"session_id":"session-a","loaded":true,"generation":1,"state":"ready","executions":[]}
 ```

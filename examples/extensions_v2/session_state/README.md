@@ -10,6 +10,10 @@
 源码示例不会随 Worker 启动自动安装。安装后在目标会话输入 `/session_state`，命令返回 JSON。
 当前宿主必须装配状态读取服务。
 
+宿主须在可信上下文中提供与会话记录一致的 `channel_id`、`user_id`：每项两侧有值必须相同，
+只允许两侧都缺少时兼容；单边缺少返回 `STATE_ACCESS_DENIED`。插件不自行收集或补造身份。
+Runtime 仍属于已被替换的管理器时返回 `STATE_UNAVAILABLE`，查询不会触发重建。
+
 示例返回：
 
 ```json

@@ -19,7 +19,9 @@ files:
 
 `await ops.session.state()` 是当前 Handler 绑定会话的无参异步只读查询，触发 `Event("session.state", {})`。事件输入只能为空 Mapping，不接受 session_id、目标状态或代次；调用对象身份来自平台已绑定的 SessionContext。共享查询链、拒绝、独立副本、重入限制、包归属和 USER 故障隔离复用 [S_08](../../../../../jiuwenswarm/extensions_v2/docs/specs/S_08_session-query-events.md)。不自动通知状态变化，不改变实际 Runtime。
 
-CORE 使用宿主装配注入的 SessionStateReader，读取已有 `AgentRuntime.get_session_snapshot()`，并通过当前租户原活动会话目录和生命周期状态确认可见身份。可信上下文与 metadata 均含 channel_id/user_id 时须一致；metadata 的 session_id 和 Runtime 的 session/channel/execution 代次不得冲突。不得因为查询而创建 Runtime、装载 Agent、调用模型、创建会话目录或补写 metadata。缺失上下文、服务不可用或读取错误不能伪装为 None/ready。
+CORE 使用宿主装配注入的 SessionStateReader，读取已有 `AgentRuntime.get_session_snapshot()`，并通过当前租户原活动会话目录和生命周期状态确认可见身份。对 channel_id、user_id 分别校验：两侧都有值时必须相同，仅两侧都缺少该字段时兼容放行，单边缺失或不一致均报 STATE_ACCESS_DENIED；None/空字符串按缺失处理。身份字段由可信宿主业务入口提供，插件不得自行填写或从目标 metadata 猜测调用者身份。metadata 的 session_id 和 Runtime 的 session/channel/execution 代次不得冲突。不得因为查询而创建 Runtime、装载 Agent、调用模型、创建会话目录或补写 metadata。缺失上下文、服务不可用或读取错误不能伪装为 None/ready。
+
+metadata 与生命周期可见性在既有 lifecycle.resource_lock("session", session_id) 内检查，JSON 读取复用 lifecycle.read_json 的有界 Windows sharing-violation 重试；等待发生在工作线程，不能阻塞 Runtime 事件循环。锁使用既有系统侧资源锁文件，不写回 metadata。不存在的会话在获取锁前返回 None。若宿主当前 _agent_manager 与已有 Runtime 的 agent_manager 不同，读取闭包必须报 STATE_UNAVAILABLE；不得为查询调用可能重建 Runtime 的 _execution_runtime()，也不得使用旧协调器的快照冒充当前状态。
 
 ## 2. 输出与字段不变量
 
@@ -35,7 +37,7 @@ CORE 使用宿主装配注入的 SessionStateReader，读取已有 `AgentRuntime
 | executions[].execution_id | 非空 str | 执行标识，在数组内唯一，不是会话 ID |
 | executions[].state | 枚举 str | queued / running / waiting_for_control / waiting_for_input / succeeded / failed / cancelled |
 
-已有但未加载：`{"session_id":"A","loaded":false,"generation":null,"state":null,"executions":[]}`。不存在、逻辑删除或归档会话返回 None。历史目录存在而无 metadata 不强制迁移。服务不可用和读取失败必须报错，不等价于“未加载”。
+已有但未加载：`{"session_id":"A","loaded":false,"generation":null,"state":null,"executions":[]}`。不存在、逻辑删除或归档会话返回 None。历史目录存在而无 metadata 不强制迁移；此时只有上下文也没有 channel_id/user_id 声明才可返回兼容视图，有单边身份声明则拒绝。服务不可用和读取失败必须报错，不等价于“未加载”。
 
 `ready` 可带保留终态记录；`active` 包含排队、运行及等待控制/输入；`quiescing` 为当前代次收束；`closed` 为已关闭代次。具体执行状态应读 executions。读取是时点视图，不对 Runtime 内存与磁盘身份检查提供跨介质事务保证，也不查询其他 Worker。USER 改写合法返回值只影响本次视图，不修改真实状态。
 
@@ -47,8 +49,8 @@ CORE 使用宿主装配注入的 SessionStateReader，读取已有 `AgentRuntime
 | --- | --- |
 | RuntimeError / SessionHistoryError | 缺少绑定上下文 / 非法会话 ID |
 | TypeError | 额外 Ops 参数或非空事件输入 |
-| STATE_UNAVAILABLE | reader 或当前宿主 Runtime 不可用 |
-| STATE_ACCESS_DENIED | 路径越界或上下文归属与 metadata 冲突 |
+| STATE_UNAVAILABLE | reader/当前宿主 Runtime 不可用，或 Runtime 属于已被替换的管理器 |
+| STATE_ACCESS_DENIED | 路径越界；channel_id/user_id 单边缺失或两侧值冲突 |
 | STATE_BINDING_MISMATCH | metadata/Runtime/execution 的会话身份、channel 或代次冲突 |
 | STATE_READ_FAILED | 磁盘读取/JSON/公开快照结构失败；错误不含内部路径/堆栈 |
 | DENIED | 合法 deny；沿用 SessionQueryDenied，原因 1～512 字符 |

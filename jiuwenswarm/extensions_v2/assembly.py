@@ -16,6 +16,7 @@ from jiuwenswarm.extensions_v2 import bootstrap
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.session_authorization.service import AuthorizationCaller, SessionAuthorizationService
 from jiuwenswarm.extensions_v2.session_compaction.service import SessionCompactionService
+from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
 from jiuwenswarm.server.runtime.session.query_state import SessionStateReader
 from jiuwenswarm.extensions_v2.config import (
     InstallReportSettings,
@@ -269,9 +270,11 @@ def _build_assembly(
         # Peek at the existing host runtime; _execution_runtime() may create one.
         runtime = getattr(server, "_runtime", None)
         getter = getattr(runtime, "get_session_snapshot", None)
+        current_manager = getattr(server, "_agent_manager", None)
         if not callable(getter):
-            from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
-
+            raise SessionQueryError("STATE_UNAVAILABLE")
+        if current_manager is not None and getattr(runtime, "agent_manager", None) is not current_manager:
+            # Never answer with a previous manager's runtime or create a new one.
             raise SessionQueryError("STATE_UNAVAILABLE")
         return getter(session_id)
 

@@ -80,7 +80,7 @@ Worker 启动装配
   → 外层 on_command 把 JSON 放入 ServerRunCommandResult.text，原命令链返回
 ```
 
-只有显式调用 Ops 才开始查询链。外层也可以是 `session.attach`、`context.usage.updated` 或其他已提供有效会话上下文的事件。这里的示例不需要 UI 渲染。普通函数可以接收 Handler 传入的 Ops，再 await 查询；普通函数没有 Ops 时，EventBus 不会替它猜测目标会话。
+只有显式调用 Ops 才开始查询链。外层可以是已提供有效会话上下文的事件，但宿主还须满足下节 channel_id/user_id 的双边一致规则；仅有 session_id、缺少目标记录已声明的身份时会明确拒绝。这里的示例不需要 UI 渲染。普通函数可以接收 Handler 传入的 Ops，再 await 查询；普通函数没有 Ops 时，EventBus 不会替它猜测目标会话。
 
 ### 3.2 输入字段：填写什么、谁提供
 
@@ -96,7 +96,7 @@ await bus.trigger(event, trusted_context)     # 平台已有业务入口提供�
 | event.event_input | 空 Mapping；必有 | 同名查询事件的公开输入 | {}；不能在这里传另一个会话或目标状态 | 只能保持空映射 |
 | ops.session_context | Core 只读属性 | 当前 Handler 的会话身份入口；不是一个 await 方法，不负责收集上下文 | 平台提供，插件直接使用本次 Ops | 不可重新绑定 |
 | context.session_id | str；必须有效 | 平台确认的当前会话 ID，CORE 用它查快照和活动目录 | 例如 session-a；由已有命令/业务入口传入 | 不作为插件参数 |
-| context.metadata.channel_id / user_id | 平台可选的身份资料 | 存在且 metadata 也有对应值时，校验与落盘身份一致 | 例如 web / alice；不可把用户 payload 当成可信身份 | 不可改写可信绑定 |
+| context.metadata.channel_id / user_id | 平台身份资料；与目标记录逐项核对 | 两侧有值须相同；只允许两侧都缺少同一字段时兼容，单边缺失或不同即拒绝 | 例如 web / alice；宿主入口提供，插件不得用用户 payload 或目标记录猜测调用者身份 | 不可改写可信绑定 |
 | 当前 TenantContext | 平台请求作用域 | 决定已有路径解析器读取哪个租户的活动会话目录；随 to_thread 传递 | 宿主在业务边界绑定，插件不填写 | 不由查询参数选择 |
 
 session_id 缺失或非法会失败，不会降级查询“默认会话”。有会话 ID 不代表请求已获访问授权；本入口依赖平台在业务边界确认并绑定真实目标，保留现有租户路径与归属校验。
@@ -178,8 +178,8 @@ async def read_current_state(ops):
 | RuntimeError | 当前 Handler 没有绑定 SessionContext | 改用平台支持且提供会话的入口，不自己猜 ID |
 | TypeError | 给 state 传额外参数，或事件输入不是空映射 | 删除参数；查询目标来自绑定上下文 |
 | SessionHistoryError | 绑定的会话 ID 非法 | 平台修复入口身份，不触碰目标目录 |
-| STATE_UNAVAILABLE | 宿主没有注入 reader 或现有 Runtime 不可用 | 视为服务不可用，不视为会话未加载 |
-| STATE_ACCESS_DENIED | 路径越界，或可信上下文归属与 metadata 不一致 | 保持现有访问边界；不重试为其他会话 |
+| STATE_UNAVAILABLE | 宿主没有注入 reader、现有 Runtime 不可用，或与当前管理器不匹配 | 视为服务不可用，不视为会话未加载；查询不重建 Runtime |
+| STATE_ACCESS_DENIED | 路径越界，或 channel_id/user_id 单边缺失或不一致 | 保持现有访问边界；宿主修复身份绑定，插件不自行补造身份 |
 | STATE_BINDING_MISMATCH | metadata/Runtime/execution 的会话或代次不一致 | 平台绑定或快照异常，不消费混合结果 |
 | STATE_READ_FAILED | metadata 损坏/读取失败，或快照结构不合法 | 保留失败，错误不包含内部路径和堆栈 |
 | DENIED | USER 返回合法 deny | 捕获 SessionQueryDenied，按 reason 处理 |
@@ -192,9 +192,9 @@ async def read_current_state(ops):
 
 实现入口：`handler_ops/session_ops.py` 登记代理；`event_types/session_state.py` 定义并注册契约；`event_handlers/session_state.py` 包装默认读取；业务读取位于 `server/runtime/session/query_state.py`，不把 Runtime 业务放入 event_types。
 
-assembly 注入 reader，其闭包每次读取宿主已有 `_runtime.get_session_snapshot`。该只读接口和 Snapshot 类型在 develop 已存在；不引入未合入 Core 符号，不修改 EventBus 公共接口或依赖 pin。平台必须在拥有 Runtime 的同一事件循环调用；磁盘身份读取放入 `asyncio.to_thread`，避免阻塞 Runtime 循环并保留现有 TenantContext。
+assembly 注入 reader，其闭包每次读取宿主已有 `_runtime.get_session_snapshot`，先核对 Runtime 与当前 `_agent_manager` 的归属；管理器已经替换而 Runtime 尚未更新时返回 STATE_UNAVAILABLE，不创建替代 Runtime，也不查询旧协调器。该只读接口和 Snapshot 类型在 develop 已存在；不引入未合入 Core 符号，不修改 EventBus 公共接口或依赖 pin。平台必须在拥有 Runtime 的同一事件循环调用；磁盘身份读取放入 `asyncio.to_thread`，避免阻塞 Runtime 循环并保留现有 TenantContext。
 
-目录确认复用原 `resolve_session_dir(create=False)` 和生命周期可见性，读取 metadata 原文，不调用会触发历史推断/补写的迁移入口。历史目录存在但没有 metadata 时可识别为已有会话，不强制迁移。没有 cwd、model 或用量快照也可以查询。新增能力不改变原七项查询、跨会话发送、生命周期事件或会话列表接口。
+目录确认复用原 `resolve_session_dir(create=False)`，生命周期和 metadata 在既有 session 资源锁内读取；复用 lifecycle.read_json 的有界 Windows 共享冲突重试，不调用会触发历史推断/补写的迁移入口。历史目录没有 metadata 时仍不强制迁移，但只有上下文也未声明 channel_id/user_id 才兼容查询；单边身份声明拒绝。已有 metadata 声明身份时，宿主必须在可信上下文中传入相同资料，插件只使用宿主已绑定的 Ops；不从目标记录反推调用者身份。没有 cwd、model 或用量快照仍可查询。新增校验仅影响 state，原七项查询、跨会话发送、生命周期事件或会话列表接口保持原契约。
 
 可安装示例源码位于 `examples/extensions_v2/session_state/`；四个文件放在 ZIP 根目录，通过现有 `extensions.v2.install` 安装。安装后向目标会话发送 `/session_state`，`server.run_command` 的 USER Handler 显式调用 Ops，返回 JSON。示例不自动安装，不修改 UI。
 
@@ -219,6 +219,16 @@ python -m pytest tests/unit_tests/extensions_v2/test_session_state.py tests/unit
 按 G.TYP.08 将 loaded、generation 的类型判断统一改为 isinstance；generation 仍显式排除 bool，避免 Python 的 bool 继承 int 导致 True 被当成代次 1。既有无效输出用例覆盖 loaded=1 和 generation=True 的拒绝，原正常状态及未加载分支保持。
 
 修订后同一组定向回归为 **121 passed in 51.88s**，日志和 JUnit XML 位于 `artifacts/session-state-development-20261207/codecheck-fix/`。未运行本地静态检查，远端 CodeCheck 结果须以新提交的重跑为准。
+
+### 2026-12-08 四条评审意见修订
+
+四条行内意见涉及三类问题，其中 207580189、207690403 同指 metadata 无锁读取；207580193 指身份单边缺失仍放行；207580202 指管理器替换后可能读取旧 Runtime。
+
+- metadata 读取置于既有 lifecycle session 资源锁内，并复用 read_json 的有界 Windows 共享冲突重试；不迁移旧 metadata、不创建会话目录。并发验收由持有真实文件锁的写入线程执行 atomic_json，验证查询先等待、再读取新版本；另用一次受控 PermissionError 验证共享冲突重试。
+- channel_id/user_id 逐字段收紧：两侧有值须一致，只有两侧都缺少同一字段才兼容，单边缺失拒绝。旧历史目录兼容也遵守该规则；宿主入口未提供所需可信身份时会得到 STATE_ACCESS_DENIED，插件不能从目标记录猜测调用者身份。此项替代原第 6 节历史验证时的宽松缺字段行为，不将旧通过记录当作新规则的证明。
+- 快照闭包核对 Runtime 与当前管理器归属，过期时明确 STATE_UNAVAILABLE；验证旧 getter 和 _execution_runtime 均未被调用、已有 Runtime 未被查询重建，宿主换成匹配的 Runtime 后可正常读取。
+
+新增 9 个参数化行为用例，包含两种字段的单边/双边缺失；原有两会话及旧目录用例同步到新契约。新 state 验收与既有七查询、Ops、assembly、run_command 回归共 **130 passed in 60.01s，无失败或跳过**。证据位于 `artifacts/session-state-review-20261208/candidate/pytest.log` 与 `pytest.xml`，沿用本节记录的依赖 pin、隔离数据根和进程内真实装配范围。远端意见仅在代码推送、PR HEAD 核验后标为已解决；状态同步不能代替远端 CI 通过。
 
 ## 7. 参考资料
 

@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zipfile import ZipFile
 
 import pytest
@@ -72,7 +74,8 @@ async def state_host(tmp_path, monkeypatch):
     runtime = AgentRuntime(
         agent_manager=SimpleNamespace(), session_coordinator=coordinator, initializer=initializer,
     )
-    server = SimpleNamespace(_runtime=runtime, send_push=AsyncMock(return_value=True))
+    server = SimpleNamespace(_runtime=runtime, _agent_manager=runtime.agent_manager,
+                             send_push=AsyncMock(return_value=True))
     instance = await assembly.install_extensions(server)
     assert instance is not None
 
@@ -120,7 +123,8 @@ async def test_unloaded_missing_and_legacy_sessions_are_distinct(state_host):
     assert await _read(fixture, SessionContext("unknown")) is None
     assert not (utils.get_agent_sessions_dir() / "unknown").exists()
     fixture.path.unlink()
-    assert (await _read(fixture))["loaded"] is False
+    assert await _read(fixture) == {"error": "STATE_ACCESS_DENIED"}
+    assert (await _read(fixture, SessionContext("session-a")))["loaded"] is False
     assert not fixture.path.exists()
 
 
@@ -180,7 +184,8 @@ async def test_multiple_executions_and_two_sessions_do_not_mix(state_host):
             if len(coordinator.snapshot_session("session-a").executions) == 2:
                 break
             await asyncio.sleep(0)
-        a, b = await asyncio.gather(_read(fixture), _read(fixture, SessionContext("session-b")))
+        b_context = SessionContext("session-b", metadata=fixture.context.metadata)
+        a, b = await asyncio.gather(_read(fixture), _read(fixture, b_context))
         assert a["state"] == "active" and len(a["executions"]) == 2
         assert {item["state"] for item in a["executions"]} == {"running", "queued"}
         assert b["session_id"] == "session-b" and b["state"] == "ready" and b["executions"] == []
@@ -281,10 +286,130 @@ async def test_unavailable_runtime_and_storage_failure_are_not_unloaded(state_ho
     assert str(fixture.path) not in str(error.value)
 
 
+async def test_metadata_read_waits_for_atomic_writer(state_host, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    fixture = state_host
+    writer_locked, reader_attempted, release_writer = (threading.Event() for _ in range(3))
+    original_lock = lifecycle.file_lock
+    original_read = Path.read_text
+    resource = lifecycle.resource_path("session", "session-a")
+    writer_thread = []
+    observations = []
+
+    @contextmanager
+    def observed_lock(path, *, blocking=True):
+        if path == resource and writer_thread and threading.get_ident() != writer_thread[0]:
+            reader_attempted.set()
+        with original_lock(path, blocking=blocking):
+            yield
+
+    def observed_read(path, *args, **kwargs):
+        if path == fixture.path:
+            assert resource in getattr(lifecycle._HELD_LOCKS, "paths", set())
+            observations.append(json.loads(original_read(path, *args, **kwargs))["title"])
+        return original_read(path, *args, **kwargs)
+
+    def write():
+        writer_thread.append(threading.get_ident())
+        with lifecycle.resource_lock("session", "session-a"):
+            metadata = json.loads(original_read(fixture.path, encoding="utf-8"))
+            writer_locked.set()
+            if not release_writer.wait(8):
+                raise TimeoutError("test writer was not released")
+            lifecycle.atomic_json(fixture.path, {**metadata, "title": "after atomic write"})
+
+    monkeypatch.setattr(lifecycle, "file_lock", observed_lock)
+    monkeypatch.setattr(Path, "read_text", observed_read)
+    writer = asyncio.create_task(asyncio.to_thread(write))
+    query = None
+    try:
+        assert await asyncio.to_thread(writer_locked.wait, 3)
+        query = asyncio.create_task(_read(fixture))
+        assert await asyncio.to_thread(reader_attempted.wait, 3)
+        assert not query.done() and observations == []
+        release_writer.set()
+        await writer
+        assert (await query)["loaded"] is False
+        assert observations == ["after atomic write"]
+    finally:
+        release_writer.set()
+        await asyncio.gather(*(task for task in (writer, query) if task is not None), return_exceptions=True)
+
+
+async def test_metadata_read_retries_transient_sharing_violation(state_host, monkeypatch):
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    fixture = state_host
+    original_read = Path.read_text
+    attempts = []
+
+    def transient_read(path, *args, **kwargs):
+        if path == fixture.path:
+            assert lifecycle.resource_path("session", "session-a") in lifecycle._HELD_LOCKS.paths
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise PermissionError("controlled Windows sharing violation")
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", transient_read)
+    assert (await _read(fixture))["loaded"] is False
+    assert len(attempts) == 2
+
+
+async def test_stale_manager_runtime_is_rejected_without_rebuilding(state_host, monkeypatch):
+    fixture = state_host
+    await fixture.coordinator.register_session("session-a", "web")
+    previous_getter = Mock(wraps=fixture.runtime.get_session_snapshot)
+    monkeypatch.setattr(fixture.runtime, "get_session_snapshot", previous_getter)
+    replacement_manager = SimpleNamespace()
+    fixture.server._agent_manager = replacement_manager
+    rebuild = Mock(side_effect=AssertionError("state queries must not create a Runtime"))
+    fixture.server._execution_runtime = rebuild
+    assert await _read(fixture) == {"error": "STATE_UNAVAILABLE"}
+    assert fixture.server._runtime is fixture.runtime
+    previous_getter.assert_not_called()
+    rebuild.assert_not_called()
+
+    coordinator = RuntimeSessionCoordinator()
+    initializer = AsyncMock(side_effect=AssertionError("state queries must not start dependencies"))
+    replacement = AgentRuntime(
+        agent_manager=replacement_manager, session_coordinator=coordinator, initializer=initializer,
+    )
+    fixture.server._runtime = replacement
+    try:
+        assert (await _read(fixture))["loaded"] is False
+        await coordinator.register_session("session-a", "web")
+        assert (await _read(fixture))["state"] == "ready"
+        previous_getter.assert_not_called()
+        initializer.assert_not_awaited()
+        rebuild.assert_not_called()
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.parametrize("field", ["channel_id", "user_id"])
+@pytest.mark.parametrize("missing", ["context", "metadata", "both"])
+async def test_identity_missing_on_only_one_side_is_denied(state_host, field, missing):
+    fixture = state_host
+    metadata = json.loads(fixture.path.read_text(encoding="utf-8"))
+    context = dict(fixture.context.metadata)
+    if missing in {"context", "both"}:
+        context.pop(field)
+    if missing in {"metadata", "both"}:
+        metadata.pop(field)
+    fixture.path.write_text(json.dumps(metadata), encoding="utf-8")
+    result = await _read(fixture, SessionContext("session-a", metadata=context))
+    if missing == "both":
+        assert result["loaded"] is False
+    else:
+        assert result == {"error": "STATE_ACCESS_DENIED"}
+
+
 @pytest.mark.parametrize("field,value", [("user_id", "bob"), ("channel_id", "tui")])
 async def test_bound_owner_mismatch_is_rejected(state_host, field, value):
     fixture = state_host
-    context = SessionContext("session-a", metadata={field: value})
+    context = SessionContext("session-a", metadata={**fixture.context.metadata, field: value})
     assert await _read(fixture, context) == {"error": "STATE_ACCESS_DENIED"}
 
 

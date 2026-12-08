@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-import json
 from typing import TYPE_CHECKING
 
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError
@@ -23,29 +22,29 @@ def _read_identity(session_id: str) -> dict | None:
     """Read only the current tenant's existing Session; never infer or write metadata."""
     from jiuwenswarm.server.runtime.session import lifecycle
 
-    state = lifecycle.state("session", session_id)
-    if lifecycle.logically_deleted(state) or lifecycle.logically_archived(state):
-        return None
     directory, error = resolve_session_dir(session_id, create=False)
     if error or directory is None:
         raise SessionQueryError("STATE_ACCESS_DENIED")
     if not directory.is_dir():
         return None
-    path = directory / "metadata.json"
-    try:
-        path.resolve().relative_to(directory)
-    except ValueError:
-        raise SessionQueryError("STATE_ACCESS_DENIED") from None
-    try:
-        metadata = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        # Legacy history-only Sessions still exist, without forcing a migration.
-        return {"session_id": session_id} if directory.is_dir() else None
-    if not isinstance(metadata, dict):
-        raise SessionQueryError("STATE_READ_FAILED")
-    if metadata.get("session_id", session_id) != session_id:
-        raise SessionQueryError("STATE_BINDING_MISMATCH")
-    return metadata
+    # Share the writer's process-safe fence and bounded Windows read retry.
+    # Missing Sessions are checked before locking, so a query does not create them.
+    with lifecycle.resource_lock("session", session_id):
+        state = lifecycle.state("session", session_id)
+        if lifecycle.logically_deleted(state) or lifecycle.logically_archived(state) or not directory.is_dir():
+            return None
+        path = directory / "metadata.json"
+        try:
+            path.resolve().relative_to(directory)
+        except ValueError:
+            raise SessionQueryError("STATE_ACCESS_DENIED") from None
+        if not path.exists():
+            # Legacy history-only Sessions remain readable without a migration.
+            return {"session_id": session_id}
+        metadata = lifecycle.read_json(path)
+        if metadata.get("session_id", session_id) != session_id:
+            raise SessionQueryError("STATE_BINDING_MISMATCH")
+        return metadata
 
 
 class SessionStateReader:
@@ -74,9 +73,10 @@ class SessionStateReader:
             if metadata is None:
                 return None
             for key in ("channel_id", "user_id"):
-                expected = context.metadata.get(key)
-                actual = metadata.get(key)
-                if expected and actual and expected != actual:
+                # A missing identity is compatible only when both sides omit it.
+                expected = context.metadata.get(key) or None
+                actual = metadata.get(key) or None
+                if expected != actual:
                     raise SessionQueryError("STATE_ACCESS_DENIED")
             if snapshot is None:
                 return {
