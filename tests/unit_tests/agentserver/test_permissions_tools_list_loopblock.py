@@ -144,9 +144,14 @@ async def test_tools_list_malformed_tenant_id_keeps_bad_request_contract(
 @pytest.mark.anyio
 async def test_tools_list_logs_cached_manager_miss(
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """缓存未命中与真空目录要能在 debug 日志里区分（排障用）。"""
+    """缓存未命中与真空目录要能在 debug 日志里区分（排障用）。
+
+    不使用 caplog：仓内 ``setup_logger`` 会把 ``jiuwenswarm`` logger 的
+    ``propagate`` 置 False，caplog 能否捕获取决于 pytest 版本（9.x 会给
+    非传播 logger 也挂 handler，旧版本不会）。这里直接把 handler 挂到
+    目标 logger 上，行为与 pytest 版本无关。
+    """
     pool = TenantAgentPool()  # 缓存为空
     monkeypatch.setattr(TenantAgentPool, "peek_instance", staticmethod(lambda: pool))
     _patch_permissions_config(monkeypatch)
@@ -163,8 +168,22 @@ async def test_tools_list_logs_cached_manager_miss(
         params={},
     )
 
-    with caplog.at_level(logging.DEBUG, logger="jiuwenswarm.server.handlers.permissions"):
-        await permissions_handlers.handle_permissions_config(_make_ctx(request, sent))
+    records: list[logging.LogRecord] = []
 
-    assert "cached manager miss" in caplog.text
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    perm_logger = logging.getLogger("jiuwenswarm.server.handlers.permissions")
+    handler = _Capture()
+    old_level = perm_logger.level
+    perm_logger.addHandler(handler)
+    perm_logger.setLevel(logging.DEBUG)
+    try:
+        await permissions_handlers.handle_permissions_config(_make_ctx(request, sent))
+    finally:
+        perm_logger.removeHandler(handler)
+        perm_logger.setLevel(old_level)
+
+    assert any("cached manager miss" in record.getMessage() for record in records)
     assert sent
