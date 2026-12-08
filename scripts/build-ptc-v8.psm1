@@ -48,7 +48,7 @@ function Invoke-PtcNativeBuild {
     Write-Host "[ptc] Building jiuwenswarm-ptc-v8 (Rust + rusty_v8)..." -ForegroundColor Yellow
     & $UvPath run --no-project --python $PythonPath `
         --with "maturin>=1.7,<2.0" maturin build --release --locked `
-        --manifest-path $CargoManifest --out $NativeDist
+        --manifest-path $CargoManifest --out $NativeDist | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "PTC native wheel build failed"
     }
@@ -62,12 +62,12 @@ function Invoke-PtcNativeBuild {
     }
 
     Write-Host "[ptc] Installing native wheel into the packaging environment: $($Wheel.Name)" -ForegroundColor Gray
-    & $UvPath pip install --python $PythonPath --force-reinstall $Wheel.FullName
+    & $UvPath pip install --python $PythonPath --force-reinstall $Wheel.FullName | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "PTC native wheel installation failed"
     }
 
-    & $PythonPath -c "import jiuwenswarm_ptc_v8"
+    & $PythonPath -c "import jiuwenswarm_ptc_v8" | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "PTC native module import failed after installation"
     }
