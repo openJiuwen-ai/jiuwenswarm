@@ -18,12 +18,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from filelock import Timeout as FileLockTimeout
+from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness.image_modality_probe import (
     probe_cache_key,
     reset_image_support_cache,
     set_cached_image_support,
 )
+from openjiuwen.harness.prompts import SystemPromptBuilder
 from openjiuwen.harness.rails.subagent import SubagentRail
 from openjiuwen.harness.schema.deep_agent_spec import SubAgentConfig
 from openjiuwen.harness.subagents.cua_agent import (
@@ -432,13 +434,17 @@ def test_desktop_routing_rules_injected_only_when_cua_agent_is_mounted():
     ("cn", "忠实传达用户的指令", "未指定的参数保持未指定"),
     ("en", "faithfully relay the user's instructions", "Leave unspecified parameters unspecified"),
 ])
-def test_parent_task_prompt_preserves_user_intent(mocker, language, fidelity_rule, unspecified_rule):
+@pytest.mark.asyncio
+async def test_parent_task_prompt_preserves_user_intent(language, fidelity_rule, unspecified_rule):
     rail = BrowserTaskPromptRail()
-    rail.system_prompt_builder = mocker.Mock(language=language)
+    rail.system_prompt_builder = SystemPromptBuilder(language=language)
+    rail.tools = [SimpleNamespace(card=SimpleNamespace(name="task_tool"))]
+    ctx = AgentCallbackContext(agent=_rail_agent("cua_agent").agent, inputs=None, session=None, extra={})
 
-    rail._inject_task_tool_section(_rail_agent("cua_agent"))
+    await rail.before_model_call(ctx)
 
-    section = rail.system_prompt_builder.add_section.call_args.args[0]
+    section = rail.system_prompt_builder.get_section("subagent_delegation")
+    assert section is not None
     assert fidelity_rule in section.content[language]
     assert unspecified_rule in section.content[language]
 
