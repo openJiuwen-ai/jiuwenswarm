@@ -9,11 +9,13 @@ import importlib
 import importlib.util
 import json
 import logging
+import os
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List
+from uuid import uuid4
 
 from jiuwenswarm.common.utils import get_agent_workspace_dir
 
@@ -91,35 +93,76 @@ class RailManager:
         logger.info("[RailManager] 初始化完成，扩展目录: %s", self._extensions_dir)
 
     def _load_config(self) -> None:
-        """从配置文件加载扩展信息."""
-        if self._config_file.exists():
-            try:
-                with open(self._config_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self._extensions = {
-                        name: RailExtension.from_dict(ext_data)
-                        for name, ext_data in data.items()
-                    }
-                logger.info("[RailManager] 加载了 %d 个扩展配置", len(self._extensions))
-            except Exception as e:
-                logger.error("[RailManager] 加载配置文件失败: %s", e)
-                self._extensions = {}
-        else:
+        """从配置文件加载扩展信息.
+
+        单条记录损坏时只跳过该条: 整表清空会让下一次保存把其余有效配置一并
+        覆盖丢弃。读取失败（OSError）时磁盘文件保持不动，仅本次按空配置继续；
+        内容无法解析时先留存原文，再按空配置继续。
+        """
+        if not self._config_file.exists():
             self._extensions = {}
+            return
+
+        try:
+            with open(self._config_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except OSError as e:
+            logger.error("[RailManager] 读取配置文件失败，原文件保持不变: %s", e)
+            self._extensions = {}
+            return
+        except ValueError as e:
+            logger.error("[RailManager] 配置文件内容无法解析: %s", e)
+            self._preserve_unreadable_config()
+            self._extensions = {}
+            return
+
+        if not isinstance(data, dict):
+            logger.error("[RailManager] 配置文件格式无效: 顶层必须是 JSON 对象")
+            self._preserve_unreadable_config()
+            self._extensions = {}
+            return
+
+        extensions: dict[str, RailExtension] = {}
+        for name, ext_data in data.items():
+            try:
+                if not isinstance(ext_data, dict):
+                    raise ValueError("扩展记录不是 JSON 对象")
+                normalized = {**ext_data, "name": ext_data.get("name", name)}
+                extensions[name] = RailExtension.from_dict(normalized)
+            except (KeyError, TypeError, ValueError) as e:
+                logger.warning("[RailManager] 跳过无效的扩展配置 '%s': %s", name, e)
+        self._extensions = extensions
+        logger.info("[RailManager] 加载了 %d 个扩展配置", len(self._extensions))
+
+    def _preserve_unreadable_config(self) -> None:
+        """把无法解析的配置文件改名留存，避免后续保存静默覆盖原内容."""
+        backup = self._config_file.with_name(self._config_file.name + ".broken")
+        try:
+            os.replace(self._config_file, backup)
+            logger.warning("[RailManager] 已留存无法解析的配置文件: %s", backup)
+        except OSError as e:
+            logger.warning("[RailManager] 留存无法解析的配置文件失败: %s", e)
 
     def _save_config(self) -> None:
-        """保存扩展信息到配置文件."""
+        """保存扩展信息到配置文件.
+
+        先写同目录临时文件再原子替换，进程中断时不会留下半截配置。
+        """
+        data = {
+            name: ext.to_dict()
+            for name, ext in self._extensions.items()
+        }
+        temp_path = self._config_file.with_name(f".{self._config_file.name}.{uuid4().hex}.tmp")
         try:
-            data = {
-                name: ext.to_dict()
-                for name, ext in self._extensions.items()
-            }
-            with open(self._config_file, "w", encoding="utf-8") as f:
+            with open(temp_path, "x", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
+            os.replace(temp_path, self._config_file)
             logger.debug("[RailManager] 保存配置文件成功")
         except Exception as e:
             logger.error("[RailManager] 保存配置文件失败: %s", e)
             raise
+        finally:
+            temp_path.unlink(missing_ok=True)
 
     def list_extensions(self) -> List[dict]:
         """获取所有扩展列表."""
