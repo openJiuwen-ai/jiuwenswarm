@@ -249,6 +249,24 @@ def _read_hint(payload: dict, bytes_total: int, status: str) -> str:
             "it finishes. Read again later for progress, or bash_kill if you "
             "no longer need it."
         )
+    if (
+        payload.get("stream") == "both"
+        and (payload.get("matches_capped") or payload.get("scan_truncated"))
+        and payload.get("next_offsets")
+        and payload["next_offsets"].get("stdout") != payload["next_offsets"].get("stderr")
+    ):
+        # both+filter: one stream stopped mid-way (cap/scan limit) while the
+        # other reached EOF, so the unified next_offset (max) would skip the
+        # shorter stream's unconsumed matches. Guide per-stream continuation.
+        no = payload["next_offsets"]
+        return (
+            "stdout and stderr read cursors diverged (one stream hit its "
+            "match cap or scan limit). Continue per stream: offset="
+            f"next_offsets.stdout ({no.get('stdout')}) for stdout and "
+            f"offset=next_offsets.stderr ({no.get('stderr')}) for stderr — "
+            "the unified next_offset would skip unread matches on the "
+            "shorter stream."
+        )
     if payload.get("matches_capped") or payload.get("scan_truncated"):
         return (
             "Scan stopped early (match cap or scan limit) — continue with "
@@ -285,10 +303,6 @@ async def _bash_output_impl(
             ensure_ascii=False,
             indent=2,
         )
-    # The model has engaged with this task, so the completion-notice rail must
-    # not keep nudging about it (see BackgroundTaskNotificationRail).
-    task.read = True
-    update_background_task(task_id, read=True)
     if stream not in ("stdout", "stderr", "both"):
         return json.dumps(
             {"error": "invalid_stream", "stream": stream},
@@ -305,6 +319,13 @@ async def _bash_output_impl(
     limit = max(1, min(int(limit or 20000), _MAX_READ_BYTES))
     status = _refresh_status(task)
     payload = _task_payload(task, status)
+    # The model has engaged with this task. Only a finished task stops the
+    # completion-notice rail: reading a still-running task must not swallow
+    # its completion notification — the running-task hint explicitly promises
+    # the notification will arrive (see _read_hint).
+    if status in _TERMINAL_STATUSES:
+        task.read = True
+        update_background_task(task_id, read=True)
 
     if filter is not None:
         try:
@@ -443,14 +464,6 @@ async def _bash_kill_impl(task_id: str) -> str:
     if status in {"running", "detached", "background"} and pid is not None:
         try:
             proc = psutil.Process(pid)
-            for child in reversed(proc.children(recursive=True)):
-                try:
-                    child.kill()
-                except psutil.Error:
-                    pass
-            proc.kill()
-            killed = True
-            status = "killed"
         except psutil.NoSuchProcess:
             status = "exited"
         except psutil.Error as exc:
@@ -464,6 +477,38 @@ async def _bash_kill_impl(task_id: str) -> str:
                 ensure_ascii=False,
                 indent=2,
             )
+        else:
+            # PID-reuse guard: a recycled PID belongs to someone else's
+            # process — treat the task as exited instead of killing it.
+            try:
+                reused = proc.create_time() > task.started_at + 1.0
+            except psutil.Error:
+                reused = True
+            if reused:
+                status = "exited"
+            else:
+                try:
+                    for child in reversed(proc.children(recursive=True)):
+                        try:
+                            child.kill()
+                        except psutil.Error:
+                            pass
+                    proc.kill()
+                    killed = True
+                    status = "killed"
+                except psutil.NoSuchProcess:
+                    status = "exited"
+                except psutil.Error as exc:
+                    return json.dumps(
+                        {
+                            "error": "kill_failed",
+                            "task_id": task_id,
+                            "pid": pid,
+                            "message": str(exc),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
     elif status in {"running", "detached", "background"} and pid is None:
         status = "unknown"
     update_background_task(task_id, status=status)

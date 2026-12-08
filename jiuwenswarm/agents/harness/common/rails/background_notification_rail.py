@@ -82,7 +82,7 @@ def build_pending_task_reminder(tasks: list[BackgroundTask]) -> str | None:
         [
             "If you are about to finish your answer, you must explicitly dispose "
             "of each one:",
-            "  1. Need the result now -> bash_output(task_id, wait_ms=...) and "
+            "  1. Need the result now -> bash_output(task_id) and "
             "include it in your answer",
             "  2. No longer needed -> bash_kill(task_id)",
             "  3. Should keep running (server/watch/long build) -> say so "

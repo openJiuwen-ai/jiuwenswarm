@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import psutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -86,6 +88,47 @@ def test_build_notification_contains_task_and_output_files() -> None:
     assert "<output-stderr-file>/tmp/cmd_notify.stderr.log</output-stderr-file>" in text
     assert "bash_output" in text
     assert "SYSTEM NOTIFICATION" in text
+
+
+@pytest.mark.asyncio
+async def test_watch_task_preserves_killed_status() -> None:
+    """A killed task whose process is already gone must stay killed.
+
+    The NoSuchProcess branch of _watch_task fires when the monitor starts
+    after the process (or a kill) removed it — it must not overwrite the
+    kill verdict with "exited", or the rail re-notifies a dead request.
+    """
+    _task("cmd_k_dead", 99999999, status="killed")
+    await background_notifier._watch_task("cmd_k_dead")
+    assert get_background_task("cmd_k_dead").status == "killed"
+
+
+def test_cleanup_skips_terminal_tasks_with_recycled_pid() -> None:
+    """Cleanup must not kill by bare PID for terminal tasks.
+
+    A terminal task's real process is long gone; pid_exists hitting an
+    unrelated live process means the PID was recycled — killing it would be
+    an unrecoverable mistake (see CR-11886-003).
+    """
+    victim = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        time.sleep(0.3)
+        assert psutil.pid_exists(victim.pid)
+        _task("cmd_term_victim", victim.pid, status="exited")
+
+        removed = asyncio.run(background_notifier.cleanup_background_tasks("default"))
+
+        assert removed == 1
+        time.sleep(0.3)
+        assert psutil.pid_exists(victim.pid), "cleanup killed an unrelated process"
+    finally:
+        if victim.poll() is None:
+            victim.kill()
+        victim.wait(timeout=5)
 
 
 @pytest.mark.asyncio

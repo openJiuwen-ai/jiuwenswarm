@@ -331,14 +331,17 @@ def _wrap_invoke(
         routed_inputs["shell_type"] = tool_name
         background_ctx = None
         session_id = "default"
-        if tool_name == "bash":
+        if tool_name in ("bash", "powershell"):
             from openjiuwen.core.sys_operation.shell_process_registry import (
                 resolve_shell_session_id,
             )
 
             session_id = resolve_shell_session_id() or "default"
-        if tool_name == "bash" and bool(inputs.get("run_in_background")):
-            task_id = str(inputs.get("_task_id") or f"cmd_{uuid.uuid4().hex[:12]}")
+        bg_requested = bool(inputs.get("run_in_background") or inputs.get("background"))
+        if tool_name in ("bash", "powershell") and bg_requested:
+            # Always generate the task id server-side: a model-supplied value
+            # would flow into output file paths and must never be trusted.
+            task_id = f"cmd_{uuid.uuid4().hex[:12]}"
             stdout_path, stderr_path = _background_output_paths(session_id, task_id)
             routed_inputs["_task_id"] = task_id
             routed_inputs["_stdout_path"] = stdout_path
@@ -347,7 +350,7 @@ def _wrap_invoke(
         output = await original(self, routed_inputs, **kwargs)
         data = getattr(output, "data", None)
         if (
-            tool_name == "bash"
+            tool_name in ("bash", "powershell")
             and getattr(output, "success", False)
             and isinstance(data, dict)
             and data.get("task_id")

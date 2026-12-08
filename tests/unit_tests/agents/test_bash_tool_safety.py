@@ -105,6 +105,7 @@ def test_windows_timeout_kills_the_whole_tree(monkeypatch, kill_paths, fake_proc
 
 def test_windows_interrupt_kills_the_whole_tree(monkeypatch, kill_paths, fake_process_tree) -> None:
     monkeypatch.setattr(bash_tool_safety, "os", SimpleNamespace(name="nt"))
+    reset_installed_flag()
     install_shell_tool_safety_hooks()
 
     assert command_tools.terminate_shell_process is kill_paths.registry.terminate_shell_process
@@ -121,6 +122,7 @@ def test_windows_timeout_skips_descendants_of_an_exited_process(
     monkeypatch, kill_paths, fake_process_tree
 ) -> None:
     monkeypatch.setattr(bash_tool_safety, "os", SimpleNamespace(name="nt"))
+    reset_installed_flag()
     install_shell_tool_safety_hooks()
 
     # returncode already observed: the PID may have been recycled, so the

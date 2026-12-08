@@ -16,6 +16,11 @@ from openjiuwen.core.sys_operation import LocalWorkConfig, OperationMode, SysOpe
 from openjiuwen.core.sys_operation.cwd import init_cwd
 from openjiuwen.harness.tools.shell.bash._tool import BashTool
 
+# GC of sockets left open by earlier test files surfaces here as an unraisable
+# ResourceWarning ExceptionGroup during Runner.start() — it is a test-isolation
+# artifact of the combo run, not a background-execution failure.
+pytestmark = pytest.mark.filterwarnings("ignore::ResourceWarning")
+
 from jiuwenswarm.agents.harness.common.tools.background_tasks import (
     get_background_task,
     reset_background_tasks,

@@ -107,6 +107,12 @@ async def _watch_task(task_id: str, poll_interval: float = POLL_INTERVAL_SECONDS
             proc_obj = candidate
     except psutil.NoSuchProcess:
         # Already dead before the monitor started: code is unrecoverable.
+        # Never overwrite a kill verdict — the rail excludes "killed" from
+        # delivery because the model already acted on the task. Re-read the
+        # registry: the local snapshot may predate a late bash_kill.
+        current = get_background_task(task_id)
+        if current is not None and current.status == "killed":
+            return
         update_background_task(task_id, status="exited")
         return
     except Exception:
@@ -200,13 +206,40 @@ def _remove_output_files(task: BackgroundTask) -> None:
             pass
 
 
+# Terminal statuses whose processes cannot still be alive. Kept in sync with
+# background_tools._TERMINAL_STATUSES (not imported: avoids a circular import).
+_TERMINAL_STATUSES = frozenset({"completed", "failed", "killed", "lost", "exited"})
+
+
+def _pid_owned_by_task(task: BackgroundTask) -> bool:
+    """True when task.pid still refers to the process this task launched.
+
+    Windows reuses PIDs aggressively: a bare pid_exists check hits whoever
+    owns the recycled PID. A recycled process always has a newer create_time
+    than the task's start, so it must never be killed or reported.
+    """
+    if task.pid is None:
+        return False
+    try:
+        proc = psutil.Process(task.pid)
+    except psutil.Error:
+        return False
+    try:
+        return proc.create_time() <= task.started_at + 1.0
+    except psutil.Error:
+        return False
+
+
 async def cleanup_background_tasks(session_id: str) -> int:
     tasks = list_background_tasks(session_id)
     for task in tasks:
         cancel_background_monitor(task.task_id)
-        if task.pid is not None and psutil.pid_exists(task.pid):
-            _kill_process_tree(task.pid)
-            update_background_task(task.task_id, status="killed")
+        if task.pid is not None and task.status not in _TERMINAL_STATUSES:
+            # Only non-terminal tasks can still own a live process, and only
+            # its own process (not a reused PID) may be killed.
+            if _pid_owned_by_task(task):
+                _kill_process_tree(task.pid)
+                update_background_task(task.task_id, status="killed")
         _remove_output_files(task)
     removed = remove_background_tasks(session_id)
     return len(removed)

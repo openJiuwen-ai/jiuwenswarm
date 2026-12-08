@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -13,8 +14,10 @@ from unittest.mock import MagicMock
 from jiuwenswarm.agents.harness.common.tools import background_tools
 from jiuwenswarm.agents.harness.common.tools.background_tasks import (
     BackgroundTask,
+    get_background_task,
     register_background_task,
     reset_background_tasks,
+    update_background_task,
 )
 from jiuwenswarm.agents.harness.common.tools.mcp_toolkits import get_mcp_tools
 
@@ -83,6 +86,50 @@ async def test_bash_output_rejects_invalid_stream(monkeypatch, tmp_path) -> None
 
     payload = json.loads(await background_tools._bash_output_impl("t1", stream="invalid"))
     assert payload["error"] == "invalid_stream"
+
+
+@pytest.mark.asyncio
+async def test_bash_output_running_read_keeps_completion_notification(monkeypatch, tmp_path) -> None:
+    """Reading a still-running task must not stop the completion-notice rail."""
+    monkeypatch.setattr(background_tools, "resolve_shell_session_id", lambda: "default")
+    _register(tmp_path, task_id="t_run")
+
+    await background_tools._bash_output_impl("t_run")
+    assert get_background_task("t_run").read is False
+
+    # once the task reaches a terminal state, the read stops the nudges
+    update_background_task("t_run", status="completed")
+    await background_tools._bash_output_impl("t_run")
+    assert get_background_task("t_run").read is True
+
+
+def test_bash_output_both_filter_divergence_hint(tmp_path) -> None:
+    """both+filter with divergent per-stream cursors must guide per-stream reads."""
+    stdout_path = tmp_path / "t_div.stdout.log"
+    stderr_path = tmp_path / "t_div.stderr.log"
+    stdout_path.write_text("\n".join(f"match {i}" for i in range(500)), encoding="utf-8")
+    stderr_path.write_text("noise\n" * 300, encoding="utf-8")
+    register_background_task(
+        BackgroundTask(
+            task_id="t_div",
+            session_id="default",
+            pid=None,
+            command="x",
+            cwd=str(tmp_path),
+            stdout_path=str(stdout_path),
+            stderr_path=str(stderr_path),
+            status="completed",
+        )
+    )
+
+    payload = json.loads(
+        asyncio.run(background_tools._bash_output_impl("t_div", stream="both", filter="match", max_matches=200))
+    )
+    assert payload["match_count"] == 200
+    assert payload["matches_capped"] is True
+    assert payload["next_offsets"]["stdout"] != payload["next_offsets"]["stderr"]
+    assert "next_offsets.stdout" in payload["hint"]
+    assert "next_offsets.stderr" in payload["hint"]
 
 
 @pytest.mark.asyncio
