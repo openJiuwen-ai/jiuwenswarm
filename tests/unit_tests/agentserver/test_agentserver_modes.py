@@ -1513,12 +1513,13 @@ def test_deep_adapter_build_agent_rails_adds_ask_user_for_agent_modes(monkeypatc
 
 
 def test_deep_adapter_gates_xiaoyi_rails_by_app_ver(monkeypatch):
-    """xiaoyi 渠道 ask_user/permission rails 按手机端 app_ver 判定。
+    """xiaoyi 渠道 ask_user/permission rails 按端侧版本/设备类型判定。
 
-    装配期 app_ver 尚未上报（会话 adapter 创建先于首条请求）→ 保守摘除，
-    与未达门限的已发端侧行为一致；上报达到门限（支持选项卡）→
-    装配即挂载。运行期补挂/摘除由 _set_user_interaction_enabled/
-    _set_permission_rail_enabled（_update_runtime_config）按请求版本执行。
+    装配期 app_ver/device_type 尚未上报（会话 adapter 创建先于首条请求）→
+    保守摘除，与未达门限的已发端侧行为一致；上报达到门限且能判断版本线
+    （device_type 非空）→ 装配即挂载。运行期补挂/摘除由
+    _set_user_interaction_enabled/_set_permission_rail_enabled
+    （_update_runtime_config）按请求版本执行。
     """
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
@@ -1553,8 +1554,14 @@ def test_deep_adapter_gates_xiaoyi_rails_by_app_ver(monkeypatch):
     assert ask_user_rail not in rails
     assert permission_rail not in rails
 
-    # 上报支持选项卡的版本（达到门限）：装配即挂载
+    # 仅上报 app_ver、device_type 缺失：无法判断版本线 → 仍不装配（fail-closed）
     adapter._client_app_ver = "11.7.10.900"
+    rails = adapter._build_agent_rails({}, {"models": {}}, mode="agent")
+    assert ask_user_rail not in rails
+    assert permission_rail not in rails
+
+    # 端侧成对上报（手机端，达到门限）：装配即挂载
+    adapter._client_device_type = "phone"
     rails = adapter._build_agent_rails({}, {"models": {}}, mode="agent")
     assert ask_user_rail in rails
     assert permission_rail in rails
