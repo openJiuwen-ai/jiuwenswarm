@@ -670,8 +670,7 @@ coll = COLLECT(
     name=build_config.dist_dir_name,
 )
 
-build_macos_app = sys.platform == "darwin" and "--electron-backend" not in sys.argv[1:]
-if build_macos_app:
+if sys.platform == "darwin":
     app = BUNDLE(
         coll,
         name=build_config.app_bundle_name,
@@ -693,7 +692,6 @@ if build_macos_app:
             ),
         },
     )
-if sys.platform == "darwin":
     computer_use_build["finalize_macos_bundle"](
-        Path(project_root), Path(coll.name) / exe.contents_directory, Path(app.name) if build_macos_app else None,
+        Path(project_root), Path(coll.name) / exe.contents_directory, Path(app.name)
     )
