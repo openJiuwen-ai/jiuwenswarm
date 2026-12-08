@@ -17,15 +17,37 @@ from typing import Any
 
 from websockets.exceptions import ConnectionClosed as WebSocketConnectionClosed
 
+from jiuwenswarm.common.schema.agent import AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.runtime.interaction import InteractionAnswerError, validate_skill_approval_actions
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.worker.execution_services import TransportClosed
 
 logger = logging.getLogger(__name__)
 
 
+async def _reject_invalid_skill_approval(ctx: RequestContext) -> bool:
+    request = ctx.request
+    if request.req_method != ReqMethod.CHAT_SEND:
+        return False
+    try:
+        validate_skill_approval_actions(request.params)
+    except InteractionAnswerError as exc:
+        await ctx.sink.send_response(AgentResponse(
+            request_id=request.request_id,
+            channel_id=request.channel_id,
+            ok=False,
+            payload={"code": exc.code, "error": str(exc)},
+            metadata=request.metadata,
+        ))
+        return True
+    return False
+
+
 async def handle_unary(ctx: RequestContext) -> None:
     """非流式处理：调用 process_message，返回一条 E2AResponse 线 JSON。"""
+    if await _reject_invalid_skill_approval(ctx):
+        return
     request = ctx.request
     services = ctx.services
     from jiuwenswarm.server.worker.execution_support import _TurnOutcomeTracker
@@ -98,6 +120,8 @@ async def handle_unary(ctx: RequestContext) -> None:
 
 async def handle_stream(ctx: RequestContext) -> None:
     """流式处理：调用 process_message_stream，逐条发送 E2AResponse 线 JSON。"""
+    if await _reject_invalid_skill_approval(ctx):
+        return
     request = ctx.request
     services = ctx.services
     from jiuwenswarm.server.worker.execution_support import _TurnOutcomeTracker

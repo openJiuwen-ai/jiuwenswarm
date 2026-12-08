@@ -321,6 +321,16 @@ class SDKExecutionDriver:
         intent = request.params.get("intent", "cancel")
         new_input = request.params.get("new_input")
 
+        if intent in ("cancel", "supplement"):
+            from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+                revoke_skill_authorization,
+            )
+
+            gate = getattr(owner, "_skill_authorization_rail", None)
+            await revoke_skill_authorization(
+                request.session_id, reason=f"interrupt_{intent}", sessions_root=getattr(gate, "sessions_root", None),
+            )
+
         # Interaction-managed sessions: route cancel/supplement through
         # DeepAgent.cancel_round instead of the global DeepAgent abort + raw
         # asyncio-task cancellation path.  The global path kills the shared
