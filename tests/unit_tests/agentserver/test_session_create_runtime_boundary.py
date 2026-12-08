@@ -274,16 +274,18 @@ async def test_client_execution_contract_survives_session_create_wire(entry):
     ws = RecordingWebSocket(trace)
     request = AgentRequest(
         request_id="client-create", channel_id="ag-ui", req_method=ReqMethod.SESSION_CREATE,
-        params={"mode": "agent", "create_token": "client-token",
-                "role_instructions": "Help the application.",
-                "model_mode": "auto", "model_selection": {"type": "model", "id": "chosen"}},
+        params={
+            "create_token": "client-token",
+            "model_mode": "auto",
+            "model_selection": {"type": "model", "id": "chosen"},
+        },
     )
     await getattr(server, entry)(ws, request, asyncio.Lock())
     response = parse_agent_server_wire_unary(ws.sent[0])
     assert response.ok
     assert "capabilities" not in response.payload
     assert "execution_policy" not in response.payload
-    assert runtime.inputs[0].role_instructions == "Help the application."
+    assert runtime.inputs[0].role_instructions == ""
     assert runtime.inputs[0].model_mode == "auto"
     assert runtime.inputs[0].model_selection == {"type": "model", "id": "chosen"}
 

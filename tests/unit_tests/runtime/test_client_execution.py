@@ -124,6 +124,7 @@ async def test_existing_adapter_native_tools_resume_and_context(host):
     assert events[-1]["state"] == "waiting_client_tools", events
     [call] = [event for event in events if event.get("event_type") == "chat.client_tool_request"]
     messages = "\n".join(str(message.content) for message in model.seen[0][0])
+    assert "Ask questions in ordinary text." in messages
     assert '\"counter\": 0' in messages and "never-in-prompt" not in messages
     events = await collect(host, "run-2", source="client_tool_interrupt", client_tools=[],
                            answers=[{"request_id": "call-1", "interrupt_id": call["interrupt_id"],
