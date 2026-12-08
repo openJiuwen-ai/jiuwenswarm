@@ -13,7 +13,7 @@ tools.send_file.sent: "Sent {count} file(s)"
 tools.send_file.copied_to_project: "Deliverables are in the current project directory:"
 tools.send_file.skipped_suffix: "These files were already sent in this session and were skipped:"
 
-tools.symphony.team_expert_planning_unsupported: "This session is in Team mode. We recommend dividing the work with a swarm skill. Dynamic expert teams are discouraged in this mode."
+tools.symphony.team_expert_planning_unsupported: "This session is in Cluster mode. We recommend dividing the work with a swarm skill. Dynamic expert teams are discouraged in this mode."
 
 tools.memory.group_write_forbidden: "Writing memory files is not allowed in group chat"
 tools.memory.group_edit_forbidden: "Editing memory files is not allowed in group chat"
