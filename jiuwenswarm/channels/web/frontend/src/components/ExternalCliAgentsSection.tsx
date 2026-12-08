@@ -2,6 +2,8 @@
 
 import { ExternalCliInstallProgress, useInstallStatusPolling } from './ExternalCliInstallProgress';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorToMessage } from './SkillPanel/skillUploadErrors';
+import { exceedsCustomAgentUploadLimit } from './customAgentUploadLimits';
 import { AlertCircle, Check, CheckCircle2, Copy, Download, FileSearch, FolderOpen, Loader2, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Button } from './ui/Button/Button';
 import { Select, type SelectOption } from './ui/Select/Select';
@@ -1845,13 +1847,21 @@ export function AddCustomAgentPanel({
 
   const upload = async () => {
     if (!wheel) return;
+    // The gateway answers 413 only after receiving the whole body; reject
+    // doomed uploads locally so users never upload oversized packages.
+    if (exceedsCustomAgentUploadLimit(wheel.size + (cli?.size ?? 0))) {
+      setError(t('config.externalCli.customAgentFileTooLarge'));
+      return;
+    }
     setUploading(true);
     setError('');
     try {
       await onUpload(wheel, cli);
       reset();
     } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : t('config.externalCli.uploadFailed'));
+      // Prefer the i18n detailKey carried by the service error (e.g. the 413
+      // mapping); fall back to the raw message for genuine network errors.
+      setError(errorToMessage(uploadError, t));
     } finally {
       setUploading(false);
     }
