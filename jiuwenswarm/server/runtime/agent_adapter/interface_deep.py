@@ -18803,7 +18803,7 @@ class JiuWenSwarmDeepAdapter:
             self.validate_auto_permission_workspace_request(request)
 
             with self._bind_permission_request_context(request), history_context_scope(
-                request.session_id or "default", request_id=request.request_id,
+                request.session_id or "default", request_id=request.request_id, request=request,
             ):
                 async with self._get_hook_services().bind_task_execution(request, self, inputs):
                     return await self._process_message_impl(request, inputs)
@@ -19546,7 +19546,7 @@ class JiuWenSwarmDeepAdapter:
             self.validate_auto_permission_workspace_request(request)
 
             with self._bind_permission_request_context(request), history_context_scope(
-                request.session_id or "default", request_id=request.request_id,
+                request.session_id or "default", request_id=request.request_id, request=request,
             ):
                 async with self._get_hook_services().bind_task_execution(request, self, inputs):
                     stream_factory = self._process_message_stream_impl

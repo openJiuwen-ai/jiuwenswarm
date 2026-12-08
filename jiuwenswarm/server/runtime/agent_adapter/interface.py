@@ -3355,6 +3355,7 @@ class JiuWenSwarm:
                         request, schedule_session=True
                     )
 
+    @history_context_request
     async def execute_message(self, request: AgentRequest) -> AgentResponse:
         """Execute one request when scheduling is owned by AgentRuntime."""
         from jiuwenswarm.enterprise.capabilities.experts.request_packages import bind_request_subject
