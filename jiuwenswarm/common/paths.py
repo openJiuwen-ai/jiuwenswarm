@@ -950,21 +950,17 @@ def get_interactions_dir() -> Path:
 
 
 def get_cron_jobs_path() -> Path:
-    """
-    cron_jobs.json 的规范路径，固定在 ``agent/home`` 下。
+    """Return the file-based Gateway cron store used by Swarm readers."""
+    from agent_gateway.common.paths import get_cron_jobs_path as get_gateway_cron_jobs_path
 
-    Gateway、Agent 工具与存储层统一经本函数取路径，禁止在业务代码中
-    硬编码该路径。历史版本遗留的 ``gateway/cron_jobs.json`` 不再读取。
-    """
-
-    return get_agent_home_dir() / "cron_jobs.json"
+    return get_gateway_cron_jobs_path()
 
 
 def get_heartbeat_jobs_path() -> Path:
     """
     心跳任务文件（heartbeat_jobs.json）规范路径，位于 ``agent/home``。
 
-    与 :func:`get_cron_jobs_path` 同目录，禁止在业务代码中硬编码该路径。
+    心跳任务路径由 Agent 持有，禁止在业务代码中硬编码该路径。
     """
     
     return get_agent_home_dir() / "heartbeat_jobs.json"
