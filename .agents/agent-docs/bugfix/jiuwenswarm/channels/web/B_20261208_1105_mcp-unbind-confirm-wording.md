@@ -40,6 +40,8 @@ design_note: 沿用 2026-08-19 按钮矩阵既定语义（解绑=disconnect 可�
 
 考虑过并拒绝的备选：改共享派生链（如 `deriveMcpAvailability` 在 busy='disconnect' 时不翻转 `linked`）——`linked` 还被"会话使用"置灰、断联 banner、默认装备开关等多处消费，影响面大；且修的是"派生值在飞行中的中间态"，语义不如快照直接。
 
+PR #11933 人工检视（owen_20251203，Unresolved）补充指出：快照只解决文案与动作偷换，弹窗打开期间连接态被后台改写（多窗口同开、后台刷新落盘、stdio 进程掉线）时，确认仍会在 `handleUnbind` 实时守卫（`!linked`、`cardState === 'connecting'`）处静默无操作、弹窗滞留；反向 mode='delete' 而实时已重连，继续确认会删掉已连接的连接器。采纳检视建议的"不一致即自动关窗"方向：新增 effect 在非飞行（busy 为 false）时检测快照 mode 与实时 `linked` 互斥并关窗；飞行中不介入——disconnect 自身会把 linked 翻成 false，此刻关窗等于把原 bug 换成"弹窗中途消失"；`handleUnbind` 守卫保留作纵深防御。关窗后页面立即渲染断联/重连 banner，状态变化自解释，未加额外 toast；检视给出的另一方案"禁用确认"需为 ConfirmDialog 增设禁用+提示槽位与双语 key，改动面更大，未采用。
+
 ## 回归证据与适用范围
 
 - 新增回归测试 `tests/mcpUnbindConfirm.test.mjs`（脚本 `test:mcp-unbind-confirm`，esbuild 打包 McpDetailPage + connectorStore + webClient stub，node:test）：
@@ -47,7 +49,8 @@ design_note: 沿用 2026-08-19 按钮矩阵既定语义（解绑=disconnect 可�
   - 用例 2：飞行中重复点确认不重入、不触发删除。
   - 用例 3：取消路径——取消关闭弹窗且不发任何请求，取消后重新打开时快照按当下连接态重新定格。
   - 用例 4（反向覆盖）：断联态"卸载"弹窗打开即删除语义、确认走 `mcp.delete_custom`、成功后 onBack——快照不破坏既有删除设计。
-- 红绿对照：修复后 4/4 绿；将 `isDeleteConfirm` 临时改回跟随实时 `isDeleteMode` 后，用例 1/2 正好挂在"飞行中文案保持解绑"断言上，用例 3/4 保持绿。
+  - 用例 5：弹窗打开期间连接态被后台改写（PR #11933 检视意见）——快照与实时不一致时自动关窗且零请求，双向覆盖（解绑弹窗遇断开、删除弹窗遇重连）；红基线为快照修复但未关窗的 300106a2f5（弹窗滞留、确认可点无动作）。
+- 红绿对照：修复后 5/5 绿；将 `isDeleteConfirm` 临时改回跟随实时 `isDeleteMode` 后，用例 1/2 正好挂在"飞行中文案保持解绑"断言上，用例 3/4/5 保持绿。
 - 相邻测试回归：`test:plugin-uninstall-confirm`（2/2）、`test:connector-store-uninstall-guard`（1/1）、`test:connector-store-silent-refresh`（3/3）、`test:pending-connector-flow`（4/4）、`test:cli-auth-modal`（18/18）全绿。
 - 真实 UI 验证（dev_1208 工作区 + Vite dev 5173 + 本地网关，demo-echo stdio 自定义连接器）：MutationObserver 埋点记录弹窗标题变化，修复后全程仅一条记录"解绑demo-echo？"，飞行中按钮 busy 禁用、完成后弹窗关闭、右上角按设计变"卸载"；修复前同点位埋点抓到 3 次连续采样均为"彻底删除demo-echo？"且按钮禁用。
 - 未验证范围：企业版预置连接器与 hub 来源连接器路径（本次改动不触及它们的行为分支，测试 3 覆盖断联态语义）。

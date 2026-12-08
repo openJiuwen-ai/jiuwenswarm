@@ -226,3 +226,36 @@ test('断联态卸载弹窗：打开即删除语义，确认走 mcp.delete_custo
   assert.ok(!q('connector-market-confirm-dialog'), '删除完成后弹窗应关闭');
   assert.equal(backCalls, 1, '删除成功后应返回列表');
 });
+
+// PR #11933 检视意见：弹窗打开期间连接态被后台刷新/其他端改写时，快照与实时状态不一致
+// ——此时应自动关窗，而不是让确认按钮在 handleUnbind 守卫处静默无操作，或删掉已重连的连接器。
+test('弹窗打开期间连接态被后台改写：快照与实时不一致时自动关窗且不发请求', async () => {
+  await renderDetail();
+
+  // 解绑语义弹窗打开后，后台把连接态刷成断开（模拟其他端断开/后台刷新落盘）。
+  await act(async () => { q('connector-market-mcp-detail-unbind').click(); });
+  assert.ok(q('connector-market-confirm-dialog'), '解绑弹窗应打开');
+  await act(async () => {
+    useConnectorStore.setState({
+      myConnectors: [{ ...CONNECTED_MCP, connectionState: 'disconnected' }],
+    });
+  });
+  await act(async () => {});
+  assert.ok(!q('connector-market-confirm-dialog'), '实时已断开时解绑弹窗应自动关闭');
+  assert.equal(disconnectCalls, 0, '不一致场景不应发出断开请求');
+  assert.equal(deleteCalls, 0, '不一致场景不应触发删除');
+
+  // 删除语义弹窗打开后，后台把连接态刷成已连接——继续确认会删掉已连接的连接器，应关窗。
+  await act(async () => { q('connector-market-mcp-detail-unbind').click(); });
+  assert.ok(q('connector-market-confirm-dialog'), '断联态卸载弹窗应打开');
+  assert.ok(dialogTitle().includes('Permanently delete demo-echo?'), '打开时是删除语义');
+  await act(async () => {
+    useConnectorStore.setState({
+      myConnectors: [{ ...CONNECTED_MCP }],
+    });
+  });
+  await act(async () => {});
+  assert.ok(!q('connector-market-confirm-dialog'), '实时已重连时删除弹窗应自动关闭');
+  assert.equal(disconnectCalls, 0, '不一致场景不应发出断开请求');
+  assert.equal(deleteCalls, 0, '不一致场景不应发出删除请求');
+});

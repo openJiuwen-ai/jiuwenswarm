@@ -207,6 +207,19 @@ export function McpDetailPage({
     ? deriveMcpAvailability(connector.installed, cardState)
     : { installed: false, linked: false };
 
+  // 快照与实时状态不一致时自动关窗（PR #11933 检视意见）：弹窗打开期间连接态可能被后台
+  // 刷新/其他端改写（多窗口同开、stdio 进程掉线等），确认动作的前提已不成立——
+  // mode='unbind' 但实时已断开时，点确认会在 handleUnbind 的 !linked 守卫处静默无操作、
+  // 弹窗滞留；反向 mode='delete' 而实时已重连，继续确认会删掉一个已连接的连接器。
+  // 飞行中（busy）不介入：disconnect 自己会把 linked 翻成 false，此刻关窗等于把原 bug
+  // 换成"弹窗中途消失"；飞行结束由 handleUnbind/handleDelete 的 finally 正常关窗。
+  // 关窗后页面立即渲染断联/重连 banner，状态变化自解释，无需额外提示。
+  useEffect(() => {
+    if (!confirmUnbindMode || busy) return;
+    if (confirmUnbindMode === 'unbind' && !linked) setConfirmUnbindMode(null);
+    if (confirmUnbindMode === 'delete' && linked) setConfirmUnbindMode(null);
+  }, [confirmUnbindMode, busy, linked]);
+
   // 2026-08-19 修根因：之前这个 effect 只依赖 [name, loadDetail]，"连接MCP"成功后
   // connectorStore.connect() 会 invalidateDetail(name) 清掉这份缓存（这一步本身是对的——连接后
   // 工具列表理应刷新），但停留在同一个详情页时 name 没变、loadDetail 这个函数引用也没变，这个
