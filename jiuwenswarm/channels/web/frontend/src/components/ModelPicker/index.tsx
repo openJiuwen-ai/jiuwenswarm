@@ -7,6 +7,8 @@ import { useFreeModelsCampaign } from '../../features/free-models/campaign';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import type { ModelEntry, ModelGroup, ModelSelection } from '../../types';
+import type { ModelMenuSource, NativeServiceView } from '../../services/nativeConnections';
+import { isNestedPlanModel } from '../../multi-session/state/workspaceModelChoice';
 import { getModelSelectionLabel } from '../../features/settings/modules/models/modelGroupAdapters';
 import { getVendorLabel } from '../../features/settings/modules/models/ModelProviderSelect';
 import {
@@ -40,6 +42,10 @@ interface ModelPickerProps extends ModelPickerPresentation {
   excludeFreeModels?: boolean;
   testIdPrefix?: string;
   /** Explain a saved selection that is unavailable without replacing it. */
+  unavailableSelectionLabel?: string;
+  catalog?: Pick<NativeServiceView, 'id' | 'models' | 'modelGroups'>;
+  menuSources?: ModelMenuSource[];
+  onRetryCatalog?: (serviceId: string) => void;
 }
 
 const MENU_GAP = 10;
@@ -52,10 +58,6 @@ type PlanModelGroup = {
   label: string;
   models: ModelEntry[];
 };
-
-function isNestedPlanModel(model: ModelEntry): boolean {
-  return Boolean(model.vendor_key?.trim() && (model.plan === 'coding_plan' || model.plan === 'token_plan'));
-}
 
 function getPlanVendorLabel(vendorKey: string, t: ReturnType<typeof useTranslation>['t']): string {
   return getVendorLabel(vendorKey, t)
@@ -80,16 +82,25 @@ export default function ModelPicker({
   onAddModel,
   excludeFreeModels = false,
   testIdPrefix = 'model-picker',
+  unavailableSelectionLabel,
   triggerPrefix,
   renderMenu,
   menuClassName,
   menuLabel,
   menuMaxHeight = MENU_MAX_HEIGHT,
   hideAddModel = false,
+  catalog: serviceCatalog,
+  menuSources,
+  onRetryCatalog,
 }: ModelPickerProps): JSX.Element {
   const { t } = useTranslation();
-  const allModels = useSessionStore((state) => state.chatAvailableModels);
-  const catalogModels = useSessionStore((state) => state.availableModels);
+  const local = menuSources?.find((source) => source.id === 'local');
+  const remotes = menuSources?.filter((source) => source.id !== 'local') ?? [];
+  const localReason = local?.disabledReason && t(`chat.modelSelector.${local.disabledReason}`);
+  const remoteLabel = t('chat.modelSelector.remoteSource');
+  // Keep the native menu anchored to the local catalog while the selection belongs to the conversation.
+  const allModels = useSessionStore((state) => local?.models ?? serviceCatalog?.models ?? state.chatAvailableModels);
+  const catalogModels = useSessionStore((state) => serviceCatalog?.models ?? state.availableModels);
   const models = useMemo(
     () => (excludeFreeModels ? allModels.filter((model) => model.is_free !== true) : allModels),
     [allModels, excludeFreeModels],
@@ -99,7 +110,7 @@ export default function ModelPicker({
   const { tooltip: optionTooltip, handlers: optionTooltipHandlers } = useAdaptiveTooltip({
     placement: 'right',
   });
-  const modelGroups = useSessionStore((state) => state.availableModelGroups);
+  const modelGroups = useSessionStore((state) => serviceCatalog?.modelGroups ?? state.availableModelGroups);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<CSSProperties | null>(null);
   const [activePlanKey, setActivePlanKey] = useState<string | null>(null);
@@ -108,15 +119,23 @@ export default function ModelPicker({
   const menuRef = useRef<HTMLDivElement>(null);
   const nestedMenuRef = useRef<HTMLDivElement>(null);
   const nestedCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectedSource = serviceCatalog?.id === 'local' && selection?.type === 'model'
+    ? remotes.find((source) => !source.disabledReason
+      && source.models.some((model) => model.local_model_id === selection.id)) : undefined;
+  const selectedSourceId = selectedSource?.id ?? serviceCatalog?.id;
+  const ownModels = serviceCatalog?.models ?? models;
   const selected =
     selection?.type === 'model'
-      ? (catalogModels.find((model) => model.model_id === selection.id) ??
-        models.find((model) => model.model_id === selection.id))
-      : models.find((model) => model.model_name === value);
+      ? (selectedSource?.models.find((model) => model.local_model_id === selection.id) ??
+        catalogModels.find((model) => model.model_id === selection.id) ??
+        ownModels.find((model) => model.model_id === selection.id))
+      : (local && ownModels.find((model) => !model.model_id && model.model_name === value))
+        ?? ownModels.find((model) => model.model_name === value);
   const freeModels = models.filter((model) => model.is_free === true);
-  const enabledGroups = includeModelGroups
-    ? modelGroups.filter((group) => group.enabled !== false && Boolean(group.model_group_id))
+  const visibleGroups = (groups: ModelGroup[]) => includeModelGroups
+    ? groups.filter((group) => group.enabled !== false && Boolean(group.model_group_id))
     : [];
+  const enabledGroups = visibleGroups(local?.modelGroups ?? modelGroups);
   const selectionLabel = getModelSelectionLabel(selection, catalogModels, modelGroups);
   const configuredModels = models.filter((model) => model.is_free !== true);
   const planModelGroups = useMemo(() => {
@@ -136,36 +155,57 @@ export default function ModelPicker({
     return Array.from(byPlan.values());
   }, [configuredModels, t]);
   const activePlanGroup = planModelGroups.find((group) => group.key === activePlanKey) ?? null;
-  const displayLabel =
-    selection?.type === 'model_group'
-      ? selectionLabel || t('chat.modelSelector.placeholder')
-      : selected
-        ? getModelDisplayName(selected)
-        : selectionLabel || value || t('chat.modelSelector.placeholder');
-  const groups = [
+  const selectedLabel = selection?.type === 'model_group'
+    ? selectionLabel || t('chat.modelSelector.placeholder')
+    : selected ? getModelDisplayName(selected) : selectionLabel || value || t('chat.modelSelector.placeholder');
+  const selectedRemote = local && selectedSourceId && selectedSourceId !== 'local' && (selected || selectionLabel);
+  const displayLabel = unavailableSelectionLabel || (selectedRemote
+    ? `${remotes.length > 1 ? selectedSourceId : remoteLabel} · ${selectedLabel}` : selectedLabel);
+  const groups: {
+    id: string;
+    label: string;
+    models: ModelEntry[];
+    modelGroups: ModelGroup[];
+    source?: ModelMenuSource;
+    status?: string;
+  }[] = [
     {
       id: 'free',
       label: t('chat.modelSelector.free'),
       models: freeModels,
-      modelGroups: [] as ModelGroup[],
-      alwaysShow: false,
+      modelGroups: [],
+      source: local,
     },
     {
       id: 'configured',
       label: t('chat.modelSelector.configured'),
       models: configuredModels.filter((model) => !isNestedPlanModel(model)),
-      modelGroups: [] as ModelGroup[],
-      alwaysShow: false,
+      modelGroups: [],
+      source: local,
     },
     {
       id: 'configuredGroups',
       label: t('chat.modelSelector.configuredGroups'),
-      models: [] as ModelEntry[],
+      models: [],
       modelGroups: enabledGroups,
-      alwaysShow: false,
+      source: local,
     },
   ];
-  const showFreeModelsCta = !excludeFreeModels && campaign.state === 'active' && freeModels.length === 0;
+  for (const source of remotes) {
+    const entries = excludeFreeModels ? source.models.filter((model) => !model.is_free) : source.models;
+    groups.push({
+      id: `source:${source.id}`,
+      label: `${remoteLabel} · ${source.id}`,
+      source,
+      models: serviceCatalog?.id === 'local'
+        ? entries.map((model) => ({ ...model, model_id: model.local_model_id })) : entries,
+      modelGroups: visibleGroups(source.modelGroups),
+      status: source.disabledReason && source.disabledReason !== 'differentLocation'
+        ? t(`chat.modelSelector.${source.disabledReason}`) : undefined,
+    });
+  }
+  const showFreeModelsCta = (local || !serviceCatalog || serviceCatalog.id === 'local') && !hideAddModel && !excludeFreeModels
+    && campaign.state === 'active' && freeModels.length === 0;
 
   useEffect(() => {
     if (disabled) {
@@ -218,7 +258,7 @@ export default function ModelPicker({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, disabled, models, modelGroups, includeModelGroups, t, onAddModel, renderMenu, menuMaxHeight]);
+  }, [open, disabled, models, modelGroups, menuSources, includeModelGroups, t, onAddModel, renderMenu, menuMaxHeight]);
 
   function handleTriggerClick(): void {
     setPosition(null);
@@ -277,9 +317,40 @@ export default function ModelPicker({
     });
   }
 
+  function isActiveModel(model: ModelEntry, source?: ModelMenuSource): boolean {
+    if (source && (source.disabledReason || source.id !== selectedSourceId)) return false;
+    return model.model_id?.trim()
+      ? isSameSelection(selection, { type: 'model', id: model.model_id.trim() })
+      : model === selected && selection?.type !== 'model_group';
+  }
+
+  function retryButton(source: ModelMenuSource | undefined, label: string) {
+    if (source?.disabledReason !== 'catalogFailed' || !onRetryCatalog) return null;
+    return (
+      <button
+        type="button"
+        role="menuitem"
+        className="ml-2 text-text-link hover:underline"
+        data-testid={`${testIdPrefix}-retry-catalog`}
+        data-source={source.id}
+        aria-label={t('chat.modelSelector.retryCatalog', { source: label })}
+        onClick={() => onRetryCatalog(source.id)}
+      >
+        {t('common.retry')}
+      </button>
+    );
+  }
+
   const catalog = (
     <>
-      {models.length === 0 && enabledGroups.length === 0 && !showFreeModelsCta && (
+      {localReason && local?.disabledReason !== 'differentLocation' && (
+        <div className="model-select__section-header" role="status" data-testid={`${testIdPrefix}-catalog-error`}>
+          {t('chat.modelSelector.localSource')} · {localReason}
+          {retryButton(local, t('chat.modelSelector.localSource'))}
+        </div>
+      )}
+      {!localReason && !showFreeModelsCta && !models.length
+        && !groups.some((group) => group.status || group.models.length || group.modelGroups.length) && (
         <div className="px-2 py-2 text-xs text-text-muted" role="status" data-testid={`${testIdPrefix}-empty`}>
           {t('chat.modelSelector.empty')}
         </div>
@@ -287,7 +358,7 @@ export default function ModelPicker({
       {groups
         .filter(
           (group) =>
-            group.alwaysShow ||
+            group.status ||
             group.models.length > 0 ||
             group.modelGroups.length > 0 ||
             (group.id === 'configured' && planModelGroups.length > 0) ||
@@ -296,11 +367,12 @@ export default function ModelPicker({
         .map((group) => (
           <Fragment key={group.id}>
             <div
-              className="model-select__section-header"
+              className="model-select__section-header break-words"
               data-testid={`${testIdPrefix}-section-header`}
               data-variant={group.id}
             >
-              {group.label}
+              {group.label}{group.status && ` · ${group.status}`}
+              {group.status && retryButton(group.source, group.label)}
             </div>
             {group.id === 'free' && showFreeModelsCta && (
               <button
@@ -335,8 +407,10 @@ export default function ModelPicker({
             {group.modelGroups.map((modelGroup) => {
               const groupId = modelGroup.model_group_id!;
               const label = modelGroup.display_name?.trim() || groupId;
-              const active = isSameSelection(selection, { type: 'model_group', id: groupId });
-              const canSelect = Boolean(onSelectionChange);
+              const reason = group.source?.disabledReason
+                ?? (group.source && group.source.id !== serviceCatalog?.id ? 'unsupported' : undefined);
+              const active = !reason && isSameSelection(selection, { type: 'model_group', id: groupId });
+              const canSelect = Boolean(onSelectionChange) && !reason;
               return (
                 <Fragment key={groupId}>
                   <button
@@ -350,7 +424,9 @@ export default function ModelPicker({
                   )}
                   role="menuitemradio"
                   aria-checked={active}
-                  title={!canSelect ? t('chat.modelSelector.selectionFailed') : undefined}
+                  title={reason ? t(`chat.modelSelector.${reason}`)
+                    : !canSelect ? t('chat.modelSelector.selectionFailed') : undefined}
+                  data-source={group.source?.id ?? serviceCatalog?.id}
                   data-testid={`${testIdPrefix}-group-option`}
                   data-variant={groupId}
                 >
@@ -379,14 +455,7 @@ export default function ModelPicker({
               );
             })}
             {group.id === 'configured' && planModelGroups.map((planGroup) => {
-              const active = planGroup.models.some((model) => {
-                const modelSelection = model.model_id?.trim()
-                  ? ({ type: 'model', id: model.model_id.trim() } as const)
-                  : null;
-                return modelSelection
-                  ? isSameSelection(selection, modelSelection)
-                  : model === selected && selection?.type !== 'model_group';
-              });
+              const active = planGroup.models.some((model) => isActiveModel(model, local));
               return (
                 <button
                   key={planGroup.key}
@@ -394,10 +463,12 @@ export default function ModelPicker({
                   className={clsx(
                     'chat-mode-select__option',
                     'model-select__nested-trigger',
+                    localReason && 'chat-mode-select__option--disabled',
                     active && 'chat-mode-select__option--active',
                     activePlanKey === planGroup.key && 'model-select__nested-trigger--open',
                   )}
                   role="menuitem"
+                  title={localReason}
                   aria-haspopup="menu"
                   aria-expanded={activePlanKey === planGroup.key}
                   onMouseEnter={(event) => openPlanMenu(planGroup, event.currentTarget)}
@@ -427,18 +498,19 @@ export default function ModelPicker({
               );
             })}
             {group.models.map((model, index) => {
-              const modelSelection = model.model_id?.trim()
-                ? ({ type: 'model', id: model.model_id.trim() } as const)
-                : null;
-              const active = modelSelection
-                ? isSameSelection(selection, modelSelection)
-                : model === selected && selection?.type !== 'model_group';
+              const crossSource = group.source && group.source.id !== serviceCatalog?.id;
+              const reason = group.source?.disabledReason ?? (crossSource && !model.model_id ? 'unsupported' : undefined);
+              const reasonLabel = reason ? t(`chat.modelSelector.${reason}`) : undefined;
+              const active = !reason && isActiveModel(model, group.source);
               const displayName = getModelDisplayName(model);
               const metadata = formatModelMetadata(model, t);
               return (
                 <button
                   key={`${model.model_id ?? model.model_name}-${index}`}
                   type="button"
+                  disabled={Boolean(reason)}
+                  title={reasonLabel}
+                  data-source={group.source?.id ?? serviceCatalog?.id}
                   onClick={() => handleSelectModel(model)}
                   className={clsx(
                     'chat-mode-select__option',
@@ -455,10 +527,10 @@ export default function ModelPicker({
                     </span>
                     <span
                       className="chat-mode-select__label"
-                      data-tooltip={metadata}
+                      data-tooltip={reasonLabel ?? metadata}
                       {...optionTooltipHandlers}
                     >
-                      {displayName}
+                      {displayName}{reason === 'unsupported' && ` · ${reasonLabel}`}
                     </span>
                   </span>
                   {active && (
@@ -566,7 +638,7 @@ export default function ModelPicker({
           </svg>
         )}
       </button>
-      {tooltip}
+      {!open && tooltip}
       {optionTooltip}
 
       {open &&
@@ -617,18 +689,16 @@ export default function ModelPicker({
           onMouseLeave={schedulePlanMenuClose}
         >
           {activePlanGroup.models.map((model, index) => {
-            const modelSelection = model.model_id?.trim()
-              ? ({ type: 'model', id: model.model_id.trim() } as const)
-              : null;
-            const active = modelSelection
-              ? isSameSelection(selection, modelSelection)
-              : model === selected && selection?.type !== 'model_group';
+            const active = isActiveModel(model, local);
             const displayName = getModelDisplayName(model);
             const metadata = formatModelMetadata(model, t);
             return (
               <button
                 key={`${model.model_id ?? model.model_name}-${index}`}
                 type="button"
+                disabled={Boolean(localReason)}
+                title={localReason}
+                data-source={local?.id ?? serviceCatalog?.id}
                 onClick={() => handleSelectModel(model)}
                 className={clsx('chat-mode-select__option', active && 'chat-mode-select__option--active')}
                 role="menuitemradio"
@@ -642,7 +712,7 @@ export default function ModelPicker({
                   </span>
                   <span
                     className="chat-mode-select__label"
-                    data-tooltip={metadata}
+                    data-tooltip={localReason ?? metadata}
                     {...optionTooltipHandlers}
                   >
                     {displayName}

@@ -121,11 +121,15 @@ export function WebUIEntryHost({
   const hasActiveTree = Boolean(
     latestInstance && latestInstance.state === 'active' && latestInstance.frame && !latestInstance.error && !latestInstance.renderFailure,
   );
+  // A local entry that the slot host shows ends the first visit, as an entry the service accepted does.
+  const localEntryShown = Boolean(firstVisit && hasActiveTree && latestInstance?.page === 'view');
+  useLayoutEffect(() => {
+    if (localEntryShown) markVisited();
+  }, [localEntryShown]);
 
-  const entryMounted = Boolean(runtime && registry);
   // A modal dialog sits in the browser top layer, above any splash, so it waits for the startup gate.
   const gateOpen = useSplashGateOpen();
-  const entryOpen = Boolean(entryMounted && gateOpen && (hasActiveTree || hasFailedInstance));
+  const entryOpen = gateOpen && (hasActiveTree || hasFailedInstance);
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
@@ -135,7 +139,7 @@ export function WebUIEntryHost({
 
   return (
     <>
-      {entryMounted && (
+      {runtime && registry && (
         <dialog
           ref={dialog}
           aria-modal={entryOpen ? 'true' : undefined}
@@ -150,6 +154,7 @@ export function WebUIEntryHost({
             slotId={ENTRY_SLOT_ID}
             sessionId={ENTRY_SESSION_ID}
             mountOptions={mountOptions}
+            mountLocal={firstVisit}
             runtime={runtime}
             registry={registry}
             className="webui-entry-host__body"

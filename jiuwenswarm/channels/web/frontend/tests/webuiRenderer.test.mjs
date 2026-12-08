@@ -8,9 +8,10 @@ import { I18nextProvider } from 'react-i18next';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 import { createRendererRegistry, WebUIContentActivity } from '../node_modules/.cache/webui-renderer/renderer/index.js';
-import { WebUIExtensionRoot } from '../node_modules/.cache/webui-renderer/extensionRoot.js';
+import { createComponentRendererRegistry } from '../node_modules/.cache/webui-renderer/renderer/adapters/componentRegistry.js';
 import { componentCatalog } from '../node_modules/.cache/webui-renderer/catalog/componentCatalog.js';
 import { createProtocolPipeline } from '../node_modules/.cache/webui-renderer/protocol/index.js';
+import { WebUIExtensionRoot } from '../node_modules/.cache/webui-renderer/extensionRoot.js';
 import { WebUIHost } from '../node_modules/.cache/webui-renderer/react/WebUIHost.js';
 import { WebUIInstanceView } from '../node_modules/.cache/webui-renderer/react/WebUIInstanceView.js';
 import { WebUIProvider } from '../node_modules/.cache/webui-renderer/react/WebUIProvider.js';
@@ -212,6 +213,94 @@ test('a local view keeps its mount and event route when remote views appear and 
     assertLocalInput(0);
     assert.equal((await emitRemote('ui.click', {})).status, 'inactive');
     assert.equal(componentDispatches().length, 1);
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    restoreDom();
+  }
+});
+
+test('an entry action reads the confirmed window role immediately after presenting it', async (t) => {
+  const restoreDom = installDom();
+  const presented = [];
+  window.jiuwenDesktop = { entryWindow: {
+    present: async ({ role }) => { presented.push(role); },
+  } };
+  const root = createRoot(document.getElementById('root'));
+  const release = '/webui/releases/' + 'b'.repeat(64) + '/';
+  const pkg = {
+    id: 'test.entry-windows', domain: 'webui', version: '1.0.0', entry: 'assets/entry.mjs',
+    resources: ['assets/entry.mjs'], dependencies: [], views: [], entryGate: 'entry',
+  };
+  const profile = { width: 800, height: 600, minWidth: 400, minHeight: 400, frame: true, controls: [] };
+  const entryWindows = { 'sign-in': profile, wide: { ...profile, width: 1100 } };
+  const startup = {
+    schemaVersion: 1, indexUrl: release + 'index.json', entryWindows,
+    requiredEntry: { packageId: pkg.id, id: pkg.entryGate },
+  };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.equal(url, startup.indexUrl);
+    return Response.json({ schemaVersion: 1, packages: [pkg], entryWindows });
+  });
+  const moduleSource = `
+    let onRegister;
+    export const registered = new Promise(resolve => { onRegister = resolve; });
+    export const observed = [];
+    export function register(registrar) {
+      registrar.entry('entry', {});
+      registrar.registerEventHandler('ui.ready', (_event, ops) => ops.ui.render({
+        windowRole: 'sign-in',
+        root: { component: 'Button', props: { value: 'Show wide window' }, events: { 'ui.click': { id: 'show' } } },
+      }), { viewId: 'entry' });
+      registrar.registerEventHandler('ui.click', async (_event, ops) => {
+        observed.push(ops.entry.window().role);
+        await ops.entry.present('wide');
+        observed.push(ops.entry.window().role);
+      }, { actionId: 'show' });
+      onRegister();
+    }`;
+  const sourceUrl = 'data:text/javascript,' + encodeURIComponent(moduleSource);
+  const modulePath = release + 'packages/' + pkg.id + '/' + pkg.version + '/' + pkg.entry;
+  const loader = `export function resolve(path, context, next) {
+    return path === ${JSON.stringify(modulePath)} ? { url: ${JSON.stringify(sourceUrl)}, shortCircuit: true } : next(path, context);
+  }`;
+  register('data:text/javascript,' + encodeURIComponent(loader), import.meta.url);
+  const plugin = await import(sourceUrl);
+  const i18n = i18next.createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
+  try {
+    await act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement(WebUIExtensionRoot, {
+      startup, subscribePublicationChanged: () => () => {},
+    }))));
+    await act(async () => plugin.registered);
+    assert.deepEqual(presented, ['sign-in']);
+    const button = document.querySelector('[data-testid="web-extensions-entry"] button');
+    assert.equal(button?.textContent, 'Show wide window');
+    await act(async () => button.click());
+    assert.deepEqual(presented, ['sign-in', 'wide']);
+    assert.deepEqual(plugin.observed, ['sign-in', 'wide']);
+  } finally {
+    await act(async () => root.unmount());
+    restoreDom();
+  }
+});
+
+test('opening a draft sends no service ready until the composer belongs to a session', async () => {
+  const restoreDom = installDom();
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  const registry = createComponentRendererRegistry();
+  const root = createRoot(document.getElementById('root'));
+  runtime.start();
+  try {
+    await act(async () => renderHost(root, runtime, registry, {
+      slotId: 'conversation.input.below', scope: 'draft', draftId: 'new', sessionId: null,
+    }));
+    assert.deepEqual(transport.dispatches, []);
+    await act(async () => renderHost(root, runtime, registry, { slotId: 'conversation.input.below', sessionId: 'sess-1' }));
+    assert.deepEqual(transport.dispatches.map(({ event, target }) => [event, target.slotId, target.sessionId]), [
+      ['ui.ready', 'conversation.input.below', 'sess-1'],
+    ]);
   } finally {
     await act(async () => root.unmount());
     runtime.dispose();

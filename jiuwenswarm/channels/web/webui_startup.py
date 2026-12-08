@@ -17,6 +17,7 @@ from filelock import FileLock
 
 from jiuwenswarm.common.extension_config import resolve_install_dir
 from jiuwenswarm.dotenv_early import ELECTRON_ENV_FLAG
+from jiuwenswarm.extensions_v2.webui.entry_windows import valid_entry_windows
 
 _STARTUP_ELEMENT = "workswarm-webui-startup"
 _STARTUP_MARKER = "<!-- workswarm-webui-startup -->"
@@ -24,6 +25,13 @@ _INDEX = re.compile(r"/webui/releases/[a-f0-9]{64}/index\.json")
 _DEPLOYMENT_PATH = re.compile(r"(?:/(?!\.{1,2}(?:/|$))[a-zA-Z0-9._~-]+)*")
 _ASSET = re.compile(r"/webui/releases/([a-f0-9]{64})/(index\.json|packages/[a-zA-Z0-9._-]+/"
                     r"[a-zA-Z0-9.+-]+/assets/[a-zA-Z0-9./_-]+)")
+_OVERLAY = re.compile(r"<!-- workswarm-startup-begin -->.*?<!-- workswarm-startup-end -->", re.S)
+
+
+def _valid_url(value: object, index: str) -> bool:
+    return (isinstance(value, str) and value.startswith(index.removesuffix("index.json"))
+            and resolve_release_path(value) is not None)
+
 
 def resolve_release_path(url: str) -> Path | None:
     """Match a published resource, rejecting decoded traversal and internal paths."""
@@ -52,6 +60,8 @@ def read_current_publication(publication: Path) -> dict:
     if (not isinstance(value, dict) or value.get("schemaVersion") != 1
             or not isinstance(value.get("indexUrl"), str) or not _INDEX.fullmatch(value["indexUrl"])):
         raise ValueError("Invalid published WebUI startup descriptor")
+    if "entryWindows" in value and (not value.get("requiredEntry") or not valid_entry_windows(value["entryWindows"])):
+        raise ValueError("Invalid published WebUI entry window declaration")
     return value
 
 
@@ -142,6 +152,22 @@ def published_resource(root: Path, url: str) -> tuple[bytes, str] | None:
     return data, content_type or "application/octet-stream"
 
 
+def _startup_html(data: dict, locale: str) -> str:
+    image = escape(data["splash"], quote=True)
+    label = escape(data["splashLabel"][locale])
+    if data.get("splashLayout") == "viewport":
+        return (
+            '<div id="workswarm-neutral" data-customer-brand="true" class="webui-splash-viewport" '
+            f'data-testid="web-extensions-first-paint" role="status" lang="{locale}"><picture>'
+            f'<source media="(prefers-reduced-motion: reduce)" srcset="{image}#{locale}-reduced-motion">'
+            f'<img src="{image}#{locale}" alt="{label}"></picture></div>'
+        )
+    title = escape(data["title"][locale])
+    return (
+        '<div id="workswarm-neutral" data-customer-brand="true" data-testid="web-extensions-first-paint" role="status">'
+        f'<img src="{image}" alt=""><strong>{title}</strong><span>{label}</span></div>'
+    )
+
 
 def desktop_publication_session() -> str | None:
     """Return the launch shared by the desktop Web server and its publisher."""
@@ -190,6 +216,17 @@ def public_webui_startup(value: dict, deployment_path: str) -> dict:
     result = {**value, "deploymentPath": deployment_path}
     if value.get("indexUrl") is not None:
         result["indexUrl"] = deployment_path + value["indexUrl"]
+    if value.get("brand") is not None:
+        brand = dict(value["brand"])
+        for key in ("logo", "splash"):
+            brand[key] = deployment_path + brand[key]
+        if "appIcon" in brand:
+            brand["appIcon"] = {key: deployment_path + url for key, url in brand["appIcon"].items()}
+        if "sourceAppearance" in brand:
+            brand["sourceAppearance"] = [
+                {**item, "icon": deployment_path + item["icon"]} for item in brand["sourceAppearance"]
+            ]
+        result["brand"] = brand
     return result
 
 
@@ -203,6 +240,26 @@ def inject_webui_startup(
         value = read_webui_startup(root)
     except (OSError, ValueError):
         value = {}
+    brand = value.get("brand")
+    if brand is not None:
+        try:
+            if not isinstance(brand, dict) or not all(_valid_url(brand[key], value["indexUrl"])
+                                                     for key in ("logo", "splash")):
+                raise ValueError("Invalid brand")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            brand = None
+            value = {}
+    if brand is not None:
+        try:
+            if locale not in {"zh", "en"}:
+                locale = "zh"
+            overlay = _startup_html({**brand, "splash": deployment_path + brand["splash"]}, locale)
+            title = escape(brand["title"][locale])
+            document = _OVERLAY.sub(lambda _: overlay, document, count=1)
+            document = re.sub(r"<title>[^<]*</title>", lambda _: f"<title>{title}</title>", document, count=1)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            if "brand" in value:
+                value = {}
     if value:
         value = public_webui_startup(value, deployment_path)
     safe_json = json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")

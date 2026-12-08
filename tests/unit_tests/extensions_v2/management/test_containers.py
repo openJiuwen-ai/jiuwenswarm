@@ -2203,12 +2203,27 @@ def _webui_zip(
         "package": {"id": package_id, "version": version, "domain": "webui"},
         "frontend": {"entry": "assets/index.js"},
     }
+    if login:
+        manifest["frontend"].update({
+            "entryGate": "account", "nativeServices": {"local": {"transport": "local"}},
+            "entryWindows": {"login": {"width": 800, "height": 666, "minWidth": 640, "minHeight": 560,
+                                        "frame": True, "controls": ["close"]}},
+        })
     if dependency:
         manifest["requires"] = {"packages": [{"id": dependency, "version": "==1.0.0"}]}
+    if brand:
+        manifest["brand"] = {
+            "title": {"zh": "示例品牌", "en": "Demo brand"},
+            "splashLabel": {"zh": "正在启动", "en": "Launching"},
+            "logo": "assets/logo.png", "splash": "assets/splash.png",
+        }
     with ZipFile(path, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
         if with_entry:
             archive.writestr("assets/index.js", script)
+        if brand:
+            archive.writestr("assets/logo.png", b"demo-logo")
+            archive.writestr("assets/splash.png", b"demo-splash")
     return path
 
 
@@ -3387,3 +3402,139 @@ async def test_cold_start_publishes_an_empty_store_once(tmp_path, monkeypatch):
     await manager.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_cold_start_retires_a_release_whose_packages_left_the_store(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web.webui_startup import read_webui_startup
+
+    workspace, publisher = _publication_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    root = _unpacked_webui(
+        manager.install_dir / "demo.brand" / "1.0.0", _webui_zip(tmp_path, package_id="demo.brand", brand=True, login=True),
+    )
+    publisher.publish_managed({"demo.brand": root}, commit=lambda: None)
+    before = read_webui_startup(workspace)
+    assert before["brandPackage"] == before["requiredEntry"]["packageId"] == "demo.brand"
+    shutil.rmtree(root)
+
+    # Only the earlier release remains: no installed copy and no management record.
+    assert not await manager.load_installed()
+    startup = read_webui_startup(workspace)
+    assert "brand" not in startup and "requiredEntry" not in startup
+    assert _release_packages(workspace, startup) == []
+    assert startup["indexUrl"] != before["indexUrl"]
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cold_start_reports_a_brand_package_removed_from_the_store(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web.webui_startup import read_webui_startup
+
+    workspace, _ = _publication_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    adapter = PackageManagementAdapter()
+    imported = await adapter.handle(_request(
+        ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(_webui_zip(tmp_path, package_id="demo.brand", brand=True))},
+    ))
+    assert imported.ok
+    assert read_webui_startup(workspace)["brandPackage"] == "demo.brand"
+    await manager.shutdown()
+
+    # The management record stays active, so the package is reported instead of silently skipped.
+    shutil.rmtree(manager.install_dir / "demo.brand")
+    manager = await _manager(tmp_path, monkeypatch)
+    reports = await manager.load_installed()
+    assert [(report.package_id, report.status) for report in reports] == [("demo.brand", "FAILED")]
+    startup = read_webui_startup(workspace)
+    assert "brand" not in startup and "requiredEntry" not in startup
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_installed_brand_order_and_login_authority_are_independent(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web.webui_startup import read_webui_startup
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import published_native_service
+
+    workspace, publisher = _publication_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    adapter = PackageManagementAdapter()
+
+    async def request(method, params):
+        response = await adapter.handle(_request(method, params))
+        assert response.ok, response.payload
+        return read_webui_startup(workspace)
+
+    async def install(package_id, version="1.0.0"):
+        archive = _webui_zip(tmp_path, version, package_id=package_id, brand=True, login=True)
+        return await request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive)})
+
+    first, second = "demo.z", "demo.a"
+    try:
+        startup = await install(first)
+        entry = startup["requiredEntry"]
+        assert startup["brandPackage"] == entry["packageId"] == first
+        assert startup["entryWindows"]["login"]["width"] == 800
+        assert published_native_service(publisher.publication, first, "1.0.0", entry["activation"], "local")
+
+        startup = await install(second)
+        assert len(_release_packages(workspace, startup)) == 2
+        assert startup["brandPackage"] == second
+        assert "requiredEntry" not in startup and "entryWindows" not in startup
+        assert published_native_service(publisher.publication, first, "1.0.0", entry["activation"], "local") is None
+
+        startup = await install(first, "2.0.0")
+        assert startup["brandPackage"] == second
+        await request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": first, "version": "1.0.0"})
+        await manager.shutdown()
+        manager = await _manager(tmp_path, monkeypatch)
+        await manager.load_installed()
+        assert read_webui_startup(workspace)["brandPackage"] == second
+
+        startup = await request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": second, "enable": False})
+        assert startup["requiredEntry"]["packageId"] == startup["brandPackage"] == first
+        assert startup["requiredEntry"]["version"] == "2.0.0"
+        startup = await request(ReqMethod.EXTENSIONS_V2_SET_ENABLED, {"package_id": second, "enable": True})
+        assert startup["brandPackage"] == second
+        startup = await request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": second})
+        assert startup["requiredEntry"]["packageId"] == startup["brandPackage"] == first
+        startup = await request(ReqMethod.EXTENSIONS_V2_UNINSTALL, {"package_id": first})
+        assert "requiredEntry" not in startup and "brand" not in startup
+        assert not _release_packages(workspace, startup)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_desktop_waits_for_current_install_scan_even_when_release_is_unchanged(tmp_path, monkeypatch):
+    from jiuwenswarm.channels.web.webui_startup import inject_webui_startup, read_webui_startup
+    from jiuwenswarm.extensions_v2.management.webui_package_manager import published_native_service
+
+    workspace, publisher = _publication_workspace(tmp_path, monkeypatch)
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv("JIUWENSWARM_ELECTRON", "1")
+    monkeypatch.setenv("JIUWENSWARM_RECOVERY_SESSION_ID", "old-launch")
+    with pytest.raises(FileNotFoundError):
+        read_webui_startup(workspace)
+    archive = _webui_zip(tmp_path, brand=True, login=True)
+    result = await PackageManagementAdapter().handle(_request(ReqMethod.EXTENSIONS_V2_IMPORT, {"path": str(archive)}))
+    assert result.ok
+    previous = read_webui_startup(workspace)
+    await manager.shutdown()
+    activation = previous["requiredEntry"]["activation"]
+
+    monkeypatch.setenv("JIUWENSWARM_RECOVERY_SESSION_ID", "new-launch")
+    document = "<title>WorkSwarm</title><!-- workswarm-webui-startup -->"
+    with pytest.raises(FileNotFoundError):
+        read_webui_startup(workspace)
+    assert 'type="application/json">{}</script>' in inject_webui_startup(document, workspace)
+    assert published_native_service(publisher.publication, "demo.browser", "1.0.0", activation, "local") is None
+
+    manager = await _manager(tmp_path, monkeypatch)
+    try:
+        await manager.load_installed()
+        assert read_webui_startup(workspace) == previous
+        assert published_native_service(publisher.publication, "demo.browser", "1.0.0", activation, "local")
+        page = inject_webui_startup(document, workspace, "en")
+        assert "<title>Demo brand</title>" in page
+        assert "new-launch" not in page and "_appearanceOrder" not in page
+    finally:
+        await manager.shutdown()

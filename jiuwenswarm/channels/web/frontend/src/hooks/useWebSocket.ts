@@ -95,7 +95,7 @@ import {
 } from '../stores/pendingQuestionQueue';
 import { requestLogin } from '../stores/authStore';
 import { describeChatError, isFinishedTurnWorkerLifecycleError } from '../features/free-models/chatError';
-import { webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
+import { nativeConnections, webClient, requestGoalAction, sendGoalStreamCommand } from '../services/webClient';
 import { WebHttpClient } from '../services/webHttpClient';
 import { getWebTransport } from '../utils/env';
 import {
@@ -182,6 +182,7 @@ import { normalizeTeamLeaderIdentity } from '../features/teamLeaderIdentity';
 import { normalizeTeamGroupIdentity } from '../features/teamGroupIdentity';
 import { isDepartedTeamMemberStatus, reconcileSnapshotRoster } from '../features/teamMemberDeparture';
 import { NEW_CONVERSATION_ID } from '../multi-session/state/newConversationLifecycle';
+import { isConversationDraft, isNativeModelSelection, rawServiceId, entityServiceId } from '../services/serviceIdentity';
 import { toTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import { getMcpAppContexts } from '../features/mcpApps/mcpAppContext';
 import {
@@ -601,7 +602,8 @@ function getSessionWorkMode(sessionId: string): string | undefined {
     sessionStore.currentSession?.session_id === sessionId
       ? sessionStore.currentSession
       : sessionStore.sessions.find((item) => item.session_id === sessionId);
-  const selectedProject = workspaceStore.selectedProject;
+  const project = workspaceStore.selectedProject;
+  const selectedProject = project && entityServiceId(project.project_id) === entityServiceId(sessionId) ? project : null;
   // 用 .trim() 过滤空白而非纯 falsy 短路：session.work_mode 存在但为空串时，
   // 旧逻辑会 fallback 到全局 workspaceStore.workMode，把 code profile 的会话
   // 路由成 work（profile 由 resolveOutgoingMode 拼进 mode 字段，错位会被后端
@@ -890,7 +892,8 @@ function getSessionWorkContext(sessionId: string): Record<string, unknown> {
     sessionStore.currentSession?.session_id === sessionId
       ? sessionStore.currentSession
       : sessionStore.sessions.find((item) => item.session_id === sessionId);
-  const selectedProject = workspaceStore.selectedProject;
+  const project = workspaceStore.selectedProject;
+  const selectedProject = project && entityServiceId(project.project_id) === entityServiceId(sessionId) ? project : null;
   const projectId = session?.project_id || selectedProject?.project_id || '';
   const projectDir = session?.project_dir || selectedProject?.project_dir || '';
   // 注意：work_mode 不再 spread 到 chat.send 的 params 里——mode 解析已改认
@@ -1280,7 +1283,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
 
   useEffect(() => {
     const previousSessionId = previousActiveSessionIdRef.current;
-    if (previousSessionId && previousSessionId !== activeSessionId) {
+    if (previousSessionId && previousSessionId !== activeSessionId && entityServiceId(previousSessionId) === 'local') {
       clearPendingSubagentCorrelations(previousSessionId);
     }
     previousActiveSessionIdRef.current = activeSessionId;
@@ -1314,16 +1317,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (!(webClient instanceof WebHttpClient)) return;
     const httpClient: WebHttpClient = webClient;
     const sessionId = activeSessionId ?? '';
+    const service = nativeConnections.serviceFor(sessionId);
     if (
       !isEnterprise()
       || activeSessionMode !== 'team'
       || !sessionId
-      || sessionId === NEW_CONVERSATION_ID
+      || isConversationDraft(sessionId)
+      || (service && service.transport !== 'local')
     ) {
       httpClient.closeSessionLive();
       return;
     }
-    httpClient.ensureSessionLive(sessionId);
+    httpClient.ensureSessionLive(rawServiceId(sessionId), sessionId);
     return () => {
       httpClient.closeSessionLive();
     };
@@ -1436,7 +1441,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       params?: Record<string, unknown>,
       requestOptions?: WebRequestOptions
     ): Promise<T> => {
-      return webClient.request<T>(method, params, requestOptions);
+      return nativeConnections.request<T>(method, params, requestOptions);
     },
     []
   );
@@ -3775,8 +3780,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     };
 
     const unsubs = [
-      webClient.on('runtime.snapshot', ({ payload }) => restoreForegroundFromSnapshot(payload)),
-      webClient.on('cron.run.updated', ({ payload }) => {
+      nativeConnections.on('runtime.snapshot', ({ payload }) => restoreForegroundFromSnapshot(payload)),
+      nativeConnections.on('cron.run.updated', ({ payload }) => {
         const store = useCronStore.getState();
         const update = store.applyRunUpdate(payload);
         if (!update) return;
@@ -3800,13 +3805,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('connection.ack', ({ payload }) => {
+      nativeConnections.on('connection.ack', ({ payload }) => {
         handleConnectionAck(payload);
       }),
-      webClient.on('hello', ({ payload }) => {
+      nativeConnections.on('hello', ({ payload }) => {
         handleConnectionAck(payload);
       }),
-      webClient.on('team.runtime_ready', ({ payload }) => {
+      nativeConnections.on('team.runtime_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const identity = normalizeTeamLeaderIdentity(payload.team_leader_identity);
@@ -3820,7 +3825,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (runtime?.mode !== 'team') return;
         useSessionStore.getState().setTeamLeaderIdentity(sessionId, identity);
       }),
-      webClient.on('session.message.updated', ({ payload }) => {
+      nativeConnections.on('session.message.updated', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         const message = payload.message;
         if (!sessionId || !message || typeof message !== 'object' || Array.isArray(message)) return;
@@ -3839,7 +3844,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           content: typeof record.content === 'string' ? record.content : '',
         });
       }),
-      ...['chat.input_received', 'chat.output_phase'].map((event) => webClient.on(event, ({ payload }) => {
+      ...['chat.input_received', 'chat.output_phase'].map((event) => nativeConnections.on(event, ({ payload }) => {
         const targetSessionId = getPayloadSessionId(payload);
         const messages = targetSessionId ? useChatStore.getState().getRuntime(targetSessionId)?.messages : undefined;
         if (isRestoredOutputReplay(messages ?? [], payload)) return;
@@ -3853,7 +3858,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         handleSessionOutputBoundary(event, { ...payload, session_id: sessionId });
       })),
-      webClient.on('chat.llm_call_start', ({ payload }) => {
+      nativeConnections.on('chat.llm_call_start', ({ payload }) => {
         const messageId = teamLeaderSegmentMessageId(payload);
         if (!messageId) return;
         const sessionId = resolveEventSessionId(payload);
@@ -3868,7 +3873,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           teamOutput: { state: 'closed', frame: event.frame ?? message.teamOutput?.frame },
         });
       }),
-      webClient.on('chat.delta', ({ payload }) => {
+      nativeConnections.on('chat.delta', ({ payload }) => {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.delta', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
@@ -4050,7 +4055,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           chatStore.appendStreamContent(sessionId, batchedContent);
         });
       }),
-      webClient.on('chat.reasoning', ({ payload }) => {
+      nativeConnections.on('chat.reasoning', ({ payload }) => {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.reasoning', payload)) return;
         const sessionId = resolveEventSessionId(payload, 'chat.reasoning');
@@ -4075,7 +4080,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           });
         }
       }),
-      webClient.on('chat.final', ({ payload }) => {
+      nativeConnections.on('chat.final', ({ payload }) => {
         if (payload.session_usage) {
           useSessionStore.getState().receiveSessionTokenUsage(payload.session_usage);
         }
@@ -4880,7 +4885,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('chat.media', ({ payload }) => {
+      nativeConnections.on('chat.media', ({ payload }) => {
         if (handleTaskInputReceipt('chat.media', payload)) return;
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
@@ -4921,7 +4926,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           applyMediaUpdate();
         }
       }),
-      webClient.on('chat.file', ({ payload }) => {
+      nativeConnections.on('chat.file', ({ payload }) => {
         if (handleTaskInputReceipt('chat.file', payload)) return;
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
@@ -5000,7 +5005,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           timestampIso: normalizeEventTimestampIso(payload.timestamp),
         });
       }),
-      webClient.on('chat.tool_call', ({ payload }) => {
+      nativeConnections.on('chat.tool_call', ({ payload }) => {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.tool_call', payload)) return;
         if (isProactiveRecommendationPayload(payload)) return;
@@ -5097,12 +5102,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           applyTeamTaskToolCall(sessionId, toolCall);
         }
       }),
-      webClient.on('chat.tool_update', ({ payload }) => {
+      nativeConnections.on('chat.tool_update', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         applyToolUpdatePayload(sessionId, payload);
       }),
-      webClient.on('chat.tool_result', ({ payload }) => {
+      nativeConnections.on('chat.tool_result', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload, 'chat.tool_result');
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('chat.tool_result', payload)) return;
@@ -5222,18 +5227,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         );
       }),
-      webClient.on('todo.updated', ({ payload }) => {
+      nativeConnections.on('todo.updated', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('todo.updated', payload)) return;
         const todos = Array.isArray(payload.todos) ? payload.todos : [];
         useTodoStore.getState().setTodos(sessionId, todos as Parameters<ReturnType<typeof useTodoStore.getState>['setTodos']>[1]);
       }),
-      webClient.on('goal.snapshot', ({ payload }) => {
+      nativeConnections.on('goal.snapshot', ({ payload }) => {
         if (shouldDropDuplicatedEvent('goal.snapshot', payload)) return;
         applyGoalSnapshot(payload);
       }),
-      webClient.on('goal.updated', ({ payload }) => {
+      nativeConnections.on('goal.updated', ({ payload }) => {
         if (shouldDropDuplicatedEvent('goal.updated', payload)) return;
         if (payload.goal_stream_terminal === true) {
           const identity = readGoalStreamTerminalIdentity(payload);
@@ -5244,7 +5249,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           settleGoalStreamTerminal(payload);
         }
       }),
-      webClient.on('runtime.accepted', ({ payload }) => {
+      nativeConnections.on('runtime.accepted', ({ payload }) => {
         if (handleTaskInputReceipt('runtime.accepted', payload)) return;
         if (shouldDropDuplicatedEvent('runtime.accepted', payload)) return;
         // 权威时间回填：accepted 携带执行机在输出前记录的输入时间（见
@@ -5268,7 +5273,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useGoalStore.getState().setPendingAction(sessionId, null);
         }
       }),
-      webClient.on('execution.error', ({ payload }) => {
+      nativeConnections.on('execution.error', ({ payload }) => {
         const failedSessionId = getPayloadSessionId(payload);
         if (failedSessionId && !expertTeamId(payload, failedSessionId)) {
           const runtime = useChatStore.getState().getRuntime(failedSessionId);
@@ -5358,18 +5363,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           role: 'system',
           content: t('network.errorPrefix', { message: errorMsg }),
           timestamp: new Date().toISOString(),
+          ...(!goalWasActive ? { turnError: errorMsg } : {}),
         });
       }),
-      webClient.on('context.usage', ({ payload }) => {
+      nativeConnections.on('context.usage', ({ payload }) => {
         receiveContextUsage(payload);
       }),
-      webClient.on<MoaStatusPayload>('chat.moa_status', ({ payload }) => {
+      nativeConnections.on<MoaStatusPayload>('chat.moa_status', ({ payload }) => {
         const sessionId = getPayloadSessionId(payload);
         if (!sessionId || expertTeamId(payload, sessionId)) return;
         // These transient events must never replace the current execution with a late frame's ID.
         useChatStore.getState().updateMoaStatus(sessionId, payload);
       }),
-      webClient.on<ContextCompressionStatePayload>(
+      nativeConnections.on<ContextCompressionStatePayload>(
         'context.compression_state',
         ({ payload }) => {
           const sessionId = resolveEventSessionId(payload);
@@ -5382,7 +5388,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           handleContextCompressionState(sessionId, payload);
         }
       ),
-      webClient.on('session.updated', ({ payload }) => {
+      nativeConnections.on('session.updated', ({ payload }) => {
         const sessionId =
           typeof payload.session_id === 'string' ? payload.session_id : '';
         if (!sessionId) return;
@@ -5404,7 +5410,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       // 归档相关事件：集中在此分发，刷新活跃工作区数据（项目/会话/置顶）；
       // 归档管理页自行订阅同名事件刷新归档列表。项目归档事件已随协议移除。
       // 事件可能早于响应到达，去抖合并后按当前状态幂等刷新。
-      webClient.on<ArchiveResourceEventPayload>('session.archived', ({ payload }) => {
+      nativeConnections.on<ArchiveResourceEventPayload>('session.archived', ({ payload }) => {
         const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
         if (sessionId) {
           // Archive stops a live turn in the backend without terminal wire
@@ -5420,10 +5426,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         scheduleArchiveWorkspaceRefresh(false);
       }),
-      webClient.on<ArchiveResourceEventPayload>('session.unarchived', () => {
+      nativeConnections.on<ArchiveResourceEventPayload>('session.unarchived', () => {
         scheduleArchiveWorkspaceRefresh(true);
       }),
-      webClient.on<ArchiveResourceEventPayload>('session.deleted', ({ payload }) => {
+      nativeConnections.on<ArchiveResourceEventPayload>('session.deleted', ({ payload }) => {
         const deletedSessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
         if (deletedSessionId) {
           forgetSessionExecutionMode(deletedSessionId);
@@ -5438,21 +5444,21 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       }),
       // 项目移除/恢复会连带改变其会话与定时任务的可见性:隐藏时任务被停用并
       // 从 cron 列表剔除,恢复后重新可见(默认停用),两者都要刷新 cron。
-      webClient.on<ArchiveResourceEventPayload>('project.removed', ({ payload }) => {
+      nativeConnections.on<ArchiveResourceEventPayload>('project.removed', ({ payload }) => {
         if (payload.project_id) useWorkspaceStore.getState().hideProjectLocally(payload.project_id);
         scheduleArchiveWorkspaceRefresh(true);
       }),
-      webClient.on<ArchiveResourceEventPayload>('project.restored', () => {
+      nativeConnections.on<ArchiveResourceEventPayload>('project.restored', () => {
         scheduleArchiveWorkspaceRefresh(true);
       }),
       // 用户点"执行"后，后端在 exit_plan_mode 内部已恢复普通模式。这里同步关掉
       // 本地 Plan 开关，否则下一条消息仍会带 .plan 而重新进入 Plan。
-      webClient.on('plan.mode_exited', ({ payload }) => {
+      nativeConnections.on('plan.mode_exited', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         usePlanStore.getState().setActive(sessionId, false);
       }),
-      webClient.on('chat.processing_status', ({ payload }) => {
+      nativeConnections.on('chat.processing_status', ({ payload }) => {
         if (payload.session_usage) {
           useSessionStore.getState().receiveSessionTokenUsage(payload.session_usage);
         }
@@ -5719,7 +5725,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('chat.symphony_status', ({ payload }) => {
+      nativeConnections.on('chat.symphony_status', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const content = typeof payload.content === 'string' ? payload.content.trim() : '';
@@ -5775,13 +5781,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           timestamp: new Date().toISOString(),
         });
       }),
-      webClient.on('chat.evolution_status', ({ payload }) => {
+      nativeConnections.on('chat.evolution_status', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('chat.evolution_status', payload)) return;
         useChatStore.getState().setEvolutionStatus(sessionId, payload as unknown as EvolutionStatusPayload);
       }),
-      webClient.on('chat.notice', ({ payload }) => {
+      nativeConnections.on('chat.notice', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('chat.notice', payload)) return;
@@ -5806,19 +5812,19 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           timestamp: normalizeEventTimestampIso(payload.timestamp),
         });
       }),
-      webClient.on('config.changed', ({ payload }) => {
+      nativeConnections.on('config.changed', ({ payload }) => {
         const updatedKeys = Array.isArray(payload?.updated_keys)
           ? payload.updated_keys.filter((key): key is string => typeof key === 'string')
           : undefined;
         onConfigChangedRef.current?.(updatedKeys);
       }),
-      webClient.on('models.updated', () => {
+      nativeConnections.on('models.updated', () => {
         onModelsUpdatedRef.current?.();
       }),
-      webClient.on('task.global_running', ({ payload }) => {
+      nativeConnections.on('task.global_running', ({ payload }) => {
         useChatStore.getState().setGlobalTaskRunning(Boolean(payload?.running));
       }),
-      webClient.on('chat.error', ({ payload }) => {
+      nativeConnections.on('chat.error', ({ payload }) => {
         if (shouldIgnoreSessionOutput(payload)) return;
         if (handleTaskInputReceipt('chat.error', payload)) return;
         const terminalForwardError = payload.code === 'GATEWAY_FORWARD_FAILED' && payload.is_complete === true;
@@ -6001,7 +6007,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           turnError: errorMsg,
         });
       }),
-      webClient.on('chat.message_updated', ({ payload }) => {
+      nativeConnections.on('chat.message_updated', ({ payload }) => {
         // before_chat_request 钩子改写 query/model_name 后的实时回推（issue #2792）。
         // 事件在请求进入 Agent 前发出，最后一条用户消息即本次发送的气泡；
         // 改写结果与刷新后从历史拉到的内容一致，原地替换避免闪烁。
@@ -6025,17 +6031,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
 
         const updatedSelection = parseModelSelection(updates.model_selection);
+        const previousSelection = useSessionStore.getState().getRuntime(sessionId)?.selectedModelSelection;
         if (updatedSelection) {
           useSessionStore.getState().setSelectedModelSelection(sessionId, updatedSelection);
         } else if (
           typeof updates.model_name === 'string' && updates.model_name &&
-          useSessionStore.getState().getRuntime(sessionId)?.selectedModelSelection?.type !== 'model_group'
+          previousSelection?.type !== 'model_group' && !isNativeModelSelection(previousSelection)
         ) {
-          // A resolved group member's execution name is not a new conversation selection.
+          // Execution names alone cannot identify a model group or a model from another service.
           useSessionStore.getState().setSelectedModelName(sessionId, updates.model_name);
         }
       }),
-      webClient.on('security.alert', ({ payload }) => {
+      nativeConnections.on('security.alert', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
 
@@ -6054,7 +6061,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }));
       }),
-      webClient.on('chat.retract', (event: WsEvent) => {
+      nativeConnections.on('chat.retract', (event: WsEvent) => {
         const sessionId = resolveEventSessionId(event.payload);
         if (!sessionId) return;
 
@@ -6108,7 +6115,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const retractRequestId = typeof event.payload.request_id === 'string' ? event.payload.request_id : undefined;
         useChatStore.getState().clearCurrentTurnData(sessionId, retractRequestId);
       }),
-      webClient.on('chat.interrupt_result', ({ payload }) => {
+      nativeConnections.on('chat.interrupt_result', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('chat.interrupt_result', payload)) return;
@@ -6257,7 +6264,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().setPaused(sessionId, false);
         }
       }),
-      webClient.on('chat.subtask_update', ({ payload }) => {
+      nativeConnections.on('chat.subtask_update', ({ payload }) => {
         useSessionStore.getState().receiveSessionTokenUsage((payload as { session_usage?: unknown }).session_usage);
         const event = normalizeSubagentStatusEvent(payload);
         if (!event) return;
@@ -6304,7 +6311,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           pendingSubagentAssignmentRef.current.delete(event.subagent.subagent_id);
         }
       }),
-      webClient.on('chat.subagent_activity', ({ payload }) => {
+      nativeConnections.on('chat.subagent_activity', ({ payload }) => {
         const event = normalizeSubagentActivityEvent(payload);
         if (!event) return;
         useSubagentStore.getState().applyEvent(event.session_id, event);
@@ -6337,7 +6344,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           pendingSubagentAssignmentRef.current.delete(event.activity.subagent_id);
         }
       }),
-      webClient.on('video.search.confirmation_closed', ({ payload }) => {
+      nativeConnections.on('video.search.confirmation_closed', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const data = payload as Record<string, unknown>;
@@ -6348,7 +6355,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('team.permission.retired', ({ payload }) => {
+      nativeConnections.on('team.permission.retired', ({ payload }) => {
         const data = payload as Record<string, unknown>;
         // Retirement is authoritative only for the explicitly named session/card.
         if (!data || data.team_smart_permission_retired !== true || data.source !== 'permission_interrupt') return;
@@ -6366,7 +6373,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('chat.ask_user_question', ({ payload }) => {
+      nativeConnections.on('chat.ask_user_question', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         // Transport replay (runtime_resume after:0) re-delivers a question the
@@ -6438,7 +6445,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
         useChatStore.getState().enqueuePendingQuestion(sessionId, normalizedPayload);
       }),
-      webClient.on('a4p.authorization_request', ({ payload }) => {
+      nativeConnections.on('a4p.authorization_request', ({ payload }) => {
         const requestPayload = payload as Record<string, unknown>;
         const sessionId = resolveEventSessionId(requestPayload);
         if (!sessionId) return;
@@ -6481,7 +6488,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           sessionId: getPayloadSessionId(requestPayload),
         });
       }),
-      webClient.on('a4p.authorization_terminated', ({ payload }) => {
+      nativeConnections.on('a4p.authorization_terminated', ({ payload }) => {
         const requestPayload = payload as Record<string, unknown>;
         const sessionId = resolveEventSessionId(requestPayload);
         if (!sessionId) return;
@@ -6501,16 +6508,16 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
       // 同时监听 session_result 事件，以处理后端可能发送的不同格式
-      webClient.on('session_result', ({ payload }) => {
+      nativeConnections.on('session_result', ({ payload }) => {
         applySessionResult(payload);
       }),
-      webClient.on('chat.session_result', ({ payload }) => {
+      nativeConnections.on('chat.session_result', ({ payload }) => {
         if (shouldDropDuplicatedEvent('chat.session_result', payload)) {
           return;
         }
         applySessionResult(payload);
       }),
-      webClient.on('team.event', ({ payload }) => {
+      nativeConnections.on('team.event', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('team.event', payload)) {
@@ -6524,7 +6531,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           timestamp: new Date().toISOString(),
         });
       }),
-      webClient.on('team.message', ({ payload }) => {
+      nativeConnections.on('team.message', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('team.message', payload)) {
@@ -6539,7 +6546,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         });
       }),
       // ── SwarmFlow: workflow.updated → 增量合并到 workflowRuns（树视图渲染）──
-      webClient.on('workflow.updated', ({ payload }) => {
+      nativeConnections.on('workflow.updated', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const p = payload as { workflow?: unknown; event?: { workflow?: unknown } };
@@ -6569,7 +6576,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         }
       }),
 
-      webClient.on('team.task', ({ payload }) => {
+      nativeConnections.on('team.task', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('team.task', payload)) {
@@ -6625,7 +6632,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('team.member', ({ payload }) => {
+      nativeConnections.on('team.member', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         if (shouldDropDuplicatedEvent('team.member', payload)) {
@@ -6713,7 +6720,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }
         }
       }),
-      webClient.on('chat.usage_summary', ({ payload }) => {
+      nativeConnections.on('chat.usage_summary', ({ payload }) => {
         console.log('[usage_summary] received:', payload);
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) {
@@ -6745,7 +6752,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           useChatStore.getState().setUsageSummary(sessionId, targetId, usage);
         }
       }),
-      webClient.on('harness.message', ({ payload }) => {
+      nativeConnections.on('harness.message', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const content = typeof payload.content === 'string' ? payload.content : '';
@@ -6784,7 +6791,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           isHarnessMessage: true,
         });
       }),
-      webClient.on('harness.stage_result', ({ payload }) => {
+      nativeConnections.on('harness.stage_result', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const stage = typeof payload.stage === 'string' ? payload.stage : '';
@@ -6830,7 +6837,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           console.warn('[harness.stage_result] No stage field in payload, skipping update');
         }
       }),
-      webClient.on('harness.extension_ready', ({ payload }) => {
+      nativeConnections.on('harness.extension_ready', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const extensionName = typeof payload.extension_name === 'string' ? payload.extension_name : '';
@@ -6869,7 +6876,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           componentsSummary,
         });
       }),
-      webClient.on('harness.activate_interaction', ({ payload }) => {
+      nativeConnections.on('harness.activate_interaction', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         const interactionId = typeof payload.interaction_id === 'string' ? payload.interaction_id : '';
@@ -6897,7 +6904,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           }],
         });
       }),
-      webClient.on('harness.session_finished', ({ payload }) => {
+      nativeConnections.on('harness.session_finished', ({ payload }) => {
         const sessionId = resolveEventSessionId(payload);
         if (!sessionId) return;
         flushPendingStreamDelta(sessionId);
@@ -7057,10 +7064,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         };
         teamConnectionGraceTimerRef.current = pending;
         for (const [sessionId, runtime] of Object.entries(useSessionStore.getState().runtimes)) {
-          if (runtime.mode === 'team') captureTeamConnectionForSession(sessionId);
+          const service = nativeConnections.serviceFor(sessionId);
+          if (runtime.mode === 'team' && (!service || service.transport === 'local')) captureTeamConnectionForSession(sessionId);
         }
         const activeSessionId = activeSessionIdRef.current;
-        if (activeSessionId) captureTeamConnectionForSession(activeSessionId);
+        const activeService = nativeConnections.serviceFor(activeSessionId);
+        if (activeSessionId && (!activeService || activeService.transport === 'local')) captureTeamConnectionForSession(activeSessionId);
 
         pending.timerId = window.setTimeout(() => {
           if (teamConnectionGraceTimerRef.current !== pending) return;

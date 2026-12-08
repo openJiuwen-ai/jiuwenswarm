@@ -1,3 +1,6 @@
+import { nativeConnections } from '../services/webClient';
+import { getWorkspaceContext } from '../services/nativeWorkspaceStorage';
+import { rawServiceId, entityServiceId, remoteEntityKey } from '../services/serviceIdentity';
 import { create } from 'zustand';
 import i18n from '../i18n';
 import { projectRegistryClient, ProjectRemoveResult } from '../features/workspace/projectRegistryClient';
@@ -8,6 +11,7 @@ import { useChatStore } from './chatStore';
 import { useSessionStore } from './sessionStore';
 import { useCronStore } from './cronStore';
 import { parseChatRoute } from '../multi-session/routing/route';
+import { compareRecentSessions } from '../multi-session/sidebar/sidebarModel';
 
 export const PROJECT_SESSION_PAGE_SIZE = 10;
 const DEFAULT_PROJECT_ID = 'default';
@@ -38,6 +42,7 @@ interface UpsertSessionOptions {
 
 interface WorkspaceState {
   workMode: WorkMode;
+  conversationLimit: number;
   projects: ProjectInfo[];
   projectSessions: Record<string, Session[]>;
   projectSessionTotals: Record<string, number>;
@@ -46,12 +51,14 @@ interface WorkspaceState {
   selectedProject: ProjectInfo | null;
   expandedProjectIds: Record<string, boolean>;
   isLoadingProjects: boolean;
+  serviceErrors: Record<string, boolean>;
   error: string | null;
   setWorkMode: (workMode: WorkMode) => Promise<void>;
   loadProjects: (refreshEpoch?: number) => Promise<boolean>;
   loadProjectSessions: (projectId: string, limit?: number, refreshEpoch?: number) => Promise<void>;
   showMoreSessions: (projectId: string) => Promise<void>;
   collapseSessions: (projectId: string) => Promise<void>;
+  setConversationLimit: (limit: number) => Promise<void>;
   loadPinnedSessions: (refreshEpoch?: number) => Promise<void>;
   setSelectedProject: (project: ProjectInfo | null) => void;
   toggleProjectExpanded: (projectId: string) => void;
@@ -78,17 +85,20 @@ interface WorkspaceState {
   pinSession: (sessionId: string, pinned: boolean) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   patchSession: (sessionId: string, patch: Partial<Session>) => void;
-  refreshSessionWorkspace: (session: Pick<Session, 'project_id' | 'pinned'> | null | undefined) => Promise<void>;
+  refreshSessionWorkspace: (session: Pick<Session, 'project_id' | 'session_id' | 'work_mode'> | null | undefined) => Promise<void>;
 }
 
 function findProject(projects: ProjectInfo[], projectId: string): ProjectInfo | null {
   return projects.find((project) => project.project_id === projectId) ?? null;
 }
 
+function isDefaultProjectId(projectId: string): boolean {
+  const rawId = rawServiceId(projectId);
+  return rawId === DEFAULT_PROJECT_ID || rawId === DEFAULT_CODE_PROJECT_ID;
+}
+
 function isDefaultProject(project: ProjectInfo): boolean {
-  return project.is_default
-    || project.project_id === DEFAULT_PROJECT_ID
-    || project.project_id === DEFAULT_CODE_PROJECT_ID;
+  return project.is_default || isDefaultProjectId(project.project_id);
 }
 
 // 默认项目节点由后端按固定中文文案实时生成、不入库也不可重命名，
@@ -124,8 +134,11 @@ function designDefaultProject(): ProjectInfo {
   };
 }
 
-function findDefaultProjectId(projects: ProjectInfo[]): string {
-  return projects.find(isDefaultProject)?.project_id ?? DEFAULT_PROJECT_ID;
+function findDefaultProjectId(projects: ProjectInfo[], serviceId: string, workMode: WorkMode): string {
+  const project = projects.find((candidate) => isDefaultProject(candidate)
+    && candidate.work_mode === workMode && entityServiceId(candidate.project_id) === serviceId);
+  const rawId = workMode === 'code' ? DEFAULT_CODE_PROJECT_ID : DEFAULT_PROJECT_ID;
+  return project?.project_id ?? (serviceId === 'local' ? rawId : remoteEntityKey(serviceId, rawId));
 }
 
 /**
@@ -155,16 +168,18 @@ function collectProjectSessionIds(state: WorkspaceState, projectId: string): str
 }
 
 
-function findProjectIdForSession(projects: ProjectInfo[], session: Pick<Session, 'project_id'>): string {
+function findProjectIdForSession(
+  projects: ProjectInfo[], session: Pick<Session, 'project_id' | 'session_id' | 'work_mode'>,
+): string {
   const projectId = session.project_id?.trim();
-  if (!projectId || projectId === DEFAULT_PROJECT_ID) {
-    return findDefaultProjectId(projects);
+  const serviceId = entityServiceId(session.session_id) ?? entityServiceId(projectId) ?? 'local';
+  const workMode = session.work_mode || 'work';
+  if (projectId && entityServiceId(projectId) === serviceId) {
+    const project = findProject(projects, projectId);
+    if (project?.work_mode === workMode) return project.project_id;
+    if (!projects.length && !isDefaultProjectId(projectId)) return projectId;
   }
-  if (projects.length === 0) {
-    return projectId;
-  }
-  const project = findProject(projects, projectId);
-  return project ? project.project_id : findDefaultProjectId(projects);
+  return findDefaultProjectId(projects, serviceId, workMode);
 }
 
 function patchSessionLists(
@@ -188,7 +203,13 @@ function patchSessionLists(
   return changed ? next : lists;
 }
 
+function usesMergedTaskList(state: WorkspaceState, projectId: string): boolean {
+  return nativeConnections.getSnapshot().visible.length > 1
+    && (isDefaultProjectId(projectId) || findProject(state.projects, projectId)?.is_default === true);
+}
+
 function getVisibleCount(state: WorkspaceState, projectId: string): number {
+  if (usesMergedTaskList(state, projectId)) return state.conversationLimit;
   return state.sessionVisibility[projectId]?.visibleCount ?? PROJECT_SESSION_PAGE_SIZE;
 }
 
@@ -208,10 +229,10 @@ function getSessionActivityAt(session: Pick<Session, 'last_user_message_at' | 'l
   return Number.isNaN(createdAt) ? 0 : createdAt;
 }
 
-function upsertSessionByActivity(sessions: Session[], nextSession: Session): Session[] {
+function upsertSessionByActivity(sessions: Session[], nextSession: Session, mergedTaskList = false): Session[] {
   const withoutExisting = sessions.filter((session) => session.session_id !== nextSession.session_id);
   const next = [nextSession, ...withoutExisting];
-  return next.sort((left, right) => getSessionActivityAt(right) - getSessionActivityAt(left));
+  return next.sort(mergedTaskList ? compareRecentSessions : (left, right) => getSessionActivityAt(right) - getSessionActivityAt(left));
 }
 
 function getSessionTitle(session: Pick<Session, 'display_title' | 'title'> | undefined): string {
@@ -299,17 +320,17 @@ function getReconciledTotal(serverTotal: number | undefined, sessions: Session[]
 }
 
 function getProjectSessionListsAfterPin(
-  projectSessions: Record<string, Session[]>,
+  state: WorkspaceState,
   projectId: string,
   session: Session,
   pinned: boolean,
 ): Record<string, Session[]> {
   if (pinned) {
-    return projectSessions;
+    return state.projectSessions;
   }
   return {
-    ...projectSessions,
-    [projectId]: upsertSessionByActivity(projectSessions[projectId] || [], session),
+    ...state.projectSessions,
+    [projectId]: upsertSessionByActivity(state.projectSessions[projectId] || [], session, usesMergedTaskList(state, projectId)),
   };
 }
 
@@ -328,6 +349,7 @@ export function getWorkspaceModeRevision(): number {
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   workMode: readStoredWorkMode(),
+  conversationLimit: PROJECT_SESSION_PAGE_SIZE,
   projects: [],
   projectSessions: {},
   projectSessionTotals: {},
@@ -336,6 +358,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectedProject: null,
   expandedProjectIds: {},
   isLoadingProjects: false,
+  serviceErrors: {},
   error: null,
 
   setWorkMode: async (workMode) => {
@@ -346,6 +369,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     persistWorkMode(workMode);
     set({
       workMode,
+      conversationLimit: PROJECT_SESSION_PAGE_SIZE,
       projects: [],
       projectSessions: {},
       projectSessionTotals: {},
@@ -364,17 +388,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   loadProjects: async (refreshEpoch?: number) => {
     const requestId = ++projectListRequestId;
+    const workspace = getWorkspaceContext();
     const requestedWorkMode = get().workMode;
     set({ isLoadingProjects: true, error: null });
     try {
-      const payload = await projectRegistryClient.list('all', requestedWorkMode);
-      if (get().workMode !== requestedWorkMode) return true;
+      const visible = nativeConnections.getSnapshot().visible;
+      const serviceIds = visible.length ? visible : [undefined];
+      const results = await Promise.allSettled(serviceIds.map((serviceId) => projectRegistryClient.list('all', requestedWorkMode, serviceId)));
+      if (get().workMode !== requestedWorkMode || workspace !== getWorkspaceContext()) return true;
       if (refreshEpoch !== undefined && refreshEpoch !== workspaceRefreshEpoch) return true;
-      // Apply results in request order, without making createProject wait for later pending lists.
       if (requestId < appliedProjectListRequestId) return true;
-      const projects = (payload.projects || []).map((project) => (
-        normalizeProject(project, requestedWorkMode)
-      ));
+      const failure = results.find((entry) => entry.status === 'rejected');
+      if (!visible.length && failure?.status === 'rejected') throw failure.reason;
+      const serviceErrors: Record<string, boolean> = {};
+      const projects = results.flatMap((entry, index) => {
+        const serviceId = serviceIds[index];
+        if (entry.status === 'fulfilled') return (entry.value.projects ?? []).map((project) => normalizeProject(project, requestedWorkMode));
+        if (!serviceId) return [];
+        serviceErrors[serviceId] = true;
+        return get().projects.filter((project) => entityServiceId(project.project_id) === serviceId);
+      });
       if (requestedWorkMode === 'design' && !projects.some(isDefaultProject)) {
         projects.push(designDefaultProject());
       }
@@ -392,6 +425,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         return {
           projects,
           expandedProjectIds,
+          serviceErrors,
           selectedProject: state.selectedProject
             ? findProject(projects, state.selectedProject.project_id)
             : null,
@@ -399,9 +433,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         };
       });
       await get().loadPinnedSessions(refreshEpoch);
-      return true;
+      return results.some((entry) => entry.status === 'fulfilled');
     } catch (error) {
-      if (requestId !== projectListRequestId) return true;
+      if (requestId !== projectListRequestId || workspace !== getWorkspaceContext()) return true;
       if (get().workMode !== requestedWorkMode) return true;
       if (refreshEpoch !== undefined && refreshEpoch !== workspaceRefreshEpoch) return true;
       set({ isLoadingProjects: false, error: error instanceof Error ? error.message : String(error) });
@@ -413,11 +447,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const requestedRefreshEpoch = refreshEpoch ?? workspaceRefreshEpoch;
     if (requestedRefreshEpoch !== workspaceRefreshEpoch) return;
     const requestedLimit = limit ?? getVisibleCount(get(), projectId);
+    const workspace = getWorkspaceContext();
     const mode = get().workMode;
     const modeRevision = getWorkspaceModeRevision();
     const requestId = ++projectSessionsRequestId;
     pendingProjectSessionRequests.set(projectId, requestId);
     const isCurrent = () => pendingProjectSessionRequests.get(projectId) === requestId
+      && workspace === getWorkspaceContext()
       && get().workMode === mode
       && getWorkspaceModeRevision() === modeRevision
       && requestedRefreshEpoch === workspaceRefreshEpoch;
@@ -474,23 +510,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().loadProjectSessions(projectId, PROJECT_SESSION_PAGE_SIZE);
   },
 
+  setConversationLimit: async (limit) => {
+    set({ conversationLimit: limit });
+    const { projects, loadProjectSessions } = get();
+    await Promise.all(projects.filter(isDefaultProject).map(({ project_id }) => loadProjectSessions(project_id)));
+  },
+
   loadPinnedSessions: async (refreshEpoch) => {
     const requestedRefreshEpoch = refreshEpoch ?? workspaceRefreshEpoch;
     if (requestedRefreshEpoch !== workspaceRefreshEpoch) return;
     const requestId = ++pinnedSessionsRequestId;
+    const workspace = getWorkspaceContext();
     const requestedWorkMode = get().workMode;
     const modeRevision = getWorkspaceModeRevision();
     const isCurrent = () => requestId === pinnedSessionsRequestId
+      && workspace === getWorkspaceContext()
       && get().workMode === requestedWorkMode
       && getWorkspaceModeRevision() === modeRevision
       && requestedRefreshEpoch === workspaceRefreshEpoch;
     try {
-      const payload = await projectRegistryClient.pinnedSessions();
+      const visible = nativeConnections.getSnapshot().visible;
+      const serviceIds = visible.length ? visible : [undefined];
+      const results = await Promise.allSettled(serviceIds.map((serviceId) => projectRegistryClient.pinnedSessions(serviceId)));
       if (!isCurrent()) return;
-      const { workMode, projects } = get();
+      const failure = results.find((entry) => entry.status === 'rejected');
+      if (!visible.length && failure?.status === 'rejected') throw failure.reason;
+      const { workMode, projects, pinnedSessions } = get();
+      const sessions = results.flatMap((entry, index) => entry.status === 'fulfilled'
+        ? entry.value.sessions ?? []
+        : pinnedSessions.filter((session) => entityServiceId(session.session_id) === serviceIds[index]));
       const visibleProjectIds = new Set(projects.map((project) => project.project_id));
       set({
-        pinnedSessions: mergeLocalSessionTitles(payload.sessions || [])
+        pinnedSessions: mergeLocalSessionTitles(sessions)
           .filter((session) => {
             if (session.work_mode) return session.work_mode === workMode;
             if (session.project_id) return visibleProjectIds.has(session.project_id);
@@ -513,15 +564,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   })),
 
   createProject: async (name, projectDir) => {
-    const projectId = (await projectRegistryClient.create(name, projectDir, get().workMode)).project_id;
+    const creationContext = getWorkspaceContext();
+    const modeRevision = getWorkspaceModeRevision();
+    const isCurrent = () => creationContext === getWorkspaceContext() && modeRevision === getWorkspaceModeRevision();
+    const workspace = nativeConnections.getSnapshot();
+    const serviceId = projectDir
+      ? workspace.services.find((service) => service.transport === 'local')?.id
+      : entityServiceId(useChatStore.getState().activeSessionId) ?? workspace.defaultConnection;
+    if (workspace.services.length && !serviceId) throw new Error(i18n.t('webuiExtensions.serviceDisconnected'));
+    const created = await projectRegistryClient.create(name, projectDir, get().workMode, serviceId);
+    if (!isCurrent()) return created.project;
     await get().loadProjects();
+    if (!isCurrent()) return created.project;
     // 用同一目录 + work_mode 创建项目会恢复被隐藏的同名项目，其定时任务
     // 重新回到 cron 列表（默认停用）；cron 缓存必须跟着刷一次。
     await useCronStore.getState().loadJobs();
-    const project = findProject(get().projects, projectId);
+    if (!isCurrent()) return created.project;
+    const project = findProject(get().projects, created.project_id);
     if (!project) throw new Error('project.create returned a project that is missing from project.list');
     set((state) => ({
-      selectedProject: project,
       expandedProjectIds: { ...state.expandedProjectIds, [project.project_id]: true },
     }));
     return project;
@@ -551,7 +612,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().hideProjectLocally(projectId);
     // 隐藏的项目不能再作为新建会话的默认归属：后端会拒绝它的会话绑定。
     if (get().selectedProject?.project_id === projectId) {
-      const fallback = findProject(get().projects, findDefaultProjectId(get().projects));
+      const { projects, workMode } = get();
+      const fallback = findProject(projects, findDefaultProjectId(projects, entityServiceId(projectId) ?? 'local', workMode));
       set({ selectedProject: fallback });
     }
     // The mutation is complete. Slow list reconciliation must not keep the
@@ -647,27 +709,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   upsertSession: (session, options = {}) => {
-    const state = get();
     const isCronSession = Boolean(session.cron_id?.trim());
     set((current) => {
+      if ((session.work_mode || 'work') !== current.workMode) return current;
+      const remainingProjectSessions = patchSessionLists(current.projectSessions, session.session_id, {}, {
+        removeFromProjectLists: true,
+      });
       // cron 会话由 cronStore 在对应定时任务节点展示。WebSocket / metadata
       // 的增量更新不能把它临时插入项目普通会话列表，否则在下一次全量刷新前
       // 会同时出现在两个位置。已置顶的会话沿用现有规则，展示在置顶区。
       if (isCronSession && !session.pinned) {
         return {
-          projectSessions: patchSessionLists(
-            current.projectSessions,
-            session.session_id,
-            {},
-            { removeFromProjectLists: true },
-          ),
+          projectSessions: remainingProjectSessions,
           pinnedSessions: current.pinnedSessions.filter(
             (item) => item.session_id !== session.session_id,
           ),
         };
       }
-      const projectId = findProjectIdForSession(state.projects, session);
-      if (!projectId) return current;
+      const projectId = findProjectIdForSession(current.projects, session);
       const currentProjectSessions = current.projectSessions[projectId] || [];
       const sessionWasVisible = currentProjectSessions.some((item) => item.session_id === session.session_id);
       const pinnedSessions = session.pinned
@@ -676,7 +735,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const visibleCount = getVisibleCount(current, projectId);
       const projectSessions = session.pinned
         ? currentProjectSessions.filter((item) => item.session_id !== session.session_id)
-        : upsertSessionByActivity(currentProjectSessions, session).slice(0, visibleCount);
+        : upsertSessionByActivity(currentProjectSessions, session, usesMergedTaskList(current, projectId)).slice(0, visibleCount);
       const currentTotal = current.projectSessionTotals[projectId] ?? currentProjectSessions.length;
       const nextTotal = options.isNew && !sessionWasVisible
         ? currentTotal + 1
@@ -685,7 +744,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         pinnedSessions,
         projectSessions: {
-          ...current.projectSessions,
+          ...remainingProjectSessions,
           [projectId]: projectSessions,
         },
         projectSessionTotals: {
@@ -710,7 +769,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     sessionState.updateSession(sessionId, patch);
     set((state) => ({
       projectSessions: patchSessionLists(
-        getProjectSessionListsAfterPin(state.projectSessions, projectId, patch, pinned),
+        getProjectSessionListsAfterPin(state, projectId, patch, pinned),
         sessionId,
         patch,
         { removeFromProjectLists: pinned },

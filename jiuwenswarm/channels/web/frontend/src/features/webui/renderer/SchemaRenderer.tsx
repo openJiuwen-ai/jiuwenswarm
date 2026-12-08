@@ -56,7 +56,9 @@ function RenderNode({ node, registry, context, bindNode, ...fieldControl }: {
     throw new Error(`WebUI renderer adapter is missing for component: ${node.component}`);
   }
 
-  const renderChild = (child: WebUINormalizedNode) => <RenderNode key={child.key} node={child} registry={registry} context={context} bindNode={bindNode} />;
+  const renderChild = (child: WebUINormalizedNode) => (
+    <RenderNode key={child.key} node={child} registry={registry} context={context} bindNode={bindNode} />
+  );
   const children = node.children.map(renderChild);
   const contentGroups = Object.fromEntries(Object.entries(node.contentGroups ?? {}).map(([key, group]) => [key, group.map(renderChild)]));
   const emit = async (event: string, data: Record<string, unknown>): Promise<WebUIInteractionResult> => {
@@ -65,8 +67,13 @@ function RenderNode({ node, registry, context, bindNode, ...fieldControl }: {
     catch (error) { return { status: 'failed', error: errorMessage(error) }; }
   };
 
+  const configured = context.styles?.[node.component];
+  const appearance = node.part && context.styleScopeClass ? {
+    ...configured, className: [configured?.className, `webui-part-${node.part}`].filter(Boolean).join(' '),
+  } : configured;
   return (
-    <Adapter key={node.key} node={node} context={context} fieldControl={fieldControl} appearance={context.styles?.[node.component]} emit={emit} contentGroups={contentGroups}>
+    <Adapter key={node.key} node={node} context={context} fieldControl={fieldControl} appearance={appearance}
+      emit={emit} contentGroups={contentGroups}>
       {children}
     </Adapter>
   );

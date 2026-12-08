@@ -4,6 +4,7 @@
  * 按 session 隔离存储在 runtimes 中，语义参照 todoStore.ts。
  */
 
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 import { create } from 'zustand';
 import { GoalAction, GoalRecord } from '../types';
 
@@ -46,7 +47,7 @@ const LOCAL_CREATED_AT_MAX_ENTRIES = 100;
 
 function loadLocalCreatedAtFromStorage(): Record<string, string> {
   try {
-    const raw = window.localStorage.getItem(LOCAL_CREATED_AT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(workspaceStorageKey(LOCAL_CREATED_AT_STORAGE_KEY));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -64,7 +65,7 @@ function saveLocalCreatedAtToStorage(map: Record<string, string>): void {
       entries.length > LOCAL_CREATED_AT_MAX_ENTRIES
         ? entries.sort((a, b) => a[1].localeCompare(b[1])).slice(entries.length - LOCAL_CREATED_AT_MAX_ENTRIES)
         : entries;
-    window.localStorage.setItem(LOCAL_CREATED_AT_STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+    window.localStorage.setItem(workspaceStorageKey(LOCAL_CREATED_AT_STORAGE_KEY), JSON.stringify(Object.fromEntries(trimmed)));
   } catch {
     // localStorage 不可用（隐私模式/配额满）时静默降级为纯内存态，不影响主流程。
   }
@@ -112,7 +113,7 @@ const COMPLETED_GOAL_MESSAGES_MAX_ENTRIES = 50;
 
 function loadCompletedGoalMessagesFromStorage(): Record<string, CompletedGoalMessageRecord> {
   try {
-    const raw = window.localStorage.getItem(COMPLETED_GOAL_MESSAGES_STORAGE_KEY);
+    const raw = window.localStorage.getItem(workspaceStorageKey(COMPLETED_GOAL_MESSAGES_STORAGE_KEY));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -131,7 +132,7 @@ function saveCompletedGoalMessagesToStorage(map: Record<string, CompletedGoalMes
             .sort((a, b) => a[1].timestamp.localeCompare(b[1].timestamp))
             .slice(entries.length - COMPLETED_GOAL_MESSAGES_MAX_ENTRIES)
         : entries;
-    window.localStorage.setItem(COMPLETED_GOAL_MESSAGES_STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+    window.localStorage.setItem(workspaceStorageKey(COMPLETED_GOAL_MESSAGES_STORAGE_KEY), JSON.stringify(Object.fromEntries(trimmed)));
   } catch {
     // localStorage 不可用时静默降级：这条完成消息刷新后就找不回来了，但不影响主流程。
   }
@@ -155,7 +156,7 @@ const OBJECTIVE_MESSAGE_TEXTS_MAX_PER_SESSION = 20;
 
 function loadObjectiveMessageTextsFromStorage(): Record<string, string[]> {
   try {
-    const raw = window.localStorage.getItem(OBJECTIVE_MESSAGE_TEXTS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(workspaceStorageKey(OBJECTIVE_MESSAGE_TEXTS_STORAGE_KEY));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -174,7 +175,7 @@ function saveObjectiveMessageTextsToStorage(map: Record<string, string[]>): void
       entries.length > OBJECTIVE_MESSAGE_TEXTS_MAX_SESSIONS
         ? entries.slice(entries.length - OBJECTIVE_MESSAGE_TEXTS_MAX_SESSIONS)
         : entries;
-    window.localStorage.setItem(OBJECTIVE_MESSAGE_TEXTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+    window.localStorage.setItem(workspaceStorageKey(OBJECTIVE_MESSAGE_TEXTS_STORAGE_KEY), JSON.stringify(Object.fromEntries(trimmed)));
   } catch {
     // localStorage 不可用时静默降级：这次记录的 objective 刷新后徽章可能找不回来，但不影响主流程。
   }
@@ -399,3 +400,11 @@ export const useGoalStore = create<GoalState>((set, get) => ({
 
   getGoalObjectiveTextsForSession: (sessionId) => get().objectiveMessageTexts[sessionId] ?? [],
 }));
+
+
+export function restoreWorkspaceGoals(): void {
+  useGoalStore.setState({
+    localCreatedAt: loadLocalCreatedAtFromStorage(), completedGoalMessages: loadCompletedGoalMessagesFromStorage(),
+    objectiveMessageTexts: loadObjectiveMessageTextsFromStorage(), goalCompletionPhase: {}, bannerHiddenGoalIds: {},
+  });
+}

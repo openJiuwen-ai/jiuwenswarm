@@ -26,6 +26,8 @@ export type WebUIStyleOverrides = Readonly<Record<string, WebUIComponentStyle>>;
 
 /** 渲染上下文：只包含适配器真正需要的稳定信息。 */
 export interface WebUIAdapterContext {
+  /** Applies the same per-view selector to a local extension portal rendered outside its mount. */
+  styleScopeClass?: string;
   instanceKey: string;
   /** Trusted frame scope, supplied by the instance view rather than plugin props. */
   sessionId?: string;

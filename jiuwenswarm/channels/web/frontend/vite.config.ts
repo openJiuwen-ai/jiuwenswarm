@@ -2030,6 +2030,7 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
       '/webui/': { target: webAccessTarget },
+      '/ws/webui-service': { target: webAccessTarget, ws: true },
       '/ws': {
         target: webTarget, 
         ws: true,

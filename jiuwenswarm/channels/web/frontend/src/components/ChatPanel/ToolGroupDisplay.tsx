@@ -8,7 +8,7 @@ import {
   countResultWords,
   isSymphonyCommandTool,
 } from '../../utils/symphonyCommandDisplay';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar } from '../TeamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { SkillTreePath } from './SkillTreePath';
 import { BeamSearchTree } from './BeamSearchTree';
@@ -451,7 +451,7 @@ export function ToolGroupDisplay({
               </span>
             </div>
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}

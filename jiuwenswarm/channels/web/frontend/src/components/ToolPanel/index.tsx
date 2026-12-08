@@ -50,6 +50,7 @@ import type { CodeReviewTarget } from '../../features/code-mode/types';
 import { useCodeGitDiffWatch } from '../../features/code-mode/useCodeGitDiffWatch';
 import { type SingleAgentToolTab } from '../../features/singleAgentPanelState';
 import { useBrowserAgentActivity } from '../../features/browserAgentActivity';
+import { subagentAvatarState } from '../../features/subagent/subagentStatusPresentation';
 import { resolveSubagentDisplayName } from '../../features/subagent/subagentNormalizer';
 import { useDesktopBrowserHeadless } from '../../features/desktopBrowserDisplay';
 import { closeDesktopBrowserTab, openFileInDesktopBrowser, useDesktopBrowserTabFlags } from '../../features/desktopBrowserFile';
@@ -58,6 +59,7 @@ import { useSubagentStore, selectSubagents } from '../../stores/subagentStore';
 import { useMinWidth } from '../../hooks/useResponsive';
 import { DesktopBrowserPane } from '../DesktopBrowserPane';
 import { AppMarketPreviewReload, AppMarketSessionPreview } from '../AppMarketPanel/AppMarketSessionPreview';
+import { rawServiceId } from '../../services/serviceIdentity';
 import './ToolPanel.css';
 import { SessionAssetList } from '../../features/sessionAssets/SessionAssetList';
 import { selectSessionAssets, useSessionAssetsStore } from '../../features/sessionAssets/sessionAssets';
@@ -85,6 +87,7 @@ function todoItemToTeamTask(todo: TodoItem): TeamTask {
 interface ToolPanelProps {
   webUIPanels: ReturnType<typeof useWebUIPanels>;
   sessionId?: string;
+  isConnected: boolean;
   project?: ProjectInfo | null;
   isNewSessionPromotion?: boolean;
   teamAreaExpanded: boolean;
@@ -139,6 +142,7 @@ function mergeById<T>(historyItems: T[], currentItems: T[], getId: (item: T) => 
 export function ToolPanel({
   webUIPanels,
   sessionId,
+  isConnected,
   project = null,
   isNewSessionPromotion = false,
   teamAreaExpanded,
@@ -166,7 +170,6 @@ export function ToolPanel({
 }: ToolPanelProps) {
   const { t, i18n } = useTranslation();
   const organizationUiEnabled = useTeamOrganizationUiEnabled();
-  const isConnected = useSessionStore((state) => state.isConnected);
   const activeSessionId = useChatStore(s => s.activeSessionId);
   const conversationId = useOrganizationConversationKey(activeSessionId);
   const mode = useSessionStore(s => s.runtimes[activeSessionId ?? '']?.mode ?? 'agent');
@@ -304,6 +307,7 @@ export function ToolPanel({
     return (
       <TeamMemberAvatar
         member={member ? getMemberAvatarKey(member) : task.assignee ?? ''}
+        memberId={member?.member_id ?? task.assignee ?? undefined}
         identity={member ? getMemberAvatarIdentity(member) : undefined}
         alt={task.title ?? ''}
         className="h-4 w-4 rounded-full shrink-0"
@@ -391,7 +395,8 @@ export function ToolPanel({
   }, [onCloseFloating, isUltraWide]);
 
   useEffect(() => {
-    if (mode !== 'team' || !isConnected || !sessionId || !(sessionId.startsWith('sess_') || sessionId.startsWith('web_'))) {
+    const rawSessionId = sessionId ? rawServiceId(sessionId) : '';
+    if (mode !== 'team' || !isConnected || !sessionId || !(rawSessionId.startsWith('sess_') || rawSessionId.startsWith('web_'))) {
       if (sessionId) setTeamHistoryMessages(sessionId, []);
       hydratedTeamHistorySessionRef.current = null;
       loadingTeamHistorySessionRef.current = null;
@@ -855,15 +860,20 @@ export function ToolPanel({
             emptyText={t('subagent.empty')}
             emptyIllustration={emptyMembersIcon}
             renderStatusIcon={() => null}
-            renderTaskIcon={task => (
-              <TeamMemberAvatar
-                member={task.assignee ?? ''}
-                avatarUrl={subagentRuntime?.subagentsById[task.task_id]?.avatar}
-                alt={task.title ?? ''}
-                className="h-4 w-4 rounded-full shrink-0"
-                imageClassName="rounded-full"
-              />
-            )}
+            renderTaskIcon={task => {
+              const actor = subagentRuntime?.subagentsById[task.task_id];
+              return actor && (
+                <TeamMemberAvatar
+                  member={actor.subagent_id}
+                  avatarRole="subagent"
+                  avatarState={subagentAvatarState(actor)}
+                  avatarUrl={actor.avatar}
+                  alt={task.title ?? ''}
+                  className="h-4 w-4 rounded-full shrink-0"
+                  imageClassName="rounded-full"
+                />
+              );
+            }}
             onTaskClick={taskId => {
               setSingleAgentPanelSelectedSubagentId(taskId);
               expandTo('subagents');

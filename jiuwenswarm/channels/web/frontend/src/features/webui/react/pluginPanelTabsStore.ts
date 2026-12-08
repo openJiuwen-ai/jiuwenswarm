@@ -163,15 +163,15 @@ export function createWebUIPluginPanelTabsStore(sessionId?: string): WebUIPlugin
 const stores = new Map<string, WebUIPluginPanelTabsStore>();
 
 /** Move the draft workspace to its newly created conversation, then empty the draft. */
-export function adoptConversationPanelState(sessionId: string): void {
-  if (!sessionId || sessionId === 'new') return;
-  const draft = getWebUIPluginPanelTabsStore(rightPanelSlot);
+export function adoptConversationPanelState(sessionId: string, draftId = 'new'): void {
+  if (!sessionId || sessionId === draftId) return;
+  const draft = getWebUIPluginPanelTabsStore(rightPanelSlot, draftId);
   getWebUIPluginPanelTabsStore(rightPanelSlot, sessionId).adopt(draft);
   draft.reset();
 }
 
-export function resetDraftConversationPanelState(): void {
-  getWebUIPluginPanelTabsStore(rightPanelSlot).reset();
+export function resetDraftConversationPanelState(draftId = 'new'): void {
+  getWebUIPluginPanelTabsStore(rightPanelSlot, draftId).reset();
 }
 
 /** The conversation right panel keeps independent tab state for each session. */

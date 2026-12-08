@@ -2,9 +2,10 @@ import { array, bool, component, integer, object, text, token } from './shared.t
 
 const rule = object({ required: bool, min: integer(), max: integer(), pattern: text, message: text });
 const fieldName = { kind: 'string', maxBytes: 200 } as const;
-export const formRule = component('Form', { name: fieldName, requiredMark: bool,
+export const formRule = component('Form', { name: fieldName, requiredMark: bool, submitOnEnter: bool,
   layout: token('vertical', 'horizontal', 'inline'), disabled: bool, ariaLabel: text }, {
   required: ['name'], allowChildren: true, childComponents: ['Form.Item'],
+  events: { 'ui.change': object({ values: { kind: 'record', value: text } }, ['values']) },
   validate: (props) => String(props.name).trim() ? null : 'Form.name must not be empty',
 });
 export const formItemRule = component('Form.Item', { name: fieldName, label: text, rules: array(rule) }, {

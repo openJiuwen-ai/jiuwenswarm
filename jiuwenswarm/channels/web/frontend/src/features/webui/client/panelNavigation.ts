@@ -285,6 +285,7 @@ export function requestPanelOpen(
   instanceKey: string,
   hostSessionId?: string | null,
 ): boolean {
+  if (source.scope === 'draft') return false;
   const targetSessionId = source.scope === 'application' ? hostSessionId ?? '' : source.sessionId;
   if (!targetSessionId || !runtime) return false;
   const sourceInstance = runtime.getInstance(webUIInstanceKey(source));

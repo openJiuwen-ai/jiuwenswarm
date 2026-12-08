@@ -57,6 +57,8 @@ export type WebUIPageMessage =
 export interface WebUIPageBinding {
   /** The runtime removes the record when this aborts, for example when its package is deactivated. */
   readonly signal: AbortSignal;
+  /** Classes that scope the stylesheet of the view to whatever shows this record; absent without one. */
+  readonly styleScopeClass?: string;
   readonly deliver: (
     action: WebUIComponentAction,
     frame: WebUINormalizedRenderFrame,
@@ -73,6 +75,8 @@ export interface WebUIPageSource {
    * the validation of the protocol with this catalog.
    */
   readonly catalog: WebUICatalog;
+  /** The registered page view has scoped styles, so its tree can name the corresponding classes. */
+  readonly localViewStyles?: boolean;
   /**
    * The frame goes to the address a host gave to a mounted view, which is where the frame of the view itself
    * goes. Such a frame is shown while the view is shown, waits behind the frames of a full slot, and takes
@@ -122,6 +126,8 @@ export interface WebUIInstanceSnapshot {
   page?: 'declared' | 'chosen';
   /** The package rendering this instance in the page failed to handle an event of the current frame. */
   actionFailed?: boolean;
+  /** Stylesheet scope of the page view that renders this instance, when the view declares one. */
+  styleScopeClass?: string;
 }
 
 export interface WebUIScopeSnapshot {

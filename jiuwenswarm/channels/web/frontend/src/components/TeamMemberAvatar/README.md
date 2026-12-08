@@ -29,7 +29,7 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 ```tsx
 <TeamMemberAvatar member={member.member_id} />
 <TeamMemberAvatar member={event.fromMember} />
-<TeamMemberAvatar member="team_leader" />
+<TeamLeaderAvatar />
 <TeamMemberAvatar member="user" />
 <TeamMemberAvatar member="ethan" />
 ```
@@ -41,6 +41,8 @@ import { TeamMemberAvatar } from '../TeamMemberAvatar';
 - 前端解析后的 `fromMember`
 
 不要传展示名、角色名或任务名。
+
+后端只给了队长角色时，从同一模块导入 `TeamLeaderAvatar`。它按该条消息所属团队的 `leader_id` 或队长名册记录取 ID。事件已给出 `fromMember` 时直接交给 `TeamMemberAvatar`。子智能体列表和详情用 `avatarRole="subagent"`，并传入子智能体自己的状态。
 
 ## 当前头像规则
 

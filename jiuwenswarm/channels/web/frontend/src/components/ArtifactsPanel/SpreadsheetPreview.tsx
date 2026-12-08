@@ -1,4 +1,4 @@
-import { gatewayFetch } from '../../services/gatewayFetch';
+import { fetchSessionFile } from '../../services/sessionFile';
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type UIEvent as ReactUIEvent } from 'react';
 import { AlertCircle, ChevronDown, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -38,7 +38,7 @@ function PreviewMessage({ children, danger = false }: { children: string; danger
   );
 }
 
-export function SpreadsheetPreview({ url, title, size }: { url: string; title: string; size?: number }) {
+export function SpreadsheetPreview({ url, title, size, sessionKey }: { url: string; title: string; size?: number; sessionKey?: string | null }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<PreviewStatus>(size !== undefined && size > MAX_SPREADSHEET_PREVIEW_BYTES ? 'too-large' : 'loading');
   const [workbook, setWorkbook] = useState<SpreadsheetWorkbookData | null>(null);
@@ -74,7 +74,7 @@ export function SpreadsheetPreview({ url, title, size }: { url: string; title: s
       worker.terminate();
     };
 
-    void gatewayFetch(url, { cache: 'no-store', signal: abortController.signal })
+    void fetchSessionFile(sessionKey, url, { cache: 'no-store', signal: abortController.signal })
       .then(async response => {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
         const contentLength = Number(response.headers.get('content-length'));
@@ -98,7 +98,7 @@ export function SpreadsheetPreview({ url, title, size }: { url: string; title: s
       abortController.abort();
       worker.terminate();
     };
-  }, [size, url]);
+  }, [size, url, sessionKey]);
 
   if (status === 'loading') {
     return (

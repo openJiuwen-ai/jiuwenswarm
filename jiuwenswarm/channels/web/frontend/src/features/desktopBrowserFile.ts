@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getApiBase } from '../utils/env';
+import { isRemoteSessionFile } from '../services/sessionFile';
 import { useChatStore } from '../stores/chatStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { openSingleAgentPanel } from './singleAgentPanelState';
@@ -101,9 +102,11 @@ export function openFileInDesktopBrowser(file: DesktopBrowserOpenableFile): bool
   if (!window.jiuwenDesktop) return false;
   if (isDesktopBrowserHeadless()) return false;
   if (!isDesktopBrowserPreviewableFile(file.name)) return false;
+  const sessionId = activeSessionId();
+  // Remote files need the renderer's session-bound fetch and renewal before they can be displayed.
+  if (file.download_url && isRemoteSessionFile(sessionId, file.download_url)) return false;
   const url = buildInlineFileUrl(file.download_url);
   if (!url) return false;
-  const sessionId = activeSessionId();
   persistDesktopBrowserTabFlags(sessionId, { requested: true, closed: false });
   void window.jiuwenDesktop.browser.navigate(url, sessionId).catch((error) => {
     console.warn('[desktop.browser] file open failed:', error);

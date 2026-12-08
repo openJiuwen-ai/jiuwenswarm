@@ -26,6 +26,7 @@ for (const [name, value] of Object.entries({
   Node: dom.window.Node,
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   CustomEvent: dom.window.CustomEvent,
   MutationObserver: dom.window.MutationObserver,
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -78,7 +79,7 @@ try {
 const [
   { ConversationSidebar }, { useWorkspaceStore }, { ChatPanel }, { ToolPanel },
   { useChatStore }, { useSessionStore }, { useAuthStore },
-  { parseHistoryJsonFileToTimelinePreview }, { webClient }, { findSlashCommand },
+  { parseHistoryJsonFileToTimelinePreview }, { nativeConnections, webClient }, { findSlashCommand },
 ] = modules;
 const i18n = i18next.createInstance();
 await i18n.init({
@@ -93,7 +94,7 @@ async function withSidebar(edition, workMode, run) {
   window.__JIUWENSWARM_EDITION__ = edition;
   useWorkspaceStore.setState({ workMode, projects: [], pinnedSessions: [], loadProjects: async () => true });
   const root = createRoot(document.getElementById('root'));
-  let newConversations = 0;
+  const newConversations = [];
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   const click = element => act(async () => {
     assert.ok(element, 'click target exists');
@@ -102,13 +103,13 @@ async function withSidebar(edition, workMode, run) {
   try {
     await act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement(ConversationSidebar, {
       activeSessionId: null,
-      onNew: () => { newConversations += 1; },
+      onNew: options => newConversations.push(options),
       onSelect() {},
       onOpenCron() {},
       isCronActive: false,
       peek: true,
     }))));
-    await run({ byId, click, newConversations: () => newConversations });
+    await run({ byId, click, newConversations });
   } finally {
     await act(async () => root.unmount());
     useWorkspaceStore.setState(previousWorkspace, true);
@@ -129,7 +130,7 @@ for (const initialMode of ['work', 'code', 'design']) {
       assert.equal(trigger.hasAttribute('aria-haspopup'), false);
       await click(trigger);
       assert.equal(byId('multi-session-work-mode-menu'), null);
-      assert.equal(newConversations(), 0);
+      assert.equal(newConversations.length, 0);
     }));
 }
 
@@ -146,7 +147,22 @@ test('personal keeps its saved mode and can switch among work, code and design',
       assert.equal(byId('multi-session-work-mode-label').dataset.variant, mode);
       assert.equal(byId('multi-session-work-mode-menu'), null);
     }
-    assert.equal(newConversations(), 3);
+    assert.equal(newConversations.length, 3);
+  }));
+
+test('switching work and code keeps the current draft service', () =>
+  withSidebar('personal', 'work', async ({ byId, click, newConversations }) => {
+    const previousId = useChatStore.getState().activeSessionId;
+    try {
+      for (const [draftId, mode] of [['appliance:new', 'code'], ['new', 'work']]) {
+        await act(async () => useChatStore.getState().setActiveSessionId(draftId));
+        await click(byId('multi-session-work-mode-trigger'));
+        await click(byId(`multi-session-work-mode-menu-${mode}`));
+      }
+      assert.deepEqual(newConversations, [{ serviceId: 'appliance' }, { serviceId: 'local' }]);
+    } finally {
+      await act(async () => useChatStore.getState().setActiveSessionId(previousId));
+    }
   }));
 
 const noop = () => {};
@@ -184,6 +200,26 @@ async function withChatTools(edition, run) {
     delete window.__JIUWENSWARM_EDITION__;
   }
 }
+
+test('a workspace with free models hidden does not promote them on the welcome mascot', (t) =>
+  withChatTools('personal', async ({ render, byId }) => {
+    const snapshot = {
+      services: [], visible: [], features: { freeModels: { visible: false } },
+    };
+    t.mock.method(nativeConnections, 'getSnapshot', () => snapshot);
+    useAuthStore.setState({ islogin: false });
+    useChatStore.getState().ensureRuntime('new');
+    useSessionStore.getState().ensureRuntime('new');
+    useChatStore.getState().setActiveSessionId('new');
+    await render(createElement(ChatPanel, { promptSuggestionBox, onSendMessage: noop, isProcessing: false }));
+    const mascot = byId('chat-panel-welcome-banner');
+    assert.ok(mascot);
+    await act(async () => mascot.dispatchEvent(new dom.window.MouseEvent('mouseover', { bubbles: true })));
+    const bubble = byId('chat-panel-welcome-banner-bubble');
+    assert.match(bubble.className, /--visible/);
+    assert.equal(bubble.textContent, i18n.t('chat.welcomeBubbleText'));
+    assert.equal(byId('chat-panel-free-models-claim'), null);
+  }));
 
 for (const edition of ['enterprise', 'personal']) {
   test(`${edition} welcome shows the free-model campaign and Plan entries only in personal mode`, () =>
@@ -252,6 +288,7 @@ test('enterprise references merge selected and called skills, restore history an
     const panel = () => createElement(ToolPanel, {
       webUIPanels: { panels: [], renderPanel: () => null, openRequest: null, consumeOpenRequest: noop },
       sessionId: useChatStore.getState().activeSessionId,
+      isConnected: true,
       teamAreaExpanded: false, teamAreaActiveTab: 'planning', teamAreaActiveDetailTab: 'messages',
       singleAgentPanelExpanded: false, singleAgentPanelActiveTab: 'planning',
       setTeamAreaExpanded: noop, setTeamAreaActiveTab: noop, setTeamAreaActiveDetailTab: noop,
@@ -268,4 +305,56 @@ test('enterprise references merge selected and called skills, restore history an
     await act(async () => { restore(); useChatStore.getState().setActiveSessionId(sid); });
     await render(panel());
     assert.deepEqual(referenceNames(), ['selected-skill', 'called-skill']);
+  }));
+
+test('Team panel restores history and tasks from the active conversation service', (t) =>
+  withChatTools('personal', async ({ render }) => {
+    const localSessionId = 'web_team_panel';
+    const remoteSessionId = `device:${localSessionId}`;
+    const calls = [];
+    const request = nativeConnections.request.bind(nativeConnections);
+    t.mock.method(nativeConnections, 'request', async (method, params, options) => {
+      if (method !== 'team.history.get' && method !== 'team.snapshot') return request(method, params, options);
+      calls.push([method, params.session_id]);
+      const source = params.session_id === remoteSessionId ? 'device' : 'local';
+      if (method === 'team.snapshot') {
+        return { tasks: [{ task_id: 'shared-task', title: `${source} task`, status: 'pending' }] };
+      }
+      return { has_more: false, records: [{
+        event_type: 'team.member',
+        event_payload: {
+          session_id: localSessionId,
+          event: { type: 'team.member.spawned', member_id: `${source}-worker`, mode: 'teammate' },
+        },
+      }] };
+    });
+    for (const id of [localSessionId, remoteSessionId]) {
+      useChatStore.getState().ensureRuntime(id);
+      useSessionStore.getState().ensureRuntime(id);
+      useSessionStore.getState().setMode(id, 'team');
+    }
+    useChatStore.getState().setActiveSessionId(remoteSessionId);
+    const panel = (sessionId, isConnected) => createElement(ToolPanel, {
+      webUIPanels: { panels: [], renderPanel: () => null, openRequest: null, consumeOpenRequest: noop },
+      sessionId, isConnected,
+      teamAreaExpanded: false, teamAreaActiveTab: 'planning', teamAreaActiveDetailTab: 'messages',
+      singleAgentPanelExpanded: false, singleAgentPanelActiveTab: 'planning',
+      setTeamAreaExpanded: noop, setTeamAreaActiveTab: noop, setTeamAreaActiveDetailTab: noop,
+      setTeamAreaSelectedMemberId: noop, setTeamAreaSelectedArtifactId: noop,
+      setSingleAgentPanelExpanded: noop, setSingleAgentPanelActiveTab: noop,
+      setSingleAgentPanelSelectedArtifactId: noop, setSingleAgentPanelSelectedSubagentId: noop,
+    });
+    await render(panel(remoteSessionId, false));
+    assert.deepEqual(calls, []);
+    await render(panel(remoteSessionId, true));
+    assert.deepEqual(calls, [['team.history.get', remoteSessionId], ['team.snapshot', remoteSessionId]]);
+
+    await act(async () => { useChatStore.getState().setActiveSessionId(localSessionId); });
+    await render(panel(localSessionId, true));
+    assert.deepEqual(calls.slice(2), [['team.history.get', localSessionId], ['team.snapshot', localSessionId]]);
+    for (const [id, source] of [[remoteSessionId, 'device'], [localSessionId, 'local']]) {
+      const runtime = useSessionStore.getState().getRuntime(id);
+      assert.deepEqual(runtime.teamMembers.map(member => member.member_id), [`${source}-worker`]);
+      assert.deepEqual(runtime.teamTasks.map(task => task.title), [`${source} task`]);
+    }
   }));

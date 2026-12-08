@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 export interface TeamConnectionPresentation {
   memberIds: string[];
   reason?: 'runtime_unavailable';
@@ -8,7 +9,7 @@ const STORAGE_PREFIX = 'jiuwenclaw_team_connection_presentation:';
 export function loadTeamConnectionPresentation(sessionId: string): TeamConnectionPresentation | null {
   if (typeof sessionStorage === 'undefined') return null;
   try {
-    const stored = JSON.parse(sessionStorage.getItem(`${STORAGE_PREFIX}${sessionId}`) || 'null');
+    const stored = JSON.parse(sessionStorage.getItem(workspaceStorageKey(`${STORAGE_PREFIX}${sessionId}`, sessionId)) || 'null');
     const memberIds: unknown = Array.isArray(stored) ? stored : stored?.memberIds;
     if (!Array.isArray(memberIds) || !memberIds.every((id) => typeof id === 'string') || !memberIds.length) return null;
     return stored?.reason === 'runtime_unavailable' ? { memberIds, reason: 'runtime_unavailable' } : { memberIds };
@@ -23,7 +24,7 @@ export function saveTeamConnectionPresentation(
 ): void {
   if (typeof sessionStorage === 'undefined') return;
   try {
-    const key = `${STORAGE_PREFIX}${sessionId}`;
+    const key = workspaceStorageKey(`${STORAGE_PREFIX}${sessionId}`, sessionId);
     if (presentation?.memberIds.length) {
       sessionStorage.setItem(key, JSON.stringify(presentation.reason ? presentation : presentation.memberIds));
     } else {

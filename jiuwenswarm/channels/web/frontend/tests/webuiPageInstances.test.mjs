@@ -40,6 +40,7 @@ const {
   WebUIPluginPanelHome,
   WebUIProvider,
   WebUIRegistry,
+  WebUISlotProvider,
 } = await import('../node_modules/.cache/webui-page-instances/webuiPageInstances.js');
 
 const FOOTER = 'application.sidebar.footer';
@@ -478,7 +479,31 @@ function mountView(runtime, registry, registered, sessionId = '', selection = {}
   };
 }
 
-test('every declared view answers a ready notification, and a view declaration takes no options', async (t) => {
+test('styled page views can render their own parts through the shared frame validator', async (t) => {
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const source = `
+export function register(registrar) {
+  registrar.view('styled', { styleSheet: ':scope { display: block; }' });
+  registrar.registerEventHandler('ui.ready', (_event, ops) => ops.ui.render({
+    root: { component: 'Text', props: { value: 'Styled' }, part: 'label' },
+  }), { viewId: 'styled' });
+}`;
+  const page = await loadPage(t, [{ ...descriptor('pkg.style', [view('styled', FOOTER, 'application')]), source }]);
+  const registered = page.view('styled');
+  const mounted = mountView(runtime, page.registry, registered);
+  await page.registry.ready(registered, pageInvocation(mounted.caller, mounted.signal));
+  const instance = runtime.getInstance(webUIInstanceKey(mounted.target));
+  assert.equal(instance.frame.tree.part, 'label');
+  assert.match(instance.styleScopeClass, /webui-view-/);
+  const frame = serviceFrame(serviceTarget(FOOTER, 'remote'));
+  frame.root.part = 'label';
+  assert.equal(createProtocolPipeline(componentCatalog).processRenderFrame(frame).ok, false);
+  mounted.unmount();
+});
+
+test('every declared view answers a ready notification and no view opts into an alternate mount lifecycle', async (t) => {
   // The registry reports each refused registration; the assertions below name the reason.
   t.mock.method(console, 'error', () => undefined);
   const page = await loadPage(t, [{ ...descriptor('pkg.lab', LAB_VIEWS), source: LAB_SOURCE }]);
@@ -590,6 +615,9 @@ test('invalid render requests are refused and leave every frame as it was', asyn
     { root, target: probe('A'), mode: 'merge' },
     { target: probe('A') },
     { root, target: probe('A'), schemaVersion: 2 },
+    // A window role selects the window of the entry's own frame: not of a targeted instance, and not in a clear.
+    { mode: 'clear', windowRole: 'sign-in' },
+    { root, target: probe('A'), windowRole: 'sign-in' },
   ];
   state.requests.push({ root, target: probe('A') });
   await page.registry.ready(page.view('lab'), pageInvocation(caller, signal));
@@ -599,14 +627,17 @@ test('invalid render requests are refused and leave every frame as it was', asyn
   state.requests.length = 0;
   state.outcomes.length = 0;
   state.requests.push(...refused);
-  // Content the slot does not take, and an action the package never registered.
+  // Content the slot does not take, an action the package never registered, and a window a view other than
+  // the entry cannot choose.
   state.requests.push({ root: { component: 'Panel', props: { title: 'Not here' }, children: [root] }, target: probe('B') });
   state.requests.push({ root: { component: 'Button', props: { value: 'X' }, events: { 'ui.click': { id: 'never-registered' } } },
     target: probe('B') });
+  state.requests.push({ root, windowRole: 'sign-in' });
   await page.registry.ready(page.view('lab'), pageInvocation(caller, signal));
   assert.deepEqual(state.outcomes.slice(0, refused.length), Array(refused.length).fill(INPUT_EVENT));
   assert.match(state.outcomes[refused.length], /Panel is only allowed/);
   assert.match(state.outcomes[refused.length + 1], /Unregistered WebUI action/);
+  assert.match(state.outcomes[refused.length + 2], /Window selection requires the active entry/);
   assert.equal(runtime.getInstance(key), before, 'the refused requests did not touch the shown frame');
   assert.deepEqual(keys(runtime, 's1', BELOW), [key], 'and registered nothing');
 });
@@ -910,7 +941,10 @@ async function mountTree(dom, tree) {
   const root = createRoot(document.getElementById('root'));
   await act(async () => root.render(tree));
   dom.defer(async () => { await act(async () => root.unmount()); });
-  return { container: document.getElementById('root') };
+  return {
+    container: document.getElementById('root'),
+    render: (next) => act(async () => root.render(next)),
+  };
 }
 
 async function pageI18n() {
@@ -1974,3 +2008,165 @@ test('a single slot keeps the service frame first; without one the page instance
   // A slot outside the catalog is no legal place to show anything.
   assert.deepEqual(selectSlotInstances(runtime, '', 'not.a.registered.slot'), { matching: [], shown: [] });
 });
+
+// ---- Conversations of another service and drafts: shown from the instance table, with no service asked ----
+
+test('a conversation of another service shows the cards of its page packages, which answer clicks; only the local service is asked about its own conversations',
+  async (t) => {
+    const dom = installDom(t);
+    const transport = createMockTransport();
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    t.after(() => runtime.dispose());
+    const page = await loadPage(t, [{ ...descriptor('pkg.remote',
+      [view('cards', BELOW, 'session'), view('note', BELOW, 'session')]), source: `
+export const log = [];
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'note' });
+  registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+    log.push('ready');
+    await ops.ui.render({ root: { component: 'Button', props: { value: 'Ping' }, events: { 'ui.click': { id: 'ping' } } } });
+    // The card belongs to the conversation whose slot receives it.
+    await ops.ui.render({ target: { viewId: 'note', instanceKey: 'kept' }, root: { component: 'Text',
+      props: { value: 'Kept card ' + log.filter((entry) => entry === 'ready').length } } });
+  }, { viewId: 'cards' });
+  registrar.registerEventHandler('ui.click', (_event, ops) => { log.push([ops.page.sessionId, ops.page.scope]); },
+    { actionId: 'ping' });
+}` }]);
+    const plugin = page.plugins['pkg.remote'];
+    const i18n = await pageI18n();
+    // The page context names a conversation twice: as the local service knows it, and as the browser does.
+    const tree = (sessionId, sessionKey) => createElement(WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(I18nextProvider, { i18n },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+          createElement(WebUISlotProvider, { sessionId, sessionKey }, createElement(WebUIHost, { slotId: BELOW })))));
+    const mounted = await mountTree(dom, tree(null, 'cloud:review'));
+    const shown = () => [...mounted.container.querySelectorAll('[data-testid="webui-host-instance"]')]
+      .map((node) => node.textContent);
+    const readies = () => transport.dispatches.filter((request) => request.event === 'ui.ready');
+
+    await until(() => shown()[1] === 'Kept card 1', 'the cards of another service are shown from the instance table');
+    assert.equal(keys(runtime, 'cloud:review', BELOW).length, 2);
+    await act(async () => buttonIn(mounted.container, 'Ping').click());
+    await until(() => plugin.log.length === 2, 'the click reaches the package of the card');
+    assert.deepEqual(plugin.log[1], [undefined, 'session'], 'a conversation of another service has no local session');
+    assert.equal(readies().length, 0, 'the local service is not asked about a conversation of another service');
+
+    // The same conversation name on another service is another conversation. The view follows the
+    // conversation the page shows; the previous conversation's page cards leave with its slot.
+    await mounted.render(tree(null, 'box:review'));
+    await until(() => shown()[1] === 'Kept card 2', 'the other service shows its own cards');
+    assert.deepEqual(shown(), ['Ping', 'Kept card 2'], 'only the cards of the current conversation show');
+    assert.deepEqual(keys(runtime, 'cloud:review', BELOW), [], 'both page cards leave with their slot');
+    assert.equal(keys(runtime, 'box:review', BELOW).length, 2);
+    assert.equal(readies().length, 0);
+
+    // A conversation of the local service is asked for once, under the address the service knows.
+    await mounted.render(tree('review', 'review'));
+    await until(() => readies().length === 1 && shown()[1] === 'Kept card 3',
+      'the local service receives one ready for its conversation');
+    assert.equal(readies()[0].target.sessionId, 'review');
+    assert.equal(readies()[0].target.slotId, BELOW);
+    assert.deepEqual(shown(), ['Ping', 'Kept card 3']);
+    assert.equal(readies().length, 1);
+  });
+
+test('a draft shows its views from the instance table under the draft key, knows its source and asks no service', async (t) => {
+  const dom = installDom(t);
+  const transport = createMockTransport();
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  const DRAFT_SLOT = 'conversation.input.footer.actions';
+  const page = await loadPage(t, [{ ...descriptor('pkg.draft', [view('switch', DRAFT_SLOT, 'draft')]), source: `
+export const seen = [];
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', (_event, ops) => {
+    seen.push(ops.conversation.services());
+    return ops.ui.render({ root: { component: 'Button', props: { value: 'Start on the appliance' },
+      events: { 'ui.click': { id: 'start' } } } });
+  }, { viewId: 'switch' });
+  registrar.registerEventHandler('ui.click', (_event, ops) => ops.conversation.setService('cloud'), { actionId: 'start' });
+}` }]);
+  const plugin = page.plugins['pkg.draft'];
+  const switches = [];
+  const mounted = await mountTree(dom, createElement(WebUIExtensionRoot,
+    { startup: page.startup, subscribePublicationChanged: () => () => {} },
+    createElement(I18nextProvider, { i18n: await pageI18n() },
+      createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+        // A draft has no conversation yet: the page context names none, the slot names the draft key.
+        createElement(WebUISlotProvider, { sessionId: null, sessionKey: null },
+          createElement(WebUIHost, { slotId: DRAFT_SLOT, scope: 'draft', draftId: 'cloud:new', layout: 'row',
+            setService: (serviceId) => switches.push(serviceId) }))))));
+  const shown = () => [...mounted.container.querySelectorAll('[data-testid="webui-host-instance"]')];
+  const failures = () => mounted.container.querySelectorAll('[data-testid="web-extensions-view-error"]');
+
+  await until(() => shown()[0]?.textContent.includes('Start on the appliance'), 'the draft view is shown from the instance table');
+  assert.equal(keys(runtime, 'cloud:new', DRAFT_SLOT).length, 1, 'the view is a record under the draft key');
+  assert.deepEqual(plugin.seen, [{ visible: [], current: 'cloud' }], 'the draft knows the service it would start on');
+  assert.equal(transport.dispatches.length, 0, 'no service is asked about a draft');
+  // Without a workspace that shows several sources there is nowhere to switch to, and the view says so.
+  await act(async () => buttonIn(mounted.container, 'Start on the appliance').click());
+  await until(() => failures().length === 1, 'the switch the workspace does not offer is refused');
+  assert.deepEqual(switches, []);
+  assert.equal(transport.dispatches.length, 0);
+});
+
+test('the right panel tabs follow the page identity too: a conversation of another service gets its page panels and no service mount',
+  async (t) => {
+    const dom = installDom(t);
+    const transport = createMockTransport();
+    const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+    runtime.start();
+    t.after(() => runtime.dispose());
+    const SESSION = 'cloud:review';
+    const SLOT = 'conversation.panel.right';
+    const page = await loadPage(t, [{ ...descriptor('pkg.remote-panels',
+      [view('lab', 'conversation.header.actions', 'session'), view('alpha', SLOT, 'session')]), source: `
+export const calls = [];
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'alpha' });
+  registrar.registerEventHandler('ui.ready', (_event, ops) => ops.ui.render({ root: { component: 'Button',
+    props: { value: 'Add panel' }, events: { 'ui.click': { id: 'add' } } } }), { viewId: 'lab' });
+  registrar.registerEventHandler('ui.click', (_event, ops) => ops.ui.render({ target: { viewId: 'alpha', instanceKey: 'A' },
+    root: { component: 'Panel', props: { title: 'Appliance' }, children: [{ component: 'Text', props: { value: 'Appliance body' } },
+      { component: 'Button', props: { value: 'Ping' }, events: { 'ui.click': { id: 'ping' } } }] } }), { actionId: 'add' });
+  registrar.registerEventHandler('ui.click', (_event, ops) => { calls.push([ops.page.sessionId, ops.page.scope]); },
+    { actionId: 'ping' });
+}` }]);
+    let current;
+    function Panels() {
+      // The app passes no local service conversation for a conversation of another service, and its browser key.
+      const discovery = useWebUIPanels({ slotId: SLOT, sessionId: null, sessionKey: SESSION });
+      const tabs = useWebUIPluginPanelTabs({ slotId: SLOT, sessionId: SESSION, ...discovery });
+      current = { discovery, tabs };
+      return createElement('div', null, discovery.localViews,
+        createElement('div', { 'data-testid': 'active' },
+          tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null));
+    }
+    const mounted = await mountTree(dom, createElement(WebUIExtensionRoot,
+      { startup: page.startup, subscribePublicationChanged: () => () => {} },
+      createElement(I18nextProvider, { i18n: await pageI18n() },
+        createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+          createElement(WebUISlotProvider, { sessionId: null, sessionKey: SESSION },
+            createElement(WebUIHost, { slotId: 'conversation.header.actions' }),
+            createElement(Panels))))));
+    const active = () => mounted.container.querySelector('[data-testid="active"]')?.textContent ?? '';
+
+    await until(() => buttonIn(mounted.container, 'Add panel'), 'the lab of the conversation draws its button');
+    await act(async () => buttonIn(mounted.container, 'Add panel').click());
+    await until(() => current.discovery.panels.length === 1, 'the panel is discovered under the session key');
+    assert.equal(current.discovery.panels[0].panelId, 'pkg.remote-panels|A|alpha');
+    assert.equal(transport.dispatches.length, 0, 'neither slot asks the local service for this conversation');
+    assert.equal(current.discovery.openPanel({ packageId: 'pkg.remote-panels', instanceKey: 'A' }), true,
+      'a page panel opens by its own record, without a service request');
+    await until(() => active().includes('Appliance body'), 'the panel body shows');
+    await act(async () => buttonIn(mounted.container, 'Ping').click());
+    await until(() => page.plugins['pkg.remote-panels'].calls.length === 1, 'the panel answers with its own identity');
+    // The added instance names the conversation of its record.
+    assert.deepEqual(page.plugins['pkg.remote-panels'].calls, [[SESSION, 'session']]);
+    assert.equal(transport.dispatches.length, 0);
+    await mounted.render(null);
+    assert.deepEqual(keys(runtime, SESSION, SLOT), [], 'the panel records leave with their remote conversation host');
+  });

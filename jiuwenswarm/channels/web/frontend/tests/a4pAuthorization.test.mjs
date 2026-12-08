@@ -26,9 +26,7 @@ await build({
         useChatStore.getState = () => globalThis.a4pCard.state;
         export const useSessionStore = selector => selector({isConnected: globalThis.a4pCard.connected});`,
           '../services/webClient':
-            'export const webClient = {request: (...args) => globalThis.a4pCard.request(...args)};',
-          '../multi-session/state/newConversationLifecycle':
-            "export const NEW_CONVERSATION_ID = 'new';",
+            'export const nativeConnections = {request: (...args) => globalThis.a4pCard.request(...args)};',
           'react-i18next':
             'export const useTranslation = () => ({t: (key, values) => globalThis.a4pCard.translate(key, values)});',
         };

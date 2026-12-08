@@ -65,6 +65,7 @@ function createAppMarketWindows(BaseWindow, WebContentsView, getOwner, getIcon, 
     if (!owner || owner.isDestroyed()) throw new Error('Application host unavailable');
     if (!ownerCloseRegistered) {
       owner.once('closed', () => {
+        ownerCloseRegistered = false;
         for (const entry of [...windows.values()]) if (!entry.window.isDestroyed()) entry.window.destroy();
       });
       ownerCloseRegistered = true;

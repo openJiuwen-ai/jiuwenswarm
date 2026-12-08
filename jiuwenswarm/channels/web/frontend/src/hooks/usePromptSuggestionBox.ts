@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { webClient, webRequest } from '../services/webClient';
+import { nativeConnections, webClient, webRequest } from '../services/webClient';
 import { useChatStore } from '../stores';
 import type { ChatInputProvenance } from '../types';
 
@@ -83,12 +83,22 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
     close(null);
   }, [close]);
 
-  useEffect(() => webClient.onStateChange(state => {
-    if (state === 'ready') setRefreshVersion(value => value + 1);
-  }), []);
+  useEffect(() => {
+    const serviceState = () => nativeConnections.serviceFor(activeSessionId)?.state;
+    let previous = serviceState();
+    const stopService = nativeConnections.subscribe(() => {
+      const next = serviceState();
+      if (next === 'ready' && previous !== 'ready') setRefreshVersion(value => value + 1);
+      previous = next;
+    });
+    const stopLocal = webClient.onStateChange(state => {
+      if (state === 'ready' && !serviceState()) setRefreshVersion(value => value + 1);
+    });
+    return () => { stopLocal(); stopService(); };
+  }, [activeSessionId]);
 
   useEffect(() => {
-    const stopFinal = webClient.on<CompletedPayload>('chat.final', ({ payload }) => {
+    const stopFinal = nativeConnections.on<CompletedPayload>('chat.final', ({ payload }) => {
       const { session_id: sessionId, request_id: requestId } = payload;
       if (typeof sessionId !== 'string' || typeof requestId !== 'string') return;
       completedRequests.current.set(sessionId, requestId);
@@ -124,7 +134,7 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
       unshown.current.set(sessionId, next);
       if (pageActive && state.activeSessionId === sessionId) replace(next);
     };
-    const stopReady = webClient.on<ReadyPayload>('prompt_suggestion.ready', ({ payload }) => {
+    const stopReady = nativeConnections.on<ReadyPayload>('prompt_suggestion.ready', ({ payload }) => {
       if (!enabled.current) {
         setRefreshVersion(value => value + 1);
         return;
@@ -134,7 +144,7 @@ export function usePromptSuggestionBox(activeSessionId: string | null, hasConver
     // A new request in the session, from anywhere, ends the suggestion for the one before it. The
     // page also turns a session busy for late output of the request it just completed; that only
     // hides the suggestion until the page settles.
-    const stopProcessing = webClient.on<ProcessingPayload>('chat.processing_status', ({ payload }) => {
+    const stopProcessing = nativeConnections.on<ProcessingPayload>('chat.processing_status', ({ payload }) => {
       const { session_id: sessionId, request_id: requestId, is_processing: processing } = payload;
       if (processing !== true || typeof sessionId !== 'string' || typeof requestId !== 'string'
         || completedRequests.current.get(sessionId) === requestId) return;

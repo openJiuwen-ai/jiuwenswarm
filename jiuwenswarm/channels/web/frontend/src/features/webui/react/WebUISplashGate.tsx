@@ -27,7 +27,7 @@ import type { WorkMode } from '../../workspace/projectTypes';
 import { WebUIHost } from './WebUIHost.tsx';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import { SplashGateContext } from './splashGateContext.ts';
-import { WebUIExtensionSlot, useWebUIExtensionContext, useWebUIExtensionSnapshot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
+import { ExtensionCover, WebUIExtensionSlot, useWebUIExtensionContext, useWebUIExtensionSnapshot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 import {
   AppearanceBrandContext, DEFAULT_BRAND_LOGO, DEFAULT_BRAND_NAME, useBrandIdentity, useBrandImage,
 } from './appearanceBrand.tsx';
@@ -143,6 +143,7 @@ export function WebUISplashGate({
   const registry = registryOverride ?? context?.registry;
   const extensionContext = useWebUIExtensionContext();
   const extensions = extensionContext?.registry;
+  const brand = extensionContext?.brand;
   const extensionSnapshot = useWebUIExtensionSnapshot();
   const { i18n } = useTranslation();
   const locale = i18n.language?.startsWith('zh') ? 'zh' : 'en';
@@ -263,6 +264,7 @@ export function WebUISplashGate({
         workMode={workMode} onReadySettled={appearanceReady} containerFor={() => null} /> : null}
       {children}
       {!open && typeof document !== 'undefined' && createPortal(
+        !provider && brand?.splashLayout === 'viewport' ? <ExtensionCover brand={brand} locale={locale} /> :
         <div className="webui-splash" data-testid="webui-splash" data-variant={state?.phase} data-look={look}>
           {provider ? (
             <MediaSurfacePolicyContext.Provider value={policy}>

@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useChatStore } from '../../stores/chatStore';
 import { useSessionArtifacts } from '.';
 import { ArtifactList } from '.';
 import { FilePreview } from './FilePreview';
@@ -16,6 +17,7 @@ export function ArtifactExpandedPanel({
   onSelectArtifact: (artifactId: string) => void;
 }) {
   const { t } = useTranslation();
+  const sessionKey = useChatStore((state) => state.activeSessionId);
   const artifacts = useSessionArtifacts();
   // 素材（session assets）不一定在消息产物里：只有走过 send_file_to_user 的才会进
   // buildArtifacts。点素材时先把它登记进 registry，这里查不到列表就回退查 registry，
@@ -81,7 +83,7 @@ export function ArtifactExpandedPanel({
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-hidden bg-transparent p-3" data-testid="artifact-preview-surface">
-          <FilePreview artifact={selectedArtifact} onPresentationStructureInvalidChange={handlePresentationStructureInvalidChange} />
+          <FilePreview key={JSON.stringify([sessionKey, selectedArtifact.id])} sessionKey={sessionKey} artifact={selectedArtifact} onPresentationStructureInvalidChange={handlePresentationStructureInvalidChange} />
         </div>
       </div>
     );

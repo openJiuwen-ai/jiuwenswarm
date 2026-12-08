@@ -1,8 +1,10 @@
 import { createRendererRegistry } from '../types.ts';
 import { WebUIBox } from './webuiBox/WebUIBox.tsx';
+import { WebUIModal } from './webuiModal/WebUIModal.tsx';
 import { WebUIText } from './webuiText/WebUIText.tsx';
 import { WebUIButton } from './webuiButton/WebUIButton.tsx';
 import { WebUIInput } from './webuiInput/WebUIInput.tsx';
+import { WebUICheckbox } from './webuiCheckbox/WebUICheckbox.tsx';
 import { WebUISwitch } from './webuiSwitch/WebUISwitch.tsx';
 import { WebUISelect } from './webuiSelect/WebUISelect.tsx';
 import { WebUITreeSelect } from './webuiTreeSelect/WebUITreeSelect.tsx';
@@ -28,9 +30,11 @@ import { WebUIApplicationSurface } from './webuiApplicationSurface/WebUIApplicat
 export function createComponentRendererRegistry() {
   return createRendererRegistry({
     Box: WebUIBox,
+    Modal: WebUIModal,
     Text: WebUIText,
     Button: WebUIButton,
     Input: WebUIInput,
+    Checkbox: WebUICheckbox,
     Switch: WebUISwitch,
     Select: WebUISelect,
     TreeSelect: WebUITreeSelect,

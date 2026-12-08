@@ -43,7 +43,8 @@ function PluginSettingsItem({
   descriptionKey?: string;
 }) {
   const { t } = useTranslation();
-  // Service frames and page instances of this item share one host and one place.
+  // Service frames and page instances of this item share one host and one place. The host mounts the
+  // page view under the session key of the page, so an item of a remote service follows that service.
   const control = (
     <WebUIHost
       slotId="application.settings"
@@ -106,8 +107,7 @@ export function usePluginSettingsCatalogWarmup(
 export function usePluginSettings(base: SettingsPageDefinition) {
   const { i18n } = useTranslation();
   const { request, isConnected } = useSettingsServices();
-  const { sessionId } = useWebUISlotContext();
-  const hasSession = !!sessionId;
+  const { sessionId, sessionKey } = useWebUISlotContext();
   const localSettings = useWebUIExtensionSettings();
   const store = useCatalogStore();
   // Back on Settings, the last valid catalog of this page shows at once; the refresh below runs behind it.
@@ -124,6 +124,8 @@ export function usePluginSettings(base: SettingsPageDefinition) {
   }, [isConnected, request, store]);
   // S_18: a failure is always reported; the menus already shown stay next to it, native settings stay usable.
   const loadError = snapshot.failed;
+  // The items keep their identity whatever conversation the page shows, so an application item is not
+  // mounted again when the user switches conversations. Session items are selected below.
   const contributions = useMemo(() => {
     const declarations = [...catalog.items, ...localSettings];
     for (const item of declarations) {
@@ -133,28 +135,34 @@ export function usePluginSettings(base: SettingsPageDefinition) {
         if (item.description) i18n.addResource(language, 'translation', `${prefix}.description`, item.description[language]);
       }
     }
-    const values: (SettingsContribution & { scope?: 'session' | 'application' })[] = declarations.map(
+    const values: (SettingsContribution & { scope?: Declaration['scope']; session?: 'service' | 'page' })[] = declarations.map(
       (declaration) => {
         const id = `${declaration.package_id}::${declaration.id}`;
         const prefix = `settingsPlugins.${resourceId(declaration.package_id)}.${resourceId(declaration.id)}`;
         const titleKey = declaration.title ? `${prefix}.title` : undefined;
         const descriptionKey = declaration.description ? `${prefix}.description` : undefined;
+        // A session item is shown in a conversation: one of the local service for a service item, or
+        // any conversation of the page for an item a package of this page declares.
+        const session = localSettings.includes(declaration) ? 'page' : 'service';
         if (declaration.kind === 'menu')
           return {
             kind: 'menu',
             location: declaration.location,
+            scope: declaration.scope,
             value: { id, titleKey: titleKey!, descriptionKey, icon: () => buttonIcon(declaration.icon), sections: [] },
           };
         if (declaration.kind === 'section')
           return {
             kind: 'section',
             location: declaration.location,
+            scope: declaration.scope,
             value: { id, titleKey, descriptionKey, items: [] },
           };
         return {
           kind: 'item',
           location: declaration.location,
           scope: declaration.scope,
+          session: declaration.scope === 'session' ? session : undefined,
           value: {
             id,
             component: 'custom',
@@ -168,14 +176,11 @@ export function usePluginSettings(base: SettingsPageDefinition) {
     );
     return values;
   }, [catalog, i18n, localSettings]);
-  const result = useMemo(
-    () =>
-      composePluginSettings(
-        base,
-        contributions.filter((entry) => entry.scope !== 'session' || hasSession),
-      ),
-    [base, contributions, hasSession],
-  );
+  const result = useMemo(() => {
+    const conversation = Boolean(sessionKey ?? sessionId);
+    return composePluginSettings(base, contributions.filter((entry) => entry.scope !== 'session'
+      || (entry.session === 'service' ? sessionId : conversation)));
+  }, [base, contributions, sessionId, sessionKey]);
   return {
     definition: result.definition,
     loadError,

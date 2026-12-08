@@ -6,10 +6,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import importlib.metadata
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 RESOURCE_DESTINATION = Path("computer_use/_resources")
@@ -20,10 +22,27 @@ def bundle_data(project_root: Path) -> list[tuple[str, str]]:
     if sys.platform not in ("darwin", "win32"):
         return []
 
+    if sys.platform == "darwin":
+        sdk = importlib.metadata.distribution("openjiuwen-computeruse")
+        origin = json.loads(sdk.read_text("direct_url.json") or "{}")
+        with tempfile.TemporaryDirectory(prefix="workswarm-computer-use-") as temporary:
+            root = Path(temporary) / "source"
+            shutil.copytree(sdk.locate_file("computer_use/_resources"), root)
+            # This locked SDK calls a main-actor AppKit method through an unsafe async overload.
+            if origin.get("vcs_info", {}).get("commit_id") == "c0e29a0fa0e1026934589b68564ac67c38a4c4e3":
+                patch = project_root / "scripts" / "computer-use-appkit-actor.patch"
+                with patch.open("rb") as input_file:
+                    subprocess.run(["patch", "-p1"], cwd=root, stdin=input_file, check=True)
+            return _collect_native_resources(project_root, root)
+
     from computer_use.paths import repository_root
+
+    return _collect_native_resources(project_root, repository_root())
+
+
+def _collect_native_resources(project_root: Path, root: Path) -> list[tuple[str, str]]:
     from computer_use_native_tools.native import build_native
 
-    root = repository_root()
     executable = build_native(root=root)
     stage = project_root / "build/computer-use/resources"
     if stage.exists():
@@ -72,12 +91,15 @@ def macos_bundle_relative_path(root: Path) -> Path:
     return (root / executable).resolve().relative_to(root).parents[2]
 
 
-def finalize_macos_bundle(project_root: Path, collection_root: Path, app_bundle: Path) -> None:
+def finalize_macos_bundle(project_root: Path, collection_root: Path, app_bundle: Path | None) -> None:
     """Preserve the signed helper bundle after PyInstaller resource relocation."""
     stage = project_root / "build/computer-use/resources"
     relative = macos_bundle_relative_path(stage)
     source = stage / relative
-    for runtime_root in (collection_root, app_bundle / "Contents/Resources"):
+    runtime_roots = [collection_root]
+    if app_bundle is not None:
+        runtime_roots.append(app_bundle / "Contents/Resources")
+    for runtime_root in runtime_roots:
         destination = runtime_root / RESOURCE_DESTINATION / relative
         if destination.is_symlink():
             destination.unlink()
@@ -85,7 +107,8 @@ def finalize_macos_bundle(project_root: Path, collection_root: Path, app_bundle:
             shutil.rmtree(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, destination, symlinks=True)
-    subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
+    if app_bundle is not None:
+        subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
 
 
 if __name__ == "__main__":

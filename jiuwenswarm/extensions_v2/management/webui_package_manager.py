@@ -34,11 +34,21 @@ from jiuwenswarm.common.utils import get_user_workspace_dir
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_WEBUI
 from jiuwenswarm.extensions_v2.webui.constants import SLOT_CATALOG
+from jiuwenswarm.extensions_v2.webui.entry_windows import valid_entry_windows
 from jiuwenswarm.extensions_v2.webui.settings import SETTINGS_SLOT, parse_settings
 
 PUBLIC_PREFIX = "/webui/releases/"
 _IDENTITY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 _PATH_PART = re.compile(r"[a-zA-Z0-9._-]+")
+_BINDING_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+_BINDING_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
+_BINDING_METHOD = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+")
+_BINDING_PATH = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@%/-]{0,511}")
+# For each phase and write position, the field that selects the requests a binding applies to.
+_BINDING_POSITIONS = {
+    "ws": {"header": None, "query": None, "params": "method"},
+    "http": {"header": "path", "query": "path", "body": "path"},
+}
 
 
 
@@ -54,6 +64,8 @@ class WebUIPackage:
     frontend: dict
     resources: tuple[str, ...]
     views: tuple[dict, ...]
+    brand: dict | None
+    entry_windows: dict | None
     settings: tuple[dict, ...] = ()
 
 
@@ -98,6 +110,158 @@ def _ids(value: object) -> list[str]:
     return items
 
 
+def _native_services(value: object) -> dict:
+    services = _mapping(value, "frontend.nativeServices")
+    if len(services) > 16:
+        raise WebUIPackageError("Too many WebUI native services")
+    result = {}
+    for key, declaration in services.items():
+        service_id = _identity(key)
+        rule = _mapping(declaration, "WebUI native service")
+        if set(rule) - {"transport", "port", "http", "requestBindings", "errorMappings"}:
+            raise WebUIPackageError("Unknown WebUI native service field")
+        transport = rule.get("transport")
+        local = service_id == "local"
+        if "transport" in rule:
+            if transport not in (("local",) if local else ("ws", "wss")):
+                raise WebUIPackageError("Invalid WebUI native service transport")
+            if local and set(rule) & {"port", "http"}:
+                raise WebUIPackageError("Local service uses the host transport")
+            if not local:
+                port = rule.get("port", 19000)
+                if type(port) is not int or not 1 <= port <= 65535:
+                    raise WebUIPackageError("Invalid WebUI remote service port")
+        elif local or "http" not in rule or "port" in rule:
+            # A service without a transport serves HTTP only.
+            raise WebUIPackageError("Invalid WebUI native service transport")
+        if "http" in rule:
+            rule = {**rule, "http": _http_target(rule["http"])}
+        if "requestBindings" in rule:
+            rule = {**rule, "requestBindings": _request_bindings(
+                rule["requestBindings"], local=local, routes=tuple(rule.get("http", {}).get("routes", ())))}
+        if "errorMappings" in rule:
+            _validate_error_mappings(rule)
+        result[service_id] = dict(rule)
+    return result
+
+
+def _validate_error_mappings(service: dict) -> None:
+    rules = service["errorMappings"]
+    if not isinstance(rules, list):
+        raise WebUIPackageError("WebUI native service errorMappings must be an array")
+    seen = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or set(rule) != {"source", "code", "to"}:
+            raise WebUIPackageError("Invalid WebUI native service error mapping")
+        source, code = rule["source"], rule["code"]
+        _identity(rule["to"])
+        if source == "http.status":
+            valid = "http" in service and type(code) is int and 400 <= code <= 599
+        elif "transport" not in service:
+            valid = False
+        elif source == "ws.handshake":
+            valid = type(code) is int and 100 <= code <= 599 and code != 101
+        elif source == "ws.close":
+            valid = type(code) is int and (code in (1002, 1003) or 1007 <= code <= 1014 or 3000 <= code <= 4999)
+        elif source in ("ws.response", "ws.event"):
+            valid = isinstance(code, str) and bool(code)
+        else:
+            valid = False
+        if not valid:
+            raise WebUIPackageError("Invalid WebUI native service error source or code")
+        if (source, code) in seen:
+            raise WebUIPackageError("Duplicate WebUI native service error mapping")
+        seen.add((source, code))
+
+
+def _http_target(value: object) -> dict:
+    """Validate the HTTP endpoint a remote service also serves."""
+    rule = _mapping(value, "WebUI native service HTTP target")
+    routes = rule.get("routes")
+    if (set(rule) != {"transport", "port", "routes"} or rule["transport"] not in ("http", "https")
+            or type(rule["port"]) is not int or not 1 <= rule["port"] <= 65535
+            or not isinstance(routes, list) or not 1 <= len(routes) <= 32
+            or any(not isinstance(route, str) or not _BINDING_PATH.fullmatch(route) for route in routes)
+            or len(set(routes)) != len(routes)):
+        raise WebUIPackageError("Invalid WebUI native service HTTP target")
+    return dict(rule)
+
+
+def _request_bindings(value: object, *, local: bool, routes: tuple[str, ...]) -> list[dict]:
+    """Validate where the web server writes a connection's credentials on outbound requests."""
+    if not isinstance(value, list) or len(value) > 32:
+        raise WebUIPackageError("Invalid WebUI request bindings")
+    result, seen = [], set()
+    for item in value:
+        rule = _mapping(item, "WebUI request binding")
+        phase, position = rule.get("phase"), rule.get("in")
+        if (not isinstance(phase, str) or not isinstance(position, str)
+                or position not in _BINDING_POSITIONS.get(phase, {})):
+            raise WebUIPackageError("Invalid WebUI request binding phase or position")
+        matcher = _BINDING_POSITIONS[phase][position]
+        if (set(rule) != {"phase", "in", "auth", "name"} | ({matcher} if matcher else set())
+                or local and phase == "http"):
+            raise WebUIPackageError("Invalid WebUI request binding fields")
+        key, name = rule["auth"], rule["name"]
+        if (not isinstance(key, str) or not _BINDING_KEY.fullmatch(key)
+                or not isinstance(name, str) or not _BINDING_NAME.fullmatch(name)):
+            raise WebUIPackageError("Invalid WebUI request binding key or name")
+        target = ""
+        if matcher:
+            target = rule[matcher]
+            pattern = _BINDING_METHOD if matcher == "method" else _BINDING_PATH
+            if not isinstance(target, str) or not pattern.fullmatch(target):
+                raise WebUIPackageError("Invalid WebUI request binding matcher")
+        if (phase, position, name, target) in seen:
+            raise WebUIPackageError("Duplicate WebUI request binding")
+        seen.add((phase, position, name, target))
+        if matcher == "path" and not any(target.startswith(route) for route in routes):
+            raise WebUIPackageError("WebUI request binding path is outside the HTTP routes")
+        result.append(dict(rule))
+    return result
+
+
+def _brand(value: object, resources: tuple[str, ...]) -> dict:
+    raw = _mapping(value, "brand")
+    image_types = {".svg", ".png", ".webp", ".gif", ".jpg", ".jpeg"}
+    result = {
+        "title": _localized(raw.get("title")),
+        "logo": _asset(raw.get("logo"), resources, image_types),
+        "splash": _asset(raw.get("splash"), resources, image_types),
+        "splashLabel": _localized(raw.get("splashLabel")),
+    }
+    if "splashLayout" in raw:
+        if raw["splashLayout"] != "viewport" or Path(result["splash"]).suffix != ".svg":
+            raise WebUIPackageError("brand.splashLayout must be viewport and requires an SVG splash")
+        result["splashLayout"] = raw["splashLayout"]
+    icons = _mapping(raw.get("appIcon", {}), "brand.appIcon")
+    format_by_platform = {"windows": {".ico"}, "macos": {".icns"}, "linux": {".png"}}
+    if not icons.keys() <= format_by_platform.keys():
+        raise WebUIPackageError("Unsupported icon platform")
+    if icons:
+        result["appIcon"] = {key: _asset(value, resources, format_by_platform[key]) for key, value in icons.items()}
+    appearances = raw.get("sourceAppearance", [])
+    if not isinstance(appearances, list):
+        raise WebUIPackageError("brand.sourceAppearance must be an array")
+    overrides = []
+    seen = set()
+    for appearance in appearances:
+        item = _mapping(appearance, "Source appearance")
+        source = _mapping(item.get("source"), "Source reference")
+        package_id, source_id = _identity(source.get("packageId")), _identity(source.get("sourceId"))
+        if (package_id, source_id) in seen:
+            raise WebUIPackageError("Duplicate source appearance")
+        seen.add((package_id, source_id))
+        overrides.append({
+            "source": {"packageId": package_id, "sourceId": source_id},
+            "icon": _asset(item.get("icon"), resources, image_types),
+            "label": _localized(item.get("label")),
+        })
+    if overrides:
+        result["sourceAppearance"] = overrides
+    return result
+
+
 def read_webui_package(root: Path) -> WebUIPackage:
     """Read one manifest and validate it for both Core and WebUI."""
     root = root.expanduser().resolve()
@@ -111,9 +275,24 @@ def read_webui_package(root: Path) -> WebUIPackage:
                                                              for part in path.split("/")) for path in resources):
         raise WebUIPackageError("Invalid WebUI package resource paths")
     frontend = _mapping(raw.get("frontend"), "frontend")
-    if set(frontend) - {"entry"}:
+    if set(frontend) - {"entry", "entryGate", "nativeServices", "entryWindows"}:
         raise WebUIPackageError("Unknown WebUI frontend field")
     declared = {"entry": _asset(frontend.get("entry"), resources, {".js", ".mjs"})}
+    if "entryGate" in frontend:
+        declared["entryGate"] = _identity(frontend["entryGate"])
+    if "nativeServices" in frontend:
+        if "entryGate" not in declared:
+            raise WebUIPackageError("Native services require a login entry")
+        declared["nativeServices"] = _native_services(frontend["nativeServices"])
+
+    entry_windows = None
+    if "entryWindows" in frontend:
+        if "entryGate" not in declared:
+            raise WebUIPackageError("entryWindows requires a frontend.entryGate declaration")
+        entry_windows = frontend["entryWindows"]
+        if not valid_entry_windows(entry_windows):
+            raise WebUIPackageError("Invalid frontend.entryWindows declaration")
+
     raw_ui = _mapping(raw.get("ui", {"apiVersion": 1, "items": []}), "ui")
     if raw_ui.get("apiVersion") != 1 or not isinstance(raw_ui.get("items"), list):
         raise WebUIPackageError("Unsupported WebUI contributions")
@@ -166,7 +345,8 @@ def read_webui_package(root: Path) -> WebUIPackage:
         view_targets.add(target)
         views.append(view)
     _ids(ids)
-    return WebUIPackage(manifest, raw, root, declared, resources, tuple(views), tuple(settings))
+    brand = _brand(raw["brand"], resources) if "brand" in raw else None
+    return WebUIPackage(manifest, raw, root, declared, resources, tuple(views), brand, entry_windows, tuple(settings))
 
 
 def prepare_webui_package(root: Path) -> PreparedWebUIPackage:
@@ -189,6 +369,25 @@ def published_package(publication: Path, package_id: str, package_version: str) 
         current = read_current_publication(publication)
         return next((pkg for pkg in _published_entries(publication, current)
                      if pkg["id"] == package_id and pkg["version"] == package_version), None)
+
+
+def published_native_service(
+    publication: Path, package_id: str, version: str, activation: str, service_id: str,
+) -> dict | None:
+    """Resolve a service declaration in the publication whose login entry the workspace serves."""
+    if not publication.is_dir():
+        return None
+    with publication_lock(publication):
+        current = read_current_publication(publication)
+        session = desktop_publication_session()
+        if session and session != current.get("_desktopSession"):
+            return None
+        entry = current.get("requiredEntry", {})
+        if (entry.get("packageId"), entry.get("version"), entry.get("activation")) != (package_id, version, activation):
+            return None
+        package = next((item for item in _published_entries(publication, current)
+                        if (item["id"], item["version"], item["activation"]) == (package_id, version, activation)), None)
+        return package.get("nativeServices", {}).get(service_id) if package else None
 
 
 def _published_entries(publication: Path, current: dict) -> list[dict]:
@@ -256,8 +455,26 @@ class WebUIPackageManager:
     ) -> dict:
         packages = {package_id: item.package for package_id, item in prepared.items()}
         ordered = self.order_packages(packages)
+        # Keep package positions across upgrades, disable and removal of an old version.
+        # Only a full uninstall forgets a position. Existing workspaces seed them
+        # from V2 install records before appending newly discovered packages.
+        present = dict.fromkeys([*installed, *packages])
+        appearance_order = dict.fromkeys(key for key in current.get("_appearanceOrder", []) if key in present)
+        appearance_order.update(dict.fromkeys(key for key in present if key in packages))
+        brand_id = next((key for key in reversed(appearance_order) if key in packages and packages[key].brand), None)
+        brand = packages.get(brand_id)
+        entries = [pkg for pkg in ordered if pkg.frontend.get("entryGate")]
+        entry = entries[0] if len(entries) == 1 else None
         startup_fields = {}
+        if entry is not None:
+            required = {"packageId": entry.manifest.package_id, "id": entry.frontend["entryGate"],
+                        "version": entry.manifest.version}
+            if entry.entry_windows is not None:
+                startup_fields["entryWindows"] = entry.entry_windows
+        else:
+            required = None
         previous = {item["id"]: item for item in _published_entries(self.publication, current)}
+        previous_entry = current.get("requiredEntry", {})
         changed = set()
         items = []
         for pkg in ordered:
@@ -277,17 +494,28 @@ class WebUIPackageManager:
                 item["settings"] = list(pkg.settings)
             before = previous.get(package_id, {})
             activation = before.pop("activation", None)
-            if (before != item or package_id == reactivate
+            windows_changed = (required is not None and required["packageId"] == package_id
+                               and previous_entry.get("packageId") == package_id
+                               and current.get("entryWindows") != pkg.entry_windows)
+            if (before != item or windows_changed or package_id == reactivate
                     or any(dep["id"] in changed for dep in dependencies)):
                 activation = uuid4().hex
                 changed.add(package_id)
             items.append({**item, "activation": activation})
         index = _json({"schemaVersion": 1, "packages": items, **startup_fields})
-        revision = hashlib.sha256(index).hexdigest()
+        revision = hashlib.sha256(index + _json([brand_id, brand.brand if brand else None, required])).hexdigest()
         descriptor = {"schemaVersion": 1, "indexUrl": f"{PUBLIC_PREFIX}{revision}/index.json", **startup_fields}
+        if appearance_order:
+            descriptor["_appearanceOrder"] = list(appearance_order)
         session = desktop_publication_session()
         if session:
             descriptor["_desktopSession"] = session
+        if required is not None:
+            required = {**required, "activation": next(item["activation"] for item in items if item["id"] == required["packageId"])}
+            descriptor["requiredEntry"] = required
+        if brand and brand.brand:
+            descriptor["brandPackage"] = brand_id
+            descriptor["brand"] = self._brand_urls(revision, brand)
         releases = self.publication / "releases"
         releases.mkdir(exist_ok=True)
         release = releases / revision
@@ -319,3 +547,13 @@ class WebUIPackageManager:
         finally:
             path.unlink(missing_ok=True)
 
+    @staticmethod
+    def _brand_urls(revision: str, pkg: WebUIPackage) -> dict:
+        item = dict(pkg.brand)
+        base = f"{PUBLIC_PREFIX}{revision}/packages/{pkg.manifest.package_id}/{quote(pkg.manifest.version, safe='')}/"
+        item["logo"], item["splash"] = base + item["logo"], base + item["splash"]
+        if "appIcon" in item:
+            item["appIcon"] = {key: base + path for key, path in item["appIcon"].items()}
+        if "sourceAppearance" in item:
+            item["sourceAppearance"] = [{**value, "icon": base + value["icon"]} for value in item["sourceAppearance"]]
+        return item

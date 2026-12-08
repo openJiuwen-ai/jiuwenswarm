@@ -77,3 +77,92 @@ def test_publication_rejects_an_unsupported_browser_slot_context(tmp_path: Path,
         publisher.publish_managed({PACKAGE_ID: source}, commit=lambda: None)
     assert not (publisher.publication / "current.json").exists()
 
+
+WINDOW_SIZE = {"width": 800, "height": 666, "minWidth": 640, "minHeight": 560}
+SIGN_IN = {**WINDOW_SIZE, "frame": True, "controls": ["close", "minimize"]}
+
+
+def test_entry_window_change_reactivates_the_installed_login(tmp_path):
+    source = tmp_path / "package"
+    manifest = write_package(source, [])
+    publisher = WebUIPackageManager(tmp_path)
+    activations = []
+    for windows in ({"sign-in": SIGN_IN}, {"sign-in": {**SIGN_IN, "controls": ["close"]}}):
+        manifest["frontend"].update({"entryGate": "account", "entryWindows": windows})
+        (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        publisher.publish_managed({PACKAGE_ID: source}, commit=lambda: None)
+        startup = read_webui_startup(tmp_path)
+        index = json.loads((tmp_path / startup["indexUrl"].lstrip("/")).read_bytes())
+        assert index["entryWindows"] == startup["entryWindows"] == windows
+        activations.append(startup["requiredEntry"]["activation"])
+    assert activations[0] != activations[1]
+
+
+@pytest.mark.parametrize("windows", [
+    {}, {"workspace": SIGN_IN}, {"compact": WINDOW_SIZE, "standard": WINDOW_SIZE},
+    {"sign-in": {**SIGN_IN, "controls": ["minimize", "minimize"]}},
+    {"sign-in": {**SIGN_IN, "frame": 1}},
+    {"sign-in": {**SIGN_IN, "minWidth": 801}},
+])
+def test_invalid_entry_windows_are_rejected_in_manifest_and_startup(tmp_path, windows):
+    source = tmp_path / "package"
+    manifest = write_package(source, [])
+    manifest["frontend"].update({"entryGate": "account", "entryWindows": windows})
+    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    publisher = WebUIPackageManager(tmp_path)
+    with pytest.raises(WebUIPackageError, match="entryWindows"):
+        publisher.validate_source(source)
+
+    publisher.publication.mkdir()
+    (publisher.publication / "current.json").write_text(json.dumps({
+        "schemaVersion": 1, "indexUrl": "/webui/releases/" + "a" * 64 + "/index.json",
+        "requiredEntry": {"packageId": PACKAGE_ID, "id": "account"}, "entryWindows": windows,
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="entry window declaration"):
+        read_webui_startup(tmp_path)
+
+
+def test_first_html_uses_the_installed_viewport_image(tmp_path, monkeypatch):
+    install_dir = tmp_path / "install"
+    monkeypatch.setattr("jiuwenswarm.channels.web.webui_startup.resolve_install_dir", lambda: install_dir)
+    source = install_dir / PACKAGE_ID / "1.0.0"
+    manifest = write_package(source, [])
+    image = source / "assets/startup.svg"
+    image.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+    manifest["brand"] = {
+        "title": {"zh": "工作台", "en": "Client & Co"},
+        "splashLabel": {"zh": "正在启动", "en": "Launching"},
+        "logo": "assets/startup.svg", "splash": "assets/startup.svg", "splashLayout": "viewport",
+    }
+    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    WebUIPackageManager(tmp_path).publish_managed({PACKAGE_ID: source}, commit=lambda: None)
+    startup = read_webui_startup(tmp_path)
+    assert "requiredEntry" not in startup
+    url = startup["brand"]["splash"]
+    asset, mime_type = published_resource(tmp_path, url)
+    assert mime_type == "image/svg+xml" and asset == image.read_bytes()
+    document = ("<title>WorkSwarm</title><!-- workswarm-webui-startup -->"
+                "<!-- workswarm-startup-begin -->Default splash<!-- workswarm-startup-end -->")
+    html = inject_webui_startup(document, tmp_path, "en", deployment_path="/portal")
+    assert "<title>Client &amp; Co</title>" in html
+    assert f'src="/portal{url}#en" alt="Launching"' in html
+    assert f'srcset="/portal{url}#en-reduced-motion"' in html
+    assert f'"splash":"/portal{url}"' in html
+    assert "Default splash" not in html
+
+
+@pytest.mark.parametrize(("width", "valid"), [(800, True), (800.0, True), (800.5, False), (True, False)])
+def test_entry_window_dimensions_match_the_native_json_contract(tmp_path: Path, width: int | float, valid: bool) -> None:
+    source = tmp_path / "package"
+    manifest = write_package(source, [])
+    manifest["frontend"].update({
+        "entryGate": "account",
+        "entryWindows": {"sign-in": {**SIGN_IN, "width": width}},
+    })
+    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    publisher = WebUIPackageManager(tmp_path)
+    if valid:
+        publisher.validate_source(source)
+    else:
+        with pytest.raises(WebUIPackageError, match="entryWindows"):
+            publisher.validate_source(source)

@@ -115,11 +115,15 @@ function discoverScopePanels(
 export function useWebUIPanels({
   slotId,
   sessionId,
+  sessionKey = sessionId,
   styles,
   autoOpenEnabled = true,
 }: {
   slotId: string;
+  /** The conversation as the local service knows it; null for a draft or a conversation of another service. */
   sessionId: string | null;
+  /** The conversation as this page knows it. Page instances and the panel navigation follow it. */
+  sessionKey?: string | null;
   styles?: WebUIStyleOverrides;
   autoOpenEnabled?: boolean;
 }) {
@@ -151,16 +155,16 @@ export function useWebUIPanels({
   }, [navigation, sessionId, slotId, autoOpenEnabled]);
 
   const store = useMemo(() => {
-    if (!runtime || !sessionId) return null;
+    if (!runtime || !sessionKey) return null;
     return {
       subscribe(listener: () => void) {
         let unsubscribeInstances: (() => void)[] = [];
         const subscribeInstances = () => {
           unsubscribeInstances.forEach((unsubscribe) => unsubscribe());
-          unsubscribeInstances = runtime.getScopeSnapshot(sessionId, slotId).instanceKeys
+          unsubscribeInstances = runtime.getScopeSnapshot(sessionKey, slotId).instanceKeys
             .map((key) => runtime.subscribeInstance(key, listener));
         };
-        const unsubscribeScope = runtime.subscribeScope(sessionId, slotId, () => {
+        const unsubscribeScope = runtime.subscribeScope(sessionKey, slotId, () => {
           subscribeInstances();
           listener();
         });
@@ -171,11 +175,11 @@ export function useWebUIPanels({
         };
       },
       getSnapshot: () => JSON.stringify([
-        runtime.getScopeVersion(sessionId, slotId),
-        ...runtime.getScopeSnapshot(sessionId, slotId).instanceKeys.map((key) => [key, runtime.getInstanceVersion(key)]),
+        runtime.getScopeVersion(sessionKey, slotId),
+        ...runtime.getScopeSnapshot(sessionKey, slotId).instanceKeys.map((key) => [key, runtime.getInstanceVersion(key)]),
       ]),
     };
-  }, [runtime, sessionId, slotId]);
+  }, [runtime, sessionKey, slotId]);
 
   const version = useSyncExternalStore(
     store?.subscribe ?? noopSubscribe,
@@ -184,23 +188,30 @@ export function useWebUIPanels({
   );
 
   useEffect(() => {
-    if (!runtime || !sessionId) return;
-    const owner = runtime.mountSlot(sessionId, slotId);
-    setHandle(owner);
-    void owner.notifyReady();
-    return () => owner.release();
-  }, [runtime, sessionId, slotId]);
+    if (!runtime || !sessionKey) return;
+    const service = sessionId ? runtime.mountSlot(sessionId, slotId) : undefined;
+    const table = service?.sessionId === sessionKey ? service
+      : runtime.mountSlot(sessionKey, slotId, { notifyReady: false });
+    setHandle(table);
+    void service?.notifyReady();
+    return () => {
+      if (table !== service) table.release();
+      service?.release();
+    };
+  }, [runtime, sessionId, sessionKey, slotId]);
 
   const discovery = useMemo(() => {
-    if (!runtime || !sessionId || !handle || handle.sessionId !== sessionId || handle.slotId !== slotId) {
+    if (!runtime || !sessionKey) return { visible: noPanels, hidden: noPanels };
+    // A page-only conversation discovers panels from its own slot without asking the local service for frames.
+    if (!handle || handle.sessionId !== sessionKey || handle.slotId !== slotId) {
       return { visible: noPanels, hidden: noPanels };
     }
-    const scope = runtime.getScopeSnapshot(sessionId, slotId);
+    const scope = runtime.getScopeSnapshot(sessionKey, slotId);
     if (!scope.mounted) return { visible: noPanels, hidden: noPanels };
     return discoverScopePanels(runtime, scope, language);
     // `preferences` re-renders the host when a client preference changes so this memo re-reads
     // `readInstanceVisibility`, which reads `window.localStorage` directly.
-  }, [runtime, sessionId, slotId, handle, version, language, preferences]);
+  }, [runtime, sessionKey, slotId, handle, version, language, preferences]);
 
   // Service frames and page instances of the scope share one discovery and one tab identity.
   const panels = discovery.visible;
@@ -213,7 +224,7 @@ export function useWebUIPanels({
   // request is handled, discard the unavailable requests it bypassed.
   const openRequest = useSyncExternalStore(
     navigation?.subscribe ?? noopSubscribe,
-    () => navigation?.getSnapshot(sessionId, (request) => discoveredKeys.has(request.key)) ?? null,
+    () => navigation?.getSnapshot(sessionKey, (request) => discoveredKeys.has(request.key)) ?? null,
     noOpenRequest,
   );
 
@@ -302,7 +313,7 @@ export function useWebUIPanels({
   }, [runtime, navigation, sessionId, slotId, panels, hiddenPanels, signals, autoOpenEnabled]);
 
   const openPanel = useCallback((target: WebUIPanelOpenTarget): boolean => {
-    if (!sessionId || slotId !== 'conversation.panel.right') return false;
+    if (!sessionKey || slotId !== 'conversation.panel.right') return false;
     const matched = panels.find((panel) => typeof target === 'string'
       ? panel.panelId === target || panel.key === target
       : panel.packageId === target.packageId && panel.instanceKey === target.instanceKey
@@ -310,31 +321,35 @@ export function useWebUIPanels({
     if (!matched || !runtime) return false;
     if (runtime.getInstance(matched.key)?.target.source === 'page') {
       // An instance rendered in this page is already here: selecting its tab needs no service request.
-      navigation?.open(sessionId, matched.key, { panelId: matched.panelId });
+      navigation?.open(sessionKey, matched.key, { panelId: matched.panelId });
       return true;
     }
     const remote = typeof target === 'string' ? matched : target;
     return !!remote && !!sessionId && requestHostPanelOpen(runtime, {
       sessionId, slotId, packageId: remote.packageId, instanceKey: remote.instanceKey,
     });
-  }, [runtime, navigation, sessionId, slotId, panels]);
+  }, [runtime, navigation, sessionId, sessionKey, slotId, panels]);
 
+  // A page instance follows its record and needs no service mount; a service frame is shown behind the
+  // consumer that asked for it.
   const renderPanel = useCallback((key: string) => {
-    if (!runtime || !registry || !handle || !panels.some((panel) => panel.key === key)) return null;
+    if (!runtime || !registry || !panels.some((panel) => panel.key === key)) return null;
+    const instance = runtime.getInstance(key);
+    if (!instance || (instance.target.source !== 'page' && !handle)) return null;
     return (
       <WebUIInstanceView
-        key={`${handle.mountLeaseId}:${key}`}
+        key={`${handle?.mountLeaseId ?? 'page'}:${key}`}
         runtime={runtime}
         registry={registry}
         instanceKey={key}
-        mountLeaseId={handle.mountLeaseId}
+        mountLeaseId={handle?.mountLeaseId}
         styles={styles}
       />
     );
   }, [runtime, registry, handle, panels, styles]);
 
   // The page views of the slot mount here and draw into the table; the tab host renders their records.
-  const localViews = extensions && sessionId && <WebUIExtensionSlot mountOnly slot={slotId} scope="session"
-    sessionId={sessionId ?? undefined} styles={styles} />;
+  const localViews = extensions && sessionKey && <WebUIExtensionSlot mountOnly slot={slotId} scope="session"
+    sessionId={sessionId ?? undefined} sessionKey={sessionKey} styles={styles} />;
   return { panels, hiddenPanels, renderPanel, openPanel, openRequest, consumeOpenRequest, localViews };
 }

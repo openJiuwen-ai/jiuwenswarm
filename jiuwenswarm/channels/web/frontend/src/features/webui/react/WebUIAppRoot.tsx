@@ -39,14 +39,17 @@ export function WebUIAppRoot({ children }: WebUIAppRootProps) {
     resetTabBrand(document);
   }, [plainHttp]);
   if (plainHttp) return <>{children}</>;
-  return <RuntimeWebUIAppRoot client={client}>{children}</RuntimeWebUIAppRoot>;
+  return <RuntimeWebUIAppRoot client={client} extensionContext={extensions}>{children}</RuntimeWebUIAppRoot>;
 }
 
-function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
+function RuntimeWebUIAppRoot({ children, client, extensionContext }: WebUIAppRootProps & {
   client?: Exclude<typeof webClient, WebHttpClient>;
+  extensionContext: ReturnType<typeof useWebUIExtensionContext>;
 }) {
   const workMode = useWorkspaceStore((state) => state.workMode);
-  const { t } = useTranslation();
+  const customerStartup = extensionContext?.brand;
+  const entryPresented = !!extensionContext?.entry;
+  const { t, i18n } = useTranslation();
   const [startedApp, setStartedApp] = useState<ReturnType<typeof createWebUIAppRuntime> | null>(null);
   const error = useSyncExternalStore(browserClientCapabilities.subscribeErrors, browserClientCapabilities.getError);
   const app = useMemo(
@@ -97,8 +100,8 @@ function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
 
   const launch = useMemo(() => {
     const entry = resolveLaunch(window.jiuwenDesktop?.launchId);
-    return entry;
-  }, []);
+    return entryPresented ? { ...entry, completed: true } : entry;
+  }, [entryPresented]);
   const requestProviders = useMemo(() => client && (() => client.request('webui.splash.providers', {})), [client]);
   const subscribePreview = useMemo(() => client && ((listener: (payload: unknown) => void) =>
     client.on(SPLASH_PLAY_EVENT, (event) => listener(event.payload))), [client]);
@@ -108,10 +111,11 @@ function RuntimeWebUIAppRoot({ children, client }: WebUIAppRootProps & {
   return (
     <WebUIProvider runtime={app.runtime} registry={app.registry} presentationCommands={app.presentationCommands}>
       <WebUIUploadContext.Provider value={uploads}>
-      <WebUISplashGate launch={launch} hint={client ? fetchStartupHint : undefined} requestProviders={requestProviders}
+      <WebUISplashGate launch={launch} workspacePresented={entryPresented} hint={client ? fetchStartupHint : undefined} requestProviders={requestProviders}
         workMode={workMode} subscribePreview={subscribePreview}>
         <WebUIBackgroundHost />
-        <WebUIAppearanceHost />
+        <WebUIAppearanceHost defaultTitle={customerStartup?.title[i18n.language.startsWith('zh') ? 'zh' : 'en']}
+          defaultIcon={customerStartup?.logo} />
         <WebUIEntryHost notice={client && error ? <div role="alert" className="webui-entry-notice" data-testid="webui-client-error">
           {t(error === 'CONFIGURATION_ERROR' ? 'webui.clientConfigurationError' : 'webui.clientOperationError')}
         </div> : undefined}>

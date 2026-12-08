@@ -1,14 +1,17 @@
-import type { InstalledWebUIExtension } from './readInstalledExtensions';
 import { isJSONData } from '../webui/protocol/utils';
 import { encodeStorageValue, validStorageKey, validStorageValue } from '../webui/host/browserStorage.ts';
 import { executeBrowserOperation } from '../webui/host/browserOperations';
 import type { EventScope, EventTaskOps, HandlerOwner, ExtensionEventBus } from './extensionEventBus';
 import type {
-  EventContinuation, JsonValue, Locale, ExtensionContext,
+  ConversationServices, EntryCredentialRequest, EntryCredentialResult, EntryCredentialSupport, EntryWindowControl, EntryWindowRole, EntryWindowState,
+  EventContinuation, JsonValue, Locale, NativeServiceRequest, NativeServiceResponse, ExtensionContext,
   WebUIEvent, WebUIOps, WebUIRenderRequest,
 } from './extensionSdkTypes';
+import { entryWindowRole, type InstalledWebUIExtension } from './readInstalledExtensions';
 import { combineSignals } from './combineSignals';
+import { unavailableEntryCredentials } from './entryWindow';
 import { OPS_BUILD_EVENT } from './webuiEvents';
+import type { EntryServiceConfiguration } from './entryServices';
 
 export interface Invocation {
   readonly locale: Locale;
@@ -22,6 +25,21 @@ export interface Invocation {
   readonly render?: (request: WebUIRenderRequest) => void;
   readonly applyAppearance?: WebUIOps['appearance']['apply'];
   readonly setDraft?: (text: string) => void;
+  /** The sources of the draft this invocation belongs to. Absent outside a draft. */
+  readonly conversationServices?: () => ConversationServices;
+  /** Starts the draft on another visible source. Absent where the host offers no such switch. */
+  readonly setService?: (serviceId: string) => void | Promise<void>;
+  readonly configureServices?: (configuration: EntryServiceConfiguration, signal?: AbortSignal) => Promise<void>;
+  readonly importModels?: WebUIOps['entry']['importModels'];
+  readonly updateServiceAuth?: (serviceId: string, auth: Readonly<Record<string, string>>) => Promise<void>;
+  readonly serviceRequest?: (serviceId: string, request: NativeServiceRequest) => Promise<NativeServiceResponse>;
+  readonly closeEntry?: () => Promise<void>;
+  readonly resetConfigureServices?: () => Promise<void>;
+  readonly readEntryWindow?: () => EntryWindowState;
+  readonly presentEntryWindow?: (role: EntryWindowRole) => Promise<boolean>;
+  readonly controlEntryWindow?: (action: EntryWindowControl) => Promise<{ maximized: boolean }>;
+  readonly entryCredentialSupport?: EntryCredentialSupport;
+  readonly entryCredentials?: (request: EntryCredentialRequest) => Promise<EntryCredentialResult>;
 }
 
 export interface ExtensionActivation extends HandlerOwner {
@@ -146,6 +164,63 @@ const platformMethods: PlatformMethods = {
       call.perform(setDraft && (() => executeBrowserOperation('setDraft', setDraft, text)));
     },
   },
+  conversation: {
+    services: (call) => call.perform(() => call.invocation.conversationServices?.()),
+    setService: async (call, serviceId) => {
+      if (typeof serviceId !== 'string' || !serviceId) throw new TypeError('Invalid WebUI conversation service');
+      const { conversationServices, setService } = call.invocation;
+      call.signal.throwIfAborted();
+      if (!conversationServices) throw new Error('WebUI operation is unavailable in the current context');
+      const services = conversationServices();
+      if (!services.visible.includes(serviceId)) throw new Error('Unknown WebUI conversation service');
+      // Choosing the source already in use keeps the draft as it is.
+      if (services.current === serviceId) return;
+      // The switch replaces the draft and unmounts this view; the result must not depend on that abort.
+      await call.perform(setService && (() => setService(serviceId)));
+    },
+  },
+  entry: {
+    configureServices: async (call, configuration, options) => {
+      const configure = call.invocation.configureServices;
+      await call.run(configure && (() => configure(configuration, options?.signal)));
+    },
+    importModels: async (call, serviceId, options) => {
+      const importModels = call.invocation.importModels;
+      return await call.run(importModels && (() => importModels(serviceId, options)));
+    },
+    updateServiceAuth: async (call, serviceId, auth) => {
+      const update = call.invocation.updateServiceAuth;
+      await call.run(update && (() => update(serviceId, auth)));
+    },
+    close: async (call) => { await call.perform(call.invocation.closeEntry); },
+    resetConfigureServices: async (call) => { await call.perform(call.invocation.resetConfigureServices); },
+    window: (call) => call.perform(() => call.invocation.readEntryWindow?.()),
+    present: async (call, role) => {
+      if (!entryWindowRole(role)) throw new TypeError('Invalid WebUI entry window role');
+      const present = call.invocation.presentEntryWindow;
+      return await call.run(present ? () => present(role) : undefined);
+    },
+    control: async (call, action) => {
+      if (!['minimize', 'toggleMaximize', 'toggleFullscreen', 'quit', 'close'].includes(action)) {
+        throw new TypeError('Invalid WebUI entry window control');
+      }
+      const control = call.invocation.controlEntryWindow;
+      return await call.run(control ? () => control(action) : undefined);
+    },
+    credentialSupport: (call) => call.perform(() => call.invocation.entryCredentialSupport ?? unavailableEntryCredentials),
+    credentials: async (call, request) => {
+      const credentials = call.invocation.entryCredentials;
+      return await call.run(credentials ? () => credentials(request) : undefined);
+    },
+  },
+  services: {
+    request: async (call, serviceId, request) => {
+      const send = call.invocation.serviceRequest;
+      return await call.run(send && (() => send(serviceId, {
+        ...request, signal: request.signal ? combineSignals(request.signal, call.signal) : call.signal,
+      })));
+    },
+  },
   messages: {
     send: async (call, name, payload) => await call.trigger(extensionMessage(call, name, payload), true) as JsonValue,
     sendInChain: (call, name, payload) =>
@@ -208,6 +283,11 @@ export class WebUIOpsFactory {
     };
     const publicScope = this.scope({
       ...invocation, signal, render: undefined, applyAppearance: undefined, setDraft: undefined,
+      conversationServices: undefined, setService: undefined,
+      configureServices: undefined, importModels: undefined, updateServiceAuth: undefined, closeEntry: undefined,
+      resetConfigureServices: undefined, serviceRequest: undefined,
+      readEntryWindow: undefined, presentEntryWindow: undefined, controlEntryWindow: undefined,
+      entryCredentialSupport: undefined, entryCredentials: undefined,
     });
     const call: OpsCall = {
       owner, invocation, signal, perform, run,

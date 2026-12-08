@@ -113,6 +113,7 @@ COMPONENT_RULES: dict[str, dict[str, Any]] = {
         "defaultValue": union(OPTION_VALUE, NIL, array(OPTION_VALUE)), "placeholder": TEXT, "allowClear": BOOL,
         "mode": token("multiple", "tags"), "maxCount": {"kind": "number", "integer": True, "min": 1},
         "maxTagCount": union(INTEGER, token("responsive")), "showSearch": BOOL,
+        "popupMatchSelectWidth": union(BOOL, NUMBER),
     }, "required": ("options",), "events": {
         "ui.change": obj({"value": union(OPTION_VALUE, NIL, array(OPTION_VALUE))}, "value"),
         "ui.select": obj({"value": OPTION_VALUE}, "value"),

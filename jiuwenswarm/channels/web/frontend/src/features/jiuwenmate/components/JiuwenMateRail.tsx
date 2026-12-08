@@ -2,7 +2,8 @@ import { Box, House, LayoutGrid, MessageCirclePlus, Puzzle, Settings2, Zap } fro
 import type { ComponentType, SVGProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import MemoryIcon from '../../../assets/memory.svg?react';
-import logo from '../../../assets/jiuwenmate/icons/logo.svg';
+import defaultLogo from '../../../assets/jiuwenmate/icons/logo.svg';
+import { SidebarBrandLogo } from '../../../components/SessionSidebar/SidebarBrandLogo';
 import { SidebarFooter } from '../../../components/SessionSidebar/SidebarFooter';
 import '../../../components/SessionSidebar/SessionSidebar.css';
 import { visibleJiuwenMatePublicPages } from '../publicNav';
@@ -48,7 +49,7 @@ export function JiuwenMateRail({
   return (
     <aside className="sidebar sidebar--icon-rail" data-testid="jiuwenmate-rail">
       <div className="icon-rail-logo" aria-label="JiuwenMate" data-testid="jiuwenmate-rail-logo">
-        <img src={logo} alt="" width={28} height={28} />
+        <SidebarBrandLogo defaultLogo={defaultLogo} alt="" />
       </div>
       <nav className="icon-rail-scroll" aria-label="JiuwenMate" data-testid="jiuwenmate-rail-nav">
         {localItems.map((item) => {

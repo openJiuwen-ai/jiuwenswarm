@@ -196,6 +196,18 @@ test('trusted client declarations configure the capability host and unsubscribe 
   assert.equal(calls.length, 2);
 });
 
+test('a browser draft has no service dispatch address', async () => {
+  const client = createFakeClient();
+  const transport = createWebClientTransport(client);
+  const receipt = await transport.dispatch({
+    event: 'ui.ready',
+    target: { scope: 'draft', sessionId: 'new', slotId: 'conversation.input.below', packageId: '', instanceKey: '' },
+    payload: {},
+  });
+  assert.equal(receipt, null);
+  assert.deepEqual(client.requests, []);
+});
+
 test('web client transport returns null for failures and malformed receipts', async () => {
   const failing = createFakeClient();
   failing.request = async () => {

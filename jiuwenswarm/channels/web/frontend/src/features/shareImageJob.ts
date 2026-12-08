@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../services/nativeWorkspaceStorage';
 export interface ShareImageExportJobStatus {
   job_id: string;
   session_id?: string;
@@ -57,7 +58,7 @@ function readPendingShareImageJob(storage: ShareImageJobStorage, sessionId: stri
 }
 
 function pendingShareImageJobKey(sessionId: string): string {
-  return `${PENDING_SHARE_IMAGE_JOB_KEY_PREFIX}${encodeURIComponent(sessionId)}`;
+  return workspaceStorageKey(`${PENDING_SHARE_IMAGE_JOB_KEY_PREFIX}${encodeURIComponent(sessionId)}`, sessionId);
 }
 
 export function readPendingShareImageJobId(

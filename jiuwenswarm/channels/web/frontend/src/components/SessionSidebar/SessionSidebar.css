@@ -10,7 +10,7 @@
   /* Follow the grid cell so the shell's 100dvh fallback also bounds the rail. */
   height: 100%;
   border-right: 1px solid var(--color-border-default);
-  background: var(--color-sidebar-surface);
+  background: var(--color-sidebar-surface) left top / var(--workspace-sidebar-width) 100% no-repeat border-box;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -32,6 +32,10 @@
   padding: 0;
   position: relative;
   overflow: visible;
+}
+
+.shell--icon-rail:has(.conversation-sidebar:not(.is-floating, .is-collapsed)) > .sidebar--icon-rail {
+  border-right-color: var(--color-shared-sidebar-divider);
 }
 
 .shell--agent-management .sidebar--icon-rail {

@@ -21,8 +21,11 @@ import {
 import type { WebUIInteractionResult } from '../webui/contracts/interaction';
 import type { WebUIComponentAction } from '../webui/runtime/createWebUIInstance';
 import type { WebUIPageBinding, WebUIPageSource, WebUIRuntime } from '../webui/runtime/types';
-import type { ExtensionContext, WebUIRenderRequest, WebUIRenderTarget } from './extensionSdkTypes';
+import type { WebUIRenderRequest, WebUIRenderTarget } from './extensionSdkTypes';
+import { nativeConnections } from '../../services/webClient';
+import { entityServiceId } from '../../services/serviceIdentity';
 import { combineSignals } from './combineSignals';
+import { mountViewStyles, viewStyleBoundary } from './mountViewStyles';
 import type { Invocation } from './webuiOps';
 import type { ExtensionActivation } from './webuiOps';
 import type { RegisteredView, WebUIRegistry } from './webuiRegistry';
@@ -50,12 +53,18 @@ export class WebUIRenderError extends Error {
   }
 }
 
-/** Host capabilities of the mounted view an instance was rendered from. */
-export interface PageHostBindings {
-  readonly workMode?: ExtensionContext['workMode'];
-  readonly setDraft?: (text: string) => void;
-  readonly applyAppearance?: Invocation['applyAppearance'];
-}
+/**
+ * Host capabilities of the mounted view an instance was rendered from. A reader answers with the latest
+ * bindings of the mount on every call, the conversation as the local service knows it included; a
+ * mountless instance has none.
+ */
+export type PageHostBindings = () => Partial<Omit<Invocation,
+  'signal' | 'locale' | 'render' | 'scope' | 'instanceKey' | 'viewId'>>;
+
+/** Adds what only a mounted entry can do to one call on its record; every other view has none. */
+export type PageCallDecorator = <T>(
+  call: Invocation, run: (scoped: Invocation) => Promise<T>,
+) => Promise<{ result: T; completed: boolean }>;
 
 /** A declared view of a package, with the host capabilities a mount of it hands to what it renders. */
 export interface PageContext {
@@ -63,6 +72,8 @@ export interface PageContext {
   readonly runtime: WebUIRuntime;
   readonly view: RegisteredView;
   readonly host?: PageHostBindings;
+  readonly invoke?: PageCallDecorator;
+  readonly selectWindow?: (role: string) => void;
 }
 
 /** Who is calling `ops.ui.render`, and which instance a request without `target` is for. */
@@ -71,13 +82,17 @@ export interface PageCaller {
   readonly runtime: WebUIRuntime;
   /** Only views of this package activation can be addressed. */
   readonly activation: ExtensionActivation;
-  /** The application scope, or the conversation the calling instance belongs to. */
+  /** The application scope, the conversation, or the draft the calling instance belongs to. */
   readonly scope: WebUISlotScope;
   /** Empty for the application scope. */
   readonly sessionId: string;
   readonly self: { readonly view: RegisteredView; readonly target: WebUINormalizedTarget };
   /** A view hands its host capabilities to every instance it renders, the ones it adds included. */
   readonly host?: PageHostBindings;
+  /** Present when the calling view is the entry the host shows. */
+  readonly invoke?: PageCallDecorator;
+  /** Selects the window of a role the entry declared; a frame of any other view cannot name one. */
+  readonly selectWindow?: (role: string) => void;
 }
 
 /** Rules of a page package that the validation every frame passes cannot know. */
@@ -103,10 +118,12 @@ export function pageCaller(context: PageContext, target: WebUINormalizedTarget):
     registry: context.registry,
     runtime: context.runtime,
     activation: context.view.activation,
-    scope: target.scope === 'application' ? 'application' : 'session',
+    scope: target.scope ?? 'session',
     sessionId: target.sessionId,
     self: { view: context.view, target },
     ...(context.host ? { host: context.host } : {}),
+    ...(context.invoke ? { invoke: context.invoke } : {}),
+    ...(context.selectWindow ? { selectWindow: context.selectWindow } : {}),
   };
 }
 
@@ -202,6 +219,7 @@ export function pageSource(context: PageContext, declared: boolean, shown: boole
     declared,
     shown,
     catalog: componentCatalog,
+    localViewStyles: !!context.view.styles,
     attach: (signal, target) => pageBinding(context, signal, target),
     checkFrame: (tree) => checkLocalTree(tree, context.registry, context.view),
   };
@@ -212,13 +230,13 @@ export function pageTarget(
   view: RegisteredView, instanceKey: string, caller: Pick<PageCaller, 'sessionId'>,
 ): WebUINormalizedTarget {
   const declaration = view.declaration!;
-  const sessionId = declaration.scope === 'session' ? caller.sessionId : '';
+  const sessionId = declaration.scope === 'application' ? '' : caller.sessionId;
   return {
     sessionId,
     slotId: declaration.slot,
     packageId: view.activation.packageId,
     instanceKey,
-    ...(declaration.scope === 'application' ? { scope: 'application' as const } : {}),
+    ...(declaration.scope !== 'session' ? { scope: declaration.scope } : {}),
     source: 'page',
     viewId: view.id,
   };
@@ -226,9 +244,8 @@ export function pageTarget(
 
 function checkAddress(address: WebUIRenderTarget, view: RegisteredView, caller: PageCaller): void {
   const declaration = view.declaration!;
-  const sessionId = declaration.scope === 'session' ? caller.sessionId : '';
-  if (declaration.scope === 'session' && caller.scope !== 'session') {
-    throw new WebUIRenderError('SESSION_REQUIRED', `WebUI view renders inside a conversation: ${view.id}`);
+  if (declaration.scope !== 'application' && caller.scope !== declaration.scope) {
+    throw new WebUIRenderError('SESSION_REQUIRED', `WebUI view requires its ${declaration.scope} scope: ${view.id}`);
   }
   if (declaration.slot === SETTINGS_SLOT) {
     // The settings page shows one item per declared key. Any other key would take a registration
@@ -243,7 +260,7 @@ function checkAddress(address: WebUIRenderTarget, view: RegisteredView, caller: 
   }
   // A reply-bound slot can only take a reply the conversation is showing right now.
   if (MESSAGE_SLOTS.includes(declaration.slot)
-    && !caller.runtime.listMountedInstanceKeys(sessionId, declaration.slot).includes(address.instanceKey)) {
+    && !caller.runtime.listMountedInstanceKeys(caller.sessionId, declaration.slot).includes(address.instanceKey)) {
     throw new WebUIRenderError('REPLY_REQUIRED', `WebUI slot needs a reply that is shown: ${declaration.slot}`);
   }
 }
@@ -251,15 +268,19 @@ function checkAddress(address: WebUIRenderTarget, view: RegisteredView, caller: 
 /** Apply one request that passed the event validation; an invalid request throws and changes nothing. */
 export function renderPage(request: WebUIRenderRequest, caller: PageCaller): void {
   const { registry, runtime, self } = caller;
-  // Without a target the request is for the instance the call was made for.
-  const address = request.target ?? { viewId: self.view.id, instanceKey: self.target.instanceKey };
-  const view = registry.getSnapshot().views.find((candidate) => candidate.activation === caller.activation
-    && candidate.id === address.viewId);
-  if (!view) {
-    throw new WebUIRenderError('UNKNOWN_VIEW', `WebUI view is not declared by this package: ${address.viewId}`);
+  const address = request.target;
+  if (request.windowRole !== undefined) {
+    if (!caller.selectWindow || address) throw new Error('Window selection requires the active entry');
+    caller.selectWindow(request.windowRole);
   }
-  const target = pageTarget(view, address.instanceKey, caller);
-  if (request.target !== undefined) checkAddress(request.target, view, caller);
+  // Without a target, use the host's actual address. The required entry has no slot declaration.
+  const view = address ? registry.getSnapshot().views.find((candidate) =>
+    candidate.activation === caller.activation && candidate.id === address.viewId && candidate.declaration) : self.view;
+  if (!view) {
+    throw new WebUIRenderError('UNKNOWN_VIEW', `WebUI view is not declared by this package: ${address?.viewId}`);
+  }
+  if (address) checkAddress(address, view, caller);
+  const target = address ? pageTarget(view, address.instanceKey, caller) : self.target;
   const message = request.mode === 'clear' ? { kind: 'clear' as const, target } : {
     kind: 'render' as const, target, root: request.root,
     ...(request.visibleWhen ? { visibleWhen: request.visibleWhen } : {}),
@@ -267,21 +288,34 @@ export function renderPage(request: WebUIRenderRequest, caller: PageCaller): voi
   // The address decides what the instance is: the frame of a view at the address its host gave it, or one
   // the package added under an address of its own. The position is shown while a view of its slot is.
   const declared = viewShowsAddress(registry, target);
+  const readHost = caller.host;
+  // An added instance reports its record's address while sharing the host capabilities of the caller.
+  const host = readHost && (declared ? readHost : () => ({ ...readHost(), sessionId: target.sessionId }));
   runtime.submitPageFrame(message, pageSource({
-    registry, runtime, view, ...(caller.host ? { host: caller.host } : {}),
+    registry, runtime, view, host,
+    // The entry's window and service configuration operations belong to the active entry alone.
+    ...(view === self.view && view.kind === 'entry' ? { invoke: caller.invoke, selectWindow: caller.selectWindow } : {}),
   }, declared, declared || viewShowsTarget(registry, target)));
 }
 
 /** The invocation of one call on a page instance: `ui.ready`, or a component event while it runs. */
 export function pageInvocation(caller: PageCaller, signal: AbortSignal, isRunning: () => boolean = () => true): Invocation {
-  const { host, self } = caller;
+  const { self } = caller;
+  const host = caller.host?.();
   return {
-    ...(host?.workMode !== undefined ? { workMode: host.workMode } : {}),
-    ...(host?.setDraft ? { setDraft: host.setDraft } : {}),
-    ...(host?.applyAppearance ? { applyAppearance: host.applyAppearance } : {}),
+    ...host,
+    // Requests to a service go out as the activation of the calling view, for every instance it renders.
+    serviceRequest: (serviceId, request) => nativeConnections.serviceRequest(caller.activation.extension, serviceId, request),
+    // A draft's sources are read when the plugin asks, so a replaced workspace is never reported stale.
+    conversationServices: caller.scope === 'draft' ? () => ({
+      visible: nativeConnections.getSnapshot().visible,
+      current: entityServiceId(caller.sessionId) ?? 'local',
+    }) : undefined,
     locale: caller.registry.locale,
     signal,
-    ...(caller.scope === 'session' ? { sessionId: caller.sessionId } : {}),
+    // A mounted view reports the conversation as its host named it: a conversation of another service
+    // has no local session. An instance registered without a mount names the conversation of its record.
+    sessionId: caller.scope === 'session' ? (host ? host.sessionId : caller.sessionId) : undefined,
     scope: caller.scope,
     instanceKey: self.target.instanceKey,
     viewId: self.view.id,
@@ -303,10 +337,12 @@ async function deliverComponent(
 ): Promise<WebUIInteractionResult> {
   const caller = pageCaller(context, frame.target);
   let running = true;
+  const emit = (invocation: Invocation) => caller.registry.emitViewEvent(caller.self.view,
+    { kind: 'component', action, revision: frame.revision }, invocation, isBindingCurrent);
   try {
-    const event = { kind: 'component' as const, action, revision: frame.revision };
-    return await context.registry.emitViewEvent(caller.self.view, event,
-      pageInvocation(caller, signal, () => running), isBindingCurrent);
+    return await (caller.invoke
+      ? (await caller.invoke(pageInvocation(caller, signal, () => running), emit)).result
+      : emit(pageInvocation(caller, signal, () => running)));
   } catch (error) {
     if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return { status: 'stale' };
     context.runtime.reportPageActionFailure(webUIInstanceKey(frame.target));
@@ -314,6 +350,47 @@ async function deliverComponent(
   } finally {
     running = false;
   }
+}
+
+interface ViewStyleScope {
+  /** The class every element that shows a frame of the view carries, plus the boundary of nested views. */
+  readonly scopeClass: string;
+  /** Settles when the sheet and the fonts of the view are in the document. */
+  readonly ready: Promise<void>;
+  readonly sheet: AbortController;
+  records: number;
+}
+
+const viewStyleScopes = new WeakMap<RegisteredView, ViewStyleScope>();
+let styleScopeSequence = 0;
+
+/**
+ * The stylesheet scope of `view`, shared by every record that shows its frames. The first record mounts
+ * the sheet and the last one to leave removes it; `signal` ends the share of one record.
+ */
+export function acquireViewStyles(view: RegisteredView, signal: AbortSignal): ViewStyleScope | undefined {
+  if (!view.styles || signal.aborted) return undefined;
+  let scope = viewStyleScopes.get(view);
+  if (!scope) {
+    const name = 'webui-view-' + styleScopeSequence++;
+    const sheet = new AbortController();
+    scope = {
+      scopeClass: name + ' ' + viewStyleBoundary, sheet, records: 0, ready: mountViewStyles(view.styles, name, sheet.signal),
+    };
+    // A record that shows its frames at once does not wait for the sheet, so the failure is not left unhandled.
+    void scope.ready.catch(() => undefined);
+    viewStyleScopes.set(view, scope);
+  }
+  const acquired = scope;
+  acquired.records += 1;
+  signal.addEventListener('abort', () => {
+    acquired.records -= 1;
+    if (acquired.records === 0 && viewStyleScopes.get(view) === acquired) {
+      viewStyleScopes.delete(view);
+      acquired.sheet.abort();
+    }
+  }, { once: true });
+  return acquired;
 }
 
 /**
@@ -325,8 +402,10 @@ export function pageBinding(
 ): WebUIPageBinding {
   const { registry, view } = context;
   const lifetime = combineSignals(signal, view.activation.signal);
+  const viewStyles = acquireViewStyles(view, lifetime);
   return {
     signal: lifetime,
+    ...(viewStyles ? { styleScopeClass: viewStyles.scopeClass } : {}),
     deliver: (action, frame, isBindingCurrent) => deliverComponent(context, lifetime, action, frame, isBindingCurrent),
     // The host closed this instance of the view, so the package hears of it under its own address.
     closed: (reason, revision, presentationId) => {

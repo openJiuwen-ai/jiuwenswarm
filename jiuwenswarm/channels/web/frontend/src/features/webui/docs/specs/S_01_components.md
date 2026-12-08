@@ -28,7 +28,7 @@ Empty、Avatar、Image、Divider、Card、Tag、Panel、FileTree、FilePreview�
 - Input.autoComplete 为可选字符串，直接传给 AntD Input 的原生自动填充属性；插件可声明 off，但浏览器密码管理器可以忽略此偏好，宿主不承诺禁止保存密码弹窗。
 - Form.name 在同一渲染实例内唯一；禁止嵌套 Form。可选 requiredMark 为布尔值，直接传给 AntD Form；false 隐藏必填星号，不改变 rules 的必填校验。Form.Item 仅接收 name、可选 label/rules 和一个 Input，字段名按字面解释，同一 Form 内不得重复。
 - Form 在保留的隐藏页签或暂时停用的内容中保留字段值；断连、replace、clear、实例结束或 destroyOnHidden 导致实际销毁时重新初始化。
-- rules 支持字符串 required/min/max/pattern/message；前端使用 AntD Form 在 blur 和按钮确认时本地校验，Form.Item 展示关联错误。禁止函数、自定义 validator 和表单输入的上行事件声明。
+- rules 支持字符串 required/min/max/pattern/message；前端使用 AntD Form 默认在失焦和按钮确认时本地校验，Form.Item 展示关联错误。未提供 message 时显示 AntD 默认文案，pattern 的默认文案会原样显示正则。JSON 规则禁止函数和表单字段上行事件。页内插件可在 Form 上绑定 `ui.change` 取得当前全部字段值，据此自行编排服务交互，并用表单外的 Text 展示结果；宿主不承载插件校验。
 - Button.form 引用当前实例内的 Form.name；校验通过后，以字段名为键直接放入 ui.click.data。无 form 的按钮保持 data={}，无效引用不执行普通点击。
 - Dropdown.items 的普通菜单项声明唯一非空 key、label，可选 type=item 和 disabled；分隔项使用 AntD 原生 type=divider，可选 key。所有显式 key 唯一；禁用项及分隔项不接受点击事件。触发器使用 icon 或一棵展示型 children 内容，不接受嵌套交互组件；触发子树中的 Image 必须由插件显式设置 preview=false。展开/收起在本地处理，可点击菜单项发送 ui.select.data.key。
   label 接受非空字符串或非空展示节点数组，复用 Box、Text、Avatar、Image、Tag；节点数组与触发内容使用相同的校验和树规模限制，不接受嵌套交互或图片预览。插件可组合头像与正文 Text，正文颜色由主题决定。
@@ -41,6 +41,7 @@ Empty、Avatar、Image、Divider、Card、Tag、Panel、FileTree、FilePreview�
 - application.background 是 Gateway 应用级单实例槽位，只接受 MediaSurface 根（槽位规则 strictRoot）。WebUIBackgroundHost 在应用根部全窗口底层挂载该槽位，不接收输入与焦点；宿主策略与消息协议见 [Gateway S_07](../../../../../../../../gateway/extensions_v2/docs/specs/S_07_media-surface.md)。
 - application.splash 同样只接受 MediaSurface 根，由 WebUISplashGate 播放；门控开放前 application.entry 的对话框不弹出，见 [Gateway S_09](../../../../../../../../gateway/extensions_v2/docs/specs/S_09_startup-splash.md)。
 - application.appearance 只用于声明外观提供者，不渲染内容：WebUISplashGate 的外观准备挂载它并发送不指定包的 `ui.ready`，各包在回执前用 `ops.appearance.apply` 提交外观部件。快照格式、主页品牌位置与首帧记录见 agent-gateway 的 Extension V2 规约 S_08、S_09（EXTV2-GW-16，F_16）。
+- WebUI V2 视图可在 `ops.appearance.apply` 的 `welcome.heading` 提供完整的工作台欢迎语。值为 `{ zh?, en? }`，至少提供一种语言，每项为去除首尾空白后 1 至 64 字符的单行纯文本。指定后，工作台直接显示该标题，`highlightScope: 'line'` 可为整行设置高亮。
 - Gateway 包的设置与 AgentServer 包共用 application.settings 与设置目录（S_18、Gateway S_10 第 2 节），没有单独的设置槽位。FileImport 由宿主注入的导入服务（WebUIUploadContext）取得凭据并上传，完成后派发 `ui.change` 的 `upload_id`；没有导入服务时禁用。`webui.download` 由应用根交给桌面保存对话框或下载链接。见 [Gateway S_10](../../../../../../../../gateway/extensions_v2/docs/specs/S_10_application-settings.md)。
 
 ### English contract summary
@@ -53,16 +54,16 @@ Input.autoComplete is an optional string passed directly to AntD Input. Plugins 
 
 Dropdown menu entries support native AntD disabled and type=item properties; dividers use type=divider with an optional key. Explicit keys must be unique. Disabled entries and dividers cannot dispatch actions. A label is a nonempty string or an array of display nodes (Box, Text, Avatar, Image, Tag), using the same validation and tree limits as the trigger; interactive content and image previews are prohibited. Plugins can compose an avatar and regular theme-colored Text. Optional autoFocus follows AntD's false default and preserves native keyboard behavior. Optional destroyOnHidden maps directly to AntD; true destroys the menu on close so reopening does not retain its previous focus highlight. Optional styles.root.width passes a 0–4096 pixel number directly to AntD; plugins choose the actual width, such as 200.
 
-Form owns controlled string fields and local blur/confirmation validation. Retained hidden tabs and temporary content inactivity preserve field values; disconnection, replacement, clearing, instance disposal or destroyed tab content resets them. Its optional boolean requiredMark maps directly to AntD Form: false hides the required marker while preserving required validation. Button.form references a unique Form in the same rendering instance and sends its fields directly in ui.click.data. Ordinary buttons keep empty data. Dropdown declares key/label items, opens locally, and sends the selected key through ui.select. The trigger uses either icon or one display-only child subtree. Images in its trigger subtree must explicitly set preview=false. Optional placement and align use native AntD positioning, with two anchor points and optional offsets bounded to -128..128px. The entry consumer survives clear and uses native modal focus isolation. The sidebar footer is application scoped, accepts at most three vertically arranged contributions without a chat session, prioritizes delivered frames over error-only records, caps each at the sidebar width and 48px high with its own clipping, and leaves 12px at the bottom. The rail navigation scrolls independently when vertical space is tight; the footer sits outside that scroll area and always renders in full.
+Form owns controlled string fields and local blur/confirmation validation. A rule without a message shows AntD's default text, which names the pattern itself. A declared Form ui.change sends all current field values as `{values}` for the page extension to orchestrate. Retained hidden tabs and temporary content inactivity preserve field values. Disconnection, replacement, clearing, instance disposal or destroyed tab content resets them. Setting requiredMark to false hides the AntD required marker while preserving required validation. Button.form references a unique Form in the same rendering instance and sends its validated fields in ui.click.data. Ordinary buttons keep empty data. Dropdown declares key/label items, opens locally, and sends the selected key through ui.select. The trigger uses either icon or one display-only child subtree. Images in its trigger subtree must explicitly set preview=false. Optional placement and align use native AntD positioning, with two anchor points and optional offsets bounded to -128..128px. The entry consumer survives clear and uses native modal focus isolation. The sidebar footer is application scoped, accepts at most three vertically arranged contributions without a chat session, prioritizes delivered frames over error-only records, caps each at the sidebar width and 48px high with its own clipping, and leaves 12px at the bottom. The rail navigation scrolls independently when vertical space is tight. The footer sits outside that scroll area and always renders in full.
 
 Box provides bounded dimensions, padding, background-image fitting and explicit minimum-width visibility at 576/768/992px. Its gap accepts none/sm/md/lg or a finite nonnegative number passed directly to AntD Flex.gap in pixels. marginInline accepts auto, bounded nonnegative numbers or px/% values and maps directly to native CSS. Image.fit supports contain/cover. Entry content fills the viewport; plugins compose split or centered pages without a login-specific layout component. See [page layout properties](S_03_page-composition.md).
 
 ## 接口与不变量
 
-槽位重渲染策略影响 replace 语义：`application.menu.main`、`task.function.main` 与 `conversation.panel.right` 使用 `keep-mounted`，实例存活期内新帧保留仍然匹配的组件；其余槽位默认整树重建。下文“合法 replace 重新初始化/重置”的通用规则适用于 rebuild 槽位。`keep-mounted` 中的独立 Input 按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 判断字段是否变化。需要由服务端决定跨帧值时，使用受控属性并处理对应事件。
+宿主槽位目录决定视图外壳是否保留。`keep-mounted` 在实例存活期保留匹配的视图容器。WebUI、Gateway 和 AgentServer 每次合法 replace 都按新帧初始化 Form，同名表单和相同初值也会重建字段。独立 Input 的草稿按 [S_17](../../../../../../../../extensions_v2/docs/specs/S_17_webui-component-props.md#44-input) 的字段身份规则处理。
 
 - C-01：`createCatalog` 拒绝重复组件、重复槽位、未声明的默认属性和白名单之外的组件事件。
-- C-02：组件事件白名单为 ui.click、ui.change、ui.press_enter、ui.search、ui.clear、ui.select。
+- C-02：组件事件有 ui.click、ui.change、ui.press_enter、ui.search、ui.clear、ui.select。WebUI 页内插件的 Modal 还可绑定 ui.cancel，由浏览器在本页分派。
   组件只能声明自身规则中的事件，不因事件名在白名单中就自动支持该事件。
 - C-03：`checkPropValue(rule, value, limits, depth?)` 校验单项属性或事件数据，合法时返回 `null`，
   非法时返回字符串；它不执行组件 `validate`、`prepare`，也不发送请求。
@@ -173,6 +174,9 @@ Box provides bounded dimensions, padding, background-image fitting and explicit 
   宿主按当前界面语言选择：zh 及其地区变体使用 zh，其余沿用宿主的 en 分支；普通字符串保持逐字显示。
   语言切换即时更新文字，不重建实例、不派发业务事件，不改变开关状态或包级偏好。
   纯图标 Button 的两种语言标签均须非空；无障碍标签和显示标签使用同一选定语言。
+- C-35：宿主组件只做 AntD 透传和事件路由。Form 仅为已绑定的 ui.change 派发 `{values}`，包含当前全部字段的字符串值；
+  挂载、提交校验、Form.disabled 和断连时不派发。Button.form 点击先按 rules 本地校验，失败时展示 AntD 错误且不派发 ui.click。
+  宿主不维护提交状态、不回填字段级错误，也不向插件开放校验回调；重复点击、过期结果与服务端校验由插件处理。
 
 例如 Input 的 `ui.change` 接受 `{value: "北京", isComposing: false}`，
 缺少 `isComposing` 或传入额外字段时，事件数据规则返回错误。

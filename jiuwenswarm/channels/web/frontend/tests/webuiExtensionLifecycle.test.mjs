@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
 import { ExtensionEventBus, WebUIRegistry, readInstalledExtensions } from '../node_modules/.cache/webui-events/events.mjs';
 
 function descriptor(id, activation = '1', dependencies = []) {
@@ -98,6 +99,49 @@ test('page Ops persist data per package without a Gateway and revoke access on u
   assert.equal(await second.get('address'), 'device-two');
 });
 
+test('an entry window declaration must match the selected deployment', async (t) => {
+  const { registry, load } = page(t, () => ({ register(registrar) {
+    registrar.entry('account', {});
+    registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'account' });
+  } }));
+  const requiredEntry = { packageId: 'example', id: 'account' };
+  const pkg = { ...descriptor('example'), entryGate: 'account', views: [] };
+  const entryWindows = { 'sign-in': { width: 820, height: 620, minWidth: 600, minHeight: 460, frame: true,
+    controls: ['close', 'minimize'] } };
+  await load('a', [pkg], { requiredEntry, entryWindows }, { entryWindows });
+  const applied = registry.getSnapshot();
+  t.mock.method(console, 'error', () => {});
+  const changed = { 'sign-in': { ...entryWindows['sign-in'], frame: false } };
+  await load('b', [pkg], { requiredEntry, entryWindows }, { entryWindows: changed });
+  const failed = registry.getSnapshot();
+  assert.equal(failed.unavailableRelease?.indexUrl, `/webui/releases/${'b'.repeat(64)}/index.json`);
+  assert.equal(failed.startup, applied.startup);
+  assert.equal(failed.entry, applied.entry);
+});
+
+test('an entry can bind an identity and close from ui.ready', async (t) => {
+  const root = { component: 'Text', props: { value: 'Signing in' } };
+  const { registry, load } = page(t, () => ({ register(registrar) {
+    registrar.entry('account', {});
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+      await ops.ui.render({ root });
+      await ops.entry.configureServices({ accountId: 'example-account' });
+      await ops.entry.close();
+    }, { viewId: 'account' });
+  } }));
+  await load('a', [{ ...descriptor('example'), entryGate: 'account', views: [] }],
+    { requiredEntry: { packageId: 'example', id: 'account' } });
+  const entry = registry.getSnapshot().entry;
+  const calls = [];
+  await registry.ready(entry, {
+    locale: 'en', signal: new AbortController().signal,
+    render: ({ root }) => calls.push(root),
+    configureServices: async (configuration) => { calls.push(configuration); },
+    closeEntry: async () => { calls.push('closed'); },
+  });
+  assert.deepEqual(calls, [root, { accountId: 'example-account' }, 'closed']);
+});
+
 test('plan and apply retain unrelated views, reload the same version and release disabled handlers', async (t) => {
   const events = [];
   const trigger = ExtensionEventBus.prototype.trigger;
@@ -139,8 +183,10 @@ test('a superseded import cannot register handlers after a newer publication is 
   });
   await load('a', [descriptor('a')]);
   const previous = view('a');
+  const lease = registry.wsDeliverySignal(previous);
   const first = load('b', [descriptor('a', '2')]);
   await importing.promise;
+  assert.equal(lease.aborted, true);
   await load('c', [descriptor('a', '3')]);
   const latest = registry.getSnapshot();
   slow.resolve();
@@ -238,3 +284,60 @@ test('lifecycle events reject extension subscriptions at both handler levels and
   }
   assert.throws(() => bus.registerTarget(owner, 'extension.plan', 'sample', () => null), /Unknown private WebUI event/);
 });
+
+
+test('only the selected package receives the service notification and its bound reset expires', async (t) => {
+  const calls = [];
+  let saved;
+  const { registry, load } = page(t, (url) => ({ register(registrar) {
+    const id = url.includes('/owner/') ? 'owner' : 'other';
+    if (id === 'owner') {
+      registrar.entry('gate', {});
+      registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'gate' });
+    }
+    registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'sample' });
+    registrar.registerEventHandler('extension.message', async (event, ops) => {
+      calls.push([id, event.input.payload]);
+      saved = ops;
+      await ops.entry.resetConfigureServices();
+      return null;
+    }, { sourcePackageId: 'workswarm.builtin', name: 'webui.service.failed' });
+  } }));
+  await load('a', [{ ...descriptor('owner'), entryGate: 'gate' }, descriptor('other')],
+    { requiredEntry: { packageId: 'owner', id: 'gate' } });
+  const failure = { serviceId: 'work', origin: 'upstream', source: 'ws.close', rawCode: 4403 };
+  let resets = 0;
+  await registry.serviceMessage(registry.getSnapshot().entry, {
+    locale: 'en', signal: new AbortController().signal, resetConfigureServices: async () => { resets++; },
+  }, 'webui.service.failed', failure);
+  assert.deepEqual(calls, [['owner', failure]]);
+  assert.equal(resets, 1);
+  await assert.rejects(saved.entry.resetConfigureServices(), { name: 'AbortError' });
+  assert.equal(resets, 1);
+});
+
+test('the registry uses the login entry selected by the installed-package publication', async (t) => {
+  const { registry, load } = page(t, () => ({ register(registrar) {
+    registrar.entry('account', {});
+    registrar.registerEventHandler('ui.ready', () => {}, { viewId: 'account' });
+  } }));
+  const installed = { ...descriptor('signin'), entryGate: 'account', views: [] };
+  await load('a', [installed], { requiredEntry: { packageId: 'signin', id: 'account' } });
+  assert.equal(registry.getSnapshot().entry?.activation.packageId, 'signin');
+  await load('b', [installed, { ...installed, id: 'second' }]);
+  assert.equal(registry.getSnapshot().entry, undefined);
+  await load('c', []);
+  assert.equal(registry.getSnapshot().entry, undefined);
+});
+
+const declarationCases = JSON.parse(readFileSync(new URL('./fixtures/nativeServiceDeclarationCases.json', import.meta.url)));
+for (const { name, id, service, valid } of declarationCases) {
+  test(`browser publication validates native service: ${name}`, async (t) => {
+    const pkg = { ...descriptor('sample.entry'), entryGate: 'gate', nativeServices: { [id]: service } };
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ schemaVersion: 1, packages: [pkg] }));
+    const read = readInstalledExtensions({ schemaVersion: 1, indexUrl: `/webui/releases/${'a'.repeat(64)}/index.json` },
+      new AbortController().signal);
+    if (valid) assert.deepEqual((await read)[0].nativeServices, pkg.nativeServices);
+    else await assert.rejects(read, /Invalid WebUI release package/);
+  });
+}

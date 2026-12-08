@@ -20,6 +20,14 @@
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         animation: workswarm-neutral-timeout 0s linear 20s forwards; }
       #workswarm-neutral img { width: 64px; height: 64px; border-radius: 16px; object-fit: contain; }
+      #workswarm-neutral[data-customer-brand] { animation: none; background: #f6f7fa; color: #152641; }
+      #workswarm-neutral[data-customer-brand] img { width: min(21rem, 85vw); height: auto; max-height: 65vh; object-fit: contain; }
+      #workswarm-neutral.webui-splash-viewport { display: block; background: transparent; }
+      .webui-splash-viewport picture,
+      .webui-splash-viewport img,
+      #workswarm-neutral.webui-splash-viewport img {
+        display: block; width: 100%; height: 100%; max-height: none; border-radius: 0;
+      }
       #workswarm-neutral .workswarm-neutral__name { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
       #workswarm-neutral .workswarm-neutral__spinner { width: 32px; height: 32px; border-radius: 50%;
         border: 3px solid rgba(148, 163, 184, 0.2); border-top-color: #60a5fa; animation: workswarm-neutral-spin 1.5s linear infinite; }
@@ -29,14 +37,17 @@
     <!-- workswarm-webui-startup -->
   </head>
   <body>
+    <!-- workswarm-startup-begin -->
     <div id="workswarm-neutral" aria-hidden="true">
       <img src="/logo.svg" alt="" />
       <div class="workswarm-neutral__name">WorkSwarm</div>
       <div class="workswarm-neutral__spinner"></div>
     </div>
+    <!-- workswarm-startup-end -->
     <script>
       (function () {
         try {
+          if (document.getElementById('workswarm-neutral').hasAttribute('data-customer-brand')) return;
           // The completion record shares the launch identifier's storage (splash/launch.ts).
           var desktop = window.jiuwenDesktop && window.jiuwenDesktop.launchId;
           var launch = desktop || sessionStorage.getItem('workswarm.launch');

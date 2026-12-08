@@ -1,9 +1,9 @@
 /**
- * 外观派生（Gateway S_08 第 3 节）：强调色变量与半透明预设，全部写成浏览器可直接解析的颜色值，
- * 以便 antd 主题桥接从计算样式读取。半透明规则只在应用背景显示时生效。
+ * 外观派生见 Gateway S_08 第 3 节。宿主将强调色、区域背景和半透明预设写入语义变量。
+ * 半透明规则只在应用背景显示时生效。
  */
 
-import { DEFAULT_SURFACE_OPACITY, type WebUIColors } from './appearance.ts';
+import { DEFAULT_SURFACE_OPACITY, type WebUIColors, type WebUISurfaceFill } from './appearance.ts';
 
 export type RGB = readonly [number, number, number];
 
@@ -147,18 +147,38 @@ export function translucentVariables(opacity: number, bases: SurfaceBases): Reco
 const block = (selector: string, variables: Record<string, string>) =>
   `${selector}{${Object.entries(variables).map(([name, value]) => `${name}:${value}`).join(';')}}`;
 
+function surfaceFillValue(fill: WebUISurfaceFill): string {
+  if (typeof fill === 'string') return fill;
+  if ('src' in fill) return `url(${JSON.stringify(fill.src)})`;
+  const stops = fill.stops.map(({ color, position }) => `${color} ${position}%`);
+  return `linear-gradient(${fill.angle}deg, ${stops.join(', ')})`;
+}
+
 /** Build the contribution style sheet for one appearance object. */
 export function buildAppearanceCss(appearance: WebUIColors, bases: SurfaceBases): string {
   const rules: string[] = [];
-  const variables = { ...(appearance.accent ? accentVariables(appearance.accent) : {}), ...appearance.tokens };
+  const variables: Record<string, string> = { ...(appearance.accent ? accentVariables(appearance.accent) : {}), ...appearance.tokens };
+  const sidebar = appearance.surfaces?.sidebar;
+  const newConversation = appearance.surfaces?.newConversation;
+  if (sidebar !== undefined) {
+    const fill = surfaceFillValue(sidebar);
+    variables['--color-sidebar-surface'] = fill;
+    variables['--color-conversation-sidebar-floating-surface'] = fill;
+    variables['--color-shared-sidebar-divider'] = 'transparent';
+  }
+  if (newConversation !== undefined) {
+    variables['--effect-new-conversation-background'] = surfaceFillValue(newConversation);
+  }
   if (Object.keys(variables).length) rules.push(block(ACCENT_ROOT, variables));
   if (appearance.surface === 'translucent') {
     const opacity = appearance.surfaceOpacity ?? DEFAULT_SURFACE_OPACITY;
     const card = bases['--color-surface-card'] ?? FALLBACK_BASES.card;
     const floating = bases['--color-sidebar-surface'] ?? FALLBACK_BASES.side;
+    const surfaces = translucentVariables(opacity, bases);
+    if (sidebar !== undefined) delete surfaces['--color-sidebar-surface'];
     rules.push(
       block(TRANSLUCENT_ROOT, {
-        ...translucentVariables(opacity, bases),
+        ...surfaces,
         // Role variables of the theme: the workspace shows the background through one layer, floating layers
         // stay readable over text and popovers stay nearly opaque. Components only consume these variables.
         '--color-surface-workspace': rgba(card, opacity * 0.7),

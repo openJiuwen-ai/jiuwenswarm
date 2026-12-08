@@ -209,7 +209,7 @@ test('go try clears both attachment drafts and queued native drops', () => {
   assert.ok(handlerMarker > 0 && handlerEffectStart >= 0 && handlerEffectEnd > handlerMarker);
   const mountGoTryHandler = new Function(
     'useEffect', 'window', 'clearAttachmentDrafts', 'clearQueuedDesktopLocalFiles',
-    'NEW_CONVERSATION_ID', 'enterNewConversation', 'useSessionStore', 'setTimeout', 'CustomEvent',
+    'NEW_CONVERSATION_ID', 'enterNewConversation', 'useSessionStore', 'setTimeout', 'CustomEvent', 'sessionIdRef',
     transformSync(appSource.slice(handlerEffectStart, handlerEffectEnd), { loader: 'ts' }).code,
   );
 
@@ -235,6 +235,7 @@ test('go try clears both attachment drafts and queued native drops', () => {
     { getState: () => ({ ensureRuntime: () => {}, setSessionMetadata: () => {} }) },
     () => 0,
     class {},
+    { current: 'new' },
   );
 
   try {

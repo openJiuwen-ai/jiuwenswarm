@@ -169,6 +169,7 @@ const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamS
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
 const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/input-area-permission-merge/features/teamOrganization/featureConfig.js');
+const { isConversationDraft } = await import('../node_modules/.cache/input-area-permission-merge/services/serviceIdentity.js');
 const { webClient } = await import('../node_modules/.cache/input-area-permission-merge/services/webClient.js');
 const { useGoalStore } = await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { beginPromptSubmit, endPromptSubmit, isPromptSubmitInFlight, queueActionAfterModeCommit } =
@@ -237,6 +238,19 @@ test('personal new conversation retains the project directory selector', async (
   await mount({ sessionId: 'new' }, async () => {
     assert.ok(byId('chat-panel-work-select-trigger'));
     assert.equal(byId('chat-panel-input-container').classList.contains('chat-input-container--enterprise'), false);
+  });
+});
+
+test('personal new conversation closes its work bar with the draft extension slot and no built-in service selector', async () => {
+  await mount({ sessionId: 'new' }, async () => {
+    const row = byId('chat-panel-work-context-row');
+    const actions = byId('chat-panel-work-context-actions');
+    assert.equal(actions.parentElement, row);
+    // Contributions sit after the directory and branch selectors, at the trailing end of the bar.
+    assert.equal(row.lastElementChild, actions);
+    // Without a contribution the slot renders no placeholder inside the bar.
+    assert.equal(actions.childElementCount, 0);
+    assert.equal(document.querySelector('[data-testid="chat-panel-native-service"]'), null);
   });
 });
 
@@ -332,6 +346,41 @@ test('web plus opens browser picker directly without a server file dialog', asyn
     await click(byId('chat-panel-input-attach-menu-file'));
     assert.equal(opened, 1);
   });
+});
+
+test('desktop cloud composer sends the selected document bytes', { timeout: 5000 }, async () => {
+  window.pywebview = { api: { select_local_files: async () => assert.fail('The cloud cannot open a desktop path') } };
+  try {
+    await mount({ sessionId: 'cloud:attachment-session' }, async ({ props, render }) => {
+      let receiveDocuments;
+      const documents = new Promise((resolve) => { receiveDocuments = resolve; });
+      props.onPersistDocuments = async (_content, items) => {
+        receiveDocuments(items);
+        return { media_items: [{ type: 'document', filename: 'fixture.txt', path: '/cloud/uploads/fixture.txt' }] };
+      };
+      await render();
+      const input = byId('chat-panel-input-file-input');
+      let opened = false;
+      input.click = () => { opened = true; };
+      await click(byId('chat-panel-input-attach-trigger'));
+      await click(byId('chat-panel-input-attach-menu-file'));
+      assert.equal(opened, true);
+
+      const file = new dom.window.File(['cloud document'], 'fixture.txt', { type: 'text/plain' });
+      Object.defineProperty(file, 'path', { value: '/desktop/fixture.txt' });
+      Object.defineProperty(input, 'files', { value: [file] });
+      await act(async () => {
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        const [upload] = await documents;
+        assert.equal(upload.path, undefined);
+        assert.equal(Buffer.from(upload.base64Data, 'base64').toString(), 'cloud document');
+      });
+    });
+  } finally {
+    delete window.pywebview;
+    delete window.__JIUWEN_DESKTOP__;
+    delete window.__JIUWEN_DESKTOP_DND__;
+  }
 });
 
 test('browser picker shows a preparing card until the picker returns or is cancelled', async () => {
@@ -1670,6 +1719,7 @@ test('actual Owner composer remains disabled after stop and metadata refresh whi
       onErrorRef: { current: error => assert.fail(error) }, t: key => key,
     });
     const handleCancel = loadCallback('App.tsx', 'handleCancel', {
+      isConversationDraft,
       sessionIdRef: { current: sessionId }, NEW_CONVERSATION_ID: 'new',
       useGoalStore: { getState: () => ({ runtimes: {} }) }, useChatStore,
       mode: 'team', organizationOwnerStopTarget, cancel, pause: () => assert.fail('Owner paused'),
@@ -1998,6 +2048,7 @@ test('a mode switch reports whether this Session switched in place', async () =>
   const chat = useChatStore.getState();
   chat.ensureRuntime(sessionId);
   const load = (overrides) => loadCallback('App.tsx', 'handleSwitchMode', {
+    isConversationDraft,
     sessionIdRef: { current: sessionId },
     useChatStore,
     isPromptSubmitInFlight,
@@ -2032,6 +2083,7 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
   chat.ensureRuntime(sessionId);
   const switches = [];
   const handleSwitchMode = loadCallback('App.tsx', 'handleSwitchMode', {
+    isConversationDraft,
     sessionIdRef: { current: sessionId },
     useChatStore,
     isPromptSubmitInFlight,

@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from '../../services/nativeWorkspaceStorage';
 import { DESIGNER_PREVIEW_GRAPH_ID } from './designerBootstrapGraph';
 import { DESIGNER_NODE_ROLE_BRIEF, type DesignerExecutionGraph } from './executionGraphTypes';
 import {
@@ -147,7 +148,7 @@ export function readPersistedDesignerChat(
 ): Record<string, DesignerStoredChatMessage[]> {
   if (!storage) return {};
   try {
-    return parsePersisted(storage.getItem(DESIGNER_CHAT_STORAGE_KEY)).byId;
+    return parsePersisted(storage.getItem(workspaceStorageKey(DESIGNER_CHAT_STORAGE_KEY))).byId;
   } catch {
     return {};
   }
@@ -157,7 +158,7 @@ export function persistDesignerChat(
   messagesByGraphId: Record<string, DesignerStoredChatMessage[]>,
   storage: DesignerChatStorage | null = defaultStorage(),
 ): Record<string, DesignerStoredChatMessage[]> {
-  const previous = storage ? parsePersisted(storage.getItem(DESIGNER_CHAT_STORAGE_KEY)) : {
+  const previous = storage ? parsePersisted(storage.getItem(workspaceStorageKey(DESIGNER_CHAT_STORAGE_KEY))) : {
     v: DESIGNER_CHAT_STORAGE_VERSION,
     order: [],
     byId: {},
@@ -186,7 +187,7 @@ export function persistDesignerChat(
   if (!storage) return pruned;
   try {
     storage.setItem(
-      DESIGNER_CHAT_STORAGE_KEY,
+      workspaceStorageKey(DESIGNER_CHAT_STORAGE_KEY),
       JSON.stringify({ v: DESIGNER_CHAT_STORAGE_VERSION, order, byId: pruned }),
     );
   } catch {

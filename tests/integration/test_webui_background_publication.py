@@ -115,6 +115,86 @@ async def _open_page(
     return page, current_reads
 
 
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", ["personal", "enterprise"])
+async def test_browser_visual_providers_use_the_normal_startup_and_surface_hosts(tmp_path, monkeypatch, edition):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("LOGIN_AUTH_SIMULATE", "true")
+    monkeypatch.delenv("WEB_TRANSPORT", raising=False)
+    workspace = tmp_path / "workspace"
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: WebUIPackageManager(workspace))
+    root = _package(tmp_path, "test.visual-providers")
+    manifest_file = root / "manifest.json"
+    manifest = json.loads(manifest_file.read_bytes())
+    items = []
+    for view in ("splash", "appearance", "background", "presentation"):
+        item = {"type": "web.slot.contribution", "id": view, "slot": f"application.{view}"}
+        if view != "appearance":
+            item.update(scope="application", renderer={"kind": "webui-tree"})
+        if view == "splash":
+            item["splash"] = {"maxDurationMs": 1000}
+        items.append(item)
+    manifest["ui"] = {"apiVersion": 1, "items": items}
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "assets/index.js").write_text("""export function register(r) {
+      const media = (ops, title) => ops.ui.render({root:{component:'MediaSurface',
+        props:{kind:'image',title,src:ops.assets.url('assets/art.svg')}}});
+      for (const viewId of ['splash','background']) {
+        r.registerEventHandler('ui.ready', (_, ops) => media(ops, viewId), {viewId});
+      }
+      r.registerEventHandler('ui.ready', (_, ops) => ops.appearance.apply({identity:{name:'Provider title'}}), {viewId:'appearance'});
+      r.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({root:{component:'ApplicationSurface', props:{
+        title:'Provider surface', mode:'overlay', src:ops.assets.url('assets/surface.html'),
+      }}}), {viewId:'presentation'});
+      for (const viewId of ['splash','presentation']) {
+        r.registerEventHandler('ui.closed', ({input}) => console.info(viewId + ' ' + input.reason), {viewId});
+      }
+    }""", encoding="utf-8")
+    (root / "assets/art.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+                                          '<rect width="10" height="10" fill="navy"/></svg>', encoding="utf-8")
+    (root / "assets/surface.html").write_text("""<!doctype html><p>Provider frame</p><script>
+      parent.postMessage({protocol:'workswarm.presentation',version:1,type:'ready'}, '*');
+    </script>""", encoding="utf-8")
+    archive = tmp_path / "visual-providers.zip"
+    with ZipFile(archive, "w") as package:
+        for file in root.rglob("*"):
+            if file.is_file():
+                package.write(file, file.relative_to(root))
+    try:
+        report, = await containers.install_sources(manager, store, [archive], origin="user")
+        assert not report.error and report.overall_status == "enabled", report
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE_PATH"))
+            try:
+                messages = []
+                socket_requests = []
+                page, _ = await _open_page(browser, workspace, messages=messages, socket_requests=socket_requests)
+                splash = page.get_by_test_id("webui-splash")
+                await expect(splash.get_by_test_id("webui-media-surface-image")).to_be_visible()
+                await expect(splash).to_have_count(0)
+                assert "splash complete" in messages
+                await expect(page).to_have_title("Provider title")
+                await expect(page.locator("html")).to_have_attribute("data-webui-background", "active")
+                await page.get_by_test_id("webui-presentation-open").click()
+                await page.get_by_role("menuitem", name="Provider surface").click()
+                overlay = page.get_by_test_id("webui-presentation-overlay")
+                await expect(overlay.frame_locator("iframe").get_by_text("Provider frame")).to_be_visible()
+                await overlay.get_by_test_id("webui-presentation-overlay-close").click()
+                await expect(overlay).to_have_count(0)
+                assert "presentation closed" in messages
+                assert await page.evaluate("window.__JIUWEN_WEB_TRANSPORT__") == (
+                    "http" if edition == "enterprise" else "websocket"
+                )
+                if edition == "enterprise":
+                    assert not socket_requests
+            finally:
+                await browser.close()
+    finally:
+        await manager.shutdown()
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
@@ -265,6 +345,64 @@ async def test_cold_start_loads_the_101st_published_package(tmp_path, monkeypatc
                 )
                 await second.get_by_role("button", name="Run package 101").click()
                 await expect(second.get_by_text("Package 101 clicked", exact=True)).to_be_visible()
+            finally:
+                await browser.close()
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["anonymous", "account-only", "failed", "cancelled"])
+async def test_selected_welcome_entry_closes_only_after_requested_preparation(tmp_path, monkeypatch, scenario):
+    workspace = tmp_path / "workspace"
+    root = _package(tmp_path, "test.welcome")
+    manifest_file = root / "manifest.json"
+    manifest = json.loads(manifest_file.read_bytes())
+    manifest["frontend"]["entryGate"] = "welcome"
+    entry = """const scenario = SCENARIO;
+    export function register(r) {
+      r.entry('welcome', {});
+      r.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({root:{component:'Button',
+         props:{value:'Continue to workspace'}, events:{'ui.click':{id:'close'}}}}), {viewId:'welcome'});
+      r.registerEventHandler('ui.click', async (_, ops) => {
+        if (scenario !== 'anonymous') {
+          const abort = new AbortController();
+          if (scenario === 'cancelled') abort.abort();
+          try {
+            await ops.entry.configureServices({accountId: scenario === 'failed' ? '' : 'verified-local'}, {signal:abort.signal});
+          } catch { /* Closing in this same callback still requires the attempted preparation to succeed. */ }
+        }
+        try { await ops.entry.close(); } catch {
+          await ops.ui.render({root:{component:'Text', props:{value:'Preparation failed'}}});
+        }
+      }, {actionId:'close'});
+    }""".replace("SCENARIO", json.dumps(scenario), 1)
+    archive = tmp_path / "welcome.zip"
+    with ZipFile(archive, "w") as package:
+        package.writestr("manifest.json", json.dumps(manifest))
+        package.writestr("assets/index.js", entry)
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: WebUIPackageManager(workspace))
+    try:
+        result, = await containers.install_sources(manager, store, [archive], origin="user")
+        assert not result.error and result.overall_status == "enabled"
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE_PATH"))
+            try:
+                page, _ = await _open_page(browser, workspace)
+                entry_form = page.get_by_test_id("web-extensions-entry")
+                await entry_form.get_by_role("button", name="Continue to workspace").click()
+                if scenario in {"anonymous", "account-only"}:
+                    await expect(page.get_by_test_id("app-shell")).to_be_visible()
+                    account = await page.evaluate(
+                        "history.state?.nativeWorkspace ? JSON.parse(history.state.nativeWorkspace)[1] : null"
+                    )
+                    assert account == ("verified-local" if scenario == "account-only" else None)
+                else:
+                    await expect(entry_form.get_by_text("Preparation failed", exact=True)).to_be_visible()
+                    await expect(page.get_by_test_id("app-shell")).to_have_count(0)
             finally:
                 await browser.close()
     finally:
@@ -425,7 +563,92 @@ async def test_failed_release_read_preserves_workspace_and_retries_on_slot_mount
             await manager.shutdown()
 
 
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required_entry", [False, True], ids=["optional-extensions", "required-entry"])
+async def test_first_release_read_failure_obeys_the_entry_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, required_entry: bool,
+) -> None:
+    workspace = tmp_path / "workspace"
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: WebUIPackageManager(workspace))
+    source = _package(tmp_path, "test.startup")
+    if required_entry:
+        manifest = source / "manifest.json"
+        document = json.loads(manifest.read_text(encoding="utf-8"))
+        document["frontend"]["entryGate"] = "sign-in"
+        manifest.write_text(json.dumps(document), encoding="utf-8")
 
+    outcome, = await containers.install_sources(manager, store, [source], origin="user")
+    assert outcome.overall_status == "enabled"
+    startup = read_webui_startup(workspace)
+    assert bool(startup.get("requiredEntry")) == required_entry
+    index_url = startup["indexUrl"]
+    allow_failure = asyncio.Event()
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE_PATH"))
+        try:
+            page, _ = await _open_page(browser, workspace, unavailable_indexes={index_url}, allow_index_response=allow_failure)
+            chat = page.get_by_test_id("chat-panel")
+            draft = page.get_by_test_id("chat-panel-input")
+            if required_entry:
+                await expect(chat).to_have_count(0)
+            else:
+                await draft.click(timeout=8000)
+                await draft.fill("A draft before the extension list responds")
+            async with page.expect_response(
+                lambda response: urlsplit(response.url).path == index_url and response.status == 503,
+            ):
+                allow_failure.set()
+            if required_entry:
+                await expect(page.get_by_test_id("web-extensions-startup-error")).to_be_visible()
+                await expect(page.get_by_test_id("web-extensions-reload")).to_be_visible()
+                await expect(chat).to_have_count(0)
+            else:
+                await expect(draft).to_have_text("A draft before the extension list responds")
+                await expect(page.get_by_test_id("web-extensions-startup-error")).to_have_count(0)
+        finally:
+            allow_failure.set()
+            await browser.close()
+            await manager.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_late_optional_brand_registration_keeps_the_workspace_interactive(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    source = _package(tmp_path / "store", "test.late-brand", "Late extension")
+    manifest = source / "manifest.json"
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document["brand"] = {
+        "title": {"zh": "工作台", "en": "Workspace"},
+        "splashLabel": {"zh": "正在启动", "en": "Launching"},
+        "splashLayout": "viewport", "logo": "assets/boot.svg", "splash": "assets/boot.svg",
+    }
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    (source / "assets/boot.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+    WebUIPackageManager(workspace).publish_managed({"test.late-brand": source}, commit=lambda: None)
+    allow_response = asyncio.Event()
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE_PATH"))
+        try:
+            page, _ = await _open_page(browser, workspace, allow_index_response=allow_response)
+            await expect(page.locator(".webui-splash-viewport img")).to_be_visible()
+            draft = page.get_by_test_id("chat-panel-input")
+            await draft.click(timeout=8000)
+            await page.keyboard.type("before")
+            await expect(draft).to_have_text("before")
+            allow_response.set()
+            await expect(page.get_by_text("Late extension", exact=True)).to_be_visible()
+            await page.keyboard.type(" after")
+            await expect(draft).to_have_text("before after")
+        finally:
+            allow_response.set()
+            await browser.close()
+
+
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_cold_publication_updates_only_changed_packages_on_page_entry(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
@@ -485,3 +708,79 @@ async def test_cold_publication_updates_only_changed_packages_on_page_entry(tmp_
             assert {key for key in edited if edited[key] != reordered[key]} == affected
         finally:
             await browser.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_subagent_portrait_follows_the_actor_in_compact_and_detail_views(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    monkeypatch.setenv("LOGIN_AUTH_SIMULATE", "true")
+    monkeypatch.delenv("WEB_TRANSPORT", raising=False)
+    workspace = tmp_path / "workspace"
+    manager = ExtensionManager(tmp_path / "store", report_path=tmp_path / "report.yaml")
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    monkeypatch.setattr(containers, "_webui_publisher", lambda: WebUIPackageManager(workspace))
+    root = _package(tmp_path, "test.actor-portraits")
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["ui"] = {"apiVersion": 1, "items": [
+        {"type": "web.slot.contribution", "id": "portraits", "slot": "application.appearance"},
+    ]}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "assets/index.js").write_text("""export function register(r) {
+      r.registerEventHandler('ui.ready', (_, ops) => ops.appearance.apply({
+        subagentAvatar: {default: ops.assets.url('assets/idle.svg'), running: ops.assets.url('assets/running.svg'),
+                         done: ops.assets.url('assets/done.svg'), error: ops.assets.url('assets/error.svg')},
+        teamMemberAvatars: [{default: ops.assets.url('assets/teammate.svg')}]
+      }), {viewId: 'portraits'});
+    }""", encoding="utf-8")
+    for name, color in (("idle", "blue"), ("running", "red"), ("done", "gray"), ("error", "orange"), ("teammate", "green")):
+        (root / f"assets/{name}.svg").write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="{color}"/></svg>',
+            encoding="utf-8",
+        )
+    session = "web_abcd_123456789012"
+    actor = {"subagent_id": "worker-01", "subagent_type": "research", "display_name": "Researcher",
+             "task_description": "Collect notes", "parent_session_id": session, "created_at": 1000}
+    connection = asyncio.get_running_loop().create_future()
+
+    def event(socket, name, payload):
+        socket.send(json.dumps({"type": "event", "event": name, "payload": {"session_id": session, **payload}}))
+
+    async def rpc(socket, request):
+        method = request["method"]
+        data = {"config.get": {"setup_guide_enabled": False}, "session.get_metadata": {
+            "session_id": session, "mode": "agent", "work_mode": "work",
+        }}.get(method, {})
+        socket.send(json.dumps({"type": "res", "id": request["id"], "ok": True, "payload": data}))
+        if method == "history.get":
+            event(socket, "history.message", {"request_id": request["id"], "status": "done", "has_more": False})
+        if method == "chat.send" and not connection.done():
+            connection.set_result(socket)
+            event(socket, "chat.subtask_update", {**actor, "status": "running", "updated_at": 1000, "revision": 1})
+
+    try:
+        outcome, = await containers.install_sources(manager, store, [root], origin="user")
+        assert outcome.overall_status == "enabled", outcome
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE_PATH"))
+            try:
+                page, _ = await _open_page(browser, workspace, rpc=rpc, path=f"/chat/{session}")
+                composer = page.get_by_test_id("chat-panel-input")
+                await composer.fill("Collect notes")
+                await composer.press("Enter")
+                compact = page.get_by_test_id("tool-panel-subagents").locator("[data-avatar-kind] img")
+                await expect(compact).to_have_attribute("src", re.compile(r"/running\.svg$"))
+                await compact.click()
+                row = page.get_by_test_id("subagent-expanded-row").locator("[data-avatar-kind] img")
+                turn = page.get_by_test_id("subagent-detail-conversation").locator("[data-avatar-kind] img")
+                await expect(row).to_have_attribute("src", re.compile(r"/running\.svg$"))
+                await expect(turn).to_have_attribute("src", re.compile(r"/running\.svg$"))
+                event(await connection, "chat.subtask_update", {**actor, "status": "idle", "turn_outcome": "completed",
+                                                               "can_send_input": True, "updated_at": 2000, "revision": 2})
+                await expect(row).to_have_attribute("src", re.compile(r"/idle\.svg$"))
+                await expect(turn).to_have_attribute("src", re.compile(r"/done\.svg$"))
+            finally:
+                await browser.close()
+    finally:
+        await manager.shutdown()

@@ -5,7 +5,7 @@ import { useGoalStore } from '../../../stores/goalStore';
 import { usePlanStore } from '../../../stores/planStore';
 import { isSessionBusyForPlanToggle } from '../../../features/planMode/planModeGate';
 import { evaluateGoalArm } from '../../../features/goalMode/goalModeGate';
-import { NEW_CONVERSATION_ID } from '../../../multi-session/state/newConversationLifecycle';
+import { isConversationDraft } from '../../../services/serviceIdentity';
 import { isEnterprise } from '../../../edition';
 import { resolvePlanGoalInterlock } from './semantics';
 import { runExtensionCommand } from './extension';
@@ -338,7 +338,7 @@ const goalCommand: SlashCommand = {
     }
 
     if (
-      ctx.sessionId === NEW_CONVERSATION_ID &&
+      isConversationDraft(ctx.sessionId) &&
       intent.action !== 'get' &&
       intent.action !== 'set'
     ) {
@@ -414,7 +414,7 @@ const persistCommand: SlashCommand = {
   name: 'persist',
   requiresSession: false,
   execute: async (ctx, args) => {
-    if (ctx.sessionId !== NEW_CONVERSATION_ID) {
+    if (!isConversationDraft(ctx.sessionId)) {
       ctx.addMessage(
         ctx.sessionId,
         commandResultMessage(
@@ -447,7 +447,7 @@ const extensionCommand: SlashCommand = {
     }
     const output = await runExtensionCommand(
       args,
-      ctx.sessionId === NEW_CONVERSATION_ID ? undefined : ctx.sessionId,
+      isConversationDraft(ctx.sessionId) ? undefined : ctx.sessionId,
       (method, params, options) => webRequest<ExtensionManagementResult>(method, params, options),
       (key, values) => String(i18n.t(key, values)),
     );

@@ -1,3 +1,7 @@
+import { workspaceStorageKey } from '../../services/nativeWorkspaceStorage';
+import { useNativeServices, useNativeSourceAppearance } from '../../features/webuiExtensionsV2/useNativeServices';
+import { ConversationSourceIcon } from '../../features/webuiExtensionsV2/ConversationSourceIcon';
+import { rawServiceId, entityServiceId, isConversationDraft } from '../../services/serviceIdentity';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
@@ -5,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { isEnterprise } from '../../edition';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import { useChatStore, type ChatRuntime } from '../../stores/chatStore';
-import { webClient } from '../../services/webClient';
+import { nativeConnections, webClient } from '../../services/webClient';
 import {
   PROJECT_SESSION_PAGE_SIZE,
   useWorkspaceStore,
@@ -16,7 +20,9 @@ import {
 import { shouldDiscoverCronActiveSessions } from '../../features/cron/cronActiveSessionDiscovery';
 import type { AgentMode, ProjectInfo, Session, WorkMode } from '../../types';
 import {
+  compareRecentSessions,
   formatSessionTime,
+  getLastUserMessageAt,
   getProjectNewLabel,
   getSessionActivityAt,
   getSessionErrorMessage,
@@ -97,10 +103,11 @@ export type NewConversationOptions = {
    * 并由路由 replace 到 /chat/new，避免浏览器后退回到已删除会话。
    */
   clearPreviousSession?: boolean;
+  serviceId?: string;
 };
 
 function isDefaultProject(project: ProjectInfo): boolean {
-  return project.is_default || project.project_id === 'default' || project.project_id === 'default_code';
+  return project.is_default || ['default', 'default_code'].includes(rawServiceId(project.project_id));
 }
 
 interface ConversationSidebarProps {
@@ -109,6 +116,7 @@ interface ConversationSidebarProps {
   onSessionRevealed?: (sessionId: string) => void;
   onNew: (options?: NewConversationOptions) => void;
   onSelect: (session: Session) => void;
+  onCreateProject?: (name: string, projectDir: string) => Promise<ProjectInfo>;
   onSelectDesignSession?: (project: ProjectInfo, sessionId: string) => void;
   activeDesignSessionId?: string;
   /** 主区域正在显示设计画布；workMode 持久化且不随路由切回，不能用它判断用户在看哪个会话 */
@@ -136,6 +144,7 @@ interface ConversationSidebarProps {
 
 interface ConversationListItemProps {
   session: Session;
+  lastUserMessageOnly?: boolean;
   onReveal?: (sessionId: string) => void;
   runtime?: ChatRuntime;
   active: boolean;
@@ -174,7 +183,7 @@ function getSessionTitle(session: Session, fallback: string): string {
 
 function loadUnreadSessions(): Set<string> {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(UNREAD_KEY) || '[]');
+    const value: unknown = JSON.parse(localStorage.getItem(workspaceStorageKey(UNREAD_KEY)) || '[]');
     if (!Array.isArray(value)) return new Set();
     return new Set(value.filter((id): id is string => typeof id === 'string'));
   } catch {
@@ -184,6 +193,7 @@ function loadUnreadSessions(): Set<string> {
 
 function ConversationListItem({
   session,
+  lastUserMessageOnly = false,
   onReveal,
   runtime,
   active,
@@ -196,6 +206,8 @@ function ConversationListItem({
   onLeaveActiveSession,
 }: ConversationListItemProps) {
   const { t, i18n } = useTranslation();
+  const { forEntity, locale } = useNativeSourceAppearance();
+  const sourceAppearance = forEntity(session.session_id);
   const itemRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!onReveal) return;
@@ -279,7 +291,10 @@ function ConversationListItem({
         title={getTaskStatusLabel(indicator, t)}
         data-testid="multi-session-conversation-list-item-status-read"
       >
-        <span>{formatSessionTime(getSessionActivityAt(session), now, i18n.language, t)}</span>
+        <span>{formatSessionTime(
+          lastUserMessageOnly ? getLastUserMessageAt(session) : getSessionActivityAt(session),
+          now, i18n.language, t,
+        )}</span>
       </span>
     );
   }
@@ -305,6 +320,7 @@ function ConversationListItem({
         >
           {title}
         </span>
+        {sourceAppearance && <ConversationSourceIcon appearance={sourceAppearance} locale={locale} />}
         {session.npc_session && (
           <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
             {t('chat.npcSessionLabel')}
@@ -375,6 +391,8 @@ function ProjectEntityRow({
   onRemoved?: (projectId: string) => void;
 }) {
   const { t } = useTranslation();
+  const { forEntity, locale } = useNativeSourceAppearance();
+  const sourceAppearance = forEntity(project.project_id);
   const mainRef = useRef<HTMLButtonElement>(null);
   const tooltipId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -433,6 +451,7 @@ function ProjectEntityRow({
           {isExpanded ? <FolderFoldIcon aria-hidden /> : <FolderIcon aria-hidden />}
         </span>
         <span className="conversation-entity-row__text">
+        {sourceAppearance && <ConversationSourceIcon appearance={sourceAppearance} locale={locale} />}
           <span className="conversation-entity-row__title" data-testid="multi-session-project-row-title">
             {title}
           </span>
@@ -751,6 +770,7 @@ export function ConversationSidebar({
   onSessionRevealed,
   onNew,
   onSelect,
+  onCreateProject,
   onOpenCron,
   onSelectDesignSession,
   activeDesignSessionId,
@@ -766,6 +786,7 @@ export function ConversationSidebar({
   onMouseLeave,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const { forService, locale } = useNativeSourceAppearance();
   const enterprise = isEnterprise();
   const { tooltip: conversationsTooltip, handlers: conversationsTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: newProjectTooltip, handlers: newProjectTooltipHandlers } = useAdaptiveTooltip({ align: 'left' });
@@ -792,11 +813,14 @@ export function ConversationSidebar({
 
   const {
     workMode,
+    conversationLimit,
     projects,
     projectSessions,
     projectSessionTotals,
     sessionVisibility,
     pinnedSessions,
+    serviceErrors,
+    loadProjects,
     expandedProjectIds,
     setSelectedProject,
     toggleProjectExpanded,
@@ -804,8 +828,10 @@ export function ConversationSidebar({
     loadProjectSessions,
     showMoreSessions,
     collapseSessions,
+    setConversationLimit,
     setWorkMode,
   } = useWorkspaceStore();
+  const submitProject = onCreateProject ?? createProject;
 
   useEffect(() => {
     if (!workModeMenuOpen) return;
@@ -827,8 +853,10 @@ export function ConversationSidebar({
     setWorkModeMenuOpen(false);
     if (enterprise && nextMode !== 'work') return;
     if (nextMode === workMode) return;
+    const currentId = useChatStore.getState().activeSessionId;
+    const keepDraft = workMode !== 'design' && nextMode !== 'design' && isConversationDraft(currentId);
     await setWorkMode(nextMode);
-    onNew();
+    onNew(keepDraft ? { serviceId: entityServiceId(currentId) } : undefined);
   };
 
   useEffect(() => {
@@ -889,7 +917,9 @@ export function ConversationSidebar({
   const jobsByProject = useMemo(() => {
     const map = new Map<string, SidebarCronJob[]>();
     for (const project of projects) {
-      const jobs = filterJobsForProject(cronJobs, project.project_id);
+      const service = nativeConnections.serviceFor(project.project_id);
+      if (service && service.transport !== 'local') continue;
+      const jobs = filterJobsForProject(cronJobs, rawServiceId(project.project_id));
       if (jobs.length > 0) map.set(project.project_id, jobs);
     }
     return map;
@@ -913,7 +943,7 @@ export function ConversationSidebar({
   }, [viewedSessionId]);
 
   useEffect(() => {
-    localStorage.setItem(UNREAD_KEY, JSON.stringify([...unreadSessions]));
+    localStorage.setItem(workspaceStorageKey(UNREAD_KEY), JSON.stringify([...unreadSessions]));
   }, [unreadSessions]);
 
   useEffect(() => {
@@ -945,11 +975,18 @@ export function ConversationSidebar({
   const projectByDir = useMemo(() => {
     const byDir = new Map<string, ProjectInfo>();
     for (const project of projects) {
-      if (project.project_dir) byDir.set(project.project_dir, project);
+      if (project.project_dir) {
+        byDir.set(JSON.stringify([entityServiceId(project.project_id), project.project_dir]), project);
+      }
     }
     return byDir;
   }, [projects]);
-  const defaultProject = useMemo(() => projects.find(isDefaultProject), [projects]);
+  const defaultProjects = useMemo(() => projects.filter(isDefaultProject), [projects]);
+  const defaultProject = defaultProjects.find((project) => {
+    const service = nativeConnections.serviceFor(project.project_id);
+    return !service || service.transport === 'local';
+  }) ?? defaultProjects[0];
+  const mergedTaskList = useNativeServices().visible.length > 1;
 
   const pinnedProjects = useMemo(
     () => projects.filter((project) => project.pinned && !isDefaultProject(project)),
@@ -967,9 +1004,13 @@ export function ConversationSidebar({
     return sorted;
   }, [projectSessions]);
   const conversationSessions = useMemo(() => {
-    if (defaultProject) return sortedProjectSessions[defaultProject.project_id] || [];
-    return [];
-  }, [defaultProject, sortedProjectSessions]);
+    if (!mergedTaskList) return defaultProject ? sortedProjectSessions[defaultProject.project_id] ?? [] : [];
+    return defaultProjects.flatMap((project) => sortedProjectSessions[project.project_id] ?? [])
+      .sort(compareRecentSessions);
+  }, [mergedTaskList, defaultProject, defaultProjects, sortedProjectSessions]);
+  const visibleConversations = mergedTaskList ? conversationSessions.slice(0, conversationLimit) : conversationSessions;
+  const conversationTotal = defaultProjects.reduce((total, project) =>
+    total + (projectSessionTotals[project.project_id] ?? sortedProjectSessions[project.project_id]?.length ?? 0), 0);
   const orderedPinnedSessions = useMemo(
     () => sortSessionsForSidebar(pinnedSessions.filter((session) => session.type !== 'group_chat')),
     [pinnedSessions],
@@ -1007,7 +1048,7 @@ export function ConversationSidebar({
       return;
     }
     try {
-      await createProject(name, projectDir);
+      await submitProject(name, projectDir);
       setPathDialogInitial(null);
       setPathDialogOpen(false);
     } catch (error) {
@@ -1039,7 +1080,7 @@ export function ConversationSidebar({
       return;
     }
     try {
-      await createProject(result.name, result.path);
+      await submitProject(result.name, result.path);
       setPathDialogInitial(null);
       setPathDialogOpen(false);
     } catch (error) {
@@ -1053,7 +1094,7 @@ export function ConversationSidebar({
       onSelect(session);
       return;
     }
-    const project = projects.find((item) => item.project_id === session.project_id) || defaultProject;
+    const project = getSessionProject(session);
     if (!project || !onSelectDesignSession) {
       onSelect(session);
       return;
@@ -1062,7 +1103,10 @@ export function ConversationSidebar({
     onSelectDesignSession(project, session.session_id);
   }
 
-  function renderSession(session: Session, options: { nested?: boolean; projectMenu?: boolean; projectId?: string } = {}) {
+  function renderSession(
+    session: Session,
+    options: { nested?: boolean; projectMenu?: boolean; projectId?: string; lastUserMessageOnly?: boolean } = {},
+  ) {
     const nested = options.nested === true;
     const projectMenu = options.projectMenu === true;
     const designActive = workMode === 'design' && activeDesignSessionId === session.session_id;
@@ -1072,6 +1116,7 @@ export function ConversationSidebar({
       <ConversationListItem
         key={session.session_id}
         session={session}
+        lastUserMessageOnly={options.lastUserMessageOnly}
         onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
         active={workMode === 'design' ? designActive : activeSessionId === session.session_id}
@@ -1152,8 +1197,13 @@ export function ConversationSidebar({
   }
 
   function getSessionProject(session: Session): ProjectInfo | undefined {
-    if (session.project_dir === '') return defaultProject;
-    return session.project_dir ? projectByDir.get(session.project_dir) : undefined;
+    const exact = projects.find((project) => project.project_id === session.project_id);
+    if (exact) return exact;
+    const serviceId = entityServiceId(session.session_id);
+    if (!session.project_dir) {
+      return defaultProjects.find((project) => entityServiceId(project.project_id) === serviceId);
+    }
+    return projectByDir.get(JSON.stringify([serviceId, session.project_dir]));
   }
 
   function renderSessionPagination(projectId: string, nested = false) {
@@ -1522,8 +1572,11 @@ export function ConversationSidebar({
                       renderCronJob(job, defaultProject.project_id),
                     )
                   : null}
-                {conversationSessions.length > 0 ? (
-                  conversationSessions.map((session) => renderSession(session, { projectId: defaultProject?.project_id }))
+                {visibleConversations.length > 0 ? (
+                  visibleConversations.map((session) => renderSession(session, {
+                    projectId: mergedTaskList ? session.project_id : defaultProject?.project_id,
+                    lastUserMessageOnly: mergedTaskList,
+                  }))
                 ) : workMode === 'design' ||
                   !defaultProject ||
                   (jobsByProject.get(defaultProject.project_id) || []).length === 0 ? (
@@ -1531,7 +1584,34 @@ export function ConversationSidebar({
                     {t('multiSession.project.noConversations')}
                   </div>
                 ) : null}
-                {defaultProject ? renderSessionPagination(defaultProject.project_id, false) : null}
+                {mergedTaskList ? (defaultProjects.length > 0
+                  && (conversationTotal > conversationLimit || conversationLimit > PROJECT_SESSION_PAGE_SIZE) ? (
+                  <div className="conversation-sidebar__pagination" data-testid="multi-session-pagination">
+                    {conversationTotal > conversationLimit && <button type="button"
+                      className="conversation-sidebar__pagination-button" data-testid="multi-session-pagination-show-more"
+                      onClick={() => void setConversationLimit(conversationLimit + PROJECT_SESSION_PAGE_SIZE)}>
+                      {t('multiSession.showMore')}
+                    </button>}
+                    {conversationLimit > PROJECT_SESSION_PAGE_SIZE && <button type="button"
+                      className="conversation-sidebar__pagination-button" data-testid="multi-session-pagination-collapse"
+                      onClick={() => void setConversationLimit(PROJECT_SESSION_PAGE_SIZE)}>
+                      {t('multiSession.collapse')}
+                    </button>}
+                  </div>
+                ) : null) : defaultProject ? renderSessionPagination(defaultProject.project_id) : null}
+                {Object.keys(serviceErrors).map((serviceId) => <button key={serviceId} type="button"
+                  className="conversation-sidebar__pagination-button" data-testid="multi-session-service-retry"
+                  data-variant={serviceId} onClick={() => {
+                    const service = nativeConnections.getSnapshot().services.find((item) => item.id === serviceId);
+                    if (service?.state === 'ready') {
+                      void loadProjects();
+                    } else {
+                      // A ready transition reloads projects and models. On failure the retry button stays visible.
+                      void nativeConnections.retryConnection(serviceId).catch(() => undefined);
+                    }
+                  }}>
+                  {t('webuiExtensions.sourceUnavailable', { source: forService(serviceId)?.label[locale] ?? t('webuiExtensions.nativeService') })}
+                </button>)}
               </div>
             </div>
           </div>

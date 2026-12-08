@@ -47,7 +47,6 @@ const EMPTY_VENDOR_CATALOG: VendorPresetMap = {
 
 const MODEL_REFRESH_MESSAGES = {
   pending: 'settingsPanel.models.refreshPending',
-  applied: 'settingsPanel.models.refreshApplied',
   failed: 'settingsPanel.models.refreshFailed',
   unavailable: 'settingsPanel.models.refreshUnavailable',
 } as const;
@@ -674,7 +673,7 @@ export function ModelsSettings({ tabs, defaultTab, disabled = false }: ModelsSet
 
   return (
     <>
-      {refreshStatus && !(refreshStatus.status === 'applied' && refreshStatus.generation === 0) ? (
+      {refreshStatus && refreshStatus.status !== 'applied' ? (
         <SettingsSection separatedRows>
           <div
             role={refreshStatus.status === 'failed' || refreshStatus.status === 'unavailable' ? 'alert' : 'status'}

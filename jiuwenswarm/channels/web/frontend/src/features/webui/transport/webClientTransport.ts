@@ -78,6 +78,7 @@ export function createWebClientTransport(client: WebUIClientLike, capabilities?:
     },
     async dispatch(request) {
       try {
+        if (request.target.scope === 'draft') return null;
         const isApplication = request.target.scope === 'application';
         const response = await client.request<unknown>(WEBUI_DISPATCH_METHOD, {
           event: request.event,

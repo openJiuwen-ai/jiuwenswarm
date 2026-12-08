@@ -180,6 +180,8 @@ export interface ModelEntry {
   endpoint_profile?: string;
   /** AgentOS 备份模型只读标识；此类条目不参与 models.replace_all。 */
   is_agentos?: boolean;
+  /** Model saved by the desktop from a signed-in appliance. */
+  imported_model?: boolean;
   /** RSI 模型目录中的免费模型标识；仅用于前端展示分组。 */
   is_free?: boolean;
   /** 模型来源。登录后自动获得的模型为 "huawei-maas-login"；用户自配的不带此字段。 */

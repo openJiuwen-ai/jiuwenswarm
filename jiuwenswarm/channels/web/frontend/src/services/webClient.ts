@@ -23,6 +23,11 @@ import { RuntimeResume } from './runtimeResume';
 import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
+import { generateUuidV4 } from '../utils/uuid';
+import { gatewayFetch } from './gatewayFetch';
+import {
+  NativeConnections, type NativeConnectionHost, type ServiceHandshake, type ConnectionFailure, type WsIngressObserver,
+} from './nativeConnections';
 
 type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
 type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
@@ -43,6 +48,7 @@ interface PendingRequest {
 
 const MAX_RECONNECT_ATTEMPTS = 5;
 const DEFAULT_TIMEOUT_MS = 15000;
+const NATIVE_CONNECT_TIMEOUT_MS = 15000;
 const MAX_RECOVERY_ATTEMPTS = 3;
 const MIN_RECOVERY_RETRY_MS = 1000;
 
@@ -143,7 +149,8 @@ class WebClient {
       if (--this.connectionRetainers === 0) void this.disconnect();
     };
   }
-  constructor() {
+  constructor(private readonly nativeService?: ServiceHandshake) {
+    if (nativeService) return;
     browserClientCapabilities.setInvocationWaiter((id) => {
       const pending = this.pending.get(id);
       return pending ? new Promise<void>((resolve) => pending.settled.add(resolve)) : Promise.resolve();
@@ -159,6 +166,19 @@ class WebClient {
     });
   }
   private ws: WebSocket | null = null;
+  private wsLifetime?: AbortController;
+  private wsIngress?: WsIngressObserver;
+  private wsAccount?: string;
+  private wsBoundSource?: AbortSignal;
+
+  setWsIngressObserver(observer: WsIngressObserver): void {
+    this.wsIngress = observer;
+  }
+
+  refreshWsOwnership(): void {
+    if (this.ws && this.wsBoundSource?.aborted) void this.connect(this.lastConnectOptions).catch(() => undefined);
+  }
+
   private state: WebConnectionState = 'idle';
   private handlers = new Map<string, Set<EventHandler>>();
   private stateHandlers = new Set<StateHandler>();
@@ -169,9 +189,12 @@ class WebClient {
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
   private requestSeq = 0;
-  private readonly sessionEventGate = createSessionEventGate((event) => {
-    this.dispatchEventNow(event);
-  });
+  // The gate drops queued events whose account or workspace lifetime was replaced before they were released.
+  private readonly sessionEventGate = createSessionEventGate((event) => this.dispatchEventNow(event));
+
+  private resetAccount(): void {
+    this.wsIngress?.accountChanged?.();
+  }
 
   getState(): WebConnectionState {
     return this.state;
@@ -213,26 +236,70 @@ class WebClient {
 
   async connect(options: WebConnectOptions = {}): Promise<void> {
     this.lastConnectOptions = options;
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      return;
+    const url = this.buildWsUrl(options);
+    const target = new URL(url, window.location.href);
+    const account = JSON.stringify([target.origin, target.pathname,
+      ...['user_id', 'group_id', 'bot_id', 'auth_session'].map((key) => target.searchParams.get(key))]);
+    if (this.wsAccount !== undefined && account !== this.wsAccount) {
+      this.resetAccount();
+      this.runtimeResume.clear();
+      // disconnect retires this.ws synchronously; late callbacks check their original socket.
+      if (this.ws) void this.disconnect('WebSocket account changed');
+    }
+    this.wsAccount = account;
+
+    if (this.wsBoundSource?.aborted) {
+      this.runtimeResume.clear();
+      // disconnect retires this.ws synchronously; late callbacks check their original socket.
+      if (this.ws) void this.disconnect('WebSocket account changed');
     }
     if (this.connectPromise) {
       return this.connectPromise;
     }
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      return;
+    }
 
-    const owner = resolveUserId() || '';
+    const owner = this.nativeService?.accountId ?? resolveUserId() ?? '';
     if (owner !== this.resumeOwner) this.runtimeResume.clear();
     this.resumeOwner = owner;
     this.manualClose = false;
     this.updateState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
-    const url = this.buildWsUrl(options);
-
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(url);
       this.ws = ws;
-      const rejectClosedConnection = () =>
+      const source = this.wsIngress?.accountSignal();
+      this.wsBoundSource = source;
+      const lifetime = new AbortController();
+      this.wsLifetime = lifetime;
+      let openTimeout: number | undefined;
+      let settled = false;
+      let terminal: ConnectionFailure | undefined;
+      const finishOpen = () => {
+        window.clearTimeout(openTimeout);
+        this.reconnectAttempts = 0;
+        this.updateState('ready');
+        this.connectPromise = null;
+        settled = true;
+        resolve();
+        if (this.connectedOnce) void this.resumeExecutions();
+        this.connectedOnce = true;
+      };
+      const rejectClosedConnection = () => {
+        settled = true;
         reject(this.createWebError(i18n.t('network.connectionClosed'), 'WS_CLOSED', undefined, false));
+      };
+      // A service socket is never rescheduled on its own: a caller waiting for it learns how it closed.
+      const rejectUnopened = (code: number) => {
+        settled = true;
+        reject(this.createWebError(i18n.t('network.connectionClosedWithCode', { code }), 'WS_DISCONNECTED', undefined, true));
+      };
+      if (this.nativeService) {
+        openTimeout = window.setTimeout(() => {
+          if (this.ws === ws && this.state !== 'ready') ws.close(4000, 'Native service timeout');
+        }, NATIVE_CONNECT_TIMEOUT_MS);
+      }
 
       ws.onopen = () => {
         if (this.ws !== ws) {
@@ -243,17 +310,27 @@ class WebClient {
           direction: 'lifecycle',
           data: { event: 'open' },
         });
-        this.reconnectAttempts = 0;
-        this.updateState('ready');
-        this.connectPromise = null;
-        resolve();
-        if (this.connectedOnce) void this.resumeExecutions();
-        this.connectedOnce = true;
+        const native = this.nativeService;
+        if (native) {
+          // The web server holds the credentials behind this identifier.
+          ws.send(JSON.stringify({ type: 'webui.service.open', connectionId: native.connectionId }));
+        } else {
+          finishOpen();
+        }
       };
 
       ws.onmessage = (event) => {
-        if (this.ws !== ws) return;
-        this.handleIncoming(event.data);
+        if (this.ws !== ws || source?.aborted) return;
+        this.handleIncoming(event.data, lifetime.signal, source, finishOpen, (failure) => {
+          if (terminal) return;
+          if (failure.source === 'host.connection' || failure.source === 'ws.handshake' || failure.source === 'ws.close'
+            || failure.mappedCode === 'authRejected') {
+            // The tunnel sends the original business failure first and closes immediately after the control frame.
+            terminal = failure;
+          } else {
+            this.nativeService?.onFailure(failure);
+          }
+        });
       };
 
       ws.onerror = () => {
@@ -268,11 +345,14 @@ class WebClient {
         const error = this.createWebError(i18n.t('network.wsError'), 'WS_ERROR', undefined, true);
         this.connectPromise = null;
         if (this.state !== 'ready') {
+          settled = true;
           reject(error);
         }
       };
 
       ws.onclose = (closeEvent) => {
+        lifetime.abort();
+        window.clearTimeout(openTimeout);
         if (this.ws !== ws) {
           rejectClosedConnection();
           return;
@@ -289,19 +369,22 @@ class WebClient {
         this.ws = null;
         this.clearExecutionRecovery();
         this.connectPromise = null;
-        this.rejectAllPending(
-          this.createWebError(
-            i18n.t('network.connectionClosedWithCode', { code: closeEvent.code }),
-            'WS_DISCONNECTED',
-            undefined,
-            true,
-          ),
-        );
-        if (this.manualClose || closeEvent.code === 1000) {
+        const error = this.createWebError(i18n.t('network.connectionClosedWithCode', {
+          code: terminal?.rawCode ?? closeEvent.code,
+        }), terminal ? terminal.mappedCode ?? String(terminal.rawCode ?? 'WS_DISCONNECTED') : 'WS_DISCONNECTED', undefined, true);
+        if (terminal?.rawCode !== undefined) error.rawCode = terminal.rawCode;
+        this.rejectAllPending(error);
+        if (terminal) {
+          this.nativeService?.onFailure(terminal);
+          if (!settled) { settled = true; reject(error); }
+        }
+        if (this.manualClose || closeEvent.code === 1000 || terminal?.origin === 'host' || terminal?.mappedCode === 'authRejected') {
           this.updateState('closed');
+          if (this.nativeService && !settled) rejectUnopened(closeEvent.code);
           return;
         }
         this.scheduleReconnect();
+        if (this.nativeService && !settled) rejectUnopened(closeEvent.code);
       };
     });
 
@@ -318,11 +401,14 @@ class WebClient {
    */
   async reconnect(reason = 'Auth changed'): Promise<void> {
     const options = this.lastConnectOptions;
+    this.wsAccount = undefined;
+    this.resetAccount();
     await this.disconnect(reason);
     await this.connect(options);
   }
 
   disconnect(reason = 'User disconnect'): Promise<void> {
+    this.wsLifetime?.abort();
     this.manualClose = true;
     this.clearReconnectTimer();
     this.clearExecutionRecovery();
@@ -365,7 +451,7 @@ class WebClient {
     options: WebRequestOptions = {},
   ): Promise<T> {
     await this.ensureReady();
-    await this.waitForClientContext();
+    if (!this.nativeService) await this.waitForClientContext();
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw this.createWebError(i18n.t('network.connectionUnavailable'), 'WS_NOT_READY', undefined, true);
@@ -373,19 +459,20 @@ class WebClient {
 
     const id = this.generateRequestId();
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const message: WsRequest = browserClientCapabilities.bindWebSocket({
+    const frame: WsRequest = {
       type: 'req',
       id,
       method,
-      params: withSwarmChatSurface(method, withExpertUiLanguage(method, params)),
+      params: this.nativeService ? params : withSwarmChatSurface(method, withExpertUiLanguage(method, params)),
       ...(options.isStream ? { is_stream: true } : {}),
-    });
+    };
+    const message = this.nativeService ? frame : browserClientCapabilities.bindWebSocket(frame);
 
     // Extension management requests change the declarations themselves; aborting them as
     // the change lands would report a false failure for a completed operation.
     const control = method === 'webui.dispatch' || method.startsWith('extensions.v2.');
 
-    if (!control && browserClientCapabilities.isChanging()) {
+    if (!this.nativeService && !control && browserClientCapabilities.isChanging()) {
       throw this.createWebError(i18n.t('network.requestAborted'), 'CONTEXT_CHANGED', id, false);
     }
 
@@ -475,24 +562,27 @@ class WebClient {
   async sendFireAndForget(
     method: string,
     params?: Record<string, unknown>,
-    options: { isStream?: boolean; onRequestId?: (requestId: string) => void } = {},
+    options: { isStream?: boolean; signal?: AbortSignal; onRequestId?: (requestId: string) => void } = {},
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     await this.ensureReady();
-    await this.waitForClientContext();
+    if (!this.nativeService) await this.waitForClientContext();
+    options.signal?.throwIfAborted();
 
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw this.createWebError(i18n.t('network.connectionUnavailable'), 'WS_NOT_READY', undefined, true);
     }
 
-    const message: WsRequest = browserClientCapabilities.bindWebSocket({
+    const frame: WsRequest = {
       type: 'req',
       id: this.generateRequestId(),
       method,
       params: withSwarmChatSurface(method, params) ?? {},
       ...(options.isStream ? { is_stream: true } : {}),
-    });
+    };
+    const message = this.nativeService ? frame : browserClientCapabilities.bindWebSocket(frame);
 
-    if (browserClientCapabilities.isChanging()) {
+    if (!this.nativeService && browserClientCapabilities.isChanging()) {
       throw this.createWebError(i18n.t('network.requestAborted'), 'CONTEXT_CHANGED', message.id, false);
     }
 
@@ -505,7 +595,7 @@ class WebClient {
     this.ws.send(JSON.stringify(message));
   }
 
-  private async ensureReady(): Promise<void> {
+  async ensureReady(): Promise<void> {
     if (this.ws?.readyState === WebSocket.OPEN && this.state === 'ready') {
       return;
     }
@@ -538,7 +628,13 @@ class WebClient {
     });
   }
 
-  private handleIncoming(rawData: string): void {
+  private handleIncoming(
+    rawData: string,
+    socket: AbortSignal,
+    source: AbortSignal | undefined,
+    onNativeReady?: () => void,
+    onNativeFailure?: (failure: ConnectionFailure) => void,
+  ): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawData);
@@ -550,6 +646,12 @@ class WebClient {
       return;
     }
 
+    if (this.nativeService && parsed && typeof parsed === 'object' && 'type' in parsed
+      && parsed.type === 'webui.service.failed') {
+      // The tunnel strips this reserved frame type from upstream traffic.
+      onNativeFailure?.(parsed as ConnectionFailure & { type: 'webui.service.failed' });
+      return;
+    }
     const message = this.normalizeIncoming(parsed);
     if (!message) {
       logDevWsTraffic({
@@ -570,13 +672,16 @@ class WebClient {
       return;
     }
 
-    if (!message.event.startsWith('connection.') && !message.event.startsWith('webui.')
+    if (this.nativeService && this.state !== 'ready'
+      && (message.event === 'connection.ack' || message.event === 'hello')) onNativeReady?.();
+    if (!this.nativeService && !message.event.startsWith('connection.') && !message.event.startsWith('webui.')
       && message.event !== 'client.operation' && message.event !== 'client.declarations'
       && browserClientCapabilities.isUnavailable()) return;
 
     if (!this.runtimeResume.observe(message)) return;
     this.resolveRuntimeAcceptedPending(message);
-    this.dispatchEvent(message);
+    this.wsIngress?.capture(message, socket);
+    this.sessionEventGate.dispatch(message, source);
   }
 
   private normalizeIncoming(input: unknown): WsResponse | WsEvent | null {
@@ -596,6 +701,7 @@ class WebClient {
         payload: msg.payload,
         error: typeof msg.error === 'string' ? msg.error : undefined,
         code: typeof msg.code === 'string' ? msg.code : undefined,
+        rawCode: this.nativeService && typeof msg.rawCode === 'string' ? msg.rawCode : undefined,
       };
     }
 
@@ -723,13 +829,14 @@ class WebClient {
     const sessionId = query.session_id;
     const socket = this.ws;
     const owner = this.resumeOwner;
-    const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
-    const settlementEpoch = useChatStore.getState().getRuntime(sessionId)?.interruptSettledEpoch ?? null;
+    const runtimeKey = this.nativeService?.sessionKey(sessionId) ?? sessionId;
+    const turnRevision = useChatStore.getState().getRuntime(runtimeKey)?.turnRevision ?? 0;
+    const settlementEpoch = useChatStore.getState().getRuntime(runtimeKey)?.interruptSettledEpoch ?? null;
     const isCurrent = () =>
       this.ws === socket && this.resumeOwner === owner && this.state === 'ready' &&
-      (useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0) === turnRevision;
+      (useChatStore.getState().getRuntime(runtimeKey)?.turnRevision ?? 0) === turnRevision;
     const shouldRetry = () =>
-      isCurrent() && useChatStore.getState().getRuntime(sessionId)?.foregroundIsProcessing;
+      isCurrent() && useChatStore.getState().getRuntime(runtimeKey)?.foregroundIsProcessing;
     const retry = () => {
       if (!shouldRetry()) return;
       const delay = retryDelayMs === 0 ? MIN_RECOVERY_RETRY_MS : Math.min(retryDelayMs * 2, MAX_RECOVERY_RETRY_MS);
@@ -774,7 +881,7 @@ class WebClient {
           retry();
           return metadata;
         }
-        const localRuntime = useChatStore.getState().getRuntime(sessionId);
+        const localRuntime = useChatStore.getState().getRuntime(runtimeKey);
         const missingTerminal = runtime.is_processing === false && localRuntime?.foregroundIsProcessing === true;
         const segments = localRuntime?.reasoningSegments;
         const lastReasoning = segments?.[segments.length - 1];
@@ -868,15 +975,10 @@ class WebClient {
       return;
     }
 
-    pending.reject(
-      this.createWebError(
-        message.error ?? i18n.t('network.requestFailed'),
-        message.code,
-        message.id,
-        this.isRetriableCode(message.code),
-        message.payload,
-      ),
-    );
+    const error = this.createWebError(message.error ?? i18n.t('network.requestFailed'), message.code,
+      message.id, this.isRetriableCode(message.code), message.payload);
+    if (message.rawCode !== undefined) error.rawCode = message.rawCode;
+    pending.reject(error);
   }
 
   private resolveRuntimeAcceptedPending(message: WsEvent): void {
@@ -913,6 +1015,7 @@ class WebClient {
   }
 
   private dispatchEventNow(event: WsEvent): void {
+    this.wsIngress?.deliver(event);
     const handlers = this.handlers.get(event.event);
     if (!handlers || handlers.size === 0) {
       return;
@@ -934,7 +1037,7 @@ class WebClient {
         : 2000; // 每 2 秒持续尝试
 
     this.reconnectTimer = window.setTimeout(() => {
-      void this.connect(this.lastConnectOptions);
+      void this.connect(this.lastConnectOptions).catch(() => undefined);
     }, delay);
   }
 
@@ -964,17 +1067,27 @@ class WebClient {
     this.state = state;
     // 重连成功后若始终收不到声明，由宿主在超时后整页刷新，避免导航请求永久被
     // CLIENT_DECLARATIONS_REQUIRED 拦截；断开期间不启动该计时。
-    if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();
-    else browserClientCapabilities.clearDeclarationTimeout();
-    if (state === 'closed' || state === 'reconnecting') browserClientCapabilities.suspendConnection();
+    if (!this.nativeService) {
+      if (state === 'ready') browserClientCapabilities.armDeclarationTimeout();
+      else browserClientCapabilities.clearDeclarationTimeout();
+      if (state === 'closed' || state === 'reconnecting') browserClientCapabilities.suspendConnection();
+    }
     this.stateHandlers.forEach((handler) => {
       handler(state);
     });
   }
 
   private buildWsUrl(options: WebConnectOptions): string {
-    const wsBase = getWsBase();
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (this.nativeService) {
+      // The web server serves the tunnel beside the gateway socket, on the same base.
+      const base = getWsBase() || `${protocol}//${window.location.host}`;
+      const tunnel = `${base.endsWith('/ws') ? base : `${base}/ws`}/webui-service`;
+      // A browser WebSocket carries no custom header, so the login session travels as a query.
+      const authSession = readStoredSessionId();
+      return authSession ? `${tunnel}?auth_session=${encodeURIComponent(authSession)}` : tunnel;
+    }
+    const wsBase = getWsBase();
     const host = window.location.host;
     const base = wsBase || `${protocol}//${host}`;
     const path = base.endsWith('/ws') || base.endsWith('/ws/gateway') ? '' : '/ws';
@@ -999,7 +1112,7 @@ class WebClient {
   private generateRequestId(): string {
     this.requestSeq += 1;
     const stamp = Date.now().toString(36);
-    return `req_${stamp}_${this.requestSeq}`;
+    return `req_${stamp}_${this.requestSeq}${this.nativeService ? `_${generateUuidV4()}` : ''}`;
   }
 
   private createWebError(
@@ -1009,7 +1122,7 @@ class WebClient {
     retriable = false,
     payload?: unknown,
   ): WebError {
-    const error = new Error(message) as WebError;
+    const error = new Error(code === 'NATIVE_SERVICE_UNAVAILABLE' ? i18n.t('network.connectionUnavailable') : message) as WebError;
     error.code = code;
     error.requestId = requestId;
     error.retriable = retriable;
@@ -1024,13 +1137,24 @@ class WebClient {
 
 export const webClient =
   getWebTransport() === 'http' ? new WebHttpClient() : new WebClient();
+const nativeConnectionHost: NativeConnectionHost = {
+  // The connection API is served under the tunnel's path, reached through the gateway socket's base.
+  base: getWsBase().replace(/^ws/, 'http'),
+  session: readStoredSessionId,
+  localFetch: gatewayFetch,
+};
+export const nativeConnections = new NativeConnections(
+  webClient,
+  (handshake) => new WebClient(handshake),
+  nativeConnectionHost,
+);
 
 export async function webRequest<T = unknown>(
   method: string,
   params?: Record<string, unknown>,
   options?: WebRequestOptions,
 ): Promise<T> {
-  return webClient.request<T>(method, params, options);
+  return nativeConnections.request<T>(method, params, options);
 }
 
 // ── SwarmFlow workflow 分页 RPC 封装（command.workflows） ─────────
@@ -1186,17 +1310,13 @@ export async function sendGoalStreamCommand(params: {
       : modelName
         ? { model_name: modelName }
         : {};
-  await webClient.sendFireAndForget(
-    'command.goal',
-    {
-      session_id: sessionId,
-      action,
-      mode: mode ?? 'agent',
-      ...(action === 'set' ? { objective, overwrite_confirmed: true } : {}),
-      ...outgoingModel,
-    },
-    { isStream: true, onRequestId },
-  );
+  await nativeConnections.sendStream('command.goal', {
+    session_id: sessionId,
+    action,
+    mode: mode ?? 'agent',
+    ...(action === 'set' ? { objective, overwrite_confirmed: true } : {}),
+    ...outgoingModel,
+  }, onRequestId);
 }
 
 // Expose webClient to window for debugging in development

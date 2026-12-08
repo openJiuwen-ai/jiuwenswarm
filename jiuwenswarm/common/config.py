@@ -2287,7 +2287,8 @@ def upsert_model_resource(entry: dict[str, Any]) -> dict[str, Any]:
         else:
             prepare_model_affinity_update(saved, {}, entry)
             defaults.append(saved)
-            _remove_initial_model_placeholder(candidate, saved)
+            if saved.get("imported_model") is not True:
+                _remove_initial_model_placeholder(candidate, saved)
             _protect_model_key(saved, {})
         if clear_max_tokens:
             saved_model_config = saved.get("model_config_obj")

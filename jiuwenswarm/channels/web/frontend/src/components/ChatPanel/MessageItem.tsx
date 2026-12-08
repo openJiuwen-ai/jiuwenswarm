@@ -1,4 +1,5 @@
 import { gatewayFetch } from '../../services/gatewayFetch';
+import { isRemoteSessionFile } from '../../services/sessionFile';
 import { GatewayImage, GatewayVideo, needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
 /**
  * MessageItem 组件
@@ -47,7 +48,7 @@ import clsx from 'clsx';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { isTeamP2PMessageToUser, parseTeamEventMessage } from './teamEventUtils';
 import { memberNameFromMessageId } from '../../features/teamLeaderMessages';
-import { TeamMemberAvatar } from '../TeamMemberAvatar';
+import { TeamLeaderAvatar, TeamMemberAvatar } from '../TeamMemberAvatar';
 import { isTeamLeaderMember } from '../../utils/teamMemberAvatar';
 import { AgentAvatar } from '../AgentAvatar';
 import { fileArtifactId } from '../ArtifactsPanel';
@@ -138,13 +139,17 @@ function CompactCommandDivider({ output }: { output: string }) {
 
 export function TeamMemberMessageFrame({
   member,
+  leaderSlot = false,
   showAvatar = true,
   children,
   contentClassName,
   teamLeaderIdentity,
   teamGroupIdentity,
   sourceTeamId,
+  isStreaming = false,
 }: {
+  leaderSlot?: boolean;
+  isStreaming?: boolean;
   member?: string;
   showAvatar?: boolean;
   children: ReactNode;
@@ -173,6 +178,7 @@ export function TeamMemberMessageFrame({
     return known?.name?.trim() || id;
   }, [i18n.language, member, teamGroupIdentity, teamLeaderIdentity, teamMembers]);
 
+  const Avatar = leaderSlot ? TeamLeaderAvatar : TeamMemberAvatar;
   const actorIdentity = isTeamLeaderMember(member)
     ? teamGroupIdentity
       ? {
@@ -188,11 +194,9 @@ export function TeamMemberMessageFrame({
       {/* 与单 agent 的 assistant-row 一致：无头像时整列不渲染，正文直接对齐最左边。 */}
       {showAvatar ? (
         <div className="team-member-message__header" data-testid="chat-panel-team-member-message-header">
-          {actorIdentity ? (
-            <AgentAvatar identityOverride={actorIdentity} alt="" />
-          ) : (
-            <TeamMemberAvatar member={member} />
-          )}
+          <Avatar member={member} conversationId={activeSessionId ?? undefined}
+            avatarState={isStreaming ? 'running' : 'done'}
+            originalFace={actorIdentity && <AgentAvatar identityOverride={actorIdentity} alt="" />} />
           {memberName ? <span className="chat-avatar-name">{memberName}</span> : null}
         </div>
       ) : null}
@@ -204,7 +208,7 @@ export function TeamMemberMessageFrame({
 }
 
 function TeamLeaderPlainTextMessage({
-  member = 'team_leader',
+  member,
   content,
   renderTextActions,
   messageId,
@@ -213,6 +217,7 @@ function TeamLeaderPlainTextMessage({
   hideMeta = false,
   showAvatar = true,
   fileItems,
+  sessionKey,
   disableA2UIInteraction = false,
   teamLeaderIdentity,
   teamGroupIdentity,
@@ -227,6 +232,7 @@ function TeamLeaderPlainTextMessage({
   hideMeta?: boolean;
   showAvatar?: boolean;
   fileItems?: FileDownloadItem[];
+  sessionKey?: string | null;
   disableA2UIInteraction?: boolean;
   teamLeaderIdentity?: TeamLeaderIdentity | null;
   teamGroupIdentity?: AgentGroupIdentity | null;
@@ -234,7 +240,9 @@ function TeamLeaderPlainTextMessage({
 }) {
   return (
     <TeamMemberMessageFrame
-      member={member}
+      isStreaming={isStreaming}
+      leaderSlot={member === undefined}
+      member={member ?? 'team_leader'}
       showAvatar={showAvatar}
       teamLeaderIdentity={teamLeaderIdentity}
       teamGroupIdentity={teamGroupIdentity}
@@ -243,6 +251,7 @@ function TeamLeaderPlainTextMessage({
       {fileItems && fileItems.length > 0 && (
         <FileDownloadList
           files={fileItems}
+          sessionKey={sessionKey}
           className="chat-message-file-list"
           onPreview={(index) => {
             if (openFileInDesktopBrowser(fileItems[index])) return;
@@ -844,6 +853,7 @@ export const MessageItem = memo(function MessageItem({
           <div className="flex justify-start" data-testid="chat-panel-qa-summary-file-list">
             <div className="w-full max-w-[640px]">
               <FileDownloadList
+                sessionKey={activeSessionId}
                 files={qaFileItems}
                 className="chat-message-file-list"
                 onPreview={(index) => {
@@ -967,6 +977,7 @@ export const MessageItem = memo(function MessageItem({
                        </div>
                      )}
 	               <TeamLeaderPlainTextMessage
+	                 sessionKey={activeSessionId}
 	                 renderTextActions={renderTextActions}
 	                 member={event.fromMember}
 	                 content={event.content}
@@ -1038,8 +1049,8 @@ export const MessageItem = memo(function MessageItem({
 	       
 	       return (
 	         <TeamLeaderPlainTextMessage
+	           sessionKey={activeSessionId}
 	           renderTextActions={renderTextActions}
-	           member="team_leader"
 	           content={messageContent || (isStreaming ? t('chat.receiving') : '')}
 	           messageId={id}
 	           timestamp={timestamp}
@@ -1061,6 +1072,7 @@ export const MessageItem = memo(function MessageItem({
 	     if (teamMemberName) {
 	       return (
 	         <TeamLeaderPlainTextMessage
+	           sessionKey={activeSessionId}
 	           renderTextActions={renderTextActions}
 	           member={teamMemberName}
               timestamp={timestamp}
@@ -1147,7 +1159,7 @@ export const MessageItem = memo(function MessageItem({
           {role === 'assistant' && agentTemplateName ? (
             <AgentAvatar agentId={agentTemplateName} alt="" />
           ) : (
-            <TeamMemberAvatar member="team_leader" />
+            <TeamLeaderAvatar />
           )}
         </div>
       ) : null}
@@ -1223,6 +1235,7 @@ export const MessageItem = memo(function MessageItem({
                 )}
                 {visibleFileItems && (
                   <FileDownloadList
+                    sessionKey={activeSessionId}
                     files={visibleFileItems}
                     className="chat-message-file-list"
                     onPreview={(index) => {
@@ -1365,10 +1378,12 @@ function getSavedSkillTokens(): Set<string> {
 
 export function FileDownloadList({
   files,
+  sessionKey,
   className,
   onPreview,
 }: {
   files: FileDownloadItem[];
+  sessionKey?: string | null;
   className?: string;
   onPreview?: (index: number) => void;
 }) {
@@ -1383,7 +1398,8 @@ export function FileDownloadList({
   useEffect(() => {
     let cancelled = false;
     files.forEach((file, index) => {
-      if (!file.download_url) return;
+      // An upstream may authorize GET independently of HEAD. Preview and download report the actual result.
+      if (!file.download_url || isRemoteSessionFile(sessionKey, file.download_url)) return;
       const gatewayResource = needsGatewayResource(file.download_url);
       const enterpriseDownload = !gatewayResource && isEnterprise();
       const head = gatewayResource
@@ -1407,7 +1423,7 @@ export function FileDownloadList({
         });
     });
     return () => { cancelled = true; };
-  }, [files]);
+  }, [files, sessionKey]);
 
   // 按当前令牌重建已保存索引。同路径内容变化会换新 token，旧的「已保存」不能残留。
   useEffect(() => {
@@ -1426,8 +1442,8 @@ export function FileDownloadList({
       : '';
     const href = file.download_url || pathHref;
     if (expiredSet.has(index) || !href) return;
-    if (needsGatewayResource(href)) {
-      try { await downloadGatewayResource(href, file.name || 'download'); }
+    if (needsGatewayResource(href, sessionKey)) {
+      try { await downloadGatewayResource(href, file.name || 'download', sessionKey); }
       catch { window.alert(t('artifacts.downloadFailed', { name: file.name })); }
       return;
     }
@@ -1629,6 +1645,7 @@ export function FileDownloadList({
             </div>
             {showImagePreview && (
               <GatewayImage
+                sessionKey={sessionKey}
                 src={file.download_url}
                 alt={displayName}
                 className="chat-panel-file-download-image-preview"
@@ -1638,6 +1655,7 @@ export function FileDownloadList({
             )}
             {showVideoPreview && (
               <GatewayVideo
+                sessionKey={sessionKey}
                 src={file.download_url}
                 controls
                 preload="metadata"

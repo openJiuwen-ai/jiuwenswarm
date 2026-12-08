@@ -28,6 +28,7 @@ export interface WebUINormalizedAction {
 }
 
 export interface WebUINormalizedNode {
+  readonly part?: string;
   /** 实例内唯一的路径 key，例如根节点 "0"、第一个子节点 "0.0"。 */
   key: string;
   component: string;

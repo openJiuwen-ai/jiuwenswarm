@@ -89,8 +89,8 @@ const {
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
   setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
-  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
-  WebUIExtensionView, WebUIRegistry, useChatStore, SidebarFooterProvider,
+  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo, SplashGateContext,
+  WebUIExtensionView, WebUIRegistry, nativeConnections, useChatStore, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
 const target = {
@@ -1251,6 +1251,23 @@ const selectEvents = {
 };
 const selectTree = (props = {}, bindings = selectEvents) => ({
   component: 'Select', props: { options: selectOptions, showSearch: true, allowClear: true, ...props }, events: bindings,
+});
+
+test('Select forwards popup width and preserves Ant Design defaults when omitted', async () => {
+  for (const props of [{}, { popupMatchSelectWidth: false }, { popupMatchSelectWidth: 240 }]) {
+    const app = await setup({ component: 'Select', props: { options: selectOptions, ...props } });
+    try {
+      const control = app.container.querySelector('[data-testid="webui-select"]');
+      await act(async () => control.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })));
+      const popup = document.querySelector('.ant-select-dropdown');
+      assert.ok(popup);
+      assert.equal(control.style.width, '180px');
+      // Ant Design renders actual option elements with listbox roles when virtual scrolling is off.
+      assert.equal(popup.querySelectorAll('.ant-select-item-option[role="option"]').length,
+        props.popupMatchSelectWidth === false ? selectOptions.length : 0);
+      if (typeof props.popupMatchSelectWidth === 'number') assert.equal(popup.style.width, '240px');
+    } finally { await app.close(); }
+  }
 });
 
 test('Select handles search, selection and clearing through the existing event bindings', async () => {
@@ -3044,7 +3061,131 @@ test('keep-mounted panel resets form fields to the new frame before submission',
     assert.equal(app.container.querySelector('input').value, 'second');
     await click(app.container.querySelector('[data-testid="webui-button"]'));
     assert.deepEqual(app.business()[0].payload.data, { account: 'second' });
+    await changeInput(app.container.querySelector('input'), 'second draft');
+    await app.replace(tree('second'), 3);
+    assert.equal(app.container.querySelector('input').value, 'second');
+    await click(app.container.querySelector('[data-testid="webui-button"]'));
+    assert.deepEqual(app.business()[1].payload.data, { account: 'second' });
   } finally { await app.close(); }
+});
+
+test('local retained panel resets the same form on each accepted replace', async (t) => {
+  const submissions = [];
+  const tree = (initial) => ({ component: 'Panel', props: { title: 'Form' }, children: [
+    { component: 'Form', props: { name: 'profile' }, children: [
+      { component: 'Form.Item', props: { name: 'account' }, children: [
+        { component: 'Input', props: { defaultValue: initial } },
+      ] },
+    ] },
+    { component: 'Button', props: { value: 'Submit', form: 'profile' }, events: { 'ui.click': { id: 'submit' } } },
+    { component: 'Button', props: { value: 'Replace' }, events: { 'ui.click': { id: 'replace' } } },
+  ] });
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({ root: tree('first') }), { viewId: 'sample' });
+    registrar.registerEventHandler('ui.click', ({ input }) => { submissions.push(input.data); }, { actionId: 'submit' });
+    registrar.registerEventHandler('ui.click', (_, ops) => ops.ui.render({ root: tree('second') }), { actionId: 'replace' });
+  }, { views: [{ id: 'sample', slot: 'conversation.panel.right', scope: 'session', order: 0 }] });
+  const Host = pageHost(t);
+  const element = () => createElement(Host, null, createElement(WebUIExtensionView, { registry, view, sessionKey: 'local-session' }));
+  const app = await mounted(element());
+  try {
+    const input = () => app.container.querySelector('input');
+    const replace = () => app.container.querySelectorAll('button')[1];
+    const submit = () => app.container.querySelectorAll('button')[0];
+    const first = input();
+    assert.equal(first.value, 'first');
+    await changeInput(first, 'edited');
+    await app.render(element());
+    assert.equal(input(), first);
+    assert.equal(input().value, 'edited');
+    await click(replace());
+    assert.equal(input().value, 'second');
+    await click(submit());
+    await changeInput(input(), 'edited again');
+    await click(replace());
+    assert.equal(input().value, 'second');
+    await click(submit());
+    assert.deepEqual(submissions, [{ account: 'second' }, { account: 'second' }]);
+  } finally { await app.unmount(); }
+});
+
+test('browser extension owns its checkbox changes, Modal cancellation and close frame', async (t) => {
+  const calls = [];
+  const tree = (open, checked) => ({ component: 'Modal', props: { open, title: { zh: '连接', en: 'Connect' } },
+    events: { 'ui.cancel': { id: 'dismiss-server' } },
+    children: [
+      { component: 'Checkbox', props: { label: 'Remember this account', checked }, events: { 'ui.change': { id: 'remember' } } },
+      { component: 'Button', props: { value: 'Cancel' }, events: { 'ui.click': { id: 'dismiss-server' } } },
+    ] });
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({ root: tree(true, false) }), { viewId: 'sample' });
+    registrar.registerEventHandler('ui.change', (event, ops) => {
+      calls.push(['change', event.input.data]);
+      return ops.ui.render({ root: tree(true, event.input.data.checked) });
+    }, { actionId: 'remember' });
+    registrar.registerEventHandler('ui.cancel', (event) => { calls.push(['cancel', event.input.data]); }, { actionId: 'dismiss-server' });
+    registrar.registerEventHandler('ui.click', (event, ops) => {
+      calls.push(['click', event.input.data]);
+      return ops.ui.render({ root: tree(false, false) });
+    }, { actionId: 'dismiss-server' });
+  });
+  const app = await mounted(createElement(pageHost(t), null, createElement(WebUIExtensionView, { registry, view, sessionKey: 'local-session' })));
+  try {
+    let dialog = document.querySelector('[role="dialog"]');
+    assert.ok(dialog);
+    await click(dialog.querySelector('input[type="checkbox"]'));
+    dialog = document.querySelector('[role="dialog"]');
+    assert.equal(dialog.querySelector('input[type="checkbox"]').checked, true);
+    await click(dialog.querySelector('.ant-modal-close'));
+    assert.ok(dialog.isConnected, 'the extension controls when the dialog closes');
+    await click(dialog.querySelector('[data-testid="webui-button"]'));
+    assert.deepEqual(calls, [['change', { checked: true }], ['cancel', {}], ['click', {}]]);
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+  } finally { await app.unmount(); }
+});
+
+test('opt-in Form connects its unique HTML submitter and focuses the named field', async () => {
+  const tree = formTree([]);
+  tree.children[0].props.submitOnEnter = true;
+  tree.children[0].children[0].children[0].props = { defaultValue: 'previous', autoFocus: true };
+  const app = await setup(tree);
+  try {
+    const form = app.container.querySelector('form');
+    const field = form.querySelector('input');
+    const [submit, regular] = app.container.querySelectorAll('button');
+    assert.equal(submit.type, 'submit');
+    assert.equal(submit.form, form);
+    assert.equal(regular.form, null);
+    assert.equal(document.activeElement, field);
+    await act(async () => submit.click());
+    assert.deepEqual(app.business().map((event) => event.payload.data), [{ account: 'previous', secret: '' }]);
+  } finally { await app.close(); }
+});
+
+test('a renamed Form discards credentials even in a retained view', async () => {
+  const container = document.createElement('div'); document.body.append(container);
+  const root = createRoot(container);
+  const render = async (name) => {
+    const tree = formTree();
+    tree.children[0].props.name = name;
+    tree.children[1].props.form = name;
+    const parsed = createProtocolPipeline(componentCatalog).processRenderFrame(frame(tree));
+    assert.equal(parsed.ok, true);
+    await act(async () => root.render(createElement(WebUISchemaRenderer, {
+      tree: parsed.value.tree, registry: componentRendererRegistry, renderGeneration: 1,
+      context: { instanceKey: 'entry', connected: true },
+    })));
+  };
+  try {
+    await render('first');
+    const fields = container.querySelectorAll('input');
+    await changeInput(fields[0], 'alice');
+    await changeInput(fields[1], 'First1!');
+    await render('first');
+    assert.deepEqual([...container.querySelectorAll('input')].map((field) => field.value), ['alice', 'First1!']);
+    await render('second');
+    assert.deepEqual([...container.querySelectorAll('input')].map((field) => field.value), ['', '']);
+  } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
 async function localExtensionFixture(t, register, extra = {}, registrationError) {
@@ -3071,6 +3212,419 @@ async function localExtensionFixture(t, register, extra = {}, registrationError)
   };
 }
 
+/** The page a view is mounted in: a page view keeps the record of its frame in the runtime of its page. */
+function pageHost(t) {
+  const runtime = createWebUIRuntime({ catalog: componentCatalog });
+  runtime.start();
+  t.after(() => runtime.dispose());
+  return ({ children }) => createElement(WebUIProvider, { runtime, registry: componentRendererRegistry }, children);
+}
+
+test('local directed save resets the form on replace and binds each frame to its own button', async (t) => {
+  const pending = [];
+  let saves = 0;
+  const draw = async (ops, notice) => {
+    const root = formTree([]);
+    root.children = root.children.slice(0, 2);
+    root.children[0].children = root.children[0].children.slice(0, 1);
+    root.children[1].events = { 'ui.click': { id: 'save' } };
+    if (notice) root.children.unshift({ component: 'Text', props: { value: notice } });
+    await ops.ui.render({ root });
+  };
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', (_event, ops) => draw(ops), { viewId: 'sample' });
+    registrar.registerEventHandler('ui.click', async (event, ops) => {
+      saves += 1;
+      await draw(ops, 'Saving ' + event.input.data.account);
+      const result = await new Promise((resolve) => pending.push({ resolve }));
+      if (result === 'throw') throw new Error('After writing');
+      await draw(ops, 'Result ' + saves);
+    }, { actionId: 'save' });
+  });
+  const app = await mounted(createElement(pageHost(t), null, createElement(WebUIExtensionView, { registry, view, sessionKey: 'local-session' })));
+  const currentButton = () => app.container.querySelector('button');
+  const finish = (index, value) => act(async () => pending[index].resolve(value));
+  try {
+    const input = app.container.querySelector('input');
+    await changeInput(input, 'alice');
+    input.focus();
+    input.setSelectionRange(1, 3);
+    const oldButton = currentButton();
+    await click(oldButton);
+    assert.match(app.container.textContent, /Saving alice/);
+    assert.notEqual(app.container.querySelector('input'), input);
+    assert.equal(app.container.querySelector('input').value, '');
+    assert.equal(oldButton.isConnected, false);
+    await click(oldButton);
+    assert.equal(saves, 1);
+    await finish(0, 'done');
+    assert.match(app.container.textContent, /Result 1/);
+    await click(currentButton());
+    await finish(1, 'throw');
+    assert.equal(saves, 2);
+    assert.ok(app.container.querySelector('[data-testid="web-extensions-view-error"]'));
+  } finally { await app.unmount(); }
+});
+
+test('a local extension can replace the form and show its own message from ui.change', async (t) => {
+  const draw = (ops, message) => ops.ui.render({ root: { component: 'Box', props: { direction: 'column' }, children: [
+    ...(message ? [{ component: 'Text', props: { value: message, type: 'danger' } }] : []),
+    { component: 'Form', props: { name: 'credentials' }, events: { 'ui.change': { id: 'edit' } }, children: [
+      { component: 'Form.Item', props: { name: 'account' }, children: [{ component: 'Input' }] },
+    ] },
+    { component: 'Button', props: { value: 'Sign in', form: 'credentials' }, events: { 'ui.click': { id: 'sign-in' } } },
+  ] } });
+  const calls = [];
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', (_event, ops) => draw(ops), { viewId: 'sample' });
+    registrar.registerEventHandler('ui.change', async (event, ops) => {
+      calls.push(event.input.data);
+      await draw(ops, 'Rejected ' + event.input.data.values.account);
+    }, { actionId: 'edit' });
+    registrar.registerEventHandler('ui.click', (event) => { calls.push(event.input.data); }, { actionId: 'sign-in' });
+  });
+  const app = await mounted(createElement(pageHost(t), null, createElement(WebUIExtensionView, { registry, view, sessionKey: 'local-session' })));
+  try {
+    const input = app.container.querySelector('input');
+    assert.doesNotMatch(app.container.textContent, /Rejected/);
+    await changeInput(input, 'alice');
+    await untilDOM(app.container, () => app.container.textContent.includes('Rejected alice'));
+    assert.deepEqual(calls, [{ values: { account: 'alice' } }]);
+    assert.notEqual(app.container.querySelector('input'), input);
+    assert.equal(app.container.querySelector('input').value, '');
+    await click(app.container.querySelector('button'));
+    assert.deepEqual(calls[1], { account: '' });
+    assert.equal(app.container.querySelector('[data-testid="web-extensions-view-error"]'), null);
+  } finally { await app.unmount(); }
+});
+
+const turnUsageType = 'chat.usage_summary';
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function wsMountFixture(t) {
+  const source = { signal: new AbortController().signal };
+  let socket = new AbortController();
+  const listeners = new Set();
+  const Host = pageHost(t);
+  t.mock.method(nativeConnections.extensionWs, 'sourceFor', (key) => key === 'same' ? source : undefined);
+  t.mock.method(nativeConnections.extensionWs, 'onMessage', (type, sessionKey, callback) => {
+    assert.equal(type, turnUsageType);
+    assert.equal(sessionKey, 'same');
+    listeners.add(callback);
+    return () => listeners.delete(callback);
+  });
+  return {
+    element(registry, view, onFrameStatus) {
+      return createElement(Host, { key: view.id }, createElement(WebUIExtensionView, { registry, view, sessionKey: 'same', onFrameStatus,
+        bindings: { sessionId: 'same' } }));
+    },
+    reconnect() {
+      socket.abort();
+      socket = new AbortController();
+    },
+    async send(roundId) {
+      await act(async () => {
+        const frame = Object.freeze({
+          type: 'event', event: turnUsageType, payload: Object.freeze({
+            session_id: 'same', request_id: roundId, usage: Object.freeze({ input_tokens: 3, output_tokens: 2, total_tokens: 5 }),
+          }),
+        });
+        for (const callback of listeners) callback({ sessionKey: 'same', source, socketSignal: socket.signal, frame });
+        await settle();
+      });
+    },
+  };
+}
+
+const drawMessage = (ops, value) => ops.ui.render({ root: { component: 'Text', props: { value } } });
+
+test('WS registration accepts arbitrary names for a declared session view, once per activation and view', async (t) => {
+  const session = { id: 'sample', slot: 'conversation.header.title.after', scope: 'session', order: 0 };
+  const footer = { id: 'footer', slot: 'application.sidebar.footer', scope: 'application', order: 0 };
+  const fixture = await localExtensionFixture(t, (registrar) => {
+    for (const viewId of ['sample', 'footer']) registrar.registerEventHandler('ui.ready', noop, { viewId });
+    assert.equal(typeof registrar.registerWsEventHandler, 'function');
+    for (const [type, pattern] of [
+      ['', { viewId: 'sample' }], [' ', { viewId: 'sample' }], [turnUsageType, { viewId: 'missing' }],
+      [turnUsageType, { viewId: 'footer' }], [turnUsageType, {}], [turnUsageType, { viewId: 'sample', sessionId: 'other' }],
+    ]) assert.throws(() => registrar.registerWsEventHandler(type, noop, pattern));
+    assert.throws(() => registrar.registerEventHandler(turnUsageType, noop, { viewId: 'sample' }));
+    registrar.registerWsEventHandler(turnUsageType, noop, { viewId: 'sample' });
+    registrar.registerWsEventHandler('example.notice', noop, { viewId: 'sample' });
+    assert.throws(() => registrar.registerWsEventHandler(turnUsageType, noop, { viewId: 'sample' }));
+  }, { views: [session, footer] });
+  const views = fixture.registry.getSnapshot().views;
+  assert.equal(views.length, 2);
+  assert.deepEqual(views.find(({ id }) => id === 'sample').wsEventTypes, [turnUsageType, 'example.notice']);
+});
+
+test('WS updates held for ready are discarded when a mounted view fails to initialize', async (t) => {
+  const ingress = wsMountFixture(t);
+  const ready = deferred();
+  const calls = [];
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+      await drawMessage(ops, 'Already displayed');
+      await ready.promise;
+    }, { viewId: 'sample' });
+    registrar.registerWsEventHandler(turnUsageType, ({ payload }) => { calls.push(payload.request_id); }, { viewId: 'sample' });
+  });
+  const app = await mounted(ingress.element(registry, view));
+  try {
+    assert.equal(app.container.textContent, 'Already displayed');
+    await ingress.send('before-ready');
+    assert.deepEqual(calls, []);
+    await act(async () => ready.reject(new Error('Cannot initialize')));
+    assert.ok(app.container.querySelector('[data-testid="web-extensions-view-error"]'));
+    await ingress.send('after-failure');
+    assert.deepEqual(calls, []);
+  } finally { await app.unmount(); }
+});
+
+for (const initial of ['no output', 'caught invalid tree', 'failed component', 'explicit clear']) {
+  test('WS first frame admission handles ' + initial, async (t) => {
+    const ingress = wsMountFixture(t);
+    const calls = [];
+    const frameStatuses = [];
+    let invalidTreeRejected = false;
+    let failedRenders = 0;
+    if (initial === 'failed component') {
+      const originalGet = componentRendererRegistry.get;
+      function FailingText() {
+        failedRenders++;
+        throw new Error('Adapter failed during React render');
+      }
+      t.mock.method(componentRendererRegistry, 'get', (name) => name === 'Text' ? FailingText : originalGet(name));
+    }
+    const { registry, view } = await localExtensionFixture(t, (registrar) => {
+      registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+        if (initial === 'caught invalid tree') {
+          try { await ops.ui.render({ root: { component: 'Unknown' } }); } catch { invalidTreeRejected = true; }
+        } else if (initial === 'failed component') {
+          await drawMessage(ops, 'Valid tree with a failing adapter');
+        } else if (initial === 'explicit clear') {
+          await ops.ui.render({ mode: 'clear' });
+        }
+      }, { viewId: 'sample' });
+      registrar.registerWsEventHandler(turnUsageType, async ({ payload }, ops) => {
+        calls.push(payload.request_id);
+        await drawMessage(ops, 'Turn ' + payload.request_id);
+      }, { viewId: 'sample' });
+    });
+    const app = await mounted(ingress.element(registry, view, (status) => frameStatuses.push(status)));
+    try {
+      if (initial === 'failed component') {
+        assert.ok(failedRenders > 0);
+        assert.ok(frameStatuses.includes('failed'));
+        assert.ok(!frameStatuses.includes('displayed'));
+      }
+      if (initial === 'caught invalid tree') assert.ok(invalidTreeRejected);
+      await ingress.send('one');
+      if (initial === 'explicit clear') {
+        assert.deepEqual(calls, ['one']);
+        assert.equal(app.container.textContent, 'Turn one');
+      } else {
+        assert.deepEqual(calls, []);
+      }
+    } finally { await app.unmount(); }
+  });
+}
+
+test('WS first frame admission waits for React to display the ready frame before running a queued turn', async (t) => {
+  const ingress = wsMountFixture(t);
+  const ready = deferred();
+  const order = [];
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+      await ready.promise;
+      await drawMessage(ops, 'Initial frame');
+    }, { viewId: 'sample' });
+    registrar.registerWsEventHandler(turnUsageType, async (_event, ops) => {
+      order.push('turn');
+      await drawMessage(ops, 'Usage frame');
+    }, { viewId: 'sample' });
+  });
+  const app = await mounted(ingress.element(registry, view, (status) => {
+    if (status === 'displayed') order.push('displayed');
+  }));
+  try {
+    await ingress.send('one');
+    assert.deepEqual(order, []);
+    await act(async () => { ready.resolve(); await settle(); });
+    assert.deepEqual(order, ['displayed', 'turn', 'displayed']);
+    assert.equal(app.container.textContent, 'Usage frame');
+  } finally { ready.resolve(); await app.unmount(); }
+});
+
+test('WS callbacks render only their own mount, survive clear and peer failure, and cannot write after unmount', async (t) => {
+  const ingress = wsMountFixture(t);
+  const views = ['sample', 'detail'].map((id, order) => ({ id, order, slot: 'conversation.header.title.after', scope: 'session' }));
+  const delayed = deferred();
+  let lateWrite;
+  const calls = [];
+  const { registry } = await localExtensionFixture(t, (registrar) => {
+    for (const { id } of views) {
+      registrar.registerEventHandler('ui.ready', (_event, ops) => drawMessage(ops, 'ready ' + id), { viewId: id });
+      registrar.registerWsEventHandler(turnUsageType, async ({ payload }, ops) => {
+        calls.push([id, payload.request_id]);
+        if (id === 'sample') {
+          if (payload.request_id === 'broken') throw new Error('View error');
+          if (payload.request_id === 'clear') return ops.ui.render({ mode: 'clear' });
+          if (payload.request_id === 'slow') {
+            await delayed.promise;
+            lateWrite = drawMessage(ops, 'stale write').catch((error) => error.name);
+            await lateWrite;
+            return;
+          }
+        }
+        await drawMessage(ops, id + ' ' + payload.request_id + ' ' + payload.usage.total_tokens);
+      }, { viewId: id });
+    }
+  }, { views });
+  const [sample, detail] = views.map(({ id }) => registry.getSnapshot().views.find((view) => view.id === id));
+  const render = (...selected) => createElement('div', null, selected.map((view) => ingress.element(registry, view)));
+  const app = await mounted(render(sample, detail));
+  const text = (id) => app.container.querySelector('[data-variant="pkg.local:' + id + '"]')?.textContent;
+  try {
+    assert.equal(text('sample'), 'ready sample');
+    assert.equal(text('detail'), 'ready detail');
+    await ingress.send('broken');
+    assert.equal(text('detail'), 'detail broken 5');
+    await ingress.send('clear');
+    assert.equal(text('sample'), undefined);
+    assert.equal(text('detail'), 'detail clear 5');
+    await ingress.send('next');
+    assert.equal(text('sample'), 'sample next 5');
+    assert.equal(text('detail'), 'detail next 5');
+    await ingress.send('next');
+    assert.equal(calls.filter(([, round]) => round === 'next').length, 4);
+    await ingress.send('slow');
+    assert.ok(calls.some(([id, round]) => id === 'sample' && round === 'slow'));
+    assert.equal(text('detail'), 'detail slow 5');
+    await app.render(render(detail));
+    await act(async () => { delayed.resolve(); await settle(); });
+    assert.equal(await lateWrite, 'AbortError');
+    await ingress.send('final');
+    assert.equal(text('detail'), 'detail final 5');
+    assert.deepEqual(calls.filter(([, round]) => round === 'final'), [['detail', 'final']]);
+  } finally { delayed.resolve(); await app.unmount(); }
+});
+
+test('WS updates wait for successful ready and a replaced socket cannot overwrite a newer turn in the same view', async (t) => {
+  const ingress = wsMountFixture(t);
+  const ready = deferred();
+  const slow = deferred();
+  const calls = [];
+  let lateError;
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+      await ready.promise;
+      await drawMessage(ops, 'Waiting for a turn');
+    }, { viewId: 'sample' });
+    registrar.registerWsEventHandler(turnUsageType, async ({ payload }, ops) => {
+      calls.push(payload.request_id);
+      if (payload.request_id === 'slow') await slow.promise;
+      try {
+        await drawMessage(ops, payload.request_id);
+      } catch (error) {
+        lateError = error;
+        throw error;
+      }
+    }, { viewId: 'sample' });
+  });
+  const app = await mounted(ingress.element(registry, view));
+  try {
+    await ingress.send('first');
+    assert.deepEqual(calls, []);
+    await act(async () => { ready.resolve(); await settle(); });
+    assert.equal(app.container.textContent, 'first');
+    await ingress.send('slow');
+    assert.deepEqual(calls, ['first', 'slow']);
+    ingress.reconnect();
+    await ingress.send('latest');
+    assert.equal(app.container.textContent, 'latest');
+    await act(async () => { slow.resolve(); await settle(); });
+    assert.equal(lateError?.name, 'AbortError');
+    assert.equal(app.container.textContent, 'latest');
+  } finally { ready.resolve(); slow.resolve(); await app.unmount(); }
+});
+
+for (const ordinaryActionPending of [false, true]) {
+  const scenario = ordinaryActionPending ? 'a pending save keeps the same package' : 'the package is disabled';
+  test('WS callbacks lose write access as soon as removal is requested, even when ' + scenario, async (t) => {
+    const ingress = wsMountFixture(t);
+    const slowMessage = deferred();
+    const save = deferred();
+    let oldOps;
+    let saveSignal;
+    let staleError;
+    const rounds = [];
+    const { registry, view, disable, retain } = await localExtensionFixture(t, (registrar) => {
+      registrar.registerEventHandler('ui.ready', (_event, ops) => ops.ui.render({
+        root: { component: 'Button', props: { value: 'Save' }, events: { 'ui.click': { id: 'save' } } },
+      }), { viewId: 'sample' });
+      registrar.registerEventHandler('ui.click', async (_event, ops) => {
+        saveSignal = ops.page.signal;
+        await save.promise;
+      }, { actionId: 'save' });
+      registrar.registerWsEventHandler(turnUsageType, async ({ payload }, ops) => {
+        rounds.push(payload.request_id);
+        if (payload.request_id === 'old') {
+          oldOps = ops;
+          await slowMessage.promise;
+          try { await drawMessage(ops, 'expired update'); } catch (error) { staleError = error; }
+        } else {
+          await drawMessage(ops, payload.request_id);
+        }
+      }, { viewId: 'sample' });
+    });
+    const LocalView = () => {
+      const current = useSyncExternalStore(registry.subscribe, registry.getSnapshot).views[0];
+      return current ? ingress.element(registry, current) : null;
+    };
+    const app = await mounted(createElement(LocalView));
+    try {
+      if (ordinaryActionPending) {
+        await click(app.container.querySelector('button'));
+        assert.ok(saveSignal && !saveSignal.aborted);
+      }
+      await ingress.send('old');
+      assert.deepEqual(Object.keys(oldOps).sort(), ['page', 'ui']);
+      await act(async () => disable());
+      assert.equal(oldOps.page.signal.aborted, true);
+      if (ordinaryActionPending) {
+        assert.equal(registry.getSnapshot().errors.get('pkg.local'), 'PACKAGE_IN_USE');
+        assert.equal(saveSignal.aborted, false);
+        await ingress.send('during-removal');
+        await act(async () => retain());
+        assert.equal(registry.getSnapshot().views[0].activation, view.activation);
+        await ingress.send('new');
+        assert.deepEqual(rounds, ['old', 'new']);
+        assert.equal(app.container.textContent, 'new');
+      } else {
+        assert.equal(registry.getSnapshot().views.length, 0);
+        await ingress.send('after-removal');
+        assert.deepEqual(rounds, ['old']);
+      }
+      await act(async () => { slowMessage.resolve(); await settle(); });
+      assert.equal(staleError?.name, 'AbortError');
+      assert.doesNotMatch(app.container.textContent, /expired update/);
+    } finally {
+      await act(async () => { slowMessage.resolve(); save.resolve(); await settle(); });
+      await app.unmount();
+    }
+  });
+}
+
 for (const [description, config, registerReady] of [
   ['callback-only view', { render: noop }, false],
   ['render callback alongside ui.ready', { render: noop }, true],
@@ -3083,6 +3637,72 @@ for (const [description, config, registerReady] of [
     }, {}, 'REGISTRATION_FAILED');
   });
 }
+
+test('a draft view declared for the input footer slot activates and mounts for a service draft', async (t) => {
+  const pages = [];
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+      pages.push(ops.page);
+      await ops.ui.render({ root: { component: 'Text', props: { value: 'draft source picker' } } });
+    }, { viewId: 'sample' });
+  }, { views: [{ id: 'sample', slot: 'conversation.input.footer.actions', scope: 'draft', order: 0 }] });
+  assert.equal(registry.getSnapshot().errors.size, 0);
+  assert.equal(view.declaration.scope, 'draft');
+  const app = await mounted(createElement(pageHost(t), null,
+    createElement(WebUIExtensionView, { registry, view, sessionKey: 'cloud:new' })));
+  try {
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].scope, 'draft');
+    assert.match(app.container.textContent, /draft source picker/);
+  } finally {
+    await app.unmount();
+  }
+});
+
+test('the input footer slot rejects a session-scoped view at registration', async (t) => {
+  await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', noop, { viewId: 'sample' });
+  }, { views: [{ id: 'sample', slot: 'conversation.input.footer.actions', scope: 'session', order: 0 }] },
+  'REGISTRATION_FAILED');
+});
+
+test('a mounted draft view reports its own source and cannot start on a source the workspace does not show', async (t) => {
+  const seen = [];
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', async (_event, ops) => {
+      seen.push(ops.conversation.services());
+      await ops.ui.render({ root: { component: 'Button', props: { value: 'Switch' }, events: { 'ui.click': { id: 'switch' } } } });
+    }, { viewId: 'sample' });
+    registrar.registerEventHandler('ui.click', (_event, ops) => ops.conversation.setService('cloud'), { actionId: 'switch' });
+  }, { views: [{ id: 'sample', slot: 'conversation.input.footer.actions', scope: 'draft', order: 0 }] });
+  const switches = [];
+  const app = await mounted(createElement(pageHost(t), null, createElement(WebUIExtensionView, {
+    registry, view, sessionKey: 'cloud:new', bindings: { setService: (serviceId) => switches.push(serviceId) },
+  })));
+  try {
+    // Without a workspace of several sources the draft still knows its own source, but there is nowhere to go.
+    assert.deepEqual(seen, [{ visible: [], current: 'cloud' }]);
+    await click(app.container.querySelector('button'));
+    await untilDOM(app.container, () => app.container.querySelector('[data-testid="web-extensions-view-error"]'));
+    assert.deepEqual(switches, []);
+  } finally {
+    await app.unmount();
+  }
+});
+
+test('a session view is offered no conversation sources', async (t) => {
+  const seen = [];
+  const { registry, view } = await localExtensionFixture(t, (registrar) => {
+    registrar.registerEventHandler('ui.ready', (_event, ops) => { seen.push(ops.conversation.services()); }, { viewId: 'sample' });
+  });
+  const app = await mounted(createElement(pageHost(t), null,
+    createElement(WebUIExtensionView, { registry, view, sessionKey: 'session-1' })));
+  try {
+    assert.deepEqual(seen, [undefined]);
+  } finally {
+    await app.unmount();
+  }
+});
 
 test('Form validates on blur and click locally, then sends exactly its current fields', async () => {
   const app = await setup(formTree());
@@ -3114,6 +3734,45 @@ test('Form validates on blur and click locally, then sends exactly its current f
     assert.equal(app.business()[0].payload.action_id, 'confirm');
     await click(buttons[1]);
     assert.deepEqual(app.business()[1].payload.data, {});
+  } finally { await app.close(); }
+});
+
+test('Form sends every field value through a declared ui.change and keeps submits separate', async () => {
+  const tree = formTree();
+  tree.children[0].events = { 'ui.change': { id: 'edit', args: { source: 'form' } } };
+  const app = await setup(tree);
+  try {
+    const [account, secret] = app.container.querySelectorAll('input');
+    assert.equal(app.business().length, 0, 'mounting sends nothing');
+    await changeInput(account, 'alice');
+    assert.deepEqual(app.business().map((request) => [request.event, request.payload.action_id, request.payload.args, request.payload.data]), [
+      ['ui.change', 'edit', { source: 'form' }, { values: { account: 'alice', secret: '' } }],
+    ]);
+    await changeInput(secret, 'Secret123!');
+    assert.deepEqual(app.business()[1].payload.data, { values: { account: 'alice', secret: 'Secret123!' } });
+    await click(app.container.querySelectorAll('[data-testid="webui-button"]')[0]);
+    assert.deepEqual(app.business().slice(2).map((request) => [request.event, request.payload.data]), [
+      ['ui.click', { account: 'alice', secret: 'Secret123!' }],
+    ]);
+  } finally { await app.close(); }
+});
+
+test('Form ui.change stops with a disabled form and resumes after reconnecting', async () => {
+  const tree = formTree([]);
+  tree.children[0].events = { 'ui.change': { id: 'edit' } };
+  const app = await setup(tree);
+  try {
+    const account = app.container.querySelector('input');
+    await changeInput(account, 'alice');
+    assert.deepEqual(app.business().map((request) => request.payload.data), [{ values: { account: 'alice', secret: '' } }]);
+    await act(async () => app.transport.setConnectionState('disconnected'));
+    assert.equal(account.disabled, true);
+    await changeInput(account, 'ignored');
+    assert.equal(app.business().length, 1);
+    await act(async () => app.transport.setConnectionState('connected'));
+    assert.deepEqual([...app.container.querySelectorAll('input')].map((field) => field.value), ['', '']);
+    await changeInput(app.container.querySelector('input'), 'bob');
+    assert.deepEqual(app.business()[1].payload.data, { values: { account: 'bob', secret: '' } });
   } finally { await app.close(); }
 });
 
@@ -4280,7 +4939,7 @@ test('one settings tree mounts application and session items with independent id
 });
 
 const appearanceCases = JSON.parse(readFileSync(new URL('./fixtures/gatewayAppearanceCases.json', import.meta.url), 'utf8'));
-const COLOR_FIELDS = ['accent', 'surface', 'surfaceOpacity', 'tokens'];
+const COLOR_FIELDS = ['accent', 'surface', 'surfaceOpacity', 'surfaces', 'tokens'];
 for (const { name, appearance, valid, normalized } of appearanceCases) {
   test(`Gateway appearance contract: ${name}`, () => {
     const result = appearanceModule.validateAppearance(appearance);
@@ -4343,6 +5002,31 @@ test('translucent preset uses theme bases, concrete colors and only applies with
   assert.match(css, /--effect-surface-floating-backdrop:blur\(24px\) saturate\(1\.3\)/);
   assert.doesNotMatch(css.replace(/:root[^{]*\{/g, '{'), /\.[a-z][a-z0-9_-]*[\s,{]/, 'no business selectors');
   assert.match(buildAppearanceCss({ surface: 'translucent' }, bases), /rgba\(245, 247, 249, 0\.361\)/, 'default opacity 0.86');
+});
+
+test('regional backgrounds are independent of the workspace surface preset', () => {
+  const { buildAppearanceCss, validateAppearance } = appearanceModule;
+  const surfaces = {
+    sidebar: { angle: 164, stops: [{ color: '#edf6ff', position: 0 }, { color: '#c5dff9', position: 100 }] },
+    newConversation: '#fbfbfc',
+  };
+  const gradient = 'linear-gradient(164deg, #edf6ff 0%, #c5dff9 100%)';
+  const opaque = buildAppearanceCss(validateAppearance({ colors: { surface: 'opaque', surfaces } }).colors, {});
+  assert.ok(opaque.includes(`--color-sidebar-surface:${gradient}`));
+  assert.ok(opaque.includes(`--color-conversation-sidebar-floating-surface:${gradient}`));
+  assert.match(opaque, /--effect-new-conversation-background:#fbfbfc/);
+  assert.doesNotMatch(opaque, /--color-surface-workspace|--color-surface-floating:/);
+
+  const translucent = buildAppearanceCss(validateAppearance({ colors: { surface: 'translucent', surfaces } }).colors, {});
+  assert.deepEqual(translucent.match(/--color-sidebar-surface:[^;}]+/g), [`--color-sidebar-surface:${gradient}`]);
+  assert.match(translucent, /--color-surface-workspace:rgba\(/);
+  assert.equal(validateAppearance({ colors: { tokens: { '--color-sidebar-surface': '#edf6ff' } } }), null);
+
+  const src = '/extension-assets/test.theme/gen/sidebar.png';
+  const image = buildAppearanceCss(validateAppearance({ colors: { surfaces: { sidebar: { src } } } }).colors, {});
+  assert.ok(image.includes(`--color-sidebar-surface:url("${src}")`));
+  assert.ok(image.includes(`--color-conversation-sidebar-floating-surface:url("${src}")`));
+  assert.match(image, /--color-shared-sidebar-divider:transparent/);
 });
 
 test('WebUIAppearanceHost writes the contribution layer and removes it on revoke and unmount', async () => {
@@ -5539,10 +6223,11 @@ async function renderBrandSpots(transport, workMode = 'work', onTrigger = () => 
   preparation.finish();
   const container = document.createElement('div'); document.body.append(container);
   const root = createRoot(container);
-  const render = (mode) => act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
+  const render = (mode, visit = 'initial', gateOpen = true) => act(async () => root.render(createElement(WebUIProvider, { runtime, registry: componentRendererRegistry },
     createElement(brandModule.AppearanceBrandContext.Provider, { value: preparation },
       createElement('h2', { 'data-testid': 'heading' }, createElement(WelcomeHeading, { workMode: mode })),
-      createElement(WelcomeMascot, { className: 'chat-welcome__banner', altText: 'mascot', onTrigger, onLeave: () => undefined }),
+      createElement(SplashGateContext.Provider, { value: gateOpen }, createElement(WelcomeMascot, { key: visit,
+        className: 'chat-welcome__banner', altText: 'mascot', onTrigger, onLeave: () => undefined })),
       createElement(SidebarBrandLogo)))));
   await render(workMode);
   const query = (id) => container.querySelector(`[data-testid="${id}"]`);
@@ -5633,6 +6318,38 @@ test('home-page brand spots follow the identity, welcome and mascot parts and fa
   });
 });
 
+test('home-page mascot plays once per welcome entry without opening the hover bubble', async () => {
+  await withBrandRecords(async () => {
+    const transport = splashTransport({});
+    let hovers = 0;
+    const view = await renderBrandSpots(transport, 'work', () => { hovers += 1; });
+    const value = { src: '/extension-assets/pkg.theme/g2/still.png', hoverSrc: '/extension-assets/pkg.theme/g2/fly.webp',
+      hoverMs: 500, playOn: 'enter' };
+    const bird = () => view.query('chat-panel-welcome-banner');
+    const source = () => bird().getAttribute('src');
+    try {
+      await act(async () => transport.appearance({ revision: 1, parts: { mascot: { package_id: 'pkg.theme', value } } }));
+      assert.equal(source(), value.hoverSrc, 'the theme can become ready after the welcome page mounts');
+      assert.equal(hovers, 0);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
+      assert.equal(source(), value.src);
+      await act(async () => bird().dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
+      assert.equal(hovers, 1);
+      assert.equal(source(), value.src, 'hover leaves enter-only playback alone');
+      await view.render('work');
+      assert.equal(source(), value.src, 'an unrelated render does not restart playback');
+      await view.render('work', 'second-draft', false);
+      assert.equal(source(), value.src, 'a covered welcome page waits for the splash to close');
+      await view.render('work', 'second-draft', true);
+      assert.equal(source(), value.hoverSrc, 'the next welcome visit plays the same animation again');
+      await act(async () => transport.appearance({ revision: 2, parts: {} }));
+      assert.equal(source(), '/assets/bee-static.png', 'withdrawing the theme stops its animation');
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
 test('a ready for one changed package does not touch the first-paint record', async () => {
   await withBrandRecords(async () => {
     // Every provider answers the page's own ready; a reloaded package without an appearance does not.
@@ -5653,6 +6370,32 @@ test('a ready for one changed package does not touch the first-paint record', as
     } finally {
       preparation.dispose();
       runtime.dispose();
+    }
+  });
+});
+
+test('a theme can set the whole localized welcome heading and restore the host heading on removal', async () => {
+  const previousLanguage = i18n.language;
+  await withBrandRecords(async () => {
+    const localHeading = { zh: '自定义欢迎语', en: 'Theme welcome' };
+    const change = appearanceModule.validateAppearance({ welcome: { heading: localHeading } });
+    assert.deepEqual(change, { welcome: { heading: localHeading } });
+    assert.equal(appearanceModule.validateAppearance({ welcome: { heading: { zh: '第一行\n第二行' } } }), null);
+    const view = await renderBrandSpots(splashTransport({}));
+    try {
+      await act(async () => {
+        await i18n.changeLanguage('zh');
+        view.runtime.setLocalAppearance('theme-view', 'pkg.theme', 0, change);
+      });
+      assert.equal(view.query('heading').textContent, localHeading.zh);
+      assert.equal(view.query('session-sidebar-logo-image').getAttribute('src'), '/logo.svg');
+      await act(async () => i18n.changeLanguage('en'));
+      assert.equal(view.query('heading').textContent, localHeading.en);
+      await act(async () => view.runtime.setLocalAppearance('theme-view', 'pkg.theme', 0, null));
+      assert.deepEqual(view.heading(), ['WorkSwarm', 'makes work easier!']);
+    } finally {
+      await view.unmount();
+      await i18n.changeLanguage(previousLanguage);
     }
   });
 });
