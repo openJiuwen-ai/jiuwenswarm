@@ -296,7 +296,7 @@ bash scripts/build.sh
 产物输出到以下目录：
 - `./dist/workswarm-<version>-py3-none-any.whl`（主包）
 
-使用 CI 的 OBS Core wheel 出包时，在 `project.dependencies` 中声明 `openjiuwen @ https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/<version>/dist/openjiuwen-<version>-py3-none-any.whl#sha256=<digest>`。摘要填写已验证 wheel 的 SHA-256（64 位小写十六进制），同步已有的 Core URL 覆盖配置并重新生成 `uv.lock`。发布校验会比对锁文件里的 URL、版本和摘要，主包 wheel 的安装依赖也会携带这个摘要。
+使用 CI 的 OBS Core wheel 出包时，在 `project.dependencies` 中声明 `openjiuwen @ https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/<version>/dist/openjiuwen-<version>-py3-none-any.whl#sha256=<digest>`。版本使用规范化的 PEP 440 拼写。摘要填写已验证 wheel 的 SHA-256（64 位小写十六进制），同步已有的 Core URL 覆盖配置并重新生成 `uv.lock`。发布校验会比对锁文件里的 URL、版本和摘要，主包 wheel 的安装依赖也会携带这个摘要。
 
 #### 6.1.2 单独构建 jiuwenbox 包
 

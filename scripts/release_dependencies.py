@@ -9,7 +9,7 @@ import tomllib
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 
 _GATEWAY_REPOSITORIES = frozenset({
@@ -29,22 +29,30 @@ _PYPI_REGISTRY = "https://pypi.org/simple"
 
 _OBS_CORE_ROOT = "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/"
 _OBS_CORE_WHEEL = re.compile(
-    re.escape(_OBS_CORE_ROOT) + r"(?P<version>[0-9][A-Za-z0-9.+!_]*)/dist/openjiuwen-(?P=version)-py3-none-any\.whl"
+    re.escape(_OBS_CORE_ROOT) + r"(?P<version>[0-9][a-z0-9.+!]*)/dist/openjiuwen-(?P=version)-py3-none-any\.whl"
     r"#sha256=(?P<digest>[0-9a-f]{64})"
 )
 
 
 def _check_obs_lock(package: dict, wheel: re.Match[str]) -> None:
     url = wheel.string.partition("#")[0]
-    artifacts = package.get("wheels", [])
-    if (
-        package["source"] != {"url": url}
-        or Version(package["version"]) != Version(wheel["version"])
-        or len(artifacts) != 1
-        or artifacts[0].get("url") != url
-        or artifacts[0].get("hash") != "sha256:" + wheel["digest"]
-    ):
-        raise ValueError("Release blocked: uv.lock must match the OBS Core wheel URL, version and SHA-256.")
+    if package.get("source") != {"url": url}:
+        raise ValueError("Release blocked: uv.lock must match the OBS Core source URL.")
+    try:
+        expected = Version(wheel["version"])
+        locked_version = package.get("version")
+        locked = Version(locked_version if isinstance(locked_version, str) else "")
+    except InvalidVersion as exc:
+        raise ValueError("Release blocked: expected a valid OBS Core wheel and lock version.") from exc
+    if str(expected) != wheel["version"] or locked != expected:
+        raise ValueError("Release blocked: uv.lock must match the canonical OBS Core wheel version.")
+
+    artifacts = package.get("wheels")
+    if not isinstance(artifacts, list) or len(artifacts) != 1 or not isinstance(artifacts[0], dict):
+        raise ValueError("Release blocked: uv.lock must contain exactly one OBS Core wheel record.")
+    artifact = artifacts[0]
+    if artifact.get("url") != url or artifact.get("hash") != "sha256:" + wheel["digest"]:
+        raise ValueError("Release blocked: uv.lock must match the OBS Core wheel URL and SHA-256.")
 
 
 def _official_pin(name: str, repository: str, revision: str, location: str) -> tuple[str, str]:
@@ -115,7 +123,9 @@ def validate_release_dependencies(project_root: Path) -> None:
             continue
         if not isinstance(sdk_source, dict):
             raise ValueError(f"Release blocked: {name} must have one pinned official uv source.")
-        if name == "openjiuwen" and obs_core and sdk_source == {"url": obs_core.string}:
+        if name == "openjiuwen" and obs_core:
+            if sdk_source != {"url": obs_core.string}:
+                raise ValueError("Release blocked: the OBS Core uv source must contain only the pinned URL.")
             continue
         pins.setdefault(name, set()).add(
             _official_pin(name, sdk_source.get("git", ""), sdk_source.get("rev", ""), "tool.uv.sources")
