@@ -680,6 +680,27 @@ test('empty manual definitions do not synthesize an Other domain tag', () => {
   assert.doesNotMatch(agentDetailSource, /categoryOther/);
 });
 
+test('group install success surfaces a top-right global toast (#7803)', () => {
+  // The group install success branch surfaces the shared top-right success
+  // toast with the caller-provided display name, same light-green surface;
+  // the failure path keeps only the error feedback. Create/import call
+  // groupClient.installGroup directly, so no duplicate success toast.
+  // The display name is passed in by the caller (GroupCard/AgentGroupDetailPage)
+  // instead of a post-install lookup through the catalog/mine refs, and the
+  // toast fires after refreshAfterGroupAction so a refresh failure cannot
+  // produce a success-plus-error double prompt.
+  assert.match(panelSource, /const handleInstallGroup = async \(id: string, displayName: string\) => \{/);
+  assert.match(
+    panelSource,
+    /await refreshAfterGroupAction\(id\);\s*(?:\/\/[^\n]*\n\s*)*showActionSuccess\(t\('agentManagement\.group\.states\.installSuccess', \{ name: displayName \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /const installedGroup =/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
 test('group card actions keep uninstall in the detail page and install created groups before listing', () => {
   assert.doesNotMatch(groupCardSource, /onUninstall|data-variant=\{item\.installed \? 'uninstall'/);
   assert.doesNotMatch(groupCatalogSource, /onUninstall/);
@@ -728,6 +749,24 @@ test('install success surfaces a top-right global toast and create/import do not
   for (const locale of ['zh', 'en']) {
     const messages = locale === 'zh' ? zhLocale : enLocale;
     assert.match(messages.agentManagement.states.installSuccess, /\{\{name\}\}/);
+  }
+});
+
+test('group uninstall success surfaces a top-right global toast (#7805)', () => {
+  // The group uninstall success branch surfaces the shared top-right success
+  // toast with the user-facing display name (pendingUninstallGroup.name), same
+  // light-green surface; the failure path keeps only the error feedback.
+  // The toast fires after the catalog/mine refresh and the fromDetail return
+  // logic, so a refresh failure cannot produce a success-plus-error double
+  // prompt nor leave the user on the uninstalled detail page.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallGroup;/);
+  assert.match(
+    panelSource,
+    /await Promise\.all\(\[loadGroups\('catalog'\), loadGroups\('mine'\)\]\);\s*if \(fromDetail\) \{[\s\S]*?\}\s*(?:\/\/[^\n]*\n\s*)*showActionSuccess\(t\('agentManagement\.group\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.group.states.uninstallSuccess, /\{\{name\}\}/);
   }
 });
 
@@ -1567,5 +1606,26 @@ test('legacy over-long custom tags are preserved on display but rejected on edit
     const messages = locale === 'zh' ? zhLocale : enLocale;
     assert.match(messages.agentManagement.form.customTagTooLong, /\{\{max\}\}/);
     assert.match(messages.agentManagement.form.customTagTooLong, /\{\{tags\}\}/);
+  }
+});
+test('uninstall success surfaces a top-right global toast (#7799)', () => {
+  // The uninstallDefinition success branch surfaces the shared top-right
+  // success toast with the user-facing display name, same light-green surface;
+  // the failure path keeps only the error feedback. The name comes from
+  // pendingUninstallAgent (requestUninstallAgent already falls back to the
+  // detail page displayName), not from a catalog lookup that would degrade to
+  // the internal id when uninstalling from the detail page of an expert that
+  // is not in the catalog list.
+  assert.match(panelSource, /const \{ id, name \} = pendingUninstallAgent;/);
+  assert.match(panelSource, /await handleUninstall\(id, name\);/);
+  assert.match(panelSource, /const handleUninstall = async \(id: string, name: string\) => \{/);
+  assert.match(
+    panelSource,
+    /showActionSuccess\(t\('agentManagement\.states\.uninstallSuccess', \{ name \}\)\);/,
+  );
+  assert.doesNotMatch(panelSource, /const uninstalledAgent = catalogRef\.current\.find/);
+  for (const locale of ['zh', 'en']) {
+    const messages = locale === 'zh' ? zhLocale : enLocale;
+    assert.match(messages.agentManagement.states.uninstallSuccess, /\{\{name\}\}/);
   }
 });

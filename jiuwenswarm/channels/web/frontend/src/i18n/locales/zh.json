@@ -806,6 +806,7 @@
       "inactivePlaceholder": "先开启 Full-duplex……",
       "send": "发送问题"
     },
+    "realtimeProviderUnavailable": "所选实时模型提供商不可用。",
     "qwenOnly": "当前仅支持 Qwen 全双工，请前往设置配置 Qwen Omni Realtime。"
   },
   "settingsPanel": {
@@ -1378,6 +1379,10 @@
       "qwenVoiceLabel": "Qwen 音色",
       "doubaoProvider": "豆包 Seed-Realtime",
       "doubaoKeyLabel": "豆包语音 API Key",
+      "vllmRequiredFields": "填写双工 WebSocket 地址和部署模型，API 密钥为可选项。",
+      "vllmApiKey": "API 密钥（可选）",
+      "vllmEndpoint": "WebSocket 地址",
+      "vllmModel": "部署模型",
       "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
       "replyLanguageLabel": "回复语言",
       "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
@@ -2316,7 +2321,10 @@
       "loadTeams": "团队列表加载失败",
       "partialLoad": "部分团队数据加载失败，已显示可获取的数据",
       "deleteTeam": "删除团队失败：{{team}}",
-      "stopTeam": "停止团队失败"
+      "stopTeam": "停止团队失败",
+      "teamMigrationLinkedPathUnsupported": "团队数据迁移失败：团队目录中存在指向团队主目录之外的链接路径，暂不支持该链接。",
+      "teamMigrationPathLeavesHome": "团队数据迁移失败：存在超出团队目录的路径。",
+      "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。"
     }
   },
   "team": {
@@ -3020,11 +3028,46 @@
     "historyLoadMore": "加载更多历史消息",
     "continuedFromChat": "从原会话继续",
     "openSourceChat": "打开原会话",
+    "ptc": {
+      "disabledBanner": "当前环境已关闭 PTC 模式开关，历史 PTC 会话仅支持只读回放。",
+      "disabledNotice": "PTC 模式已关闭，无法发送新消息。请开启 JIUWENSWARM_PTC_ENABLED 或切换其他模式。",
+      "requiresFullAccessBanner": "PTC 模式当前需要「完全访问权限」，请在下方权限选择器手动切换后再发送。",
+      "requiresFullAccessNotice": "PTC 模式当前需要「完全访问权限」，请先在权限选择器中手动切换。",
+      "status": {
+        "running": "运行中",
+        "yielded": "运行中（已交回）",
+        "waitingApproval": "等待审批",
+        "completed": "已完成",
+        "failed": "执行失败",
+        "timedOut": "已超时",
+        "cancelled": "已中止",
+        "interrupted": "已中断（服务重启）"
+      },
+      "subcall": {
+        "running": "执行中",
+        "succeeded": "成功",
+        "failed": "失败",
+        "rejected": "已拒绝",
+        "aborted": "已中止"
+      },
+      "card": {
+        "defaultTitle": "PTC 脚本执行",
+        "subcallCount": "{{count}} 次子调用",
+        "scriptSection": "JavaScript 脚本",
+        "timelineSection": "子调用时间线（{{count}}）",
+        "outputSection": "控制台与返回输出",
+        "argumentsLabel": "参数摘要",
+        "resultLabel": "结果摘要",
+        "spilledOutputHint": "完整输出已保存至：{{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "集群模式",
         "clusterDesc": "深度推理，复杂需求，长任务处理",
-        "singleAgent": "单Agent模式"
+        "singleAgent": "单Agent模式",
+        "ptc": "PTC 模式",
+        "ptcDesc": "在隔离 JS 运行时中批量编排多步工具调用与本地汇总"
       },
       "permission": {
         "default": "默认权限",
@@ -3576,6 +3619,7 @@
       "upload": "上传并安装",
       "uploading": "正在安装",
       "uploadFailed": "安装失败",
+      "customAgentFileTooLarge": "文件过大：Provider 包与 CLI 合计不能超过 512MB。",
       "removeCustomAgent": "删除此 Agent",
       "removeCustomAgentConfirm": "确认删除",
       "claude": "Claude",
@@ -3610,6 +3654,8 @@
       "installNow": "一键安装",
       "notInstalledHint": "暂未检测到SDK，请点击",
       "savedHint": "已保存",
+      "unableEnableDeletedPath": "无法启用 {{path}} 地址：可执行文件不存在，已自动关闭",
+      "unableEnableDeletedBuiltin": "无法启用内置 CLI：可执行文件不存在，已自动关闭",
       "detectSucceeded": "检测成功",
       "editPath": "编辑",
       "openFile": "打开文件",
@@ -4344,7 +4390,7 @@
       "disabled": "禁用",
       "builtin": "内置",
       "prebuilt": "预置",
-      "user": "用户自装",
+      "user": "广场",
       "local": "本地"
     },
     "mySkillsGroups": {
@@ -4367,7 +4413,7 @@
       "packs": "暂无技能包"
     },
     "noPrebuiltSkills": "暂无预置技能",
-    "noUserSkills": "暂无用户自装技能",
+    "noUserSkills": "暂无广场技能",
     "noLocalSkills": "暂无本地技能",
     "skillTypes": {
       "skill": "技能包",
@@ -4981,6 +5027,33 @@
     "installPrompt": "请输入插件规格 (plugin@marketplace)",
     "importPrompt": "请输入服务端本地 skill 路径（SKILL.md 或目录）",
     "uninstallConfirm": "确认卸载 {{pluginName}} ?",
+    "batchUninstall": {
+      "enter": "批量卸载",
+      "cancel": "取消",
+      "selectAll": "全选",
+      "delete": "卸载",
+      "selected": "已选 {{count}} 个",
+      "confirmTitle": "批量卸载",
+      "confirmMessage": "确认卸载 {{count}} 个技能：{{preview}}",
+      "previewMore": "{{names}} 等 {{count}} 个",
+      "nameSeparator": "、",
+      "limitHint": "单次最多卸载 50 个技能",
+      "protectedHint": "内置或预置技能不能卸载",
+      "emptySelectable": "当前没有可卸载的技能",
+      "deleting": "正在卸载…",
+      "success": "已卸载 {{count}} 个技能",
+      "partial": "已卸载 {{succeeded}} 个，{{failed}} 个未卸载",
+      "unknown": "卸载结果未确认，请查看当前列表",
+      "errors": {
+        "prebuiltNotRemovable": "内置或预置技能不能卸载",
+        "referenced": "该技能仍被技能包引用",
+        "removeFailed": "技能文件未删除，请解除占用后重试",
+        "notFound": "未找到该技能",
+        "failed": "卸载失败",
+        "invalid": "批量卸载请求无效",
+        "tooMany": "单次最多卸载 50 个技能"
+      }
+    },
     "overwriteConfirm": "是否覆盖保存？",
     "messages": {
       "installing": "安装中：{{name}}...",
@@ -5227,6 +5300,7 @@
       "deleteSuccess": "专家「{{name}}」已删除。",
       "createSuccess": "专家「{{name}}」已创建。",
       "installSuccess": "专家「{{name}}」已安装。",
+      "uninstallSuccess": "专家「{{name}}」已卸载。",
       "agentUnavailable": "该专家已不存在，请刷新列表后重试。",
       "agentDefinitionUnavailable": "该专家定义不完整，暂时无法使用。",
       "skillUnavailable": "所选技能已不可用，请刷新技能列表后重试。",
@@ -5408,12 +5482,14 @@
         "memberUnavailable": "所选专家不可用或不兼容团队。",
         "packageValidationError": "专家团包校验失败：{{reason}}",
         "createSuccess": "专家团「{{name}}」已创建。",
+        "installSuccess": "专家团「{{name}}」已安装。",
         "uploadSuccess": "专家团包 {{id}} 已导入，请在我的专家团中查看。",
         "uploadError": "专家团包导入失败，请检查文件后重试。",
         "catalogEmpty": "暂无可展示的专家团",
         "mineEmpty": "还没有我的专家团",
         "noMatch": "没有找到匹配的专家团",
-        "uploadImportedInstallFailed": "专家团包 {{id}} 已导入，但安装失败，请在我的专家团中重试安装。"
+        "uploadImportedInstallFailed": "专家团包 {{id}} 已导入，但安装失败，请在我的专家团中重试安装。",
+        "uninstallSuccess": "专家团「{{name}}」已卸载。"
       },
       "detail": {
         "membersTitle": "专家团成员",
@@ -7180,7 +7256,6 @@
     "closeTag": "关闭动态工作流",
     "closeTagDisabled": "会话进行中，无法关闭",
     "readonlyHint": "团队已启动，动态工作流不可修改",
-    "forbiddenHint": "管理员已禁用动态工作流",
     "configTitle": "动态工作流配置",
     "configReadonlyHint": "会话已开启，配置不可修改",
     "budgetPanelTitle": "SwarmFlow 预算",

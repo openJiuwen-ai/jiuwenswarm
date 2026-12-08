@@ -35,7 +35,7 @@ function needsReceiptResponse(output: unknown): boolean {
 }
 
 export interface RealtimeDuplexConfig {
-  provider?: 'qwen_omni' | 'doubao';
+  provider?: import('./realtimeProtocol.js').RealtimeProvider;
   model?: string;
   restoreInstructions?: string;
   url: string;
@@ -287,6 +287,9 @@ export class RealtimeDuplexSession {
     if (lifecycle !== this.lifecycle) return;
     this.playbackNode = new AudioWorkletNode(this.playbackContext, 'jiuwen-duplex-playback');
     this.playbackNode.port.onmessage = ({ data }) => {
+      if ((data.type === 'cleared' || data.type === 'drained') && data.responseId) {
+        this.protocol.playback(data.responseId, data.playedMs, data.type === 'cleared').forEach(event => this.send(event));
+      }
       if (data.type === 'cleared') {
         this.playbackGeneration += 1;
         this.playbackOperation = Promise.resolve();
@@ -334,7 +337,9 @@ export class RealtimeDuplexSession {
       this.vad?.push(pcm);
       if (!this.sessionReady && this.protocol.waitForReady(Boolean(this.config.restoreInstructions))) return;
       if (this.protocol.immediateAudio) {
-        if (!this.microphoneMuted) this.sendAudio(pcm, false);
+        if (!this.microphoneMuted || this.protocol.serverManagedTools) {
+          this.sendAudio(pcm, this.protocol.serverManagedTools);
+        }
         return;
       }
       this.pending.push(pcm);
@@ -352,12 +357,12 @@ export class RealtimeDuplexSession {
     if (lifecycle !== this.lifecycle) return;
 
     this.emitDiagnostic('realtime_websocket_connecting', {
-      url: this.config.url,
+      url: this.config.url.split('?')[0],
     });
     await this.openSocket();
     if (lifecycle !== this.lifecycle) return;
     this.sendTimer = window.setInterval(() => {
-      if (this.protocol.immediateAudio) {
+      if (this.protocol.immediateAudio && !this.protocol.serverManagedTools) {
         this.protocol.video(this.callbacks.getVideoFrame()).forEach(event => this.send(event));
       } else this.flush();
     }, this.protocol.tickMs);
@@ -451,6 +456,11 @@ export class RealtimeDuplexSession {
 
   async sendTextTurn(text: string, isFresh: () => boolean = () => true): Promise<boolean> {
     if (!this.supportsTextInput) return false;
+    if (this.protocol.serverManagedTools) {
+      if (!this.sessionReady || !text.trim() || !isFresh()) return false;
+      this.protocol.text(text.trim(), this.callbacks.getVideoFrame()).forEach(event => this.send(event));
+      return true;
+    }
     const normalized = text.trim();
     if (!normalized || !isFresh()) return false;
     this.resetToolBudget();
@@ -461,6 +471,7 @@ export class RealtimeDuplexSession {
   }
 
   cancelToolTask(jobId: string, callId: string): void {
+    if (this.protocol.serverManagedTools) return;
     this.pendingQuestions = this.pendingQuestions.filter(item => item.jobId !== jobId);
     this.closeApprovals(jobId);
     this.pendingToolResults = this.pendingToolResults.filter((item) => item.jobId !== jobId);
@@ -471,6 +482,7 @@ export class RealtimeDuplexSession {
   }
 
   enqueueOperationResult(callId: string, output: unknown): void {
+    if (this.protocol.serverManagedTools) return;
     const key = `operation:${callId}`;
     if (this.acceptedToolResultIds.has(key)) return;
     this.acceptedToolResultIds.add(key);
@@ -516,6 +528,7 @@ export class RealtimeDuplexSession {
     jobId: string,
     interaction: ApprovalInteraction,
   ): void {
+    if (this.protocol.serverManagedTools) return;
     const interactionId = interaction.id || interaction.request_id;
     if (interaction.state !== 'pending') {
       this.pendingQuestions = this.pendingQuestions.filter(item => item.jobId !== jobId
@@ -569,7 +582,7 @@ export class RealtimeDuplexSession {
     ].filter(Boolean).join('\n');
   }
 
-  private sessionUpdate(): Record<string, unknown> {
+  private sessionUpdate(): Record<string, unknown> | null {
     const options = {
       voice: this.config.voice,
       tools: this.config.tools,
@@ -660,6 +673,7 @@ export class RealtimeDuplexSession {
   }
 
   enqueueToolResult(toolResult: RealtimeToolResult): boolean {
+    if (this.protocol.serverManagedTools) return false;
     this.pendingQuestions = this.pendingQuestions.filter(item => item.jobId !== toolResult.jobId);
     this.closeApprovals(toolResult.jobId);
     const jobId = toolResult.jobId.trim();
@@ -750,7 +764,7 @@ export class RealtimeDuplexSession {
         this.send(this.sessionUpdate());
       };
       socket.onopen = () => {
-        this.emitDiagnostic('realtime_websocket_open', { url: url.toString() });
+        this.emitDiagnostic('realtime_websocket_open', { url: url.origin + url.pathname });
         void sendInit();
         // Match the official client: microphone upload begins as soon as the
         // native duplex socket is open instead of waiting for session.created.
@@ -761,7 +775,7 @@ export class RealtimeDuplexSession {
         if (typeof data !== 'string') return;
         try {
           const event = JSON.parse(data) as Record<string, unknown>;
-          const type = String(event.type || '');
+          const type = this.protocol.handshake(event);
           if (type === 'error') {
             const error = event.error as Record<string, unknown> | undefined;
             // The gateway's close notice must not erase the provider's quota/auth error.
@@ -778,7 +792,7 @@ export class RealtimeDuplexSession {
             const closeReason = readableError(event.error || event.reason || lastServiceError || '远端已结束会话，未提供具体原因');
             const startupAlreadyResolved = settled;
             this.emitDiagnostic('realtime_websocket_error', {
-              url: url.toString(),
+              url: url.origin + url.pathname,
               message: closeReason,
             });
             const message = `${this.sessionReady ? 'Realtime 会话已结束' : 'Realtime 会话初始化失败'}：${closeReason}`;
@@ -822,7 +836,7 @@ export class RealtimeDuplexSession {
       socket.onerror = () => {
         if (this.socket !== socket) return;
         this.emitDiagnostic('realtime_websocket_error', {
-          url: url.toString(),
+          url: url.origin + url.pathname,
         });
         const message = lastServiceError || `Realtime 网络连接异常，浏览器未提供具体原因 [stage=${this.sessionReady ? 'session_active' : 'session_start'}, readyState=${socket.readyState}]，请检查网络或模型服务。`;
         const startupAlreadyResolved = settled;
@@ -849,8 +863,8 @@ export class RealtimeDuplexSession {
     });
   }
 
-  private send(event: Record<string, unknown>): void {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event));
+  private send(event: Record<string, unknown> | null): void {
+    if (event && this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event));
   }
 
   private flush(): void {
@@ -916,7 +930,7 @@ export class RealtimeDuplexSession {
 
   private sendAudio(pcm: Int16Array, includeVideo: boolean): void {
     const audio = bytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
-    const batch = this.protocol.audio(audio, includeVideo, includeVideo ? this.callbacks.getVideoFrame() : null);
+    const batch = this.protocol.audio(audio, includeVideo, includeVideo ? this.callbacks.getVideoFrame() : null, this.userActivityActive);
     batch.events.forEach((event) => this.send(event));
     batch.diagnostics.forEach(({ event, details }) => this.emitDiagnostic(event, details));
   }
@@ -1182,6 +1196,12 @@ export class RealtimeDuplexSession {
         source: eventResponseId && this.interruptedResponseIds.has(eventResponseId) ? 'local_vad' : 'provider',
         raw_event: rawEvent || JSON.stringify(event),
       });
+      if (outputResponseId) {
+        this.interruptedResponseIds.add(outputResponseId);
+        if (this.interruptedResponseIds.size > 64) {
+          this.interruptedResponseIds.delete(this.interruptedResponseIds.values().next().value!);
+        }
+      }
       if (!eventResponseId || eventResponseId === this.responseId) {
         this.responseActive = false;
         this.clearPlayback();
@@ -1331,7 +1351,7 @@ export class RealtimeDuplexSession {
 
   private interruptResponse(turnId: string, speechMs: number, level: number, threshold: number,
     source = 'silero-v5'): boolean {
-    if (!this.responseActive && !this.assistantPlaying) return false;
+    if (!this.protocol.supportsInterrupt || (!this.responseActive && !this.assistantPlaying)) return false;
     const interruptedResponseId = this.responseId;
     if (this.pendingResponseInterrupt) return false;
     if (interruptedResponseId && this.interruptedResponseIds.has(interruptedResponseId)) return false;
@@ -1524,7 +1544,7 @@ export class RealtimeDuplexSession {
 
   private userIsSpeakingNow(): boolean {
     // Exclude VAD's end-of-utterance hangover and stale detections after a worker stall.
-    return this.userActivityActive && this.userSilenceMs < 160 && performance.now() - this.lastSpeechDetectionAt < 500;
+    return this.protocol.supportsInterrupt && this.userActivityActive && this.userSilenceMs < 160 && performance.now() - this.lastSpeechDetectionAt < 500;
   }
 
   private interruptWhileUserSpeaking(): boolean {
@@ -1587,7 +1607,9 @@ export class RealtimeDuplexSession {
 
   private async decodeOutputAudio(_event: Record<string, unknown>, encoded: string): Promise<Int16Array> {
     const bytes = base64ToBytes(encoded);
-    return new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    const rate = Number(_event.sample_rate_hz);
+    return this.protocol.serverManagedTools && Number.isFinite(rate) && rate > 0 ? resample(pcm, rate, OUTPUT_RATE) : pcm;
   }
 
   private newTurnId(prefix: string): string {

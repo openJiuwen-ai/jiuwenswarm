@@ -150,7 +150,7 @@ from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
     STATUSLINE_SETUP_AGENT_TYPE,
     build_statusline_setup_agent_config,
 )
-from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import (
+from jiuwenswarm.agents.harness.common.tools.trusted_web_search import (
     TrustedWebFreeSearchTool,
 )
 
@@ -1991,6 +1991,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._build_cua_delegation_approval_rail,
             ),
         ]
+        if mode == "ptc":
+            from jiuwenswarm.agents.harness.ptc.rail import PTCRail
+
+            rail_infos.append(
+                _RailBuildInfo("_ptc_rail", lambda: PTCRail(profile="code", language="en"))
+            )
 
         # 动态 Rails — 从 config.yaml::modes.code.rails 读取
         # 跳过已在固定列表中的 rail，避免重复注册

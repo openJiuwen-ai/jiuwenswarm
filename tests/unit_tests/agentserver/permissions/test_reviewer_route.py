@@ -158,7 +158,16 @@ def test_exact_and_recent_fetch_routes(tmp_path: Path) -> None:
         workspace_root=tmp_path,
         original_user_intent=explicit,
     )
-    recent_route = reviewer_route(
+    guarded_route = reviewer_route(
+        facts,
+        policy_level="ask",
+        guard_result="not_applicable",
+        workspace_root=tmp_path,
+        original_user_intent=discovery,
+        recent_url_sources=recent,
+        guarded_fetch=True,
+    )
+    unguarded_route = reviewer_route(
         facts,
         policy_level="ask",
         guard_result="not_applicable",
@@ -168,4 +177,5 @@ def test_exact_and_recent_fetch_routes(tmp_path: Path) -> None:
     )
 
     assert explicit_route.source == SEMANTIC_REVIEW_SOURCE
-    assert recent_route.source == RECENT_FETCH_SOURCE
+    assert guarded_route == DecisionRoute("allow", "deterministic_readonly_public_web", RECENT_FETCH_SOURCE)
+    assert unguarded_route == DecisionRoute("ask", "recent_search_fetch_guard_unverified", SEMANTIC_REVIEW_SOURCE)

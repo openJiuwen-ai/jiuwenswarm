@@ -141,13 +141,11 @@ def main() -> None:
     os.environ["JIUWENSWARM_RECOVERY_SESSION_ID"] = recovery_session_id
 
     def _prepare_recovery_history() -> None:
-        # The first config read imports openjiuwen.symphony. Do it together with
-        # the startup record in a daemon thread so the backend children start
-        # immediately; each child also creates the record when it wins the race.
+        # Record this startup off the service-start path. The recovery bookkeeping
+        # reads only the extension directories, so it deliberately avoids the full
+        # get_config(): resolving Symphony here would import openjiuwen.symphony
+        # (~80 MB of heap) into a process that never serves configuration requests.
         try:
-            from jiuwenswarm.common.config import warm_up_config
-
-            warm_up_config()
             begin_system_plugin_recovery_session()
         except Exception:  # noqa: BLE001 - recovery history must not block service startup
             logger.warning("[SystemPluginRecovery] could not create startup record", exc_info=True)

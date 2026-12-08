@@ -619,6 +619,21 @@ for (const language of ['zh', 'en']) {
 }
 
 
+test('realtime saves a self-hosted vLLM-Omni model without an API key', async (t) => {
+  const state = await mountDialog(t, 'realtime', 'en', { connection: {
+    provider: 'vllm_omni_ws', protocol: 'realtime', api_base: 'ws://localhost:18809/v1/duplex',
+    api_key: '', model_name: 'served-model', voice: '',
+  } });
+  const button = get('settings-realtime-model-dialog-save-btn');
+  assert.equal(button.disabled, false);
+  await act(async () => button.click());
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.writes[0].model.connection.provider, 'vllm_omni_ws');
+  assert.equal(state.writes[0].model.connection.api_key, '');
+  assert.equal(state.writes[0].model.connection.model_name, 'served-model');
+  assert.equal(state.closed(), 1);
+});
+
 for (const value of [undefined, null, 123]) {
   test(`realtime normalizes malformed connection fields before rendering (${value})`, async (t) => {
     const state = await mountDialog(t, 'realtime', 'zh', { connection: {

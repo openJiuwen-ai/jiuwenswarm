@@ -1941,11 +1941,19 @@ class JiuWenSwarm:
         # pylint: disable-next=protected-access
         return self._get_management_requests()._get_skilldev_service()
 
-    def _ensure_adapter(self, *, mode: str = "agent") -> AgentAdapter:
+    def _ensure_adapter(
+        self,
+        *,
+        mode: str = "agent",
+        sub_mode: str | None = None,
+    ) -> AgentAdapter:
         """确保 adapter 已初始化，如果未初始化则根据环境变量和 mode 创建."""
         if self._adapter is None:
             self._sdk_name = resolve_sdk_choice()
-            self._adapter = create_adapter(self._sdk_name, mode=mode)
+            if mode == "ptc":
+                self._adapter = create_adapter(self._sdk_name, mode=mode, sub_mode=sub_mode)
+            else:
+                self._adapter = create_adapter(self._sdk_name, mode=mode)
             hook_setter = getattr(self._adapter, "set_hook_services", None)
             if callable(hook_setter):
                 hook_setter(self._get_hook_services())
@@ -2082,7 +2090,10 @@ class JiuWenSwarm:
             if agent_definition is not None or mode == "minimal"
             else None
         )
-        adapter = self._ensure_adapter(mode=mode)
+        if mode == "ptc":
+            adapter = self._ensure_adapter(mode=mode, sub_mode=sub_mode)
+        else:
+            adapter = self._ensure_adapter(mode=mode)
         create_kwargs: dict[str, Any] = {"mode": mode, "sub_mode": sub_mode}
         if agent_definition is not None:
             create_kwargs["agent_definition"] = dict(agent_definition)
@@ -2204,6 +2215,7 @@ class JiuWenSwarm:
         channel_id: str,
         mode: str,
         project_dir: str | None = None,
+        speculative_prewarm: bool = False,
     ) -> None:
         """Initialize and start the session-owned DeepAgent without sending input."""
         adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
@@ -2215,6 +2227,7 @@ class JiuWenSwarm:
             channel_id=channel_id,
             mode=mode,
             project_dir=project_dir,
+            **({"speculative_prewarm": True} if speculative_prewarm else {}),
         )
 
     def build_inputs(self, request: AgentRequest) -> Tuple[dict[str, Any], str, UserTurn]:

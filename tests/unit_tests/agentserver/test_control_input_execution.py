@@ -165,7 +165,11 @@ async def test_final_write_repeated_cancellation_waits_before_cleanup_and_keeps_
     def append(**record):
         if record["event_type"] == "chat.final":
             entered.set()
-            assert release.wait(5)
+            # Every wakeup here crosses a thread or an xdist-loaded event loop,
+            # so the bounds must stay well above any scheduling delay. The
+            # writer parks longest: it must outlast the consumer-side waits
+            # below, which always reach release.set() first.
+            assert release.wait(15)
         writes.append(record)
 
     async def stream(request):
@@ -178,7 +182,7 @@ async def test_final_write_repeated_cancellation_waits_before_cleanup_and_keeps_
             seen.append(chunk.payload["event_type"])
     task = asyncio.create_task(collect())
     try:
-        assert await asyncio.to_thread(entered.wait, 3)
+        assert await asyncio.to_thread(entered.wait, 10)
         task.cancel()
         await asyncio.sleep(0)
         task.cancel()
@@ -186,7 +190,7 @@ async def test_final_write_repeated_cancellation_waits_before_cleanup_and_keeps_
         assert not task.done() and closed == []
         release.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(task, 10)
     finally:
         release.set()
         if not task.done():

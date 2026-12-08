@@ -165,7 +165,7 @@ after(async () => {
 
 const { InputArea } =
   await import('../node_modules/.cache/input-area-permission-merge/components/ChatPanel/InputArea.js');
-const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamSelectorStore } =
+const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamSelectorStore, parseSwarmflowGate, parseSwarmflowDefaultEnabled } =
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
 const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/input-area-permission-merge/features/teamOrganization/featureConfig.js');
@@ -1489,6 +1489,67 @@ test('work landing plus menu still offers more than file attachment', async () =
   });
 });
 
+test('enterprise swarmflow gate hides the attach menu entry when denied', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.ok(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]'),
+      'default allowed (community / undelivered snapshot) keeps the entry rendered',
+    );
+    await act(async () => {
+      useSessionStore.getState().setSwarmflowAllowed(sessionId, false);
+    });
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]'),
+      null,
+      'enterprise gate denied (allowed=false) hides the whole entry, not just greys it',
+    );
+    await click(byId('chat-panel-input-attach-trigger'));
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.ok(document.querySelector('[data-testid="chat-panel-input-attach-menu-file"]'), 'the rest of the menu stays intact');
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]'),
+      null,
+    );
+  });
+});
+
+test('touching the swarmflow toggle marks the session as expressed', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    const main = document.querySelector(
+      '[data-testid="chat-panel-input-attach-menu-swarmflow"] .chat-mode-select__option-main',
+    );
+    assert.ok(main, 'swarmflow menu entry is rendered');
+    await act(async () => main.click());
+    const rt = useSessionStore.getState().getRuntime(sessionId);
+    assert.equal(rt.enableSwarmflow, true);
+    // 表态标记：此后 chat.send 携带 enable_swarmflow 显式值。
+    assert.equal(rt.swarmflowTouched, true);
+  });
+});
+
+test('plan mutual exclusion turns swarmflow off while keeping the touched mark', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    // 预置「用户已表态开」：拨开 swarmflow（touched=true）。
+    await act(async () => {
+      useSessionStore.getState().setSwarmflowActive(sessionId, true, undefined, true);
+    });
+    await click(byId('chat-panel-input-attach-trigger'));
+    const planMain = document.querySelector(
+      '[data-testid="chat-panel-input-attach-menu-plan"] .chat-mode-select__option-main',
+    );
+    assert.ok(planMain, 'plan menu entry is rendered');
+    await act(async () => planMain.click());
+    const rt = useSessionStore.getState().getRuntime(sessionId);
+    // Plan 与 Swarmflow 互斥：拨计划连带关 swarmflow。这是用户可见的开关状态
+    // 变化，touched 保持 true —— chat.send 继续携带显式 false 固化该表态，
+    // 企业 default_enabled 不会把它悄悄翻回去。
+    assert.equal(rt.enableSwarmflow, false);
+    assert.equal(rt.swarmflowTouched, true);
+  });
+});
+
 for (const workMode of ['design', 'work', 'code']) {
   for (const enabled of [false, true]) {
     test(`${workMode} composer respects its routing with a model group and collaboration=${enabled}`, async () => {
@@ -2033,4 +2094,70 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+test('new-conversation runtime converges to the global swarmflow gate on rebuild', async () => {
+  // 欢迎页 runtime（id='new'）被反复 remove/ensure（建会话后回欢迎页），全局
+  // gate 必须在每次创建时收敛，否则企业 fail-closed 的开关会随重建重新出现。
+  const NEW = 'new';
+  useSessionStore.getState().removeRuntime(NEW);
+  useSessionStore.getState().setSwarmflowGate(false);
+  const first = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(first.swarmflowAllowed, false);
+  useSessionStore.getState().removeRuntime(NEW);
+  const rebuilt = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(rebuilt.swarmflowAllowed, false, 'rebuilt welcome runtime stays gated');
+  // gate 未获取（个人版 / fetchConfig 未完成）保持默认放行。
+  useSessionStore.getState().setSwarmflowGate(null);
+  useSessionStore.getState().removeRuntime(NEW);
+  const ungated = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(ungated.swarmflowAllowed, true);
+  // 已存在 runtime 不被 ensureRuntime 重写（恢复链路快照优先）。
+  useSessionStore.getState().setSwarmflowGate(false);
+  useSessionStore.getState().setSwarmflowAllowed(NEW, true);
+  const existing = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(existing.swarmflowAllowed, true);
+  useSessionStore.getState().setSwarmflowGate(null);
+});
+
+test('string-valued config gate ("false") parses and converges the welcome runtime', async () => {
+  // enterprise 面板契约布尔是 "true"/"false" 字符串（_bool_text 形态）。
+  // 断言直接锁定 sessionStore 导出的共享解析函数（App.fetchConfig 同源），
+  // 不在测试内旁路自实现解析——未来改回严格 boolean 比较会被这里拦截。
+  assert.equal(parseSwarmflowGate(undefined), true, 'missing key (community) allows');
+  assert.equal(parseSwarmflowGate('false'), false, 'string false denies');
+  assert.equal(parseSwarmflowGate(' true '), true, 'whitespace/case tolerant');
+  assert.equal(parseSwarmflowGate(false), false, 'boolean false also denies');
+  assert.equal(parseSwarmflowDefaultEnabled('true'), true);
+  assert.equal(parseSwarmflowDefaultEnabled(undefined), false);
+  useSessionStore.getState().setSwarmflowGate(parseSwarmflowGate('false'));
+  useSessionStore.getState().removeRuntime('new');
+  const rt = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(rt.swarmflowAllowed, false, 'welcome runtime converges on string-valued gate');
+  useSessionStore.getState().setSwarmflowGate(null);
+});
+
+test('enterprise default_enabled mirrors the welcome toggle on (untouched)', async () => {
+  // 镜像态：enableSwarmflow=true 但不置 touched——chat.send 省略字段，
+  // 后端 default_enabled 档照常生效；用户拨关才固化（touched=true）。
+  useSessionStore.getState().setSwarmflowGate(true);
+  useSessionStore.getState().setSwarmflowDefaultEnabled(true);
+  useSessionStore.getState().removeRuntime('new');
+  const rt = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(rt.swarmflowAllowed, true);
+  assert.equal(rt.enableSwarmflow, true, 'default_enabled=true mirrors the toggle on');
+  assert.equal(rt.swarmflowTouched, undefined, 'mirror state is not a user expression');
+  // 门禁关时镜像不生效（gate 优先）。
+  useSessionStore.getState().setSwarmflowGate(false);
+  useSessionStore.getState().removeRuntime('new');
+  const gated = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(gated.swarmflowAllowed, false);
+  assert.equal(gated.enableSwarmflow, false, 'denied gate keeps the toggle off');
+  // 未下发 default_enabled：维持默认关。
+  useSessionStore.getState().setSwarmflowGate(true);
+  useSessionStore.getState().setSwarmflowDefaultEnabled(false);
+  useSessionStore.getState().removeRuntime('new');
+  const off = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(off.enableSwarmflow, false);
+  useSessionStore.getState().setSwarmflowGate(null);
 });

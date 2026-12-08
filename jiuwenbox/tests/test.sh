@@ -4,6 +4,7 @@ set -euo pipefail
 
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$TEST_DIR/.." && pwd)"
+CALLER_CWD="$(pwd)"
 cd "$PROJECT_DIR"
 
 JIUWENBOX_DIR="$(realpath "$PROJECT_DIR/src")"
@@ -14,9 +15,10 @@ TEST_KIND="integration"
 # 仅 default 目标填充；按 node id 前缀从收集结果里剔除。
 DESELECT_ARGS=()
 PERF_SANDBOX_COUNT="${JIUWENBOX_PERF_SANDBOX_COUNT:-1}"
-PERF_CONCURRENCY="${JIUWENBOX_PERF_CONCURRENCY:-4}"
 PERF_LOOP="${JIUWENBOX_PERF_LOOP:-8}"
 PERF_EXEC_TIMEOUT_SECONDS="${JIUWENBOX_PERF_EXEC_TIMEOUT_SECONDS:-180}"
+# run_perf_server.sh 把 socket 放在启动时的当前目录。从同一目录跑本脚本时对上。
+PERF_UDS_ENDPOINT="unix://${CALLER_CWD}/jiuwenbox.sock"
 
 usage() {
     cat <<'EOF'
@@ -30,7 +32,10 @@ Targets:
                           needed; safe to run without a live jiuwenbox)
   inference-privacy-proxy Run test_inference_privacy_proxy.py
   performance             Run performance suite (accepts --sandbox-count /
-                          --concurrency / --loop)
+                          --loop). Concurrent create latency is measured at
+                          1, 16, 32, 48, 64, 80, 96 and 100. Defaults to the
+                          Unix socket created by scripts/run_perf_server.sh
+                          in the current directory (./jiuwenbox.sock)
   (omitted)               Run the whole tests/integration/ directory
 
 Server endpoint:
@@ -48,6 +53,8 @@ Examples:
   tests/test.sh default
   tests/test.sh default --server-endpoint=http://127.0.0.1:18321
   tests/test.sh default --server-endpoint=unix:///tmp/jiuwenbox.sock
+  tests/test.sh performance
+  tests/test.sh performance --server-endpoint=unix:///tmp/jiuwenbox.sock
 EOF
 }
 
@@ -102,7 +109,8 @@ fi
 
 PYTEST_ARGS=()
 
-# performance target 还需要识别 --sandbox-count / --concurrency / --loop;
+# performance target 还需要识别 --sandbox-count / --loop;
+# 并发创建延迟的档位写死在测试里, 不读 JIUWENBOX_PERF_CONCURRENCY。
 # 其余一律透传给 pytest, 包括 --server-endpoint (conftest.py 自己解析).
 if [[ "$TEST_KIND" == "performance" ]]; then
     PYTEST_ARGS+=(
@@ -119,10 +127,9 @@ if [[ "$TEST_KIND" == "performance" ]]; then
                 PERF_SANDBOX_COUNT="$2"
                 shift 2
                 ;;
-            --concurrency)
-                require_value "$1" "${2:-}"
-                PERF_CONCURRENCY="$2"
-                shift 2
+            --concurrency|--concurrency=*)
+                echo "error: concurrency levels are fixed at 1 16 32 48 64 80 96 100" >&2
+                exit 2
                 ;;
             --loop)
                 require_value "$1" "${2:-}"
@@ -164,6 +171,11 @@ if (( ${#PYTEST_ARGS[@]} > 0 )); then
     done
 fi
 
+if [[ "$TEST_KIND" == "performance" && -z "$user_endpoint" ]]; then
+    user_endpoint="$PERF_UDS_ENDPOINT"
+    PYTEST_ARGS+=("--server-endpoint=${PERF_UDS_ENDPOINT}")
+fi
+
 if [[ "$TEST_KIND" == "unit" ]]; then
     : # unit tests need no server endpoint; skip the listener echo.
 elif [[ -n "$user_endpoint" ]]; then
@@ -184,8 +196,8 @@ else
 fi
 
 if [[ "$TEST_KIND" == "performance" ]]; then
-    JIUWENBOX_PERF_SANDBOX_COUNT=${PERF_SANDBOX_COUNT} \
-        JIUWENBOX_PERF_CONCURRENCY=${PERF_CONCURRENCY} \
+    env -u JIUWENBOX_PERF_CONCURRENCY \
+        JIUWENBOX_PERF_SANDBOX_COUNT=${PERF_SANDBOX_COUNT} \
         JIUWENBOX_PERF_LOOP=${PERF_LOOP} \
         JIUWENBOX_PERF_EXEC_TIMEOUT_SECONDS=${PERF_EXEC_TIMEOUT_SECONDS} \
         PYTHONPATH=${JIUWENBOX_DIR} \

@@ -806,6 +806,7 @@
       "inactivePlaceholder": "Start Full-duplex first…",
       "send": "Send question"
     },
+    "realtimeProviderUnavailable": "The selected realtime provider is unavailable.",
     "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings."
   },
   "settingsPanel": {
@@ -1378,6 +1379,10 @@
       "qwenVoiceLabel": "Qwen voice",
       "doubaoProvider": "Doubao Seed-Realtime",
       "doubaoKeyLabel": "Doubao Voice API Key",
+      "vllmRequiredFields": "Enter the duplex WebSocket endpoint and deployment model. The API key is optional.",
+      "vllmApiKey": "API key (optional)",
+      "vllmEndpoint": "WebSocket endpoint",
+      "vllmModel": "Deployment model",
       "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
       "replyLanguageLabel": "Reply language",
       "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",
@@ -2316,7 +2321,10 @@
       "loadTeams": "Failed to load teams",
       "partialLoad": "Some team data failed to load. Showing available data",
       "deleteTeam": "Failed to delete team: {{team}}",
-      "stopTeam": "Failed to stop team"
+      "stopTeam": "Failed to stop team",
+      "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
+      "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
+      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid."
     }
   },
   "team": {
@@ -3020,11 +3028,46 @@
     "historyLoadMore": "Load more history",
     "continuedFromChat": "Continued from chat",
     "openSourceChat": "Open source chat",
+    "ptc": {
+      "disabledBanner": "PTC mode is currently disabled. Existing PTC sessions remain read-only.",
+      "disabledNotice": "PTC mode is disabled. Enable JIUWENSWARM_PTC_ENABLED or switch to another mode to send messages.",
+      "requiresFullAccessBanner": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector below before sending.",
+      "requiresFullAccessNotice": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector.",
+      "status": {
+        "running": "Running",
+        "yielded": "Running (yielded)",
+        "waitingApproval": "Waiting Approval",
+        "completed": "Completed",
+        "failed": "Failed",
+        "timedOut": "Timed Out",
+        "cancelled": "Cancelled",
+        "interrupted": "Interrupted (server restart)"
+      },
+      "subcall": {
+        "running": "Running",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "rejected": "Rejected",
+        "aborted": "Aborted"
+      },
+      "card": {
+        "defaultTitle": "PTC Script Run",
+        "subcallCount": "{{count}} sub-calls",
+        "scriptSection": "JavaScript Script",
+        "timelineSection": "Sub-call Timeline ({{count}})",
+        "outputSection": "Console & Return Output",
+        "argumentsLabel": "Arguments",
+        "resultLabel": "Result",
+        "spilledOutputHint": "Full output saved to: {{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "Cluster",
         "clusterDesc": "Deep reasoning, complex tasks, long-running workflows",
-        "singleAgent": "Agent"
+        "singleAgent": "Agent",
+        "ptc": "PTC Mode",
+        "ptcDesc": "Batch multi-step tool calls and local aggregation in an isolated JS runtime"
       },
       "permission": {
         "default": "Default",
@@ -3576,6 +3619,7 @@
       "upload": "Upload and install",
       "uploading": "Installing",
       "uploadFailed": "Installation failed",
+      "customAgentFileTooLarge": "File too large: the provider wheel and CLI combined must not exceed 512MB.",
       "removeCustomAgent": "Remove this agent",
       "removeCustomAgentConfirm": "Confirm removal",
       "claude": "Claude",
@@ -3610,6 +3654,8 @@
       "installNow": "Install",
       "notInstalledHint": "No SDK detected yet. Click",
       "savedHint": "Saved",
+      "unableEnableDeletedPath": "Cannot enable {{path}}: the executable no longer exists, the agent has been disabled.",
+      "unableEnableDeletedBuiltin": "Cannot enable the built-in CLI: the executable no longer exists, the agent has been disabled.",
       "detectSucceeded": "Detection passed",
       "editPath": "Edit",
       "openFile": "Open file",
@@ -4347,7 +4393,7 @@
       "disabled": "Disabled",
       "builtin": "Builtin",
       "prebuilt": "Prebuilt",
-      "user": "User-installed",
+      "user": "Marketplace",
       "local": "Local"
     },
     "mySkillsGroups": {
@@ -4370,7 +4416,7 @@
       "packs": "No skill packs yet"
     },
     "noPrebuiltSkills": "No prebuilt skills",
-    "noUserSkills": "No user-installed skills",
+    "noUserSkills": "No marketplace skills",
     "noLocalSkills": "No local skills",
     "skillTypes": {
       "skill": "Skill Pack",
@@ -4984,6 +5030,33 @@
     "installPrompt": "Enter plugin spec (plugin@marketplace)",
     "importPrompt": "Enter a local skill path on the server (SKILL.md or directory)",
     "uninstallConfirm": "Uninstall {{pluginName}}?",
+    "batchUninstall": {
+      "enter": "Batch uninstall",
+      "cancel": "Cancel",
+      "selectAll": "Select all",
+      "delete": "Uninstall",
+      "selected": "{{count}} selected",
+      "confirmTitle": "Batch uninstall",
+      "confirmMessage": "Uninstall {{count}} skills: {{preview}}",
+      "previewMore": "{{names}} and {{count}} total",
+      "nameSeparator": ", ",
+      "limitHint": "You can uninstall up to 50 skills at a time",
+      "protectedHint": "Built-in and prebuilt skills cannot be uninstalled",
+      "emptySelectable": "No skills can be uninstalled in the current list",
+      "deleting": "Uninstalling…",
+      "success": "Uninstalled {{count}} skills",
+      "partial": "Uninstalled {{succeeded}}, {{failed}} could not be uninstalled",
+      "unknown": "The uninstall result is unknown. Check the current list",
+      "errors": {
+        "prebuiltNotRemovable": "Built-in and prebuilt skills cannot be uninstalled",
+        "referenced": "This skill is still referenced by a skill pack",
+        "removeFailed": "The skill files could not be removed. Close the program using them and retry",
+        "notFound": "The skill was not found",
+        "failed": "Uninstall failed",
+        "invalid": "The batch uninstall request is invalid",
+        "tooMany": "You can uninstall up to 50 skills at a time"
+      }
+    },
     "overwriteConfirm": "Overwrite existing?",
     "messages": {
       "installing": "Installing: {{name}}...",
@@ -5230,6 +5303,7 @@
       "deleteSuccess": "Expert \"{{name}}\" was deleted.",
       "createSuccess": "Expert \"{{name}}\" was created.",
       "installSuccess": "Expert \"{{name}}\" was installed.",
+      "uninstallSuccess": "Expert \"{{name}}\" was uninstalled.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
       "agentDefinitionUnavailable": "This Expert definition is incomplete and cannot be used right now.",
       "skillUnavailable": "A selected skill is no longer available. Refresh the skill list and try again.",
@@ -5411,12 +5485,14 @@
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
+        "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
         "uploadError": "Unable to import the Expert Team package. Check the file and try again.",
         "catalogEmpty": "No Expert Teams to show",
         "mineEmpty": "You do not have any Expert Teams yet",
         "noMatch": "No matching Expert Teams found",
-        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams."
+        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams.",
+        "uninstallSuccess": "Expert Team \"{{name}}\" was uninstalled."
       },
       "detail": {
         "membersTitle": "Expert Team members",
@@ -7183,7 +7259,6 @@
     "closeTag": "Close SwarmFlow",
     "closeTagDisabled": "Cannot close while processing",
     "readonlyHint": "The team has started; the dynamic workflow can no longer be changed",
-    "forbiddenHint": "SwarmFlow is disabled by your administrator",
     "configTitle": "SwarmFlow Configuration",
     "configReadonlyHint": "Session is active, config is read-only",
     "budgetPanelTitle": "SwarmFlow Budget",

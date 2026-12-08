@@ -75,6 +75,9 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
                        code_identity_value: str | None = None,
                        session_source: IpcSessionSource | None = None,
                        trace_state: dict[str, Any] | None = None) -> None:
+    from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
+
+    install_stdio_ownership_tracking()
     holder = ConnHolder()
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
@@ -383,7 +386,14 @@ async def _close_worker(
         logger.error(
             "[Worker] dispatch still running after shutdown timeout; skipping runtime shutdown"
         )
+        _reap_owned_subprocesses()
         raise WorkerForceExit("dispatch still running")
+    # Dispatch has finished. Stop only subprocesses this Worker registered
+    # (stdio MCP, mailbox and CLI logins) so their wait() calls can return.
+    # Do this on the event-loop thread: a saturated default executor must not
+    # postpone shutdown. Application-market and sandbox processes keep their
+    # own stop paths.
+    _reap_owned_subprocesses()
     # An interrupted cold import can need more than the old per-stage cap.
     # Let it finish within the same total deadline before closing its Runtime.
     load_limit = total_timeout if load_timeout is None else load_timeout
@@ -449,6 +459,12 @@ async def _shutdown_runtime(runtime: Any, *, timeout: float) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("[Worker] runtime shutdown failed")
         raise WorkerForceExit("runtime shutdown failed; persistence or resource cleanup incomplete") from None
+
+
+def _reap_owned_subprocesses() -> None:
+    from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+    stop_owned_subprocesses()
 
 
 async def _invoke_shutdown(runtime: Any) -> None:

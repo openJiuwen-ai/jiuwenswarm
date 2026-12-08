@@ -16,6 +16,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import aclosing, contextmanager
+from contextvars import Context
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -38,6 +39,7 @@ from jiuwenswarm.runtime.interaction import (
     interaction_ids,
     team_control_outcome,
     team_control_result,
+    team_permission_delivery,
 )
 from jiuwenswarm.runtime.session import (
     RuntimeSessionCoordinator,
@@ -228,6 +230,36 @@ async def _acquire_process_runtime_dependencies() -> None:
         _PROCESS_RUNTIME_DEPENDENCY_USERS += 1
 
 
+_RUNNER_STOP_TIMEOUT_SECONDS = 5.0
+_RUNNER_STOP_REAP_TIMEOUT_SECONDS = 2.0
+
+
+async def _stop_runner_for_exit(stop: Any) -> Any:
+    """Stop the shared Runner without waiting out a stuck MCP process.
+
+    User-initiated connector disconnect does not use this deadline. After the
+    first wait, registered stdio processes are reaped so ``wait()`` can return
+    and release its thread slot.
+    """
+    task = asyncio.create_task(stop())
+    done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_TIMEOUT_SECONDS)
+    if task not in done:
+        # The default executor may already be full of wait() calls. Reap on
+        # this thread so those calls can return.
+        _reap_owned_subprocesses_for_exit()
+        done, _pending = await asyncio.wait({task}, timeout=_RUNNER_STOP_REAP_TIMEOUT_SECONDS)
+    if task not in done:
+        task.cancel()
+        return False
+    return task.result()
+
+
+def _reap_owned_subprocesses_for_exit() -> None:
+    from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+    stop_owned_subprocesses()
+
+
 async def _release_process_runtime_dependencies() -> None:
     """Release shared dependencies after the final Runtime owner closes."""
     global _PROCESS_RUNTIME_DEPENDENCY_USERS
@@ -243,7 +275,7 @@ async def _release_process_runtime_dependencies() -> None:
         from openjiuwen.core.runner import Runner
 
         try:
-            runner_stopped = await Runner.stop()
+            runner_stopped = await _stop_runner_for_exit(Runner.stop)
             if runner_stopped is False:
                 cleanup_errors.append(RuntimeError("Runner failed to stop"))
         except BaseException as exc:
@@ -474,6 +506,8 @@ class AgentRuntime:
         self._session_run_end_tasks: dict[str, tuple[int, asyncio.Task[None]]] = {}
         self._session_runtime_locks: dict[str, asyncio.Lock] = {}
         self._team_recovery_consumers: set[asyncio.Task] = set()
+        self._retiring_team_cards: dict[tuple[str, int, str], tuple[str, AgentRequest | None]] = {}
+        self._team_card_notifications: set[asyncio.Task] = set()
         if team_execution_controller is not None:
             set_reporter = getattr(
                 team_execution_controller,
@@ -1182,6 +1216,42 @@ class AgentRuntime:
         """Read recovery eligibility without claiming or resuming control input."""
         return self._session_coordinator.recoverable_control(session_id, request_id, execution_id)
 
+    async def retire_member_permission_card(
+        self, session_id: str, generation: int, control_id: str,
+    ) -> bool:
+        """Settle local retirement independently of the notification transport."""
+        key = session_id, generation, control_id
+        snapshot = None if self._closing else self.get_session_snapshot(session_id)
+        if (snapshot is None or snapshot.generation != generation
+                or snapshot.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}):
+            self._retiring_team_cards.pop(key, None)
+            return True
+        receipt = self._retiring_team_cards.get(key)
+        if receipt is None:
+            for owner in reversed(snapshot.executions):
+                if owner.team is None or control_id not in owner.waiting_control_ids:
+                    continue
+                receipt = self._session_coordinator.retire_team_permission_control(
+                    session_id, generation, owner.execution_id, control_id,
+                )
+                if receipt:
+                    self._retiring_team_cards[key] = receipt
+                    break
+            else:
+                return not self._session_coordinator.has_control_target(session_id, control_id)
+        # Keep the receipt across failure or cancellation of admission cleanup.
+        await self._clear_pending_interaction(session_id, control_id)
+        if self._retiring_team_cards.pop(key, None) is receipt and not self._closing:
+            _, delivery = receipt
+            if delivery is not None:
+                # A notification cannot acknowledge the request that triggered retirement.
+                task = asyncio.create_task(self._team_lifecycle().publish_member_permission_retired(
+                    session_id, generation=generation, delivery=delivery, control_id=control_id,
+                ), context=Context())
+                self._team_card_notifications.add(task)
+                task.add_done_callback(self._team_card_notifications.discard)
+        return True
+
     async def prepare_session_fork(
         self,
         provision_input: SessionForkInput,
@@ -1629,6 +1699,22 @@ class AgentRuntime:
                 team_stopped = await self._team_lifecycle().stop_session(
                     context,
                     reason=ExecutionCancelCause.USER_CANCEL.value,
+                )
+        if not is_team_request and intent in {"cancel", "stop"} and request.session_id:
+            try:
+                from jiuwenswarm.agents.harness.ptc.manager import (
+                    cleanup_ptc_session_if_active,
+                )
+
+                await cleanup_ptc_session_if_active(
+                    request.session_id,
+                    reason="user_stop",
+                )
+            except Exception:  # noqa: BLE001 - best-effort PTC teardown must not block cancel
+                logger.debug(
+                    "[Runtime] PTC session cleanup during cancel failed: session_id=%s",
+                    request.session_id,
+                    exc_info=True,
                 )
         try:
             if intent == "pause" and team_paused:
@@ -2121,6 +2207,7 @@ class AgentRuntime:
                         interaction_ids=asked_interaction_ids,
                         team=team_details,
                         control_outcome=team_control_result,
+                        permission_delivery=team_permission_delivery(request) if team_details is not None else None,
                     )
                 return await self._invoke_started(
                     request,
@@ -2782,6 +2869,7 @@ class AgentRuntime:
                         interaction_ids=interaction_ids,
                         control_outcome=team_control_outcome,
                         channel_id=request.channel_id or "default",
+                        permission_delivery=team_permission_delivery(request),
                     )
                 else:
                     def operation() -> AsyncIterator[RuntimeEvent]:
@@ -4143,6 +4231,10 @@ class AgentRuntime:
                     "commit or abort them before close"
                 )
             self._closing = True
+            notifications = tuple(self._team_card_notifications)
+            for task in notifications:
+                task.cancel()
+            self._retiring_team_cards.clear()
             cleanup_errors: list[BaseException] = []
             for snapshot in self._session_coordinator.snapshot_sessions():
                 quiesce_admission = getattr(
@@ -4188,7 +4280,7 @@ class AgentRuntime:
                 raise
             except BaseException as exc:
                 cleanup_errors.append(exc)
-            consumers = tuple(getattr(self, "_team_recovery_consumers", ()))
+            consumers = (*getattr(self, "_team_recovery_consumers", ()), *notifications)
             if consumers:
                 await asyncio.gather(*consumers, return_exceptions=True)
             try:

@@ -5,6 +5,12 @@
     "model_name": "qwen3.5-omni-flash-realtime",
     "voice": "Tina"
   },
+  "vllm_omni_ws": {
+    "label": "vLLM-Omni WebSocket",
+    "api_base": "",
+    "model_name": "",
+    "voice": ""
+  },
   "doubao": {
     "label": "Doubao Seed-Realtime",
     "api_base": "wss://openspeech.bytedance.com/api/v3/realtime",

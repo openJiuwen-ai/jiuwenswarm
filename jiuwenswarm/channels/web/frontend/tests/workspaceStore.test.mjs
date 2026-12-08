@@ -56,6 +56,11 @@ test('formatBytes carries into the next unit after rounding at the boundary', ()
   assert.equal(formatBytes(-1), '—');
 });
 
+test('formatBytes renders an unknown size instead of zero for null/undefined', () => {
+  assert.equal(formatBytes(null), '—');
+  assert.equal(formatBytes(undefined), '—');
+});
+
 test('a late pre-creation list cannot clear the newly created project selection', async (t) => {
   const oldList = deferred();
   let calls = 0;

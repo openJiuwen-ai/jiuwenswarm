@@ -1367,33 +1367,35 @@ async def handle_history_get_stream(ctx: RequestContext) -> None:
         cursor_protocol and request_cursor is None
     ) or (not cursor_protocol and page_idx == 1)
     if is_initial_history_batch and isinstance(session_id, str) and session_id.strip():
-        todos = load_todo_snapshot_for_frontend(
+        todos = await asyncio.to_thread(
+            load_todo_snapshot_for_frontend,
             session_id.strip(),
             **_todo_snapshot_session_fields(session_id.strip()),
         )
-        todo_chunk = AgentResponseChunk(
-            request_id=request.request_id,
-            channel_id=request.channel_id,
-            payload={
-                "event_type": "todo.updated",
-                "todos": todos,
-                "session_id": session_id.strip(),
-            },
-            is_complete=False,
-        )
-        sent_todo = await _send_chunk(ctx, todo_chunk, next_seq)
-        if not sent_todo:
-            # chat timeline still finishes; log so oversized snapshots are visible.
-            logger.warning(
-                "[AgentWebSocketServer] history todo.updated snapshot send failed "
-                "(oversized or replaced): request_id=%s session_id=%s seq=%s "
-                "todo_count=%s",
-                request.request_id,
-                session_id.strip(),
-                next_seq,
-                len(todos),
+        if todos is not None:
+            todo_chunk = AgentResponseChunk(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                payload={
+                    "event_type": "todo.updated",
+                    "todos": todos,
+                    "session_id": session_id.strip(),
+                },
+                is_complete=False,
             )
-        next_seq += 1
+            sent_todo = await _send_chunk(ctx, todo_chunk, next_seq)
+            if not sent_todo:
+                # chat timeline still finishes; log so oversized snapshots are visible.
+                logger.warning(
+                    "[AgentWebSocketServer] history todo.updated snapshot send failed "
+                    "(oversized or replaced): request_id=%s session_id=%s seq=%s "
+                    "todo_count=%s",
+                    request.request_id,
+                    session_id.strip(),
+                    next_seq,
+                    len(todos),
+                )
+            next_seq += 1
 
     session_usage = None
     if not subagent_id and isinstance(session_id, str) and session_id.strip():

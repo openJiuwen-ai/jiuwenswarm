@@ -78,6 +78,7 @@ class SessionAssembler:
         retain_moa_snapshot: bool = False,
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
+        speculative_prewarm: bool = False,
     ) -> Any:
         """Return the session-owned adapter, creating and initializing it once."""
         owner = self._owner
@@ -629,7 +630,7 @@ class SessionAssembler:
                     restoring_permission = adapter._restored_permission_fresh_input(  # pylint: disable=protected-access
                         execution_request,
                     )
-                if metadata.get("moa_enabled") is not effective_moa:
+                if not speculative_prewarm and metadata.get("moa_enabled") is not effective_moa:
                     update_session_metadata(
                         session_id=sid, moa_enabled=effective_moa,
                         touch_last_message_at=False, sync_write=True,

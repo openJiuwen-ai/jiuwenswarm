@@ -639,6 +639,8 @@ def _has_persistable_assistant_payload(
         return True
     if et == "chat.subagent_activity" and isinstance(payload.get("subagent_activity"), dict):
         return True
+    if et == "chat.ptc_activity" and isinstance(payload.get("ptc_activity"), dict):
+        return True
     # chat.subtask_update carries roster identity in subagent_id / description
     # (content is often empty). Without this exception the empty-shell rule drops
     # parent-stream roster frames, so refresh cannot rediscover subagent ids

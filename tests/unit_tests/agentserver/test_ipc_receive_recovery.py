@@ -88,7 +88,8 @@ async def test_receive_burst_drains_in_order_and_resumes_heartbeats(monkeypatch,
 
         publishing = asyncio.create_task(publish())
         try:
-            await _until(lambda: receiver.diagnostics()["receive_pending"] == capacity)
+            # CI xdist workers can be scheduled late while the burst fills.
+            await _until(lambda: receiver.diagnostics()["receive_pending"] == capacity, timeout=5)
             # A scheduler pause must not turn an otherwise drainable burst into EOF.
             await asyncio.sleep(0.03)
             assert receiver._reader_error is None

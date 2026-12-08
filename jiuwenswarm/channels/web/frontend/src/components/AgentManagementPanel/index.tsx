@@ -1020,17 +1020,22 @@ export function AgentManagementPanel({
 
   const confirmUninstallAgent = async () => {
     if (!pendingUninstallAgent) return;
-    const { id } = pendingUninstallAgent;
-    await handleUninstall(id);
+    const { id, name } = pendingUninstallAgent;
+    await handleUninstall(id, name);
     setPendingUninstallAgent(current => (current?.id === id ? null : current));
   };
 
-  const handleUninstall = async (id: string) => {
+  const handleUninstall = async (id: string, name: string) => {
     markBusy(id);
     setActionNotice(null);
     try {
       const fromDetail = view === 'detail' && selectedId === id;
       const result = await client.uninstallDefinition(id);
+      // 卸载成功反馈：右上角浅绿底成功 toast（与安装/创建/删除成功提示同一风格）；
+      // 卸载失败走 catch 的错误提示，不弹成功提示。
+      // 名称直接取 pendingUninstallAgent.name（requestUninstallAgent 已含 detail 兜底），
+      // 不再从 catalogRef 查找——详情页卸载不在 catalog 列表中的专家时不会退化为内部 id
+      showActionSuccess(t('agentManagement.states.uninstallSuccess', { name }));
       if (fromDetail) {
         await loadCatalog();
         goBackToCatalog();
@@ -1106,13 +1111,17 @@ export function AgentManagementPanel({
     onUseGroupPrompt?.(item.name, prompt);
   };
 
-  const handleInstallGroup = async (id: string) => {
+  const handleInstallGroup = async (id: string, displayName: string) => {
     markBusy(id);
     setActionNotice(null);
     try {
       await groupClient.installGroup(id);
       announceAgentGroupAvailability(id);
       await refreshAfterGroupAction(id);
+      // 专家团安装成功反馈：右上角浅绿底成功 toast（与专家安装/创建/删除成功提示同一风格）。
+      // 展示名由调用方（GroupCard/AgentGroupDetailPage）直接传入，不再从 refs 反查；
+      // 安装失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.installSuccess', { name: displayName }));
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));
     } finally {
@@ -1127,7 +1136,7 @@ export function AgentManagementPanel({
 
   const confirmUninstallGroup = async () => {
     if (!pendingUninstallGroup) return;
-    const { id } = pendingUninstallGroup;
+    const { id, name } = pendingUninstallGroup;
     markBusy(id);
     setActionNotice(null);
     try {
@@ -1140,6 +1149,9 @@ export function AgentManagementPanel({
         setGroupSelectedId(null);
         setGroupDetail(null);
       }
+      // 专家团卸载成功反馈：右上角浅绿底成功 toast（与专家团安装/专家卸载成功提示同一风格）；
+      // 卸载失败或刷新抛错均走 catch 的错误提示，不会与成功提示同屏
+      showActionSuccess(t('agentManagement.group.states.uninstallSuccess', { name }));
       if (result.notice) { setActionNoticeError(false); setActionNotice(result.notice); }
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.group.states.actionError')));

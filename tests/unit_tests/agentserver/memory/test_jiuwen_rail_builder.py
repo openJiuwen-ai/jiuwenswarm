@@ -919,3 +919,89 @@ def test_shared_video_root_does_not_override_explicit_gates(tmp_path, monkeypatc
         monkeypatch.setenv("JIUWEN_MEMORY_VIDEO_ROOTS", "invalid-json")
     assert jrb.build_jiuwen_memory_rail(config, **kwargs)
     assert not sessions.exists()
+
+
+def test_prefetch_dedupe_honors_ttl_and_capacity(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(jrb, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    cache = jrb._PrefetchDedupe(ttl=1.0, max_entries=2)
+    assert cache.lookup(("a",)) == (False, "")
+    cache.store(("a",), "")
+    assert cache.lookup(("a",)) == (True, "")
+    clock[0] += 1.5
+    assert cache.lookup(("a",)) == (False, "")
+    cache.store(("b",), "b")
+    cache.store(("c",), "c")
+    cache.store(("d",), "d")
+    assert cache.lookup(("b",)) == (False, "")
+    assert cache.lookup(("c",)) == (True, "c")
+    assert cache.lookup(("d",)) == (True, "d")
+    cache.clear()
+    assert cache.lookup(("c",)) == (False, "")
+
+
+@pytest.mark.parametrize("mode", ["sdk", "http"])
+@pytest.mark.asyncio
+async def test_repeated_prefetch_reuses_result_until_a_memory_write(monkeypatch, mode):
+    prefetch = AsyncMock(return_value="recalled")
+    sync_turn = AsyncMock()
+    tool = AsyncMock(return_value='{"success":true}')
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "sync_turn", sync_turn, raising=False)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", tool, raising=False)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
+
+    assert await provider.prefetch("query") == "recalled"
+    assert await provider.prefetch("query") == "recalled"
+    assert prefetch.await_count == 1
+
+    assert await provider.prefetch("query", project="other") == "recalled"
+    assert prefetch.await_count == 2
+
+    await provider.sync_turn("user", "assistant")
+    assert await provider.prefetch("query") == "recalled"
+    assert prefetch.await_count == 3
+
+    await provider.handle_tool_call("agent_memory_search", {})
+    assert await provider.prefetch("query") == "recalled"
+    assert prefetch.await_count == 4
+
+
+@pytest.mark.parametrize("mode", ["sdk", "http"])
+@pytest.mark.asyncio
+async def test_prefetch_key_separates_recall_parameters(monkeypatch, mode):
+    async def recall(query, **kwargs):
+        return f"background={bool(kwargs.get('background'))};top_k={kwargs.get('top_k')}"
+
+    prefetch = AsyncMock(side_effect=recall)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
+
+    assert await provider.prefetch("query", background=True, top_k=3) == "background=True;top_k=3"
+    assert await provider.prefetch("query", top_k=10) == "background=False;top_k=10"
+    assert await provider.prefetch("query", top_k=10) == "background=False;top_k=10"
+    assert prefetch.await_count == 2
+
+
+@pytest.mark.parametrize("mode", ["sdk", "http"])
+@pytest.mark.asyncio
+async def test_prefetch_in_flight_write_does_not_repopulate_cache(monkeypatch, mode):
+    holder = {}
+    calls = {"count": 0}
+
+    async def recall(query, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            # Simulate a memory write completing while the prefetch is in flight.
+            holder["provider"]._invalidate_prefetch()
+            return "stale"
+        return "fresh"
+
+    prefetch = AsyncMock(side_effect=recall)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
+    holder["provider"] = provider
+
+    assert await provider.prefetch("query") == "stale"
+    assert await provider.prefetch("query") == "fresh"
+    assert prefetch.await_count == 2

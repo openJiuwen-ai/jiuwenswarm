@@ -36,10 +36,22 @@ class _FakeFront:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("websocket_enabled", [False, True])
+@pytest.mark.parametrize(
+    ("edition", "mtls_mode", "websocket_enabled", "should_listen"),
+    [
+        ("personal", "off", False, False),
+        ("personal", "off", True, True),
+        ("personal", "enforce", True, True),
+        ("enterprise", "off", True, True),
+        ("enterprise", "enforce", True, False),
+    ],
+)
 async def test_run_does_not_delete_agent_teams_directory(
     monkeypatch: pytest.MonkeyPatch,
+    edition: str,
+    mtls_mode: str,
     websocket_enabled: bool,
+    should_listen: bool,
 ) -> None:
     removed_paths: list[Path] = []
     fake_front = _FakeFront("127.0.0.1", 18092)
@@ -47,6 +59,9 @@ async def test_run_does_not_delete_agent_teams_directory(
     caller = asyncio.current_task()
     info = Mock(wraps=app_agentserver.logger.info)
     monkeypatch.setattr(app_agentserver.logger, "info", info)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mtls_mode)
+    monkeypatch.setattr(app_agentserver, "_start_team_store_before_traffic", lambda: None)
     monkeypatch.setattr("jiuwenswarm.server.startup_switches.resolve_websocket_enabled",
                         lambda **_kwargs: websocket_enabled)
 
@@ -82,13 +97,13 @@ async def test_run_does_not_delete_agent_teams_directory(
     assert events == ["worker_started", "detached"]
     assert "attach" in fake_front.events
     assert "front_stop" in fake_front.events
-    assert ("front_start" in fake_front.events) is websocket_enabled
-    if websocket_enabled:
+    assert ("front_start" in fake_front.events) is should_listen
+    if should_listen:
         assert fake_front.events.index("attach") < fake_front.events.index("front_start")
     messages = [call.args[0] % call.args[1:] if len(call.args) > 1 else call.args[0]
                 for call in info.call_args_list]
-    assert any("port listening:" in message for message in messages) is websocket_enabled
-    assert any("startup stage=agent_ws_listening" in message for message in messages) is websocket_enabled
+    assert any("port listening:" in message for message in messages) is should_listen
+    assert any("startup stage=agent_ws_listening" in message for message in messages) is should_listen
     assert removed_paths == []
 
 

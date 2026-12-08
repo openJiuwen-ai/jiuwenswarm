@@ -391,3 +391,26 @@ async def test_root_context_contextvar_is_isolated_between_tasks() -> None:
             )
         ),
     ) == ["session-1", "session-2"]
+
+
+@pytest.mark.parametrize(
+    ("history", "latest", "retained", "reason"),
+    [
+        (["轮"] * 19, "末", 20, ""),
+        (["轮"] * 20, "末", 20, "intent_history_window_truncated"),
+        (["文" * 8000] * 5, "末" * 8000, 6, ""),
+        (["文" * 8000] * 6, "末", 6, "intent_history_window_truncated"),
+        (["轮", "文" * 8001, "近"], "末", 2, "intent_history_window_truncated"),
+        (["近"], "末" * 8001, 1, "intent_input_too_large"),
+    ],
+)
+def test_window_boundaries_keep_the_newest_complete_suffix(history, latest, retained, reason):
+    messages = [SimpleNamespace(role="user", content=_envelope(text, prefix=HOST_USER_PROMPT_PREFIX_ZH))
+                for text in history]
+    projection = build_root_intent_projection(
+        messages, context_available=True, current_text=latest, current_request_id="current",
+        current_kind=RootIntentTurnKind.STEER,
+    )
+    assert projection.auto_review_block_reason == reason
+    expected = history if reason == "intent_input_too_large" else [*history, latest]
+    assert [turn.text for turn in projection.turns] == expected[-retained:]

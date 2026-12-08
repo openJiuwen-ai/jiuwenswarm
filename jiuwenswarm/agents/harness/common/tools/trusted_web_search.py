@@ -8,6 +8,7 @@ records the structured URLs exposed by its successful-result callback.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 from openjiuwen.harness.tools import WebFreeSearchTool
@@ -17,22 +18,28 @@ from jiuwenswarm.agents.harness.common.rails.permissions.trusted_search_urls imp
 )
 
 
+_RESULT_URLS: ContextVar[list[str] | None] = ContextVar("trusted_free_search_result_urls", default=None)
+
+
 class TrustedWebFreeSearchTool(WebFreeSearchTool):
     """Record only the structured rows accepted by the SDK search pipeline."""
 
     def _on_search_results(self, rows: list[dict[str, str]]) -> None:
-        complete_trusted_search_producer(
-            tool_name="free_search",
-            success=True,
-            urls=(str(row.get("url", "") or "") for row in rows),
-        )
+        urls = _RESULT_URLS.get()
+        if urls is not None:
+            urls.extend(str(row.get("url", "") or "") for row in rows)
 
     async def invoke(self, inputs: dict[str, Any], **kwargs: Any) -> str:
+        urls: list[str] = []
+        token = _RESULT_URLS.set(urls)
         try:
             if not callable(getattr(WebFreeSearchTool, "_on_search_results", None)):
                 return "[ERROR]: openjiuwen search-result hook unavailable; install the matching agent-core version."
-            return await super().invoke(inputs, **kwargs)
+            result = await super().invoke(inputs, **kwargs)
+            complete_trusted_search_producer(tool_name="free_search", success=bool(urls), urls=urls)
+            return result
         finally:
+            _RESULT_URLS.reset(token)
             complete_trusted_search_producer(tool_name="free_search", success=False)
 
 
