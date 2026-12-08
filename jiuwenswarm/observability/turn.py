@@ -145,14 +145,16 @@ class SessionTurnTracker:
         Args:
             session: Live session to persist into; None is a no-op.
         """
-        if self._current is None:
-            return
-        if not self._persist(session, self._current):
+        if not self.stage(session):
             return
         try:
             await session.commit()
         except Exception as exc:
             logger.debug("[Trajectory] turn state commit failed: %s", exc)
+
+    def stage(self, session: Any | None) -> bool:
+        """Stage the turn for a checkpoint owned by the active request."""
+        return self._current is not None and self._persist(session, self._current)
 
     @staticmethod
     def _load(session: Any | None) -> TurnIdentity | None:

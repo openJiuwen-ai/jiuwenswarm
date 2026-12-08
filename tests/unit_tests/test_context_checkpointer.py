@@ -2,6 +2,7 @@
 import asyncio
 import copy
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,6 +13,53 @@ from jiuwenswarm.runtime.context_checkpointer import bind_context_checkpoint
 from jiuwenswarm.server.runtime.session import context_snapshot as snapshots
 from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 from tests.unit_tests.test_context_snapshots import stored, user, save, native_session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["none", "native", "context", "history", "reference"])
+async def test_tool_checkpoint_proves_only_the_same_recovery_boundary(stored, monkeypatch, changed):
+    await native_session(stored, monkeypatch)
+    stored.write([user("old")])
+    engine = await save(stored, [UserMessage(content="question"), ToolMessage(content="answer", tool_call_id="tool")])
+    proof = await snapshots.save_context_snapshot(
+        context_engine=engine, session=stored.session, capture_proof=True, source="after_react_iteration",
+    )
+    assert isinstance(proof, snapshots.CheckpointProof)
+    if changed == "native":
+        stored.session.update_state({"permission": {"pending": True}})
+    elif changed == "context":
+        engine.get_context(session_id=stored.sid).get_messages()[-1].content = "edited in place"
+    elif changed == "history":
+        stored.write([user("old"), user("new")])
+    elif changed == "reference":
+        (snapshots.snapshot_directory(stored.sid) / proof.reference["file"]).unlink()
+    assert await snapshots.matches_committed_checkpoint(engine, stored.session, proof) == (changed == "none")
+
+
+@pytest.mark.asyncio
+async def test_model_rail_reuses_tool_checkpoint_once(stored, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+
+    _, delegate = await native_session(stored, monkeypatch)
+    stored.write([user("old")])
+    engine = await save(stored, [UserMessage(content="question")])
+    context = engine.get_context(session_id=stored.sid)
+    rail = JiuSwarmStreamEventRail()
+    rail._deep_agent = SimpleNamespace(react_agent=SimpleNamespace(context_engine=engine))
+    rail._main_sessions[stored.sid] = stored.session
+    ctx = SimpleNamespace(
+        context=context, session=stored.session, inputs=SimpleNamespace(tools=[]),
+        extra={rail._SID_KEY: stored.sid},
+    )
+    monkeypatch.setattr(rail, "_emit_llm_call_signal", AsyncMock())
+    commit = AsyncMock(wraps=delegate.post_agent_execute)
+    monkeypatch.setattr(delegate, "post_agent_execute", commit)
+
+    await rail.after_react_iteration(ctx)
+    await rail.before_model_call(ctx)
+    assert commit.await_count == 1
+    await rail.before_model_call(ctx)
+    assert commit.await_count == 2
 
 
 @pytest.mark.asyncio
