@@ -54,3 +54,30 @@ def test_other_turns_keep_the_model_they_asked_for(params, metadata):
     before = dict(params)
     _restore_login_model_name(params, metadata)
     assert params == before
+
+
+@pytest.mark.parametrize(
+    ("model_name", "has_login_auth", "expected"),
+    [
+        ("glm-5#login", False, True),
+        ("kimi", True, True),
+        ("kimi", False, False),
+        ("glm-5", True, False),
+        ("my-glm", True, False),
+        ("glm-5#0", True, False),
+        ("kimi#v2", True, False),
+        ("", True, False),
+        (None, True, False),
+    ],
+)
+def test_selects_login_model(monkeypatch, model_name, has_login_auth, expected):
+    """Login credentials alone do not make a configured model's name a login choice."""
+    from jiuwenswarm.common import config
+
+    entries = [
+        {"model_client_config": {"model_name": "glm-5"}, "alias": "my-glm"},
+        {"model_client_config": {"model_name": "kimi#v2"}},
+    ]
+    monkeypatch.setattr(config, "get_default_models", lambda _config=None: entries)
+
+    assert config.selects_login_model(model_name, has_login_auth=has_login_auth) is expected

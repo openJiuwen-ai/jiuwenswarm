@@ -16,6 +16,7 @@ files:
   - jiuwenswarm/agents/harness/team/team_manager.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
   - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
+  - jiuwenswarm/server/runtime/team_binding_store.py
   - jiuwenswarm/channels/web/frontend/src/features/free-models/loginModelName.ts
   - jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
   - jiuwenswarm/channels/web/frontend/src/components/CronPanel/CronTaskDrawer.tsx
@@ -47,6 +48,12 @@ Gateway 和 `build_login_model_entry` 原本就会剥掉 `#` 后缀，因此 age
 
 - 单 Agent：显式 `#login` 优先于会话里存的自配模型选择；没有登录凭据时返回 `login_required`，不借用同名自配模型。
 - 集群：模型池按名字轮转，选中登录模型时移出同名自配条目。
+- 集群切换：本轮选的是免费模型时（不论是否与自配模型同名），不再恢复保存的旧 `model_selection`，并清掉会话和 Team 绑定里的
+  旧值。单 Agent 的清理在 `session_assembler`，不覆盖 Team；不清的话，刷新页面或 IM 续聊会回到自配模型。
+  不同名的情况是 `a27e3d13e`（集群模型组路由）引入的旧问题，一并修复。
+- 是否选了免费模型由 `selects_login_model` 判断：`#login` 一定是；其他名字要带登录凭据，且不是自配模型的名字或别名。
+  不能只看凭据，Gateway 按名字挂凭据，同名自配模型的请求也会带上。
+- 会话保存的是 `#login`、本轮又没带模型名时，不再被默认模型组接管，没有凭据就返回 `login_required`。
 - 定时任务：只有存在同名自配模型时才保留后缀，否则归一为裸名。
 - IM 续聊：Gateway 回填的是裸名，按会话保存的选择恢复后缀。
 - 前端：自配模型删除后免费条目变回裸名，之前保存的 `#login` 选择继续指向免费条目，不会落到自配模型；展示时去掉后缀。
@@ -60,6 +67,9 @@ agent-core、agent-gateway、openjiuwen-e2a 使用锁定提交的源码，agent-
 
 - 后端：与选模、登录模型、定时任务、集群和请求准备相关的 68 个测试文件，候选 2873 passed、1 failed，基线 2846 passed、1 failed。
   两边是同一个失败（`test_common_regressions.py` 的 Windows 路径分隔符断言）。运行时数据目录隔离，并设 `JIUWENSWARM_DATA_LAYOUT=legacy`。
+- 集群切换补充修复：以本分支 `abbaec61f` 为基线，上述范围加 `test_team_helpers.py`、`test_team_binding_store.py`，
+  修复后 3219 passed、1 failed，修复前 3193 passed、1 failed，仍是同一个失败。新增用例在修复前能复现残留，
+  并覆盖自配模型的裸名、别名和 `名字#序号` 带登录凭据时仍走自配模型。
 - 链路：用锁定版 Gateway 的代码依次执行 `models.list`、定时任务选模、凭据注入和 AgentServer 建模，登录会话与 APIG 配置为替身。
   同名两条都列出；选免费条目时使用免费接入点和裸名；未登录返回 `login_required`。
 - 前端：`tsc` 通过；聊天选择、模型选择器、展示和定时任务的新增用例通过。`test:model-picker` 有 10 个失败，基线相同；
