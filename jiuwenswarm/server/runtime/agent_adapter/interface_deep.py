@@ -4770,6 +4770,7 @@ class JiuWenSwarmDeepAdapter:
         retain_moa_snapshot: bool = False,
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
+        speculative_prewarm: bool = False,
     ) -> "JiuWenSwarmDeepAdapter":
         return await self._get_session_assembler().ensure(
             session_id,
@@ -4785,6 +4786,7 @@ class JiuWenSwarmDeepAdapter:
             moa_can_access=moa_can_access, retain_moa_snapshot=retain_moa_snapshot,
             reuse_without_reload=reuse_without_reload,
             required_app_role_member=required_app_role_member,
+            speculative_prewarm=speculative_prewarm,
         )
 
     def _should_defer_permission_reload(
@@ -15436,11 +15438,13 @@ class JiuWenSwarmDeepAdapter:
         channel_id: str,
         mode: str,
         project_dir: str | None = None,
+        speculative_prewarm: bool = False,
     ) -> None:
         """Create a session child and apply stable runtime state without input."""
         smart_preparation = self._coordinates_smart_permission_lifecycle(get_config(), session_id)
         adapter = await self._get_or_create_session_adapter(
             session_id,
+            speculative_prewarm=speculative_prewarm,
             **({"permission_project_dir": project_dir} if smart_preparation and project_dir is not None else {}),
         )
         await adapter.configure_session_runtime(

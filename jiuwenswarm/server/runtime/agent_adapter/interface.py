@@ -2215,6 +2215,7 @@ class JiuWenSwarm:
         channel_id: str,
         mode: str,
         project_dir: str | None = None,
+        speculative_prewarm: bool = False,
     ) -> None:
         """Initialize and start the session-owned DeepAgent without sending input."""
         adapter = self._ensure_adapter(mode="code" if mode.startswith("code") else "agent")
@@ -2226,6 +2227,7 @@ class JiuWenSwarm:
             channel_id=channel_id,
             mode=mode,
             project_dir=project_dir,
+            **({"speculative_prewarm": True} if speculative_prewarm else {}),
         )
 
     def build_inputs(self, request: AgentRequest) -> Tuple[dict[str, Any], str, UserTurn]:
