@@ -121,17 +121,66 @@ def _https_core_project(root, base_url=CORE_WHEEL_HOST, *, wheel_version=CORE_WH
     return pinned
 
 
+def _build_wheel_requirements(root):
+    subprocess.run(
+        [sys.executable, "-c", "import setuptools.build_meta as b; b.build_wheel('dist')"],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    with ZipFile(next((root / "dist").glob("*.whl"))) as wheel:
+        metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/METADATA"))
+        requirements = Parser().parsestr(wheel.read(metadata).decode()).get_all("Requires-Dist")
+    return [Requirement(raw) for raw in requirements]
+
+
 @pytest.mark.parametrize("wheel_version", [CORE_WHEEL_VERSION, "10.20.30"])
 def test_https_core_hash_reaches_wheel_metadata(tmp_path, wheel_version):
     pinned = _https_core_project(tmp_path, wheel_version=wheel_version)
-    subprocess.run(
-        [sys.executable, "-c", "import setuptools.build_meta as b; b.build_wheel('dist')"],
-        cwd=tmp_path, check=True, capture_output=True, text=True,
+    assert any(requirement.url == pinned for requirement in _build_wheel_requirements(tmp_path))
+
+
+GATEWAY_WHEEL = "https://gateway.example.org/releases/openjiuwen_agent_gateway-2.3.4-py3-none-any.whl"
+GATEWAY_DIGEST = "3" * 64
+
+
+def _https_core_and_gateway_project(root):
+    core = _https_core_project(root)
+    gateway = f"{GATEWAY_WHEEL}#sha256={GATEWAY_DIGEST}"
+    manifest = root / "pyproject.toml"
+    manifest.write_text(
+        manifest.read_text().replace(
+            f'"openjiuwen @ {core}"', f'"openjiuwen @ {core}", "openjiuwen-agent-gateway @ {gateway}"'
+        )
     )
-    with ZipFile(next((tmp_path / "dist").glob("*.whl"))) as wheel:
-        metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/METADATA"))
-        requirements = Parser().parsestr(wheel.read(metadata).decode()).get_all("Requires-Dist")
-    assert any(Requirement(raw).url == pinned for raw in requirements)
+    with (root / "uv.lock").open("a", encoding="utf-8") as lock:
+        lock.write(
+            '\n[[package]]\nname = "openjiuwen-agent-gateway"\nversion = "2.3.4"\n'
+            f'source = {{ url = "{GATEWAY_WHEEL}" }}\n'
+            f'wheels = [{{ url = "{GATEWAY_WHEEL}", hash = "sha256:{GATEWAY_DIGEST}" }}]\n'
+        )
+    return core, gateway
+
+
+def test_https_core_and_gateway_hashes_reach_wheel_metadata(tmp_path):
+    core, gateway = _https_core_and_gateway_project(tmp_path)
+    requirements = {item.name: item.url for item in _build_wheel_requirements(tmp_path)}
+    assert requirements["openjiuwen"] == core
+    assert requirements["openjiuwen-agent-gateway"] == gateway
+
+
+@pytest.mark.parametrize(("file", "before", "after", "message"), [
+    ("pyproject.toml", "openjiuwen_agent_gateway-2.3.4", "openjiuwen-2.3.4", "versioned HTTPS wheel"),
+    ("pyproject.toml", "#sha256=" + GATEWAY_DIGEST, "", "SHA-256 pin"),
+    ("uv.lock", GATEWAY_DIGEST, "4" * 64, "wheel URL and SHA-256"),
+    ("uv.lock", 'name = "openjiuwen-agent-gateway"', 'name = "other"', "present in uv.lock"),
+])
+def test_https_gateway_rejects_inconsistent_wheels(tmp_path, file, before, after, message):
+    _https_core_and_gateway_project(tmp_path)
+    path = tmp_path / file
+    contents = path.read_text()
+    assert before in contents
+    path.write_text(contents.replace(before, after))
+    with pytest.raises(ValueError, match=f"{message}.*openjiuwen-agent-gateway"):
+        validate_release_dependencies(tmp_path)
 
 
 @pytest.mark.parametrize("matching", [True, False])
@@ -144,7 +193,7 @@ def test_https_core_requires_consistent_uv_override(tmp_path, matching):
     if matching:
         validate_release_dependencies(tmp_path)
     else:
-        with pytest.raises(ValueError, match="declare the pinned HTTPS Core wheel"):
+        with pytest.raises(ValueError, match="declare the pinned HTTPS wheel"):
             validate_release_dependencies(tmp_path)
 
 
@@ -169,29 +218,29 @@ def test_https_core_accepts_equivalent_versions(tmp_path, wheel_version, lock_ve
 
 def test_https_core_rejects_invalid_wheel_version(tmp_path):
     _https_core_project(tmp_path, wheel_version="invalid", lock_version=CORE_WHEEL_VERSION)
-    with pytest.raises(ValueError, match="valid HTTPS Core wheel and lock version"):
+    with pytest.raises(ValueError, match="valid HTTPS wheel and lock version"):
         validate_release_dependencies(tmp_path)
 
 
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
     ("pyproject.toml", "https://", "http://", "official repository"),
-    ("pyproject.toml", "https://", "https://user@", "versioned HTTPS Core wheel"),
-    ("pyproject.toml", f"openjiuwen-{CORE_WHEEL_VERSION}-", "wrong-package-", "versioned HTTPS Core wheel"),
-    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "", "versioned HTTPS Core wheel"),
-    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "#sha256=1234", "versioned HTTPS Core wheel"),
+    ("pyproject.toml", "https://", "https://user@", "versioned HTTPS wheel"),
+    ("pyproject.toml", f"openjiuwen-{CORE_WHEEL_VERSION}-", "wrong-package-", "versioned HTTPS wheel"),
+    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "", "versioned HTTPS wheel"),
+    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "#sha256=1234", "versioned HTTPS wheel"),
     ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),
     (
         "pyproject.toml",
         CORE_WHEEL_DIGEST,
         CORE_WHEEL_DIGEST + " ; python_version < '3.14'",
-        "declare the pinned HTTPS Core wheel",
+        "declare the pinned HTTPS wheel",
     ),
     ("uv.lock", CORE_WHEEL_DIGEST, "2" * 64, "wheel URL and SHA-256"),
-    ("uv.lock", f'version = "{CORE_WHEEL_VERSION}"', 'version = "9.8.7"', "HTTPS Core wheel version"),
-    ("uv.lock", f'version = "{CORE_WHEEL_VERSION}"', "", "valid HTTPS Core wheel and lock version"),
+    ("uv.lock", f'version = "{CORE_WHEEL_VERSION}"', 'version = "9.8.7"', "HTTPS wheel version"),
+    ("uv.lock", f'version = "{CORE_WHEEL_VERSION}"', "", "valid HTTPS wheel and lock version"),
     ("uv.lock", 'source = { url = "https://packages.example.com', 'source = { url = "https://other', "source URL"),
     ("uv.lock", 'wheels = [{ url = "https://packages.example.com', 'wheels = [{ url = "https://other', "wheel URL and SHA-256"),
-    ("uv.lock", 'wheels = [', 'wheels = ["bad"]\nignored = [', "exactly one HTTPS Core wheel record"),
+    ("uv.lock", 'wheels = [', 'wheels = ["bad"]\nignored = [', "exactly one HTTPS wheel record"),
     ("uv.lock", 'name = "openjiuwen"', 'name = "another"', "must be present in uv.lock"),
 ])
 def test_https_core_rejects_invalid_pins(tmp_path, file, before, after, message):
