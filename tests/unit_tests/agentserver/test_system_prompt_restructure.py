@@ -1,11 +1,14 @@
 import asyncio
 import builtins
+import re
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
+import yaml
 
-from openjiuwen.core.foundation.llm import Model, ToolMessage
+from openjiuwen.core.foundation.llm import AssistantMessage, Model, ToolMessage
 from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.common.exception.codes import StatusCode
 from openjiuwen.core.single_agent import AgentCard
@@ -34,7 +37,9 @@ from jiuwenswarm.agents.harness.common.a4p.runtime import unbind_session_a4p_con
 from jiuwenswarm.agents.harness.common.rails.browser_task_prompt_rail import (
     BrowserTaskPromptRail,
 )
+from jiuwenswarm.common import paths as swarm_paths
 from jiuwenswarm.common import utils as _utils_mod
+from jiuwenswarm.server.runtime.agent_adapter import interface_code
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep as interface_module
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 from jiuwenswarm.agents.harness.common.prompt.prompt_builder import (
@@ -79,17 +84,6 @@ class _FakeAgent:
     def __init__(self, builder: SystemPromptBuilder) -> None:
         self.system_prompt_builder = builder
         self.prompt_attachment_manager = PromptAttachmentManager()
-
-async def _prompt_and_runtime_state(agent, builder, session_id: str = "sess1") -> str:
-    """The system prompt plus the runtime.setting attachment the model sees after it.
-
-    Per-conversation paths live in the attachment so the system prompt stays the
-    same for every conversation (a shared provider prefix cache).
-    """
-    items = await agent.prompt_attachment_manager.collect_for_session(session_id)
-    return builder.build() + "\n" + agent.prompt_attachment_manager.render(items)
-
-
 
 class _FakeLiveModeAgent(_FakeAgent):
     def __init__(self, builder: SystemPromptBuilder, mode: str) -> None:
@@ -193,11 +187,73 @@ def _tool_call_ctx(
     return ctx
 
 
+@pytest.mark.asyncio
+async def test_main_agent_memory_filter_uses_own_policy_section(monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails import memory_forbidden_rail
+
+    monkeypatch.setattr(memory_forbidden_rail, "get_forbidden_memory_prompt", lambda language: "")
+    monkeypatch.setattr(memory_forbidden_rail, "get_disabled_memory_filter_prompt", lambda language: "Filtering off")
+    builder = SystemPromptBuilder(language="en")
+    agent = _FakeAgent(builder)
+    agent.load_state = lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    rail = memory_forbidden_rail.MemoryForbiddenRail()
+    rail.init(agent)
+    await rail.before_model_call(AgentCallbackContext(agent=agent, session=_FakeSession(), inputs=ModelCallInputs()))
+    assert builder.has_section("sensitive_memory_policy")
+    assert not builder.has_section("memory_forbidden")
+    assert "Filtering off" in builder.build()
+
+
+@pytest.mark.asyncio
+async def test_main_agent_delegation_uses_one_section_with_visible_tools():
+    builder = SystemPromptBuilder(language="en")
+    agent = _FakeAgent(builder)
+    agent.load_state = lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    agent.deep_config = SimpleNamespace(subagents=[])
+    rail = BrowserTaskPromptRail(enable_subagent_runtime=True)
+    rail._deep_agent = agent
+    rail.system_prompt_builder = builder
+    rail.tools = [SimpleNamespace(card=SimpleNamespace(name="subagent_spawn"))]
+    ctx = AgentCallbackContext(
+        agent=agent, session=_FakeSession(),
+        inputs=ModelCallInputs(tools=[SimpleNamespace(name="subagent_spawn")]),
+    )
+
+    await rail.before_model_call(ctx)
+    assert builder.has_section("subagent_delegation")
+    assert not builder.has_section("task_tool")
+    assert not builder.has_section("subagent_tools")
+
+    ctx.inputs.tools = []
+    await rail.before_model_call(ctx)
+    assert not builder.has_section("subagent_delegation")
+
+
+@pytest.mark.asyncio
+async def test_main_agent_safety_uses_compact_name():
+    from openjiuwen.harness.rails import SecurityRail
+
+    builder = SystemPromptBuilder(language="en")
+    agent = _FakeAgent(builder)
+    agent.load_state = lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    rail = SecurityRail()
+    rail.init(agent)
+    ctx = AgentCallbackContext(
+        agent=agent, session=SimpleNamespace(get_state=lambda key: None), inputs=ModelCallInputs(),
+    )
+
+    await rail.before_model_call(ctx)
+
+    assert builder.has_section("privacy_and_authorization")
+    assert not builder.has_section("safety")
+    assert "authorization" in builder.build()
+
+
 def test_build_agent_identity_prompt_contains_stable_identity_and_task_strategy():
     prompt = build_agent_identity_prompt(language="zh")
 
     assert "# 身份" in prompt
-    assert "# 任务执行策略" in prompt
+    assert "# 任务执行\n" in prompt
     assert "# JiuwenSwarm 内部数据" not in prompt
     assert "## 输出文件放置规范" not in prompt
     assert "## 文件发送" not in prompt
@@ -222,14 +278,55 @@ async def test_response_prompt_rail_splits_input_and_output_rules():
     await rail.before_model_call(ctx)
 
     prompt = builder.build()
-    assert "# 输入说明" in prompt
-    assert "# 输出规则" in prompt
-    assert "## 输出语言" in prompt
-    assert "## 模型名称回答" in prompt
+    assert "# 输入\n" in prompt
+    assert "# 输出\n" in prompt
+    assert "runtime.setting" in prompt
     assert "# 消息说明" not in prompt
-    assert builder.has_section("input")
-    assert builder.has_section("output")
+    assert builder.has_section("message_sources_and_authority")
+    assert builder.has_section("response_delivery")
+    assert not builder.has_section("input")
+    assert not builder.has_section("output")
     assert not builder.has_section("response")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language, heading", [("cn", "# 输入"), ("en", "# Input")])
+async def test_response_prompt_uses_one_body_across_modes(language, heading):
+    builder = SystemPromptBuilder(language=language)
+    agent = _FakeAgent(builder)
+    state = SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    agent.load_state = lambda session: state
+    rail = ResponsePromptRail()
+    rail.init(agent)
+    ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
+
+    await rail.before_model_call(ctx)
+
+    assert builder.get_section("message_sources_and_authority").render(language).startswith(heading + "\n")
+    output = builder.get_section("response_delivery").render(language)
+    delivery_rule = (
+        "历史中出现旧回复，也可能尚未交付给用户。"
+        if language == "cn" else "A prior reply in the conversation may still be undelivered."
+    )
+    assert delivery_rule in output
+    assert not builder.has_section("input")
+    assert not builder.has_section("output")
+    assert "```json" not in builder.build()
+
+    markdown_hint = "Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal."
+    assert markdown_hint not in builder.build()
+    builder.add_section(PromptSection(name="agent_role", content={language: "Code role"}))
+    agent.find_rail_by_name = lambda name: object() if name == "CodeAgentModeRail" else None
+    await rail.before_model_call(ctx)
+    assert builder.get_section("response_delivery").render(language).count(markdown_hint) == 1
+
+    state.plan_mode.mode = "plan"
+    await rail.before_model_call(ctx)
+
+    assert builder.has_section("message_sources_and_authority")
+    assert builder.has_section("response_delivery")
+    assert not builder.has_section("input")
+    assert not builder.has_section("output")
 
 
 @pytest.mark.asyncio
@@ -253,7 +350,7 @@ async def test_response_prompt_rail_omits_send_file_for_xiaoyi(monkeypatch):
 
     prompt = builder.build()
     assert "send_file_to_user" not in prompt
-    assert "当前渠道不支持文件投递" in prompt
+    assert "当前无法回传附件" in prompt
     assert "生成并投递文件" not in prompt
 
 
@@ -281,7 +378,7 @@ async def test_response_prompt_rail_fails_closed_without_config(monkeypatch):
 
     prompt = builder.build()
     assert "send_file_to_user" not in prompt
-    assert "当前渠道不支持文件投递" in prompt
+    assert "当前无法回传附件" in prompt
 
 
 @pytest.mark.asyncio
@@ -407,6 +504,32 @@ async def test_symphony_orchestration_rail_injects_when_tool_visible(
     assert "install_skill" not in prompt
     assert "returned\n`content` directly" not in prompt
     assert "Symphony" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_main_agent_symphony_guidance_is_scoped_to_skillpack_attachment():
+    builder = SystemPromptBuilder(language="cn")
+    agent = _FakeAgent(builder)
+    agent.load_state = lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    rail = SymphonyOrchestrationRail(
+        config_base={"symphony": {"orchestration": {"enabled": True}}}, compact=True,
+    )
+    rail.init(agent)
+    ctx = AgentCallbackContext(
+        agent=agent, session=_FakeSession(), extra={},
+        inputs=ModelCallInputs(tools=[SimpleNamespace(name="symphony_compose_graph")]),
+    )
+
+    await rail.before_model_call(ctx)
+
+    (item,) = await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
+    assert item.section == "skills.skillpack_status"
+    assert "symphony_compose_graph" in item.content
+    assert not builder.has_section("symphony_orchestration")
+
+    ctx.inputs.tools = []
+    await rail.before_model_call(ctx)
+    assert not await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
 
 
 def test_symphony_orchestration_guidance_has_precise_compose_boundaries():
@@ -1093,7 +1216,7 @@ async def test_runtime_environment_section_participates_in_priority_order():
     ]
     positions = [prompt.index(marker) for marker in ordered_markers]
     assert positions == sorted(positions)
-    assert builder.has_section("env")
+    assert builder.has_section("shell_and_encoding")
     assert not builder.has_section("time")
     assert not builder.has_section("runtime.model_answer_policy")
     assert not builder.has_section("language_output")
@@ -1101,43 +1224,16 @@ async def test_runtime_environment_section_participates_in_priority_order():
     assert "# 运行时状态" not in prompt
 
 
-@pytest.mark.parametrize(("language", "heading", "required"), [
-    (
-        "cn",
-        "# 系统插件包查询",
-        (
-            "`jiuwenswarm extension query --json`",
-            "`JIUWENSWARM_EXECUTABLE` 指向的后端程序",
-            "不得把 `extension` 单独作为系统命令执行",
-        ),
-    ),
-    (
-        "en",
-        "# System Extension Package Query",
-        (
-            "`jiuwenswarm extension query --json`",
-            "backend program identified by `JIUWENSWARM_EXECUTABLE`",
-            "Do not invoke `extension` as a standalone system command",
-        ),
-    ),
-])
-def test_runtime_prompt_adds_bilingual_extension_package_query_guidance(
-    language,
-    heading,
-    required,
-):
+@pytest.mark.parametrize("language", ["cn", "en"])
+def test_runtime_prompt_leaves_extension_package_query_to_the_builtin_skill(language):
     builder = SystemPromptBuilder(language=language)
     agent = _FakeAgent(builder)
     runtime_rail = RuntimePromptRail(language=language, channel="web")
 
     runtime_rail.init(agent)
 
-    prompt = builder.build()
-    assert heading in prompt
-    assert all(item in prompt for item in required)
-
-    runtime_rail.uninit(agent)
     assert not builder.has_section("extension_package_management")
+    assert "jiuwenswarm extension query --json" not in builder.build()
 
 
 @pytest.mark.asyncio
@@ -1165,20 +1261,20 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     assert "# Language" not in prompt
     assert "# Model Name Answer Policy" not in prompt
     assert "# Browser Tool Policy" not in prompt
-    assert "## Browser Capability Routing Rules" not in prompt
+    assert "## Browser Agent Routing Rules" not in prompt
     assert "browser_preflight_submit" not in prompt
     assert "hotel_option_select" not in prompt
     assert "gmail_email_select" not in prompt
     assert "social_post_draft_select" not in prompt
     assert "Mandatory Web A2UI account-action gate" not in prompt
     assert 'subagent_type` set to `"browser_agent"`' not in prompt
-    assert "Platform:" in prompt
-    assert "Shell capabilities:" in prompt
-    assert "Include the current year/date in time-sensitive searches." in prompt
-    assert "Current channel: web" not in prompt
+    assert "## Platform and Shell" not in prompt
+    assert "## Time-sensitive Queries" not in prompt
+    assert "## Current Channel" not in prompt
 
     items = await agent.prompt_attachment_manager.collect_for_session("sess1")
     assert [item.id for item in items] == [
+        "session.sess1.runtime.paths",
         "session.sess1.runtime.current_media",
         "session.sess1.runtime.setting",
     ]
@@ -1188,7 +1284,7 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     assert "Current channel: web" in rendered
     assert "Always respond in English" not in prompt
     assert "# Browser Tool Policy" not in prompt
-    assert "## Browser Capability Routing Rules" not in prompt
+    assert "## Browser Agent Routing Rules" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -1606,7 +1702,7 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
 
     task_section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert task_section is not None
-    assert "## Browser Capability Routing Rules" in task_section.content["en"]
+    assert "## Browser Agent Routing Rules" in task_section.content["en"]
     assert 'task_tool(subagent_type="browser_agent")' in task_section.content["en"]
     assert "Do not preflight browser intent with search/fetch" in task_section.content["en"]
     assert "genuinely unanswered work" in task_section.content["en"]
@@ -1625,7 +1721,7 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
     assert "within the original deadline and at most once using the same resume_task_id" in task_section.content["en"]
     assert "never replay acknowledged actions" in task_section.content["en"]
     assert not rail.system_prompt_builder.has_section("browser_tool_policy")
-    assert "浏览器能力路由规则" in build_browser_task_prompt("cn")
+    assert "浏览器子智能体路由规则" in build_browser_task_prompt("cn")
     assert "不因 partial 标签或字段未结构化而重跑浏览器或交叉验证" in build_browser_task_prompt("cn")
     assert "派发描述保留原始目标、预算、时间和对象约束" in build_browser_task_prompt("cn")
     assert "用户明确限定站点、自然结果或要求进入详情时仍须遵守" in build_browser_task_prompt("cn")
@@ -1645,7 +1741,7 @@ async def test_browser_policy_is_injected_only_when_browser_agent_is_loaded():
     await rail.before_model_call(ctx)
     unloaded_task_section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert unloaded_task_section is not None
-    assert "## Browser Capability Routing Rules" not in unloaded_task_section.content["en"]
+    assert "## Browser Agent Routing Rules" not in unloaded_task_section.content["en"]
 
 
 @pytest.mark.asyncio
@@ -1688,12 +1784,12 @@ async def test_browser_uses_sync_task_tool_while_other_subagents_use_runtime(lan
     assert tools_by_name["subagent_spawn"]._allowed_subagent_types == frozenset(
         {"research_agent"}
     )
-    task_section = builder.get_section("subagent_delegation")
-    assert task_section is not None
+    section = builder.get_section("subagent_delegation")
+    assert section is not None
     assert not builder.has_section("task_tool")
     assert not builder.has_section("subagent_tools")
     browser_prompt = build_browser_task_prompt(language)
-    assert task_section.content[language].count(browser_prompt) == 1
+    assert section.content[language].count(browser_prompt) == 1
 
 
 def test_task_planning_tools_remain_enabled_without_todo_prompt_section():
@@ -1781,7 +1877,72 @@ async def test_runtime_attachment_tracks_live_code_agent_mode(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_runtime_git_status_is_stable_system_context_for_one_invoke(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["agent.work.normal", "agent.code.normal"])
+async def test_main_agent_runtime_separates_rules_from_facts(tmp_path, monkeypatch, mode):
+    from openjiuwen.core.sys_operation.cwd import get_cwd, set_cwd
+
+    runtime_state = tmp_path / "runtime.yaml"
+    runtime_state.write_text("git_branch: feature/example\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail.get_runtime_state_path",
+        lambda _sid=None: runtime_state,
+    )
+    builder = SystemPromptBuilder(language="en")
+    agent = _FakeAgent(builder)
+    state = SimpleNamespace(plan_mode=SimpleNamespace(mode="normal"))
+    agent.load_state = lambda session: state
+    rail = RuntimePromptRail(language="en", channel="web")
+    rail.set_mode(mode)
+    rail.set_runtime_paths(cwd=str(tmp_path), project_dir=str(tmp_path), workspace_dir=None)
+    rail.set_execution_paths(cwd=str(tmp_path), project_root=str(tmp_path), workspace=str(tmp_path))
+    rail.init(agent)
+    ctx = AgentCallbackContext(agent=agent, inputs=None, session=_FakeSession(), extra={})
+
+    await rail.before_invoke(ctx)
+    await rail.before_model_call(ctx)
+
+    sections = {
+        item.section: item.content
+        for item in await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
+    }
+    assert builder.has_section("shell_and_encoding")
+    assert builder.has_section("file_access_and_placement")
+    assert not builder.has_section("env")
+    assert not builder.has_section("directory_boundaries")
+    assert not builder.has_section("git_status")
+    assert f"cwd / project_root: `{tmp_path.resolve()}`" in sections["runtime.paths"]
+    assert "plugins/agent_templates/local" in sections["runtime.paths"]
+    assert str(tmp_path) not in sections["runtime.setting"]
+    assert str(tmp_path) not in builder.build()
+    assert ("git_status" in sections) is (mode == "agent.code.normal")
+    assert builder.has_section("context_compression_and_reload") is (mode == "agent.code.normal")
+    assert builder.build().count("When the conversation grows long") == int(mode == "agent.code.normal")
+    assert "# Context management" not in builder.build()
+    assert "Platform:" in sections["runtime.setting"]
+
+    new_cwd = tmp_path / "worktree"
+    new_cwd.mkdir()
+    previous_cwd = get_cwd()
+    try:
+        set_cwd(str(new_cwd))
+        await rail.before_model_call(ctx)
+    finally:
+        set_cwd(previous_cwd)
+    sections = {
+        item.section: item.content
+        for item in await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
+    }
+    assert f"cwd: `{new_cwd.resolve()}`" in sections["runtime.paths"]
+    assert f"project_root: `{tmp_path}`" in sections["runtime.paths"]
+
+
+async def _runtime_attachment_content(agent, section):
+    items = await agent.prompt_attachment_manager.collect_for_session("sess1")
+    return next((item.content for item in items if item.section == section), "")
+
+
+@pytest.mark.asyncio
+async def test_runtime_git_status_is_stable_attachment_for_one_invoke(tmp_path, monkeypatch):
     # runtime_state 已收敛到工作空间根（paths.get_runtime_state_path），
     # rail 经模块内导入的 get_runtime_state_path 取值，patch 点随之更新
     runtime_state = tmp_path / "runtime_state" / "default.yaml"
@@ -1807,31 +1968,23 @@ async def test_runtime_git_status_is_stable_system_context_for_one_invoke(tmp_pa
         extra={},
     )
 
+    runtime_rail.set_mode("agent.code.normal")
     await runtime_rail.before_invoke(ctx)
-    prompt = builder.build()
-    assert "This is the git status at the start of the conversation." in prompt
-    assert "Current branch: feature/test" in prompt
-    assert "Status:\nM file.py" in prompt
-    assert "Recent commits:\nabc init" in prompt
-    session_items = await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
-    assert [item.id for item in session_items if item.id.endswith(".git_status")] == []
+    snapshot = await _runtime_attachment_content(agent, "git_status")
+    assert "Git snapshot at the start of the conversation." in snapshot
+    assert "Current branch: feature/test" in snapshot
+    assert "Status:\nM file.py" in snapshot
+    assert "Recent commits:\nabc init" in snapshot
+    assert "feature/test" not in builder.build()
 
-    runtime_state.write_text(
-        "git_branch: feature/changed\n"
-        "git_status: M changed.py\n"
-        "git_recent_commits: def changed\n",
-        encoding="utf-8",
-    )
+    runtime_state.write_text("git_branch: feature/changed\n", encoding="utf-8")
     await runtime_rail.before_model_call(ctx)
-    prompt = builder.build()
-    assert "Current branch: feature/test" in prompt
-    assert "feature/changed" not in prompt
-    session_items = await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
-    assert [item.id for item in session_items if item.id.endswith(".git_status")] == []
+    assert await _runtime_attachment_content(agent, "git_status") == snapshot
+    assert "feature/changed" not in builder.build()
 
     runtime_state.write_text("git_branch: ''\n", encoding="utf-8")
     await runtime_rail.before_invoke(ctx)
-    assert "This is the git status at the start of the conversation." not in builder.build()
+    assert not await _runtime_attachment_content(agent, "git_status")
 
 
 @pytest.mark.asyncio
@@ -1869,31 +2022,42 @@ async def test_runtime_prompt_distinguishes_cwd_from_project_dir(tmp_path, monke
     )
     await runtime_rail.before_model_call(ctx)
 
-    prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "# Directory and File-Operation Boundaries" in prompt
-    assert "# Runtime Directory Context" not in prompt
-    assert "# Working Directory Runtime Values" not in prompt
-    assert "Project is the context boundary, cwd is the relative-path base and default bash workdir" in prompt
-    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
-    assert f"- Current project directory: `{project_dir}`" in prompt
-    assert (
-        "do not substitute one for the other."
-        in prompt
-    )
-    assert (
-        f"- Current working directory: `{current_dir}`" in prompt
-    )
-    assert "cwd is the relative-path base and default bash workdir" in prompt
-    assert "Internal data:" in prompt
-    assert "IDENTITY.md, memory/, todo/ and runtime state are internal." in prompt
-    assert str(project_dir) in prompt
-    assert str(current_dir) in prompt
-    assert str(stale_dir) not in prompt
-    assert str(extra_dir) not in prompt
-    assert "System directory" not in prompt
+    prompt = builder.build()
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert "Resolve relative paths from the cwd in runtime.paths" in prompt
+    assert str(project_dir) not in prompt
+    assert str(current_dir) not in prompt
+    assert f"project_root: `{project_dir}`" in paths
+    assert f"cwd: `{current_dir}`" in paths
+    assert str(stale_dir) not in paths
+    assert str(extra_dir) not in paths
 
-    items = await agent.prompt_attachment_manager.list_by_filter(session_id="sess1")
-    assert [item.id for item in items if item.id.endswith(".trusted_dirs_policy")] == []
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        apply_permission_trusted_dirs,
+        build_permission_rail,
+    )
+
+    permission_rail = build_permission_rail({"permissions": {"enabled": True}})
+    assert permission_rail is not None
+    agent.find_rails_by_type = lambda rail_types: [permission_rail] if isinstance(permission_rail, rail_types) else []
+    apply_permission_trusted_dirs(permission_rail, trusted_dirs=[str(extra_dir)], project_dir=str(project_dir))
+    runtime_rail.set_trusted_dirs([str(project_dir), str(extra_dir), str(extra_dir), str(stale_dir)])
+    await runtime_rail.before_model_call(ctx)
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert paths.count(str(project_dir) + "`") == 1
+    assert paths.count(str(extra_dir)) == 1
+    assert str(stale_dir) not in paths
+    assert str(extra_dir) not in builder.build()
+
+    apply_permission_trusted_dirs(permission_rail, project_dir=str(project_dir))
+    await runtime_rail.before_model_call(ctx)
+    assert str(extra_dir) not in await _runtime_attachment_content(agent, "runtime.paths")
+
+    agent.find_rails_by_type = lambda _rail_types: [SimpleNamespace()]
+    await runtime_rail.before_model_call(ctx)
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert f"cwd: `{current_dir}`" in paths
+    assert str(extra_dir) not in paths
 
 
 @pytest.mark.asyncio
@@ -1930,31 +2094,25 @@ async def test_runtime_prompt_distinguishes_cwd_from_project_dir_in_chinese(
 
     await runtime_rail.before_model_call(ctx)
 
-    prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "项目目录是当前项目的根目录与项目上下文边界" in prompt
-    assert "当前项目目录见运行时状态中的「当前目录」" in prompt
-    assert f"- 当前项目目录：`{project_dir}`" in prompt
-    assert (
-        "当前工作目录（cwd、相对路径基准及 Bash 默认目录）见运行时状态中的「当前目录」" in prompt
-    )
-    assert (
-        f"- 当前工作目录：`{current_dir}`" in prompt
-    )
-    assert (
-        "用户任务中的相对路径必须相对于当前工作目录路径去解析" in prompt
-    )
+    prompt = builder.build()
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert "按 runtime.paths 的 cwd 解析相对路径" in prompt
+    assert str(project_dir) not in prompt
+    assert str(current_dir) not in prompt
+    assert f"project_root: `{project_dir}`" in paths
+    assert f"cwd: `{current_dir}`" in paths
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("language", "core_heading", "extensions_heading", "rules_heading"),
     [
-        ("cn", "### 核心内部数据", "### 已安装扩展资产", "### 目录使用规则"),
+        ("cn", "Agent 内部数据", "安装资产", "# 目录边界"),
         (
             "en",
-            "Internal data:",
-            "Installed absolute roots:",
-            "Do not put ordinary task artifacts in internal/config roots.",
+            "Agent internal data",
+            "Installed assets",
+            "# Directory Boundaries",
         ),
     ],
 )
@@ -1999,31 +2157,19 @@ async def test_runtime_prompt_lists_installed_extensions_from_global_workspace(
     await runtime_rail.before_model_call(ctx)
 
     prompt = builder.build()
-    assert core_heading in prompt
-    assert extensions_heading in prompt
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert str(member_workspace) not in prompt
+    assert str(installed_workspace) not in prompt
+    assert core_heading in paths
+    assert extensions_heading in paths
     assert rules_heading in prompt
-    assert str(member_workspace) in prompt
-    assert str(installed_workspace / "skills" / "{skill_name}") in prompt
-    assert (
-        str(installed_workspace / "plugins" / "agent_templates" / "local")
-        in prompt
-    )
-    assert (
-        str(
-            tmp_path
-            / "jiuwenswarm-data"
-            / ".agent_teams"
-            / "agent_groups"
-            / "local"
-        )
-        in prompt
-    )
-    assert (
-        str(installed_workspace / "plugins" / "plugin_packages" / "local")
-        in prompt
-    )
-    assert str(installed_workspace / "mcp" / "mcp_hub") in prompt
-    assert str(member_workspace / "plugins" / "agent_templates" / "local") not in prompt
+    assert str(member_workspace) in paths
+    assert str(installed_workspace) in paths
+    assert "skills/{skill_name}" in paths
+    assert "plugins/agent_templates/local" in paths
+    assert "plugins/plugin_packages/local" in paths
+    assert "mcp/mcp_hub" in paths
+    assert str(tmp_path / "jiuwenswarm-data" / ".agent_teams" / "agent_groups" / "local") in paths
 
 
 @pytest.mark.asyncio
@@ -2058,12 +2204,10 @@ async def test_runtime_prompt_preserves_single_directory_prompt_when_paths_match
 
     await runtime_rail.before_model_call(ctx)
 
-    prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
-    assert "Project is the context boundary" not in prompt
-    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
-    assert f"- Current project directory: `{project_dir}`" in prompt
-    assert "Resolve relative paths and default bash workdir to this workspace." in prompt
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert str(project_dir) not in builder.build()
+    assert f"cwd / project_root: `{project_dir}`" in paths
+    assert paths.count(str(project_dir)) == 1
 
 
 @pytest.mark.asyncio
@@ -2096,12 +2240,10 @@ async def test_runtime_prompt_describes_external_cwd_without_project(tmp_path, m
 
     await runtime_rail.before_model_call(ctx)
 
-    prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "Project/workspace and cwd paths: see runtime.setting." in prompt
-    assert "Resolve relative paths and default bash workdir to this workspace." in prompt
-    assert f"- Project directory: `{task_dir}`" in prompt
-    assert "Other accessible directories" not in prompt
-    assert "fallen back to the Agent internal data directory" not in prompt
+    assert "Save outputs in the current working directory" in builder.build()
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert f"cwd: `{task_dir}`" in paths
+    assert "project_root" not in paths
 
 
 @pytest.mark.asyncio
@@ -2132,11 +2274,10 @@ async def test_runtime_prompt_describes_agent_data_cwd_fallback(tmp_path, monkey
 
     await runtime_rail.before_model_call(ctx)
 
-    prompt = await _prompt_and_runtime_state(agent, builder)
-    assert "# 目录与文件操作边界" in prompt
-    assert "项目目录是当前运行时工作空间，具体路径见运行时状态中的「当前目录」" in prompt
-    assert f"- 项目目录：`{agent_data_dir}`" in prompt
-    assert "其他可访问目录" not in prompt
+    assert "先取得任务目录或向用户确认保存位置" in builder.build()
+    paths = await _runtime_attachment_content(agent, "runtime.paths")
+    assert f"cwd (仅内部目录): `{agent_data_dir}`" in paths
+    assert "project_root" not in paths
 
 
 @pytest.mark.asyncio
@@ -2167,18 +2308,13 @@ async def test_process_cli_directory_prompt_refreshes_across_requests(
     for previous, project in ((None, first), (first, second)):
         rail.set_runtime_paths(cwd=str(current), project_dir=str(project), workspace_dir=str(internal))
         await rail.before_model_call(ctx)
-        prompt = await _prompt_and_runtime_state(agent, builder)
-        assert str(project) in prompt
-        assert str(current) in prompt
-        assert str(internal) in prompt
+        prompt = builder.build()
+        paths = await _runtime_attachment_content(agent, "runtime.paths")
+        assert all(str(item) in paths for item in (project, current, internal))
+        assert all(str(item) not in prompt for item in (project, current, internal))
         if previous is not None:
-            assert str(previous) not in prompt
-        rule = (
-            "不要把普通任务产物写入智能体内部目录或启动配置目录"
-            if language == "cn"
-            else "Do not put ordinary task artifacts in internal/config roots."
-        )
-        assert rule in prompt
+            assert str(previous) not in paths
+        assert "runtime.paths" in prompt
         assert rail._cwd == str(current)
         assert rail._project_dir == str(project)
 
@@ -2209,11 +2345,12 @@ async def test_runtime_prompt_clears_directory_boundaries_outside_web_and_tui(
     )
 
     await runtime_rail.before_model_call(ctx)
-    assert "# 目录与文件操作边界" in builder.build()
+    assert "# 目录边界" in builder.build()
 
     runtime_rail.set_channel("a2a")
     await runtime_rail.before_model_call(ctx)
-    assert "# 目录与文件操作边界" not in builder.build()
+    assert "# 目录边界" not in builder.build()
+    assert not await _runtime_attachment_content(agent, "runtime.paths")
 
 
 @pytest.mark.asyncio
@@ -2245,10 +2382,13 @@ async def test_runtime_prompt_reports_powershell_and_removes_generic_shell_rules
     await runtime_rail.before_model_call(ctx)
 
     prompt = builder.build()
-    assert "- Shell：PowerShell" in prompt
-    assert "Shell 规则：" not in prompt
-    assert "## 当前项目目录" in prompt
-    assert "### 项目录规则" not in prompt
+    runtime = await _runtime_attachment_content(agent, "runtime.setting")
+    assert "PowerShell cmdlet" in prompt
+    assert "GBK" in prompt
+    assert "win32" in runtime
+    assert "PowerShell" in runtime
+    assert ".exe" not in prompt
+    assert "Time-sensitive Queries" not in prompt
 
 
 @pytest.mark.asyncio
@@ -2922,3 +3062,97 @@ def test_installed_voice_policy_receives_runtime_context(monkeypatch):
     ctx = SimpleNamespace()
     rail._apply_voice_summary_policy(ctx)
     policy.assert_called_once_with(rail.system_prompt_builder, rail._session_id, ctx)
+
+
+# Changes to this inventory should be reviewed as changes to the prompt structure.
+_NORMAL_SECTIONS = (
+    ("agent_role", "Identity"),
+    ("task_execution_and_verification", "Task execution"),
+    ("privacy_and_authorization", "Privacy and Authorization"),
+    ("message_sources_and_authority", "Input"),
+    ("response_delivery", "Output"),
+    ("tool_selection_and_discovery", "Tool Selection and Discovery"),
+    ("subagent_delegation", "Subagent Usage Rules"),
+    ("shell_and_encoding", "Runtime Environment"),
+    ("file_access_and_placement", "Directory Boundaries"),
+    ("context_compression_and_reload", "Context Compression and Reload"),
+    ("sensitive_memory_policy", "Sensitive-memory filter status"),
+)
+
+
+@pytest.fixture
+def local_agent_config(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(swarm_paths, "_workspace_base_dir", data_dir)
+    config_path = Path(interface_module.__file__).resolve().parents[3] / "resources" / "config.yaml"
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    config["preferred_language"] = "en"
+    config["react"].update({
+        "workspace_dir": str(tmp_path / "workspace"),
+        "enable_task_loop": False,
+        "enable_read_image_multimodal": False,
+    })
+    config["permissions"] = {"enabled": False}
+    config["models"] = {
+        "default": {
+            "model_client_config": {
+                "client_provider": "OpenAI",
+                "api_base": "http://test.invalid",
+                "api_key": "test",
+                "model_name": "gpt-4",
+            },
+            "model_config": {"model_name": "gpt-4"},
+        }
+    }
+    monkeypatch.setattr(interface_module, "get_config", lambda: config)
+    monkeypatch.setattr(interface_code, "get_config", lambda: config)
+    return config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["work", "code"])
+@pytest.mark.parametrize("reload_enabled", [True, False], ids=["reload-enabled", "reload-disabled"])
+async def test_normal_root_agent_sends_only_current_system_sections(
+    profile, reload_enabled, local_agent_config, tmp_path, monkeypatch,
+):
+    local_agent_config["react"]["context_engine_config"]["enable_reload"] = reload_enabled
+    if profile == "work":
+        adapter = interface_module.JiuWenSwarmDeepAdapter()
+    else:
+        adapter = interface_code.JiuwenSwarmCodeAdapter()
+    session_id = f"sess_{tmp_path.name}"
+    adapter.mark_as_session_scoped(session_id)
+    monkeypatch.setattr(adapter, "set_checkpoint", AsyncMock())
+    monkeypatch.setattr(adapter, "_register_mcp_servers_from_config", AsyncMock())
+    model_requests = []
+
+    async def capture_model_request(_model, messages, **_kwargs):
+        builder = adapter._instance.system_prompt_builder
+        section_names = [section.name for section in builder.get_effective_sections()]
+        system_messages = [message.content for message in messages if message.role == "system"]
+        model_requests.append((section_names, system_messages))
+        return AssistantMessage(content="Done")
+
+    monkeypatch.setattr(Model, "invoke", capture_model_request)
+    try:
+        await adapter.create_instance({"channel_id": "web"}, mode=f"agent.{profile}.normal")
+        for query in ("Hello", "Thanks"):
+            result = await adapter._instance.invoke({"query": query, "conversation_id": session_id})
+            assert result["result_type"] == "answer"
+    finally:
+        await adapter.cleanup()
+
+    expected = [
+        (name, heading) for name, heading in _NORMAL_SECTIONS
+        if reload_enabled or profile == "code" or name != "context_compression_and_reload"
+    ]
+    expected_names = [name for name, _ in expected]
+    # The Code role starts with prose, while the Work role has an Identity heading.
+    expected_headings = [heading for name, heading in expected if profile == "work" or name != "agent_role"]
+    assert len(model_requests) == 2
+    for section_names, system_messages in model_requests:
+        assert section_names == expected_names
+        assert len(system_messages) == 1
+        headings = re.findall(r"^[ ]{0,3}#[ \t]+(.+)$", system_messages[0], flags=re.MULTILINE)
+        assert headings == expected_headings
