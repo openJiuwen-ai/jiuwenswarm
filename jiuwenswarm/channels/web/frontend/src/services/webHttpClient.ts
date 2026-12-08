@@ -180,6 +180,27 @@ const ROUTES: Record<string, RouteRow> = {
     path: '/sessions/{session_id}/prompt-suggestions/events',
     kind: 'unary',
   },
+  // 企业 HTTP：缺这些行时欢迎页话题卡片 / 设置页模型配置会在发请求前 METHOD_NOT_FOUND。
+  'topic_starters.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/topic-starters',
+    kind: 'unary',
+  },
+  'topic_starters.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/topic-starters/events',
+    kind: 'unary',
+  },
+  'topic_starters.status': {
+    verb: 'GET',
+    path: '/topic-starters/status',
+    kind: 'unary',
+  },
+  'topic_starters.select_model': {
+    verb: 'POST',
+    path: '/topic-starters/actions/select-model',
+    kind: 'unary',
+  },
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },

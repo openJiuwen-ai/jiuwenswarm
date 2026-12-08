@@ -67,6 +67,58 @@ test('session.create keeps client session_id in body', () => {
   assert.deepEqual(assembled.jsonBody, { session_id: 'web_1' });
 });
 
+test('topic_starters and prompt_suggestion assemble enterprise HTTP routes', () => {
+  const topicGet = assembleWebRest(
+    'topic_starters.get',
+    { session_id: 'sid', visit_id: 'v1', slate_id: 'slate-1' },
+    BASE,
+  );
+  assert.ok(topicGet);
+  assert.equal(topicGet.verb, 'GET');
+  assert.equal(topicGet.url, '/api/v1/sessions/sid/topic-starters');
+  assert.deepEqual(topicGet.query, { visit_id: 'v1', slate_id: 'slate-1' });
+  assert.equal(topicGet.jsonBody, null);
+
+  const topicEvent = assembleWebRest(
+    'topic_starters.event',
+    { session_id: 'sid', event_type: 'exposed', card_id: 'c1' },
+    BASE,
+  );
+  assert.ok(topicEvent);
+  assert.equal(topicEvent.verb, 'POST');
+  assert.equal(topicEvent.url, '/api/v1/sessions/sid/topic-starters/events');
+  assert.equal(topicEvent.jsonBody.event_type, 'exposed');
+  assert.equal(topicEvent.jsonBody.session_id, undefined);
+
+  const status = assembleWebRest(
+    'topic_starters.status',
+    { include_api_key: true },
+    BASE,
+  );
+  assert.ok(status);
+  assert.equal(status.verb, 'GET');
+  assert.equal(status.url, '/api/v1/topic-starters/status');
+  assert.deepEqual(status.query, { include_api_key: 'true' });
+
+  const selectModel = assembleWebRest(
+    'topic_starters.select_model',
+    { configuration: { model: 'm1', api_key: 'k' } },
+    BASE,
+  );
+  assert.ok(selectModel);
+  assert.equal(selectModel.verb, 'POST');
+  assert.equal(selectModel.url, '/api/v1/topic-starters/actions/select-model');
+  assert.deepEqual(selectModel.jsonBody.configuration, { model: 'm1', api_key: 'k' });
+
+  const promptGet = assembleWebRest(
+    'prompt_suggestion.get',
+    { session_id: 'sid' },
+    BASE,
+  );
+  assert.ok(promptGet);
+  assert.equal(promptGet.url, '/api/v1/sessions/sid/prompt-suggestions');
+});
+
 test('chat.send is completions SSE with query dual-write', () => {
   const assembled = assembleWebRest(
     'chat.send',
