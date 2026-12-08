@@ -38,7 +38,8 @@ def is_ptc_packaging_enabled():
     return False
 
 
-ptc_packaging_enabled = is_ptc_packaging_enabled()
+ptc_packaging_requested = is_ptc_packaging_enabled()
+ptc_packaging_enabled = sys.platform == "win32" and ptc_packaging_requested
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))

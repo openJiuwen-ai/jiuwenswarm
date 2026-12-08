@@ -69,6 +69,7 @@ def test_packaging_switch_falls_back_to_disabled_for_unknown_values() -> None:
 
 def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     build_script = (PROJECT_ROOT / "scripts" / "build.ps1").read_text(encoding="utf-8")
+    build_exe_script = (PROJECT_ROOT / "scripts" / "build-exe.ps1").read_text(encoding="utf-8")
     native_script = (PROJECT_ROOT / "scripts" / "build-ptc-v8.psm1").read_text(encoding="utf-8")
     electron_script = (PROJECT_ROOT / "scripts" / "build-electron-exe.ps1").read_text(
         encoding="utf-8"
@@ -77,6 +78,9 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
 
     assert "Get-PtcBuildEnabled" in build_script
     assert "Invoke-PtcNativeBuild" in build_script
+    assert "Get-PtcBuildEnabled" in build_exe_script
+    assert "Invoke-PtcNativeBuild" in build_exe_script
+    assert "uv run --no-sync pyinstaller" in build_exe_script
     assert native_script.count("| Out-Host") == 3
     assert "Get-PtcBuildEnabled" in electron_script
     assert "Invoke-PtcNativeBuild" in electron_script
@@ -84,4 +88,5 @@ def test_both_windows_builds_use_the_shared_ptc_switch() -> None:
     assert "jiuwenswarm_ptc_v8" in spec
     assert "_ptc_package_dir" in spec
     assert ".pyd" in spec
+    assert "sys.platform == \"win32\"" in spec
     assert "upx_exclude" in spec
