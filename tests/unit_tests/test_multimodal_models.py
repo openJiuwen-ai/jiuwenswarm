@@ -6,7 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from jiuwenswarm.common.multimodal_models import MultimodalError, transition, validate_catalogue, validate_model
+from jiuwenswarm.common.multimodal_models import (
+    MultimodalError, config_read_error, describe_error, transition, validate_catalogue, validate_model,
+)
 from jiuwenswarm.common.multimodal_projection import migrate_catalogue, project_catalogue
 
 
@@ -503,3 +505,33 @@ def test_boolean_is_not_a_catalogue_schema_version():
     state["schema_version"] = True
     with pytest.raises(MultimodalError, match="MM_UNSUPPORTED_SCHEMA"):
         validate_catalogue(state)
+
+
+def test_broken_catalogue_names_the_exact_field():
+    cases = [
+        (lambda state: state.__setitem__("models", None), "multimodal.models", "type"),
+        (lambda state: state["tools"].pop("video"), "multimodal.tools", "missing"),
+        (lambda state: state["tools"]["vision"].__setitem__("enabled", "true"),
+         "multimodal.tools.vision.enabled", "type"),
+        (lambda state: state["tools"]["vision"].__setitem__("model_id", f"mm_{uuid4()}"),
+         "multimodal.tools.vision.model_id", "not_found"),
+        (lambda state: state["models"][0].__setitem__("model_id", "bad"),
+         "multimodal.models[0].model_id", "invalid"),
+    ]
+    for mutate, field, key in cases:
+        state = create(empty_state(), model_for(["vision"]))
+        mutate(state)
+        with pytest.raises(MultimodalError, match="MM_CONFIG_READ_FAILED") as error:
+            validate_catalogue(state)
+        entries = error.value.payload["field_errors"]
+        assert any(entry["field"] == field and entry["key"] == key for entry in entries), \
+            (field, key, entries)
+
+
+def test_describe_error_keeps_field_and_reason_without_secrets():
+    error = config_read_error("multimodal.tools.vision.model_id", "not_found", model_id="mm_deadbeef")
+    text = describe_error(error)
+    assert text.startswith("MM_CONFIG_READ_FAILED:")
+    assert "multimodal.tools.vision.model_id" in text
+    assert "not_found" in text
+    assert "api_key" not in text
