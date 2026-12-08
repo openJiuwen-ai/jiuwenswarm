@@ -32,6 +32,9 @@ from jiuwenswarm.common.model_errors import (
     TEAM_MODEL_SELECTION_STALE,
     ModelSelectionError,
 )
+from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+    _resolve_team_model_selection,
+)
 from jiuwenswarm.server.runtime.model_routing_registry import (
     ModelExecutionContext,
     ModelSelectionResolver,
@@ -389,6 +392,10 @@ def test_cold_restore_prefers_team_binding_selection_over_session_metadata(
 def test_cold_restore_deleted_selection_uses_default(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     manager = TeamManager()
     captured: dict = {}
+    # This test pins the OSS fallback semantics; the edition switch must be
+    # explicit because enterprise deployments pass persisted selections
+    # through (Gateway template UUIDs are never in the local catalog).
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
     monkeypatch.setattr("jiuwenswarm.common.model_catalog.get_config", lambda: {"models": {
         "defaults": [{"model_id": "current", "is_default": True,
                       "model_client_config": {"model_name": "current"}}],
@@ -710,3 +717,129 @@ def test_model_group_display_name_falls_back_to_the_group_id(monkeypatch: pytest
     monkeypatch.setattr("jiuwenswarm.common.model_catalog.ModelCatalog", _Catalog)
 
     assert TeamManager._model_group_display_name("group-1") == "group-1"
+
+
+# --- Enterprise cron regression (chat.error: unknown model_id) --------------
+
+_ENTERPRISE_TEMPLATE_UUID = "d40d7bad-c7b3-4864-ada8-321f5cbcdeec"
+
+
+def test_enterprise_cron_request_selection_passes_through_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: an enterprise cron session keeps its request selection.
+
+    Enterprise selections are Gateway template UUIDs that never exist in the
+    local config catalog. Restoring them against that catalog silently
+    replaced every UUID with the unresolvable placeholder default
+    ``mdl_default_primary`` and failed the team round with ``unknown
+    model_id``; enterprise must pass selections through untouched.
+    """
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.team_helpers.get_session_metadata",
+        lambda _session_id, cache_bust=False: {"cron_id": "cron-ent", "team_name": "team-ent"},
+    )
+
+    def _fail_resolver(*args, **kwargs):
+        raise AssertionError("enterprise selections must not reach the config-catalog resolver")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_routing_registry.ModelSelectionResolver",
+        _fail_resolver,
+    )
+
+    resolved = _resolve_team_model_selection(
+        {"model_selection": {"type": "model", "id": _ENTERPRISE_TEMPLATE_UUID}},
+        session_id="session-ent-cron",
+    )
+
+    assert resolved == ModelSelection(type="model", id=_ENTERPRISE_TEMPLATE_UUID).model_dump()
+
+
+def test_enterprise_stored_selection_passes_through_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: the stored-selection fallback keeps enterprise UUIDs too.
+
+    Without a request selection the Team-binding/session store fills in, and
+    the same catalog restore would rewrite the stored template UUID.
+    """
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.team_helpers.get_session_metadata",
+        lambda _session_id, cache_bust=False: {"team_name": "team-ent"},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
+        lambda: SimpleNamespace(get_team_selection=lambda _name: None),
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection",
+        lambda _session_id: ModelSelection(type="model", id=_ENTERPRISE_TEMPLATE_UUID),
+    )
+
+    def _fail_resolver(*args, **kwargs):
+        raise AssertionError("enterprise selections must not reach the config-catalog resolver")
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_routing_registry.ModelSelectionResolver",
+        _fail_resolver,
+    )
+
+    resolved = _resolve_team_model_selection(None, session_id="session-ent-stored")
+
+    assert resolved == ModelSelection(type="model", id=_ENTERPRISE_TEMPLATE_UUID).model_dump()
+
+
+def test_enterprise_default_if_deleted_keeps_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: ``_default_if_deleted`` never consults the local catalog
+    for enterprise selections — the check would read every UUID as deleted."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+
+    def _fail_catalog(*args, **kwargs):
+        raise AssertionError("enterprise must not build the local catalog")
+
+    monkeypatch.setattr("jiuwenswarm.common.model_catalog.ModelCatalog", _fail_catalog)
+
+    selection = ModelSelection(type="model", id=_ENTERPRISE_TEMPLATE_UUID)
+
+    assert TeamManager._default_if_deleted(selection) is selection
+
+
+def test_personal_cron_request_selection_still_restores_against_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guardrail: the OSS cron path keeps restoring request selections against
+    the local catalog so a deleted model falls back to the default."""
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.team_helpers.get_session_metadata",
+        lambda _session_id, cache_bust=False: {"cron_id": "cron-oss"},
+    )
+    restored = ModelSelection(type="model", id="current-default")
+    captured: dict = {}
+
+    class _Resolver:
+        def __init__(self, *args, **kwargs):
+            captured["constructed"] = True
+
+        def restore(self, selection):
+            captured["restored"] = selection
+            return restored
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.model_routing_registry.ModelSelectionResolver",
+        _Resolver,
+    )
+
+    resolved = _resolve_team_model_selection(
+        {"model_selection": {"type": "model", "id": "deleted-model"}},
+        session_id="session-oss-cron",
+    )
+
+    assert captured.get("constructed") is True
+    assert captured["restored"] == ModelSelection(type="model", id="deleted-model")
+    assert resolved == restored.model_dump()
