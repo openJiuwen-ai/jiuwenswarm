@@ -192,6 +192,7 @@ const ROUTES: Record<string, RouteRow> = {
   'cron.job.toggle': { verb: 'POST', path: '/cron/jobs/{id}/actions/toggle', kind: 'unary' },
   'cron.job.preview': { verb: 'POST', path: '/cron/jobs/{id}/actions/preview', kind: 'unary' },
   'cron.job.run_now': { verb: 'POST', path: '/cron/jobs/{id}/actions/run-now', kind: 'unary' },
+  'cron.job.runs': { verb: 'GET', path: '/cron/jobs/{id}/runs', kind: 'unary' },
   'skills.list': { verb: 'GET', path: '/skills', kind: 'unary' },
   'skills.list_page': { verb: 'GET', path: '/skills/query', kind: 'unary' },
   'agent_templates.list': { verb: 'GET', path: '/agent-templates', kind: 'unary' },
