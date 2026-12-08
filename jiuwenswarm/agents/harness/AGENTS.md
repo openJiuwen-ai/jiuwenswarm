@@ -70,6 +70,8 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | hold / drop / release | `TodoCloseTextHold` 三帧文本流控：hold 先于流式文本下发、drop 只写状态字不删帧、release 按未送达清单补投 [[S_03]] |
 | plan 审批四态 | 批准 / 拒绝 / 跳过 / 执行。Web 把"批准"拆成两条路径：执行=结束本轮+前端补发新消息；跳过=reject+force_finish 留在 plan [[S_04]] |
 | 统一工具 | flash 的 `todo(action=...)` 4 合 1 工具，与外层 task-loop 的 `todo_` 前缀钩子有意共生共存 [[S_05]] |
+| 步骤声明守卫 | flash 侧把 `[当前步骤: <序号> …]` 声明（括号兼容 `[]` 与 `【】`）与任务卡进行中项比对：声明的待办项与进行中项不一致时，经修改引擎把声明项置进行中、原进行中项退回待办（是否完成仍由模型判定）并映射任务段事件，下一轮提醒模型把确已完成的上一项标完成；序号与模型看到的列表错位时按步骤名称纠正，持久提醒不作为切换目标；无法自动处理时向 430 段追加纠偏提醒 [[S_05]] |
+| 任务段事件 | flash 把 todo 状态转换映射为 `task.start` / `task.complete` / `task.update`：start 打开前端任务段、update 快照让正文归进任务卡；create 轮与续跑的首个 start 由工作工具懒启动，只发事件不改状态；上一轮留下的任务只在续跑类请求（卡片作答 / 权限确认后的恢复 /「继续」类消息）里懒加载，并刷新收尾催办用的未完成清单，新问题不重开旧任务卡 [[S_05]] |
 | 兼容 shim | `todo_compat.py` 对 openjiuwen stock 工具的 monkeypatch 层，在 `interface_deep` import 时执行，时序敏感 [[S_01]] |
 | 四阶段 | deepresearch 的 stage 常量与节点→阶段映射，只落全 completed 项 [[S_06]] |
 | per-call 重试预算 | 重试计数挂在请求 `ctx.extra["_llm_retry_counts"]` 而非 rail 实例（实例复用不带状态），peek 与 consume 分离 [[S_07]] |
@@ -119,7 +121,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `TaskExecutionRail` | `common/rails/task_execution_rail.py` | [[S_02]] | deep profile 任务执行 rail：事件映射 / auto_advance / 产物检测 / close nudge / 代际过滤 |
 | `CodeTaskPlanningRail` | `code/rails/code_task_planning_rail.py` | [[S_02]] [[S_05]] | code 侧：init 注册四子类 + task_reminder 附件双阈值 + 模型切换 |
 | `PlanApprovalInterruptRail` | `code/rails/code_plan_approval_interrupt_rail.py` | [[S_04]] | 审批门：审批、模式恢复、Web「执行」延迟收尾在一次中断+恢复内闭环 |
-| `FlashTodoRail` | `flash/rails/flash_todo_rail.py` | [[S_05]] | flash 侧统一工具的独立挂载 rail |
+| `FlashTodoRail` | `flash/rails/flash_todo_rail.py` | [[S_05]] | flash 侧统一工具的独立挂载 rail + 步骤声明守卫（N22）+ 任务段事件（N23） |
 | `NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail` | `common/rails/llm_retry_notify_rail.py` | [[S_07]] | LLM 调用重试 rail：四原因分流（含平台 MaaS 401 `auth_transient`，独立 2×5/10s 预算）、per-call 预算、退避 jitter、通知 best-effort；TeamMember 变体加 404 三标记全命中规则 |
 | `ContextOverflowRecoveryRail` | `common/rails/context_overflow_recovery_rail.py` | [[S_07]] | 上下文溢出恢复：force_compact + threshold_override 0.85，无论成败一律 retry(0)，连续溢出实例级熔断 |
 | `CircuitBreakerRail` | `common/rails/execution_guard/circuit_breaker_rail.py` | [[S_08]] | 工具循环断路器（非恢复型）：四检测器先中先断，critical 命中即 force-finish；默认关 |
@@ -207,7 +209,10 @@ agents/harness/
 5. **串行顺序不回写**：前缀未完时后项 transition 入 deferred 暂存补发；磁盘上的乱序是
    真实状态，禁止"顺手修正" [[S_02]]。
 6. **auto_advance 唯一写点在 `TaskExecutionRail`**：任何其它组件想做"自动推进下一项"
-   都是在制造第二个真相源 [[S_02]]。
+   都是在制造第二个真相源 [[S_02]]。唯一例外是 flash 的步骤声明守卫：模型明确声明「在做第 n 项」
+   且第 n 项仍为 pending 时，经修改引擎落实这次切换（第 n 项置 in_progress、原进行中项退回
+   pending，不替模型认定完成）——它落实的是模型已声明的切换，不是按顺序自动推进，且必须走引擎
+   不直写 todo.json [[S_05]]。
 7. **monkeypatch 时序红线**：`install_todo_modify_compat_patch` 在 `interface_deep`
    模块级 import 时执行。改 import 顺序、改 patch 目标符号名、把 patch 挪进函数体，
    都可能让 shim 在某些路径下失效且测试不易察觉 [[S_01]] [[S_05]]。
