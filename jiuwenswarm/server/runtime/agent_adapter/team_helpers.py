@@ -466,19 +466,60 @@ def _is_teammate_permission_card(parsed: dict[str, Any] | None) -> bool:
         and parsed.get("source") == "permission_interrupt"
     )
 
-_INTERACT_REASON_ERROR_MAP: dict[str, str] = {
-    "not_active": "Team is initializing, please try again later",
-    "session_mismatch": "Session state mismatch, please refresh and retry",
-    "gate_closed": "Team is shutting down, please try again later",
+# reason -> (frontend detail_key, English fallback for logs / old clients)
+_INTERACT_REASON_ERROR_MAP: dict[str, tuple[str, str]] = {
+    "not_active": (
+        "teams.errors.interact.notActive",
+        "Team is initializing, please try again later",
+    ),
+    "session_mismatch": (
+        "teams.errors.interact.sessionMismatch",
+        "Session state mismatch, please refresh and retry",
+    ),
+    "gate_closed": (
+        "teams.errors.interact.gateClosed",
+        "Team is shutting down, please try again later",
+    ),
     "unknown_human_agent": (
+        "teams.errors.interact.unknownHumanAgent",
         "Member not found, please check the name. "
         "Note: $ only addresses human members; "
-        "to reach an AI member, use @member_name instead."
+        "to reach an AI member, use @member_name instead.",
     ),
-    "human_agent_not_enabled": "Human agent is not yet available, please try again later",
-    "no_team_backend": "Team backend not ready, please try again later",
-    "agent_unavailable": "Target member not available, please check the member name",
+    "human_agent_not_enabled": (
+        "teams.errors.interact.humanAgentNotEnabled",
+        "Human members are not enabled for this team, so $ cannot address a member. "
+        "To reach an AI member, use @member_name instead.",
+    ),
+    "no_team_backend": (
+        "teams.errors.interact.noTeamBackend",
+        "Team backend not ready, please try again later",
+    ),
+    "agent_unavailable": (
+        "teams.errors.interact.agentUnavailable",
+        "Target member not available, please check the member name",
+    ),
 }
+_INTERACT_REASON_DEFAULT_DETAIL_KEY = "teams.errors.interact.sendFailed"
+_INTERACT_REASON_DEFAULT_ERROR = "Failed to send message, please try again later"
+
+
+def _interact_chat_error_fields(reason: str | None) -> dict[str, str]:
+    """Build chat.error fields for a team interact rejection reason."""
+    normalized = str(reason or "").strip()
+    mapped = _INTERACT_REASON_ERROR_MAP.get(normalized)
+    if mapped is None:
+        return {
+            "error": _INTERACT_REASON_DEFAULT_ERROR,
+            "detail_key": _INTERACT_REASON_DEFAULT_DETAIL_KEY,
+            "reason": normalized,
+        }
+    detail_key, error = mapped
+    return {
+        "error": error,
+        "detail_key": detail_key,
+        "reason": normalized,
+    }
 
 # ── fan_out 规则（表驱动）──────────────────────────────────────
 # 所有 team 事件均显式产出 fan_out，godview 始终在 fan_out 中（不靠 Gateway 兜底）。
@@ -6225,10 +6266,7 @@ async def _process_team_message_stream(
                                     channel_id=channel_id,
                                     payload={
                                         "event_type": "chat.error",
-                                        "error": _INTERACT_REASON_ERROR_MAP.get(
-                                            "gate_closed",
-                                            "Failed to send message, please try again later",
-                                        ),
+                                        **_interact_chat_error_fields("gate_closed"),
                                     },
                                     is_complete=False,
                                 )
@@ -6300,16 +6338,12 @@ async def _process_team_message_stream(
                         # out upstream (entry hold + drain guard), so whatever
                         # still reaches here is a real rejection and must
                         # surface the mapped error below.
-                        error_msg = _INTERACT_REASON_ERROR_MAP.get(
-                            final_reason,
-                            "Failed to send message, please try again later",
-                        )
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=channel_id,
                             payload={
                                 "event_type": "chat.error",
-                                "error": error_msg,
+                                **_interact_chat_error_fields(final_reason),
                             },
                             is_complete=False,
                         )
@@ -7612,10 +7646,7 @@ async def _consume_stream_with_query(
                     )
                 elif parsed.get("event_type") == "team.interact.failed":
                     reason = str(parsed.get("reason") or "").strip()
-                    error_msg = _INTERACT_REASON_ERROR_MAP.get(
-                        reason,
-                        "Failed to send message, please try again later",
-                    )
+                    error_fields = _interact_chat_error_fields(reason)
                     logger.warning(
                         "[TeamHelpers] initial team interact failed: "
                         "original_event=team.interact.failed is_processing=False "
@@ -7627,8 +7658,7 @@ async def _consume_stream_with_query(
                     await _deliver(
                         {
                             "event_type": "chat.error",
-                            "error": error_msg,
-                            "reason": reason,
+                            **error_fields,
                             "session_id": session_id,
                             "rid": round_id,
                         },
