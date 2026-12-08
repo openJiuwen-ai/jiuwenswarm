@@ -19,6 +19,9 @@
 目录 section `skill_accelerators` 的排版优先级为41，回调在SkillUse(95)/Retrieval(94)之后。
 原生skills section被隐藏时不显示目录；Flash选择rail同时隐藏两个目录section。
 空集合、禁用、卸载移除旧section。配置通过adapter注入，不在模块读取全局配置。
+没有当前请求可用的加速技能或加速被禁用时，同时移除 ModelCallInputs.tools 中的
+skill_acceleration_exec，不修改共享工具卡或注册表。通用规则只披露通用参数语义；
+PPT 专属指令与示例仅在请求可用清单包含 pptx-craft 时加入，根加载附录仅披露所属技能的规则。
 
 配置：enabled、catalog_enabled、load_appendix_enabled，后两者默认true；
 catalog_line_budget默认96字符/行，catalog_max_per_skill默认8条/技能，两种预算分别实施。
@@ -42,7 +45,7 @@ export的next_steps为空表示PPT内部无后续段，更新外层todo的文字
 加载附录披露后继、三态及起始段参数语义。batch_enabled=false 时省略模式保留单段，
 实际请求工具卡同时移除 accelerators 与 auto_batch，不披露自动组批调用。
 
-完整 PPT 生成请求披露一次 prep/auto_batch=true 调用，默认连续 prep→outline→generate→export。
+PPT 加速可用时，完整 PPT 生成请求披露一次 prep/auto_batch=true 调用，默认连续 prep→outline→generate→export。
 outline_review 默认 false；仅用户明确要求人工审阅、本人确认或自行修改大纲后再生成时设 true。
 内容准确性检查、让 Agent 按要求修改后直接生成不构成人工审阅请求。true 时 outline 弹卡等待，
 恢复后返回外层处理改稿或确认，不能自动把修改要求当作批准；false 时不弹卡、不返回外层。

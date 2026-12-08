@@ -29,7 +29,7 @@ from test_accelerator_manifest import declaration
 @pytest.mark.parametrize('language', ['cn', 'en'])
 def test_mixed_mode_guide_distinguishes_outline_goal_from_outline_acceleration(language):
     from jiuwenswarm.server.runtime.skill_turbo.accelerator_renderer import render_guide
-    text = render_guide(language)
+    text = render_guide(language, skill_names=('pptx-craft',))
     assert 'execution_scope_violation' in text
     assert 'prep_state_path' in text
     assert '"accelerator":"outline"' in text
@@ -41,15 +41,16 @@ def test_mixed_mode_guide_distinguishes_outline_goal_from_outline_acceleration(l
 
 
 @pytest.fixture
-def disclosure(monkeypatch):
+def disclosure(request, monkeypatch):
+    name = getattr(request, 'param', 'demo-craft')
     spec = AcceleratorSpec.model_validate(declaration())
-    snapshot = tools.AcceleratorCatalogSnapshot(entries={'demo-craft': 'demo', 'hidden': 'secret'},
-        accelerators={'demo-craft': (spec,), 'hidden': (spec,)}, manifest_valid={'demo-craft': True, 'hidden': True})
+    snapshot = tools.AcceleratorCatalogSnapshot(entries={name: 'demo', 'hidden': 'secret'},
+        accelerators={name: (spec,), 'hidden': (spec,)}, manifest_valid={name: True, 'hidden': True})
     monkeypatch.setattr(tools, 'collect_accelerator_catalog', lambda: copy.deepcopy(snapshot))
     builder = SystemPromptBuilder(language='cn')
     builder.add_section(PromptSection(name='skills', content={'cn': 'demo'}, priority=40))
     native = SkillUseRail(skills_dir=[])
-    native.get_skills_for_session = Mock(return_value=[SimpleNamespace(name='demo-craft')])
+    native.get_skills_for_session = Mock(return_value=[SimpleNamespace(name=name)])
     host = SimpleNamespace(system_prompt_builder=builder, find_rails_by_type=lambda _: [native])
     card = ToolInfo(name='skill_acceleration_exec', description='generic')
     return host, native, card
@@ -74,11 +75,85 @@ async def test_model_inputs_and_directory_follow_visibility_and_flags(disclosure
     assert host.system_prompt_builder.get_section('skill_accelerators') is None
     native.get_skills_for_session.return_value = []
     await rail.before_model_call(ctx)
-    assert 'demo-craft' not in ctx.inputs.tools[0].description
+    assert not ctx.inputs.tools
     assert host.system_prompt_builder.get_section('skill_turbo_guide') is None
     rail.config['enabled'] = False
+    ctx.inputs = ModelCallInputs(tools=[card])
     await rail.before_model_call(ctx)
-    assert 'disabled' in ctx.inputs.tools[0].description
+    assert not ctx.inputs.tools
+
+
+@pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
+@pytest.mark.parametrize('language', ['cn', 'en'])
+@pytest.mark.parametrize('ppt_enabled', [False, True])
+async def test_ppt_guidance_follows_available_skills_in_all_model_carriers(
+    disclosure, monkeypatch, rail_type, language, ppt_enabled,
+):
+    host, native, card = disclosure
+    spec = tools.collect_accelerator_catalog().accelerators['demo-craft'][0]
+    names = ['xlsx-craft', 'pptx-craft'] if ppt_enabled else ['xlsx-craft']
+    snapshot = tools.AcceleratorCatalogSnapshot(
+        entries={name: name for name in names}, accelerators={name: (spec,) for name in names},
+        manifest_valid={name: True for name in names},
+    )
+    monkeypatch.setattr(tools, 'collect_accelerator_catalog', lambda: copy.deepcopy(snapshot))
+    native.get_skills_for_session.return_value = [SimpleNamespace(name=name) for name in ('xlsx-craft', 'pptx-craft')]
+    card.parameters = copy.deepcopy(tools.skill_turbo.card.input_params)
+    original_schema = copy.deepcopy(card.parameters)
+    rail = rail_type()
+    rail._resolve_language = lambda: language
+    rail.init(host)
+    ctx = SimpleNamespace(agent=host, session=object(), inputs=ModelCallInputs(tools=[card]))
+    await rail.before_model_call(ctx)
+    guide = host.system_prompt_builder.get_section('skill_turbo_guide').render(language)
+    for content in (guide, ctx.inputs.tools[0].description):
+        assert ('pptx-craft' in content) is ppt_enabled
+        assert ('prep→outline→generate→export' in content) is ppt_enabled
+        assert ('prep_state_path' in content) is ppt_enabled
+    assert 'PPT' not in json.dumps(ctx.inputs.tools[0].parameters, ensure_ascii=False)
+    assert card.parameters == original_schema and card.description == 'generic'
+
+    rail._progress = AsyncMock(return_value={'progress': 'no_progress'})
+    result = ToolOutput(success=True, data={'content': 'xlsx root body'})
+    call = ToolCall(id='load-xlsx', type='function', name='skill_tool',
+        arguments=json.dumps({'skill_name': 'xlsx-craft', 'relative_file_path': 'SKILL.md'}))
+    loaded = SimpleNamespace(inputs=ToolCallInputs(tool_call=call, tool_name=call.name, tool_result=result,
+        tool_msg=ToolMessage(content='xlsx root body', tool_call_id=call.id)), session=ctx.session, exception=None)
+    await rail.after_tool_call(loaded)
+    for content in (result.data['content'], loaded.inputs.tool_msg.content):
+        assert START in content and 'xlsx-craft' in content
+        assert 'PPT' not in content and 'pptx-craft' not in content
+        assert 'prep_state_path' not in content
+
+
+@pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
+@pytest.mark.parametrize('mode', ['empty', 'config_disabled', 'tool_disabled', 'segments_disabled'])
+async def test_unavailable_acceleration_is_removed_only_from_current_model_request(
+    disclosure, monkeypatch, rail_type, mode,
+):
+    host, _, card = disclosure
+    snapshot = tools.collect_accelerator_catalog()
+    if mode == 'empty':
+        snapshot = tools.AcceleratorCatalogSnapshot()
+    elif mode == 'segments_disabled':
+        spec = snapshot.accelerators['demo-craft'][0].model_copy(update={'enabled': False})
+        snapshot = tools.AcceleratorCatalogSnapshot(
+            entries={'demo-craft': 'demo'}, accelerators={'demo-craft': (spec,)},
+            manifest_valid={'demo-craft': True},
+        )
+    monkeypatch.setattr(tools, 'collect_accelerator_catalog', lambda: copy.deepcopy(snapshot))
+    for name in ('skill_accelerators', 'skill_turbo_guide'):
+        host.system_prompt_builder.add_section(PromptSection(name=name, content={'cn': 'stale'}, priority=40))
+    rail = rail_type(acceleration_disabled=mode == 'tool_disabled', config={'enabled': mode != 'config_disabled'})
+    rail.init(host)
+    other = ToolInfo(name='skill_tool', description='standard skill loading')
+    original_tools = [card, other]
+    ctx = SimpleNamespace(agent=host, session=object(), inputs=ModelCallInputs(tools=original_tools))
+    await rail.before_model_call(ctx)
+    assert [tool.name for tool in ctx.inputs.tools] == ['skill_tool']
+    assert original_tools == [card, other] and card.description == 'generic'
+    assert host.system_prompt_builder.get_section('skill_accelerators') is None
+    assert host.system_prompt_builder.get_section('skill_turbo_guide') is None
 
 
 @pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
@@ -108,6 +183,7 @@ async def test_auto_batch_disclosure_and_disabled_schema_share_same_policy(discl
 
 @pytest.mark.parametrize('rail_type', [SkillAcceleratorRail, FlashTurboPromptRail])
 @pytest.mark.parametrize('language', ['cn', 'en'])
+@pytest.mark.parametrize('disclosure', ['pptx-craft'], indirect=True)
 async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosure, rail_type, language):
     host, _, card = disclosure
     rail = rail_type()
@@ -121,7 +197,7 @@ async def test_complete_ppt_batch_examples_reach_model_and_loaded_skill(disclosu
     rail._progress = AsyncMock(return_value={'progress': 'no_progress'})
     output = ToolOutput(success=True, data={'content': 'root body'})
     call = ToolCall(id='load', type='function', name='skill_tool',
-                    arguments=json.dumps({'skill_name': 'demo-craft', 'relative_file_path': 'SKILL.md'}))
+                    arguments=json.dumps({'skill_name': 'pptx-craft', 'relative_file_path': 'SKILL.md'}))
     loaded = SimpleNamespace(inputs=ToolCallInputs(tool_call=call, tool_name=call.name, tool_result=output,
         tool_msg=ToolMessage(content='root body', tool_call_id='load')), session=ctx.session, exception=None)
     await rail.after_tool_call(loaded)

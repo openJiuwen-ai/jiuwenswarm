@@ -49,9 +49,11 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
         from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import collect_accelerator_catalog
         snapshot = await asyncio.to_thread(collect_accelerator_catalog)
         visible = self._visible_names(session)
-        entries = {k: v for k, v in snapshot.entries.items() if k in visible and snapshot.manifest_valid.get(k, True)}
+        entries = {k: v for k, v in snapshot.entries.items()
+                   if k in visible and snapshot.manifest_valid.get(k, True)
+                   and (not snapshot.accelerators.get(k) or any(s.enabled for s in snapshot.accelerators[k]))}
         accelerators = {k: tuple(s for s in v if s.enabled) for k, v in snapshot.accelerators.items()
-                                 if k in visible and snapshot.manifest_valid.get(k, False) and v}
+                                 if k in entries and snapshot.manifest_valid.get(k, False) and v}
         from dataclasses import replace
         return replace(snapshot, entries=entries, accelerators=accelerators)
 
@@ -87,21 +89,22 @@ class SkillAcceleratorRail(SkillTurboPromptRail):
         for name in ('skill_accelerators', 'skill_turbo_guide'):
             builder.remove_section(name)
         tools = ctx.inputs.tools or []
-        if not self._enabled() or not any(card.name == 'skill_acceleration_exec' for card in tools):
-            for i, card in enumerate(tools):
-                if card.name == 'skill_acceleration_exec':
-                    local = card.model_copy(deep=True)
-                    local.description = 'Skill acceleration is disabled for this request.'
-                    tools[i] = local
+        if not self._enabled():
+            ctx.inputs.tools = [card for card in tools if card.name != 'skill_acceleration_exec']
+            return
+        if not any(card.name == 'skill_acceleration_exec' for card in tools):
             return
         snapshot = await self._catalog(getattr(ctx, 'session', None))
+        if not snapshot.entries:
+            ctx.inputs.tools = [card for card in tools if card.name != 'skill_acceleration_exec']
+            return
         language = self._resolve_language()
         segmented = snapshot.accelerators
         legacy = sorted(set(snapshot.entries) - set(segmented))
         index = render_catalog(segmented, language=language,
                                line_budget=self.config.get('catalog_line_budget', 96),
                                max_per_skill=self.config.get('catalog_max_per_skill', 8))
-        guide = render_guide(language, batch_enabled=self.config.get('batch_enabled', True),
+        guide = render_guide(language, skill_names=segmented, batch_enabled=self.config.get('batch_enabled', True),
                              max_batch_steps=self.config.get('max_batch_steps', 8)) if segmented else ''
         if legacy:
             guide += (
