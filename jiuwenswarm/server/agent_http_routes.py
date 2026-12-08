@@ -31,7 +31,7 @@ from jiuwenswarm.common.log_context import (
 from jiuwenswarm.common.request_ext import METADATA_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.enterprise import is_enterprise
+from jiuwenswarm.enterprise import edition
 from jiuwenswarm.server import http_chat
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
@@ -229,9 +229,7 @@ def _add_declared_route(app: FastAPI, app_services: AppServices, method: str, ve
 
 def _register_enterprise_expert_routes(app: FastAPI, app_services: AppServices) -> None:
     """企业版挂出专家包专用网址。不读取 Gateway 企业包。"""
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if not is_enterprise():
+    if not edition.is_enterprise():
         return
     from jiuwenswarm.enterprise.capabilities.experts.http_dispatch import (
         expert_http_route_rows,
@@ -357,7 +355,7 @@ async def _stop_background_chat(task: asyncio.Task[None]) -> None:
 def _chat_sink() -> SSESink:
     # A complete model chunk can precede a control frame. Enterprise chat must
     # drain Runtime before invoke_stream closes the HTTP stream.
-    return SSESink(defer_terminal=is_enterprise())
+    return SSESink(defer_terminal=edition.is_enterprise())
 
 
 async def _runtime_chat(app_services: AppServices, request: Request, req_method: ReqMethod):
@@ -397,13 +395,12 @@ async def _event_frames(request: Request):
     runtime 模式下 Gateway 没有 WebSocket。cron / 主动推走 ``http_hub``；
     企业版团队直播另走 ``fanout``。两条队列都挂上，谁先到谁先发。
     """
-    from jiuwenswarm.enterprise.edition import is_enterprise
     from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
 
     hub = get_http_push_hub()
     hub_queue = hub.subscribe()
     team_queue = None
-    if is_enterprise():
+    if edition.is_enterprise():
         from jiuwenswarm.enterprise.team.push_fanout import attach
 
         team_queue = attach()
@@ -563,9 +560,7 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         else:
             if ext:
                 metadata[METADATA_KEY] = ext
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if is_enterprise():
+    if edition.is_enterprise():
         from jiuwenswarm.common.schema.expert_packages import (
             HEADER_NAME,
             METADATA_KEY as GRANT_METADATA_KEY,

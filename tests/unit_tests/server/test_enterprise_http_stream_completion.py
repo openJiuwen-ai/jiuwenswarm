@@ -13,7 +13,7 @@ from jiuwenswarm.server import agent_http_routes as routes
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enterprise", [True, False])
 async def test_http_eof_waits_for_chat_cleanup(monkeypatch, enterprise):
-    monkeypatch.setattr(routes, "is_enterprise", lambda: enterprise)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise" if enterprise else "personal")
     sink = routes._chat_sink()
     release_cleanup = asyncio.Event()
     cleanup_finished = asyncio.Event()
