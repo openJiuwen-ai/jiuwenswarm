@@ -39,6 +39,8 @@ class StreamProjector:
         schedule: Callable,
     ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         """Buffer only the member awaiting finalization; let other members pass."""
+        if self.team_a2ui_blocks is None:
+            return [], payload
         event_type = str(payload.get("event_type") or "")
         content = str(payload.get("content") or "")
         key = self.team_a2ui_blocks.key_for(payload)

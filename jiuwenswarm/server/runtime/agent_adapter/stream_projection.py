@@ -65,7 +65,7 @@ class StreamResponsePipeline:
         )
 
         self.projector = StreamProjector(
-            block_buffer=self.ports.team_a2ui_block_buffer(),
+            block_buffer=self.ports.team_a2ui_block_buffer() if self.is_team_mode else None,
             split_probe=self.ports.split_a2ui_stream_content,
             extend_probe=self.ports.extend_a2ui_stream_probe,
         )

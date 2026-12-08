@@ -158,3 +158,7 @@ Codex 的 `exec` 支持 `-m/--model` 和 `-c/--config key=value`；
 ---
 
 [返回文档导航](../README.md) · [返回项目首页](../../README_CN.md)
+
+## 按需初始化
+
+个人版普通 CLI 文本请求不会提前初始化 Web A2UI 集成。Minimal 未选择 Skill 时，技能管理器延迟至首次实际需要时准备；选定 Skill 仍在请求模型前校验并读取，skill_tool 在授权之后、执行之前完成准备。无需增加启动参数。权限检查、会话历史恢复及上下文压缩继续生效。
