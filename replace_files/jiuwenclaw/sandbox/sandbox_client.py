@@ -97,6 +97,23 @@ def log_sandbox_manager_http_interface(
     )
 
 
+def _log_and_check_response(
+    response: httpx.Response,
+    interface_name: str,
+    uri: str,
+    *,
+    allowed_status: int | None = None,
+) -> None:
+    log_sandbox_manager_http_interface(
+        method=response.request.method,
+        url=uri,
+        interface_name=interface_name,
+        status=response.status_code,
+    )
+    if response.status_code != allowed_status:
+        response.raise_for_status()
+
+
 @dataclass
 class SandboxConfig:
     """沙箱服务配置.
@@ -189,16 +206,10 @@ class SandboxClient:
         logger.info(f"[SandboxClient] 开始创建沙箱...")
         client = await self._get_client(uri, body)
         resp = await client.post(url, json=body)
-        resp.raise_for_status()
+        _log_and_check_response(resp, "SandboxCreate", uri)
         data = resp.json()
         sandbox_id: str = data["sandboxId"]
         logger.info(f"[SandboxClient] [{sandbox_id}] 沙箱已创建")
-        log_sandbox_manager_http_interface(
-            method="POST",
-            url=uri,
-            interface_name="SandboxCreate",
-            status=resp.status_code,
-        )
         return ExecutionResult(
             success=True,
             output=sandbox_id
@@ -212,19 +223,12 @@ class SandboxClient:
         logger.info(f"[SandboxClient] [{sandbox_id}] 开始删除沙箱...")
         client = await self._get_client(uri, {}, 'DELETE')
         resp = await client.delete(url)
+        _log_and_check_response(resp, "SandboxDelete", uri, allowed_status=404)
 
         # 404表示沙箱已不存在，视为成功
         if resp.status_code == 404:
             logger.info(f"[SandboxClient] [{sandbox_id}] 沙箱已不存在")
-        else:
-            resp.raise_for_status()
         logger.info(f"[SandboxClient] [{sandbox_id}] 沙箱已删除")
-        log_sandbox_manager_http_interface(
-            method="DELETE",
-            url=uri,
-            interface_name="SandboxDelete",
-            status=resp.status_code,
-        )
         return ExecutionResult(success=True)
 
     async def refresh_duration(
@@ -241,14 +245,8 @@ class SandboxClient:
         logger.info(f"[SandboxClient] [{sandbox_id}] 开始续期沙箱...")
         client = await self._get_client(uri, body)
         resp = await client.post(url, json=body)
-        resp.raise_for_status()
+        _log_and_check_response(resp, "SandboxRefresh", uri)
         logger.debug("[SandboxClient] [%s] 沙箱已续期:  (%ds)", sandbox_id, body["durationInSeconds"])
-        log_sandbox_manager_http_interface(
-            method="POST",
-            url=uri,
-            interface_name="SandboxRefresh",
-            status=resp.status_code,
-        )
         return ExecutionResult(success=True)
 
     # ------------------------------------------------------------------
@@ -277,7 +275,7 @@ class SandboxClient:
         logger.info(f"[SandboxClient] [{sandbox_id}] 开始执行命令 {command[:100]}...")
         client = await self._get_client(uri, body)
         resp = await client.post(url, json=body)
-        resp.raise_for_status()
+        _log_and_check_response(resp, "SandboxExecCommand", uri)
         logger.info(f"[SandboxClient] [{sandbox_id}] 命令执行结束")
         result_data = resp.json()
         return ExecutionResult(
@@ -311,7 +309,7 @@ class SandboxClient:
         logger.info(f"[SandboxClient] [{sandbox_id}] 开始执行代码 {code[:100]}...")
         client = await self._get_client(uri, body)
         resp = await client.post(url, json=body)
-        resp.raise_for_status()
+        _log_and_check_response(resp, "SandboxExecCode", uri)
         logger.info(f"[SandboxClient] [{sandbox_id}] 代码执行完成")
         result_data = resp.json()
         return ExecutionResult(
@@ -375,14 +373,8 @@ class SandboxClient:
 
         client = await self._get_client(uri, body, sidecar=sidecar)
         resp = await client.post(url, files=files, data=data)
-        resp.raise_for_status()
+        _log_and_check_response(resp, "SandboxUpload", uri)
         logger.info(f"[SandboxClient] [{sandbox_id}] 文件上传成功: {remote_path}")
-        log_sandbox_manager_http_interface(
-            method="POST",
-            url=uri,
-            interface_name="SandboxUpload",
-            status=resp.status_code,
-        )
         return ExecutionResult(success=True)
 
     async def download_file(self, remote_path: str, sandbox_id: str) -> ExecutionResult:
@@ -406,6 +398,7 @@ class SandboxClient:
 
         client = await self._get_client(uri, {}, 'GET', params)
         resp = await client.get(url, params=params)
+        _log_and_check_response(resp, "SandboxDownload", uri)
 
         # 获取文件内容（二进制数据）
         content = resp.content
