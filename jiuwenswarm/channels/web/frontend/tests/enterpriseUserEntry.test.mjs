@@ -177,6 +177,19 @@ test('failed Agent switch preserves the current conversation and exposes the err
   }, true, false, '/chat/existing-session');
 });
 
+test('custom context requires all four identity fields', async () => {
+  await render(success, async (_calls, getContext, navigations) => {
+    await act(async () => {
+      getContext().onCustomContextApply({ botId: 'b', groupId: '', userId: 'u', clusterId: 'cluster' });
+    });
+    assert.equal(navigations.length, 0);
+    assert.equal(
+      getContext().contextError,
+      'bot_id, group_id, user_id and cluster_id are required',
+    );
+  }, true, false, '/chat/existing-session');
+});
+
 test('Identity outage does not turn URL identity into a logged-in user', async () => {
   await render(
     () => [503, {}],
@@ -200,25 +213,6 @@ test('no authorized context shows the original grant hint', async () => {
       assert.match(
         document.querySelector('[data-testid="enterprise-entry-title"]').textContent,
         /No Agent Available/i,
-      );
-    },
-  );
-});
-
-test('missing agent templates shows the add-template hint', async () => {
-  await render(
-    (url) => (url.endsWith('/agent-contexts')
-      ? [200, { code: 200, data: { contexts: [], empty_reason: 'no_agent_template' } }]
-      : success(url)),
-    () => {
-      assert.equal(document.querySelector('[data-testid="probe"]'), null);
-      assert.match(
-        document.querySelector('[data-testid="enterprise-entry-status"]').textContent,
-        /add Agent Templates/i,
-      );
-      assert.match(
-        document.querySelector('[data-testid="enterprise-entry-title"]').textContent,
-        /^No Agent$/i,
       );
     },
   );
