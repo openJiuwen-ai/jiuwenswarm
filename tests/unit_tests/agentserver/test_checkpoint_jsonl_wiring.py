@@ -350,6 +350,7 @@ async def test_jsonl_switching_via_env_and_yaml_with_perf_wrap(
     monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: shared_dir)
     monkeypatch.setattr(checkpoint_db, "get_config", lambda: yaml_cfg)
     monkeypatch.setattr(iface, "get_checkpoint_dir", lambda: shared_dir)
+    monkeypatch.setattr(logging.getLogger("jiuwenswarm"), "propagate", True)
 
     with caplog.at_level(logging.INFO):
         shared_cp = await checkpoint_db.ensure_persistent_checkpointer()

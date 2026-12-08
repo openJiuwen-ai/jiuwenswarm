@@ -572,7 +572,7 @@ async def ensure_persistent_checkpointer() -> Any:
     """Ensure the process-wide default checkpointer is initialized per configuration.
 
     Supports ``persistence`` (sqlite / MySQL / PostgreSQL, default), ``jsonl``,
-    ``redis``, and ``in_memory`` via ``CHECKPOINT_TYPE`` / ``config.yaml``.
+    and ``in_memory`` via ``CHECKPOINT_TYPE`` / ``config.yaml``.
 
     Returns:
         The process-wide shared checkpointer instance (may be ``None`` only if
