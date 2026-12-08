@@ -461,6 +461,7 @@ def test_reviewer_path_targets_preserve_system_identity_and_keep_scope_neutral(
         {"path": "/etc/passwd"},
         workspace_root=tmp_path,
     )
+    resolved = Path("/etc/passwd").resolve()
 
     request = build_reviewer_action_view(
         facts,
@@ -478,7 +479,12 @@ def test_reviewer_path_targets_preserve_system_identity_and_keep_scope_neutral(
             "scope": "nonworkspace_unclassified",
             "target": "passwd",
             "location_status": "complete",
-            "location": {"base": "/", "relative_path": Path("/etc/passwd").resolve().relative_to(Path("/")).as_posix()},
+            # 期望与产品同一套锚点语义（reviewer_redaction.reviewer_path_location
+            # 用 target.anchor 兜底）：POSIX 为 "/"，Windows 为当前盘根。
+            "location": {
+                "base": resolved.anchor,
+                "relative_path": resolved.relative_to(resolved.anchor).as_posix(),
+            },
         }
     ]
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.harness.security import PermissionSceneHookInput
+from openjiuwen.harness.security.permission_checks import check_tool_permission
 
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import ActionDisplay
 from jiuwenswarm.common.permission_tools import normalize_permission_tool_name
@@ -76,18 +77,24 @@ class OpenJiuwenPolicyEvaluator:
         *,
         scene_approval_is_final: bool = False,
     ) -> PolicyEvaluation:
-        """Evaluate without approval UI; manual rails can make scene approval final."""
+        """Evaluate without approval UI; manual rails can make scene approval final.
+
+        P3-4：不再读取 ``base_rail._engine`` 私有属性。发布仍经
+        ``base_rail.update_config``（同一发布机制），判定一律走
+        ``get_permission_manager()``——rail 有 key 则按 key 判，无 key（测试桩）
+        则退一次性 ``config=``（S3 通道，不登记）。
+        """
         normalized_tool_name = self._normalize_tool_name(invocation.tool_name)
         tool_args = self._parse_tool_args(invocation.tool_call, invocation.tool_args)
-        engine = getattr(self._base_rail, "_engine", None)
+        rail_key = getattr(self._base_rail, "permission_key", None)
         effective_config = self._effective_permission_config()
         refresh_failed = bool(
             effective_config is None
             and callable(getattr(getattr(self._base_rail, "_host", None), "get_permissions_snapshot", None))
         )
-        if engine is not None and effective_config is not None:
+        if effective_config is not None:
             try:
-                self._apply_config(engine, effective_config)
+                self._apply_config(effective_config)
             except Exception:
                 logger.exception("[PolicyEval] permission config refresh failed")
                 refresh_failed = True
@@ -96,14 +103,13 @@ class OpenJiuwenPolicyEvaluator:
             invocation,
             normalized_tool_name=normalized_tool_name,
             tool_args=tool_args,
-            engine=engine,
         )
         if scene_decision is not None and (
             scene_decision.level == DENY_LEVEL or scene_approval_is_final
         ):
             return scene_decision
 
-        if engine is None:
+        if rail_key is None and effective_config is None:
             engine_decision = PolicyEvaluation(
                 level=ASK_LEVEL,
                 reason="policy_engine_unavailable",
@@ -117,14 +123,34 @@ class OpenJiuwenPolicyEvaluator:
             )
         else:
             try:
-                # A scene hook may await another callback. Reapply this call's
-                # captured input before the synchronous Core policy pipelines.
-                if effective_config is not None:
-                    self._apply_config(engine, effective_config)
-                result = await engine.check_permission(
-                    tool_name=normalized_tool_name,
-                    tool_args=tool_args,
+                # Smart 的 native 路径投影与 rail 判定同一通道（bind_native_accesses）：
+                # develop 原经 NativePathGuardProjection 包装 checker，manager 形态下
+                # 在判定作用域内注入投影访问，FileGuard 只评投影访问。
+                from agent_shield.tool_permission.fileguard.native_context import (
+                    bind_native_accesses,
                 )
+                from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import (
+                    current_native_path_access,
+                )
+
+                access = current_native_path_access(normalized_tool_name, tool_args)
+                if access is None:
+                    result = await check_tool_permission(
+                        normalized_tool_name,
+                        tool_args,
+                        rail_key,
+                        config=None if rail_key is not None else effective_config,
+                    )
+                else:
+                    from pathlib import Path as _Path
+
+                    with bind_native_accesses([(_Path(access.path), access.action)]):
+                        result = await check_tool_permission(
+                            normalized_tool_name,
+                            tool_args,
+                            rail_key,
+                            config=None if rail_key is not None else effective_config,
+                        )
             except Exception:
                 logger.exception("[PolicyEval] permission engine check failed")
                 engine_decision = PolicyEvaluation(
@@ -140,7 +166,7 @@ class OpenJiuwenPolicyEvaluator:
             path_result = self._path_guard_evaluator.evaluate(
                 permissions=effective_config,
                 workspace_root=self._workspace_root,
-                trusted_dirs=self._trusted_dirs(engine),
+                trusted_dirs=self._trusted_dirs(),
                 raw_paths=tool_args.get("abs_file_path_list"),
             )
         return _strictest_evaluation(
@@ -183,7 +209,6 @@ class OpenJiuwenPolicyEvaluator:
         *,
         normalized_tool_name: str,
         tool_args: dict[str, Any],
-        engine: Any,
     ) -> PolicyEvaluation | None:
         host = getattr(self._base_rail, "_host", None)
         scene_hook = getattr(host, "permission_scene_hook", None)
@@ -196,7 +221,7 @@ class OpenJiuwenPolicyEvaluator:
             user_input=None,
             normalized_tool_name=normalized_tool_name,
             tool_args=tool_args,
-            engine=engine,
+            engine=None,
         )
         try:
             hook_result = scene_hook(hook_input)
@@ -267,21 +292,23 @@ class OpenJiuwenPolicyEvaluator:
             return dict(runtime_config)
         return None
 
-    def _apply_config(self, engine: Any, config: dict[str, Any]) -> None:
+    def _apply_config(self, config: dict[str, Any]) -> None:
+        """Publish the effective config through the base rail (single publish mechanism)."""
         updater = getattr(self._base_rail, "update_config", None)
-        if callable(updater):
-            updater(config)
-            return
-        engine_updater = getattr(engine, "update_config", None)
-        if callable(engine_updater):
-            engine_updater(config)
+        if not callable(updater):
+            raise RuntimeError("permission_config_publish_unavailable")
+        updater(config)
 
-    @staticmethod
-    def _trusted_dirs(engine: Any) -> Any:
-        if engine is None:
-            return ()
+    def _trusted_dirs(self) -> Any:
+        """Per-request trusted dirs mirror published via ``runtime.trusted_dirs``."""
         try:
-            return engine.trusted_dirs
+            config = getattr(self._base_rail, "_static_config", None)
+            runtime = config.get("runtime") if isinstance(config, Mapping) else None
+            if isinstance(runtime, Mapping):
+                trusted = runtime.get("trusted_dirs")
+                if isinstance(trusted, (list, tuple)):
+                    return tuple(trusted)
+            return ()
         except Exception:
             logger.exception("[PolicyEval] trusted directories unavailable")
             return "invalid"

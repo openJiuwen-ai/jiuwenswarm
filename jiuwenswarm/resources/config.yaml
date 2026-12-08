@@ -1401,6 +1401,30 @@ channels:
     # 会话 Cookie 的 Max-Age（秒）；端口空闲回收已取消。
     idle_timeout_sec: 900
 
+# ========== 本机 JiuwenBox（按需启用）==========
+# 在实例的 config/config.yaml 中将 enabled 改为 true，然后重启 Swarm。
+sandbox:
+  enabled: false
+  # Windows x64 本地 DLL Guard 使用 dll。JiuwenBox 使用 internal 或 external。
+  startup_mode: internal
+  type: jiuwenbox
+  url: http://127.0.0.1:8321
+  # Windows 需要 Bearer token。自管模式可在启动时生成随机 token。
+  use_random_token: true
+  token: ""
+  # 留空时使用平台模板（Windows 为 windows-policy.yaml，Linux 为 code-agent-policy.yaml）。
+  # 自定义策略填写绝对路径。
+  policy_file: ""
+  idle_ttl_seconds: null
+  idle_check_interval: null
+  excluded_commands: []
+  preserve_file_sharing_mode: mount
+  # 文件规则填写宿主机上已存在的绝对路径。
+  files:
+    allow: []
+    deny: []
+  fallback_on_failure: false
+
 # ========== 细粒度权限管控（tiered_policy）==========
 #
 # schema: tiered_policy（或兼容 v_cc / v4.2）时由 tiered_policy.evaluate_tiered_policy 求值；
@@ -1415,6 +1439,9 @@ permissions:
   enabled: false
   schema: tiered_policy
   permission_mode: normal
+  # 权限总开关关闭时仍执行的组件。默认不启用，支持 host_guard、
+  # file_guard、deletion_guard、high_risk_command。
+  always_on_components: []
   # Host-only. Inject agent-core package builtin_rules.yaml (command rules +
   # sensitive_paths + net_urls). Default true; User/Session cannot override.
   package_builtin_rules: true
@@ -1422,6 +1449,16 @@ permissions:
   shell_guard:
     unknown_structure: false
     interpreter_sink: false
+  # 宿主进程保护。省略 protected_patterns 时使用内置规则。
+  host_guard:
+    enabled: true
+  # 出站网络权限。urls 的键可使用域名、域名通配或 URL 规则。
+  net_guard:
+    enabled: true
+    defaults: allow
+    # 开放映射保持裸键：模板写 urls: {} 会让合并认为该键下没有任何子键，
+    # 运营者的 urls 规则会在升级合并时被丢弃。
+    urls:
   # manual keeps the existing approval flow; auto enables Smart Approval.
   mode: manual
 
@@ -1646,14 +1683,22 @@ permissions:
   owner_scopes:
   deny_guidance_message: ""
 
+  # Windows DLL 模式。删除获准后先尝试回收站，再尝试同卷归档。
+  # archive_dir 留空使用当前会话工作区下的 .trash。
+  # batch_delete_threshold 为 0 时关闭按数量触发的批量删除审批。
+  soft_delete:
+    enabled: false
+    archive_dir: ""
+    batch_delete_threshold: 100
+
   # Native 路径层（agent-core FileGuard）。P1 起包内 sensitive_paths 在 file_guard.enabled
   # 时注入（.ssh / .env / 私钥为 deny，家目录凭证为 ask）；下面 glob 可与目录重复，更严者胜。
   file_guard:
     enabled: true
     defaults:
-      read: ask
+      read: allow
       write: ask
-      exec: ask
+      exec: allow
     workspace:
       read: allow
       write: allow

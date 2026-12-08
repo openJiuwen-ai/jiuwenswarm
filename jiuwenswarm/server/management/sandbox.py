@@ -53,23 +53,9 @@ logger = logging.getLogger(__name__)
 
 
 def _require_sandbox_supported() -> None:
-    """Reject ``/sandbox`` commands on non-Linux hosts.
-
-    jiuwenbox 底层依赖 Linux 专属能力 (bwrap / Landlock / Linux namespaces /
-    ``PR_SET_CHILD_SUBREAPER`` 等), Windows / macOS 上无法实际拉起沙箱;
-    ``jiuwenbox-server`` 自检也会在非 Linux 平台直接退出。 因此在 WS 命令
-    入口前置拒绝, 让用户看到清晰 ``SANDBOX_BAD_REQUEST`` 错误, 而不是被
-    "拉起子进程失败 / 端口连接超时" 之类的下游报错搪塞。
-
-    Raises:
-        ValueError: 当 ``sys.platform`` 不是以 ``"linux"`` 开头时。
-    """
-    if not sys.platform.startswith("linux"):
-        raise ValueError(
-            f"/sandbox is only supported on Linux (current platform: {sys.platform!r}); "
-            f"jiuwenbox depends on Linux-only kernel features (bwrap / Landlock / namespaces) "
-            f"and cannot run on Windows or macOS."
-        )
+    """Restrict ``/sandbox`` to platforms supported by local JiuwenBox."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        raise ValueError(f"/sandbox requires Windows or Linux (current platform: {sys.platform!r})")
 
 
 def _file_entry_matches_path(entry: Any, path: str) -> bool:
@@ -282,11 +268,11 @@ class SandboxManagement:
                 f"sandbox.policy_file="
                 f"{raw_policy or f'<default:{DEFAULT_SANDBOX_POLICY_FILE}>'!r})"
             )
-        host, preferred_port = host._parse_sandbox_host_port(url)
+        bind_host, preferred_port = host._parse_sandbox_host_port(url)
         if startup_mode == "internal":
-            port = host._allocate_internal_jiuwenbox_port(host, preferred_port)
+            port = host._allocate_internal_jiuwenbox_port(bind_host, preferred_port)
             if port != preferred_port:
-                url = f"http://{host}:{port}"
+                url = f"http://{bind_host}:{port}"
                 logger.info(
                     "[command.sandbox] jiuwenbox effective url changed to %s (preferred port %d was busy)",
                     url,
@@ -297,7 +283,7 @@ class SandboxManagement:
         api_token = resolve_sandbox_api_token(startup_mode=startup_mode)
         sync_sandbox_api_token_environ(api_token)
         ok = await host._jiuwenbox_runner.ensure_running(
-            host=host,
+            host=bind_host,
             port=port,
             startup_mode=startup_mode,
             policy_path=policy_path,
@@ -306,9 +292,9 @@ class SandboxManagement:
         if not ok:
             if startup_mode == "external":
                 raise RuntimeError(
-                    f"jiuwenbox 未在 {host}:{port} 监听 (sandbox.startup_mode=external); "
+                    f"jiuwenbox 未在 {bind_host}:{port} 监听 (sandbox.startup_mode=external); "
                     f"请在另一终端先启动 jiuwenbox-server, 例如:\n  sudo -E .venv/bin/python -m uvicorn "
-                    f"jiuwenbox.server.app:app --host {host} --port {port}\n  "
+                    f"jiuwenbox.server.app:app --host {bind_host} --port {port}\n  "
                     f"(JIUWENBOX_POLICY_PATH={policy_path})"
                 )
             stderr_tail = host._jiuwenbox_runner.get_stderr_tail(20)
@@ -317,7 +303,7 @@ class SandboxManagement:
                 if stderr_tail
                 else " (no stderr captured; jiuwenbox / uvicorn 可能未安装)"
             )
-            raise RuntimeError(f"jiuwenbox 启动或健康检查失败 ({host}:{port}){hint}")
+            raise RuntimeError(f"jiuwenbox 启动或健康检查失败 ({bind_host}:{port}){hint}")
         preserve_mode = resolve_preserve_file_sharing_mode_default()
         try:
             update_sandbox_endpoint(
@@ -341,7 +327,7 @@ class SandboxManagement:
                 "policy_file": effective_policy_file,
             },
             "jiuwenbox": {
-                "host": host,
+                "host": bind_host,
                 "port": port,
                 "ready": True,
                 "startup_mode": startup_mode,
@@ -741,12 +727,12 @@ class SandboxManagement:
             endpoint = get_sandbox_endpoint()
             jb = payload.get("jiuwenbox")
             if isinstance(jb, dict) and jb.get("host") and jb.get("port"):
-                host = str(jb["host"])
+                bind_host = str(jb["host"])
                 port = int(jb["port"])
             else:
                 url = endpoint.get("url") or "http://127.0.0.1:8321"
-                host, port = host._parse_sandbox_host_port(url)
-            health = await host._jiuwenbox_runner.fetch_health(host, port)
+                bind_host, port = host._parse_sandbox_host_port(url)
+            health = await host._jiuwenbox_runner.fetch_health(bind_host, port)
             landlock_supported = (
                 bool(health.get("landlock_supported")) if health else False
             )
@@ -844,12 +830,12 @@ class SandboxManagement:
         - 否则若 ``preferred_port`` 当前无人占用, 用之;
         - 再否则让内核挑一个空闲端口返回。
         """
-        host = self.host
-        if host._jiuwenbox_runner.is_owned_listener(host, preferred_port):
+        execution_host = self.host
+        if execution_host._jiuwenbox_runner.is_owned_listener(host, preferred_port):
             return preferred_port
-        if host._is_tcp_port_bindable(host, preferred_port):
+        if execution_host._is_tcp_port_bindable(host, preferred_port):
             return preferred_port
-        new_port = host._pick_free_tcp_port(host)
+        new_port = execution_host._pick_free_tcp_port(host)
         logger.warning(
             "[command.sandbox] preferred port %s:%d is busy; allocating fresh port %d for new jiuwenbox instance",
             host,

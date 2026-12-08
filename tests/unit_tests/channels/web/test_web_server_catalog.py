@@ -69,6 +69,11 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
 
     monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
     setup = gateway_proxy_app
+    # 上游 !11828 起 gateway_proxy 经 ``Catalog.instance`` 按 cluster cookie 寻址；
+    # 旧入口走 ``Catalog.resolve``。这里同时桩掉两者，兼容合并前后两种生产路径。
+    monkeypatch.setattr(Catalog, "instance", AsyncMock(return_value=SimpleNamespace(
+        gateway_http="http://gateway.example:19000", gateway_ws="ws://gateway.example:19000",
+    )), raising=False)
     if failure == "link":
         setup.link.endpoint.side_effect = LinkProfileError("unknown endpoint")
     if failure == "upstream":

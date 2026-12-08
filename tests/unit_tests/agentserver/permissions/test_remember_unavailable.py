@@ -326,7 +326,7 @@ async def test_posix_shell_approval_rechecks_context_and_never_remembers_parent(
     from jiuwenswarm.agents.harness.common.rails.permissions import shell_path_context
     from jiuwenswarm.common import config
 
-    pytest.importorskip("openjiuwen.harness.security.permission_engine.shell_path_context")
+    pytest.importorskip("openjiuwen.harness.security.shell_path_context")
     if sys.platform not in {"linux", "darwin"}:
         pytest.skip("Verified local POSIX executor only")
     for name in ("CDPATH", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS"):

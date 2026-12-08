@@ -129,8 +129,75 @@ def patch_wire_encoder(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("setup_exit", [0, 1])
+async def test_windows_sandbox_enable_prepares_environment_before_serving(
+    server, fake_ws, monkeypatch, tmp_path, setup_exit,
+):
+    from jiuwenswarm.common import config as config_module
+    from jiuwenswarm.server.sandbox import jiuwenbox_runner as runner_module
+
+    policy = tmp_path / "Windows policy.yaml"
+    policy.write_text("version: 1\n", encoding="utf-8")
+    config_path = config_module.get_config_file()
+    config_path.write_text(json.dumps({"sandbox": {
+        "enabled": False,
+        "startup_mode": "internal",
+        "type": "jiuwenbox",
+        "policy_file": str(policy),
+        "use_random_token": True,
+    }}), encoding="utf-8")
+    monkeypatch.setattr(runner_module.sys, "platform", "win32")
+    monkeypatch.setattr(runner_module.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(runner_module.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
+    monkeypatch.setenv(config_module.JIUWENBOX_API_TOKEN_ENV, "previous-test-token")
+    monkeypatch.setattr(server, "_allocate_internal_jiuwenbox_port", lambda *_args: 8431)
+    recreate_agent = AsyncMock()
+    monkeypatch.setattr(server._agent_manager, "recreate_agent", recreate_agent)
+    runner = runner_module.JiuwenBoxRunner()
+    server._jiuwenbox_runner = runner
+    monkeypatch.setattr(runner, "_register_atexit_once", lambda: None)
+    monkeypatch.setattr(runner, "_wait_until_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(runner, "fetch_health", AsyncMock(return_value={}))
+    setup = SimpleNamespace(
+        returncode=setup_exit,
+        communicate=AsyncMock(return_value=(b"Windows setup diagnostic", None)),
+    )
+    service = SimpleNamespace(returncode=None, stdout=None, stderr=None)
+    spawn = AsyncMock(side_effect=[setup, service])
+    monkeypatch.setattr(runner_module.asyncio, "create_subprocess_exec", spawn)
+
+    request = AgentRequest(
+        request_id="req-sandbox-enable",
+        channel_id="tui",
+        req_method=ReqMethod.COMMAND_SANDBOX,
+        params={"sub": "enable"},
+    )
+    await server._handle_command_sandbox(fake_ws, request, asyncio.Lock())
+
+    setup_call = spawn.await_args_list[0]
+    assert setup_call.args[1:] == (
+        "-I", "-X", "utf8", "-m", "jiuwenbox.supervisor.win_setup", "ensure", "--policy-path", str(policy),
+    )
+    assert config_module.JIUWENBOX_API_TOKEN_ENV not in setup_call.kwargs["env"]
+    assert fake_ws.sent[0]["ok"] is (setup_exit == 0)
+    assert config_module.load_yaml_round_trip(config_path)["sandbox"]["enabled"] is (setup_exit == 0)
+    if setup_exit:
+        assert spawn.await_count == 1
+        assert "Windows setup diagnostic" in fake_ws.sent[0]["payload"]["error"]
+        recreate_agent.assert_not_awaited()
+    else:
+        assert spawn.await_count == 2
+        service_call = spawn.await_args_list[1]
+        assert "jiuwenswarm.server.sandbox.jiuwenbox_server" in service_call.args
+        assert service_call.kwargs["env"]["JIUWENBOX_POLICY_PATH"] == str(policy)
+        assert fake_ws.sent[0]["payload"]["jiuwenbox"]["host"] == "127.0.0.1"
+        assert fake_ws.sent[0]["payload"]["jiuwenbox"]["port"] == 8431
+        recreate_agent.assert_awaited_once_with("tui", immediate=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [False, True, None])
-@pytest.mark.parametrize("outcome", ["started", "start_failed", "write_failed", "external", "darwin"])
+@pytest.mark.parametrize("outcome", ["started", "windows", "start_failed", "write_failed", "external", "darwin"])
 async def test_internal_jiuwenbox_bootstrap_persists_enabled(
     server,
     monkeypatch,
@@ -138,14 +205,18 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
     enabled,
     outcome,
 ):
-    from jiuwenswarm.common.config import resolve_sandbox_enabled
+    from jiuwenswarm.common import config as config_module
     from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 
     policy_path = tmp_path / "policy.yaml"
     policy_path.write_text("version: 1\n", encoding="utf-8")
     endpoint_updates = []
     runtime_updates = []
-    sandbox = {"type": "jiuwenbox", "url": "http://sandbox.invalid:8321"}
+    sandbox = {
+        "type": "jiuwenbox",
+        "url": "http://sandbox.invalid:8321",
+        "startup_mode": "external" if outcome == "external" else "internal",
+    }
     if enabled is not None:
         sandbox["enabled"] = enabled
 
@@ -156,17 +227,21 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
         sandbox.update(patch)
 
     class Runner:
+        def is_owned_listener(self, _host, _port):
+            return False
+
         async def ensure_running(self, **_kwargs):
             return outcome != "start_failed"
 
         def get_stderr_tail(self, _lines):
             return "test startup failure"
 
-    monkeypatch.setattr(agent_ws_server_module.sys, "platform", "darwin" if outcome == "darwin" else "linux")
+    platform = {"darwin": "darwin", "windows": "win32"}.get(outcome, "linux")
+    monkeypatch.setattr(agent_ws_server_module.sys, "platform", platform)
     monkeypatch.setattr(
-        owner_execution_host,
-        "get_sandbox_startup_mode_explicit",
-        lambda: "external" if outcome == "external" else "internal",
+        config_module,
+        "get_config",
+        lambda: {"sandbox": sandbox},
     )
     monkeypatch.setattr(
         owner_execution_host,
@@ -197,16 +272,18 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
         "_parse_sandbox_host_port",
         lambda _url: ("127.0.0.1", 8321),
     )
-    monkeypatch.setattr(
-        server,
-        "_allocate_internal_jiuwenbox_port",
-        lambda _host, port: port,
-    )
+    bindable = MagicMock(return_value=True)
+    monkeypatch.setattr(server, "_is_tcp_port_bindable", bindable)
     server._jiuwenbox_runner = Runner()
 
     await server._bootstrap_internal_jiuwenbox()
 
-    started = outcome in {"started", "write_failed"}
+    should_attempt = enabled is not False and outcome not in {"external", "darwin"}
+    started = should_attempt and outcome != "start_failed"
+    if should_attempt:
+        bindable.assert_called_once_with("127.0.0.1", 8321)
+    else:
+        bindable.assert_not_called()
     assert runtime_updates == ([{"enabled": True}] if started else [])
     assert endpoint_updates == ([
         (
@@ -221,7 +298,7 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
     # Verify the production provider-selection branch without registering tools
     # or opening a connection to the reserved test endpoint.
     monkeypatch.setattr(interface_deep, "get_sandbox_endpoint", lambda: sandbox)
-    monkeypatch.setattr(interface_deep, "get_sandbox_runtime", lambda: {"enabled": resolve_sandbox_enabled(sandbox)})
+    monkeypatch.setattr(interface_deep, "get_sandbox_runtime", config_module.get_sandbox_runtime)
     local = MagicMock(return_value=None)
     monkeypatch.setattr(interface_deep, "create_local_sysop_card", local)
     for smart in (False, True):
@@ -232,7 +309,7 @@ async def test_internal_jiuwenbox_bootstrap_persists_enabled(
         monkeypatch.setattr(adapter, "_resolve_project_dir_for_sandbox", lambda: None)
         local.reset_mock()
         adapter._resolve_sys_operation()
-        expected_remote = outcome == "started" or enabled is True
+        expected_remote = enabled is True or (started and outcome != "write_failed")
         assert remote.called is expected_remote
         assert local.called is not expected_remote
 

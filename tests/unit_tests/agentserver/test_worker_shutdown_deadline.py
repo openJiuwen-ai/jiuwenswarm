@@ -412,6 +412,53 @@ def test_shutdown_cli_emits_one_json_line_to_stdout(monkeypatch, capsys, caplog,
     assert not caplog.records
 
 
+def test_shutdown_workspace_preserves_utf8_failure_diagnostics(monkeypatch, caplog, tmp_path):
+    from jiuwenswarm.server.supervisor import shutdown
+
+    run = subprocess.run
+
+    def run_helper(command, **kwargs):
+        assert "--shutdown-worker" in command
+        assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+        return run(
+            [sys.executable, "-c", "import sys; sys.stderr.write('关闭超时'); "
+             "sys.stderr.flush(); sys.stderr.buffer.write(bytes([0x80])); sys.exit(7)"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(shutdown.subprocess, "run", run_helper)
+    assert not shutdown.shutdown_application_worker(workspace=tmp_path)
+    assert "Worker lifecycle helper failed (exit=7): 关闭超时" in caplog.text
+
+
+def test_shutdown_workspace_reports_failure_without_stderr(monkeypatch, caplog, tmp_path):
+    from jiuwenswarm.server.supervisor import shutdown
+
+    monkeypatch.setattr(shutdown.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 7))
+    assert not shutdown.shutdown_application_worker(workspace=tmp_path)
+    assert "Worker lifecycle helper failed (exit=7)" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resident", [False, True])
+async def test_windows_only_resident_worker_isolated_from_console_interrupt(monkeypatch, tmp_path, resident):
+    from jiuwenswarm.server.supervisor import identity, identity_probe, worker_process
+
+    process_group = 0x00000200
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", process_group, raising=False)
+    spawn = Mock(return_value=Mock(pid=1234))
+    monkeypatch.setattr(worker_process.subprocess, "Popen", spawn)
+    monkeypatch.setattr(identity_probe, "probe_identity", AsyncMock(return_value=("a" * 64, None)))
+    monkeypatch.setattr(identity, "launch_identity_payload", Mock(return_value=b"payload\n"))
+    listener = None if resident else Mock(start=AsyncMock(), launch_payload=Mock(return_value={}))
+    worker = WorkerProcess(str(tmp_path / "worker.pipe"), host="127.0.0.1", port=18092, ipc_listener=listener)
+
+    await worker.spawn()
+
+    assert spawn.call_args.kwargs["creationflags"] == (process_group if resident else 0)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinked data roots are a POSIX layout")
 def test_shutdown_cli_keeps_the_workspace_spelling_that_names_the_worker(monkeypatch, capsys, tmp_path):
     # The Worker's endpoint and --socket argv come from JIUWENSWARM_DATA_DIR as

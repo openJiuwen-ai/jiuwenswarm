@@ -620,8 +620,10 @@ def _build_predefined_members(team_raw: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _resolve_enable_permissions(config_base: dict[str, Any]) -> bool:
-    """Use the global permission switch for every Team runtime."""
-    return bool((config_base.get("permissions") or {}).get("enabled", False))
+    """Mount Team tool checks for full or always-on permission policies."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import permission_rail_required
+
+    return permission_rail_required(config_base.get("permissions"))
 
 
 def _apply_swarmflow_budget(spec_dict: dict[str, Any], raw_value: Any) -> None:

@@ -131,15 +131,28 @@ def test_service_stop_uses_the_existing_worker_preserving_service_helper(monkeyp
     assert stopped == [100]
 
 
-def test_application_worker_is_retired_only_after_front_cleanup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("os_name", [
+    pytest.param("nt", id="windows"),
+    pytest.param("posix", id="macos-and-linux"),
+])
+def test_application_worker_is_retired_only_after_front_cleanup(tmp_path, monkeypatch, os_name):
     from jiuwenswarm.server.supervisor import shutdown
 
     order = []
+    monkeypatch.setattr(start_services, "os", SimpleNamespace(name=os_name))
     monkeypatch.setattr(start_services, "_terminate_processes", lambda processes: order.append("services-stopped"))
-    monkeypatch.setattr(shutdown, "shutdown_application_worker",
-                        lambda **kwargs: order.append(("worker-retired", kwargs["workspace"])) or True)
+    def retire(*, workspace, timeout=None):
+        order.append(("worker-retired", workspace, timeout))
+        return True
+
+    monkeypatch.setattr(shutdown, "shutdown_application_worker", retire)
     assert start_services._shutdown_services({}, [("app", [], tmp_path)], tmp_path)
-    assert order == ["services-stopped", ("worker-retired", tmp_path)]
+    assert order == [
+        "services-stopped", (
+            "worker-retired", tmp_path,
+            start_services._WINDOWS_WORKER_SHUTDOWN_TIMEOUT if os_name == "nt" else None,
+        ),
+    ]
 
 
 def test_failed_front_cleanup_prevents_worker_retirement(tmp_path, monkeypatch):

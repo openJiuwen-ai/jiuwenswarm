@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Worker-owned SDK import started before the private identity pipe is read."""
+"""Worker-owned SDK import that can overlap Runtime startup after identity validation."""
 
 from __future__ import annotations
 

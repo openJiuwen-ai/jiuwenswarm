@@ -216,7 +216,8 @@ async def test_send_remember_uses_shared_files_and_exact_read_axes(storage, tmp_
         assert current_send_file_execution_grant() is not None
         saved = layers.load_user_permissions() if permanent else layers.load_session_permissions("session-a")
         paths = saved["file_guard"]["paths"]
-        assert {entry["path"] for entry in paths} == {str(first), str(second)}
+        # shield ask_accesses posix 归一；规则匹配按分隔符归一，两种写法判定等价。
+        assert {entry["path"] for entry in paths} == {first.as_posix(), second.as_posix()}
         assert all(entry["read"] == "allow" and entry["write"] == "ask" and entry["exec"] == "ask" for entry in paths)
         clear_send_file_execution_grant()
         next_call = context("session-a", "send_file_to_user", args, "next-send")
@@ -490,8 +491,9 @@ async def test_native_read_remember_reloads_exact_file_axis(storage, native, per
     resumed = await approve(native.rail, first, permanent)
     assert not resumed.extra.get("_skip_tool")
     saved = layers.load_user_permissions() if permanent else layers.load_session_permissions("native-session")
+    # shield 的 ask_accesses 统一 posix 归一（evaluate_accesses 的 as_posix 语义）。
     assert saved["file_guard"]["paths"] == [{
-        "path": str(external), "read": "allow", "write": "ask", "exec": "ask",
+        "path": external.as_posix(), "read": "allow", "write": "ask", "exec": "ask",
         "match": "prefix",
     }]
     first.session.update_state({INTERRUPT_AUTO_CONFIRM_KEY: {}})
@@ -628,7 +630,7 @@ async def test_pending_card_uses_captured_asks_after_reviewer_await(storage, nat
         release.set()
         with pytest.raises(AbortError) as interrupted:
             await pending
-        assert interrupted.value.cause.request.metadata["permission_ask_accesses"] == [(str(path), "read")]
+        assert interrupted.value.cause.request.metadata["permission_ask_accesses"] == [(path.as_posix(), "read")]
     finally:
         release.set()
         reset_root_permission_request(token)

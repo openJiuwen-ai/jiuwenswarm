@@ -2,7 +2,10 @@
 
 """Runtime preparation must preserve deployment-owned AgentOS configuration."""
 
+import os
 from pathlib import Path
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -112,9 +115,67 @@ def test_personal_runtime_still_migrates_config(
     assert migrated["gateway"]["agent_client"]["type"] == "websocket"
     assert migrated["gateway"]["cron"]["store_backend"] == "file"
     assert migrated["operator_extra"]["nested"] == "keep"
+    assert migrated["sandbox"]["enabled"] is False
+    assert migrated["sandbox"]["startup_mode"] == "internal"
     written = config_path.read_text(encoding="utf-8")
     assert "# operator configuration" in written
     assert "# keep this choice" in written
+
+
+@pytest.mark.parametrize(("sandbox", "added"), [
+    ({"type": "jiuwenbox", "control_token_path": "existing-token"}, {}),
+    ({"startup_mode": "external", "enabled": True}, {}),
+    ({"startup_mode": "internal", "enabled": False}, {"use_random_token": True}),
+    ({"startup_mode": "internal", "token": "configured-token"}, {}),
+    ({"startup_mode": "internal", "use_random_token": False}, {}),
+])
+def test_personal_template_preserves_existing_sandbox_routing_and_auth(tmp_path, monkeypatch, sandbox, added):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "")
+    monkeypatch.setattr(config_module.sys, "platform", "win32")
+    path = tmp_path / "existing.yaml"
+    config_module.dump_yaml_round_trip(path, {"sandbox": sandbox})
+
+    config_module.migrate_config_from_template(PACKAGE_ROOT / "resources" / "config.yaml", path)
+
+    assert config_module.load_yaml_round_trip(path)["sandbox"] == sandbox | added
+
+
+def test_personal_workspace_seeds_a_disabled_sandbox_that_can_be_enabled(tmp_path: Path) -> None:
+    script = """
+from jiuwenswarm.common.paths import get_config_file, get_user_workspace_dir
+
+template = get_config_file()
+assert template.parent.name == "resources"
+original = template.read_bytes()
+
+import jiuwenswarm.app
+from jiuwenswarm.common import config
+
+config_path = get_user_workspace_dir() / "config" / "config.yaml"
+assert config.CONFIG_YAML_PATH == get_config_file() == config_path
+assert config.load_yaml_round_trip(config_path)["sandbox"]["enabled"] is False
+config.update_sandbox_runtime({"enabled": True})
+config.update_sandbox_endpoint("http://sandbox.invalid:8431", "jiuwenbox")
+assert config.get_sandbox_runtime()["enabled"] is True
+assert config.get_sandbox_endpoint()["url"] == "http://sandbox.invalid:8431"
+assert config.resolve_sandbox_api_token()
+assert template.read_bytes() == original
+"""
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+        "JIUWENSWARM_DATA_DIR": str(tmp_path / "runtime"),
+        "JIUWENSWARM_RUNTIME_PROFILE": "",
+    }
+    env.pop("JIUWENSWARM_CONFIG_DIR", None)
+    env.pop("JIUWENSWARM_RUNTIME_WORKSPACE_READY", None)
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=PACKAGE_ROOT.parent, env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(

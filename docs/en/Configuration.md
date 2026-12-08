@@ -668,6 +668,39 @@ Re-enabling the switch starts the writer again. Saving the file alone does not
 synchronously stop an idle process's provider or writer. Code shares the Agent
 lifecycle; it does not introduce a separate observability switch.
 
+## Starting local JiuwenBox from configuration
+
+Initialization copies the resource template to `config/config.yaml` in the data directory, which defaults to `~/.jiuwenswarm/config/config.yaml`. The template disables sandbox execution by default. Set `sandbox.enabled` to `true` in the new instance's config and restart Swarm.
+
+```yaml
+sandbox:
+  enabled: true
+  type: jiuwenbox
+  startup_mode: internal
+  url: http://127.0.0.1:8321
+  use_random_token: true
+```
+
+Swarm runs the JiuwenBox installed by `openjiuwen-security`. If `policy_file` is omitted, Windows uses the packaged `windows-policy.yaml` and Linux uses `code-agent-policy.yaml`. You can provide a packaged template name or an absolute path to a custom policy.
+
+In a managed Windows sandbox, `grep` uses ripgrep when it can run inside the sandbox. It checks paths configured through `OPENJIUWEN_RG` and `ICODE_RG`, as well as installed copies available to the sandbox. If none can run, it falls back to PowerShell `Select-String`. The `type` and `multiline` options require ripgrep.
+
+On Windows, Swarm shares its managed workspace by default. To share another directory, select it as the session project or set `JIUSWARM_SANDBOX_PROJECT_DIR`.
+
+The Windows service requires a Bearer token. The example generates one for the current Swarm process. To use a fixed token, set `use_random_token` to `false` and provide `sandbox.token`.
+
+Before starting a managed Windows sandbox, Swarm runs JiuwenBox's `win_setup ensure` with the effective policy. The same process applies when the configuration already enables the sandbox and when a user runs `/sandbox enable`. An unprivileged process requests administrator approval only if the account, network rules, or directory permissions need preparation. Swarm waits up to 180 seconds, including time for administrator approval. Cancellation, timeout, and setup failure prevent that startup and are reported in the startup log or the `/sandbox enable` response.
+
+For a normal stop on Windows, Swarm attempts to send `CTRL_BREAK_EVENT` so JiuwenBox can clean up its instances and permissions. If shutdown reaches the `atexit` fallback, Swarm calls `terminate()` on the child process, skipping JiuwenBox's normal cleanup. JiuwenBox attempts to reclaim stale ACLs on its next startup.
+
+To diagnose setup separately, run the official command from the Swarm repository with its synced environment.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m jiuwenbox.supervisor.win_setup ensure --policy-path .\.venv\Lib\site-packages\jiuwenbox\configs\windows-policy.yaml
+```
+
+If using a custom policy, pass that same policy to the setup command. To disable local sandbox startup and execution, set `sandbox.enabled` to `false` and restart. Template sync preserves the sandbox mode, address, and explicit authentication settings of existing instances.
+
 ## Keeping sessions and SQLite trajectories indefinitely
 
 Merge these fields into the existing sections in `config/config.yaml` under the data directory:

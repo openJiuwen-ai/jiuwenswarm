@@ -8,7 +8,7 @@
   进程冲突); 本 runner 不再尝试识别 / 接管端口上的"外部进程".
 - ``startup_mode='internal'`` 时: 若 runner 已经在该 host:port 上拥有一个
   与当前 ``policy_path`` 匹配的进程, 直接复用; 否则停掉旧进程并重新 spawn
-  ``uvicorn jiuwenbox.server.app:app`` (通过 ``JIUWENBOX_POLICY_PATH`` 注入
+  已安装依赖提供的 ``jiuwenbox.server.app:app`` (通过 ``JIUWENBOX_POLICY_PATH`` 注入
   policy 文件路径)。
 - ``startup_mode='external'`` 时: 仅做健康检查; 不可达则直接失败, 提示用户
   自行 (含 ``sudo``) 启动 jiuwenbox-server, 配合 ``policy_path`` 传入相应 policy;
@@ -23,6 +23,7 @@ import contextlib
 import logging
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,20 +39,8 @@ logger = logging.getLogger(__name__)
 # 模块级常量, 避免在 ``_try_set_pdeathsig`` 函数内出现 UPPER_CASE 局部变量。
 _PR_SET_PDEATHSIG = 1
 _LISTEN_ENV = "JIUWENBOX_LISTEN"
-
-
-def _resolve_jiuwenbox_src_dir() -> Optional[Path]:
-    """探测仓库内 ``code_agent/jiuwenbox/src``; 若存在则供 PYTHONPATH 注入用.
-
-    便于无需 ``pip install -e jiuwenbox/`` 也能直接运行本地源码版 jiuwenbox.
-    返回 ``None`` 表示未找到 (则依赖 site-packages 中的安装版).
-    """
-    here = Path(__file__).resolve()
-    for ancestor in here.parents[1:7]:
-        candidate = ancestor / "jiuwenbox" / "src" / "jiuwenbox" / "__init__.py"
-        if candidate.exists():
-            return candidate.parent.parent
-    return None
+_WINDOWS_SETUP_TIMEOUT = 180.0
+_WINDOWS_SETUP_REAP_TIMEOUT = 5.0
 
 
 def _try_set_pdeathsig() -> None:
@@ -216,13 +205,13 @@ class JiuwenBoxRunner:
                 normalized_mode = "internal"
             self._last_startup_mode = normalized_mode
             normalized_token = (api_token or "").strip() or None
-            self._api_token = normalized_token
 
             # external 模式: 只做健康检查, 不 spawn / 不 kill 任何进程。
             # 用户负责保证 jiuwenbox-server 使用合适的 JIUWENBOX_POLICY_PATH 启动。
             if normalized_mode == "external":
                 self._host = host
                 self._port = port
+                self._api_token = normalized_token
                 if await self.health_check(host, port, api_token=normalized_token):
                     logger.info(
                         "[JiuwenBoxRunner] external jiuwenbox alive at %s:%d "
@@ -269,6 +258,18 @@ class JiuwenBoxRunner:
                 # 进程在跑但还没 ready, 继续等
                 return await self._wait_until_ready(host, port, timeout=timeout)
 
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            env.pop(JIUWENBOX_API_TOKEN_ENV, None)
+            from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+
+            if is_agentos_runtime():
+                env["JIUWENBOX_RUNTIME_PROFILE"] = "agentos"
+            # The official command requests elevation only when preparation is needed.
+            if sys.platform == "win32":
+                if not await self._prepare_windows_environment(policy_path, env.copy()):
+                    return False
+
             # 任何 mismatch (端口变了 / policy 变了 / token 变了 / 进程已退) 都先把旧的清掉。
             if self._process is not None and self._owns_process:
                 logger.info(
@@ -285,33 +286,22 @@ class JiuwenBoxRunner:
 
             self._host = host
             self._port = port
+            self._api_token = normalized_token
 
             cmd = [
                 sys.executable,
+                # Isolate imports from the repository and inherited PYTHONPATH.
+                "-I",
+                "-X",
+                "utf8",
                 "-m",
-                "uvicorn",
+                "jiuwenswarm.server.sandbox.jiuwenbox_server",
                 "jiuwenbox.server.app:app",
                 "--host",
                 host,
                 "--port",
                 str(port),
             ]
-            # 若 jiuwenbox 未安装到 site-packages, 尝试用仓库内源码目录注入 PYTHONPATH
-            env = dict(os.environ)
-            from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-            if is_agentos_runtime():
-                env["JIUWENBOX_RUNTIME_PROFILE"] = "agentos"
-            local_src = _resolve_jiuwenbox_src_dir()
-            if local_src is not None:
-                existing = env.get("PYTHONPATH", "")
-                parts = [str(local_src)]
-                if existing:
-                    parts.append(existing)
-                env["PYTHONPATH"] = os.pathsep.join(parts)
-                logger.info(
-                    "[JiuwenBoxRunner] prepending local jiuwenbox src to PYTHONPATH: %s",
-                    local_src,
-                )
             # 把 policy 路径通过环境变量传给 jiuwenbox-server (与 README 中
             # ``JIUWENBOX_POLICY_PATH`` 用法一致, 即 ``server/app.py`` 启动时读取)。
             # 如果调用方没给, 显式删掉父进程继承下来的同名变量, 避免误用旧值。
@@ -331,8 +321,6 @@ class JiuwenBoxRunner:
                     "[JiuwenBoxRunner] injecting %s (Bearer auth enabled)",
                     JIUWENBOX_API_TOKEN_ENV,
                 )
-            else:
-                env.pop(JIUWENBOX_API_TOKEN_ENV, None)
 
             # Tell jiuwenbox which TCP port it actually bound so
             # ``_derive_protect_ports_from_listen`` protects the real port
@@ -349,6 +337,8 @@ class JiuwenBoxRunner:
                 # Linux: 父进程退出时让子进程收到 SIGTERM (PR_SET_PDEATHSIG)
                 if sys.platform.startswith("linux"):
                     spawn_kwargs["preexec_fn"] = _try_set_pdeathsig
+                elif sys.platform == "win32":
+                    spawn_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
                 self._process = await asyncio.create_subprocess_exec(
                     *cmd,
                     **spawn_kwargs,
@@ -377,6 +367,16 @@ class JiuwenBoxRunner:
 
             ok = await self._wait_until_ready(host, port, timeout=timeout)
             if not ok:
+                if self._process is not None and self._process.returncode is not None:
+                    if self._stderr_pump_task is not None:
+                        await asyncio.wait({self._stderr_pump_task}, timeout=1.0)
+                if not getattr(sys, "frozen", False) and any(
+                    "No module named 'jiuwenswarm'" in line for line in self._stderr_tail
+                ):
+                    self._stderr_tail.append(
+                        "The isolated JiuwenBox launcher requires JiuwenSwarm to be installed in this Python "
+                        "environment. For a source checkout, run uv sync or use the local startup script."
+                    )
                 tail = "\n".join(self._stderr_tail[-40:])
                 if self._process is not None and self._process.returncode is not None:
                     logger.error(
@@ -394,6 +394,58 @@ class JiuwenBoxRunner:
                         tail or "(empty)",
                     )
             return ok
+
+    async def _prepare_windows_environment(self, policy_path: Path | None, env: dict[str, str]) -> bool:
+        """Run JiuwenBox's idempotent Windows setup before starting the service."""
+        command = [sys.executable, "-I", "-X", "utf8", "-m", "jiuwenbox.supervisor.win_setup", "ensure"]
+        if policy_path is not None:
+            command.extend(("--policy-path", str(policy_path)))
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                env=env,
+            )
+        except OSError as exc:
+            self._stderr_tail = [f"Windows JiuwenBox setup could not start: {exc}"]
+            logger.error("[JiuwenBoxRunner] %s", self._stderr_tail[0])
+            return False
+
+        communication = asyncio.create_task(process.communicate())
+        try:
+            output, _ = await asyncio.wait_for(asyncio.shield(communication), timeout=_WINDOWS_SETUP_TIMEOUT)
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            if process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                except OSError as stop_error:
+                    logger.warning("[JiuwenBoxRunner] could not terminate Windows setup: %s", stop_error)
+            try:
+                await asyncio.wait_for(process.wait(), timeout=_WINDOWS_SETUP_REAP_TIMEOUT)
+            except OSError as cleanup_error:
+                logger.warning("[JiuwenBoxRunner] Windows setup process did not exit: %s", cleanup_error)
+            finally:
+                communication.cancel()
+                await asyncio.gather(communication, return_exceptions=True)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            self._stderr_tail = [
+                f"Windows JiuwenBox setup timed out after {_WINDOWS_SETUP_TIMEOUT:g}s; "
+                "check the Windows administrator prompt or the setup logs."
+            ]
+            logger.error("[JiuwenBoxRunner] %s", self._stderr_tail[0])
+            return False
+        if process.returncode:
+            details = output.decode("utf-8", errors="replace").splitlines()
+            self._stderr_tail = [f"Windows JiuwenBox setup failed (exit code {process.returncode})"]
+            self._stderr_tail.extend(details[-(self._STDERR_TAIL_MAX - 1):])
+            logger.error("[JiuwenBoxRunner] %s", self.get_stderr_tail(20))
+            return False
+        return True
 
     async def _pump_stream(self, stream: Any, kind: str) -> None:  # type: ignore[override]
         """持续读取子进程 stdout/stderr, 写入 logger debug; stderr 额外保留滚动尾部."""
@@ -461,6 +513,10 @@ class JiuwenBoxRunner:
             return
         pid = proc.pid
         logger.info("[JiuwenBoxRunner] atexit: terminating subprocess pid=%s", pid)
+        if sys.platform == "win32":
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            return
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -494,32 +550,33 @@ class JiuwenBoxRunner:
         被 ``ensure_running`` 复用: 监测到 policy_path 变更, 需要重启子进程以让
         新的 ``JIUWENBOX_POLICY_PATH`` 生效。
         """
-        for task_attr in ("_stdout_pump_task", "_stderr_pump_task"):
-            task = getattr(self, task_attr, None)
+        proc = self._process
+        if proc is not None and proc.returncode is None and self._owns_process:
+            await self._stop_owned_process(proc)
+        for task in (self._stdout_pump_task, self._stderr_pump_task):
             if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-            setattr(self, task_attr, None)
+        self._stdout_pump_task = None
+        self._stderr_pump_task = None
+        self._process = None
+        self._owns_process = False
+        self._spawned_policy_path = None
+        self._spawned_api_token = None
 
-        proc = self._process
-        if proc is None or proc.returncode is not None:
-            self._process = None
-            self._spawned_policy_path = None
-            self._spawned_api_token = None
-            return
-        if not self._owns_process:
-            self._process = None
-            self._spawned_policy_path = None
-            self._spawned_api_token = None
-            return
+    async def _stop_owned_process(self, proc: asyncio.subprocess.Process) -> None:
         logger.info("[JiuwenBoxRunner] stopping subprocess pid=%s", proc.pid)
         try:
-            proc.terminate()
+            if sys.platform == "win32":
+                try:
+                    proc.send_signal(signal.CTRL_BREAK_EVENT)
+                except OSError:
+                    # A service started without a console cannot send console events.
+                    proc.terminate()
+            else:
+                proc.terminate()
         except ProcessLookupError:
-            self._process = None
-            self._spawned_policy_path = None
-            self._spawned_api_token = None
             return
         # uvicorn 收到 SIGTERM 后会跑 FastAPI lifespan shutdown, 期间会调
         # ``SandboxManager.shutdown_all_sandboxes`` 给每个活的 sandbox 做
@@ -542,7 +599,3 @@ class JiuwenBoxRunner:
                 await proc.wait()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[JiuwenBoxRunner] kill failed: %s", exc)
-        self._process = None
-        self._owns_process = False
-        self._spawned_policy_path = None
-        self._spawned_api_token = None

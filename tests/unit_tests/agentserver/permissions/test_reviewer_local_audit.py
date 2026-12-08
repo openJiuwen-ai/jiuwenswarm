@@ -40,6 +40,12 @@ def audited_rail(tmp_path, monkeypatch):
     monkeypatch.setattr(
         persistent_audit, "sys", SimpleNamespace(platform="linux", maxsize=persistent_audit.sys.maxsize),
     )
+    if persistent_audit.os.name == "nt":
+        # The local-details branch requires a genuinely private descriptor
+        # (st_mode 0o600, owner-only). Windows descriptors report 0o666 and no
+        # geteuid, so the rule cannot be exercised with real files here; keep
+        # this suite POSIX-only instead of faking the security property.
+        pytest.skip("audit local-details rule requires POSIX file modes")
     rail, policy, reviewer, _ = _rail(tmp_path, PolicyEvaluation(level="ask", reason="policy_ask"))
     rail.persistent_audit_writer = persistent_audit.PersistentAuditWriter(data_root=tmp_path / "audit")
     reviewer.reason_code = "authorized_task"
