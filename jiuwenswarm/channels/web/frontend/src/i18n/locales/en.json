@@ -6517,7 +6517,9 @@
       "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
-      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "removeRow": "Remove row",
+      "addRow": "Add row"
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",
