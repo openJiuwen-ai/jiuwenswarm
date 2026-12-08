@@ -15,6 +15,19 @@ const cookie = 'desktop=isolated';
 const current = '/webui/current.json';
 const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
 
+test('MindAgent releases select only the installation identity and static branding', () => {
+  const release = require('../../scripts/mindagent/desktop-release.json');
+  const bird = require('../../scripts/mindagent/desktop-release-bird.json');
+  for (const product of [release, bird]) {
+    assert.deepEqual(Object.keys(product).sort(), ['brand', 'installationId']);
+    assert.equal(product.installationId, 'com.openjiuwen.mindagent.desktop');
+    assert.deepEqual(Object.keys(product.brand).sort(), ['id', 'sha256', 'version']);
+  }
+  assert.equal(release.brand.id, 'demo.brand');
+  assert.equal(bird.brand.id, 'bird.workbench');
+  assert.deepEqual(require('../../scripts/mindagent/desktop-release-plain.json'), {});
+});
+
 async function check(t, descriptions) {
   let polls = 0;
   const server = http.createServer((request, response) => {

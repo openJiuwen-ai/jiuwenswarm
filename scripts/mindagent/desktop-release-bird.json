@@ -1,0 +1,8 @@
+{
+  "installationId": "com.openjiuwen.mindagent.desktop",
+  "brand": {
+    "id": "bird.workbench",
+    "version": "1.0.29",
+    "sha256": "4d4dbfb2cb96c2b18c95bc0fdaae20dc4083461fb2e2bdfc9b04b8e4794846a1"
+  }
+}

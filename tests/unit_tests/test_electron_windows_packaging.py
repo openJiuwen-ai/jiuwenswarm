@@ -134,6 +134,30 @@ def test_legacy_user_upgrade_reuses_app_id_and_previous_install_location():
     assert "LegacyUserInstallDir" not in electron
 
 
+@pytest.mark.parametrize("installer_id", [None, "com.openjiuwen.mindagent.desktop"])
+def test_release_installation_id_for_each_packager(tmp_path, monkeypatch, capsys, installer_id):
+    from scripts.mindagent.prepare_release import main
+
+    release = json.loads((ROOT / "scripts/mindagent/desktop-release-plain.json").read_text(encoding="utf-8"))
+    if installer_id is not None:
+        release["installationId"] = installer_id
+    manifest = tmp_path / "release.json"
+    manifest.write_text(json.dumps(release), encoding="utf-8")
+    release_args = ["--release", str(manifest)]
+    monkeypatch.setattr(sys, "argv", ["prepare_release", str(tmp_path), str(tmp_path / "win"), *release_args])
+    main()
+    metadata = json.loads(capsys.readouterr().out)
+    if installer_id is None:
+        assert "installationId" not in metadata
+    else:
+        assert metadata["installationId"] == installer_id
+    monkeypatch.setattr(sys, "argv", [
+        "prepare_release", str(tmp_path), str(tmp_path / "mac"), *release_args, "--emit-shell",
+    ])
+    main()
+    assert f"installation_id={installer_id or 'com.workswarm.desktop'}" in capsys.readouterr().out.splitlines()
+
+
 @pytest.mark.skipif(not (shutil.which("pwsh") or shutil.which("powershell")), reason="requires PowerShell")
 @pytest.mark.parametrize("overrides, expected", [
     ({}, []),
