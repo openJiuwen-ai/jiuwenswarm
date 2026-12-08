@@ -1,4 +1,4 @@
-"""Pin release dependencies to official Git commits, exact PyPI versions, or content-pinned HTTPS wheels."""
+"""Pin release dependencies to official Git commits, exact PyPI versions, or locked HTTPS wheels."""
 
 from __future__ import annotations
 
@@ -30,8 +30,15 @@ _PYPI_REGISTRY = "https://pypi.org/simple"
 _HTTPS_WHEEL = re.compile(
     r"https://[^/?#@\\\s]+/(?:[^/?#\\\s]+/)*"
     r"(?P<filename>(?P<distribution>openjiuwen(?:_agent_gateway)?)-[^/?#\\\s]+-py3-none-any\.whl)"
-    r"#sha256=(?P<digest>[0-9a-f]{64})"
+    r"(?:#sha256=(?P<digest>[0-9a-f]{64}))?"
 )
+
+
+def _https_wheel(name: str, url: str) -> re.Match[str]:
+    wheel = _HTTPS_WHEEL.fullmatch(url)
+    if wheel is None or canonicalize_name(wheel["distribution"]) != name:
+        raise ValueError(f"Release blocked: expected a versioned HTTPS wheel for {name}.")
+    return wheel
 
 
 def _check_https_wheel_lock(name: str, package: dict, wheel: re.Match[str]) -> None:
@@ -47,11 +54,14 @@ def _check_https_wheel_lock(name: str, package: dict, wheel: re.Match[str]) -> N
     if locked != expected:
         raise ValueError(f"Release blocked: uv.lock must match the HTTPS wheel version for {name}.")
 
+    digest = wheel["digest"]
+    if digest is None:
+        return
     artifacts = package.get("wheels")
     if not isinstance(artifacts, list) or len(artifacts) != 1 or not isinstance(artifacts[0], dict):
         raise ValueError(f"Release blocked: uv.lock must contain exactly one HTTPS wheel record for {name}.")
     artifact = artifacts[0]
-    if artifact.get("url") != url or artifact.get("hash") != "sha256:" + wheel["digest"]:
+    if artifact.get("url") != url or artifact.get("hash") != "sha256:" + digest:
         raise ValueError(f"Release blocked: uv.lock must match the HTTPS wheel URL and SHA-256 for {name}.")
 
 
@@ -104,18 +114,14 @@ def validate_release_dependencies(project_root: Path) -> None:
                 pins.setdefault(name, set()).add(_pypi_pin(requirement, location))
                 continue
             if name in _RELEASE_WHEEL_PACKAGES and requirement.url.startswith("https://"):
-                wheel = _HTTPS_WHEEL.fullmatch(requirement.url)
-                if wheel is None or canonicalize_name(wheel["distribution"]) != name:
-                    raise ValueError(
-                        f"Release blocked: expected a versioned HTTPS wheel with a SHA-256 pin for {name}."
-                    )
+                wheel = _https_wheel(name, requirement.url)
                 if location == "project.dependencies" and requirement.marker is None:
                     https_wheels[name] = wheel
                 elif name not in https_wheels or wheel.string != https_wheels[name].string:
                     raise ValueError(
                         f"Release blocked: declare the pinned HTTPS wheel for {name} in project.dependencies."
                     )
-                pins.setdefault(name, set()).add((wheel.string, wheel["digest"]))
+                pins.setdefault(name, set()).add((wheel.string, wheel["digest"] or ""))
                 continue
             direct_reference = urlsplit((requirement.url or "").removeprefix("git+"))
             repository, _, revision = direct_reference._replace(query="", fragment="").geturl().rpartition("@")
@@ -130,6 +136,12 @@ def validate_release_dependencies(project_root: Path) -> None:
         if name in https_wheels:
             if sdk_source != {"url": https_wheels[name].string}:
                 raise ValueError(f"Release blocked: the HTTPS uv source for {name} must contain only the pinned URL.")
+            continue
+        url = sdk_source.get("url")
+        if name in _RELEASE_WHEEL_PACKAGES and isinstance(url, str) and sdk_source == {"url": url}:
+            wheel = _https_wheel(name, url)
+            https_wheels[name] = wheel
+            pins.setdefault(name, set()).add((url, wheel["digest"] or ""))
             continue
         pins.setdefault(name, set()).add(
             _official_pin(name, sdk_source.get("git", ""), sdk_source.get("rev", ""), "tool.uv.sources")

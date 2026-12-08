@@ -144,9 +144,30 @@ def test_https_core_and_gateway_hashes_reach_wheel_metadata(tmp_path):
     assert requirements["openjiuwen-agent-gateway"] == gateway
 
 
+@pytest.mark.parametrize("use_uv_sources", [False, True])
+def test_https_wheels_do_not_require_hashes_in_dependency_urls(tmp_path, use_uv_sources):
+    core, gateway = _https_core_and_gateway_project(tmp_path)
+    urls = {
+        "openjiuwen": core.partition("#")[0],
+        "openjiuwen-agent-gateway": gateway.partition("#")[0],
+    }
+    manifest = tmp_path / "pyproject.toml"
+    config = manifest.read_text().replace(core, urls["openjiuwen"]).replace(gateway, urls["openjiuwen-agent-gateway"])
+    if use_uv_sources:
+        sources = []
+        for name, url in urls.items():
+            version = CORE_WHEEL_VERSION if name == "openjiuwen" else "2.3.4"
+            config = config.replace(f"{name} @ {url}", f"{name}=={version}")
+            sources.append(f'{name} = {{ url = "{url}" }}')
+        config += "\n[tool.uv.sources]\n" + "\n".join(sources) + "\n"
+    manifest.write_text(config)
+    requirements = {item.name: item.url for item in _build_wheel_requirements(tmp_path)}
+    assert requirements == (dict.fromkeys(urls) if use_uv_sources else urls)
+
+
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
     ("pyproject.toml", "openjiuwen_agent_gateway-2.3.4", "openjiuwen-2.3.4", "versioned HTTPS wheel"),
-    ("pyproject.toml", "#sha256=" + GATEWAY_DIGEST, "", "SHA-256 pin"),
+    ("pyproject.toml", "#sha256=" + GATEWAY_DIGEST, "#sha256=1234", "versioned HTTPS wheel"),
     ("uv.lock", GATEWAY_DIGEST, "4" * 64, "wheel URL and SHA-256"),
     ("uv.lock", 'name = "openjiuwen-agent-gateway"', 'name = "other"', "present in uv.lock"),
 ])
@@ -203,7 +224,6 @@ def test_https_core_rejects_invalid_wheel_version(tmp_path):
     ("pyproject.toml", "https://", "http://", "official repository"),
     ("pyproject.toml", "https://", "https://user@", "versioned HTTPS wheel"),
     ("pyproject.toml", f"openjiuwen-{CORE_WHEEL_VERSION}-", "wrong-package-", "versioned HTTPS wheel"),
-    ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "", "versioned HTTPS wheel"),
     ("pyproject.toml", "#sha256=" + CORE_WHEEL_DIGEST, "#sha256=1234", "versioned HTTPS wheel"),
     ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),
     (
