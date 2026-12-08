@@ -2690,38 +2690,6 @@ class AgentRuntime:
 
         request, metadata = await self._normalize_chat_after_claim(request)
 
-        # Session default equipment (SDD-0030): seed global defaults into a
-        # fresh session's omitted ``mcp`` field, then persist the snapshot so
-        # the panel reflects the mounted state and the snapshot takes over
-        # from the next turn. This is the single guaranteed entry point for
-        # web chat.send (the adapter-layer restore in interface.py is only
-        # reached via a different dispatch route).
-        if (
-            request.req_method == ReqMethod.CHAT_SEND
-            and isinstance(request.params, dict)
-            and request.session_id
-        ):
-            from jiuwenswarm.server.runtime.agent_adapter.interface import (
-                restore_chat_send_equipment_params_sync,
-            )
-
-            restore_chat_send_equipment_params_sync(
-                request.session_id, request.params
-            )
-            _seeded_mcp = request.params.get("mcp")
-            if isinstance(_seeded_mcp, list) and _seeded_mcp:
-                from jiuwenswarm.server.runtime.session.session_metadata import (
-                    save_session_equipment,
-                )
-
-                await asyncio.to_thread(
-                    save_session_equipment,
-                    request.session_id,
-                    agent_template_name=request.params.get("agent_template_name"),
-                    plugin_names=request.params.get("plugin_names"),
-                    mcp=_seeded_mcp,
-                )
-
         refusal = self._swarm_npc_chat_refusal(request, metadata)
         if refusal is not None:
             yield refusal
@@ -2751,6 +2719,7 @@ class AgentRuntime:
                 raise RuntimeStateError("session is not owned by this Runtime")
             if snapshot and snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
                 raise RuntimeStateError("session is closing or closed")
+        await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
         if (
             work_kind is SessionWorkKind.CONTROL_INPUT
@@ -4801,6 +4770,49 @@ class AgentRuntime:
                 if mode_switch_channel_owns(metadata, request.channel_id):
                     await self._ensure_session_registered(request)
         return self._normalize_request_with_metadata(request)
+
+    async def _restore_chat_send_equipment(self, request: AgentRequest) -> None:
+        """Backfill or seed a chat.send request's equipment, then persist it.
+
+        The web ``chat.send`` dispatch reaches ``_stream_under_tenant`` without
+        the adapter-layer restore in ``interface.py`` / ``stream_execution.py``,
+        so a fresh Session's omitted ``mcp`` field was never seeded on this
+        route and its snapshot was never written. Call this only after the
+        read-only and validation guards: a refused NPC turn or an invalid turn
+        must not touch the Session's equipment snapshot.
+
+        The restore itself runs in a worker thread because it reads Session
+        metadata from disk. A non-empty ``mcp`` selection is persisted so the
+        equipment panel reflects the mounted state and the snapshot takes over
+        from the next turn.
+
+        Args:
+            request: The admitted chat.send request; ``params`` is updated in place.
+        """
+        if (
+            request.req_method != ReqMethod.CHAT_SEND
+            or not isinstance(request.params, dict)
+            or not request.session_id
+        ):
+            return
+        from jiuwenswarm.server.runtime.agent_adapter.interface import (
+            restore_chat_send_equipment_params,
+        )
+
+        await restore_chat_send_equipment_params(request.session_id, request.params)
+        mcp = request.params.get("mcp")
+        if isinstance(mcp, list) and mcp:
+            from jiuwenswarm.server.runtime.session.session_metadata import (
+                save_session_equipment,
+            )
+
+            await asyncio.to_thread(
+                save_session_equipment,
+                request.session_id,
+                agent_template_name=request.params.get("agent_template_name"),
+                plugin_names=request.params.get("plugin_names"),
+                mcp=mcp,
+            )
 
     @classmethod
     def uses_session_runtime(

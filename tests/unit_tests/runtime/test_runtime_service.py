@@ -180,6 +180,170 @@ async def test_swarm_cannot_send_chat_to_npc(monkeypatch, streaming, metadata):
     load_metadata.assert_called_once()
 
 
+def _equipment_request(**params: Any) -> AgentRequest:
+    return AgentRequest(
+        request_id="equipment", session_id="fresh-session", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, is_stream=True,
+        params={"query": "hello", **params},
+    )
+
+
+@pytest.fixture
+def equipment_ports(monkeypatch):
+    """Patch the disk-backed equipment reads and writes the restore relies on."""
+    metadata = "jiuwenswarm.server.runtime.session.session_metadata"
+    ports = SimpleNamespace(
+        snapshot=MagicMock(return_value={}),
+        defaults=MagicMock(return_value=[]),
+        save=MagicMock(),
+    )
+    monkeypatch.setattr(f"{metadata}.get_session_equipment", ports.snapshot)
+    monkeypatch.setattr("jiuwenswarm.common.config.get_default_equipment_mcp_names", ports.defaults)
+    monkeypatch.setattr(f"{metadata}.save_session_equipment", ports.save)
+    return ports
+
+
+@pytest.mark.asyncio
+async def test_chat_send_seeds_default_equipment_for_fresh_session(equipment_ports) -> None:
+    """A fresh Session gets the global default MCP set and its snapshot is written once."""
+    equipment_ports.defaults.return_value = ["docs", "search"]
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request()
+
+    await runtime._restore_chat_send_equipment(request)
+
+    assert request.params["mcp"] == ["docs", "search"]
+    equipment_ports.save.assert_called_once_with(
+        "fresh-session", agent_template_name=None, plugin_names=None, mcp=["docs", "search"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_send_restores_saved_equipment_without_reseeding_defaults(equipment_ports) -> None:
+    """A Session that already persisted a selection keeps it; defaults are not consulted."""
+    equipment_ports.snapshot.return_value = {"mcp": ["saved"], "plugin_names": ["notes"]}
+    equipment_ports.defaults.return_value = ["docs"]
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request()
+
+    await runtime._restore_chat_send_equipment(request)
+
+    assert request.params["mcp"] == ["saved"]
+    assert request.params["plugin_names"] == ["notes"]
+    equipment_ports.defaults.assert_not_called()
+    equipment_ports.save.assert_called_once_with(
+        "fresh-session", agent_template_name=None, plugin_names=["notes"], mcp=["saved"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_send_keeps_explicit_empty_equipment_and_skips_persist(equipment_ports) -> None:
+    """An explicit ``mcp: []`` means "clear": it is never overwritten or persisted."""
+    equipment_ports.defaults.return_value = ["docs"]
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request(mcp=[])
+
+    await runtime._restore_chat_send_equipment(request)
+
+    assert request.params["mcp"] == []
+    equipment_ports.defaults.assert_not_called()
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_chat_send_without_defaults_neither_seeds_nor_persists(equipment_ports) -> None:
+    """No saved selection and no global defaults leaves the request untouched."""
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request()
+
+    await runtime._restore_chat_send_equipment(request)
+
+    assert "mcp" not in request.params
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.parametrize("request", [
+    AgentRequest(
+        request_id="goal", session_id="fresh-session", channel_id="web",
+        req_method=ReqMethod.COMMAND_GOAL, params={"action": "get"},
+    ),
+    AgentRequest(
+        request_id="no-dict", session_id="fresh-session", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params="hello",
+    ),
+    AgentRequest(
+        request_id="no-session", session_id=None, channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, params={"query": "hello"},
+    ),
+])
+@pytest.mark.asyncio
+async def test_restore_chat_send_equipment_ignores_other_requests(equipment_ports, request) -> None:
+    """Only a chat.send with dict params and a Session reads or writes equipment."""
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+
+    await runtime._restore_chat_send_equipment(request)
+
+    equipment_ports.snapshot.assert_not_called()
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.parametrize("metadata", [{"execution_profile": "app_role"}, {"npc_session": True}])
+@pytest.mark.asyncio
+async def test_swarm_npc_chat_skips_equipment_restore(monkeypatch, equipment_ports, metadata) -> None:
+    """A turn refused as read-only never seeds defaults or writes the NPC Session snapshot."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        MagicMock(return_value={"mode": "agent.work.normal", "work_mode": "work", **metadata}),
+    )
+    equipment_ports.defaults.return_value = ["docs"]
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    runtime._started = True
+    runtime._ensure_session_registered = AsyncMock()
+    request = AgentRequest(
+        request_id="npc", session_id="app-npc", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, is_stream=True,
+        params={"chat_surface": "swarm", "query": "hello"},
+    )
+
+    events = await _collect_events(runtime.stream(request))
+
+    assert events[0].payload["code"] == "NPC_SESSION_READ_ONLY"
+    equipment_ports.snapshot.assert_not_called()
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_chat_send_restores_equipment_before_session_registration(monkeypatch) -> None:
+    """An admitted chat.send restores its equipment after the guards and before execution."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        MagicMock(return_value={"mode": "agent.work.normal", "work_mode": "work"}),
+    )
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    runtime._started = True
+    calls: list[str] = []
+
+    async def restore(self, request: AgentRequest) -> None:
+        calls.append("restore")
+
+    async def register(request: AgentRequest) -> None:
+        calls.append("register")
+        raise RuntimeError("stop before execution")
+
+    monkeypatch.setattr(AgentRuntime, "_restore_chat_send_equipment", restore)
+    runtime._ensure_session_registered = register
+    request = AgentRequest(
+        request_id="admitted", session_id="fresh-session", channel_id="web",
+        req_method=ReqMethod.CHAT_SEND, is_stream=True,
+        params={"query": "hello"},
+    )
+
+    with pytest.raises(RuntimeError, match="stop before execution"):
+        await _collect_events(runtime.stream(request))
+
+    assert calls == ["restore", "register"]
+
+
 def test_npc_chat_keeps_app_messages_and_read_only_attachments():
     request = AgentRequest(
         request_id="app", session_id="app-npc", channel_id="web", req_method=ReqMethod.CHAT_SEND,
