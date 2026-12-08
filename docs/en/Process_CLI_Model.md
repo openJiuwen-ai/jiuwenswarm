@@ -52,6 +52,11 @@ If Work's plan approval rail or the CUA approval rail shared by Work/Code fails 
 or initialize during assembly, Agent construction stops and reports the error.
 Cron retains its existing CUA approval skip.
 
+Ordinary Minimal conversations defer the SkillManager and do not prepare Team Skill storage.
+Selected Skills load before the model request; the first `skill_tool` call prepares the
+catalogue before executing the original SDK tool, with enabled-state checks preserved.
+Preparation runs in a worker thread. Failures are reported and may be retried.
+
 ## 2. Windows CMD examples
 
 Select a configured connection:

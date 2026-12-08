@@ -19,6 +19,8 @@ import re
 import shutil
 import tempfile
 import time
+import threading as _threading
+from importlib import import_module as _import_module
 from concurrent.futures import Future
 from contextlib import aclosing
 from copy import deepcopy
@@ -158,8 +160,30 @@ from jiuwenswarm.server.runtime.session.session_history import (
 from jiuwenswarm.server.runtime.session.session_manager import SessionManager
 from jiuwenswarm.server.runtime.session_assets import get_session_asset_manager
 from jiuwenswarm.server.runtime.skill.archive_store import ARCHIVE_DIRNAME
-from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager, SkillRpcError
 from jiuwenswarm.server.utils.utils import is_team_params
+
+
+_LAZY_SKILL_EXPORTS = ("SkillManager", "SkillRpcError")
+
+
+def _skill_symbol(name: str) -> Any:
+    if name in globals():
+        return globals()[name]
+    module = _import_module("jiuwenswarm.server.runtime.skill.skill_manager")
+    for symbol in _LAZY_SKILL_EXPORTS:
+        if symbol not in globals():
+            globals()[symbol] = getattr(module, symbol)
+    return globals()[name]
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_SKILL_EXPORTS:
+        return _skill_symbol(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_SKILL_EXPORTS))
 
 
 def _with_request_runtime_context(
@@ -1976,15 +2000,22 @@ class JiuWenSwarm:
             raise ValueError("process CLI run options require a single-Agent adapter")
         await configure(max_turns=max_turns, host_tools=host_tools)
 
-    def __init__(self) -> None:
-        self._prepare_skill_library()
+    def __init__(self, *, _defer_skill_manager: bool = False) -> None:
+        self._defer_skill_manager = _defer_skill_manager
+        self._skill_manager_init_lock = _threading.Lock()
+        self._skill_manager_instance: Any = None
+        if not _defer_skill_manager:
+            self._prepare_skill_library()
         self._adapter: AgentAdapter | None = None
         # PersonalContext Rail follows the Host runtime switch.  Keep the
         # latest snapshot on the facade so a lazily-created adapter inherits
         # the current state before its first rail synchronization.
         self._personal_context_runtime_enabled: bool = False
         self._sdk_name: str | None = None
-        self._skill_manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))
+        if not _defer_skill_manager:
+            self._skill_manager = _skill_symbol("SkillManager")(
+                workspace_dir=str(get_agent_workspace_dir())
+            )
         self._session_asset_manager = get_session_asset_manager()
         self._session_manager = SessionManager()
         self._heartbeat_service: Any | None = None
@@ -2000,6 +2031,27 @@ class JiuWenSwarm:
         ] | None = None
         # SkillDev 模式：懒初始化，首次 skilldev.* 请求时构造
         self._skilldev_service = None
+
+    @property
+    def _skill_manager(self) -> Any:
+        return self._get_skill_manager()
+
+    @_skill_manager.setter
+    def _skill_manager(self, manager: Any) -> None:
+        self._skill_manager_instance = manager
+
+    def _get_skill_manager(self) -> Any:
+        manager = getattr(self, "_skill_manager_instance", None)
+        if manager is None:
+            with self._skill_manager_init_lock:
+                manager = self._skill_manager_instance
+                if manager is None:
+                    manager = _skill_symbol("SkillManager")(
+                        workspace_dir=str(get_agent_workspace_dir())
+                    )
+                    manager.set_skillnet_install_complete_hook(self._on_skillnet_install_complete)
+                    self._skill_manager_instance = manager
+        return manager
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the AgentServer-owned Heartbeat runtime before adapter creation."""
@@ -2082,7 +2134,10 @@ class JiuWenSwarm:
         if self._adapter is None:
             self._sdk_name = resolve_sdk_choice()
             self._adapter = create_adapter(self._sdk_name, mode=mode)
-            if hasattr(self._adapter, "set_skill_manager"):
+            skill_factory = getattr(self._adapter, "set_skill_manager_factory", None)
+            if mode == "minimal" and self._defer_skill_manager and callable(skill_factory):
+                skill_factory(self._get_skill_manager)
+            elif hasattr(self._adapter, "set_skill_manager"):
                 self._adapter.set_skill_manager(self._skill_manager)
             if hasattr(self._adapter, "set_heartbeat_service"):
                 self._adapter.set_heartbeat_service(self._heartbeat_service)
@@ -2099,9 +2154,9 @@ class JiuWenSwarm:
                 self._adapter.set_permissions_external_input_context_builder(
                     self._permissions_external_input_context_builder
                 )
-            self._skill_manager.set_skillnet_install_complete_hook(
-                self._on_skillnet_install_complete
-            )
+            manager = self._skill_manager_instance
+            if manager is not None:
+                manager.set_skillnet_install_complete_hook(self._on_skillnet_install_complete)
             logger.info("[JiuWenSwarm] Initialized adapter: sdk=%s, mode=%s", self._sdk_name, mode)
         return self._adapter
 
@@ -3328,7 +3383,7 @@ class JiuWenSwarm:
         try:
             await self._run_skills_rebuild_followup(request, payload)
             write_rebuild_job(skill_dir, {**job, "status": "done", "success": True})
-        except SkillRpcError as exc:
+        except _skill_symbol("SkillRpcError") as exc:
             write_rebuild_job(
                 skill_dir,
                 {
@@ -3377,7 +3432,7 @@ class JiuWenSwarm:
         """
         followup = str(payload.get("followup_prompt") or "").strip()
         if not followup:
-            raise SkillRpcError("SKILL_REBUILD_FAILED", "evolve_rebuild follow-up prompt 为空")
+            raise _skill_symbol("SkillRpcError")("SKILL_REBUILD_FAILED", "evolve_rebuild follow-up prompt 为空")
 
         target = payload.get("rebuild_target") if isinstance(payload.get("rebuild_target"), dict) else {}
         skill_dir_raw = str(target.get("skill_dir") or "").strip()
@@ -3540,7 +3595,7 @@ class JiuWenSwarm:
         followup = str(payload.get("followup_prompt") or "").strip()
         output_dir = str(payload.get("output_dir") or "").strip()
         if not followup or not output_dir:
-            raise SkillRpcError(
+            raise _skill_symbol("SkillRpcError")(
                 "SKILL_INVALID_PACKAGE",
                 "create-from-knowledge follow-up 参数不完整",
             )
@@ -3613,9 +3668,9 @@ class JiuWenSwarm:
                         exc,
                     )
                 raise
-            except SkillRpcError as exc:
+            except _skill_symbol("SkillRpcError") as exc:
                 if stream_error:
-                    raise SkillRpcError(
+                    raise _skill_symbol("SkillRpcError")(
                         exc.code, f"{exc.message} ({stream_error})"
                     ) from exc
                 raise
@@ -7317,3 +7372,7 @@ class JiuWenSwarm:
             self._adapter = None
 
         logger.info("[JiuWenSwarm] cleanup: 完成")
+
+
+# Keep wildcard imports compatible with the previously eager Skill exports.
+__all__ = sorted({name for name in globals() if not name.startswith("_")} | set(_LAZY_SKILL_EXPORTS))

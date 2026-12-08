@@ -9,6 +9,7 @@ modules:
   - jiuwenswarm/server/runtime/agent_adapter
   - jiuwenswarm/agents/harness/common/rails/interrupt
   - jiuwenswarm/agents/harness/code/rails
+  - jiuwenswarm/agents/harness/minimal
 files:
   - jiuwenswarm/channels/process_cli/commands.py
   - jiuwenswarm/channels/process_cli/display_context.py
@@ -25,6 +26,9 @@ files:
   - jiuwenswarm/agents/harness/common/rails/interrupt/resume_protocol.py
   - jiuwenswarm/agents/harness/common/rails/interrupt/interrupt_helpers.py
   - jiuwenswarm/agents/harness/code/rails/__init__.py
+  - jiuwenswarm/agents/harness/minimal/skill_preparation.py
+  - tests/unit_tests/agentserver/test_minimal_runtime.py
+  - tests/unit_tests/agentserver/test_startup_import_boundaries.py
 designs: []
 design_note: 用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。
 ---
@@ -127,3 +131,25 @@ design_note: 用户明确要求联合优化、验证并适配 0.2.10/develop；�
 | minimal | 无探针 | 8.008 |
 
 每格仅 1 次冒烟，用于确认修复后正常回复和导入边界，不能证明稳定提速或 P95。打点 Minimal 的首次模型请求前仍未加载完整 Deep/Code 适配器、Code planning、计划审批及 CUA 审批模块。新包的五阶段原始打点与无探针结果单列保存；既有历史 A/B 表不混入新样本。未做 Web/TUI/IM 完整联调或远端 CI 验收。
+
+## 2026-12-08 Minimal 首次回复的进一步优化
+
+前一轮五阶段复核说明：移除提前导入后，Runner 和 Facade 首次使用公共依赖时仍需付费，不能把第三阶段下降全部解释为总耗时收益。本轮只消除 Minimal 普通回复用不到的宿主 Skill 目录准备，不削减 Runner、权限、上下文压缩或持久化。
+
+本轮同步基线固定为 releases/0.2.10 `22f9c64a985baa1f3b2f31ddd3fde987364009b2`、develop `5f36e0516b6ea24b79394c7c459564bae2aed818`，分别叠加上一版 PR head `28445f76593c0b3f35ba87c408935701f754c7f6`、`05b32ede5965f73adca20c8c7ed938e9cda47771`。这里的 base 是同步后的旧 PR，candidate 是本轮增量，不与前述历史表混为同一批采样。
+
+1. AgentManager 仅为 Minimal 向既有 Facade 传入私有的按需初始化标记。默认 Facade 构造、Code/Work 初始化和真实管理接口保留；该行为对所有经过此 AgentManager 的 Minimal 消费者生效，不是渠道判断。
+2. Facade 按需导入真实 SkillManager/SkillRpcError，保留显式及冷通配导出的对象身份。构造成功并绑定 SkillNet 完成回调后才缓存实例；失败不缓存空目录。MinimalAdapter 接收同一 Facade 的工厂，并在线程锁内共享首次创建结果。
+3. 普通 Minimal 回复不读取宿主全量 Skill 目录；选中 Skill 在模型请求前通过既有启用校验并读取完整文件。原 SDK skill_tool、bash、read_file 的 schema 和实现保留。
+4. 真实 SDK skill_tool 的 get_skills 是同步回调，因此新增轻量的 MinimalSkillPreparationRail：在权限放行后、原工具执行前通过 asyncio.to_thread 准备目录。SDK 会吞掉普通回调异常，故准备失败使用 AbortError(cause=原异常) 中止该回调链，阻止同步工具再次创建；后续调用仍可重试。SDK 拒绝工具后仍执行后续 Rail，因此准备 Rail 同时检查既有 _skip_tool 标记，避免被拒绝的调用创建目录。线程初始化不改写工具权限规则。
+5. Release 的 Minimal 不再执行 Facade 中仅服务 Team 目录的准备；单 Agent SkillManager 继续解析原来的 Workspace/skills 路径。Develop 目标分支已去掉该无条件 Team 准备，本轮不重复改造。
+
+当前 Minimal 契约同步至 `jiuwenswarm/agents/harness/minimal/docs/specs/S_01_minimal-mode.md`。本轮未修改 Core、连接器/解析器注册、依赖声明、锁文件或默认模式；未添加后台预热和并行启动任务。
+
+### 本轮行为与兼容复验
+
+- 补齐准备失败中止回调链后，CLI、Minimal、权限/恢复、上下文/审批和 Skill 管理相关广泛回归：release 1609 passed、2 skipped；develop 1624 passed、2 skipped。
+- 随后修正 SDK 拒绝后仍继续执行后续 Rail 的多余准备，最终源码的真实 Minimal SDK、AgentServer 模式及冷导入边界复验：release 183 passed in 115.49s；develop 182 passed in 105.81s。两组验证分列，不将广泛回归称为最后局部修正后的全量重跑。
+- 最终 WHL 的源码、包内及安装位置 Python 文件逐字节一致：release 1829 个，develop 1953 个，RECORD 有效；同分支对照的依赖版本和 Core pin 一致。
+- 最终安装包冷 Facade 通配导出：release 115 个、develop 106 个名称均与各自同步基线一致；SkillManager/SkillRpcError 保持真实对象身份，普通 import 不加载 SkillManager。
+- 最终安装包两分支共 6 个行为场景全部退出 0：真实 CLI 首次 skill_tool 通过真实 SkillManager 读取 SKILL.md，随机正文未写入提示词，在下一轮实际 tool 消息独立核实；选中 Skill 经 CLI 共用 Runtime client 在首次模型请求前读取完整 YAML/正文；真实 CLI 拒绝 skill_tool 时实例化计数为 0，模型未收到文件正文。前两种准备均不在 Runtime 事件循环线程执行。冻结的机器 JSON schema 未扩展 Minimal，选中 Skill 的程序驱动不当作完整 CLI 入口证据。

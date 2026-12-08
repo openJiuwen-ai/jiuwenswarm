@@ -41,6 +41,8 @@ jiuwenswarm-process "只回复 CLI_OK" --mode minimal --timeout 120
 
 Work 的计划审批 rail，以及 Work/Code 共用的 CUA 审批 rail，如果在装配时导入或初始化失败，会终止本次 Agent 构建并报告错误。Cron 原有的 CUA 审批跳过规则保持不变。
 
+Minimal 普通对话不会提前初始化 SkillManager，也不为本模式准备 Team Skill 存储。选中 Skill 时会在发送模型请求前加载目录；模型首次调用 `skill_tool` 时会在工具执行前加载，仍使用原有启用状态校验和 SDK 工具实现。首次 Skill 准备在线程中执行，失败会报错，后续可重试。
+
 ## 2. 完整 CMD 示例
 
 以下示例中的模型名称、服务地址和密钥应换成测试机的真实配置。

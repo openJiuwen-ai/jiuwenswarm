@@ -12,11 +12,12 @@ files:
 - jiuwenswarm/agents/harness/minimal/spec.py
 - jiuwenswarm/agents/harness/minimal/prompt.py
 - jiuwenswarm/agents/harness/minimal/attachments.py
+- jiuwenswarm/agents/harness/minimal/skill_preparation.py
 ---
 
 # minimal 运行契约
 
-修订日期：2026-11-30。
+修订日期：2026-12-08。
 
 ## 范围与边界
 
@@ -29,6 +30,7 @@ MinimalAdapter 是独立产品适配器，与 CodeAdapter、Work 适配器平级
 2. 系统提示词固定为 `You are JiuwenSwarm, an interactive coding agent that helps users understand, modify, and test software.`；模型只看到 bash、read_file、skill_tool。三项工具的参数结构与执行行为直接复用 SDK，不删参数或增加前台执行限制；Bash 保留既有 `run_in_background` 能力。Bash 说明按可用工具适配：允许 Shell 搜索及修改文件，保留工作目录、实际 Shell、路径引用、输出范围、针对性测试、并行与依赖顺序、超时、后台结果获取和避免长等待等必要指导，删除未提供工具的要求及冗长示例、通用 Git 工作流。read_file 的工具说明和 limit 参数说明也在本模式的 prompt.py 中维护，强调按需读取、通过 Bash 搜索；skill_tool 说明强调按已知名称读取技能，已有附件正文直接使用，缺失或需要刷新时才重新读取，通过 relative_file_path 获取补充文件或子技能。说明覆盖只作用于 minimal 的工具实例；read_file 的绝对行号、按需分页和图片限制修复继续使用公共 SDK 实现，两个图片输入开关均为 True。
 3. 用户任务保持原文。选中 Skill 经启用状态校验后，完整读取 SKILL.md，包括 YAML；以 `<skill>`、`<name>`、`<path>` 和英文用途说明组成补充 user 消息，位于本轮任务之后。多个 Skill 合成一条补充消息，本轮工具循环只加入一次。未选中的全量技能目录不注入。
    附件由宿主在调用模型前组装，不经过 skill_tool。模型随后调用 skill_tool 读取的内容作为普通 tool 消息进入下一次请求，不自动转成附件；该工具不提供按任务搜索全局技能的能力。
+   经 AgentManager 创建的 Minimal 在未选择或调用 Skill 时，不初始化宿主 SkillManager，也不为该模式准备 Team Skill 存储。选中 Skill 时在首次模型请求前准备；调用 skill_tool 时在权限放行后、工具执行前准备。准备在线程执行，并发首次使用共享同一实例，失败不缓存为空目录，后续调用可以重试。准备失败会阻止当前工具执行，不在同步工具中再次初始化；被权限拒绝的工具不触发准备。直接构造公共 Facade 的默认行为保持原样。
 4. cwd、平台及实际 shell 选择说明经现有环境 attachment 提供。沙箱启用但不可用时失败，不回落宿主执行。会话绑定项目根后，后续请求不能静默换根；允许根内 cwd。
    创建会话时未提供项目目录，可在首轮业务请求中使用已通过宿主检查的 workspace_dir 完成绑定。
    初始化、权限和工具装配与后续请求校验使用相同的有效目录；被宿主拒绝的目录覆盖不能重新启用，裸 cwd 不作为项目身份。
