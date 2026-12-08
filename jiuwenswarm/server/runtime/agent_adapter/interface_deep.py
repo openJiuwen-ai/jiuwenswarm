@@ -23242,12 +23242,18 @@ class JiuWenSwarmDeepAdapter:
 
     async def repair_model_response(self, prompt: str) -> str | None:
         """Run a focused repair prompt using the currently selected chat model."""
-        if self._model is None:
+        model = (
+            getattr(self, "_active_request_model", None)
+            or getattr(self, "_last_resolved_model", None)
+            or self._model
+            or self._configured_default_model()
+        )
+        if model is None:
             logger.warning("[JiuWenSwarmDeepAdapter] repair skipped: no model instance available")
             return None
         from openjiuwen.core.foundation.llm.schema.message import UserMessage
 
-        result = await self._model.invoke(
+        result = await model.invoke(
             [UserMessage(content=prompt)],
             temperature=0,
         )

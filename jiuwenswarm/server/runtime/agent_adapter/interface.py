@@ -1435,10 +1435,19 @@ def _contains_a2ui_marker(value: Any) -> bool:
 _A2UI_STREAM_PROBE_WINDOW = 512
 _A2UI_STREAM_PARTIAL_MARKERS = (
     "<a2ui-json>",
+    "```a2ui-json",
+    "```a2ui",
     "beginRendering",
     "surfaceUpdate",
     "dataModelUpdate",
     "deleteSurface",
+)
+_A2UI_STREAM_PROTOCOL_START_RE = re.compile(
+    r"(?im)^(?P<marker>[ \t]*(?:[\[{,][ \t]*)*\"?"
+    r"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)\"?[ \t]*(?::|$))"
+)
+_A2UI_STREAM_FENCE_START_RE = re.compile(
+    r"(?im)^(?P<marker>[ \t]*```(?:a2ui-json|a2ui)[ \t]*(?:\r?\n|$))"
 )
 _A2UI_PENDING_RENDER_DELTA = "<a2ui-json>\n"
 
@@ -1509,23 +1518,32 @@ def _extend_a2ui_stream_probe(previous: str, content: str) -> str:
     return probe[-_A2UI_STREAM_PROBE_WINDOW:]
 
 
+def _matches_partial_a2ui_token(candidate: str) -> bool:
+    match = re.match(r"(?:```|<)?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
+    if match is None:
+        return False
+    token = match.group(0)
+    if token.startswith("```"):
+        if len(token) < 5:
+            return False
+    elif len(token) < 2:
+        return False
+    rest = candidate[len(token):].strip()
+    if rest and not any(marker.startswith(token + rest) for marker in _A2UI_STREAM_PARTIAL_MARKERS):
+        return False
+    return any(marker.startswith(token) and token != marker for marker in _A2UI_STREAM_PARTIAL_MARKERS)
+
+
 def _looks_like_partial_a2ui_marker(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
     tail = value[-_A2UI_STREAM_PROBE_WINDOW:]
+    if _A2UI_STREAM_FENCE_START_RE.search(tail) is not None:
+        return True
     recent_lines = tail.splitlines()[-3:] or [tail]
     for line in recent_lines:
         candidate = line.strip().lstrip("[{,").strip().lstrip('"')
-        match = re.match(r"<?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
-        if match is None:
-            continue
-        token = match.group(0)
-        if len(token) < 2:
-            continue
-        rest = candidate[len(token):].strip()
-        if rest and not any(marker.startswith(token + rest) for marker in _A2UI_STREAM_PARTIAL_MARKERS):
-            continue
-        if any(marker.startswith(token) and token != marker for marker in _A2UI_STREAM_PARTIAL_MARKERS):
+        if _matches_partial_a2ui_token(candidate):
             return True
     return False
 
@@ -1537,12 +1555,6 @@ def _stream_probe_has_a2ui_marker(value: Any) -> bool:
 def _should_probe_a2ui_stream(*, is_team_mode: bool) -> bool:
     """Use request-wide buffering only for streams with a finite boundary."""
     return not is_team_mode
-
-
-_A2UI_STREAM_PROTOCOL_START_RE = re.compile(
-    r"(?im)^(?P<marker>[ \t]*(?:[\[{,][ \t]*)*\"?"
-    r"(?:beginRendering|surfaceUpdate|dataModelUpdate|deleteSurface)\"?[ \t]*(?::|$))"
-)
 
 
 def _recent_line_offsets(value: str) -> list[tuple[int, str]]:
@@ -1564,9 +1576,11 @@ def _a2ui_marker_start(value: Any) -> int | None:
         return None
 
     tag_index = value.find("<a2ui-json")
+    fence_match = _A2UI_STREAM_FENCE_START_RE.search(value)
+    fence_index = fence_match.start("marker") if fence_match is not None else -1
     protocol_match = _A2UI_STREAM_PROTOCOL_START_RE.search(value)
     protocol_index = protocol_match.start("marker") if protocol_match is not None else -1
-    indexes = [index for index in (tag_index, protocol_index) if index >= 0]
+    indexes = [index for index in (tag_index, fence_index, protocol_index) if index >= 0]
     if indexes:
         return min(indexes)
 
@@ -1576,16 +1590,7 @@ def _a2ui_marker_start(value: Any) -> int | None:
             continue
         leading = len(line) - len(line.lstrip())
         candidate = stripped_line.lstrip("[{,").strip().lstrip('"')
-        match = re.match(r"<?[A-Za-z][A-Za-z0-9_-]*>?", candidate)
-        if match is None:
-            continue
-        token = match.group(0)
-        if len(token) < 2:
-            continue
-        rest = candidate[len(token):].strip()
-        if rest and not any(marker.startswith(token + rest) for marker in _A2UI_STREAM_PARTIAL_MARKERS):
-            continue
-        if any(marker.startswith(token) and token != marker for marker in _A2UI_STREAM_PARTIAL_MARKERS):
+        if _matches_partial_a2ui_token(candidate):
             return line_start + leading
     return None
 
