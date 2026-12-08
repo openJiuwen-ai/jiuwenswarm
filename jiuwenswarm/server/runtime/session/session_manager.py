@@ -33,6 +33,10 @@ class SessionManager:
         self._session_processors: dict[str, asyncio.Task] = {}
         self._task_result_futures: dict[asyncio.Task, asyncio.Future[Any]] = {}
         self._closing_tasks: dict[str, set[asyncio.Task]] = {}
+        # 同一 sid 可能因 close 后重连而出现多代 processor；旧代一旦被摘出
+        # ``_session_processors`` 就没人取消它，只能等 facade 被回收时由 asyncio
+        # 报 "Task was destroyed but it is pending"。这里保留全部活代，close 时统一收口。
+        self._processor_tasks: dict[str, set[asyncio.Task]] = {}
         self._telemetry_sessions: set[str] = set()
         self._session_telemetry = (
             telemetry if telemetry is not None else get_session_telemetry()
@@ -196,6 +200,20 @@ class SessionManager:
             self._track_closing_task(session_id, wait_target)
             closing_tasks.add(wait_target)
 
+        # 旧代 processor 已不在 _session_processors（被上一次 close 摘除后又
+        # ensure 出了新一代），但可能仍 blocked 在 queue.get()。不取消它，
+        # facade 被回收时 asyncio 就会抛 "Task was destroyed but it is pending!"。
+        for superseded in list(self._processor_tasks.get(session_id, ())):
+            if (
+                superseded is processor
+                or superseded is current_task
+                or superseded.done()
+            ):
+                continue
+            superseded.cancel()
+            self._track_closing_task(session_id, superseded)
+            closing_tasks.add(superseded)
+
         wait_targets = {
             target for target in closing_tasks if target is not current_task
         }
@@ -224,6 +242,7 @@ class SessionManager:
         session_ids.update(self._session_queues)
         session_ids.update(self._session_processors)
         session_ids.update(self._closing_tasks)
+        session_ids.update(self._processor_tasks)
         session_ids.update(self._telemetry_sessions)
         if session_ids:
             await asyncio.gather(
@@ -329,9 +348,23 @@ class SessionManager:
                         session_id,
                     )
 
-            self._session_processors[session_id] = asyncio.create_task(
-                process_session_queue()
+            processor_task = asyncio.create_task(
+                process_session_queue(), name=f"session-processor:{session_id}"
             )
+            self._session_processors[session_id] = processor_task
+            self._processor_tasks.setdefault(session_id, set()).add(processor_task)
+
+            def _on_processor_done(
+                completed: asyncio.Task, sid: str = session_id
+            ) -> None:
+                tasks = self._processor_tasks.get(sid)
+                if tasks is None:
+                    return
+                tasks.discard(completed)
+                if not tasks:
+                    self._processor_tasks.pop(sid, None)
+
+            processor_task.add_done_callback(_on_processor_done)
             self._session_created(session_id)
 
     async def submit_task(
