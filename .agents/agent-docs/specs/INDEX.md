@@ -16,6 +16,7 @@ generated: true
 |---|
 | [agent-gateway/agent_gateway/channel_manager/web](#module-agent-gateway-agent_gateway-channel_manager-web) |
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
+| [jiuwenswarm/agents/harness/code](#module-jiuwenswarm-agents-harness-code) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
@@ -79,6 +80,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_02_app-role-npc-team](jiuwenswarm/server/runtime/agent_adapter/S_02_app-role-npc-team.md) | S | app_role 的团队 NPC 与轻量咨询契约 | kdgmpw | — |
+
+<a id="module-jiuwenswarm-agents-harness-code"></a>
+
+## jiuwenswarm/agents/harness/code
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_06_tool-call-timeouts](jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
 
 <a id="module-jiuwenswarm-agents-harness-common"></a>
 
@@ -244,6 +253,7 @@ generated: true
 | [S_01_process-identity](jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_01_rea-macos-hopper-configuration](jiuwenswarm/common/S_01_rea-macos-hopper-configuration.md) | S | macOS Hopper 手动配置规约 | xiaotian077 | — |
 | [S_01_vllm-omni-duplex](jiuwenswarm/extensions/video_duplex/S_01_vllm-omni-duplex.md) | S | vLLM-Omni 受管双工会话与工具调用契约 | chickeyton | — |
+| [S_06_tool-call-timeouts](jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
 
 <a id="module-jiuwenswarm-common-config_panel"></a>
 
@@ -428,6 +438,7 @@ generated: true
 | [S_03_native-plugin-runtime](jiuwenswarm/server/runtime/agent_adapter/S_03_native-plugin-runtime.md) | S | 原生插件通用运行服务与生命周期 | xinyang_bali | — |
 | [S_04_coding-document-memory](jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md) | S | Coding 文档记忆接入契约 | Wang Tao | — |
 | [S_05_managed-chat-browser](jiuwenswarm/server/runtime/agent_adapter/S_05_managed-chat-browser.md) | S | 单 Agent 会话的托管 Chrome | ShowHsiang | — |
+| [S_06_tool-call-timeouts](jiuwenswarm/server/runtime/agent_adapter/S_06_tool-call-timeouts.md) | S | 单工具与子任务超时配置 | lizhiyuan | — |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 

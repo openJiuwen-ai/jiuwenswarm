@@ -43,6 +43,7 @@ from jiuwenswarm.common.config import (
     is_subagent_runtime_enabled,
 )
 from jiuwenswarm.common.tool_ownership import register_tool
+from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
 
 CODE_RAIL_BUNDLE = "jiuwenswarm.code.rail_bundle"
@@ -366,6 +367,7 @@ def convert_code_config_to_deep_agent_spec(
         kv_cache_affinity_config=kv_cache_affinity_config,
         auto_create_workspace=False,
         completion_timeout=completion_timeout,
+        **deep_agent_timeout_kwargs(react_snapshot),
         progressive_tool=ProgressiveToolSpec(
             enabled=get_progressive_tool_enabled(config_snapshot)
         ),

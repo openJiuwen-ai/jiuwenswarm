@@ -783,6 +783,9 @@ kv_cache_affinity_config:
 react:
   agent_name: main_agent
   enable_task_loop: true
+  # 单工具超时可选配置：tool_call_timeouts.tools.<工具名> / tool_call_timeouts.mcp.<服务名>.<工具名>。
+  # 仅填写需要覆盖的工具，单位秒；正数设置上限，null 使用框架兜底。未填写保留工具原值。
+  # 子任务整体时间可在下方各 subagents 条目内设置 task_timeout_s / turn_timeout_s。
   # read_file 图片输入策略：null=自动探测，false=纯文本，true=启用多模态。
   # 必须在模板中显式声明，否则配置迁移会将用户或 Benchmark 写入的值当作废弃字段删除。
   enable_read_image_multimodal: null

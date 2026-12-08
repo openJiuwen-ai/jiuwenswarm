@@ -58,7 +58,7 @@ _GRAPH_TOOL_NAMES = frozenset(
     }
 )
 _ABILITY_MANAGER_TIMEOUT_PATTERN = re.compile(
-    r"Tool '([^']+)' timed out after ([0-9]+(?:\.[0-9]+)?)s"
+    r"Tool '([^']+)' (?:execution failed: )?timed out after ([0-9]+(?:\.[0-9]+)?)s\.?"
 )
 
 _MANUAL_GRAPH_BUILD_CONTENT = {

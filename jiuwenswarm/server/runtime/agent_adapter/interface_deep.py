@@ -359,6 +359,7 @@ from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.stage_timer import StageTimer
 from jiuwenswarm.common.tool_ownership import mark_stateless, register_tool, unregister_tool
+from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
 from jiuwenswarm.server.hooks.user_hook_rail import UserHookRail
 from jiuwenswarm.server.utils.utils import is_team_params  # noqa: E402
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
@@ -12145,6 +12146,7 @@ class JiuWenSwarmDeepAdapter:
             }
         return DeepAgentConfig(
             model=model,
+            **deep_agent_timeout_kwargs(config),
             moa=self._moa_runtime.config if getattr(self, "_moa_runtime", None) is not None else None,
             card=agent_card,
             tool_owner_id=self._tool_owner_id(),
@@ -13525,6 +13527,7 @@ class JiuWenSwarmDeepAdapter:
                 event_names={"statusline-setup", "general-purpose", "browser_agent"},
             )
             common_kwargs["subagents"] = subagent_registration_plan.static_subagents
+            common_kwargs.update(deep_agent_timeout_kwargs(config))
             if subagent_registration_plan.mode == "event":
                 common_kwargs.update(
                     subagent_registration_mode="event",

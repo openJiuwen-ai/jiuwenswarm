@@ -233,12 +233,9 @@ class DesignerAuthoringRail(DeepAgentRail):
             # internal timeout (call_model_tool timeout_sec + retries). The
             # generic 300s ability-manager deadline kills the chain mid-step
             # (first real run: author_creative_brief's 65536-max_tokens call
-            # alone outlived it), so exempt this tool from the outer deadline
-            # — internal timeouts govern (ability_manager resilience contract:
-            # timeout_s=None → exempt).
-            properties={
-                "resilience": {"timeout_s": None},
-            },
+            # alone outlived it), so disable the per-tool cap while retaining
+            # the framework hard-limit fallback (call_timeout=None).
+            call_timeout=None,
         )
         return LocalFunction(card=card, func=_autorun)
 
