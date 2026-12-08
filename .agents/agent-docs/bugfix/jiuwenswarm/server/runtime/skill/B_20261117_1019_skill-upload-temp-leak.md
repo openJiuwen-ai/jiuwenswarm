@@ -140,30 +140,42 @@ HTTP 直传端点
 
 ### 修复决策
 
-- 前端 `handleCreateFromKnowledge`：RPC 结束（成功或失败）后在 `finally` 对上传路径发起
-  `discardTempFile`，不等待结果，避免拖住 loading 态（与 zip 导入链路口径一致）。知识转技能
-  没有「同名覆盖确认后复用同一路径重试」的流程，RPC 终态后临时文档无保留价值，可安全释放。
+- 前端 `handleCreateFromKnowledge`：RPC 确认终态（收到响应，成功或失败）后在 `finally` 对
+  上传路径发起 `discardTempFile`，不等待结果，避免拖住 loading 态。前端 600s 超时或 WS
+  断连等传输层错误不视为终态，不在前端释放——此时 Agent 静默任务可能仍在按路径读取源
+  文档，该场景交给 Agent 侧终态清理与 TTL 兜底。知识转技能没有「同名覆盖确认后复用同一
+  路径重试」的流程，RPC 终态后临时文档无保留价值，可安全释放。
 - 新增纯函数 `discard_knowledge_input_upload`：兼容两类落点——knowledge 前缀目录（HTTP 直传，
   目录内仅本次上传文档，整目录删除）与 skill 前缀目录（Web 复用 upload-temp，交由
-  `discard_skill_upload` 的符号链接与归属校验把关）；两类前缀之外一律拒绝，避免误删用户文件。
-  Agent 侧 `_cleanup_knowledge_upload_file` 改为纯委托，回收规则集中在 skills_multipart_http。
+  `discard_skill_upload` 兜底）。两类落点与 `discard_skill_upload` 共用同一套符号链接解析
+  与临时目录归属校验（解析后父目录必须是系统临时目录且目录名带对应前缀），其余路径一律
+  拒绝，避免误删用户文件。Agent 侧 `_cleanup_knowledge_upload_file` 改为纯委托，回收规则
+  集中在 skills_multipart_http。
 - `cleanup_stale_skill_uploads` 扩为双前缀扫描（`_SKILL_UPLOAD_TTL_PREFIXES`），knowledge
   前缀纳入 24h TTL 兜底。
 - HTTP 直传 handler `finally`：`use_local_manager=True`（本地仅准备/单测/无 Agent）时即时
   回收目录；Agent 路径不立即删——请求超时返回后 Agent 可能仍在读文件，存在竞态，交给
   Agent 侧 `_cleanup_knowledge_upload_file`（RPC 送达时）与 TTL 兜底（未送达时有界回收）。
+  `_parse_knowledge_upload_fields` 在 mkdtemp 成功但写文件失败时（如文件名含 NUL）立即
+  回收空目录，与 upload-temp 口径一致，不留到 TTL。
 
 ### 验证
 
-- `tests/unit_tests/test_app_web_skill_upload.py` 新增 3 用例：TTL 双前缀回收（knowledge
+- `tests/unit_tests/test_app_web_skill_upload.py` 新增 4 用例：TTL 双前缀回收（knowledge
   前缀 stale 目录被回收、fresh 保留）；`discard_knowledge_input_upload` 双前缀覆盖与越界
-  拒绝（普通目录、空串、NUL 路径返回 False 且文件保留）；HTTP 直传本地路径
-  （`use_local_manager=True` 直接调 handler）在成功与 `SKILL_KNOWLEDGE_INPUT_CONFLICT`
-  冲突终态后目录均被回收。
+  拒绝（skill 前缀兜底、临时目录内无前缀、路径中段含前缀子串但不在临时目录布局、空串、
+  NUL 路径返回 False 且文件保留）；HTTP 直传本地路径（`use_local_manager=True` 直接调
+  handler）在成功与 `SKILL_KNOWLEDGE_INPUT_CONFLICT` 冲突终态后目录均被回收；
+  mkdtemp 成功但写文件失败（文件名含 NUL）时目录即时回收且返回 500。
+- 前端 `tests/skillHubEndpointContract.test.mjs` 新增契约用例：`handleCreateFromKnowledge`
+  仅在 RPC 确认终态（收到响应）后发起 `discardTempFile`；`REQUEST_TIMEOUT` / `WS_*` /
+  `CONTEXT_CHANGED` 等传输层错误不置终态标志、不在前端释放。
 - 变异验证（逐项确认用例可抓回归，验证后还原）：handler `finally` 跳过 `rmtree` → 直传
   本地路径用例失败；TTL 前缀表退回单前缀 → TTL 用例失败（`assert 0 == 1`）；
-  `discard_knowledge_input_upload` 去掉 skill 前缀兜底 → 双前缀用例失败。
-- 基线（Windows / Python 3.12.16）：24 passed, 1 skipped（符号链接平台用例跳过）。
+  `discard_knowledge_input_upload` 去掉 skill 前缀兜底 → 双前缀用例失败；knowledge 分支
+  退回父路径子串匹配 → 「路径中段含前缀子串」用例失败；写失败路径不回收 → 写失败用例
+  失败（目录残留）。
+- 基线（Windows / Python 3.12.16）：25 passed, 1 skipped（符号链接平台用例跳过）。
 - 遗留：Agent 路径 RPC 已送达时由 Agent 侧在静默任务终态清理；未送达时由 24h TTL 兜底——
   扫描本身仍是惰性触发（启动后台线程与每次上传前各一次），进程存活期间不再上传时最长
   滞留到下一次扫描或进程重启，不再永久泄漏；前端构建与真实上传功能验证待执行。
