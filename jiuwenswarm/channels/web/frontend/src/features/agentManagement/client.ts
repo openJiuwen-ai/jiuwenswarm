@@ -274,12 +274,17 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
     },
     async listMcpOptions() {
       try {
-        const [marketplaceResult, localResult] = await Promise.allSettled([
-          connectorApi.list('builtin'),
-          connectorApi.list('local'),
-        ]);
+        // Enterprise hides the connector plaza, so the picker only needs the
+        // local list (preset templates + custom). Personal still merges builtin.
+        const settled = await Promise.allSettled(
+          isEnterprise()
+            ? [connectorApi.list('local')]
+            : [connectorApi.list('builtin'), connectorApi.list('local')],
+        );
+        const localResult = settled[settled.length - 1];
         if (localResult.status === 'rejected') throw localResult.reason;
-        const marketplace = marketplaceResult.status === 'fulfilled' ? marketplaceResult.value : [];
+        const marketplaceResult = settled.length > 1 ? settled[0] : undefined;
+        const marketplace = marketplaceResult?.status === 'fulfilled' ? marketplaceResult.value : [];
         const local = localResult.value;
         // installed 沿用 mcp.list summary 的语义：预置恒为 true（包随应用分发，未连接也能发起
         // 连接），hub 条目按真实安装态下发。抽屉"我的MCP" tab 的归属不依赖 installed，由

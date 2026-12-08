@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useTranslation } from 'react-i18next';
 import EntityAddIcon from '../../assets/agent-management/add.svg?react';
 import EntityRemoveIcon from '../../assets/agent-management/remove.svg?react';
+import { isEnterprise } from '../../edition';
 import { isMcpSelectable, sortMcpOptions, type McpOption } from '../../features/agentManagement';
 import { CONNECTOR_ERROR_TOAST_ID, useConnectorStore } from '../../stores/connectorStore';
 import type { ConnectorConnectResponse } from '../../types/connector';
@@ -26,11 +27,9 @@ interface McpPickerDrawerProps {
   onRetry: () => void;
 }
 
-/** 连接器选择抽屉（"连接器广场 / 我的连接器"两个页签）：搜索、页签、选中草稿、底部计数、
-    三态与分页全部内聚，卡片（未安装显示安装、已装未连显示连接、可用点击勾选）与
-    安装/连接流程（installPackage + PendingConnectorModals 授权续跑 + store 错误 Toast）
-    也固定在此；调用点只传数据与回调。专家编辑器（agent-editor-mcp-picker）与
-    手动创建插件页（connector-market-mcp-picker）共用同一组件，渲染完全一致。 */
+/** 连接器选择抽屉：个人版是「连接器广场 / 我的连接器」，企业版只留「我的连接器」。
+    搜索、页签、选中草稿、底部计数、三态与分页全部内聚，卡片与安装/连接流程也固定在此。
+    专家编辑器与手动创建插件页共用同一组件。 */
 export function McpPickerDrawer({
   title,
   testId,
@@ -42,6 +41,7 @@ export function McpPickerDrawer({
   onRetry,
 }: McpPickerDrawerProps) {
   const { t } = useTranslation();
+  const enterprise = isEnterprise();
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [tokenTarget, setTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
@@ -135,18 +135,22 @@ export function McpPickerDrawer({
   const tabs = useMemo(
     () => ({
       ariaLabel: t('connectorMarket.picker.mcpSourceTabsLabel'),
-      items: [
-        { value: 'market' as const, label: t('connectorMarket.picker.mcpMarketTab') },
-        { value: 'installed' as const, label: t('connectorMarket.picker.mcpMineTab') },
-      ],
+      items: enterprise
+        ? [{ value: 'installed' as const, label: t('connectorMarket.picker.mcpMineTab') }]
+        : [
+            { value: 'market' as const, label: t('connectorMarket.picker.mcpMarketTab') },
+            { value: 'installed' as const, label: t('connectorMarket.picker.mcpMineTab') },
+          ],
     }),
-    [t],
+    [enterprise, t],
   );
   const filterMcpBySourceTab = useCallback((mcp: McpOption, tab: McpSourceTab) => {
     const isMarketplace = mcp.source === 'built_in' || mcp.source === 'hub';
-    // "我的" = 自定义 + 已连接的（预置/hub）；installed 只表达安装态（预置恒 true），
-    // 不能单独作为 tab 归属，否则未连接预置会同时出现在两个 tab。
-    const isMine = mcp.source === 'customize' || (mcp.installed === true && mcp.connectionState === 'connected');
+    // "我的" = 自定义 + 管理面下发的预置 + 已连接的 hub。
+    // installed 只表达安装态，不能单独作为 tab 归属，否则未连接的内置项会同时出现在两个 tab。
+    const isMine = mcp.source === 'preset'
+      || mcp.source === 'customize'
+      || (mcp.installed === true && mcp.connectionState === 'connected');
     return tab === 'market' ? isMarketplace : isMine;
   }, []);
   const sortedMcps = useMemo(() => sortMcpOptions(items), [items]);
