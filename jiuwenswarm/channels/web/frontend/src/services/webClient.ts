@@ -55,7 +55,7 @@ export const PAUSABLE_STREAM_EVENTS = new Set([
   'chat.tool_call', 'chat.tool_result', 'chat.tool_update',
   'chat.reasoning',
   'todo.updated', 'context.compressed', 'context.usage',
-  'chat.subtask_update', 'chat.subagent_activity', 'chat.usage_summary',
+  'chat.subtask_update', 'chat.subagent_activity', 'chat.ptc_activity', 'chat.usage_summary',
 ]);
 
 export interface PauseBufferHook {

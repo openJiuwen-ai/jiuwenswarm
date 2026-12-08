@@ -41,6 +41,7 @@ class SystemPromptPriority(IntEnum):
     # Workspace and tool-disclosure policy.
     WORKSPACE = 70
     TOOL_NAVIGATION = 72
+    PTC_PROGRAMMATIC_TOOLS = 74
     TOOL_SELECTION_AND_DISCOVERY = 75
     HEARTBEAT = 78
     SUBAGENT_DELEGATION = 80
@@ -92,6 +93,7 @@ _SECTION_PRIORITIES = MappingProxyType({
     "external_memory": SystemPromptPriority.EXTERNAL_MEMORY,
     "workspace": SystemPromptPriority.WORKSPACE,
     "tool_navigation": SystemPromptPriority.TOOL_NAVIGATION,
+    "ptc_programmatic_tools": SystemPromptPriority.PTC_PROGRAMMATIC_TOOLS,
     "tool_selection_and_discovery": SystemPromptPriority.TOOL_SELECTION_AND_DISCOVERY,
     "heartbeat": SystemPromptPriority.HEARTBEAT,
     "subagent_delegation": SystemPromptPriority.SUBAGENT_DELEGATION,

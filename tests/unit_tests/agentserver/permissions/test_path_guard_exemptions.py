@@ -195,3 +195,34 @@ def test_adapter_lists_the_skill_rail_folders():
     adapter = SimpleNamespace(_permission_rail=rail, _skill_read_roots=lambda: [])
     JiuWenSwarmDeepAdapter._bind_skill_read_roots(adapter)
     assert bound == [adapter._skill_read_roots]
+
+
+async def test_team_skill_roots_follow_current_member_visibility(guard):
+    from openjiuwen.agent_teams.rails.team_skill_use_rail import TeamSkillUseRail
+    from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import _TeamPermissionBindingRail
+
+    member_only = guard.skill.parent / "hidden"
+    member_only.mkdir()
+    hidden_file = member_only / "reference.txt"
+    hidden_file.write_text("hidden\n", encoding="utf-8")
+    for skill in (guard.skill, member_only):
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {skill.name}\ndescription: Test Skill\n---\nDetails\n", encoding="utf-8",
+        )
+
+    disabled = {"hidden"}
+    skill_rail = TeamSkillUseRail(
+        skills_dir=str(guard.skill.parent),
+        visibility_provider=lambda: (set(), disabled.copy()),
+        include_tools=False,
+    )
+    agent = SimpleNamespace(find_rails_by_type=lambda types: [skill_rail] if isinstance(skill_rail, types) else [])
+    binding = _TeamPermissionBindingRail(SimpleNamespace(agent=agent))
+    guard.rail.set_skill_read_roots(binding._visible_skill_read_roots)
+
+    await skill_rail.reload_skills()
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ALLOW
+    assert await _level(guard, "read_file", {"file_path": str(hidden_file)}) == PermissionLevel.ASK
+    disabled.add(guard.skill.name)
+    await skill_rail.reload_skills()
+    assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ASK

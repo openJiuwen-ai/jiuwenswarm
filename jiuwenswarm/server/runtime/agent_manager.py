@@ -120,7 +120,7 @@ def _resolve_request_owner_mode(
         if composed is not None:
             manager_mode, manager_sub_mode, _canonical_mode = composed
             return manager_mode, manager_sub_mode
-    if mode_text in {"agent", "code", "team"}:
+    if mode_text in {"agent", "code", "team", "ptc"}:
         return mode_text, sub_mode
     canonical = resolve_new_canonical_mode(deprecate_mode(mode_text))
     if canonical is not None:
@@ -137,11 +137,19 @@ def _resolve_request_owner_mode(
 _PLAN_SUB_MODE_ALIASES: dict[str, str] = {
     "agent": "",
     "code": "normal",
+    "ptc": "work",
+}
+
+_PTC_PLAN_SUB_MODE_COLLAPSE: dict[str, str] = {
+    "": "work",
+    "plan": "work",
+    "work.plan": "work",
+    "code.plan": "code",
 }
 
 
 def collapse_plan_sub_mode(mode: str | None, sub_mode: str | None) -> str:
-    """把单 agent 的 ``plan`` 子模式并回普通子模式。
+    """把单 agent / PTC 的 ``plan`` 子模式并回普通子模式。
 
     Args:
         mode: 归一化前后的 manager mode。
@@ -150,10 +158,13 @@ def collapse_plan_sub_mode(mode: str | None, sub_mode: str | None) -> str:
     Returns:
         并轨后的子模式；非单 agent plan 时原样返回。
     """
+    mode_key = _normalize_mode(mode)
     sub_mode_key = _normalize_sub_mode(sub_mode)
+    if mode_key == "ptc":
+        return _PTC_PLAN_SUB_MODE_COLLAPSE.get(sub_mode_key, sub_mode_key)
     if sub_mode_key != "plan":
         return sub_mode_key
-    return _PLAN_SUB_MODE_ALIASES.get(_normalize_mode(mode), sub_mode_key)
+    return _PLAN_SUB_MODE_ALIASES.get(mode_key, sub_mode_key)
 
 
 def _make_agent_cache_key(mode: str | None, sub_mode: str | None, project_dir: str | None) -> str:
@@ -169,6 +180,8 @@ def _matches_single_agent_owner(cache_key: str, mode: str | None) -> bool:
     parts = str(cache_key).split(":", 2)
     if len(parts) < 2 or parts[0] != _normalize_mode(mode):
         return False
+    if parts[0] == "ptc":
+        return parts[1] in {"", "work", "code", "work.plan", "code.plan"}
     allowed = {"", "normal", "plan", "fast"} if parts[0] == "agent" else {"", "normal", "plan"}
     return parts[0] in {"agent", "code", "minimal"} and parts[1] in allowed
 
@@ -257,7 +270,9 @@ class AgentManager:
         self._foreground_preparation_tokens: list[tuple[Any, object]] = []
         from jiuwenswarm.server.runtime.agent_warm_pool import AgentWarmPool
 
-        self.warm_pool = AgentWarmPool(self)
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        self.warm_pool = AgentWarmPool(self, default_web_work=not is_enterprise())
 
     def set_heartbeat_service(self, service: Any | None) -> None:
         """Inject the process-owned Heartbeat service into single and Team agents."""
@@ -691,18 +706,23 @@ class AgentManager:
         mode_key = _normalize_mode(mode)
         from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import resolve_sdk_choice
 
+        # 用并轨后的子模式装配实例，和缓存键保持同一套语义。
+        sub_mode_key = collapse_plan_sub_mode(mode_key, sub_mode)
         if resolve_sdk_choice() == "harness":
             # Import only the backend selected by this request. The adapter
             # factory and all loop-owned objects are still constructed below
             # on the Runtime loop after these synchronous imports complete.
+            use_code_adapter = mode_key == "code" or (
+                mode_key == "ptc" and sub_mode_key in {"code", "code.plan"}
+            )
             await asyncio.to_thread(
                 importlib.import_module,
-                "jiuwenswarm.server.runtime.agent_adapter.interface_code" if mode_key == "code"
-                else "jiuwenswarm.server.runtime.agent_adapter.interface_minimal" if mode_key == "minimal"
+                "jiuwenswarm.server.runtime.agent_adapter.interface_minimal"
+                if mode_key == "minimal"
+                else "jiuwenswarm.server.runtime.agent_adapter.interface_code"
+                if use_code_adapter
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
             )
-        # 用并轨后的子模式装配实例，和缓存键保持同一套语义。
-        sub_mode_key = collapse_plan_sub_mode(mode_key, sub_mode)
         raw_project_dir = str((config or {}).get("project_dir") or "").strip()
         project_dir = _normalize_project_dir(raw_project_dir)
         if project_dir:

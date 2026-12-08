@@ -78,8 +78,14 @@ export const useExpertTeamBatchStore = create<BatchState>((set, get) => ({
           team_bootstrap_mode: useSessionStore.getState().runtimes[target]?.teamBootstrapMode,
           team_enable_hitt: useSessionStore.getState().runtimes[target]?.teamEnableHitt,
           team_leader_harness: useSessionStore.getState().runtimes[target]?.teamLeaderHarness,
-          enable_swarmflow: useSessionStore.getState().runtimes[target]?.enableSwarmflow,
-          swarmflow_budget: useSessionStore.getState().runtimes[target]?.swarmflowBudget,
+          // 与 chat.send 同一模式：用户表态过（swarmflowTouched）才下发开关，
+          // 未表态省略，后端按会话持久化 > 企业 default_enabled > config.yaml 兜底。
+          ...(useSessionStore.getState().runtimes[target]?.swarmflowTouched
+            ? {
+                enable_swarmflow: Boolean(useSessionStore.getState().runtimes[target]?.enableSwarmflow),
+                swarmflow_budget: useSessionStore.getState().runtimes[target]?.swarmflowBudget,
+              }
+            : {}),
         },
         { timeoutMs: 180000 },
       );

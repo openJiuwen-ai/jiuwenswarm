@@ -28,6 +28,11 @@ def test_jsonl_rotation_bounds_backups_and_preserves_unicode(tmp_path):
 
 def test_jsonl_rotation_is_serialized_across_processes(tmp_path):
     path = tmp_path / "shared.jsonl"
+    # Finish workspace migration before exercising concurrent JSONL writers.
+    subprocess.run(
+        [sys.executable, "-c", "from jiuwenswarm.common.utils import append_jsonl_log"],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=45,
+    )
     script = (
         "from pathlib import Path; import sys; "
         "from jiuwenswarm.common.utils import append_jsonl_log; "

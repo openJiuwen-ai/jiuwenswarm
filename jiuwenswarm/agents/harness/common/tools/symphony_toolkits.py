@@ -445,10 +445,9 @@ class SymphonyToolkit:
                 name=name,
                 description=description,
                 input_params=input_params,
-                properties=(
-                    {"resilience": {"timeout_s": None}} if uses_internal_timeout else {}
-                ),
             )
+            if uses_internal_timeout:
+                card.call_timeout = None
             if name == "symphony_compose_graph":
                 card.exposure = ToolExposure.DIRECT
                 card.set_exposure_declared(True)

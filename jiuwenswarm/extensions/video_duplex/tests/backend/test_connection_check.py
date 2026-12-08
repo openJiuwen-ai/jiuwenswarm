@@ -70,7 +70,9 @@ async def test_qwen_created_does_not_hide_later_untyped_access_denied(monkeypatc
     assert connection.closed
 
 
-@pytest.mark.parametrize("missing,remaining", [("qwen_omni", "doubao"), ("doubao", "qwen_omni")])
+@pytest.mark.parametrize("missing,remaining", [
+    ("qwen_omni", "doubao"), ("doubao", "qwen_omni"), ("vllm_omni_ws", "qwen_omni"),
+])
 async def test_missing_provider_does_not_disable_other_provider(monkeypatch, missing, remaining):
     from jiuwenswarm.extensions.video_duplex.backend import realtime_gateway, video_live, settings
     from jiuwenswarm.extensions.video_duplex.extension import VideoDuplexApplicationPlugin
@@ -84,11 +86,11 @@ async def test_missing_provider_does_not_disable_other_provider(monkeypatch, mis
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(realtime_gateway.importlib, "import_module", without_provider)
-    assert set(realtime_gateway.available_providers()) == {remaining}
+    expected = {"qwen_omni", "doubao", "vllm_omni_ws"} - {missing}
+    assert set(realtime_gateway.available_providers()) == expected
     plugin = VideoDuplexApplicationPlugin(video_live)
     routes = plugin.websocket_routes()
-    assert len(routes) == 1
-    assert routes[0].path == realtime_gateway.get_provider(remaining).PROXY_PATH
+    assert {route.path for route in routes} == {realtime_gateway.get_provider(name).PROXY_PATH for name in expected}
     monkeypatch.delenv("VIDEO_REALTIME_MODEL_ID", raising=False)
     monkeypatch.setenv("QWEN_OMNI_REALTIME_URL", "wss://example.test/realtime")
     monkeypatch.setenv("QWEN_OMNI_MODEL_NAME", "test-model")

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as _datetime
 import json
+import logging
 import math
 import os
 import re
@@ -30,6 +31,8 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+_logger = logging.getLogger(__name__)
 
 
 _TASKS_DIR_ENV = "JIUWENSWARM_TASKS_DIR"
@@ -75,6 +78,31 @@ class ProjectlessTaskWorkspace:
     outputs_dir: Path
 
 
+def _is_writable_tasks_dir(target: Path) -> bool:
+    """Return whether *target* (or its nearest existing ancestor) can be created/written."""
+    try:
+        probe_parent = target
+        if target.exists():
+            if not target.is_dir():
+                return False
+        else:
+            while not probe_parent.exists():
+                parent = probe_parent.parent
+                if parent == probe_parent:
+                    return False
+                probe_parent = parent
+            if not probe_parent.is_dir():
+                return False
+        # Probe real directory creation because os.access() is unreliable against
+        # Windows ACLs and Controlled Folder Access.
+        probe = probe_parent / f".write-probe-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        probe.mkdir()
+        probe.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def get_projectless_tasks_dir() -> Path:
     """Return the task root below the platform's Documents directory.
 
@@ -82,22 +110,34 @@ def get_projectless_tasks_dir() -> Path:
     Enterprise defaults to the existing tenant workspace (shared across Pods).
     Personal defaults to the platform's configured Documents directory:
     Windows honors the user's configured Documents known folder, Linux honors
-    ``user-dirs.dirs``, and macOS uses ``~/Documents``.
+    ``user-dirs.dirs``, and macOS uses ``~/Documents``.  If the Documents
+    directory is not writable (for example Windows Controlled Folder Access or
+    restricted ACLs), falls back to ``get_default_project_workspace_dir()``.
     """
     configured = os.environ.get(_TASKS_DIR_ENV, "").strip()
-    if not configured:
-        from jiuwenswarm.enterprise import is_enterprise
+    if configured:
+        return Path(configured).expanduser().resolve()
 
-        if is_enterprise():
-            from jiuwenswarm.common.utils import get_default_project_workspace_dir
+    from jiuwenswarm.enterprise import is_enterprise
 
-            return get_default_project_workspace_dir().resolve()
-    base = (
-        Path(configured).expanduser()
-        if configured
-        else _get_documents_dir() / "JiuwenSwarm"
+    if is_enterprise():
+        from jiuwenswarm.common.utils import get_default_project_workspace_dir
+
+        return get_default_project_workspace_dir().resolve()
+
+    documents_tasks = (_get_documents_dir() / "JiuwenSwarm").resolve()
+    if _is_writable_tasks_dir(documents_tasks):
+        return documents_tasks
+
+    from jiuwenswarm.common.utils import get_default_project_workspace_dir
+
+    fallback = get_default_project_workspace_dir().resolve()
+    _logger.warning(
+        "Projectless tasks directory %s is not writable; falling back to %s",
+        documents_tasks,
+        fallback,
     )
-    return base.resolve()
+    return fallback
 
 
 def _get_documents_dir() -> Path:

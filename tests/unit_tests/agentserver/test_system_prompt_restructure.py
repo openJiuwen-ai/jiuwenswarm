@@ -1799,6 +1799,44 @@ def test_task_planning_tools_remain_enabled_without_todo_prompt_section():
     assert rail.inject_prompt is False
 
 
+@pytest.mark.parametrize("profile", ["work", "code"])
+def test_sandbox_main_agent_registers_todo_without_conditional_write(profile):
+    from openjiuwen.core.sys_operation import OperationMode, SysOperation, SysOperationCard
+    from openjiuwen.core.sys_operation.config import SandboxGatewayConfig
+    from openjiuwen.harness.deep_agent import DeepAgent
+    from openjiuwen.harness.schema.config import DeepAgentConfig
+    from openjiuwen.harness.workspace.workspace import Workspace
+
+    from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
+
+    operation = SysOperation(SysOperationCard(
+        id=f"todo-sandbox-{profile}",
+        mode=OperationMode.SANDBOX,
+        gateway_config=SandboxGatewayConfig(
+            launcher_config={"launcher_type": "pre_deploy", "base_url": "http://sandbox.invalid"},
+        ),
+    ))
+    assert operation.fs().supports_conditional_write is False
+    agent = DeepAgent(AgentCard(id=f"todo-sandbox-{profile}", name=f"todo-sandbox-{profile}"))
+    agent.configure(DeepAgentConfig(
+        sys_operation=operation,
+        workspace=Workspace(root_path="/sandbox", directories=[{"name": "todo", "path": "todos"}]),
+    ))
+    build_rail = (
+        JiuWenSwarmDeepAdapter._build_task_planning_rail
+        if profile == "work" else JiuwenSwarmCodeAdapter._build_code_task_planning_rail
+    )
+    rail = build_rail()
+    assert rail is not None
+    rail.init(agent)
+    try:
+        tool, = rail.tools
+        assert tool.card.name == "todo_write"
+        assert tool.fs is operation.fs()
+    finally:
+        rail.uninit(agent)
+
+
 @pytest.mark.asyncio
 async def test_runtime_attachment_tracks_live_code_agent_mode(tmp_path, monkeypatch):
     monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)

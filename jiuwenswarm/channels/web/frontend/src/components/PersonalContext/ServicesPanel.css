@@ -469,6 +469,37 @@
 }
 
 /* #7008：采集失败的就地诊断面板（阶段 / 错误码 / 明细 / 逐项失败）。 */
+.pc-services__details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-link);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pc-services__details-toggle:hover {
+  text-decoration: underline;
+}
+
+.pc-services__details-toggle:focus-visible {
+  outline: 2px solid var(--color-text-link);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+.pc-services__details-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.pc-services__failure[hidden] {
+  display: none;
+}
+
 .pc-services__failure {
   display: flex;
   flex-direction: column;
@@ -521,9 +552,7 @@
 .pc-services__failure-item-ref {
   flex: 0 1 auto;
   max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .pc-services__failure-item-message {

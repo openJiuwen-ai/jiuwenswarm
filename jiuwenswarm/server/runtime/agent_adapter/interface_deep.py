@@ -205,7 +205,7 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_runtime_state import (
 from jiuwenswarm.server.runtime.agent_adapter.subagent_registration import (
     resolve_subagent_registration_plan,
 )
-from jiuwenswarm.server.runtime.agent_adapter.trusted_web_search import (
+from jiuwenswarm.agents.harness.common.tools.trusted_web_search import (
     TrustedWebFreeSearchTool,
 )
 from jiuwenswarm.agents.harness.common.rsi.errors import RsiHarnessInstallConflict
@@ -363,6 +363,7 @@ from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.stage_timer import StageTimer
 from jiuwenswarm.common.tool_ownership import mark_stateless, register_tool, unregister_tool
+from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
 from jiuwenswarm.server.hooks.user_hook_rail import UserHookRail
 from jiuwenswarm.server.utils.utils import is_team_params  # noqa: E402
 from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
@@ -4777,6 +4778,7 @@ class JiuWenSwarmDeepAdapter:
         retain_moa_snapshot: bool = False,
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
+        speculative_prewarm: bool = False,
     ) -> "JiuWenSwarmDeepAdapter":
         return await self._get_session_assembler().ensure(
             session_id,
@@ -4792,6 +4794,7 @@ class JiuWenSwarmDeepAdapter:
             moa_can_access=moa_can_access, retain_moa_snapshot=retain_moa_snapshot,
             reuse_without_reload=reuse_without_reload,
             required_app_role_member=required_app_role_member,
+            speculative_prewarm=speculative_prewarm,
         )
 
     def _should_defer_permission_reload(
@@ -10861,7 +10864,10 @@ class JiuWenSwarmDeepAdapter:
     def _build_task_planning_rail() -> TaskPlanningRail | None:
         """Build TaskPlanningRail."""
         try:
+            from jiuwenswarm.common.todo_snapshot import todo_storage_lock
+
             task_planning_rail = TaskPlanningRail(inject_prompt=False)
+            task_planning_rail.todo_storage_lock = todo_storage_lock
             logger.info("[JiuWenSwarmDeepAdapter] TaskPlanningRail create success")
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] TaskPlanningRail create failed: %s", exc)
@@ -11983,7 +11989,7 @@ class JiuWenSwarmDeepAdapter:
                 self._build_symphony_graph_evolution_rail,
             ),
         )
-        if isinstance(mode, str) and mode.startswith("agent"):
+        if isinstance(mode, str) and (mode.startswith("agent") or mode == "ptc"):
             rail_infos.append(_RailBuildInfo("_ask_user_rail", self._build_structured_ask_user_rail))
 
             # work 单 agent 常挂 plan rails，与 code 侧一致：plan 是会话运行期状态，
@@ -12003,6 +12009,18 @@ class JiuWenSwarmDeepAdapter:
             ))
             rail_infos.append(
                 _RailBuildInfo("_work_plan_approval_rail", self._build_work_plan_approval_rail)
+            )
+        if mode == "ptc":
+            from jiuwenswarm.agents.harness.ptc.rail import PTCRail
+
+            rail_infos.append(
+                _RailBuildInfo(
+                    "_ptc_rail",
+                    lambda: PTCRail(
+                        profile="work",
+                        language=str(config_base.get("preferred_language") or "en"),
+                    ),
+                )
             )
 
         if group is not None:
@@ -12179,6 +12197,7 @@ class JiuWenSwarmDeepAdapter:
         )
         return DeepAgentConfig(
             model=model,
+            **deep_agent_timeout_kwargs(config),
             moa=self._moa_runtime.config if getattr(self, "_moa_runtime", None) is not None else None,
             card=agent_card,
             tool_owner_id=self._tool_owner_id(),
@@ -12401,10 +12420,10 @@ class JiuWenSwarmDeepAdapter:
                 "sys_operation": self._sys_operation,
                 "permissions_changed_notifier": self._permissions_changed_notifier,
                 "browser_runtime_security_profile": self._browser_runtime_security_profile,
-                "trusted_search_urls": self._trusted_search_urls if smart else None,
                 "channel_id": getattr(self, "_channel_id", ""),
                 "session_artifact_paths": artifact_paths if smart else None,
             },
+            trusted_search_urls=self._trusted_search_urls if smart else None,
             queue=self._root_permission_queue, answer_claimed=self._permission_dispatch.close_claimed,
             sandboxed=getattr(self._sys_operation_card, "mode", None) == OperationMode.SANDBOX,
             language=self._resolve_user_facing_runtime_language(),
@@ -13573,6 +13592,7 @@ class JiuWenSwarmDeepAdapter:
                 event_names={"statusline-setup", "general-purpose", "browser_agent"},
             )
             common_kwargs["subagents"] = subagent_registration_plan.static_subagents
+            common_kwargs.update(deep_agent_timeout_kwargs(config))
             if subagent_registration_plan.mode == "event":
                 common_kwargs.update(
                     subagent_registration_mode="event",
@@ -14246,9 +14266,15 @@ class JiuWenSwarmDeepAdapter:
         """Return whether this request mode uses the embedded Core Rail."""
 
         supported_modes = (
-            {"agent.code.normal", "agent.code.plan"}
+            {"agent.code.normal", "agent.code.plan", "ptc", "ptc.code.normal", "ptc.code.plan"}
             if self._is_code_agent
-            else {NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN}
+            else {
+                NEW_AGENT_WORK_NORMAL,
+                NEW_AGENT_WORK_PLAN,
+                "ptc",
+                "ptc.work.normal",
+                "ptc.work.plan",
+            }
         )
         return deprecate_mode(mode) in supported_modes and self._personal_context_runtime_enabled
 
@@ -15487,11 +15513,13 @@ class JiuWenSwarmDeepAdapter:
         channel_id: str,
         mode: str,
         project_dir: str | None = None,
+        speculative_prewarm: bool = False,
     ) -> None:
         """Create a session child and apply stable runtime state without input."""
         smart_preparation = self._coordinates_smart_permission_lifecycle(get_config(), session_id)
         adapter = await self._get_or_create_session_adapter(
             session_id,
+            speculative_prewarm=speculative_prewarm,
             **({"permission_project_dir": project_dir} if smart_preparation and project_dir is not None else {}),
         )
         await adapter.configure_session_runtime(
@@ -15969,6 +15997,20 @@ class JiuWenSwarmDeepAdapter:
     ) -> tuple[list[dict[str, Any]], bool]:
         """Per-session teardown: rail abort, shell kill, cancelled tool collection."""
         sid = self._resolve_interrupt_session_id(session_id)
+        if intent in {"cancel", "stop"} and sid:
+            try:
+                from jiuwenswarm.agents.harness.ptc.manager import (
+                    cleanup_ptc_session_if_active,
+                )
+
+                await cleanup_ptc_session_if_active(sid, reason="user_stop")
+            except Exception:
+                logger.debug(
+                    "[JiuWenSwarmDeepAdapter] interrupt(%s): ptc cleanup failed session=%s",
+                    intent,
+                    sid,
+                    exc_info=True,
+                )
         cancelled_tasks = await self._cancel_session_agent_tasks(sid)
         cancelled_tool_results = self._collect_cancelled_tools_for_session(
             session_id,
@@ -21837,6 +21879,9 @@ class JiuWenSwarmDeepAdapter:
                 if chunk_type == "chat.moa_status":
                     return parse_common_stream_chunk(chunk)
 
+                if chunk_type == "chat.ptc_activity" and isinstance(payload, dict):
+                    return dict(payload)
+
                 if chunk_type == "__interaction__" and contains_permission_interaction(
                     chunk
                 ):
@@ -22189,6 +22234,8 @@ class JiuWenSwarmDeepAdapter:
             if isinstance(chunk, dict):
                 if chunk.get("event_type") == "chat.moa_status" or chunk.get("type") == "chat.moa_status":
                     return parse_common_stream_chunk(chunk)
+                if chunk.get("event_type") == "chat.ptc_activity" or chunk.get("type") == "chat.ptc_activity":
+                    return dict(chunk)
                 if "traceId" in chunk or "invokeId" in chunk:
                     return None
                 # Interaction loop lifecycle events emitted by DeepAgent
@@ -23270,12 +23317,18 @@ class JiuWenSwarmDeepAdapter:
 
     async def repair_model_response(self, prompt: str) -> str | None:
         """Run a focused repair prompt using the currently selected chat model."""
-        if self._model is None:
+        model = (
+            getattr(self, "_active_request_model", None)
+            or getattr(self, "_last_resolved_model", None)
+            or self._model
+            or self._configured_default_model()
+        )
+        if model is None:
             logger.warning("[JiuWenSwarmDeepAdapter] repair skipped: no model instance available")
             return None
         from openjiuwen.core.foundation.llm.schema.message import UserMessage
 
-        result = await self._model.invoke(
+        result = await model.invoke(
             [UserMessage(content=prompt)],
             temperature=0,
         )

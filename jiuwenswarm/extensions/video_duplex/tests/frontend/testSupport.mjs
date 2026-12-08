@@ -18,7 +18,7 @@ export function providerDiscoveryPlugin(omitProviders = []) {
     builder.onLoad({ filter: /[\\/]realtimeProtocol\.ts$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
       if (source.includes('import.meta.glob<ProviderModule>')) {
-        const providers = ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts']
+        const providers = ['./qwenOmniProtocol.ts', './doubaoRealtimeProtocol.ts', './vllmOmniDuplexProtocol.ts']
           .filter(name => existsSync(resolve(dirname(path), name)) && !omitProviders.includes(name));
         const imports = providers.map((name, index) => `import * as adapter${index} from ${JSON.stringify(name)};`);
         source = imports.join('\n') + '\n' + source.replace(

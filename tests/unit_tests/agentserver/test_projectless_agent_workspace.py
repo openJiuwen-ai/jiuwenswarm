@@ -216,6 +216,23 @@ def test_macos_documents_dir_defaults_to_home_documents(tmp_path, monkeypatch):
     )
 
 
+def test_unwritable_documents_dir_falls_back_to_default_project_workspace(
+    tmp_path, monkeypatch
+):
+    from jiuwenswarm.common import utils
+
+    monkeypatch.delenv("JIUWENSWARM_TASKS_DIR", raising=False)
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
+    blocked_docs = tmp_path / "BlockedDocuments"
+    fallback_dir = tmp_path / "data" / "profile" / "agent" / "workspace" / "projects"
+
+    monkeypatch.setattr(projectless_workspace, "_get_documents_dir", lambda: blocked_docs)
+    monkeypatch.setattr(projectless_workspace, "_is_writable_tasks_dir", lambda _p: False)
+    monkeypatch.setattr(utils, "get_default_project_workspace_dir", lambda: fallback_dir)
+
+    assert projectless_workspace.get_projectless_tasks_dir() == fallback_dir.resolve()
+
+
 def test_runtime_workspace_resolver_uses_same_projectless_layout_for_agent_and_code(
     tmp_path, monkeypatch
 ):

@@ -19,7 +19,9 @@ description: |
 <agent-name>/
 ├── manifest.json          # 必须
 ├── README.md              # 必须
-├── persona/<agent-name>.md
+├── persona/
+│   ├── zh/<agent-name>.md # 必须（中文）
+│   └── en/<agent-name>.md # 必须（英文）
 ├── skills/<name>/SKILL.md # 可选
 ├── tools/<name>_tool.py        # 可选
 └── rails/<name>_rail.py        # 可选

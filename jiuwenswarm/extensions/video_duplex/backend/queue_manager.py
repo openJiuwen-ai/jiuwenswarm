@@ -156,6 +156,7 @@ async def manage_queue(
     original_instruction,
     *,
     reply_language="match",
+    allow_answers=True,
     cron=None,
 ):
     """Execute bounded proposals and retain receipts even if a later step fails."""
@@ -165,6 +166,9 @@ async def manage_queue(
     writes = set()
     write_receipts = {}
     allowed_tools = task_management_tools()
+    if not allow_answers:
+        answer_tools = {"jiuwen_task_answer", "jiuwen_form_answer"}
+        allowed_tools = [tool for tool in allowed_tools if tool["function"]["name"] not in answer_tools]
     if cron is not None:
         allowed_tools.extend(cron_tools())
     allowed_names = {tool["function"]["name"] for tool in allowed_tools}

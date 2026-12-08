@@ -77,10 +77,12 @@ import {
 } from '../stores';
 import {
   isPlanWireMode,
+  isPtcAgentMode,
   isTeamAgentMode,
   resolvePlanWireMode,
   stripPlanSuffix,
 } from '../features/planMode/wireMode';
+import { usePtcStore } from '../features/ptc/ptcStore';
 import { PLAN_ENTRY_SOURCE_PLAN_TOGGLE } from '../features/planMode/planEntrySource';
 import { flushPendingGoalObjectiveBubble } from '../features/goalPendingObjectiveBubble';
 import { normalizeTaskEvent } from '../stores/teamTaskNormalize';
@@ -94,6 +96,7 @@ import {
   bindPendingPermissionCard,
   isStaleSwarmflowHumanReply,
   pendingQuestionIdentity,
+  permissionQuestionKind,
   shouldClearPermissionQuestionsForLifecycleEvent,
   swarmflowHumanQuestions,
 } from '../stores/pendingQuestionQueue';
@@ -929,6 +932,7 @@ interface PendingContextCompressionStart {
 function normalizeAgentMode(rawMode: unknown): AgentMode {
   if (typeof rawMode !== 'string') return 'agent';
   if (isTeamAgentMode(rawMode)) return 'team';
+  if (isPtcAgentMode(rawMode)) return 'ptc';
   // 后端 session.mode 可能是新命名 `agent.{work|code}.plan`，先剥掉 plan 后缀
   // 再归一化（旧 `team.plan.*` / `team.code.*` 已被上面的 isTeamAgentMode 拦截）。
   const normalized = stripPlanSuffix(rawMode.trim().toLowerCase());
@@ -2626,7 +2630,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           ...(outgoingMode.startsWith('team') && getSessionWorkMode(sessionId) === 'code' && sessionRt?.independentGitIdentity !== undefined
             ? { execution_settings: { independent_git_identity: sessionRt.independentGitIdentity } }
             : {}),
-          enable_swarmflow: Boolean(sessionRt?.enableSwarmflow),
+          // swarmflow 开关只在用户表态过（swarmflowTouched）时下发：未表态时
+          // 省略字段，后端按 会话持久化 > 企业 default_enabled > config.yaml
+          // 兜底——无条件携带会把「未表态」编码成显式 false，占住 params 优先
+          // 档，企业 default_enabled 永远轮不到（与下方 teamDispatchMode 等
+          // 「未设置不发送」字段同一模式）。
+          ...(sessionRt?.swarmflowTouched
+            ? { enable_swarmflow: Boolean(sessionRt?.enableSwarmflow) }
+            : {}),
           ...(sessionRt?.enableSwarmflow && sessionRt.swarmflowBudget != null
             ? { swarmflow_budget: sessionRt.swarmflowBudget }
             : {}),
@@ -5090,6 +5101,14 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         if (toolCall.name) {
           emitToolCallSignal(sessionId, toolCall.name);
         }
+        if (toolCall.id && (toolCall.name === 'run_code' || toolCall.name === 'wait_code')) {
+          usePtcStore.getState().registerToolCall(
+            sessionId,
+            toolCall.id,
+            toolCall.name,
+            toolCall.arguments,
+          );
+        }
         if (toolCall.name === 'subagent_spawn') {
           const spawnedSubagentType = typeof toolCall.arguments.subagent_type === 'string'
             ? toolCall.arguments.subagent_type.trim()
@@ -5182,6 +5201,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const currentMode = useSessionStore.getState().getRuntime(sessionId)?.mode;
         const toolResult = normalizeToolResultPayload(payload);
         const toolResultPayload = isRecord(payload.tool_result) ? payload.tool_result : payload;
+        if (toolResult.toolCallId && typeof toolResult.result === 'string') {
+          usePtcStore.getState().applyToolResult(sessionId, toolResult.toolCallId, toolResult.result);
+        }
         const pendingSubagentQuery = toolResult.toolCallId
           ? pendingSubagentQueryRef.current.get(toolResult.toolCallId)
           : undefined;
@@ -6493,6 +6515,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           pendingSubagentAssignmentRef.current.delete(event.subagent.subagent_id);
         }
       }),
+      webClient.on('chat.ptc_activity', ({ payload }) => {
+        const sessionId = resolveEventSessionId(payload, 'chat.ptc_activity');
+        if (!sessionId) return;
+        usePtcStore.getState().applyActivity(sessionId, payload);
+      }),
       webClient.on('chat.subagent_activity', ({ payload }) => {
         const event = normalizeSubagentActivityEvent(payload);
         if (!event) return;
@@ -6533,6 +6560,24 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const store = useChatStore.getState();
         for (const question of store.getRuntime(sessionId)?.pendingQuestions ?? []) {
           if (question.duplexJobId === data.duplex_job_id && question.request_id === data.request_id) {
+            store.consumePendingQuestion(sessionId, question);
+          }
+        }
+      }),
+      webClient.on('team.permission.retired', ({ payload }) => {
+        const data = payload as Record<string, unknown>;
+        // Retirement is authoritative only for the explicitly named session/card.
+        if (!data || data.team_smart_permission_retired !== true || data.source !== 'permission_interrupt') return;
+        const sessionId = typeof data.session_id === 'string' ? data.session_id.trim() : '';
+        if (!sessionId || !Array.isArray(data.question_request_ids)) return;
+        const ids = new Set(data.question_request_ids.filter(
+          (id): id is string => typeof id === 'string' && Boolean(id.trim()) && id.trim().length <= 512,
+        ).map((id) => id.trim()));
+        if (!ids.size) return;
+        const store = useChatStore.getState();
+        for (const question of store.getRuntime(sessionId)?.pendingQuestions ?? []) {
+          if (question.source === 'permission_interrupt' && permissionQuestionKind(question.questions) === 'smart'
+            && ids.has((question.questions[0].card_id as string).trim())) {
             store.consumePendingQuestion(sessionId, question);
           }
         }

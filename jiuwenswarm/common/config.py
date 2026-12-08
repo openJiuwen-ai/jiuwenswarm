@@ -77,6 +77,7 @@ DEFAULT_TEAM_MEMBER_SUBTASK_DEPTH = 2
 EXTERNAL_CLI_PUBLISH_URL_FRONT_KEY = "external_cli_publish_url"
 EXTERNAL_CLI_AGENTS_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_cli_agents")
 EXTERNAL_CLI_PATH_HISTORIES_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_cli_path_histories")
+EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_cli_disabled_modes")
 # Cap per-kind CLI path histories so the config file cannot grow unbounded.
 EXTERNAL_CLI_PATH_HISTORY_LIMIT = 10
 EXTERNAL_TRANSPORT_CONFIG_PATH = ("modes", "team", "jiuwen_team", "external_transport")
@@ -533,6 +534,17 @@ def get_config():
             config_base["symphony"] = migrate_legacy_symphony_config(config_base["symphony"])
         load_symphony_config(config_base)
     return apply_runtime_model_config(config_base)
+
+
+def get_config_without_symphony() -> dict[str, Any]:
+    """Resolve config.yaml without the Symphony layer.
+
+    The startup supervisor and the system-plugin recovery sidecar only read a
+    few non-Symphony sections. Resolving Symphony imports
+    ``openjiuwen.symphony`` (tens of MB of heap and seconds on a cold cache),
+    which those processes never use, so they take this lighter path instead.
+    """
+    return apply_runtime_model_config(_resolved_config())
 
 
 def get_configured_read_image_multimodal(
@@ -3455,6 +3467,14 @@ def replace_teams_in_config(front_payload: dict[str, Any]) -> None:
             histories = existing_teams["jiuwen_team"].get("external_cli_path_histories")
             if histories:
                 default_team["external_cli_path_histories"] = histories
+    # Same for the builtin-mode intent of disabled external CLI agents
+    # (#6753): dropping it makes the next re-enable fall back to the path
+    # history's local CLI instead of the built-in CLI.
+    if isinstance(default_team, dict) and "external_cli_disabled_modes" not in default_team:
+        if isinstance(existing_teams, dict) and isinstance(existing_teams.get("jiuwen_team"), dict):
+            disabled_modes = existing_teams["jiuwen_team"].get("external_cli_disabled_modes")
+            if disabled_modes:
+                default_team["external_cli_disabled_modes"] = disabled_modes
     data["modes"]["team"] = team_mapping
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
@@ -3670,6 +3690,33 @@ def update_external_cli_path_histories_in_config(histories: dict[str, list[str]]
         current[EXTERNAL_CLI_PATH_HISTORIES_CONFIG_PATH[-1]] = normalized
     else:
         current.pop(EXTERNAL_CLI_PATH_HISTORIES_CONFIG_PATH[-1], None)
+    dump_yaml_round_trip(CONFIG_YAML_PATH, data)
+
+
+def update_external_cli_disabled_modes_in_config(modes: dict[str, bool]) -> None:
+    """Persist the builtin-mode intent of currently disabled external CLI agents.
+
+    Disabled agents keep no ``external_cli_agents`` entry, so their
+    ``use_builtin`` choice would otherwise be lost and re-enabling after a
+    reload falls back to the path history's local CLI. Only true (builtin)
+    entries are stored; an empty mapping removes the whole key.
+    """
+    normalized: dict[str, bool] = {}
+    for cli_agent, use_builtin in modes.items():
+        name = str(cli_agent).strip()
+        if name and use_builtin:
+            normalized[name] = True
+
+    data = load_yaml_round_trip(CONFIG_YAML_PATH)
+    current = data
+    path_so_far: list[str] = []
+    for segment in EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH[:-1]:
+        path_so_far.append(segment)
+        current = _ensure_config_object(current, segment, ".".join(path_so_far))
+    if normalized:
+        current[EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH[-1]] = normalized
+    else:
+        current.pop(EXTERNAL_CLI_DISABLED_MODES_CONFIG_PATH[-1], None)
     dump_yaml_round_trip(CONFIG_YAML_PATH, data)
 
 

@@ -56,7 +56,13 @@ import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLi
 import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
 import { ProjectCreateMenu, type ProjectCreateMode } from '../../multi-session/sidebar/ProjectCreateMenu';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
-import { AGENT_MODE_OPTIONS, PERMISSION_OPTIONS } from '../../config/chatConfig';
+import {
+  AGENT_MODE_OPTIONS,
+  DEFAULT_PTC_ENABLED,
+  getAgentModeOptions,
+  PERMISSION_OPTIONS,
+  PTC_MODE_OPTION,
+} from '../../config/chatConfig';
 import { effectivePermissionProfile, permissionOptionsForMode } from '../../config/permissionProfiles';
 import clsx from 'clsx';
 import { PermissionWarningDialog } from './PermissionWarningDialog';
@@ -406,6 +412,8 @@ interface InputAreaProps {
   onAgentGroupIdentityChange?: (identity: AgentGroupIdentity | null) => void;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
+  ptcEnabled?: boolean;
+  ptcRequiresFullAccess?: boolean;
   /** 目标待设置态（"+"菜单选了「目标」）下发送时调用，取代普通 onSubmit/排队逻辑 */
   onSetGoal?: (sessionId: string, objective: string) => void | Promise<void>;
   onPauseGoal?: (sessionId: string) => void | Promise<void>;
@@ -855,6 +863,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     onAgentGroupIdentityChange,
     permissionProfile,
     onSavePermission,
+    ptcEnabled = DEFAULT_PTC_ENABLED,
+    ptcRequiresFullAccess = true,
     onSetGoal,
     onPauseGoal,
     onResumeGoal,
@@ -1243,6 +1253,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const isInterruptible = isProcessing || isPaused || isGoalActive;
   const isAgentMode = mode === 'agent';
   const isTeamMode = mode === 'team';
+  const isPtcMode = mode === 'ptc';
+  const modeOptions = useMemo(() => getAgentModeOptions(ptcEnabled), [ptcEnabled]);
+  const ptcDisabledReadOnly = isPtcMode && !ptcEnabled;
+  const ptcNeedsFullAccess =
+    isPtcMode && ptcEnabled && ptcRequiresFullAccess && permissionProfile !== 'full_access';
   const enterprise = isEnterprise();
   const teamSessionLive = useSyncExternalStore(
     subscribeTeamSessionLive,
@@ -1361,7 +1376,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const swarmflowActive = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enableSwarmflow ?? false);
   const swarmflowBudget = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudget ?? null);
   const swarmflowBudgetCap = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowBudgetCap ?? null);
-  // 企业门禁：企业禁止时禁用启用入口（后端也会强制关闭，这里只是把入口置灰）。
+  // 企业门禁：企业禁止（未下发策略）时整个入口不渲染（见附件菜单项条件）。
+  // !swarmflowAllowed 同时保留在置灰锁里：预算配置浮层的写入点全部经
+  // swarmflowToggleDisabled 检查，浮层在门禁翻转前已打开的窗口仍要挡写入，
+  // 否则用户可在 denied 态把 enable 拨成 true 并固化 touched（前后端撕裂）。
+  // allowed 缺省放行保证个人版入口不变。
   const swarmflowAllowed = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowAllowed ?? true);
   // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
   const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
@@ -1372,17 +1391,16 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
   const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
-  // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁（!swarmflowAllowed）
-  // 不外溢到这两个开关，否则禁止 swarmflow 的企业连调度模式也拨不了。
+  // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁走入口隐藏（菜单项
+  // 渲染条件），不通过置灰锁表达，也不外溢到这两个开关。
   const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen;
   // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
   // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
   // 与调度模式的 readonlyHint 同一做法，也与计划开关取 planModeGate 的 reason 对齐。
-  const swarmflowDisabledHint = !swarmflowAllowed
-    ? 'swarmflow.forbiddenHint'
-    : swarmflowSessionFrozen
-      ? 'swarmflow.readonlyHint'
-      : 'swarmflow.closeTagDisabled';
+  // 企业门禁不在这里报禁用原因：allowed=false 时入口整个隐藏，轮不到文案。
+  const swarmflowDisabledHint = swarmflowSessionFrozen
+    ? 'swarmflow.readonlyHint'
+    : 'swarmflow.closeTagDisabled';
   // 调度模式的子开关「启动即建队」（F_122）：只在调度模式打开时展示，同一把锁。
   const sessionTeamBootstrapMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamBootstrapMode);
   const teamBootstrapFramework = resolveTeamBootstrapMode(sessionTeamBootstrapMode) === 'framework';
@@ -3054,6 +3072,14 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     // Block only when there is neither text, a ready attachment, nor a
     // selected skill to send.
     if ((!trimmedBase && !hasReadyMedia && selectedSkills.length === 0) || hasUploadingAttachments || hasAttachmentErrors || isPreparingFiles) return;
+    if (ptcDisabledReadOnly) {
+      pushAttachmentAlert(t('chat.ptc.disabledNotice'));
+      return;
+    }
+    if (ptcNeedsFullAccess) {
+      pushAttachmentAlert(t('chat.ptc.requiresFullAccessNotice'));
+      return;
+    }
     // In agent mode attachments queue with the task (taskQueue carries mediaItems).
     // Other non-team modes still go through the text-only onInterrupt channel where
     // attachments would be lost, so keep blocking there.
@@ -4258,7 +4284,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
     }
   }, [createProject, projectCreateMode, projectNameDraft, projectDirDraft, t]);
 
-  const currentMode = AGENT_MODE_OPTIONS.find((item) => item.value === mode) ?? AGENT_MODE_OPTIONS[0];
+  const currentMode =
+    modeOptions.find((item) => item.value === mode) ??
+    (isPtcMode ? PTC_MODE_OPTION : modeOptions[0] ?? AGENT_MODE_OPTIONS[0]);
   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
   const showSlashSuggestionBelow =
@@ -4298,6 +4326,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           attachmentAlertPortalTarget,
         )}
       <div ref={composerFrameRef} className="chat-input-frame" data-testid="chat-panel-input-frame">
+        {(ptcDisabledReadOnly || ptcNeedsFullAccess) && (
+          <div
+            className="chat-input-ptc-notice"
+            role="status"
+            aria-live="polite"
+            data-testid="chat-panel-ptc-gate-notice"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '8px 12px',
+              marginBottom: '6px',
+              borderRadius: '8px',
+              fontSize: '12px',
+              lineHeight: '1.45',
+              background: 'var(--color-warn-subtle, var(--color-bg-subtle))',
+              border: '1px solid var(--color-warn-border, var(--color-border))',
+              color: 'var(--color-warn, var(--color-text-primary))',
+            }}
+          >
+            <span>
+              {ptcDisabledReadOnly
+                ? t('chat.ptc.disabledBanner')
+                : t('chat.ptc.requiresFullAccessBanner')}
+            </span>
+          </div>
+        )}
         {isCompactRunning && (
           <div
             className="chat-input-compact-progress"
@@ -5168,7 +5223,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               if (next) {
                                 // Plan 与 Swarmflow 互斥：开启 Plan 前先关掉 Swarmflow。
                                 if (useSessionStore.getState().getRuntime(activeSessionId)?.enableSwarmflow) {
-                                  useSessionStore.getState().setSwarmflowActive(activeSessionId, false);
+                                  // 互斥关是用户可见的开关变化，必须置 touched 固化：
+                                  // default_enabled=true 镜像态（enable=true、touched 未
+                                  // 置）下不固化的话，chat.send 省略字段、后端仍按
+                                  // default_enabled 开——plan 与 swarmflow 并存撕裂。
+                                  useSessionStore.getState().setSwarmflowActive(activeSessionId, false, undefined, true);
                                   setSwarmflowConfigPanelOpen(false);
                                 }
                                 // goalArmed 为 true 时只可能是"刚选了目标、还没发消息"的
@@ -5292,7 +5351,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                             />
                           </div>
                         )}
-                        {isTeamMode &&
+                        {/* 企业门禁 fail-closed：未下发企业策略时整个入口隐藏，
+                            而非置灰——未允许 = 功能不可见。allowed 缺省放行
+                            （个人版/无快照），入口渲染不变。 */}
+                        {isTeamMode && swarmflowAllowed &&
                           (() => {
                             const toggleSwarmflow = (next: boolean) => {
                               if (!activeSessionId || swarmflowToggleDisabled) return;
@@ -5302,7 +5364,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               if (next && planActive) {
                                 usePlanStore.getState().setActive(activeSessionId, false);
                               }
-                              useSessionStore.getState().setSwarmflowActive(activeSessionId, next);
+                              // 用户直接拨动开关：标记表态，chat.send 此后携带
+                              // enable_swarmflow 显式值（未表态时省略走后端兜底）。
+                              useSessionStore.getState().setSwarmflowActive(activeSessionId, next, undefined, true);
                             };
                             return (
                               <div
@@ -5529,7 +5593,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                               }
                         }
                       >
-                        {AGENT_MODE_OPTIONS.map((m) => (
+                        {modeOptions.map((m) => (
                           <button
                             type="button"
                             key={m.value}
@@ -5812,7 +5876,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                       onClick={() => {
                         if (swarmflowToggleDisabled) return;
                         if (!activeSessionId) return;
-                        useSessionStore.getState().setSwarmflowActive(activeSessionId, false);
+                        // 用户点 tag 关闭：显式表态关，chat.send 携带 false。
+                        useSessionStore.getState().setSwarmflowActive(activeSessionId, false, undefined, true);
                         setSwarmflowConfigPanelOpen(false);
                       }}
                     >
@@ -6239,6 +6304,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           {swarmflowConfigPanelOpen &&
             swarmflowConfigAnchor &&
             activeSessionId &&
+            swarmflowAllowed &&
             swarmflowActive &&
             (() => {
               // 方向自适应：齿轮下方空间不足时向上展开，避免卡片被视口底部截断
@@ -6317,8 +6383,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                 const unit = inputUnit;
                                 const actual = computeBudget(v, unit);
                                 // 输入有效数字→设置上限（自动取消"无限制"）；
-                                // 输入空/非数字→回退无限制。
-                                useSessionStore.getState().setSwarmflowActive(activeSessionId, true, actual);
+                                // 输入空/非数字→回退无限制。用户主动配置，标记表态。
+                                useSessionStore.getState().setSwarmflowActive(activeSessionId, true, actual, true);
                               }}
                             />
                             <Select
@@ -6333,7 +6399,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                 if (swarmflowToggleDisabled) return;
                                 const unit = val as 'token' | 'K' | 'M';
                                 const actual = computeBudget(inputValue || '500', unit);
-                                useSessionStore.getState().setSwarmflowActive(activeSessionId, true, actual);
+                                useSessionStore.getState().setSwarmflowActive(activeSessionId, true, actual, true);
                               }}
                             />
                           </div>
@@ -6351,10 +6417,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                 if (swarmflowToggleDisabled) return;
                                 if (e.target.checked) {
                                   // 勾选"无限制"→ budget=null，数字自动清空（反推时 inputValue=''）
-                                  useSessionStore.getState().setSwarmflowActive(activeSessionId, true, null);
+                                  useSessionStore.getState().setSwarmflowActive(activeSessionId, true, null, true);
                                 } else {
                                   // 取消勾选→给默认值 500K
-                                  useSessionStore.getState().setSwarmflowActive(activeSessionId, true, 500000);
+                                  useSessionStore.getState().setSwarmflowActive(activeSessionId, true, 500000, true);
                                 }
                               }}
                             />
@@ -6736,6 +6802,8 @@ function PermissionSelector({
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
+  ptcEnabled?: boolean;
+  ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
   const permission = effectivePermissionProfile(permissionProfile, mode);

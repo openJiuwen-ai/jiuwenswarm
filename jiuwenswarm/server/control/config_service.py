@@ -282,8 +282,28 @@ def _affinity_enabled(raw: dict[str, Any]) -> bool:
 
 
 def _flatten_symphony(raw: dict[str, Any]) -> dict[str, str]:
-    from jiuwenswarm.common.config_panel.config_set_handlers import flatten_symphony_for_config_panel
-    return flatten_symphony_for_config_panel(raw)
+    """Project Front-safe Symphony switches without loading Runtime config code."""
+    symphony = raw.get("symphony") if isinstance(raw.get("symphony"), dict) else {}
+    orchestration = symphony.get("orchestration") if isinstance(symphony.get("orchestration"), dict) else {}
+    experience = orchestration.get("experience") if isinstance(orchestration.get("experience"), dict) else {}
+    retrieval = symphony.get("retrieval") if isinstance(symphony.get("retrieval"), dict) else {}
+    output = retrieval.get("output") if isinstance(retrieval.get("output"), dict) else {}
+
+    def value_or_default(source: dict[str, Any], key: str, default: Any) -> Any:
+        value = source.get(key)
+        return default if value is None else value
+
+    return {
+        "symphony_enabled": _bool_text(orchestration.get("enabled"), False),
+        "symphony_evolution_enabled": _bool_text(experience.get("enabled"), False),
+        "skill_retrieval_enabled": _bool_text(retrieval.get("enabled"), False),
+        "skill_retrieval_max_results": str(value_or_default(output, "max_results", 10)),
+        "skill_retrieval_max_output_chars": str(value_or_default(output, "max_chars", 12000)),
+        "skill_retrieval_max_list_entries": str(value_or_default(output, "max_list_entries", 40)),
+        "skill_retrieval_incremental_notice_max_chars": str(
+            value_or_default(output, "incremental_notice_max_chars", 4000)
+        ),
+    }
 
 
 def _flatten_recommendation(raw: dict[str, Any]) -> dict[str, str]:
@@ -633,7 +653,51 @@ def get_panel() -> dict[str, Any]:
         )
         # Runtime config_get_handler appends the same keys. This Front panel
         # is the payload the browser actually receives, so they have to be here too.
+        # Keep these fields in the packaged panel payload: the Web UI uses them
+        # to decide whether PTC belongs in the user-visible mode selector.
+        from jiuwenswarm.common.ptc_config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload["ptc_enabled"] = (
+            "true" if is_ptc_enabled(_resolve_env_vars(raw)) else "false"
+        )
+        payload["ptc_requires_full_access"] = (
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false"
+        )
         payload.update(_design_generation_panel(raw))
+        # Authoritative swarmflow gate for the web landing page: the welcome
+        # session has no metadata snapshot to read, so the browser derives the
+        # toggle visibility from this key. request=None routes with an empty
+        # OwnerIdentity (unconditional policies only) — same semantics as the
+        # recovery path. Community editions never emit the key (clients treat
+        # a missing key as allowed). We are on a to_thread worker without a
+        # running loop, so asyncio.run is safe here.
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            try:
+                from jiuwenswarm.enterprise.team.swarmflow_policy import (
+                    resolve_enterprise_swarmflow,
+                )
+
+                policy = asyncio.run(resolve_enterprise_swarmflow(None))
+                allowed = isinstance(policy, dict) and policy.get("allowed") is True
+                payload["swarmflow_allowed"] = "true" if allowed else "false"
+                # Landing-page default for the toggle: only an explicitly
+                # delivered default_enabled mirrors as "on"; an undelivered
+                # key keeps the toggle at its off default.
+                if isinstance(policy, dict) and "default_enabled" in policy:
+                    payload["swarmflow_default_enabled"] = (
+                        "true" if policy.get("default_enabled") is True else "false"
+                    )
+            except Exception:  # noqa: BLE001 - fail closed on any read/parse error
+                logger.warning(
+                    "[config_service] swarmflow policy resolve failed; failing closed",
+                    exc_info=True,
+                )
+                payload["swarmflow_allowed"] = "false"
     except Exception as exc:  # noqa: BLE001
         logger.warning("[config_service] panel yaml merge failed: %s", exc)
         for key, value in flatten_moa_for_config_panel({}).items():
@@ -643,6 +707,16 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("kv_cache_affinity_enabled", "false")
         payload.setdefault("permissions_enabled", "false")
         payload.setdefault("permissions_profile", "full_access")
+        from jiuwenswarm.common.ptc_config import (
+            PTC_REQUIRES_FULL_ACCESS_ENFORCED,
+            is_ptc_enabled,
+        )
+
+        payload.setdefault("ptc_enabled", "true" if is_ptc_enabled({}) else "false")
+        payload.setdefault(
+            "ptc_requires_full_access",
+            "true" if PTC_REQUIRES_FULL_ACCESS_ENFORCED else "false",
+        )
         payload.setdefault("rsi_enabled", "true")
         payload.setdefault("rea_enabled", "true")
         payload.setdefault("setup_guide_enabled", "true")
@@ -660,6 +734,14 @@ def get_panel() -> dict[str, Any]:
         payload.setdefault("comfyui_workflow_enabled", "false")
         payload.setdefault("progressive_tool_optimize", "false")
         payload.setdefault("swarmflow_enabled", "false")
+        # Enterprise deployments deny when the panel failed before the gate
+        # segment ran; community editions stay permissive.
+        try:
+            from jiuwenswarm.enterprise.edition import is_enterprise as _is_enterprise
+
+            payload.setdefault("swarmflow_allowed", "false" if _is_enterprise() else "true")
+        except Exception:  # noqa: BLE001
+            payload.setdefault("swarmflow_allowed", "true")
         payload.setdefault("team_scheduled_dispatch_enabled", "false")
         payload.setdefault("team_leader_harness", NATIVE_LEADER_HARNESS)
         payload.setdefault("team_task_verification_enabled", "false")

@@ -472,6 +472,28 @@ def test_split_a2ui_stream_content_suppresses_two_character_tag_prefix():
     assert split == ("现在为你展示结果。\n\n", "<a")
 
 
+def test_split_a2ui_stream_content_suppresses_fenced_a2ui_block_prefix():
+    """A markdown ```a2ui-json fence must be suppressed before opening brackets leak."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content(
+        "注册表单设计如下，可直接交互填写。\n\n",
+        "```a2ui-json\n[\n  {\n",
+    )
+
+    assert split == ("", "```a2ui-json\n[\n  {\n")
+
+
+def test_split_a2ui_stream_content_suppresses_partial_fenced_a2ui_marker():
+    """A split ```a2ui fence header should activate suppression immediately, without matching ```a."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content("注册表单设计如下。\n\n", "```a2")
+    assert split == ("", "```a2")
+    assert _split_a2ui_stream_content("说明：\n\n", "```a") is None
+    assert _split_a2ui_stream_content("说明：\n\n", "```awk\n{print $1}\n```") is None
+
+
 def test_a2ui_pending_render_delta_stays_open():
     """The Web renderer shows its pending state only for an open A2UI block."""
     from jiuwenswarm.server.runtime.agent_adapter.interface import _A2UI_PENDING_RENDER_DELTA

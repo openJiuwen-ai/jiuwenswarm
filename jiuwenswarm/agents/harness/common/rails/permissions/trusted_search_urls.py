@@ -35,6 +35,7 @@ class SessionTrustedSearchUrls:
         self._urls: OrderedDict[str, None] = OrderedDict()
         self._lock = RLock()
         self._closed = False
+        self._lease_epoch = 0
 
     def bind_session(self, root_session_id: str) -> None:
         session_id = str(root_session_id or "").strip()
@@ -47,12 +48,23 @@ class SessionTrustedSearchUrls:
                 raise ValueError("trusted_search_session_mismatch")
             self.root_session_id = session_id
 
+    @property
+    def lease_epoch(self) -> int:
+        with self._lock:
+            return self._lease_epoch
+
+    def revoke_producers(self) -> None:
+        """Invalidate outstanding leases while keeping committed sources."""
+        with self._lock:
+            self._lease_epoch += 1
+
     def record_batch(
         self,
         *,
         key: ToolInvocationKeyV1,
         urls: Iterable[str],
         max_results: int,
+        lease_epoch: int | None = None,
     ) -> tuple[int, int]:
         """Validate one Host callback and add as many new URLs as capacity permits."""
 
@@ -78,7 +90,7 @@ class SessionTrustedSearchUrls:
             if len(normalized) >= limit:
                 break
         with self._lock:
-            if self._closed:
+            if self._closed or (lease_epoch is not None and lease_epoch != self._lease_epoch):
                 return (0, 0)
             if not self.root_session_id or key.root_session_id != self.root_session_id:
                 return (0, len(normalized))
@@ -137,6 +149,7 @@ class _TrustedSearchProducerBinding:
     key: ToolInvocationKeyV1
     tool_name: str
     max_results: int
+    epoch: int
 
 
 class _TrustedSearchProducerLease:
@@ -166,6 +179,7 @@ class _TrustedSearchProducerLease:
                 key=self._binding.key,
                 urls=urls,
                 max_results=self._binding.max_results,
+                lease_epoch=self._binding.epoch,
             )
 
     def revoke(self) -> None:
@@ -200,6 +214,7 @@ def bind_trusted_search_producer(
                 key=key,
                 tool_name=tool_name if isinstance(tool_name, str) else "",
                 max_results=normalize_search_max_results(int(max_results)),
+                epoch=ledger.lease_epoch,
             )
         )
     )

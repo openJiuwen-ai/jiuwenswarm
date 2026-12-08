@@ -1,15 +1,18 @@
 import presets from '../../../../../../../resources/realtime_models.json';
 import qwenLogo from '../../../assets/providers/qwen.svg';
 import doubaoLogo from '../../../assets/providers/doubao.svg';
+import { Server } from 'lucide-react';
 import type { MultimodalConnection } from './multimodalSettings';
 
 export type RealtimeProvider = keyof typeof presets;
-const icons: Record<RealtimeProvider, string> = { qwen_omni: qwenLogo, doubao: doubaoLogo };
+const icons = { qwen_omni: qwenLogo, doubao: doubaoLogo };
 export function realtimeProvider(provider: unknown): RealtimeProvider {
-  return provider === 'doubao' ? 'doubao' : 'qwen_omni';
+  return provider === 'vllm_omni_ws' ? provider : provider === 'doubao' ? provider : 'qwen_omni';
 }
 export function realtimeProviderIcon(provider: unknown) {
-  return <img src={icons[realtimeProvider(provider)]} alt="" aria-hidden data-testid="settings-video-duplex-model-icon" />;
+  const selected = realtimeProvider(provider);
+  if (selected === 'vllm_omni_ws') return <Server aria-hidden data-testid="settings-video-duplex-model-icon" />;
+  return <img src={icons[selected]} alt="" aria-hidden data-testid="settings-video-duplex-model-icon" />;
 }
 export const realtimeProviderOptions = Object.entries(presets).map(([provider, preset]) => ({
   value: provider,

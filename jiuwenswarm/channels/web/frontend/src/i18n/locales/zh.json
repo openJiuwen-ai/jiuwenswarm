@@ -26,8 +26,6 @@
     "backToLogin": "返回登录页",
     "language": "界面语言",
     "noContext": "当前账号没有可用的Agent，请先在管理面完成授权。",
-    "emptyTitleNoTemplate": "暂无可用 Agent",
-    "noContextNoTemplate": "当前账号没有可用的 Agent，请联系管理员在管理面新增 Agent 模板。",
     "loadFailed": "加载 Agent 上下文失败。",
     "switchFailed": "切换身份失败。",
     "noOrganization": "无组织",
@@ -806,6 +804,7 @@
       "inactivePlaceholder": "先开启 Full-duplex……",
       "send": "发送问题"
     },
+    "realtimeProviderUnavailable": "所选实时模型提供商不可用。",
     "qwenOnly": "当前仅支持 Qwen 全双工，请前往设置配置 Qwen Omni Realtime。"
   },
   "settingsPanel": {
@@ -1378,6 +1377,10 @@
       "qwenVoiceLabel": "Qwen 音色",
       "doubaoProvider": "豆包 Seed-Realtime",
       "doubaoKeyLabel": "豆包语音 API Key",
+      "vllmRequiredFields": "填写双工 WebSocket 地址和部署模型，API 密钥为可选项。",
+      "vllmApiKey": "API 密钥（可选）",
+      "vllmEndpoint": "WebSocket 地址",
+      "vllmModel": "部署模型",
       "doubaoRequiredFields": "填写已开通实时音视频服务的豆包 API Key。其余字段留空时使用灰色显示的默认值。",
       "replyLanguageLabel": "回复语言",
       "replyLanguageDescription": "控制语音与文字回复使用的语言。下次启动全双工后生效。",
@@ -2855,11 +2858,46 @@
     "historyLoadMore": "加载更多历史消息",
     "continuedFromChat": "从原会话继续",
     "openSourceChat": "打开原会话",
+    "ptc": {
+      "disabledBanner": "当前环境已关闭 PTC 模式开关，历史 PTC 会话仅支持只读回放。",
+      "disabledNotice": "PTC 模式已关闭，无法发送新消息。请开启 JIUWENSWARM_PTC_ENABLED 或切换其他模式。",
+      "requiresFullAccessBanner": "PTC 模式当前需要「完全访问权限」，请在下方权限选择器手动切换后再发送。",
+      "requiresFullAccessNotice": "PTC 模式当前需要「完全访问权限」，请先在权限选择器中手动切换。",
+      "status": {
+        "running": "运行中",
+        "yielded": "运行中（已交回）",
+        "waitingApproval": "等待审批",
+        "completed": "已完成",
+        "failed": "执行失败",
+        "timedOut": "已超时",
+        "cancelled": "已中止",
+        "interrupted": "已中断（服务重启）"
+      },
+      "subcall": {
+        "running": "执行中",
+        "succeeded": "成功",
+        "failed": "失败",
+        "rejected": "已拒绝",
+        "aborted": "已中止"
+      },
+      "card": {
+        "defaultTitle": "PTC 脚本执行",
+        "subcallCount": "{{count}} 次子调用",
+        "scriptSection": "JavaScript 脚本",
+        "timelineSection": "子调用时间线（{{count}}）",
+        "outputSection": "控制台与返回输出",
+        "argumentsLabel": "参数摘要",
+        "resultLabel": "结果摘要",
+        "spilledOutputHint": "完整输出已保存至：{{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "集群模式",
         "clusterDesc": "深度推理，复杂需求，长任务处理",
-        "singleAgent": "单Agent模式"
+        "singleAgent": "单Agent模式",
+        "ptc": "PTC 模式",
+        "ptcDesc": "在隔离 JS 运行时中批量编排多步工具调用与本地汇总"
       },
       "permission": {
         "default": "默认权限",
@@ -3130,8 +3168,6 @@
     "enterpriseContext": {
       "user": "用户",
       "userContext": "用户上下文",
-      "agentNameLabel": "Agent 名称",
-      "agentNameHint": "Agent名称",
       "modeAria": "上下文设定方式",
       "selectAgent": "选择 Agent",
       "custom": "自定义",
@@ -3411,6 +3447,7 @@
       "upload": "上传并安装",
       "uploading": "正在安装",
       "uploadFailed": "安装失败",
+      "customAgentFileTooLarge": "文件过大：Provider 包与 CLI 合计不能超过 512MB。",
       "removeCustomAgent": "删除此 Agent",
       "removeCustomAgentConfirm": "确认删除",
       "claude": "Claude",
@@ -3445,6 +3482,8 @@
       "installNow": "一键安装",
       "notInstalledHint": "暂未检测到SDK，请点击",
       "savedHint": "已保存",
+      "unableEnableDeletedPath": "无法启用 {{path}} 地址：可执行文件不存在，已自动关闭",
+      "unableEnableDeletedBuiltin": "无法启用内置 CLI：可执行文件不存在，已自动关闭",
       "detectSucceeded": "检测成功",
       "editPath": "编辑",
       "openFile": "打开文件",
@@ -3983,7 +4022,9 @@
       "tokenUsageUnavailable": "本次 token 消耗未正常统计",
       "collectionDisabledHint": "请先在上下文设置中开启总开关和内容采集，再立即采集。",
       "collectionStoppingHint": "正在停止采集，请等待停止完成后重试。",
-      "statePartial": "部分成功：{{completed}}/{{total}}，{{failed}} 项失败",
+      "statePartial": "部分成功",
+      "viewDetails": "查看详情",
+      "hideDetails": "收起详情",
       "stateFailed": "采集失败",
       "failureStage": {
         "scan": "失败阶段：目录扫描",
@@ -4179,7 +4220,7 @@
       "disabled": "禁用",
       "builtin": "内置",
       "prebuilt": "预置",
-      "user": "用户自装",
+      "user": "广场",
       "local": "本地"
     },
     "mySkillsGroups": {
@@ -4202,7 +4243,7 @@
       "packs": "暂无技能包"
     },
     "noPrebuiltSkills": "暂无预置技能",
-    "noUserSkills": "暂无用户自装技能",
+    "noUserSkills": "暂无广场技能",
     "noLocalSkills": "暂无本地技能",
     "skillTypes": {
       "skill": "技能包",
@@ -5277,7 +5318,8 @@
         "catalogEmpty": "暂无可展示的专家团",
         "mineEmpty": "还没有我的专家团",
         "noMatch": "没有找到匹配的专家团",
-        "uploadImportedInstallFailed": "专家团包 {{id}} 已导入，但安装失败，请在我的专家团中重试安装。"
+        "uploadImportedInstallFailed": "专家团包 {{id}} 已导入，但安装失败，请在我的专家团中重试安装。",
+        "uninstallSuccess": "专家团「{{name}}」已卸载。"
       },
       "detail": {
         "membersTitle": "专家团成员",
@@ -7044,7 +7086,6 @@
     "closeTag": "关闭动态工作流",
     "closeTagDisabled": "会话进行中，无法关闭",
     "readonlyHint": "团队已启动，动态工作流不可修改",
-    "forbiddenHint": "管理员已禁用动态工作流",
     "configTitle": "动态工作流配置",
     "configReadonlyHint": "会话已开启，配置不可修改",
     "budgetPanelTitle": "SwarmFlow 预算",

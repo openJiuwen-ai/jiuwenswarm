@@ -230,6 +230,7 @@ def test_canonical_code_team_modes_use_code_profile(mode: str) -> None:
 _TEAM_SHARED_RAIL_NAMES: frozenset[str] = frozenset(
     {
         registry.USER_HOOKS,
+        registry.WORKSPACE_QUOTA,
         registry.RUNTIME_PROMPT,
         registry.TEAM_SKILL_STORAGE_POLICY,
         registry.TEAM_SKILL_LIBRARY_RELOAD,
@@ -643,7 +644,6 @@ def test_build_member_capability_specs_rail_names(
 
     assert _TEAM_SHARED_RAIL_NAMES <= rail_names
     assert extra_rails <= rail_names
-    assert len(_TEAM_SHARED_RAIL_NAMES) == 21
     assert rail_names == expected
     # No DeepAgent is involved; every entry is a plain declarative RailSpec.
     assert all(isinstance(spec, RailSpec) for spec in rails_specs)
@@ -2013,6 +2013,7 @@ def test_team_send_file_does_not_enable_auto_authorization(
         user_id=None,
         project_dir=None,
         team_workspace_root=None,
+        language="zh",
     )
 
 
@@ -4088,19 +4089,22 @@ def test_jiuwen_team_binds_configured_identity_and_replaces_native_memory(
     restored = SwarmBuildContext.from_seed(seed, config=config, trajectory_span_processor=None)
     assert restored.memory_team == base.memory_team
     assert restored.memory_agent_name == expected
-    calls = []
-    def build(*args, **kwargs):
-        calls.append(kwargs)
-        return object()
-    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", build)
-    leader = team_memory.build_team_memory({}, base.derive(member_name="leader"))
-    member = team_memory.build_team_memory({}, restored.derive(member_name="replacement"))
-    assert leader is not None and member is not None
-    assert leader[-1] is not member[-1]
-    assert all("agent_name" not in call for call in calls)
-    assert {call["collective_agent"] for call in calls} == {"main_agent"}
-    assert {call["team_binding"]["team"] for call in calls} == {base.memory_team}
-    assert calls[0]["team_binding"]["member"] != calls[1]["team_binding"]["member"]
+    from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import (
+        MemoryForbiddenRail,
+    )
+
+    leader_context = base.derive(member_name="leader")
+    member_context = restored.derive(member_name="replacement")
+    leader = team_memory.build_team_memory({}, leader_context)
+    member = team_memory.build_team_memory({}, member_context)
+    assert isinstance(leader[0], MemoryForbiddenRail)
+    assert isinstance(member[0], MemoryForbiddenRail)
+    assert isinstance(leader[-1], team_memory.TeamMemoryPluginMount)
+    assert isinstance(member[-1], team_memory.TeamMemoryPluginMount)
+    assert leader[-1]._context is leader_context
+    assert member[-1]._context is member_context
+    assert leader_context.extras["_coding_memory_rail"] is leader[-1]
+    assert member_context.extras["_coding_memory_rail"] is member[-1]
     assert team_memory_key("org", "", "user", "experts") != base.memory_team
     assert team_memory_key("org", "", "other") != base.memory_team
 
@@ -4109,12 +4113,19 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     from jiuwenswarm.agents.swarm.providers import team_memory
     config = {"memory": {"mode": "local", "engine": "builtin", "builtin": {"provider": "jiuwen"}},
               "modes": {"agent": {"memory": {"enabled": True}}}}
-    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", lambda *args, **kw: None)
     context = SwarmBuildContext(config=config, mode="team.work.normal", memory_team="bound")
-    assert team_memory.build_team_memory({}, context) is None
+    forbidden, mount = team_memory.build_team_memory({}, context)
+    from jiuwenswarm.agents.harness.common.rails.memory_forbidden_rail import (
+        MemoryForbiddenRail,
+    )
+
+    assert isinstance(forbidden, MemoryForbiddenRail)
+    assert isinstance(mount, team_memory.TeamMemoryPluginMount)
+    assert mount._context is context
+    assert context.extras["_coding_memory_rail"] is mount
     def unexpected_build(*args, **kwargs):
         pytest.fail("Non-Jiuwen, design, single-agent or unbound contexts must not build Team memory")
-    monkeypatch.setattr(team_memory, "build_jiuwen_memory_rail", unexpected_build)
+    monkeypatch.setattr(team_memory, "TeamMemoryPluginMount", unexpected_build)
     context.mode = "team.design"
     assert team_memory.build_team_memory({}, context) is None
     context.mode = "agent.work.normal"
@@ -4125,6 +4136,10 @@ def test_jiuwen_team_factory_does_not_fall_back_or_enter_design(monkeypatch, cap
     assert "missing host-bound team coordinate" in caplog.text
     caplog.clear()
     context.memory_team = "bound"
+    context.extras["team.memory_members_ready"] = False
+    assert team_memory.build_team_memory({}, context) is None
+    assert not caplog.records
+    context.extras.pop("team.memory_members_ready")
     config["memory"]["builtin"]["provider"] = ""
     assert team_memory.build_team_memory({}, context) is None
     assert not caplog.records, "disabled Team memory must not warn about coordinates"

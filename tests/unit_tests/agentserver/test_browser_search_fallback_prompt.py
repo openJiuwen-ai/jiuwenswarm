@@ -72,7 +72,7 @@ async def test_no_search_configuration_adds_fallback_to_sync_task_prompt(
     base = build_browser_task_prompt(language)
     extended = build_browser_task_prompt(language, search_fallback_enabled=True)
     assert extended.startswith(base + "\n\n")
-    assert extended.strip() in section.content[language]
+    assert section.content[language].count(extended.strip()) == 1
     headings = [line for line in section.content[language].splitlines() if line.startswith("## ")]
     assert headings == {
         "cn": ["## 浏览器子智能体路由规则（高优先级）", "## 浏览器子智能体检索兜底（未配置搜索引擎）"],

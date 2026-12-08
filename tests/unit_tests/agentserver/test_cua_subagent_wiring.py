@@ -25,8 +25,8 @@ from openjiuwen.harness.image_modality_probe import (
     reset_image_support_cache,
     set_cached_image_support,
 )
-from openjiuwen.harness.rails.subagent import SubagentRail
 from openjiuwen.harness.prompts import SystemPromptBuilder
+from openjiuwen.harness.rails.subagent import SubagentRail
 from openjiuwen.harness.schema.deep_agent_spec import SubAgentConfig
 from openjiuwen.harness.subagents.cua_agent import (
     DEFAULT_CUA_AGENT_DESCRIPTION,

@@ -4393,6 +4393,7 @@
 
 @container (max-width: 300px) {
   .chat-input-toolbar {
+    flex-wrap: wrap;
     gap: 8px;
     padding-inline: 12px;
   }
@@ -4408,7 +4409,15 @@
 
   .chat-input-toolbar-left {
     flex: 0 1 auto;
+    flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .chat-input-actions {
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-inline-start: auto;
   }
 
   .chat-mode-select__trigger {

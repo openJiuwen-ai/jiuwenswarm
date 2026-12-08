@@ -27,6 +27,7 @@ from openjiuwen.agent_teams.paths import (
 from openjiuwen.agent_teams.runtime import RunActionKind
 from openjiuwen.agent_teams.runtime.background_task_controller import BackgroundTaskController
 from openjiuwen.agent_teams.schema.team import TeamRole
+from openjiuwen.agent_teams.schema.status import ExecutionStatus
 from openjiuwen.agent_teams.monitor import TeamMonitor, TeamStreamLogger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.common.logging import server_logger, team_logger
@@ -1257,6 +1258,56 @@ def _cap_budget(user_budget, enterprise_budget) -> int | None:
     return min(user_budget, enterprise_budget)
 
 
+def _swarmflow_allowed_default() -> bool:
+    """Default ``swarmflow_allowed`` when no policy was delivered.
+
+    Enterprise deployments fail closed: an undelivered ``team_swarmflow_policy``
+    means the management plane never opted the deployment in, so the gate
+    denies. Community editions have no management plane at all and keep the
+    historical fail-open default.
+    """
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    return not is_enterprise()
+
+
+def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str, Any]) -> None:
+    """Refresh the swarmflow snapshot for sessions whose user never spoke up.
+
+    Two kinds of state, two different write rules:
+
+    * Gate/cap freshness — ``swarmflow_allowed`` / ``swarmflow_budget_cap``
+      are refreshed from this turn's resolution on every untouched turn:
+      otherwise the snapshot stays at the last expression of intent and,
+      after the management plane clears or tightens ``team_swarmflow_policy``,
+      untouched sessions keep restoring a stale ``swarmflow_allowed=true``.
+    * Intent preservation — ``enable_swarmflow`` / ``swarmflow_budget`` carry
+      over from the existing snapshot untouched. Writing resolved values there
+      would pin a transient enterprise cap as the user's budget and kill the
+      "gate re-opens, old expression revives" contract of the intent tier.
+    * Default mirroring — the resolved default lands in a dedicated
+      ``swarmflow_default_enabled`` mirror key instead: the web restore path
+      mirrors the toggle "on" from it *without* marking the session touched,
+      so the mirror follows the management plane every turn and never hardens
+      into an explicit expression.
+    """
+    existing_swarmflow = restore_session_swarmflow_config(session_id) or {}
+    persist_session_swarmflow_config(session_id, {
+        "enable_swarmflow": bool(existing_swarmflow.get("enable_swarmflow", False)),
+        "swarmflow_budget": existing_swarmflow.get("swarmflow_budget"),
+        "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
+        "swarmflow_allowed": bool(
+            swarmflow_config.get("swarmflow_allowed", _swarmflow_allowed_default())
+        ),
+        # Mirror = effective-on AND not user-expressed: a carried-over intent
+        # (persisted enable=true) must not read as a default mirror.
+        "swarmflow_default_enabled": bool(
+            swarmflow_config.get("enable_swarmflow", False)
+            and not swarmflow_config.get("swarmflow_user_enable", False)
+        ),
+    })
+
+
 def _resolve_session_swarmflow_config(
     params: dict | None,
     config_base: dict,
@@ -1272,7 +1323,12 @@ def _resolve_session_swarmflow_config(
     applied on top:
 
     * ``swarmflow.allowed`` — capability gate; when forbidden the final
-      ``enable_swarmflow`` is forced off.
+      ``enable_swarmflow`` is forced off. When no policy was delivered the
+      default is edition-dependent: enterprise deployments deny (undelivered
+      ``team_swarmflow_policy`` = never opted in), community editions allow.
+      Callers that bypass ``resolve_agent_config`` (auto recovery) must merge
+      the enterprise policy into ``config_base`` themselves for the enterprise
+      deny-default to resolve against real policy instead of falling through.
     * ``swarmflow.swarmflow_budget`` — upper bound; the effective budget is
       ``min(user, enterprise)``.
     * ``swarmflow.max_workflows`` / ``agents_per_run`` / ``max_agents_total`` —
@@ -1293,7 +1349,10 @@ def _resolve_session_swarmflow_config(
     team_cfg = ((config_base.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     policy = team_cfg.get("swarmflow")
     policy = policy if isinstance(policy, dict) else {}
-    allowed = bool(policy.get("allowed", True))
+    # Gate default flips by edition: enterprise deployments deny when no
+    # policy was delivered (undelivered = never opted in); community editions
+    # have no management plane and keep the historical fail-open default.
+    allowed = bool(policy.get("allowed", _swarmflow_allowed_default()))
     # Only an explicitly delivered ``default_enabled`` overrides config.yaml;
     # a legacy advanced_config row (no swarmflow columns) leaves it unset.
     default_enabled = (
@@ -2584,6 +2643,91 @@ async def _broadcast_cold_recovered_task_freeze(
         )
 
 
+# Execution statuses the convergence backstop replays. The close-up paths that
+# trigger the replay (team.idle / team.completed) only fire after the core
+# settle finished the full convergence chain (COMPLETING -> COMPLETED -> IDLE),
+# so the persisted value is idle by construction; anything else (members still
+# running, failure rows) must not be replayed — failure statuses are consumed
+# by the group execution layer and would misreport an active execution.
+_EXECUTION_BACKSTOP_STATUSES = frozenset({ExecutionStatus.IDLE.value})
+
+
+async def _broadcast_member_execution_snapshot(
+    channel_id: str | None,
+    session_id: str,
+    team_id: str,
+) -> None:
+    """Emit one execution_changed frame per member from the persisted state.
+
+    The round terminal can be delivered before the per-member
+    execution_changed convergence frames reach consumers (issue #7297);
+    this close-up reads the authoritative execution statuses
+    from the team database — including the leader, which the frontend roster
+    snapshot deliberately excludes — and emits one idempotent
+    ``team.member.execution_changed`` frame per member so consumers tracking
+    the migration sequence end on the converged state. Frames carry only
+    ``new_status``: no reliable "old" exists once a transition was lost.
+    Only the converged idle value is replayed; anything else (members still
+    running, failure rows) is not, so a stale failure value can never be
+    mistaken for a fresh transition.
+    Best-effort; a failure here must not block the surrounding snapshot,
+    and one member's failed frame must not drop the rest of the roster.
+    """
+    if not team_id:
+        return
+    try:
+        members = await TeamMonitorHandler.get_member_list_from_db(team_id)
+        if not members:
+            return
+        for member in members:
+            member_id = str(member.get("member_id") or "").strip()
+            execution = str(member.get("execution_status") or "").strip()
+            if not member_id or execution not in _EXECUTION_BACKSTOP_STATUSES:
+                continue
+            event = _team_event_envelope(
+                "team.member",
+                session_id,
+                {
+                    "type": "team.member.execution_changed",
+                    "team_id": team_id,
+                    "member_id": member_id,
+                    "new_status": execution,
+                },
+            )
+            # The two delivery channels fail independently: a history write
+            # failure must not skip the live broadcast (the wire frame is what
+            # consumers track for convergence), and neither may drop the rest
+            # of the roster. The paused-member companion in
+            # team_session_lifecycle follows the same split.
+            try:
+                await run_history_io(_persist_team_history_event, channel_id, session_id, event)
+            except Exception:
+                logger.warning(
+                    "[TeamHelpers] member execution snapshot record failed: "
+                    "session_id=%s member_id=%s",
+                    session_id,
+                    member_id,
+                    exc_info=True,
+                )
+            try:
+                await _broadcast_event(channel_id, session_id, event)
+            except Exception:
+                logger.warning(
+                    "[TeamHelpers] member execution snapshot broadcast failed: "
+                    "session_id=%s member_id=%s",
+                    session_id,
+                    member_id,
+                    exc_info=True,
+                )
+    except Exception:
+        logger.warning(
+            "[TeamHelpers] member execution snapshot failed: session_id=%s team_id=%s",
+            session_id,
+            team_id,
+            exc_info=True,
+        )
+
+
 async def _broadcast_team_state_snapshot(
     channel_id: str | None,
     session_id: str,
@@ -2621,6 +2765,17 @@ async def _broadcast_team_state_snapshot(
             }
             await run_history_io(_persist_team_history_event, channel_id, session_id, event)
             await _broadcast_event(channel_id, session_id, event)
+
+        # Execution convergence backstop (#7297): the round terminal can be
+        # delivered before the per-member execution_changed convergence
+        # frames, so consumers tracking the migration sequence would end on
+        # a stale running state. The database is the authority — the roster above
+        # deliberately excludes the leader for the frontend panel, so query
+        # the full member list (leader included) and emit one idempotent
+        # frame per member carrying the persisted execution status. Same
+        # persist+broadcast path as the status snapshot above; mirrors the
+        # paused-member (#6927) and cold-recovered task (#6795) backstops.
+        await _broadcast_member_execution_snapshot(channel_id, session_id, team_id)
 
         # Replay mirrored workflow members from the checkpointed run states so
         # a full page refresh restores them grouped by ``workflow_run_id`` —
@@ -4093,6 +4248,41 @@ async def publish_team_recovery(session_id: str, record: dict[str, Any]) -> None
     })
 
 
+async def _recovery_swarmflow_config_base() -> dict:
+    """config_base for auto recovery, with the enterprise policy merged in.
+
+    Auto recovery bypasses ``resolve_agent_config`` (no request context), so
+    without this merge the enterprise deny-default would silently drop
+    swarmflow for sessions whose delivered policy allows it. Only
+    unconditional policies can match here: with ``request=None`` the resolver
+    routes with an empty identity, so identity-conditioned policies never hit.
+    Semantics mirror ``_apply_enterprise_policy``: undelivered policy leaves
+    config_base untouched (the resolver's deny-default then applies); a load
+    failure merges ``{"allowed": False}`` (fail-closed).
+    """
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    config_base = get_config()
+    if not is_enterprise():
+        return config_base
+    try:
+        from jiuwenswarm.enterprise.team.swarmflow_policy import resolve_enterprise_swarmflow
+
+        policy = await resolve_enterprise_swarmflow(None)
+    except Exception:  # noqa: BLE001 - loader-aligned fail-closed on any read/parse error
+        logger.warning(
+            "[TeamHelpers] swarmflow policy load failed during recovery; failing closed"
+        )
+        from jiuwenswarm.enterprise.config.config_provider import _merge_swarmflow_policy
+
+        return _merge_swarmflow_policy(config_base, {"allowed": False})
+    if isinstance(policy, dict) and policy:
+        from jiuwenswarm.enterprise.config.config_provider import _merge_swarmflow_policy
+
+        return _merge_swarmflow_policy(config_base, policy)
+    return config_base
+
+
 async def recover_interrupted_team(
     session_id: str, record: dict[str, Any], *, generation: int | None = None,
 ) -> asyncio.Task | None:
@@ -4130,7 +4320,8 @@ async def recover_interrupted_team(
             enable_hitt=_coerce_team_enable_hitt(recipe.get("enable_hitt")),
             leader_harness=_coerce_team_leader_harness(recipe.get("leader_harness")),
             swarmflow_config=_resolve_session_swarmflow_config(
-                None, get_config(), session_id=session_id, project_dir=recipe.get("project_dir"),
+                None, await _recovery_swarmflow_config_base(),
+                session_id=session_id, project_dir=recipe.get("project_dir"),
             ),
         )
         if spec.team_name != recipe["team_name"]:
@@ -5305,8 +5496,18 @@ async def _process_team_message_stream(
                 "enable_swarmflow": bool(swarmflow_config.get("swarmflow_user_enable", False)),
                 "swarmflow_budget": swarmflow_config.get("swarmflow_user_budget"),
                 "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
-                "swarmflow_allowed": bool(swarmflow_config.get("swarmflow_allowed", True)),
+                "swarmflow_allowed": bool(
+                    swarmflow_config.get("swarmflow_allowed", _swarmflow_allowed_default())
+                ),
             })
+        else:
+            # 未表态也每轮回写快照（_persist_swarmflow_gate_snapshot）：门禁/上限
+            # 刷新为最新解析值（否则管理面清空/收紧策略后恢复路径仍读旧
+            # allowed=true，入口不隐藏）；用户意图两键沿用旧快照不被生效值覆盖
+            # （门禁重开后旧表态仍可复活）；default_enabled 的生效开写进独立
+            # 镜像键——前端恢复时按镜像键点亮开关但不置 touched，管理面调整
+            # 每轮跟随，不会固化成显式表态。
+            _persist_swarmflow_gate_snapshot(session_id, swarmflow_config)
         if (
             isinstance(params_obj, dict)
             and _coerce_team_dispatch_mode(params_obj.get("team_dispatch_mode")) is not None
@@ -7057,6 +7258,14 @@ async def _consume_stream_with_query(
                         if str(getattr(team_spec, "language", "cn")) == "en"
                         else "领导目标已阻塞，请补充输入后继续。"
                     )
+                    # Same convergence backstop as the idle close-up (#7297):
+                    # replay the persisted execution states before the round
+                    # terminal so members do not end on a stale running value.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
+                    )
                     await _deliver({
                         "event_type": "chat.error",
                         "error": str(parsed.get("reason") or fallback),
@@ -7103,6 +7312,15 @@ async def _consume_stream_with_query(
                         if callable(begin_hold):
                             begin_hold(session_id)
                             completed_teardown_hold = True
+                    # Same convergence backstop as the idle close-up (#7297):
+                    # replay the persisted execution states before the round
+                    # terminal so the leader does not end on a stale running
+                    # value when completion outran the convergence frames.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
+                    )
                     await _deliver(
                         _quiet_round_status_payload(
                             session_id,
@@ -7158,6 +7376,22 @@ async def _consume_stream_with_query(
                         parsed.get("member_count"),
                         round_request_id,
                         round_id,
+                    )
+                    # Member execution convergence backstop (#7297): the
+                    # round terminal may have been delivered before the
+                    # per-member execution_changed convergence frames. The
+                    # close-up frame below is what clients treat as the end
+                    # of the round; replay the converged execution states
+                    # from the
+                    # database (leader included) BEFORE it so consumers
+                    # tracking the migration sequence settle on idle at
+                    # round close. Kept lightweight on this hot close-up path;
+                    # the full state snapshot stays in the stream's finally
+                    # fallback for terminal-less exits.
+                    await _broadcast_member_execution_snapshot(
+                        channel_id,
+                        session_id,
+                        roster_team_name,
                     )
                     await _deliver(
                         _quiet_round_status_payload(
@@ -8355,6 +8589,7 @@ def _persist_team_history_event(
             "team.member.restarted",
             "team.member.registered",
             "team.member.status_changed",
+            "team.member.execution_changed",
             "team.member.shutdown",
         }:
             return
@@ -8362,7 +8597,10 @@ def _persist_team_history_event(
         if not member_id:
             return
         if (
-            member_event_type == "team.member.status_changed"
+            member_event_type in {
+                "team.member.status_changed",
+                "team.member.execution_changed",
+            }
             and not str(payload.get("new_status") or "").strip()
         ):
             return
