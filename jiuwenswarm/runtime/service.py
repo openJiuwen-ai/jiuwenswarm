@@ -2689,6 +2689,39 @@ class AgentRuntime:
         )
 
         request, metadata = await self._normalize_chat_after_claim(request)
+
+        # Session default equipment (SDD-0030): seed global defaults into a
+        # fresh session's omitted ``mcp`` field, then persist the snapshot so
+        # the panel reflects the mounted state and the snapshot takes over
+        # from the next turn. This is the single guaranteed entry point for
+        # web chat.send (the adapter-layer restore in interface.py is only
+        # reached via a different dispatch route).
+        if (
+            request.req_method == ReqMethod.CHAT_SEND
+            and isinstance(request.params, dict)
+            and request.session_id
+        ):
+            from jiuwenswarm.server.runtime.agent_adapter.interface import (
+                restore_chat_send_equipment_params_sync,
+            )
+
+            restore_chat_send_equipment_params_sync(
+                request.session_id, request.params
+            )
+            _seeded_mcp = request.params.get("mcp")
+            if isinstance(_seeded_mcp, list) and _seeded_mcp:
+                from jiuwenswarm.server.runtime.session.session_metadata import (
+                    save_session_equipment,
+                )
+
+                await asyncio.to_thread(
+                    save_session_equipment,
+                    request.session_id,
+                    agent_template_name=request.params.get("agent_template_name"),
+                    plugin_names=request.params.get("plugin_names"),
+                    mcp=_seeded_mcp,
+                )
+
         refusal = self._swarm_npc_chat_refusal(request, metadata)
         if refusal is not None:
             yield refusal
