@@ -146,9 +146,18 @@ def test_obs_core_requires_consistent_uv_override(tmp_path, matching):
             validate_release_dependencies(tmp_path)
 
 
+@pytest.mark.parametrize("directory", ["", "release-candidates/build-42/"])
+def test_obs_core_accepts_new_bucket_layout(tmp_path, directory):
+    _obs_project(tmp_path)
+    for path in (tmp_path / "pyproject.toml", tmp_path / "uv.lock"):
+        contents = path.read_text().replace("agent-os/dependencies/agent-core/0.1.22/dist/", directory)
+        path.write_text(contents)
+    validate_release_dependencies(tmp_path)
+
+
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
     ("pyproject.toml", "openjiuwen-ci.obs.", "other.obs.", "official repository"),
-    ("pyproject.toml", "/dist/", "/other/", "versioned OBS Core wheel"),
+    ("pyproject.toml", "/dist/openjiuwen-", "/dist/other-", "versioned OBS Core wheel"),
     ("pyproject.toml", "#sha256=" + OBS_DIGEST, "", "versioned OBS Core wheel"),
     ("pyproject.toml", "#sha256=" + OBS_DIGEST, "#sha256=1234", "versioned OBS Core wheel"),
     ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),

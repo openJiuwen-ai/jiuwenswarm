@@ -27,9 +27,9 @@ _OFFICIAL_REPOSITORIES = {
 _PYPI_PACKAGES = {"openjiuwen", "openjiuwen-agent-gateway"}
 _PYPI_REGISTRY = "https://pypi.org/simple"
 
-_OBS_CORE_ROOT = "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/"
+_OBS_BUCKET_URL = "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/"
 _OBS_CORE_WHEEL = re.compile(
-    re.escape(_OBS_CORE_ROOT) + r"(?P<version>[0-9][a-z0-9.+!]*)/dist/openjiuwen-(?P=version)-py3-none-any\.whl"
+    re.escape(_OBS_BUCKET_URL) + r"(?:[^/?#\\]+/)*openjiuwen-(?P<version>[0-9][a-z0-9.+!]*)-py3-none-any\.whl"
     r"#sha256=(?P<digest>[0-9a-f]{64})"
 )
 
@@ -103,7 +103,7 @@ def validate_release_dependencies(project_root: Path) -> None:
                     raise ValueError(f"Release blocked: {name} has no supported PyPI distribution.")
                 pins.setdefault(name, set()).add(_pypi_pin(requirement, location))
                 continue
-            if name == "openjiuwen" and requirement.url.startswith(_OBS_CORE_ROOT):
+            if name == "openjiuwen" and requirement.url.startswith(_OBS_BUCKET_URL):
                 wheel = _OBS_CORE_WHEEL.fullmatch(requirement.url)
                 if wheel is None:
                     raise ValueError("Release blocked: expected a versioned OBS Core wheel with a SHA-256 pin.")
