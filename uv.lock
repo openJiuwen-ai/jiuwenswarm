@@ -3336,7 +3336,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.22"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=405f42082e971f22eaa0dce205c5a25693e28dcc#405f42082e971f22eaa0dce205c5a25693e28dcc" }
 dependencies = [
     { name = "agentdescent" },
     { name = "aiofiles" },
@@ -3390,10 +3390,6 @@ dependencies = [
     { name = "trafilatura" },
     { name = "transformers" },
     { name = "xlrd" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/06/7f/92e6953b6ca6f671ddfb3b42c00b4741ee1473fdabcc393f421a1577769c/openjiuwen-0.1.22.tar.gz", hash = "sha256:0de5afb64a42e21dc8e510b00e46ce2bea234efdc88546c8ed6e384c9209361b", size = 7631264, upload-time = "2026-12-04T10:58:34.413Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/af/a703fb919e98f5719c3982826baa002b606f4f6355d4c475470dce05dad4/openjiuwen-0.1.22-py3-none-any.whl", hash = "sha256:57ae5b77fae757d1ef7091a6e0dccc460a265bdfc457bc8320a3ee0f7b9ec9ea", size = 9449125, upload-time = "2026-12-04T10:58:29.377Z" },
 ]
 
 [package.optional-dependencies]
@@ -6590,8 +6586,8 @@ requires-dist = [
     { name = "mutagen", specifier = ">=1.47.0,<2" },
     { name = "mutagen", marker = "extra == 'harmony'", specifier = ">=1.47.0" },
     { name = "numpy", specifier = ">=1.24.0,<3" },
-    { name = "openjiuwen", specifier = "==0.1.22" },
-    { name = "openjiuwen", marker = "extra == 'harmony'", specifier = "==0.1.22" },
+    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=405f42082e971f22eaa0dce205c5a25693e28dcc" },
+    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=405f42082e971f22eaa0dce205c5a25693e28dcc" },
     { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", specifier = "==0.1.22" },
     { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", specifier = "==0.1.22" },
     { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", specifier = "==0.1.22" },
