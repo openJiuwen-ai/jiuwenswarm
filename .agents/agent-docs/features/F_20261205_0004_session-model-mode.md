@@ -11,13 +11,19 @@ modules:
   - jiuwenswarm/runtime
   - jiuwenswarm/server/runtime/session
 files:
+  - docs/en/E2A-protocol.md
+  - docs/zh/E2A-protocol.md
   - jiuwenswarm/common/model_selection_store.py
   - jiuwenswarm/common/config_panel/model_resource_handlers.py
   - jiuwenswarm/runtime/session_provisioner.py
   - jiuwenswarm/server/handlers/bootstrap.py
-  - jiuwenswarm/server/worker/execution_requests.py
+  - jiuwenswarm/server/agent_ws_server.py
   - jiuwenswarm/server/runtime/session/session_metadata.py
   - jiuwenswarm/server/runtime/session/session_info.py
+  - tests/unit_tests/agentserver/test_session_create_runtime_boundary.py
+  - tests/unit_tests/runtime/test_session_create_provisioner.py
+  - tests/unit_tests/server/test_session_metadata.py
+  - tests/unit_tests/test_model_resource_fixes.py
 ---
 
 # 会话 Auto/Manual 选模模式持久化
@@ -82,3 +88,20 @@ PYTHONPATH=. .venv/bin/python -m pytest \
 未改变原设计的客户端选模职责及旧请求兼容规则。
 未执行真实模型调用、MindAgent-Client 跨端联调、跨节点共享存储验证或全仓回归。
 首轮 CI 失败不等同于本次修复已通过远端流水线；以 PR 最新检查状态为准。
+
+## releases/0.2.10 回合适配
+
+[PR !11912](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/11912) 的创建入口仍位于
+`agent_ws_server.py` 和 `handlers/bootstrap.py`，对应 develop 后来拆分的 worker 入口；
+不需要在本分支新增 `execution_requests.py`。上述文件清单按回合分支修正。
+
+显式传模式时要求单模型是请求校验规则，不是旧数据的全局不变式。
+旧请求省略模式时切换模型组或清空稳定选择，仍保留已保存模式；不能据此清除 Auto。
+回合测试在既有测试文件中覆盖这些兼容路径，模式切换成功用例通过真实 store 独立读盘验证。
+
+
+本轮回合检视：模式持久化、双向切换、初始化合并、陈旧快照、非法输入、写盘失败及相邻选择迁移测试
+共 19 passed（22.75s）。扩大到完整 metadata 测试和相邻选择用例时为 164 passed、15 failed；
+失败均因本地 openjiuwen 0.1.21 缺少 TodoTool，发布分支要求 0.1.22。
+两条创建入口测试也受同一依赖阻塞，不能将上述通过项解释为创建链路已在本地通过。
+本轮仅修改测试、回合记录和本功能索引，生产代码未变。
