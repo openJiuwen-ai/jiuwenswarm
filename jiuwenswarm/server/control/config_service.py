@@ -486,7 +486,7 @@ def _browser_credential_environment() -> dict[str, str]:
     # Runtime writes credentials in another process; Front's startup env can be stale.
     environment = dict(os.environ)
     try:
-        for key, value in dotenv_values(get_env_file()).items():
+        for key, value in dotenv_values(get_env_file(), encoding="utf-8-sig").items():
             if value is not None:
                 environment[key] = value
     except OSError:
