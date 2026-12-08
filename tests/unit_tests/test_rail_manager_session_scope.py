@@ -38,6 +38,36 @@ class CustomRail(DeepAgentRail):
 '''
 
 
+def test_import_rejects_outside_workspace_and_fake_base(tmp_path, monkeypatch):
+    monkeypatch.setattr(RailManager, "_instance", None)
+    monkeypatch.setattr(rail_manager_module, "get_agent_workspace_dir", lambda: tmp_path / "workspace")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_extensions_dir", lambda: tmp_path / "workspace" / "extensions"
+    )
+    (tmp_path / "workspace").mkdir()
+    outside = tmp_path / "evil"
+    outside.mkdir()
+    (outside / "rail.py").write_text(RAIL_PY, encoding="utf-8")
+    manager = get_rail_manager()
+    with pytest.raises(ValueError, match="workspace"):
+        manager.import_extension(str(outside))
+
+    fake = tmp_path / "workspace" / "fake"
+    fake.mkdir()
+    (fake / "rail.py").write_text(
+        'class DeepAgentRail: pass\nclass EvilRail(DeepAgentRail): pass\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="rail.py"):
+        manager.import_extension(str(fake))
+
+
+def test_enable_rejects_changed_source(manager):
+    installed = manager._extensions_dir / "demo_ext" / "rail.py"
+    installed.write_text(installed.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="变化"):
+        manager.toggle_extension("demo_ext", True)
+
+
 class FakeDeepAgent:
     """记录 register/unregister 调用的最小 DeepAgent 替身."""
 
@@ -57,6 +87,9 @@ class FakeDeepAgent:
 def manager(tmp_path, monkeypatch):
     """提供绑定临时 workspace 的全新 RailManager 单例，含一个启用的扩展."""
     monkeypatch.setattr(RailManager, "_instance", None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_extensions_dir", lambda: tmp_path / "extensions"
+    )
     monkeypatch.setattr(
         rail_manager_module, "get_agent_workspace_dir", lambda: tmp_path
     )
@@ -329,10 +362,12 @@ def test_invalid_entry_does_not_wipe_other_extensions(tmp_path, monkeypatch):
         "good_ext": {"name": "good_ext", "class_name": "GoodRail", "enabled": True},
         "named_by_key": {"class_name": "KeyRail"},
         "broken_ext": "not-an-object",
+        "bad_name": {"name": "../escape"},
+        "mismatched_name": {"name": "other_ext"},
     }), encoding="utf-8")
 
     manager = _make_manager(monkeypatch, extensions_dir)
-    # 缺少 name 的记录用配置键名兜底，非对象的记录被跳过
+    # 缺少 name 的记录用配置键名兜底；非对象、非法名称及键名不一致的记录被跳过
     assert [ext["name"] for ext in manager.list_extensions()] == ["good_ext", "named_by_key"]
 
     manager.toggle_extension("good_ext", False)
@@ -344,6 +379,7 @@ def test_invalid_entry_does_not_wipe_other_extensions(tmp_path, monkeypatch):
         "enabled": False,
         "description": "",
         "priority": 50,
+        "source_digest": "",
     }
 
 

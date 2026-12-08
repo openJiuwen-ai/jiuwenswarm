@@ -882,6 +882,23 @@ class TestProjectCreate:
         assert resp["ok"] is False
         assert resp["code"] == "PROJECT_DIR_MISSING"
         assert resp["error"] == "project directory does not exist"
+    @staticmethod
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path_kind", ["filesystem_root", "home_root", "credential_dir"])
+    async def test_rejects_dangerous_project_roots(registered_channel, path_kind):
+        from pathlib import Path
+
+        if path_kind == "filesystem_root":
+            dangerous = str(Path.cwd().anchor)
+        elif path_kind == "home_root":
+            dangerous = str(Path.home())
+        else:
+            dangerous = str(Path.home() / ".ssh")
+        resp = await _call(
+            registered_channel, "project.create", {"name": "Unsafe", "project_dir": dangerous}
+        )
+        assert resp["ok"] is False
+        assert resp["code"] in {"BAD_REQUEST", "PROJECT_DIR_MISSING"}
 
 
 # ===========================================================================
