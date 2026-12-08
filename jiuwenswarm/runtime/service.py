@@ -2928,7 +2928,9 @@ class AgentRuntime:
     ) -> AsyncIterator[RuntimeEvent]:
         from jiuwenswarm.runtime.events import RuntimeEvent
 
-        refusal, recheck_team_plan = await self._prepare_team_plan_chat(request, self.session_work_kind(request, background=background))
+        refusal, recheck_team_plan = await self._prepare_team_plan_chat(
+            request, self.session_work_kind(request, background=background),
+        )
         if refusal is not None:
             yield refusal
             return
