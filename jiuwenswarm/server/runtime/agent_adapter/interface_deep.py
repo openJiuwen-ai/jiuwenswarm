@@ -22,7 +22,7 @@ import time
 from collections import Counter
 from contextlib import aclosing
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import which
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, List, Optional, Tuple
@@ -6160,7 +6160,12 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             bridge.update_config(config_base)
         permission_config = runtime_permission_config(config_base)
         if self._permission_rail is not None:
-            self._permission_rail.update_config(permission_config)
+            from jiuwenswarm.common.soft_delete_config import live_soft_delete_enabled
+
+            self._permission_rail.update_config(
+                permission_config,
+                soft_delete_enabled=live_soft_delete_enabled,
+            )
             logger.info("[JiuWenSwarmDeepAdapter] _permission_rail config hot-updated")
         elif permission_config.get("enabled", False) or desktop_security_active():
             self._permission_rail = build_permission_rail(
@@ -6173,6 +6178,17 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             )
             if self._permission_rail is not None:
                 logger.info("[JiuWenSwarmDeepAdapter] _permission_rail newly created on hot-reload")
+
+    async def _update_request_permission_rail(self, channel_id: str) -> None:
+        from jiuwenswarm.common.permission_profile import current_permission_profile
+
+        if self._permission_rail is not None or (
+            channel_id not in {"xiaoyi", "a2a"} and current_permission_profile() is None
+        ):
+            return
+        self._update_permission_rail(get_config())
+        if self._permission_rail is not None:
+            await self._instance.register_rail(self._permission_rail)
 
     def _get_current_agent_rails(
         self, config: dict[str, Any], config_base: dict[str, Any] | None = None
@@ -6438,20 +6454,45 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                     "[JiuWenSwarmDeepAdapter] xiaoyi phone tools registration failed: %s", exc
                 )
 
-        # SkillToolkit (uninstall_skill) disabled — tool no longer exposed to LLM.
-        # try:
-        #     skill_toolkit = SkillToolkit(manager=self._skill_manager)
-        #     skill_tool_names: list[str] = []
-        #     for tool in skill_toolkit.get_tools():
-        #         self._register_shared_tool(tool)
-        #         tool_cards.append(tool.card)
-        #         skill_tool_names.append(tool.card.name)
-        #     logger.info(
-        #         "[JiuWenSwarmDeepAdapter] SkillToolkit registered: tools=%s",
-        #         skill_tool_names,
-        #     )
-        # except Exception as exc:
-        #     logger.warning("[JiuWenSwarmDeepAdapter] skill tools registration failed: %s", exc)
+        # 对话内仅开放本地暂存目录和内置目录安装；网络市场仍走既有 RPC 入口。
+        try:
+            from openjiuwen.core.foundation.tool import LocalFunction
+
+            skill_toolkit = SkillToolkit(manager=self._skill_manager)
+            install_skill_card = ToolCard(
+                id="install_skill",
+                name="install_skill",
+                description=(
+                    "Install a skill from a local staged directory or the builtin catalog. "
+                    "The complete material passes security review before activation."
+                ),
+                input_params={
+                    "type": "object",
+                    "properties": {
+                        "identifier": {
+                            "type": "string",
+                            "description": "Absolute staged directory for source='local', or builtin skill name.",
+                        },
+                        "source": {"type": "string", "enum": ["local", "builtin"]},
+                        "timeout_sec": {"type": "integer", "default": 60},
+                    },
+                    "required": ["identifier", "source"],
+                },
+            )
+            self._register_shared_tool(LocalFunction(card=install_skill_card, func=skill_toolkit.install_skill))
+            tool_cards.append(install_skill_card)
+        except Exception as exc:
+            logger.warning("[JiuWenSwarmDeepAdapter] local skill install registration failed: %s", exc)
+
+        # 模型只可补写安全提示的第二行；审核原文和裁决仍由宿主直接管理。
+        try:
+            from jiuwenswarm.agents.harness.common.tools.security_notice_tool import get_security_notice_tool
+
+            security_notice_tool = get_security_notice_tool()
+            self._register_shared_tool(security_notice_tool)
+            tool_cards.append(security_notice_tool.card)
+        except Exception as exc:
+            logger.warning("[JiuWenSwarmDeepAdapter] security_notice registration failed: %s", exc)
 
         if is_skill_retrieval_enabled():
             try:
@@ -6532,7 +6573,22 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         return tool_cards
 
     def _bind_invoke_workspace_context(self) -> None:
-        """Publish request workspace for invoke registry / plugin resolution."""
+        """Publish request workspace and bind real execution entries to the guard."""
+        instance = getattr(self, "_instance", None)
+        if (
+            getattr(self, "_is_session_scoped_adapter", False)
+            and instance is not None
+            and callable(getattr(instance, "invoke", None))
+            and callable(getattr(instance, "stream", None))
+        ):
+            from jiuwenswarm.server.runtime.runtime_guard_manager import assemble_guarded_agent
+
+            assemble_guarded_agent(
+                instance,
+                session_id=self._parent_session_id,
+                permission_rail=lambda: self._permission_rail,
+                workspace=lambda: self._project_dir or self._workspace_dir or ".",
+            )
         workspace = (
             getattr(self, "_project_dir", None)
             or getattr(self, "_workspace_dir", None)
@@ -7917,6 +7973,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         # PermissionInterruptRail: per-request trusted_dirs/project_dir 注入，
         # 使这些子树的文件读写执行及目录内脚本直执行按 allow 处理。
         # 用 getattr 兼容绕过 __init__ 的测试构造（_permission_rail 仅在 rail 构建流程赋值）。
+        if bind_request:
+            await self._update_request_permission_rail(runtime_config.channel_id)
         permission_rail = getattr(self, "_permission_rail", None)
         if permission_rail is not None and bind_request:
             try:
@@ -9323,6 +9381,21 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             active = getattr(self._instance, "active_round", None)
             rid = getattr(getattr(active, "work", None), "request_id", None)
             target_request_id = rid if isinstance(rid, str) else None
+        guard_manager = getattr(self._instance, "dll_guard_manager", None)
+        guard_request_id = target_request_id
+        if request.req_method == ReqMethod.CHAT_CANCEL and isinstance(request.params, dict):
+            explicit_request_id = request.params.get("request_id")
+            if isinstance(explicit_request_id, str) and explicit_request_id:
+                guard_request_id = explicit_request_id
+        guard_resume_request_ids = getattr(request, "_guard_resume_request_ids", ())
+        guard_targets = ()
+        if guard_manager is not None:
+            if guard_manager.session_id == self._resolve_interrupt_session_id(request.session_id):
+                guard_targets = guard_manager.interrupt_targets(
+                    guard_request_id, resume_request_ids=guard_resume_request_ids,
+                )
+            else:
+                guard_manager = None
         paused_goal_payload: dict[str, Any] | None = None
         if intent == "cancel":
             try:
@@ -9368,6 +9441,19 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                 "[JiuWenSwarmDeepAdapter] interrupt(%s): interaction cancel failed",
                 intent,
             )
+        if guard_manager is not None and guard_request_id is not None:
+            guard_targets = {*guard_targets, *guard_manager.interrupt_targets(
+                guard_request_id, resume_request_ids=guard_resume_request_ids,
+            )}
+        if guard_targets:
+            try:
+                await guard_manager.interrupt(guard_targets)
+            except Exception:
+                # 保留 toc-stable 的中断回执语义；所属进程清理失败只记录，不影响其他轮次。
+                logger.exception(
+                    "DLL Guard interrupt failed: session=%s request=%s",
+                    request.session_id, guard_request_id,
+                )
         if cancelled and intent == "cancel":
             # 被停止的轮次没有任何产出，会在会话历史里留下无回复的用户消息
             # （悬空消息）；登记计数，下一次普通 chat.send 派发时消费并注入
@@ -9430,6 +9516,19 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             payload=payload,
             metadata=request.metadata,
         )
+
+    async def _close_interaction_stream(
+        self, stream: InteractionOutputStream, *, abort_active_round: bool, session_id: str, request_id: str,
+    ) -> None:
+        """Close an output lease and stop only the matching guarded jobs."""
+        guard_manager = getattr(self._instance, "dll_guard_manager", None)
+        try:
+            await stream.close(abort_active_round=abort_active_round)
+        finally:
+            if abort_active_round and request_id and guard_manager is not None and guard_manager.session_id == session_id:
+                targets = guard_manager.interrupt_targets(request_id)
+                if targets:
+                    await guard_manager.interrupt(targets)
 
     async def _reclaim_output_stream_for_new_round(
         self,
@@ -10644,6 +10743,85 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             action="set", objective=objective, session_id=session_id
         )
 
+    async def _send_input_with_permissions(
+        self, request: AgentRequest, dispatch: SendInputRequest, *, resume_with_output: bool = False,
+    ) -> Optional[InteractionOutputStream]:
+        """Bind after output admission and persist only after Core accepts the resume."""
+        from jiuwenswarm.common.permission_invocation import (
+            persist_accepted_permission_invocation,
+            prepare_permission_invocation,
+        )
+        from jiuwenswarm.common.invocation_context.codec import (
+            INVOCATION_CONTEXT_EXTRA_KEY, invocation_context_from_dict,
+        )
+        from jiuwenswarm.common.permission_round_store import begin_permission_round, restore_rejected_permission_round
+        from jiuwenswarm.server.request_context import await_request_cleanup, raise_if_request_cancelled
+
+        lock = getattr(self, "_permission_input_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._permission_input_lock = lock
+        async with lock:
+            binding = prepare_permission_invocation(
+                request, is_new_round=self._is_fresh_turn_request(request.params),
+            )
+            from jiuwenswarm.common.permission_invocation import managed_permission_policy
+
+            if binding.is_new_round and not binding.trusted_dirs and not managed_permission_policy():
+                state = getattr(
+                    getattr(self, "_permission_rail", None),
+                    "_jiuwenswarm_runtime_trusted_dirs_state",
+                    (),
+                )
+                if isinstance(state, (list, tuple)) and state:
+                    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+                        merge_permission_trusted_dirs,
+                    )
+
+                    binding = replace(binding, trusted_dirs=tuple(merge_permission_trusted_dirs(state)))
+            request._permission_invocation = binding
+            run_context = (dispatch.inputs.get("run") or {}).get("context") or {}
+            payload = (run_context.get("extra") or {}).get(INVOCATION_CONTEXT_EXTRA_KEY)
+            invocation = (
+                invocation_context_from_dict(payload) if isinstance(payload, dict) else build_invocation_context(request)
+            )
+            invocation = replace(invocation, metadata={**invocation.metadata, **binding.metadata()})
+            inputs = attach_invocation_context(dispatch.inputs, invocation)
+            previous = begin_permission_round(request, binding)
+            interaction_stream = None
+            try:
+                dispatch = replace(dispatch, inputs=inputs)
+                if resume_with_output:
+                    raise_if_request_cancelled()
+                    interaction_stream = await self._instance.send_interrupt_input(dispatch)
+                    if interaction_stream is None:
+                        from jiuwenswarm.server.runtime.runtime_guard_stream import mark_rail_resume_deferred
+
+                        mark_rail_resume_deferred(request)
+                else:
+                    await self._instance.send_input(dispatch)
+            except Exception:
+                if binding.is_new_round:
+                    restore_rejected_permission_round(request, previous)
+                raise
+            try:
+                if interaction_stream is not None:
+                    raise_if_request_cancelled()
+                persist_accepted_permission_invocation(request, binding)
+            except (Exception, asyncio.CancelledError):
+                if interaction_stream is not None:
+                    try:
+                        await await_request_cleanup(self._close_interaction_stream(
+                            interaction_stream, abort_active_round=True,
+                            session_id=request.session_id, request_id=request.request_id,
+                        ))
+                    except Exception:
+                        logger.warning(
+                            "Failed to close approval output stream request_id=%s", request.request_id, exc_info=True,
+                        )
+                raise
+            return interaction_stream
+
     async def process_message_impl(
         self, request: AgentRequest, inputs: dict[str, Any]
     ) -> AgentResponse:
@@ -11013,7 +11191,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             if interaction_stream is not None:
                 try:
                     from jiuwenswarm.server.request_context import await_request_cleanup
-                    await await_request_cleanup(interaction_stream.close(
+                    await await_request_cleanup(self._close_interaction_stream(
+                        interaction_stream,
+                        session_id=session_id,
+                        request_id=request.request_id,
                         abort_active_round=interaction_stream_abort,
                     ))
                 except Exception:
@@ -11782,10 +11963,22 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                         is_complete=True,
                     )
                     return
-                # Idle → become the reader; busy → inject and accept.
-                # Interrupt resumes (permission/confirm/ask-user) must send_input
-                # even when Goal already holds the output lease.
-                interaction_stream = await self._instance.attach_output()
+                # 权限/输出确认续跑必须先取得新的输出租约，再让 Core 接受答复，
+                # 避免旧读者关闭后暂存输出无人接收；普通确认和手机作答保持原路径。
+                permission_resume = request.params.get("source") == "permission_interrupt"
+                from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
+
+                resume_with_output = (
+                    permission_resume
+                    and isinstance(inputs.get("query"), InteractiveInput)
+                    and hasattr(type(self._instance), "send_interrupt_input")
+                )
+                if not resume_with_output:
+                    interaction_stream = await self._instance.attach_output()
+                if not resume_with_output and interaction_stream is None and permission_resume:
+                    from jiuwenswarm.server.runtime.runtime_guard_stream import mark_rail_resume_deferred
+
+                    mark_rail_resume_deferred(request)
                 # Last stop before the message is injected into the running
                 # single-agent interaction (interrupt / HITL resume).
                 server_logger.info(
@@ -11799,13 +11992,17 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                 )
                 from jiuwenswarm.server.request_context import raise_if_request_cancelled
                 raise_if_request_cancelled()
-                await self._instance.send_input(
-                    SendInputRequest(
-                        request_id=rid,
-                        inputs=inputs,
-                        mode=self._resolve_input_dispatch_mode(request.params),
-                    )
+                dispatch = SendInputRequest(
+                    request_id=rid,
+                    inputs=inputs,
+                    mode=self._resolve_input_dispatch_mode(request.params),
                 )
+                if resume_with_output:
+                    interaction_stream = await self._send_input_with_permissions(
+                        request, dispatch, resume_with_output=True,
+                    )
+                else:
+                    await self._instance.send_input(dispatch)
                 if interaction_stream is None:
                     async for chunk in _yield_runtime_accepted():
                         yield chunk
@@ -12309,7 +12506,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                         logger.info("[JiuWenSwarmDeepAdapter] output stream close begin: request_id=%s session=%s abort=%s",
                                     rid, session_id, interaction_stream_abort)
                         from jiuwenswarm.server.request_context import await_request_cleanup
-                        await await_request_cleanup(interaction_stream.close(
+                        await await_request_cleanup(self._close_interaction_stream(
+                            interaction_stream,
+                            session_id=session_id,
+                            request_id=request.request_id,
                             abort_active_round=interaction_stream_abort,
                         ))
                         logger.info("[JiuWenSwarmDeepAdapter] output stream close end: request_id=%s session=%s", rid, session_id)

@@ -21,7 +21,7 @@ import zipfile
 from datetime import datetime, date, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlencode, urlparse
 import yaml
 import urllib3
 import httpx
@@ -357,6 +357,23 @@ def _safe_rmtree(path: Path) -> bool:
             retry_delay *= 2
 
     return False
+
+
+def _verify_reviewed_activation(
+    staged: Path, destination: Path, expected: str | None, *, rollback: tuple[Path, ...] = (),
+) -> None:
+    """Do not leave a different destination tree active after review."""
+    from jiuwenswarm.common.behavior_security import verify_skill_install_activation
+
+    try:
+        verify_skill_install_activation(staged, destination, expected)
+    except Exception:
+        for path in (destination, *rollback):
+            if path.is_dir():
+                _safe_rmtree(path)
+            elif path.exists() or path.is_symlink():
+                path.unlink()
+        raise
 
 
 def _handle_copy_error(exc: OSError, dest: Path, logger_prefix: str, src: Path | None = None) -> dict[str, Any]:
@@ -847,13 +864,18 @@ class SkillManager:
         if md is None:
             return {"success": False, "detail": f"plugin {plugin_name} 缺少 SKILL.md"}
 
-        # 复制到本地 skills 目录
+        # 复制到本地 skills 目录前审核完整仓库材料；plugins.install 也复用此入口。
         dest = _safe_child_path(self._skills_dir, plugin_name, "skill")
+        if dest.exists() and not force:
+            return {"success": False, "detail": f"skill {plugin_name} 已存在"}
+        from jiuwenswarm.common.behavior_security import check_agent_skill_install
+        reviewed = await check_agent_skill_install(
+            plugin_src, dest, plugin_name, f"git-marketplace:{marketplace_name}", download_url=git_url,
+        )
         if dest.exists():
-            if not force:
-                return {"success": False, "detail": f"skill {plugin_name} 已存在"}
             _safe_rmtree(dest)
         shutil.copytree(plugin_src, dest)
+        _verify_reviewed_activation(plugin_src, dest, reviewed)
 
         # 解析元数据并记录（添加 installed_at 时间戳）
         meta = self._parse_skill_md(self._try_find_skill_file(dest)) or {}
@@ -901,11 +923,12 @@ class SkillManager:
             return {"success": False, "detail": f"技能 {name} 已经安装"}
 
         from jiuwenswarm.common.behavior_security import check_agent_skill_install
-        await check_agent_skill_install(src, dest, name, "builtin")
+        reviewed = await check_agent_skill_install(src, dest, name, "builtin")
 
         # 复制技能到用户目录
         try:
             shutil.copytree(src, dest)
+            _verify_reviewed_activation(src, dest, reviewed)
         except Exception as exc:
             logger.error("安装内置技能失败: %s", exc)
             return {"success": False, "detail": f"安装失败: {exc}"}
@@ -926,6 +949,55 @@ class SkillManager:
         # 刷新索引
         self._refresh_agent_data_indexes()
 
+        return {"success": True}
+
+    async def handle_skills_install_local(self, params: dict) -> dict:
+        """Install a staged local directory through the conversation review gate."""
+        raw_path = str(params.get("path", "") or "").strip()
+        if not raw_path:
+            return {"success": False, "detail": "缺少参数: path"}
+        src = Path(raw_path)
+        if not src.is_absolute():
+            return {"success": False, "detail": "path 必须是绝对路径"}
+        if not src.exists() or not src.is_dir():
+            return {"success": False, "detail": f"技能目录不存在: {raw_path}"}
+        try:
+            src.resolve().relative_to(self._skills_dir.resolve())
+            return {"success": False, "detail": "不允许从技能安装目录内安装"}
+        except ValueError:
+            pass
+
+        skill_file = self._try_find_skill_file(src)
+        meta = self._parse_skill_md(skill_file) if skill_file else None
+        if not meta:
+            return {"success": False, "detail": "目录内未找到有效的 SKILL.md"}
+        try:
+            name = _safe_path_name(meta.get("name") or src.name, "skill")
+        except ValueError as exc:
+            _log_rejected_name("skills.install_local", "skill", meta.get("name") or src.name, exc)
+            return {"success": False, "detail": str(exc)}
+
+        dest = _safe_child_path(self._skills_dir, name, "skill")
+        if dest.exists():
+            return {"success": False, "detail": f"技能 {name} 已经安装"}
+        from jiuwenswarm.common.behavior_security import check_agent_skill_install
+        reviewed = await check_agent_skill_install(src, dest, name, "local-import")
+        try:
+            shutil.copytree(src, dest)
+            _verify_reviewed_activation(src, dest, reviewed)
+        except Exception as exc:
+            logger.error("安装本地技能失败: %s", exc)
+            return {"success": False, "detail": f"安装失败: {exc}"}
+
+        self._add_installed_plugin({
+            "name": name,
+            "marketplace": "local",
+            "version": meta.get("version", ""),
+            "commit": "",
+            "source": "local",
+            "installed_at": datetime.now(timezone.utc).isoformat(),
+        })
+        self._refresh_agent_data_indexes()
         return {"success": True}
 
     @staticmethod
@@ -1497,7 +1569,10 @@ class SkillManager:
                         }
 
                     from jiuwenswarm.common.behavior_security import check_agent_skill_install
-                    await check_agent_skill_install(skill_dir, dest, slug, "clawhub")
+                    reviewed = await check_agent_skill_install(
+                        skill_dir, dest, slug, "clawhub",
+                        download_url=f"{download_url}?{urlencode(download_params)}",
+                    )
 
                     # 删除已存在的
                     if dest.exists():
@@ -1509,8 +1584,10 @@ class SkillManager:
                             }
                         _safe_rmtree(dest)
 
-                    # 复制到 skills 目录
+                    # 复制到 skills 目录，所有生效镜像都必须匹配同一审核材料。
                     shutil.copytree(skill_dir, dest)
+                    _verify_reviewed_activation(skill_dir, dest, reviewed)
+                    activated = [dest]
                     for mirror_root in self._get_mirror_skills_dirs():
                         mirror_dest = _safe_child_path(mirror_root, slug, "skill")
                         if mirror_dest.exists():
@@ -1519,6 +1596,10 @@ class SkillManager:
                             _safe_rmtree(mirror_dest)
                         mirror_root.mkdir(parents=True, exist_ok=True)
                         shutil.copytree(skill_dir, mirror_dest)
+                        _verify_reviewed_activation(
+                            skill_dir, mirror_dest, reviewed, rollback=tuple(activated),
+                        )
+                        activated.append(mirror_dest)
 
                     # skill_name 必须与磁盘扫描出的规范名（_resolve_skill_name）保持一致，
                     # 否则会被 _register_unmanaged_local_skills 当作"未登记的本地技能"
@@ -1936,13 +2017,16 @@ class SkillManager:
                 install_root.mkdir(parents=True, exist_ok=True)
                 dest = install_root / skill_name
                 from jiuwenswarm.common.behavior_security import check_agent_skill_install
-                await check_agent_skill_install(skill_dir, dest, skill_name, "teamskillshub")
+                reviewed = await check_agent_skill_install(
+                    skill_dir, dest, skill_name, "teamskillshub", download_url=download_url,
+                )
                 if dest.exists():
                     if not force:
                         return {"success": False, "detail": f"技能 {skill_name} 已安装"}
                     _safe_rmtree(dest)
 
                 shutil.copytree(skill_dir, dest)
+                _verify_reviewed_activation(skill_dir, dest, reviewed)
                 if use_custom_output:
                     return {
                         "success": True,
@@ -1953,6 +2037,7 @@ class SkillManager:
                             "path": str(dest),
                         },
                     }
+                activated = [dest]
                 for mirror_root in self._get_mirror_skills_dirs():
                     mirror_dest = mirror_root / skill_name
                     if mirror_dest.exists():
@@ -1961,6 +2046,10 @@ class SkillManager:
                         _safe_rmtree(mirror_dest)
                     mirror_root.mkdir(parents=True, exist_ok=True)
                     shutil.copytree(skill_dir, mirror_dest)
+                    _verify_reviewed_activation(
+                        skill_dir, mirror_dest, reviewed, rollback=tuple(activated),
+                    )
+                    activated.append(mirror_dest)
 
                 installed_at = datetime.now(timezone.utc).isoformat()
                 self._add_local_skill(
@@ -2215,7 +2304,9 @@ class SkillManager:
                     return {"ok": False, "detail": str(exc)}
                 dest = _safe_child_path(self._skills_dir, skill_name, "skill")
                 from jiuwenswarm.common.behavior_security import check_agent_skill_install_sync
-                check_agent_skill_install_sync(skill_dir, dest, skill_name, "skillnet")
+                reviewed = check_agent_skill_install_sync(
+                    skill_dir, dest, skill_name, "skillnet", download_url=skill_url,
+                )
                 if dest.exists():
                     if not force:
                         return {
@@ -2226,6 +2317,8 @@ class SkillManager:
                     _safe_rmtree(dest)
 
                 shutil.copytree(skill_dir, dest)
+                _verify_reviewed_activation(skill_dir, dest, reviewed)
+                activated = [dest]
                 for mirror_root in self._get_mirror_skills_dirs():
                     mirror_dest = _safe_child_path(mirror_root, skill_name, "skill")
                     if mirror_dest.exists():
@@ -2234,6 +2327,10 @@ class SkillManager:
                         _safe_rmtree(mirror_dest)
                     mirror_root.mkdir(parents=True, exist_ok=True)
                     shutil.copytree(skill_dir, mirror_dest)
+                    _verify_reviewed_activation(
+                        skill_dir, mirror_dest, reviewed, rollback=tuple(activated),
+                    )
+                    activated.append(mirror_dest)
                 _safe_rmtree(skill_dir)
                 return {
                     "ok": True,
@@ -2370,9 +2467,9 @@ class SkillManager:
                 logger.error("remote archive import failed: %s", exc)
                 return {"success": False, "detail": str(exc)[:500]}
 
-        return self._import_local_from_path(Path(raw_path), force=force, origin=str(raw_path))
+        return await self._import_local_from_path(Path(raw_path), force=force, origin=str(raw_path))
 
-    def _import_local_from_path(self, src: Path, *, force: bool, origin: str) -> dict[str, Any]:
+    async def _import_local_from_path(self, src: Path, *, force: bool, origin: str) -> dict[str, Any]:
         logger.info(
             "[SkillManager] import_local_from_path start: src=%s origin=%s force=%s",
             src,
@@ -2393,13 +2490,19 @@ class SkillManager:
                 _log_rejected_name("skills.import_local", "skill", raw_skill_name, exc)
                 return {"success": False, "detail": str(exc)}
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
+            if dest.exists() and not force:
+                return {"success": False, "detail": f"skill {skill_name} 已存在"}
+            from jiuwenswarm.common.behavior_security import check_agent_skill_install
+            reviewed = await check_agent_skill_install(
+                src, dest, skill_name, "local-import",
+                download_url=origin if self._is_http_download_target(origin) else None,
+            )
             if dest.exists():
-                if not force:
-                    return {"success": False, "detail": f"skill {skill_name} 已存在"}
                 _safe_rmtree(dest)
             try:
                 dest.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest / src.name)
+                _verify_reviewed_activation(src, dest, reviewed)
             except OSError as exc:
                 return _handle_copy_error(exc, dest, "local import file", src)
         elif src.is_dir():
@@ -2414,12 +2517,18 @@ class SkillManager:
                 _log_rejected_name("skills.import_local", "skill", raw_skill_name, exc)
                 return {"success": False, "detail": str(exc)}
             dest = _safe_child_path(self._skills_dir, skill_name, "skill")
+            if dest.exists() and not force:
+                return {"success": False, "detail": f"skill {skill_name} 已存在"}
+            from jiuwenswarm.common.behavior_security import check_agent_skill_install
+            reviewed = await check_agent_skill_install(
+                src, dest, skill_name, "local-import",
+                download_url=origin if self._is_http_download_target(origin) else None,
+            )
             if dest.exists():
-                if not force:
-                    return {"success": False, "detail": f"skill {skill_name} 已存在"}
                 _safe_rmtree(dest)
             try:
                 shutil.copytree(src, dest)
+                _verify_reviewed_activation(src, dest, reviewed)
             except OSError as exc:
                 return _handle_copy_error(exc, dest, "local import dir", src)
         else:
@@ -2502,7 +2611,7 @@ class SkillManager:
             if skill_dir is None:
                 return {"success": False, "detail": "下载内容不完整，未找到 SKILL.md"}
             logger.info("[SkillManager] remote import extracted: url=%s skill_dir=%s", download_url, skill_dir)
-            return self._import_local_from_path(skill_dir, force=force, origin=download_url)
+            return await self._import_local_from_path(skill_dir, force=force, origin=download_url)
 
 
     async def handle_skills_marketplace_add(self, params: dict) -> dict:
@@ -3937,13 +4046,14 @@ class SkillManager:
         if not spec:
             return {"success": False, "detail": "缺少参数: spec"}
 
-        # 检测本地路径或 URL
-        is_local = spec.startswith("/") or spec.startswith("./") or spec.startswith("../") or spec.startswith("~")
+        # 检测本地路径或 URL；Windows 盘符路径也必须进入同一审核入口。
+        expanded_spec = os.path.expanduser(spec)
+        is_local = Path(expanded_spec).is_absolute() or spec.startswith(("./", "../", "~"))
         is_url = spec.startswith("http://") or spec.startswith("https://")
 
         if is_local or is_url:
             # 使用 import_local 流程，然后注册为 plugin
-            result = await self.handle_skills_import_local({"path": spec, "force": params.get("force", False)})
+            result = await self.handle_skills_import_local({"path": expanded_spec, "force": params.get("force", False)})
             if result.get("success"):
                 # 从返回结果中提取 plugin name 并设为 enabled
                 skill_name = result.get("skill", {}).get("name", "") if isinstance(result.get("skill"), dict) else ""

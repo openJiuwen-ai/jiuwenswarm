@@ -17,6 +17,8 @@ from openjiuwen.harness.security.permission_engine.models import (
 from jiuwenswarm.agents.harness.common.rails.interrupt.permission_prompt import (
     _command_lines,
     build_permission_prompt,
+    permission_approval_options,
+    permission_scope_hint,
 )
 
 
@@ -116,6 +118,16 @@ def test_bash_named_tool_honors_explicit_cmd_shell():
     assert "echo a;b &&\ndir" in body
 
 
+def test_shell_prompt_uses_captured_workdir_without_changing_tool_arguments():
+    args = {"command": "chmod -R a-w relative.txt && echo done", "cwd": "ignored-model-cwd"}
+    original = dict(args)
+    _, body = build_permission_prompt("bash", args, "需要授权", {"workdir": "C:/审批目录"})
+    assert body.count("工作目录：") == 1
+    assert "C:/审批目录" in body
+    assert "ignored-model-cwd" not in body
+    assert args == original
+
+
 @pytest.mark.parametrize(
     ("tool", "title"),
     [
@@ -188,6 +200,7 @@ def test_core_captured_file_list_and_risk_are_used_once():
         ("access", "访问"),
         ("edit", "写入"),
         ("list", "读取"),
+        ("delete", "删除"),
     ],
 )
 def test_file_actions_have_identical_display_with_and_without_metadata(
@@ -222,3 +235,120 @@ def test_file_actions_have_identical_display_with_and_without_metadata(
 def test_legacy_access_summary_uses_chinese_label():
     _, body = build_permission_prompt("custom_tool", {}, "access C:/资料/报告.txt")
     assert "访问 C:/资料/报告.txt" in body
+
+
+def test_batch_delete_card_shows_count_reason_and_delete_action():
+    message = (
+        "**助手想要在你的设备上运行程序指令**\n\n"
+        "工具 `bash` 需要授权才能执行\n\n"
+        "**风险等级：高风险**\n\n"
+        "> 默认仅授权当前对象；会话内记住仅对本会话有效，永久记住写入配置。"
+    )
+    metadata = {
+        "matched_rule": "tools.bash|del_guard:batch_delete",
+        "ask_title": "检测到批量删除，需要确认后才能执行",
+        "ask_reason": "本次操作将删除 5 个文件，达到阈值 2，需要确认",
+        "ask_risk_level": "高",
+        "file_operations": [
+            {"path": "C:/tmp/bd10_0.txt", "action": "delete", "source": "shlex"},
+            {"path": "C:/tmp/bd10_1.txt", "action": "delete", "source": "shlex"},
+        ],
+    }
+    title, body = build_permission_prompt(
+        "bash",
+        {"command": "rm -f C:/tmp/bd10_0.txt C:/tmp/bd10_1.txt", "shell_type": "bash"},
+        message,
+        metadata,
+    )
+    assert title == "检测到批量删除，需要确认后才能执行"
+    assert body.startswith("**检测到批量删除，需要确认后才能执行**")
+    assert "授权原因：本次操作将删除 5 个文件，达到阈值 2，需要确认" in body
+    assert "- 删除 C:/tmp/bd10\\_0.txt" in body
+    assert "- 删除 C:/tmp/bd10\\_1.txt" in body
+    assert "- 写入 " not in body
+    assert "授权说明" not in body
+    assert "默认仅授权当前对象" in body
+
+
+def test_batch_delete_card_keeps_write_actions():
+    metadata = {
+        "matched_rule": "tools.bash|del_guard:batch_delete",
+        "ask_title": "检测到批量删除，需要确认后才能执行",
+        "ask_reason": "本次操作将删除 1 个文件，达到阈值 1，需要确认",
+        "ask_risk_level": "高",
+        "file_operations": [
+            {"path": "C:/tmp/a.txt", "action": "delete", "source": "shlex"},
+            {"path": "C:/tmp/b.txt", "action": "write", "source": "shlex"},
+        ],
+    }
+    _, body = build_permission_prompt(
+        "bash",
+        {"command": "rm -f C:/tmp/a.txt && echo x > C:/tmp/b.txt", "shell_type": "bash"},
+        "",
+        metadata,
+    )
+    assert "- 删除 C:/tmp/a.txt" in body
+    assert "- 写入 C:/tmp/b.txt" in body
+
+
+def test_batch_delete_card_shows_reason_without_keyword_match():
+    metadata = {
+        "matched_rule": "tools.bash|del_guard:batch_delete",
+        "ask_title": "检测到批量删除，需要确认后才能执行",
+        "ask_reason": "批量删除文件数量已达上限，需要确认",
+        "ask_risk_level": "高",
+        "file_operations": [
+            {"path": "C:/tmp/a.txt", "action": "delete", "source": "shlex"},
+        ],
+    }
+    title, body = build_permission_prompt(
+        "bash",
+        {"command": "rm -f C:/tmp/a.txt", "shell_type": "bash"},
+        "",
+        metadata,
+    )
+    assert title == "检测到批量删除，需要确认后才能执行"
+    assert "授权原因：批量删除文件数量已达上限，需要确认" in body
+    assert "授权说明" not in body
+
+
+@pytest.mark.parametrize("can_remember", [False, True])
+def test_native_program_and_ordinary_guard_share_options_and_exact_scope(tmp_path, can_remember):
+    from jiuwenswarm.server.runtime.runtime_guard_dispatch import approval_card
+
+    scopes = [{"value": "exact", "label": "仅当前对象"}]
+    _, ordinary = build_permission_prompt("bash", {"command": "echo ok"},
+        "> 默认按可用范围授权：文件为上一级目录，命令为子命令。",
+        {"authorization_scopes": scopes, "can_remember": can_remember})
+    runtime = approval_card({"request_id": "dll-runtime:scope", "tool_call_id": "call", "resource": {
+        "kind": "program", "exe": str(tmp_path / "echo.exe"), "argv": ["ok"],
+        "cwd": str(tmp_path), "can_remember": can_remember,
+    }})["questions"][0]
+    hint = permission_scope_hint(scopes, can_remember=can_remember)
+    assert ordinary.endswith(hint) and runtime["question"].endswith(hint)
+    assert ordinary.count("默认授权范围") == runtime["question"].count("默认授权范围") == int(can_remember)
+    assert "子命令" not in ordinary and "子命令" not in runtime["question"]
+    assert [{key: value for key, value in option.items() if key != "value"} for option in runtime["options"]] == (
+        permission_approval_options(can_remember=can_remember))
+
+
+@pytest.mark.parametrize(("subject", "scope"), [
+    ({"kind": "file", "accesses": [("C:/data/report.txt", "read")]}, "parent"),
+    ({"kind": "url", "url": "https://www.example.com/report"}, "domain"),
+    ({"kind": "command", "command": "echo one && echo two", "shell_type": "bash", "cwd": "C:/data"}, "subcommands"),
+])
+def test_scope_hint_matches_sdk_default_and_only_advertises_available_scope(subject, scope):
+    from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
+    from openjiuwen.harness.security.permission_engine.approve.operation_grants import scope_options
+    from openjiuwen.harness.security.permission_engine.models import PermissionConfirmResponse
+
+    scopes = scope_options(subject)
+    default = PermissionInterruptRail.normalize_confirmation_scope(
+        PermissionConfirmResponse(approved=True, auto_confirm=True, persist_allow=False), subject,
+    )
+    assert default.authorization_scope == scope
+    label = next(option["label"] for option in scopes if option["value"] == scope)
+    hint = permission_scope_hint(scopes)
+    assert label.replace("\\", "\\\\") in hint
+    _, body = build_permission_prompt("custom_tool", {}, "", {"authorization_scopes": scopes})
+    assert body.endswith(hint)

@@ -4,11 +4,16 @@ r"""JiuwenSwarm PyInstaller 打包配置。
 构建前请先：
 1. 安装依赖: uv sync --extra dev
 2. 构建前端: cd jiuwenswarm/channels/web/frontend && npm run build
-3. 执行打包: .\scripts\build-exe.ps1  或  uv run pyinstaller scripts/jiuwenswarm.spec
+3. Windows 打包使用仓库 jiuwenbox/src/jiuwenbox/native/ 中配套的
+   jiuwen_runtime_guard.dll 和 jiuwen_runtime_guard.manifest.json，执行 .\scripts\build-exe.ps1。
+   打包只校验并收集现成产物，不编译、不更新 manifest，无需 MSVC 或 Zig。
+   原生源码变更后，由构建环境单独运行 dll_guard/build.ps1，验证并配套提交新产物。
 """
 
 import glob
 import os
+from pathlib import Path
+import runpy
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
@@ -17,6 +22,23 @@ block_cipher = None
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
+# Fail before dependency collection, including when PyInstaller is run directly.
+# Load only this stdlib-only module; do not import the application or load the DLL.
+if sys.platform == "win32":
+    _guard_dir = os.path.join(project_root, "jiuwenbox", "src", "jiuwenbox", "native")
+    _guard_dll = os.path.join(_guard_dir, "jiuwen_runtime_guard.dll")
+    _guard_manifest = os.path.join(_guard_dir, "jiuwen_runtime_guard.manifest.json")
+    _validate_guard_bundle = runpy.run_path(os.path.join(
+        project_root, "jiuwenswarm", "server", "runtime", "runtime_guard_bundle.py",
+    ))["validate_guard_bundle"]
+    try:
+        _validate_guard_bundle(Path(_guard_dll), require_behavior=True)
+    except RuntimeError as exc:
+        raise SystemExit(
+            f"Invalid prebuilt DLL Guard bundle: {exc}. "
+            f"Supply a matching Windows x64 DLL and protocol-5 manifest in {_guard_dir}. "
+            "Packaging does not compile or repair native artifacts."
+        ) from exc
 # src layout: 必须先扫 jiuwenbox/src, 否则仓库根 jiuwenbox/ 会被收成 PEP 420 命名空间。
 jiuwenbox_src = os.path.join(project_root, "jiuwenbox", "src")
 _jbx_init = os.path.join(jiuwenbox_src, "jiuwenbox", "__init__.py")
@@ -226,6 +248,12 @@ icon_path = os.path.join(
 # the binary placed here.
 import sysconfig as _sysconfig
 _bundled_binaries = []
+if sys.platform == "win32":
+    _bundled_binaries.append((_guard_dll, "jiuwenbox_native/native"))
+    # Manifest must travel unchanged alongside the DLL.
+    datas.append((_guard_manifest, "jiuwenbox_native/native"))
+    datas.append((os.path.join(_guard_dir, "dll_guard", "minhook", "LICENSE.txt"), "jiuwenbox_native/native/dll_guard/minhook"))
+    datas.append((os.path.join(_guard_dir, "dll_guard", "README.md"), "jiuwenbox_native/native/dll_guard"))
 _ruff_suffix = ".exe" if sys.platform == "win32" else ""
 _ruff_scripts_dir = _sysconfig.get_path("scripts")
 _ruff_candidates = []
@@ -338,7 +366,15 @@ if not getattr(_jbx_pkg, "__file__", None):
     )
 print("jiuwenswarm.spec: jiuwenbox.__file__ =", _jbx_pkg.__file__)
 
-datas += _reloc_jiuwenbox_datas(collect_data_files("jiuwenbox", include_py_files=False))
+datas += _reloc_jiuwenbox_datas(collect_data_files(
+    "jiuwenbox", include_py_files=False,
+    excludes=["native/**"],
+))
+# Only release resources belong in the frozen native directory. Never collect
+# compiler outputs or temporary DLLs from a developer's working tree.
+_native_resources_dir = os.path.join(jiuwenbox_src, "jiuwenbox", "native")
+datas += [(os.path.join(_native_resources_dir, name), "jiuwenbox_native/native")
+          for name in ("jiuwen_softdelete.dll", "README.md")]
 hiddenimports += collect_submodules("jiuwenbox")
 hiddenimports += [
     "jiuwenbox",
@@ -436,7 +472,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=["jiuwen_runtime_guard.dll"],
     runtime_tmpdir=None,
     exclude_binaries=True,
     console=False,
@@ -458,9 +494,15 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=["jiuwen_runtime_guard.dll"],
     name="jiuwenswarm",
 )
+
+if sys.platform == "win32":
+    # Check the delivered bytes as well as the input (UPX/collection must not
+    # break the manifest). No recompilation or manifest regeneration here.
+    _validate_guard_bundle(Path(coll.name) / (coll.contents_directory or "")
+                           / "jiuwenbox_native" / "native" / "jiuwen_runtime_guard.dll", require_behavior=True)
 
 if sys.platform == "darwin":
     app = BUNDLE(

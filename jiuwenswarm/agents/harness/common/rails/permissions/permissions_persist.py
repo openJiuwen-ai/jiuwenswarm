@@ -519,6 +519,7 @@ def write_session_permissions_overlay(session_id: str, overlay: dict[str, Any]) 
 def persist_session_allow_rule(
     permissions: dict[str, Any],
     session_id: str | None = None,
+    *, approval_grants: list[dict] | None = None,
 ) -> bool:
     """Incrementally persist session overlay for this session.
 
@@ -529,6 +530,8 @@ def persist_session_allow_rule(
     Prefer the explicit ``session_id`` from the rail (``ctx.session``). The
     request ContextVar is often empty on interrupt resume.
     """
+    if approval_grants == []:
+        return True
     sid = _overlay_session_id(session_id)
     if not sid:
         logger.warning(
@@ -539,7 +542,8 @@ def persist_session_allow_rule(
         return False
     existing = load_session_permissions_overlay(sid)
     baseline = apply_session_permissions_overlay(_disk_permissions(), existing)
-    delta = extract_session_overlay_delta(baseline, permissions)
+    requested = {"approval_overrides": approval_grants} if approval_grants is not None else permissions
+    delta = extract_session_overlay_delta(baseline, requested)
     if not delta:
         logger.info(
             "[PermissionPersist] persist_session_allow_rule.noop session=%s",

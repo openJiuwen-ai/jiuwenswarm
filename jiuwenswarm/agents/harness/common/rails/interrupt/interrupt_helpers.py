@@ -286,7 +286,9 @@ def build_permission_rail(
     Returns:
         PermissionInterruptRail instance, or None if disabled outside the desktop
     """
-    from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
+    from jiuwenswarm.agents.harness.common.rails.interrupt.desktop_permission_rail import (
+        DesktopPermissionInterruptRail,
+    )
     from openjiuwen.harness.security.host import (
         PermissionConfirmationRequest,
         PermissionSceneHookInput,
@@ -307,9 +309,11 @@ def build_permission_rail(
     )
 
     from jiuwenswarm.common.behavior_security import (
-        ACTIVE_BEHAVIOR, cloud_authorization_enabled, desktop_security_active, runtime_permission_config, skill_confirmation_pending,
+        ACTIVE_BEHAVIOR, cloud_authorization_enabled, desktop_security_active, runtime_permission_config,
+        skill_confirmation_pending, unmatched_tool_fallback,
     )
-    from jiuwenswarm.common.permission_profile import resolve_permission_profile_rules
+    from jiuwenswarm.common.permission_profile import current_permission_profile, resolve_permission_profile_rules
+    from jiuwenswarm.common.config_snapshot import ConfigurationSnapshotCache
 
     behavior_enabled = desktop_security_active()
     permission_config = runtime_permission_config(config)
@@ -604,27 +608,31 @@ def build_permission_rail(
             return ("reject", f"[PERMISSION_DENIED] 该工具未被授权 (owner_scopes: {owner_level})")
 
         runtime_trusted_dirs_state: list[str] = []
+        runtime_snapshot_cache = ConfigurationSnapshotCache()
 
-        def _get_permissions_snapshot(session_id: str | None = None):
+        def _build_permissions_snapshot(session_id: str | None = None):
             from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import (
                 get_permissions_with_session_overlay,
             )
 
             snapshot = resolve_permission_profile_rules(
-                get_permissions_with_session_overlay(session_id=session_id)
+                get_permissions_with_session_overlay(
+                    base=runtime_permission_config(get_config()), session_id=session_id,
+                )
             )
             snapshot.pop("strict_tool_command_merge", None)
+            # 会话覆盖不能关闭宿主统一执行检查或跳过未命中裁决。
+            snapshot.update({"enabled": True, "defer_unmatched": True})
             if behavior_enabled:
-                # Composed policies read the live cloud switch. Other hosts use
-                # the rail's current config so hot reload cannot restore stale state.
                 runtime_config = permission_rail._engine.config
                 cloud_enabled = (
                     cloud_authorization_enabled(get_config())
                     if isinstance(snapshot.get("composition"), dict)
-                    else runtime_config.get("defer_unmatched") is True
+                    else runtime_config.get("strict_tool_command_merge") is True
                 )
                 snapshot.update({
-                    "defer_unmatched": cloud_enabled,
+                    "enabled": True,
+                    "defer_unmatched": True,
                     "strict_tool_command_merge": cloud_enabled,
                 })
             return build_trusted_dirs_permission_config(
@@ -632,8 +640,28 @@ def build_permission_rail(
                 runtime_trusted_dirs_state,
             )
 
+        def _get_permissions_snapshot(session_id: str | None = None):
+            from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import (
+                _overlay_session_id, session_permissions_overlay_path,
+            )
+
+            sid = _overlay_session_id(session_id)
+            cloud_enabled = cloud_authorization_enabled(get_config()) if behavior_enabled else None
+            snapshot = runtime_snapshot_cache.read(
+                lambda: _build_permissions_snapshot(sid),
+                paths=(session_permissions_overlay_path(sid),),
+                context=(
+                    sid,
+                    current_permission_profile(),
+                    tuple(runtime_trusted_dirs_state),
+                    cloud_enabled,
+                    id(permission_rail._engine.config),
+                ),
+            )
+            return deepcopy(snapshot)
+
         def _persist_session_allow_rule(
-            permissions: dict[str, Any], session_id: str | None = None
+            permissions: dict[str, Any], session_id: str | None = None, *, approval_grants=None,
         ) -> bool:
             from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import (
                 persist_session_allow_rule,
@@ -641,7 +669,9 @@ def build_permission_rail(
 
             try:
                 return bool(
-                    persist_session_allow_rule(permissions, session_id=session_id)
+                    persist_session_allow_rule(
+                        permissions, session_id=session_id, approval_grants=approval_grants,
+                    )
                 )
             except Exception as exc:
                 logger.warning("[InterruptHelpers] persist_session_allow_rule failed: %s", exc)
@@ -649,9 +679,23 @@ def build_permission_rail(
 
         async def _behavior_evaluated(request):
             active = ACTIVE_BEHAVIOR.get()
-            if active is not None:
-                return await active[0].on_permission_evaluated(request)
-            return None
+            if behavior_enabled:
+                if active is not None:
+                    return await active[0].on_permission_evaluated(request)
+                # 缺少预期桥接时交由 Core 阻断，不能伪造本地 ALLOW。
+                return None
+            if not request.result.is_undetermined:
+                return request.result
+            return unmatched_tool_fallback(get_config())
+
+        def _resolve_permission_workspace():
+            from jiuwenswarm.common.permission_invocation import current_permission_workspace
+
+            return current_permission_workspace() or get_workspace_dir()
+
+        from jiuwenswarm.common.security_shell_execution import (
+            resolve_shell_cwd, resolve_shell_execution, resolve_shell_type,
+        )
 
         async def _forward_permission_decision(request):
             """引擎自身的 allow/deny 判定 → 暂存，由 ``stream_event_rail.after_tool_call``
@@ -674,11 +718,10 @@ def build_permission_rail(
         async def _on_permission_decision(request):
             """始终接线的判定钩子：保留原 behavior/云授权，再把判定转发给客户端。"""
             external = None
-            if behavior_enabled:
-                try:
-                    external = await _behavior_evaluated(request)
-                except Exception:
-                    logger.warning("[InterruptHelpers] behavior evaluated failed", exc_info=True)
+            try:
+                external = await _behavior_evaluated(request)
+            except Exception:
+                logger.warning("[InterruptHelpers] behavior evaluated failed", exc_info=True)
             try:
                 await _forward_permission_decision(request)
             except Exception:
@@ -706,7 +749,7 @@ def build_permission_rail(
             get_permissions_snapshot=_get_permissions_snapshot,
             persist_allow_rule=_persist_allow_rule,
             persist_session_allow_rule=_persist_session_allow_rule,
-            resolve_workspace_dir=get_workspace_dir,
+            resolve_workspace_dir=_resolve_permission_workspace,
             resolve_immutable_control_roots=lambda: [
                 get_config_dir(),
                 get_agent_skills_dir(),
@@ -715,14 +758,30 @@ def build_permission_rail(
             request_permission_confirmation=_request_permission_confirmation,
             permission_scene_hook=_permission_scene_hook,
             on_permission_evaluated=_on_permission_decision,
+            **({"resolve_shell_execution": resolve_shell_execution}
+               if "resolve_shell_execution" in getattr(ToolPermissionHost, "__dataclass_fields__", {}) else {}),
+            **({"resolve_shell_type": resolve_shell_type}
+               if "resolve_shell_type" in getattr(ToolPermissionHost, "__dataclass_fields__", {}) else {}),
+            **({"resolve_shell_cwd": resolve_shell_cwd}
+               if "resolve_shell_cwd" in getattr(ToolPermissionHost, "__dataclass_fields__", {}) else {}),
         )
 
-        permission_rail = PermissionInterruptRail(
+        # Skill 内容和宿主配置不能被普通工具改写；执行仍由普通权限规则裁决。
+        from jiuwenswarm.common.soft_delete_config import live_soft_delete_enabled
+        from jiuwenswarm.common.security_control_plane import SwarmPermissionEngine
+
+        permission_rail = DesktopPermissionInterruptRail(
             config=permission_config,
+            engine=SwarmPermissionEngine(
+                config=permission_config, llm=llm, model_name=model_name,
+                workspace_root=_resolve_permission_workspace(),
+                soft_delete_enabled=live_soft_delete_enabled,
+            ),
             tool_names=tool_names,
             llm=llm,
             model_name=model_name,
             host=host,
+            soft_delete_enabled=live_soft_delete_enabled,
         )
         setattr(
             permission_rail,
@@ -1375,6 +1434,7 @@ def extract_question_from_interaction(payload: Any) -> dict | None:
         "tool_name": tool_name,
         "tool_args": tool_args,
         "skill_name": skill_name,
+        "call_goal": str(_extract_interrupt_metadata(value_obj).get("call_goal") or ""),
         "authorization_scopes": _extract_interrupt_metadata(value_obj).get("authorization_scopes", []),
         "options": _question_options_from_ui_options(value_obj, source, tool_name, message),
         "multi_select": False,

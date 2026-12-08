@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 from openjiuwen.harness.security.permission_engine.approve.ask_presentation import (
+    PermissionAskPresentation,
     build_permission_ask_presentation,
     permission_intent_first_line,
     render_ask_presentation_message,
@@ -34,6 +35,7 @@ _ACTION_LABELS = {
     "exec": "执行",
     "list": "列出",
     "access": "访问",
+    "delete": "删除",
 }
 _ACTION_ALIASES = {"edit": "write", "list": "read"}
 
@@ -138,17 +140,45 @@ def _plain_text(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]<>#])", r"\\\1", " ".join(text.splitlines()))
 
 
+def permission_approval_options(*, can_remember: bool = True, with_values: bool = False) -> list[dict[str, str]]:
+    """Shared labels/copy; runtime replies additionally need stable values."""
+    entries = [
+        ("本次允许", "approve", "仅在当前工具执行内允许已确认的对象和操作"),
+        ("会话内记住", "session_allow", "本会话内自动允许相同的已批准操作"),
+        ("永久记住", "always_allow", "将已批准操作及授权范围写入权限配置"),
+        ("拒绝", "reject", "拒绝执行上述操作"),
+    ]
+    return [
+        {"label": label, "description": description, **({"value": value} if with_values else {})}
+        for label, value, description in entries
+        if can_remember or value in {"approve", "reject"}
+    ]
+
+
+def permission_scope_hint(scopes: list[dict[str, str]], *, can_remember: bool = True) -> str:
+    """Describe the applicable scope, including exact-only and one-time ASK."""
+    hint = "> 本次允许仅在当前工具执行内授权已确认的对象和操作。"
+    if not can_remember:
+        return hint + "本次审批只提供单次授权。"
+    default = next((option for option in scopes if option.get("value") != "exact"), None)
+    label = default["label"] if default else "仅当前对象"
+    return (hint + f"选择记住时，默认授权范围为{_plain_text(label)}。"
+            "会话内记住仅对本会话有效，永久记住写入权限配置。")
+
+
 def build_permission_prompt(
     tool_name: str,
     tool_args: dict[str, Any] | None,
     message: str,
     metadata: dict[str, Any] | None = None,
     permission_config: dict | None = None,
+    *,
+    presentation: PermissionAskPresentation | None = None,
 ) -> tuple[str, str]:
     """Return a title/body while keeping the original approval request intact."""
     args = tool_args or {}
     metadata = metadata or {}
-    title = permission_intent(tool_name, permission_config)
+    title = (presentation.intent if presentation else "") or permission_intent(tool_name, permission_config)
     first = message.lstrip("\ufeff").split("\n", 1)[0].strip()
     if first.startswith("**助手想要") and first.endswith("**"):
         title = first[2:-2].strip()
@@ -156,7 +186,7 @@ def build_permission_prompt(
     # Core owns file-operation extraction and risk classification. On new
     # interrupts prefer its captured data so later conversion cannot change CWD.
     matched_rule = metadata.get("matched_rule")
-    presentation = build_permission_ask_presentation(
+    presentation = presentation or build_permission_ask_presentation(
         tool_name,
         args,
         PermissionResult(
@@ -189,14 +219,28 @@ def build_permission_prompt(
         for path, action, source in operations
         if action in _ACTION_LABELS
     )
+    rule_text = matched_rule if isinstance(matched_rule, str) else ""
+    title_text = risk_title.strip() if isinstance(risk_title, str) and risk_title.strip() else ""
+    is_batch_delete = "del_guard" in rule_text or "批量删除" in title_text
+    if is_batch_delete:
+        # 卡头用批量删除标题；通用「运行程序指令」不再占标题位。
+        # 每条文件操作沿用 core 给出的 action，避免把同一次命令里的写入标成删除。
+        title = title_text or "检测到批量删除，需要确认后才能执行"
+    reason_text = ""
+    raw_reason = metadata.get("ask_reason")
+    if isinstance(raw_reason, str) and raw_reason.strip():
+        reason_text = raw_reason.strip()
+    if is_batch_delete:
+        # ask_reason 原样作为授权原因，不按中文子串决定是否展示。
+        card_reason = reason_text
+    else:
+        card_reason = title_text or presentation.title
     presentation = replace(
         presentation,
         intent=title,
         file_operations=operations,
         risk_level=risk_level,
-        title=risk_title.strip()
-        if isinstance(risk_title, str) and risk_title.strip()
-        else presentation.title,
+        title=card_reason,
     )
 
     parts: list[str] = []
@@ -211,7 +255,7 @@ def build_permission_prompt(
             shell_type = "powershell"
         lines = _command_lines(command, shell_type)
         parts.append(f"将运行以下 {len(lines)} 条指令，本次授权适用于整组指令。")
-        workdir = args.get("workdir")
+        workdir = metadata.get("workdir") or args.get("workdir")
         if isinstance(workdir, str) and workdir.strip():
             parts.append(f"工作目录：\n\n{_code_block(workdir)}")
         parts.append(
@@ -225,7 +269,7 @@ def build_permission_prompt(
     ):
         # The complete core body is rendered once below; preserve its remember
         # hint without repeating the intent/file list/risk sections.
-        hint_marker = "\n\n> 默认仅授权当前对象"
+        hint_marker = "\n\n> 默认"
         _, marker, hint = message.partition(hint_marker)
         message = (marker + hint).strip() if marker else ""
     elif message.strip() == presentation.summary:
@@ -239,13 +283,25 @@ def build_permission_prompt(
             lambda match: _ACTION_LABELS[match.group(1)] + " ",
             message.strip(),
         )
-    reason = metadata.get("ask_reason")
-    if isinstance(reason, str) and reason.strip() and reason.strip() not in message:
+    scope_hint = ""
+    scopes = metadata.get("authorization_scopes")
+    if isinstance(scopes, list):
+        # Replace the SDK's generic all-kinds hint with the actual available
+        # scope. Do not advertise subcommands for an exact native process.
+        message = re.sub(r"(?:^|\n\n)> 默认[^\n]*(?:\n>[^\n]*)*", "", message).strip()
+        scope_hint = permission_scope_hint(scopes, can_remember=metadata.get("can_remember", True))
+    # 原因已经作为「授权原因」展示时，不再重复成「授权说明」。
+    if (
+        reason_text
+        and reason_text != card_reason
+        and reason_text not in message
+    ):
         message = "\n\n".join(
-            filter(None, [message, f"授权说明：{_plain_text(reason.strip())}"])
+            filter(None, [message, f"授权说明：{_plain_text(reason_text)}"])
         )
     return title, render_ask_presentation_message(
         presentation,
         command_details="\n\n".join(parts),
         supplemental_text=message,
+        always_allow_hint=scope_hint,
     ).strip()

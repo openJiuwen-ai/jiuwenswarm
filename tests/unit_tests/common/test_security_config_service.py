@@ -34,6 +34,22 @@ def service(tmp_path):
     return SecurityConfigService(path, builtin_reader=lambda: deepcopy(builtin))
 
 
+def test_behavior_classifications_follow_published_cloud_snapshot(service):
+    service.initialize_from_live()
+    rules = {"schema_version": 1, "content": [
+        {"id": "test-only", "pattern": "TEST_KEY", "label": "private_key"}]}
+    service.replace_cloud_policy(1, {"tools": {"cloud_tool": "ask"}}, behavior_rules=rules)
+
+    assert "behavior_rules" not in load_yaml_round_trip(service.config_path)["permissions"]
+    published = service.publish_candidate()["config"]["permissions"]
+    assert published["behavior_rules"] == rules
+
+    service.update_settings({"policy_sources": [
+        {"id": "user", "enabled": True}, {"id": "cloud", "enabled": False}, {"id": "builtin", "enabled": True}]})
+    published = service.publish_candidate()["config"]["permissions"]
+    assert "behavior_rules" not in published
+
+
 def test_initialize_keeps_live_and_splits_sources(service):
     before = service.config_path.read_bytes()
     state = service.initialize_from_live()

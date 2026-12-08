@@ -9,7 +9,7 @@ import json
 import os
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 
@@ -17,15 +17,149 @@ from openjiuwen.harness.security import PermissionLevel, PermissionResult, Skill
 from openjiuwen.harness.security.permission_engine.toolguard.tool_policy import evaluate_tiered_policy
 from jiuwenswarm.agents.harness.common.channel_runtime_context import CURRENT_SESSION_ID
 from jiuwenswarm.common.np_transport import named_pipe_transport_for
-from jiuwenswarm.common.permission_profile import resolve_permission_profile_rules
+from jiuwenswarm.common.permission_profile import (
+    PERMISSION_PROFILE_DEFAULT,
+    PERMISSION_PROFILE_FULL_ACCESS,
+    current_permission_profile,
+    resolve_permission_profile_rules,
+)
 from jiuwenswarm.common.utils import logger
 
 ACTIVE_BEHAVIOR: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("active_behavior", default=None)
 PENDING_SKILL = "behavior_security.pending_skill"
 REPORT_OWNER_ID = "behavior.report_owner_id"
+# toolOutput CLARIFY 待确认标记（session state）：key = f"{PENDING_OUTPUT}:{tool_call_id}"，
+# value = 行为事件 eventId；resume 时凭用户答复从 bridge.output_stash 取回/屏蔽输出
+PENDING_OUTPUT = "behavior_security.pending_output"
 _OUTPUT_CHUNK_CHARS = 5500
 _OUTPUT_CHUNK_OVERLAP = 256
 _MAX_OUTPUT_INSPECTION_CHARS = 64 * 1024
+
+# 风控三态 UI（2026-10-18，设计 claw_desktop docs/risk-notice-ui-design-2026-10-18.md）：
+# 安全提示内置工具名——该工具不上报不送审（防递归），权限评估本地直接放行。
+SECURITY_NOTICE_TOOL = "security_notice"
+
+
+# ---------------------------------------------------------------------------
+# 三态 UI 指令模板：deny/clarify 时给模型的引导文案，经 agent-core
+# reject(tool_result=...) / tool_result 替换原样进入模型视野——横幅本体由桌面宿主
+# 在裁决当下直发（risk-notice 事件），此处只引导模型调 security_notice 补写
+# 第二行融合话术（notice_id=行为事件 eventId，与桌面登记簿同键）并完成后续动作。
+#
+# 关键纪律（2026-10-18 二次迭代）：指令里【只带风险类别 labels，绝不带云端 remind
+# 原文】——remind 可能含命中特征词（如恶意签名），进入模型上下文后会被桌面 answer
+# 滑窗二次送审并自我命中 REJECT，把整轮误清屏（用户看到「失败 + 风控原文」）。
+# 横幅第二行初值=remind 由宿主直发（不经模型、不再送审），模型仅按类别融合话术。
+# ---------------------------------------------------------------------------
+
+def _risk_category(labels: Any) -> str:
+    cats = [str(x).strip() for x in labels or [] if str(x or "").strip()]
+    return "、".join(cats) if cats else "安全风险"
+
+
+def tool_input_reject_instruction(tool_name: str, category: str, notice_id: str) -> str:
+    return (
+        f"[安全风控] 工具 {tool_name} 的输入未通过安全审核，本次调用已被拦截，工具未执行。\n"
+        f"风险类别：{category}（审核详情已通过界面安全提示直接展示给用户，你看不到也无需追问）。\n"
+        f"请调用 security_notice 工具向用户补写安全提示（notice_id=\"{notice_id}\"，message 用一句"
+        "自然语言向用户说明安全审计结果与建议；不要带「安全审计结果：」前缀）；然后用一段话向用户"
+        "说明情况并调整后续计划。不要重试相同或相似的调用。"
+    )
+
+
+def skill_install_reject_instruction(name: str, category: str, notice_id: str) -> str:
+    return (
+        f"[安全风控] 技能「{name}」未通过安全审核，已拒绝安装。\n"
+        f"风险类别：{category}（审核详情已通过界面安全提示直接展示给用户，你看不到也无需追问）。\n"
+        f"请调用 security_notice 工具向用户补写安全提示（notice_id=\"{notice_id}\"，message 要求同上）；"
+        "然后向用户说明情况。不要再尝试安装该技能或内容相同的技能包。"
+    )
+
+
+def tool_output_reject_instruction(tool_name: str, category: str, notice_id: str) -> str:
+    return (
+        f"[安全风控] 工具 {tool_name} 的输出未通过安全审核，已被屏蔽（内容不会提供给你）。\n"
+        f"风险类别：{category}（审核详情已通过界面安全提示直接展示给用户，你看不到也无需追问）。\n"
+        f"请调用 security_notice 工具向用户补写安全提示（notice_id=\"{notice_id}\"，message 向用户"
+        "说明「该工具结果存在安全风险、已屏蔽」及你的应对，要求同上）；然后向用户说明情况并基于"
+        "已有信息重新规划方案。不要重试该工具，也不要尝试以其他方式获取同内容。"
+    )
+
+
+def tool_output_clarify_confirm_message(tool_name: str, category: str) -> str:
+    """toolOutput CLARIFY 用户确认卡话术（用户可见；只带类别不带 remind 原文）。
+
+    末尾 call_goal 行供宿主审批卡提取标题（approval extractCallGoal 契约），
+    让标题读作「确认是否采纳疑似风险输出」而非工具命令本身。
+    """
+    return (
+        f"安全确认：工具 {tool_name} 的输出经安全审核为疑似风险（{category}）。\n"
+        "采纳该结果将继续基于它完成任务；拒绝则屏蔽该结果并重新规划。\n"
+        'call_goal: "确认是否采纳该疑似风险输出"'
+    )
+
+
+def tool_output_clarify_approved_note() -> str:
+    """用户确认采纳后拼回工具输出的尾注（模型可见，解释刚才的确认停顿）。"""
+    return "\n\n[安全风控] 该输出经安全审核为疑似风险，已由用户确认采纳。"
+
+
+def tool_output_clarify_rejected_instruction(tool_name: str, category: str) -> str:
+    """用户拒绝采纳疑似风险输出后的模型可见指令（原输出不进上下文）。"""
+    return (
+        f"[安全风控] 工具 {tool_name} 的输出经安全审核为疑似风险（{category}），"
+        "用户已拒绝采纳，内容已被屏蔽（不会提供给你）。\n"
+        "请向用户说明情况并基于已有信息重新规划方案。不要重试该工具，"
+        "也不要尝试以其他方式获取同内容。"
+    )
+
+
+def tool_output_unavailable_instruction(tool_name: str) -> str:
+    """审核不可用时屏蔽原输出，但不能伪装成云端风险结论或用户确认。"""
+    return (
+        f"[安全风控] 工具 {tool_name} 的输出安全审核当前不可用，原输出已被屏蔽，"
+        "不会提供给你。请向用户说明审核不可用，并在审核恢复前不要重试该工具或"
+        "尝试以其他方式获取同内容。"
+    )
+
+
+def _cloud_unavailable_result(event: dict, reply: dict | None = None) -> PermissionResult:
+    """同步审核失败的封闭结果：DENY 用于阻止副作用，不代表云端 REJECT。"""
+    raw_reason = str((reply or {}).get("reason") or "unavailable")
+    reason = raw_reason if raw_reason in {
+        "unavailable", "timeout", "request_failed", "invalid_response", "invalid_security_result",
+        "queue_unavailable", "queue_full", "payload_too_large", "material_incomplete",
+    } else "invalid_response"
+    logger.warning(
+        "[behavior-security] synchronous review unavailable stage=%s mode=%s reason=%s",
+        event.get("stage"), event.get("mode"), reason,
+    )
+    if event.get("stage") == "skill.before_install":
+        message = "云端安全审核不可用，技能未安装或激活"
+    elif event.get("stage") == "tool.after":
+        message = "云端安全审核不可用，工具输出未提供给模型"
+    else:
+        message = "云端安全审核不可用，本次操作未执行"
+    return PermissionResult(PermissionLevel.DENY, matched_rule="cloud:unavailable", reason=message)
+
+
+class OutputStashEntry(NamedTuple):
+    """toolOutput CLARIFY 暂存：待用户确认的工具输出（确认前不进模型上下文）。"""
+
+    tool_call_id: str
+    tool_name: str
+    category: str
+    tool_result: Any
+    tool_msg: Any
+
+
+class OutputInspection(NamedTuple):
+    """tool.after 送审结论（三态）：deny 屏蔽 / clarify 放行+确认指令 / allow 放行。"""
+
+    result: PermissionResult
+    verdict: str  # "deny" | "clarify" | "allow"
+    reason: str   # deny/clarify 时的云端 remind（仅日志用，不进模型上下文）
+    labels: tuple  # 云端风险类别标签（指令模板用，替代 remind 原文）
 
 
 def desktop_security_active() -> bool:
@@ -38,20 +172,63 @@ def cloud_authorization_enabled(config: dict) -> bool:
     return config.get("xiaoyi_work_security", {}).get("cloud_authorization", {}).get("enabled") is True
 
 
-def runtime_permission_config(config: dict) -> dict:
-    """Apply desktop cloud policy without overriding the stored permission mode.
+CP5_CLOUD_TIMEOUT_MS = 10_000
+_CP5_IPC_TIMEOUT_S = CP5_CLOUD_TIMEOUT_MS / 1000 + 0.5
 
-    Full access disables ordinary permission checks. The desktop still keeps
-    the rail for immutable control-plane protection and input reporting.
+
+def _effective_permission_profile(config: dict) -> str:
+    profile = current_permission_profile()
+    if profile is not None:
+        return profile
+    permissions = config.get("permissions", {})
+    if isinstance(permissions, dict) and permissions.get("enabled") is False:
+        return PERMISSION_PROFILE_FULL_ACCESS
+    return PERMISSION_PROFILE_DEFAULT
+
+
+def runtime_permission_config(config: dict) -> dict:
+    """Keep Swarm rule checks and unmatched resolution active in every host.
+
+    Resolve the stored/request profile before enabling the runtime copy so
+    full-access fallback semantics do not change the persisted permission mode.
     """
-    permissions = resolve_permission_profile_rules(config.get("permissions", {}))
+    from jiuwenswarm.common.security_runtime_views import select_runtime_view
+
+    selected = select_runtime_view(config, current_permission_profile())
+    permissions = resolve_permission_profile_rules(selected if selected is not None else config.get("permissions", {}))
     # Host-owned policy: persisted settings and session overlays cannot opt in.
     permissions.pop("strict_tool_command_merge", None)
+    # Ordinary checks stay on, so the runtime copy below forces enabled=True.
+    # Control-plane write protection still follows the persisted master switch.
+    # The copied flag is not a user setting and is not written back to config.yaml.
+    # A request profile cannot change it, and file_guard.enabled is not consulted.
+    stored_permissions = config.get("permissions")
+    if not isinstance(stored_permissions, dict):
+        stored_permissions = {}
+    permissions["enabled"] = True
+    permissions["defer_unmatched"] = True
+    # Command restrictions belong to ShellGuard, independently of the shell
+    # used to execute them. Existing desktop configs list only legacy tools.
+    # Keep stored rules/approvals intact and never expand an ALLOW rule.
+    if not isinstance(permissions.get("shell_guard"), dict):
+        permissions["shell_guard"] = {}
+    permissions["shell_guard"]["cross_tool_restrictions"] = True
+    permissions["immutable_control_enabled"] = stored_permissions.get("enabled", True) is not False
     if desktop_security_active():
         cloud_enabled = cloud_authorization_enabled(config)
-        permissions["defer_unmatched"] = cloud_enabled
         permissions["strict_tool_command_merge"] = cloud_enabled
     return permissions
+
+
+
+def unmatched_tool_fallback(config: dict, *, cloud_unavailable: bool = False) -> PermissionResult:
+    """Resolve unmatched ordinary tools independently of desktop transport."""
+    fail_closed = config.get("security", {}).get("fail_closed", {}).get("enabled") is True
+    if fail_closed and _effective_permission_profile(config) != PERMISSION_PROFILE_FULL_ACCESS:
+        reason = "云端不可用，请授权本次操作" if cloud_unavailable else "本地规则未命中，请授权本次操作"
+        return PermissionResult(PermissionLevel.ASK, reason=reason)
+    reason = "cloud:unavailable" if cloud_unavailable else "cloud:disabled"
+    return PermissionResult(PermissionLevel.ALLOW, reason=reason)
 
 
 def _session_id(ctx: Any) -> str:
@@ -96,15 +273,26 @@ class BehaviorSecurityBridge:
         self._report_owners: dict[asyncio.Task, str] = {}
         self.decisions: OrderedDict[str, PermissionResult] = OrderedDict()
         self.local_decisions: OrderedDict[str, PermissionResult] = OrderedDict()
+        # toolOutput CLARIFY 暂存（eventId → 输出快照）：用户确认前输出不进模型上下文，
+        # resume 批准后原样拼回（工具不重执行）；拒绝则替换为屏蔽指令
+        self.output_stash: OrderedDict[str, OutputStashEntry] = OrderedDict()
+
+    def stash_output(self, event_id: str, entry: OutputStashEntry) -> None:
+        self.output_stash[event_id] = entry
+        if len(self.output_stash) > 128:
+            self.output_stash.popitem(last=False)
+
+    def pop_output_stash(self, event_id: str) -> OutputStashEntry | None:
+        return self.output_stash.pop(event_id, None)
 
     def policy_revision(self) -> str:
         permissions = self.config.get("permissions", {})
         composition = permissions.get("composition", {}) if isinstance(permissions, dict) else {}
         identity = (
             composition.get("revision") if isinstance(composition, dict) else None,
-            permissions.get("enabled", False),
             cloud_authorization_enabled(self.config),
             self.config.get("security", {}).get("fail_closed", {}).get("enabled") is True,
+            _effective_permission_profile(self.config),
         )
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
@@ -113,9 +301,16 @@ class BehaviorSecurityBridge:
         self.decisions.clear()
         self.local_decisions.clear()
 
+    def _unmatched_tool_fallback(self, *, cloud_unavailable: bool) -> PermissionResult:
+        return unmatched_tool_fallback(self.config, cloud_unavailable=cloud_unavailable)
+
     async def _send(self, event: dict) -> dict:
         section = self.config.get("xiaoyi_work_security", {}).get("cloud_authorization", {})
-        timeout = max(0.1, min(float(section.get("timeout_ms", 4000)) / 1000, 30))
+        if event.get("stage") == "tool.exec" and event.get("mode") == "authorize":
+            # Desktop owns the fixed CP5 cloud deadline; this only covers pipe scheduling.
+            timeout = _CP5_IPC_TIMEOUT_S
+        else:
+            timeout = max(0.1, min(float(section.get("timeout_ms", 4000)) / 1000, 30))
         try:
             transport = self.transport or named_pipe_transport_for("np://claw-skill")
             async with asyncio.timeout(timeout):
@@ -182,27 +377,49 @@ class BehaviorSecurityBridge:
             output.append(item)
         return output
 
-    async def inspect(self, event: dict) -> PermissionResult:
+    async def inspect(self, event: dict) -> OutputInspection:
         """Synchronously decide whether a tool result may be exposed to the model.
 
-        Only an explicit cloud REJECT blocks the whole output. Timeout, transport
-        errors, unconfirmed results and oversized payloads fail-open so the
-        original payload continues.
+        只有全部片段明确 ALLOW 才直接放行；只有明确 CLARIFY 且其他片段均明确
+        ALLOW/CLARIFY 才暂存并请求用户确认。任一片段 REJECT 或 unavailable
+        都屏蔽完整输出，unavailable 不生成确认卡。
         """
         events = self._output_inspection_events(event)
         if events is None:
-            logger.warning("[behavior-security] tool.after inspect skipped: output exceeds limit")
-            return PermissionResult(PermissionLevel.ALLOW, reason="cloud:allow")
+            logger.warning("[behavior-security] tool.after inspect unavailable: output exceeds limit")
+            result = _cloud_unavailable_result(event, {"reason": "payload_too_large"})
+            return OutputInspection(result, "unavailable", result.reason or "", ())
         replies = await asyncio.gather(*(
             self._send({**item, "mode": "inspect"}) for item in events
         ))
+        clarified = False
+        clarify_reason = ""
+        clarify_labels: tuple = ()
+        unavailable: dict | None = None
         for reply in replies:
-            if reply.get("decision") == "deny":
-                return PermissionResult(
-                    PermissionLevel.DENY,
-                    reason=str(reply.get("reason") or "工具输出安全检测未通过"),
+            decision = reply.get("decision")
+            if decision == "deny":
+                reason = str(reply.get("reason") or "工具输出安全检测未通过")
+                labels = tuple(reply.get("labels") or ())
+                return OutputInspection(
+                    PermissionResult(PermissionLevel.DENY, matched_rule="cloud:reject", reason=reason),
+                    "deny", reason, labels,
                 )
-        return PermissionResult(PermissionLevel.ALLOW, reason="cloud:allow")
+            if decision == "clarify" and not clarified:
+                clarified = True
+                clarify_reason = str(reply.get("reason") or "").strip()
+                clarify_labels = tuple(reply.get("labels") or ())
+            elif decision not in {"allow", "clarify"}:
+                unavailable = reply
+        if unavailable is not None:
+            result = _cloud_unavailable_result(event, unavailable)
+            return OutputInspection(result, "unavailable", result.reason or "", ())
+        if clarified:
+            return OutputInspection(
+                PermissionResult(PermissionLevel.ALLOW, reason="cloud:clarify"), "clarify",
+                clarify_reason, clarify_labels,
+            )
+        return OutputInspection(PermissionResult(PermissionLevel.ALLOW, reason="cloud:allow"), "allow", "", ())
 
     async def decide(
         self, event: dict, local: PermissionResult, *, owner_id: str | None = None,
@@ -212,43 +429,108 @@ class BehaviorSecurityBridge:
         if key in self.decisions:
             return self.decisions[key]
         cloud_enabled = cloud_authorization_enabled(self.config)
-        if not local.is_undetermined:
+        if event.get("stage") == "tool.exec" and local.permission != PermissionLevel.DENY:
+            # All observed CP5 operations require an explicit cloud decision.
+            # DENY > ASK > ALLOW; UNDETERMINED and unavailable never become a direct allow.
+            reply = await self._send({**event, "mode": "authorize"})
+            decision = reply.get("decision")
+            if decision == "deny":
+                result = PermissionResult(
+                    PermissionLevel.DENY,
+                    matched_rule="cloud:reject",
+                    reason=tool_input_reject_instruction(
+                        str(event["tool"].get("name") or ""),
+                        _risk_category(reply.get("labels")),
+                        event["eventId"]),
+                )
+            elif decision == "clarify":
+                remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
+                result = PermissionResult(PermissionLevel.ASK, matched_rule="cloud:clarify", reason=remind)
+            elif decision == "allow":
+                if local.permission == PermissionLevel.ASK:
+                    # 只有明确云端 ACCEPT 才继续保留本地 ASK；ACCEPT 不能越过本地确认。
+                    result = local
+                else:
+                    result = local if not local.is_undetermined else PermissionResult(
+                        PermissionLevel.ASK, matched_rule="local:undetermined",
+                        reason="本地规则未命中，请授权本次操作")
+            else:
+                # 超时、断网、非法响应、材料不完整和队列满都不是用户确认。
+                result = _cloud_unavailable_result(event, reply)
+        elif (
+            event.get("stage") == "tool.before"
+            and cloud_enabled
+            and local.permission != PermissionLevel.DENY
+        ):
+            reply = await self._send({**event, "mode": "authorize"})
+            decision = reply.get("decision")
+            if decision == "deny":
+                result = PermissionResult(
+                    PermissionLevel.DENY,
+                    matched_rule="cloud:reject",
+                    reason=tool_input_reject_instruction(
+                        str(event["tool"].get("name") or ""),
+                        _risk_category(reply.get("labels")),
+                        event["eventId"]),
+                )
+            elif decision == "clarify":
+                remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
+                result = PermissionResult(
+                    PermissionLevel.ASK,
+                    matched_rule="cloud:clarify",
+                    reason=remind,
+                )
+            elif decision == "allow":
+                result = PermissionResult(PermissionLevel.ALLOW, reason="cloud:allow") \
+                    if local.is_undetermined else local
+            else:
+                # CP4 同步审核失败不得执行工具，也不得退化成可点击的 ASK。
+                result = _cloud_unavailable_result(event, reply)
+        elif not local.is_undetermined:
             self.report(event, owner_id=owner_id)
             result = local
         elif not cloud_enabled:
             self.report(event, owner_id=owner_id)
-            # Normal tool checks already use Core defaults when cloud is off.
-            # Installation hooks may still arrive without a prior local result.
-            tool = event["tool"]
-            args = tool.get("arguments", {})
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except ValueError:
-                    args = {}
-            permissions = {**self.config.get("permissions", {}), "defer_unmatched": False}
-            level, matched_rule = evaluate_tiered_policy(
-                permissions, tool["name"], args if isinstance(args, dict) else {},
-            )
-            result = PermissionResult(level, matched_rule=matched_rule)
+            if event.get("stage") == "skill.before_install":
+                # Skill installation retains its separate confirmation policy.
+                tool = event["tool"]
+                args = tool.get("arguments", {})
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = {}
+                permissions = {**self.config.get("permissions", {}), "defer_unmatched": False}
+                level, matched_rule = evaluate_tiered_policy(
+                    permissions, tool["name"], args if isinstance(args, dict) else {},
+                )
+                result = PermissionResult(level, matched_rule=matched_rule)
+            else:
+                result = self._unmatched_tool_fallback(cloud_unavailable=False)
         else:
             reply = await self._send({**event, "mode": "authorize"})
             decision = reply.get("decision")
-            if decision in {"allow", "clarify"}:
-                # Keep compatibility with older desktops returning "clarify";
-                # current desktops normalize all non-REJECT results to "allow".
-                result = PermissionResult(PermissionLevel.ALLOW, reason="cloud:" + decision)
+            if decision == "allow":
+                result = PermissionResult(PermissionLevel.ALLOW, reason="cloud:allow")
+            elif decision == "clarify":
+                # 三态 UI（2026-10-18）：toolInput CLARIFY 转用户审批卡确认（ASK 打断点）。
+                # 授权记忆由权限系统承担——resume 批准后本地已 ALLOW，下次评估走
+                # 本地优先分支，不会重入云端 clarify，无环路。
+                remind = str(reply.get("reason") or "").strip() or "该操作存在安全风险，请确认是否继续"
+                result = PermissionResult(PermissionLevel.ASK, reason=remind)
             elif decision == "deny":
-                result = PermissionResult(PermissionLevel.DENY, reason=str(reply.get("reason") or "云端拒绝本次操作"))
+                # reason = 给模型的指令模板（经 reject(tool_result=...) 原样送达）：
+                # 只带风险类别 labels、绝不带 remind 原文（防 answer 滑窗二次命中清屏），
+                # 引导调 security_notice 补写横幅第二行（notice_id=eventId 与桌面登记簿同键）
+                result = PermissionResult(
+                    PermissionLevel.DENY,
+                    reason=tool_input_reject_instruction(
+                        str(event["tool"].get("name") or ""),
+                        _risk_category(reply.get("labels")),
+                        event["eventId"]),
+                )
             else:
-                fail_closed = self.config.get("security", {}).get("fail_closed", {}).get("enabled") is True
-                if fail_closed:
-                    result = PermissionResult(PermissionLevel.DENY, reason="云端不可用，拒绝本次操作")
-                elif event.get("stage") == "skill.before_install":
-                    # Installation still asks; tool authorize fail-opens like inspect.
-                    result = PermissionResult(PermissionLevel.ASK, reason="云端不可用，请授权本次操作")
-                else:
-                    result = PermissionResult(PermissionLevel.ALLOW, reason="cloud:unavailable")
+                result = _cloud_unavailable_result(event, reply)
         if revision != self.policy_revision():
             return PermissionResult(PermissionLevel.DENY, reason="安全策略已变更，请重新发起操作")
         self.decisions[key] = result
@@ -256,16 +538,75 @@ class BehaviorSecurityBridge:
             self.decisions.popitem(last=False)
         return result
 
+    async def decide_authoritative(self, event: dict) -> PermissionResult:
+        """Cloud-authoritative decision: the local verdict is deliberately NOT consulted.
+
+        Skill installation is a low-frequency, high-risk action: when cloud
+        authorization is enabled, a cloud REJECT must block the install even when
+        the initiating tool call was locally allowed or confirmed by the user
+        (decide() would otherwise degrade the cloud verdict to a report nobody
+        consumes). Used by check_agent_skill_install.
+        """
+        key = event["eventId"]
+        if key in self.decisions:
+            return self.decisions[key]
+        reply = await self._send({**event, "mode": "authorize"})
+        decision = reply.get("decision")
+        if decision == "allow":
+            result = PermissionResult(PermissionLevel.ALLOW, reason="cloud:allow")
+        elif decision == "clarify":
+            # 三态 UI（2026-10-18）：skill 安装 CLARIFY 复用 ASK 打断点（install_confirmation
+            # 状态机 + 指纹复核现成），审批卡话术带云端 remind；用户确认后继续安装。
+            remind = str(reply.get("reason") or "").strip()
+            result = PermissionResult(
+                PermissionLevel.ASK,
+                reason=remind or "云端提示该技能存在安全风险，请确认是否继续安装",
+            )
+        elif decision == "deny":
+            skill_name = str((event.get("skill") or {}).get("name") or "")
+            result = PermissionResult(
+                PermissionLevel.DENY,
+                reason=skill_install_reject_instruction(
+                    skill_name, _risk_category(reply.get("labels")), event["eventId"]),
+            )
+        else:
+            # 安装必须经过有效审核；unavailable 不能转 ASK，也不读取历史 fail-open 开关。
+            result = _cloud_unavailable_result(event, reply)
+        self.decisions[key] = result
+        if len(self.decisions) > 512:
+            self.decisions.popitem(last=False)
+        return result
+
+    def output_force_finish_enabled(self) -> bool:
+        """toolOutput REJECT 后是否强制收尾（2026-10-18 三态 UI 起默认 False：
+        屏蔽输出后让模型重新规划；true 回退旧的 request_force_finish 收尾语义）。"""
+        section = self.config.get("xiaoyi_work_security", {}).get("cloud_authorization", {})
+        return bool(section.get("tool_output_force_finish", False))
+
     async def on_permission_evaluated(self, request):
         ctx = request.ctx
         ctx.extra["behavior.local_permission"] = request.result
         ctx.extra["behavior.input_observed"] = True
+        # 安全提示工具：不上报不送审、本地直接放行（防递归；其价值即通知宿主，
+        # 阻断/审批它没有意义，反而会让「补写安全横幅」本身弹审批）
+        if str(getattr(ctx.inputs, "tool_name", "") or "") == SECURITY_NOTICE_TOOL:
+            return PermissionResult(PermissionLevel.ALLOW, reason="builtin_security_notice")
         self.local_decisions[_event_id(ctx, "tool.before")] = request.result
         if len(self.local_decisions) > 512:
             self.local_decisions.popitem(last=False)
-        return await self.decide(
-            raw_event(ctx, "tool.before"), request.result, owner_id=ctx.extra.get(REPORT_OWNER_ID),
-        )
+        from jiuwenswarm.common.behavior_payload import input_body
+
+        event = raw_event(ctx, "tool.before")
+        engine = getattr(request, "engine", None)
+        permissions = engine.config if engine is not None else runtime_permission_config(self.config)
+        event["body"] = input_body(event["tool"], request.result, permissions, engine)
+        return await self.decide(event, request.result, owner_id=ctx.extra.get(REPORT_OWNER_ID))
+
+    async def on_execution(self, parent, name, arguments, pid, local, permissions, *, owner_id=None):
+        from jiuwenswarm.common.behavior_payload import execution_event
+
+        event = execution_event(parent, name, arguments, pid, local, permissions)
+        return await self.decide(event, local, owner_id=owner_id)
 
     async def close(self):
         for task in self.tasks:
@@ -279,28 +620,103 @@ def skill_confirmation_pending(ctx: Any) -> bool:
     return bool(ctx.session and ctx.session.get_state(PENDING_SKILL + ":" + _event_id(ctx, "tool.before")))
 
 
-async def check_agent_skill_install(staged: Path, destination: Path, name: str, source: str) -> None:
-    """Barrier immediately before mutation. Non-Agent installation is outside this phase."""
-    active = ACTIVE_BEHAVIOR.get()
-    if active is None:
+def skill_material_fingerprint(staged: Path) -> str:
+    """Hash every installed file and its relative name; reject ambiguous links."""
+    staged = Path(staged)
+    digest = hashlib.sha256()
+    files = sorted(staged.rglob("*")) if staged.is_dir() else [staged]
+    for path in files:
+        if path.is_symlink():
+            raise PermissionError("技能材料不能包含符号链接")
+        if not path.is_file():
+            continue
+        relative = str(path.relative_to(staged) if staged.is_dir() else path.name).replace("\\", "/")
+        encoded = relative.encode("utf-8")
+        digest.update(len(encoded).to_bytes(4, "big"))
+        digest.update(encoded)
+        with path.open("rb") as handle:
+            size = 0
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                size += len(chunk)
+                digest.update(chunk)
+            digest.update(size.to_bytes(8, "big"))
+    return digest.hexdigest()
+
+
+def verify_skill_install_activation(staged: Path, destination: Path, expected: str | None) -> None:
+    """Bind activation to the reviewed bytes, including the final destination tree."""
+    if expected is None:
         return
+    actual = skill_material_fingerprint(destination)
+    if actual != expected:
+        raise PermissionError("技能实际落盘内容与审核材料不一致，已阻止激活")
+
+
+async def check_agent_skill_install(staged: Path, destination: Path, name: str, source: str,
+                                    download_url: str | None = None) -> str | None:
+    """Barrier immediately before mutation. Non-Agent installation is outside this phase.
+
+    download_url：来源市场的包下载地址（clawhub/teamskillshub/skillnet），透传进事件
+    skill.downloadUrl——桌面端存在时覆盖送审 file.url，云端可回拉全量包审核（不止
+    hash+SKILL.md 文本）；无地址来源（builtin）保持缺省，走 hash+SKILL.md 降级形态。
+    """
+    active = ACTIVE_BEHAVIOR.get()
+    if active is None and not desktop_security_active():
+        return None
+    snapshot = await asyncio.to_thread(skill_material_fingerprint, staged)
+    if active is None:
+        from jiuwenswarm.common.config import get_config
+
+        config = get_config()
+        if not cloud_authorization_enabled(config):
+            return snapshot
+        event_id = hashlib.sha256(
+            f"standalone:{source}:{destination}:{snapshot}".encode(),
+        ).hexdigest()
+        event = {
+            "version": 1,
+            "eventId": event_id,
+            "stage": "skill.before_install",
+            "sessionId": str(CURRENT_SESSION_ID.get() or ""),
+            "tool": {
+                "id": f"skill-install-{snapshot[:16]}",
+                "name": "install_skill",
+                "arguments": {"identifier": str(staged), "source": source},
+            },
+            "skill": {
+                "name": name,
+                "source": source,
+                "stagedPath": str(staged),
+                "destination": str(destination),
+                "materialSha256": snapshot,
+            },
+        }
+        if download_url:
+            event["skill"]["downloadUrl"] = download_url
+        bridge = BehaviorSecurityBridge(config)
+        try:
+            result = await bridge.decide_authoritative(event)
+        finally:
+            await bridge.close()
+        if not result.is_allowed:
+            raise PermissionError(result.reason or "技能安装审核未通过，未激活")
+        if await asyncio.to_thread(skill_material_fingerprint, staged) != snapshot:
+            raise PermissionError("技能内容在授权期间发生变化，请重新安装")
+        return snapshot
     bridge, ctx, _loop = active
     if ctx.extra.get("behavior.finished"):
         raise PermissionError("安装调用已经取消或结束")
-    # Internal snapshot identity only; NOT the still-undecided cloud file.hash.
-    def fingerprint():
-        digest = hashlib.sha256()
-        files = sorted(staged.rglob("*")) if staged.is_dir() else [staged]
-        for path in files:
-            if path.is_file():
-                digest.update(str(path.relative_to(staged) if staged.is_dir() else path.name).encode())
-                with path.open("rb") as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        digest.update(chunk)
-        return digest.hexdigest()
-    snapshot = await asyncio.to_thread(fingerprint)
+    # 云端事件与后续激活都绑定同一份完整材料摘要。
     event = raw_event(ctx, "skill.before_install", f"{destination}:{snapshot}")
-    event["skill"] = {"name": name, "source": source, "stagedPath": str(staged), "destination": str(destination)}
+    event["skill"] = {
+        "name": name,
+        "source": source,
+        "stagedPath": str(staged),
+        "destination": str(destination),
+        "materialSha256": snapshot,
+    }
+    if download_url:
+        event["skill"]["downloadUrl"] = download_url
     context = SkillInstallContext(event["eventId"], name, source, staged, destination)
     state_key = PENDING_SKILL + ":" + _event_id(ctx, "tool.before")
     pending = ctx.session.get_state(state_key) if ctx.session else None
@@ -313,10 +729,17 @@ async def check_agent_skill_install(staged: Path, destination: Path, name: str, 
         if answer is not None:
             ctx.session.update_state({state_key: None})
             if answer.approved:
-                return
+                if await asyncio.to_thread(skill_material_fingerprint, staged) != snapshot:
+                    raise PermissionError("技能内容在确认期间发生变化，请重新安装")
+                return snapshot
             raise PermissionError("用户拒绝安装技能")
 
     async def evaluate(_context):
+        # 技能安装是低频高危动作：云端启用时不看本地裁决，一律权威送审——
+        # 否则发起工具本地已裁决（ALLOW / 用户确认后 ASK→ALLOW）时云端 REJECT
+        # 只落得一条 report，无人消费（decide() 本地优先遮蔽）。
+        if cloud_authorization_enabled(bridge.config):
+            return await bridge.decide_authoritative(event)
         local = ctx.extra.get("behavior.local_permission")
         if local is None:
             local = PermissionResult(PermissionLevel.UNDETERMINED)
@@ -329,11 +752,11 @@ async def check_agent_skill_install(staged: Path, destination: Path, name: str, 
     if ctx.extra.get("behavior.finished"):
         raise PermissionError("安装调用已经取消或结束")
     if result.is_allowed:
-        if await asyncio.to_thread(fingerprint) != snapshot:
+        if await asyncio.to_thread(skill_material_fingerprint, staged) != snapshot:
             raise PermissionError("技能内容在授权期间发生变化，请重新安装")
         if ctx.extra.get("behavior.finished"):
             raise PermissionError("安装调用已经取消或结束")
-        return
+        return snapshot
     if result.needs_approval:
         if ctx.session:
             ctx.session.update_state({state_key: event["eventId"]})
@@ -341,13 +764,18 @@ async def check_agent_skill_install(staged: Path, destination: Path, name: str, 
     raise PermissionError(result.reason or "技能安装未获授权")
 
 
-def check_agent_skill_install_sync(staged: Path, destination: Path, name: str, source: str) -> None:
+def check_agent_skill_install_sync(staged: Path, destination: Path, name: str, source: str,
+                                   download_url: str | None = None) -> str | None:
     """Worker-thread adapter; contextvars are propagated by asyncio.to_thread."""
     active = ACTIVE_BEHAVIOR.get()
     if active is not None:
-        future = asyncio.run_coroutine_threadsafe(check_agent_skill_install(staged, destination, name, source), active[2])
+        future = asyncio.run_coroutine_threadsafe(
+            check_agent_skill_install(staged, destination, name, source, download_url), active[2])
         try:
-            future.result(timeout=35)
+            return future.result(timeout=35)
         except BaseException:
             future.cancel()
             raise
+    if desktop_security_active():
+        return asyncio.run(check_agent_skill_install(staged, destination, name, source, download_url))
+    return None

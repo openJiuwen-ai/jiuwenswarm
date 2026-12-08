@@ -202,8 +202,10 @@ def _strip_exempt_rules(config: dict[str, Any], rule_ids: set[str]) -> dict[str,
     if not isinstance(defaults, dict):
         defaults = {}
         file_guard["defaults"] = defaults
-    # 区外/未知目标在重放中必然 ASK（fail-closed 第二道防线）
-    defaults["write"] = "ask"
+    # 只有 delete_operands_confined 已证明目标严格位于区内才走到重放；
+    # 区外/未知/相对/通配/复合目标已在入口拒绝。默认写入档位不再抵消豁免，
+    # 显式 deny 文件规则和非豁免删除规则仍按原配置生效。
+    defaults["write"] = "allow"
     return stripped
 
 

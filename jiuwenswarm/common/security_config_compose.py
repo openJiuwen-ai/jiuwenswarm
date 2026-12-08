@@ -19,7 +19,9 @@ from jiuwenswarm.common.file_guard_config import validate_paths
 
 DEFAULT_SOURCES = DEFAULT_SOURCE_ORDER
 _LEVELS = frozenset({"allow", "ask", "deny"})
-_RULE_FIELDS = frozenset({"id", "tools", "pattern", "severity", "action", "description", "match_type"})
+_RULE_FIELDS = frozenset({
+    "id", "tools", "pattern", "severity", "action", "description", "match_type", "profile_actions",
+})
 
 
 def validate_settings(settings: Any) -> dict[str, Any]:
@@ -41,8 +43,9 @@ def validate_settings(settings: Any) -> dict[str, Any]:
 
 
 def validate_source(source: Any, *, cloud: bool = False) -> dict[str, Any]:
-    if not isinstance(source, dict) or set(source) - ({"permissions", "policy_version"} if cloud else {"permissions"}):
-        raise ValueError("source accepts permissions only" + (" and policy_version" if cloud else ""))
+    allowed = {"permissions"} | ({"policy_version", "behavior_rules"} if cloud else set())
+    if not isinstance(source, dict) or set(source) - allowed:
+        raise ValueError("source accepts permissions only" + (" and policy_version/behavior_rules" if cloud else ""))
     if cloud and (type(source.get("policy_version")) is not int or source["policy_version"] < 1):
         raise ValueError("policy_version must be a positive integer")
     permissions = source.get("permissions", {})
@@ -51,6 +54,10 @@ def validate_source(source: Any, *, cloud: bool = False) -> dict[str, Any]:
     if cloud and "approval_overrides" in permissions:
         raise ValueError("cloud cannot provide approval overrides")
     normalized = deepcopy(source)
+    if "behavior_rules" in normalized:
+        from jiuwenswarm.common.behavior_rules import validate_behavior_rules
+
+        validate_behavior_rules(normalized["behavior_rules"])
     perms = normalized.setdefault("permissions", {})
     if "tools" in perms:
         perms["tools"] = _validate_tools_map(perms["tools"])
@@ -62,6 +69,15 @@ def validate_source(source: Any, *, cloud: bool = False) -> dict[str, Any]:
         for rule in perms["rules"]:
             if not isinstance(rule, dict) or set(rule) - _RULE_FIELDS or "layer" in rule:
                 raise ValueError("invalid rule fields")
+            if "profile_actions" in rule:
+                actions = rule["profile_actions"]
+                if (
+                    not isinstance(actions, dict)
+                    or not actions
+                    or set(actions) - {"default", "full_access"}
+                    or any(not isinstance(action, str) or action not in _LEVELS for action in actions.values())
+                ):
+                    raise ValueError("invalid profile_actions")
             rid = rule.get("id")
             if not isinstance(rid, str) or not rid.strip() or rid in ids:
                 raise ValueError("rule id must be unique and non-empty")
@@ -113,6 +129,10 @@ def compose_candidate(settings: dict[str, Any], sources: dict[str, dict[str, Any
             if pattern not in urls or level == "deny":
                 urls[pattern], url_layers[pattern] = level, source_id
     effective["tools"] = tools
+    # 分类标签与权限使用同一次原子发布，禁用云来源后不得残留旧标签。
+    effective.pop("behavior_rules", None)
+    if "cloud" in selected and sources["cloud"].get("behavior_rules"):
+        effective["behavior_rules"] = deepcopy(sources["cloud"]["behavior_rules"])
     effective["rules"] = rules
     effective.setdefault("file_guard", {})["paths"] = paths
     effective.setdefault("net_guard", {})["urls"] = urls
@@ -121,3 +141,15 @@ def compose_candidate(settings: dict[str, Any], sources: dict[str, dict[str, Any
         "schema_version": 1, "revision": revision, "source_order": selected, "net_url_layers": url_layers,
     }
     return effective
+
+
+def ensure_composition_supported(permissions: dict[str, Any]) -> None:
+    """Check the published snapshot against the Core that will execute it."""
+    from openjiuwen.harness.security.permission_engine import core as permission_core
+
+    marker = getattr(permission_core, "COMPOSITION_SCHEMA_VERSION", None)
+    versions = getattr(permission_core, "SUPPORTED_COMPOSITION_SCHEMA_VERSIONS", (marker,))
+    version = permissions["composition"]["schema_version"]
+    if version not in versions:
+        raise RuntimeError(f"installed core does not support security composition v{version}")
+    permission_core.prepare_permissions_for_engine(permissions)
