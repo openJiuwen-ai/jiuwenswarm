@@ -292,11 +292,26 @@ class TeamSessionLifecycleAdapter:
         logger.warning("Team permission retirement notification did not reach the host transport")
 
     async def _publish_paused_members(self, session_id: str, *, channel_id: str | None) -> None:
-        """Record paused member states for replay and push them to live clients."""
+        """Record paused member states for replay and push them to live clients.
+
+        Alongside each paused status frame, the member's persisted execution
+        status is replayed the same way (issue #7297): the pause path can
+        close a team where the round terminal was delivered before the
+        execution convergence frames, and consumers tracking the migration
+        sequence would otherwise stay on a stale running state. Teammates
+        only — this close-up follows the paused-member push semantics
+        (#6927); the leader's execution convergence is covered by the
+        close-up paths in team_helpers (idle / completed, which query the
+        full roster). Only the converged idle value is replayed: a stale
+        failure value must never be mistaken for a fresh transition.
+        """
         from openjiuwen.agent_teams.schema.status import MemberStatus
 
         from jiuwenswarm.agents.harness.team.handlers.team_monitor_handler import TeamMonitorHandler
-        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import _persist_team_history_event
+        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+            _EXECUTION_BACKSTOP_STATUSES,
+            _persist_team_history_event,
+        )
 
         metadata = await get_session_metadata_async(session_id, enable_writeback=False)
         team_name = str(metadata.get("team_name") or "").strip()
@@ -327,6 +342,47 @@ class TeamSessionLifecycleAdapter:
                     exc_info=True,
                 )
             await self._push_pause_event(session_id, event, channel_id=channel_id)
+
+            execution = str(member.get("execution_status") or "").strip()
+            if not execution or execution not in _EXECUTION_BACKSTOP_STATUSES:
+                continue
+            execution_event = {
+                "event_type": "team.member",
+                "session_id": session_id,
+                "event": {
+                    "type": "team.member.execution_changed",
+                    "team_id": team_name,
+                    "member_id": member["member_id"],
+                    "new_status": execution,
+                },
+            }
+            try:
+                await run_history_io(
+                    _persist_team_history_event, channel_id, session_id, execution_event,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to record paused Team member execution: session_id=%s member_id=%s",
+                    session_id,
+                    member["member_id"],
+                    exc_info=True,
+                )
+            # Same delivery ladder as the terminal frame below: a pause close-up
+            # can run with no host push handler (in-process consumers without a
+            # connected Gateway), and the execution companion must not be lost
+            # there — the terminal frame would then reach consumers alone and
+            # leave the member on a stale running state (issue #7297).
+            delivered = await self._push_pause_event(session_id, execution_event, channel_id=channel_id)
+            if not delivered and self._team_manager.has_waiters(session_id):
+                delivered = await self._team_manager.broadcast_event(
+                    session_id, execution_event, channel_id=channel_id,
+                )
+            if not delivered:
+                logger.warning(
+                    "Team paused member execution push not delivered: session_id=%s member_id=%s",
+                    session_id,
+                    member["member_id"],
+                )
 
     @staticmethod
     async def _push_pause_event(
