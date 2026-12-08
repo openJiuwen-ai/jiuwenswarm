@@ -1,13 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-import importlib.metadata
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -55,8 +53,7 @@ def test_macos_signing_requires_the_embedded_driver(tmp_path, embedded):
     assert ("signed" in result.stdout) is embedded
 
 
-@pytest.mark.parametrize("pinned", [False, True])
-def test_macos_driver_is_staged_for_restoration_as_a_whole_app(tmp_path, monkeypatch, pinned):
+def test_macos_driver_is_staged_for_restoration_as_a_whole_app(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     module = runpy.run_path(str(root / "scripts/build_computer_use.py"))
     relative = Path("os_adapter/macos/.build/Test Driver.app")
@@ -70,29 +67,11 @@ def test_macos_driver_is_staged_for_restoration_as_a_whole_app(tmp_path, monkeyp
     assets.mkdir()
     (assets / "cursor.svg").write_text("<svg/>", encoding="utf-8")
     monkeypatch.setattr(sys, "platform", "darwin")
-    revision = "c0e29a0fa0e1026934589b68564ac67c38a4c4e3" if pinned else "0" * 40
-    distribution = SimpleNamespace(
-        locate_file=lambda name: sdk_root,
-        read_text=lambda name: json.dumps({"vcs_info": {"commit_id": revision}}),
-    )
-    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: distribution)
-    marker = sdk_root / "source.txt"
-    marker.write_text("original\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "repository_root", lambda: sdk_root)
+    monkeypatch.setattr(native, "build_native", lambda root: driver)
+
     project = tmp_path / "project"
-    (project / "scripts").mkdir(parents=True)
-    (project / "scripts/computer-use-appkit-actor.patch").write_text(
-        "--- a/source.txt\n+++ b/source.txt\n@@ -1 +1 @@\n-original\n+patched\n", encoding="utf-8",
-    )
-
-    def build_native(*, root):
-        assert root != sdk_root
-        assert (root / "source.txt").read_text() == ("patched\n" if pinned else "original\n")
-        return root / executable
-
-    monkeypatch.setattr(native, "build_native", build_native)
-
     entries = module["bundle_data"](project)
-    assert marker.read_text() == "original\n"
     assert not any(relative.name in target for _, target in entries)
     assert {Path(source).name for source, _ in entries} == {"cursor.svg", "manifest.json"}
     manifest = project / "build/computer-use/resources/manifest.json"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -318,10 +319,38 @@ def test_electron_release_artifact_names_come_from_build_config() -> None:
     assert "$InstallerFileName = $BuildSetupFilename" in windows
     assert '"/DBuildSetupBaseName=$BuildSetupBaseName"' in windows
     assert "OutputBaseFilename={#BuildSetupBaseName}" in installer
-    assert "BUILD_APP_BUNDLE_NAME=" in macos
-    assert "BUILD_DMG_FILENAME=" in macos
+    assert 'eval "$BUILD_VALUES"' in macos
     assert 'APP_BUNDLE="$ELECTRON_APP_DIR/$BUILD_APP_BUNDLE_NAME"' in macos
     assert 'DMG_NAME="$BUILD_DMG_FILENAME"' in macos
+
+
+def test_macos_product_identity_keeps_spaces_in_derived_artifact_names(tmp_path: Path) -> None:
+    _create_project_fixture(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "scripts/build_config.py"), "--root", str(tmp_path),
+         "--sync", "--emit-shell", "--display-name", "Example Desktop Agent",
+         "--bundle-identifier", "com.example.desktop"],
+        check=True, capture_output=True, text=True,
+    )
+    values = dict(entry.split("=", 1) for entry in shlex.split(result.stdout))
+    assert values["BUILD_APP_BUNDLE_NAME"] == "Example Desktop Agent.app"
+    assert values["BUILD_DMG_FILENAME"] == "Example Desktop Agent-1.2.3.beta4-macos.dmg"
+    assert values["BUILD_BUNDLE_IDENTIFIER"] == "com.example.desktop"
+    assert find_drift(tmp_path) == []
+
+
+def test_windows_product_name_changes_installer_names_without_changing_the_backend(tmp_path: Path) -> None:
+    _create_project_fixture(tmp_path)
+    result = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "scripts/build_config.py"), "--root", str(tmp_path),
+         "--sync", "--emit-json", "--display-name", "Example Desktop Agent"],
+        check=True, capture_output=True, text=True,
+    )
+    values = json.loads(result.stdout)
+    assert values["display_name"] == "Example Desktop Agent"
+    assert values["setup_filename"] == "Example Desktop Agent-1.2.3.beta4-windows.exe"
+    assert values["executable_name_windows"] == "workswarm.exe"
+    assert find_drift(tmp_path) == []
 
 
 def test_windows_installer_uses_workswarm_upgrade_identity() -> None:
