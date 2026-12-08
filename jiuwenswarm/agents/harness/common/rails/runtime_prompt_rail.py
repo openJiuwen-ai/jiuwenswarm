@@ -576,7 +576,6 @@ class RuntimePromptRail(DeepAgentRail):
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
             from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
                 ensure_multimodal_image_window_mutator,
-                multimodal_image_files_for_context,
             )
 
             ensure_multimodal_image_window_mutator(
