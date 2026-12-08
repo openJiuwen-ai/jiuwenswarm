@@ -5317,7 +5317,8 @@
         "catalogEmpty": "No Expert Teams to show",
         "mineEmpty": "You do not have any Expert Teams yet",
         "noMatch": "No matching Expert Teams found",
-        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams."
+        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams.",
+        "uninstallSuccess": "Expert Team \"{{name}}\" was uninstalled."
       },
       "detail": {
         "membersTitle": "Expert Team members",
