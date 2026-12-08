@@ -7,16 +7,39 @@ still does. A scene sheet likewise says more than a room description can.
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
+import jiuwenswarm
 from jiuwenswarm.server.runtime.designer.pipeline import (
     video_prompt_practice as practice,
 )
 from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import ReferenceSlot
 
 NAMES = {"char_1": "Grandma", "char_2": "Maya"}
+
+_NODE_TOOLS = (
+    Path(jiuwenswarm.__file__).parent
+    / "resources"
+    / "agent"
+    / "workspace"
+    / "plugins"
+    / "agent_groups"
+    / "designer"
+    / "tools"
+    / "node_tools.py"
+)
+
+
+@pytest.fixture(scope="module")
+def node_tools() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("designer_node_tools_lock_scope", _NODE_TOOLS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.fixture(autouse=True)
@@ -53,8 +76,28 @@ def _cfg(**overrides) -> dict:
     return cfg
 
 
-def _slot(index: int, role: str, label: str) -> ReferenceSlot:
-    return ReferenceSlot(index=index, role=role, label=label, path=Path(f"C:/tmp/{index}.png"))
+def _two_name_graph() -> dict:
+    """One character node whose sheet draws Grandma and Maya, as a combined cast does."""
+    graph = _graph()
+    graph["nodes"] = [
+        {
+            "id": "n_char_1",
+            "label": "Character 1: Grandma",
+            "config": {
+                "role": "character",
+                "character_name": "Grandma",
+                "character_names": ["Grandma", "Maya"],
+                "character_ids": ["char_1", "char_2"],
+            },
+        }
+    ]
+    return graph
+
+
+def _slot(index: int, role: str, label: str, node_id: str | None = None) -> ReferenceSlot:
+    return ReferenceSlot(
+        index=index, role=role, label=label, path=Path(f"C:/tmp/{index}.png"), node_id=node_id
+    )
 
 
 def _prompt(cfg: dict, slots: list[ReferenceSlot] | None) -> str:
@@ -131,27 +174,59 @@ def test_an_offscreen_speaker_with_a_sheet_gets_no_wardrobe_prose() -> None:
     assert "goose-yellow knit dress" in bare
 
 
-def test_a_wardrobe_delta_reads_once_as_now_wearing() -> None:
-    cfg = _cfg(wardrobe_delta={"char_1": "now wearing Grandma's wool shawl"})
+def test_a_combined_sheet_covers_the_second_person_it_draws() -> None:
+    cfg = _cfg(
+        on_screen=["char_1", "char_2"],
+        character_ids=["char_1", "char_2"],
+        cast_names=["Grandma", "Maya"],
+        clip_action="Grandma and Maya set the table.",
+    )
+    graph = _two_name_graph()
+    slots = [_slot(1, "character", "Grandma", node_id="n_char_1")]
 
-    prompt = _prompt(cfg, [_slot(1, "character", "Grandma")])
+    prompt = practice.compose_practice_prompt(
+        cfg=cfg, graph=graph, action=str(cfg["clip_action"]), camera="", slots=slots
+    )
 
-    assert "now wearing Grandma's wool shawl" in prompt
-    assert "wearing now wearing" not in prompt
+    # One sheet draws both people, so neither wardrobe needs restating.
     assert "burgundy turtleneck" not in prompt
+    assert "goose-yellow knit dress" not in prompt
 
 
-def test_a_wardrobe_delta_without_a_lead_reads_as_now_wearing() -> None:
-    cfg = _cfg(wardrobe_delta={"char_1": "Grandma's wool shawl"})
+def test_a_sheet_covers_the_name_the_analysis_uses() -> None:
+    cfg = _cfg(
+        on_screen=["char_2"],
+        character_ids=["char_2"],
+        cast_names=["Maya"],
+        clip_action="Maya looks up.",
+    )
+    graph = _graph()
+    graph["nodes"] = [
+        {
+            "id": "n_char_2",
+            "label": "Maya",
+            "config": {
+                "role": "character",
+                "character_name": "Maya Chen",
+                "character_ids": ["char_2"],
+            },
+        }
+    ]
+    slots = [_slot(1, "character", "Maya Chen", node_id="n_char_2")]
 
-    prompt = _prompt(cfg, [_slot(1, "character", "Grandma")])
+    prompt = practice.compose_practice_prompt(
+        cfg=cfg, graph=graph, action=str(cfg["clip_action"]), camera="", slots=slots
+    )
 
-    assert "now wearing Grandma's wool shawl" in prompt
+    # The lock and the analysis call her Maya; the sheet knows her as Maya Chen.
+    assert "goose-yellow knit dress" not in prompt
 
 
-def test_garment_clause_drops_the_lead() -> None:
-    assert practice.garment_clause("now wearing a red poncho") == "a red poncho"
-    assert practice.garment_clause("a red poncho") == "a red poncho"
+def test_the_clip_context_and_the_prompt_agree_on_who_is_drawn(node_tools: ModuleType) -> None:
+    graph = _two_name_graph()
+    slots = [_slot(1, "character", "Grandma", node_id="n_char_1")]
+
+    assert practice._sheet_names(slots, graph) == node_tools._covered_names(slots, graph)
 
 
 _SUPERVISOR = {

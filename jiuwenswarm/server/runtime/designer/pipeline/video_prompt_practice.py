@@ -32,8 +32,11 @@ from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
 )
 from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
     ReferenceSlot,
-    image_word as reference_image_word,
+    covered_names,
     scene_slot,
+)
+from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
+    image_word as reference_image_word,
 )
 
 _PHRASES: dict[str, dict[str, str]] = {
@@ -70,7 +73,6 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_from": "{who} from {image_word}",
         "cast_name": "{who}",
         "cast_wearing": "wearing {wardrobe}",
-        "cast_now_wearing": "now wearing {wardrobe}",
         "turnaround_refs": (
             "{images}: each is one person shown from the front, side, and back, with a head close-up; "
             "draw that person once in the shot."
@@ -113,7 +115,6 @@ _PHRASES: dict[str, dict[str, str]] = {
         "cast_from": "{who}（{image_word}）",
         "cast_name": "{who}",
         "cast_wearing": "身穿{wardrobe}",
-        "cast_now_wearing": "此时身穿{wardrobe}",
         "turnaround_refs": "{images} 各是一个人的正面、侧面、背面三视图加头部特写，镜头里每人只出现一次。",
         "group_variation": "组内每个人的手势、节奏与注意力各不相同，没有两个人是同一姿势。",
         "cast_seat": "{seat}，{in_scene}",
@@ -1000,35 +1001,12 @@ def _turnaround_cast(graph: dict[str, Any] | None) -> set[str]:
     return found
 
 
-_DELTA_LEADS = (
-    "now wearing ",
-    "now wears ",
-    "now in ",
-    "wearing ",
-    "身穿",
-    "穿着",
-    "现在穿着",
-    "此时身穿",
-)
-
-
-def _sheet_names(slots: list[ReferenceSlot] | None) -> frozenset[str]:
+def _sheet_names(
+    slots: list[ReferenceSlot] | None,
+    graph: dict[str, Any] | None = None,
+) -> frozenset[str]:
     """Names whose own sheet this call attaches, so their look is drawn not written."""
-    return frozenset(
-        str(slot.label or "").strip().casefold()
-        for slot in slots or []
-        if slot.role == "character" and str(slot.label or "").strip()
-    )
-
-
-def garment_clause(text: str) -> str:
-    """The garment part of a wardrobe delta: "now wearing a shawl" -> "a shawl"."""
-    value = " ".join(str(text or "").split())
-    folded = value.casefold()
-    for lead in _DELTA_LEADS:
-        if folded.startswith(lead.casefold()):
-            return value[len(lead):].strip(" ,，;；")
-    return value.strip(" ,，;；")
+    return covered_names(slots, graph)
 
 
 def _story_cast_sentence(
@@ -1042,7 +1020,6 @@ def _story_cast_sentence(
     visibility: str = "full",
     lang: str = "en",
     group: bool = False,
-    wardrobe_now: bool = False,
 ) -> str:
     """One cast member in positive story form (no negatives, no genre examples).
 
@@ -1055,8 +1032,7 @@ def _story_cast_sentence(
     else:
         bits = [phrase(_PHRASES, lang, "cast_name", who=who)]
     if wardrobe:
-        key = "cast_now_wearing" if wardrobe_now else "cast_wearing"
-        bits.append(phrase(_PHRASES, lang, key, wardrobe=wardrobe))
+        bits.append(phrase(_PHRASES, lang, "cast_wearing", wardrobe=wardrobe))
     if visibility == "full":
         if seat:
             bits.append(phrase(_PHRASES, lang, "cast_seat", seat=seat, in_scene=in_scene))
@@ -1112,7 +1088,14 @@ def compose_practice_prompt(
     names = [n for n in on_screen_names(cfg, graph) if n.casefold() not in gone_names]
     lang = current_content_language()
     zh = lang == "zh"
-    sheet_names = _sheet_names(slots)
+    sheet_names = _sheet_names(slots, graph)
+    # One predicate for the whole call: a slot covers every name its character
+    # answers to, so a combined sheet also covers the second person it draws.
+    sheet_names_by_slot = {
+        slot.index: covered_names([slot], graph)
+        for slot in slots or []
+        if slot.role == "character"
+    }
     if slots is None:
         scene_word = _image_word(len(tokens) + 1, family)
         extras: list[tuple[str, str]] = []
@@ -1133,8 +1116,11 @@ def compose_practice_prompt(
     def cast_word(position: int, who: str) -> str:
         if slots is None:
             return _image_word(position, family)
+        folded = who.casefold()
         for slot in slots:
-            if slot.role == "character" and slot.label.casefold() == who.casefold():
+            if slot.role == "character" and folded in sheet_names_by_slot.get(
+                slot.index, frozenset()
+            ):
                 return _image_word(slot.index, family)
         return ""
 
@@ -1182,42 +1168,24 @@ def compose_practice_prompt(
             sentences.append(action_sentence)
 
     turnaround = _turnaround_cast(graph)
-    wardrobe_delta = (
-        cfg.get("wardrobe_delta") if isinstance(cfg.get("wardrobe_delta"), dict) else {}
-    )
-    delta_by_name: dict[str, str] = {}
-    for key, value in wardrobe_delta.items():
-        text_value = garment_clause(str(value or ""))
-        if not text_value:
-            continue
-        token_key = str(key or "").strip()
-        delta_by_name[token_key.casefold()] = text_value
-        mapped = _name_for_id(token_key, graph)
-        if mapped:
-            delta_by_name[mapped.casefold()] = text_value
     turnaround_words: list[str] = []
     for index, token in enumerate(tokens, start=1):
         who = _name_for_id(token, graph) or str(token)
         if who.casefold() in gone_names:
             continue
         image_word = cast_word(index, who)
-        if image_word and (token.casefold() in turnaround or who.casefold() in turnaround):
+        known_turnaround = token.casefold() in turnaround or who.casefold() in turnaround
+        if image_word and known_turnaround and image_word not in turnaround_words:
             turnaround_words.append(image_word)
-        booked = (
-            delta_by_name.get(str(token).casefold())
-            or delta_by_name.get(who.casefold())
-            or ""
-        )
         # A character sheet already shows the wardrobe, so words are only for a
         # person whose own sheet is not attached to this call.
         has_sheet = bool(image_word) and slots is not None
-        wardrobe = booked or ("" if has_sheet else _wardrobe_for(token, cfg, graph, lang))
+        wardrobe = "" if has_sheet else _wardrobe_for(token, cfg, graph, lang)
         sentences.append(
             _story_cast_sentence(
                 who=who,
                 image_word=image_word,
                 wardrobe=wardrobe,
-                wardrobe_now=bool(booked),
                 seat=_seat_for(token, cfg, graph, lang),
                 doing=_action_for(token, cfg, graph, action),
                 in_scene=in_scene,

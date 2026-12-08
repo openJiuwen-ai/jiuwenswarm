@@ -326,33 +326,14 @@ def _covered_names(slots: list[Any] | None, graph: dict[str, Any] | None = None)
 
     The lock spells a character the way the Director named her, which is the
     character node's own name; the slot label is the fallback when the node is
-    not readable.
+    not readable. The definition is shared with the prompt composer, which asks
+    the same question to decide whether wardrobe prose is still needed.
     """
-    by_id = {
-        str(other.get("id") or ""): other
-        for other in ((graph or {}).get("nodes") or [])
-        if isinstance(other, dict)
-    }
-    names: set[str] = set()
-    for slot in slots or []:
-        if slot.role != "character":
-            continue
-        label = str(slot.label or "").strip()
-        if label:
-            names.add(label.casefold())
-        node = by_id.get(str(slot.node_id or ""))
-        if not isinstance(node, dict):
-            continue
-        config = node.get("config") if isinstance(node.get("config"), dict) else {}
-        for key in ("character_name", "cast_name", "label"):
-            value = str(config.get(key) or (node.get("label") if key == "label" else "") or "")
-            if value.strip():
-                names.add(value.strip().casefold())
-        for key in ("character_names", "cast_names"):
-            values = config.get(key)
-            if isinstance(values, list):
-                names.update(str(item).strip().casefold() for item in values if str(item).strip())
-    return frozenset(names)
+    from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
+        covered_names,
+    )
+
+    return covered_names(slots, graph)
 
 
 _LOOK_LOCK_KEYS = ("costume_lock", "wardrobe_lock")
