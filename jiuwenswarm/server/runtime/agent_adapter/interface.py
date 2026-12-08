@@ -62,7 +62,7 @@ from jiuwenswarm.agents.harness.common.memory.config import (
     is_memory_enabled,
 )
 from jiuwenswarm.agents.harness.common.memory.plugin import memory_plugin_owns_session
-from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
     EVOLUTION_INTERRUPT_METADATA_SOURCES,
     is_interrupt_resume_payload,
 )
