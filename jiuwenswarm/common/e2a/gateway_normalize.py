@@ -394,17 +394,21 @@ def e2a_response_from_agent_chunk(
             "event_type": event_type,
             "source_chunk_type": sct,
         }
-        # Preserve team-member attribution fields for frontend display
-        for _key in ("role", "member_name"):
-            _val = pl.get(_key)
-            if _val is not None:
-                body_chunk[_key] = _val
     else:
         body_chunk = {
             "delta_kind": "custom",
             "delta": pl,
             "event_type": event_type,
         }
+
+    # Preserve team-member attribution fields for frontend display.
+    # 统一提升到 body 顶层（与 chat.delta 对齐），消除非 delta 事件的
+    # 归因字段嵌套在 delta 内的不对称。下游 teamMemberTag 两层都查，
+    # 本改动为协议层统一，不影响既有兼容逻辑。
+    for _key in ("role", "member_name"):
+        _val = pl.get(_key)
+        if _val is not None:
+            body_chunk[_key] = _val
 
     return E2AResponse(
         protocol_version=E2A_PROTOCOL_VERSION,

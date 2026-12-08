@@ -2621,3 +2621,112 @@ def test_team_mode_deep_spec_replaces_shared_browser_agent() -> None:
             shared_entries.append(s)
     assert not shared_entries, "shared playwright_official_stdio entry must be removed"
     assert subagent_factories.count(SWARM_BROWSER_AGENT) == 1
+
+
+# ---------------------------------------------------------------------------
+# ContextEngineConfig 透传（修复 team member 配置断链）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_deep_agent_spec_inherits_context_engine_config(role: str) -> None:
+    """team member 应继承 react.context_engine_config 的完整 ContextEngineConfig。
+
+    修复前 build_member_deep_agent_spec 未将 context_engine_config 写入 spec，
+    导致 member 的 enable_context_debug / context_window_tokens 等顶层配置丢失。
+    """
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "enable_reload": True,
+                "enable_openrouter_model_context_window_tokens": True,
+                "context_window_tokens": 60000,
+                "enable_context_debug": True,
+                "context_debug_dir": "/tmp/debug",
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", role, base)
+
+    cec = spec.context_engine_config
+    assert cec is not None
+    assert cec.enable_reload is True
+    assert cec.enable_openrouter_model_context_window_tokens is True
+    assert cec.context_window_tokens == 60000
+    assert cec.enable_context_debug is True
+    assert cec.context_debug_dir == "/tmp/debug"
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_deep_agent_spec_context_engine_config_numeric_string(role: str) -> None:
+    """context_window_tokens 的数字字符串应被解析为整数。"""
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "context_window_tokens": "60000",
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", role, base)
+
+    assert spec.context_engine_config.context_window_tokens == 60000
+
+
+@pytest.mark.parametrize("role", ["leader", "teammate"])
+def test_member_deep_agent_spec_context_engine_config_invalid_fallback(role: str) -> None:
+    """非法的 context_window_tokens 应回退为 None（由模型名解析默认窗口）。"""
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "context_window_tokens": "not-a-number",
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", role, base)
+
+    assert spec.context_engine_config.context_window_tokens is None
+
+
+def test_member_deep_agent_spec_context_engine_config_defaults_when_absent() -> None:
+    """未配置 context_engine_config 时，应使用默认值（与单 agent 一致）。"""
+    config = {"react": {}}
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", "leader", base)
+
+    cec = spec.context_engine_config
+    assert cec is not None
+    assert cec.enable_reload is False
+    assert cec.context_window_tokens is None
+    assert cec.enable_context_debug is False
+    assert cec.context_debug_dir is None
+
+
+def test_member_deep_agent_spec_context_engine_config_serialization_round_trip() -> None:
+    """context_engine_config 应随 spec 序列化/反序列化完整保留。"""
+    config = {
+        "react": {
+            "context_engine_config": {
+                "enabled": True,
+                "context_window_tokens": 120000,
+                "enable_context_debug": True,
+            }
+        }
+    }
+    base = DeepAgentSpec(enable_skill_discovery=False)
+
+    spec = build_member_deep_agent_spec(config, "team", "teammate", base)
+    payload = spec.model_dump(mode="json")
+    restored = DeepAgentSpec.model_validate(payload)
+
+    assert restored.context_engine_config.context_window_tokens == 120000
+    assert restored.context_engine_config.enable_context_debug is True

@@ -7218,6 +7218,74 @@ def test_persist_member_tool_event_preserves_dehydrated_raw_output(
     assert persisted[0]["extra"]["raw_output"] == raw_output
 
 
+def test_persist_member_tool_event_slims_large_raw_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """大结构化 raw_output 落盘前必须裁剪：长文本/嵌套大字段剥离，image_ref 保留。"""
+    persisted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        team_helpers, "append_history_record", lambda **kw: persisted.append(kw)
+    )
+    big_text = "x" * 5000
+    raw_output = {
+        "content": big_text,
+        "multimodal": [{
+            "type": "image_ref",
+            "path": "D:/images/a.jpg",
+            "mime_type": "image/jpeg",
+            "bytes": 12345,
+        }],
+        "extra_nested": {"long_field": big_text, "count": 3},
+    }
+
+    team_helpers._persist_member_tool_event(
+        "web", "s1",
+        {
+            "event_type": "chat.tool_result",
+            "member_name": "member1",
+            "tool_name": "read_file",
+            "tool_call_id": "call-big",
+            "result": "Image file read: D:/images/a.jpg",
+            "raw_output": raw_output,
+        },
+    )
+
+    slim = persisted[0]["extra"]["raw_output"]
+    # image_ref 完整保留
+    assert slim["multimodal"] == raw_output["multimodal"]
+    # 长文本字段被剥离
+    assert "content" not in slim
+    assert slim["extra_nested"] == {"count": 3}
+    # 落盘体积远小于原始
+    import json as _json
+    assert len(_json.dumps(slim)) < 512
+
+
+def test_persist_member_tool_event_omits_raw_output_when_fully_slimmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """raw_output 全是大文本时裁剪为 None，extra 不再写入该字段。"""
+    persisted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        team_helpers, "append_history_record", lambda **kw: persisted.append(kw)
+    )
+    raw_output = {"content": "y" * 100000, "stdout": "z" * 100000}
+
+    team_helpers._persist_member_tool_event(
+        "web", "s1",
+        {
+            "event_type": "chat.tool_result",
+            "member_name": "member1",
+            "tool_name": "bash",
+            "tool_call_id": "call-text",
+            "result": "truncated",
+            "raw_output": raw_output,
+        },
+    )
+
+    assert "raw_output" not in persisted[0]["extra"]
+
+
 class _RecordingTeamManager(_InactiveTeamRuntimeManagerMixin):
     """记录 broadcast_event 的测试管理器（finally 段需要的 runtime 清理方法置空）。"""
 
