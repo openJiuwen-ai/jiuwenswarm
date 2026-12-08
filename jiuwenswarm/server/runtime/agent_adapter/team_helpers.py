@@ -65,6 +65,7 @@ from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITED_EVENT_TYPE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
+from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 from jiuwenswarm.common.paths import get_agent_skills_dir
 from jiuwenswarm.common.utils import mask_sensitive
 from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled
@@ -5798,7 +5799,7 @@ async def _process_team_message_stream(
 
                 selected = SwarmModelSelection.model_validate(model_selection)
                 model_selection = ModelSelectionResolver().restore(selected).model_dump()
-        if model_selection is None:
+        if model_selection is None and not is_qualified_login_model_name(requested_model_name):
             current_metadata = get_session_metadata(session_id, cache_bust=True)
             stored_selection = None
             team_name_for_selection = str(current_metadata.get("team_name") or "").strip()

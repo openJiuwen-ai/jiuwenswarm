@@ -310,6 +310,51 @@ test('free models without IDs survive refresh before and after the catalog arriv
   }
 });
 
+test('a saved #login choice follows the free model and never lands on its configured namesake', () => {
+  const previousStorage = globalThis.localStorage;
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
+  const store = useSessionStore.getState();
+  const paid = { ...models[0], model_id: 'mdl-paid', model_name: 'glm-5.3', alias: '' };
+  const qualifiedFree = { model_name: 'glm-5.3#login', alias: 'glm-5.3', is_free: true };
+  const bareFree = { model_name: 'glm-5.3', is_free: true };
+  try {
+    store.removeRuntime('new');
+    store.setAvailableModelGroups([]);
+    store.setAvailableModels([...models, paid, qualifiedFree], 'main-model');
+    store.ensureRuntime('new');
+    store.setSelectedModelName('new', 'glm-5.3#login');
+    assert.deepEqual(store.getModelSelectionPayload('new'), { model_name: 'glm-5.3#login' });
+    store.removeRuntime('new');
+    assert.equal(store.ensureRuntime('new').selectedModelName, 'glm-5.3#login');
+
+    // The configured namesake is deleted, so the free entry is listed under its bare name.
+    store.setAvailableModels([...models, bareFree], 'main-model');
+    assert.equal(store.getRuntime('new').selectedModelName, 'glm-5.3');
+    assert.deepEqual(store.getModelSelectionPayload('new'), { model_name: 'glm-5.3' });
+    assert.equal(resolveChatModelSelection([...models, bareFree], 'glm-5.3#login', 'main-model'), bareFree);
+
+    // Without the free entry the choice falls back to the default, not to the namesake.
+    assert.equal(
+      resolveChatModelSelection([...models, paid], 'glm-5.3#login', 'main-model')?.model_id,
+      'mdl-main',
+    );
+    // The bare name belongs to the configured model while both are listed.
+    assert.equal(
+      resolveChatModelSelection([...models, paid, qualifiedFree], 'glm-5.3', 'main-model')?.model_id,
+      'mdl-paid',
+    );
+  } finally {
+    store.removeRuntime('new');
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
+});
+
 for (const cachedKind of ['legacy', 'model_group']) {
   for (const updateKind of ['legacy', 'model', 'selection', 'clear']) {
     test(`real session ${updateKind} updates preserve the draft ${cachedKind} cache`, () => {
