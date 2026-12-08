@@ -61,12 +61,9 @@ class PathGuardExemptions:
         rule = result.matched_rule
         # evaluate keeps every non-ALLOW visit; collect_ask_accesses deduplicates.
         # Require complete, unambiguous coverage before discarding any ASK.
-        if (
-            not isinstance(rule, str)
-            or rule.split("|") != [_DEFAULTS_RULE] * len(asks)
-            or paths != result.external_paths
-            or len(set(paths)) != len(paths)
-        ):
+        if not isinstance(rule, str) or rule.split("|") != [_DEFAULTS_RULE] * len(asks):
+            return False
+        if paths != result.external_paths or len(set(paths)) != len(paths):
             return False
         roots = self._roots()
         return all(
