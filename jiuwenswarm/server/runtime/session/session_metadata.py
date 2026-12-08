@@ -465,8 +465,8 @@ def _bump_rebind_gen(session_id: str) -> None:
 
 # 会话标题自动生成的截取长度
 _TITLE_MAX_LEN = 50
-# 心跳任务会话目录前缀，不参与 session.list 等列表展示
-_EPHEMERAL_PROBE_SESSION_PREFIXES = ("health_check_", "heartbeat_")
+# Skip internal directories (including .prewarm) and transient probe sessions.
+_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_")
 _DELIVERY_KIND_SERVER_PUSH = "server_push"
 # user_id 白名单: 仅允许字母数字及 _-, 拒绝路径遍历字符
 _SAFE_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -2388,7 +2388,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
                     if not session_dir.is_dir():
                         continue
                     sid = session_dir.name
-                    if sid.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+                    if sid.startswith(_NON_LISTABLE_SESSION_PREFIXES):
                         continue
                     state = lc.state("session", sid)
                     if lc.logically_deleted(state) or lc.logically_archived(state):
@@ -2801,7 +2801,7 @@ def get_all_sessions_metadata(
             continue
 
         session_id = session_dir.name
-        if session_id.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+        if session_id.startswith(_NON_LISTABLE_SESSION_PREFIXES):
             continue
         state = lc.state("session", session_id)
         # Lifecycle state is authoritative for visibility: archive and delete
@@ -2952,7 +2952,7 @@ def _collect_all_sessions_metadata(
         if not session_dir.is_dir():
             continue
         sid = session_dir.name
-        if sid.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+        if sid.startswith(_NON_LISTABLE_SESSION_PREFIXES):
             continue
         state = lc.state("session", sid)
         if lc.session_paths(sid, sessions_root=sessions_dir)[1].exists():
