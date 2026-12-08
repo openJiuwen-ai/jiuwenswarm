@@ -1,4 +1,4 @@
-"""Pin release dependencies to exact PyPI versions or official Git commits."""
+"""Pin release dependencies to official Git commits, exact PyPI versions, or content-pinned Core wheels."""
 
 from __future__ import annotations
 
@@ -26,6 +26,25 @@ _OFFICIAL_REPOSITORIES = {
 }
 _PYPI_PACKAGES = {"openjiuwen", "openjiuwen-agent-gateway"}
 _PYPI_REGISTRY = "https://pypi.org/simple"
+
+_OBS_CORE_ROOT = "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/"
+_OBS_CORE_WHEEL = re.compile(
+    re.escape(_OBS_CORE_ROOT) + r"(?P<version>[0-9][A-Za-z0-9.+!_]*)/dist/openjiuwen-(?P=version)-py3-none-any\.whl"
+    r"#sha256=(?P<digest>[0-9a-f]{64})"
+)
+
+
+def _check_obs_lock(package: dict, wheel: re.Match[str]) -> None:
+    url = wheel.string.partition("#")[0]
+    artifacts = package.get("wheels", [])
+    if (
+        package["source"] != {"url": url}
+        or Version(package["version"]) != Version(wheel["version"])
+        or len(artifacts) != 1
+        or artifacts[0].get("url") != url
+        or artifacts[0].get("hash") != "sha256:" + wheel["digest"]
+    ):
+        raise ValueError("Release blocked: uv.lock must match the OBS Core wheel URL, version and SHA-256.")
 
 
 def _official_pin(name: str, repository: str, revision: str, location: str) -> tuple[str, str]:
@@ -60,6 +79,8 @@ def validate_release_dependencies(project_root: Path) -> None:
     groups["tool.uv.override-dependencies"] = uv.get("override-dependencies", [])
 
     pins: dict[str, set[tuple[str, str | Version]]] = {}
+    obs_core = None
+    obs_locked = False
     for location, requirements in groups.items():
         for raw in requirements:
             requirement = Requirement(raw)
@@ -74,6 +95,16 @@ def validate_release_dependencies(project_root: Path) -> None:
                     raise ValueError(f"Release blocked: {name} has no supported PyPI distribution.")
                 pins.setdefault(name, set()).add(_pypi_pin(requirement, location))
                 continue
+            if name == "openjiuwen" and requirement.url.startswith(_OBS_CORE_ROOT):
+                wheel = _OBS_CORE_WHEEL.fullmatch(requirement.url)
+                if wheel is None:
+                    raise ValueError("Release blocked: expected a versioned OBS Core wheel with a SHA-256 pin.")
+                if location == "project.dependencies" and requirement.marker is None:
+                    obs_core = wheel
+                elif obs_core is None or wheel.string != obs_core.string:
+                    raise ValueError("Release blocked: declare the pinned OBS Core wheel in project.dependencies.")
+                pins.setdefault(name, set()).add((wheel.string, wheel["digest"]))
+                continue
             direct_reference = urlsplit((requirement.url or "").removeprefix("git+"))
             repository, _, revision = direct_reference._replace(query="", fragment="").geturl().rpartition("@")
             pins.setdefault(name, set()).add(_official_pin(name, repository, revision, location))
@@ -84,6 +115,8 @@ def validate_release_dependencies(project_root: Path) -> None:
             continue
         if not isinstance(sdk_source, dict):
             raise ValueError(f"Release blocked: {name} must have one pinned official uv source.")
+        if name == "openjiuwen" and obs_core and sdk_source == {"url": obs_core.string}:
+            continue
         pins.setdefault(name, set()).add(
             _official_pin(name, sdk_source.get("git", ""), sdk_source.get("rev", ""), "tool.uv.sources")
         )
@@ -99,6 +132,10 @@ def validate_release_dependencies(project_root: Path) -> None:
             if name not in _OFFICIAL_REPOSITORIES:
                 continue
             source_config = package.get("source", {})
+            if name == "openjiuwen" and obs_core:
+                _check_obs_lock(package, obs_core)
+                obs_locked = True
+                continue
             if "registry" in source_config:
                 if name not in _PYPI_PACKAGES or source_config["registry"].rstrip("/") != _PYPI_REGISTRY:
                     raise ValueError(f"Release blocked: {name} must use a supported distribution from official PyPI.")
@@ -113,6 +150,8 @@ def validate_release_dependencies(project_root: Path) -> None:
                 raise ValueError(f"Release blocked: {name} lock commit does not match its pinned revision.")
             pins.setdefault(name, set()).add(pin)
 
+    if obs_core and not obs_locked:
+        raise ValueError("Release blocked: the pinned OBS Core wheel must be present in uv.lock.")
     if pypi_pins - pypi_locked:
         raise ValueError("Release blocked: exact PyPI pins must also be present in uv.lock.")
     if "openjiuwen" not in pins or any(len(revisions) != 1 for revisions in pins.values()):
