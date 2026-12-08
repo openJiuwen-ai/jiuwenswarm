@@ -131,6 +131,7 @@ generated: true
 | [jiuwenswarm/server/runtime/session](#module-jiuwenswarm-server-runtime-session) |
 | [jiuwenswarm/server/runtime/skill](#module-jiuwenswarm-server-runtime-skill) |
 | [jiuwenswarm/server/supervisor](#module-jiuwenswarm-server-supervisor) |
+| [jiuwenswarm/server/utils](#module-jiuwenswarm-server-utils) |
 | [jiuwenswarm/server/worker](#module-jiuwenswarm-server-worker) |
 | [openjiuwen/agent_teams](#module-openjiuwen-agent_teams) |
 | [packages/jiuwenswarm-office-addin](#module-packages-jiuwenswarm-office-addin) |
@@ -1643,6 +1644,14 @@ generated: true
 | [S_01_control-thread-isolation](specs/jiuwenswarm/server/ipc/S_01_control-thread-isolation.md) | S | IPC 控制流线程隔离与业务接收容量 | 刘瑜 | — |
 | [S_01_process-identity](specs/jiuwenswarm/common/S_01_process-identity.md) | S | 受限系统进程身份与 PID 重用校验 | 刘瑜 | — |
 | [S_02_stream-completion-retention](specs/jiuwenswarm/server/ipc/S_02_stream-completion-retention.md) | S | 驻留 Worker 流完成确认与恢复记录回收 | 刘瑜 | — |
+
+<a id="module-jiuwenswarm-server-utils"></a>
+
+## jiuwenswarm/server/utils
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261204_1840_diff-git-output-utf8-decoding](bugfix/jiuwenswarm/server/utils/B_20261204_1840_diff-git-output-utf8-decoding.md) | B | DiffService 的 git 输出严格 UTF-8 解码导致变更信息丢失 | openjiuwen_ai | 无独立 D：局部修复对齐同文件与 project_git.py 既有的 errors="replace" 约定，无独立设计。 |
 
 <a id="module-jiuwenswarm-server-worker"></a>
 
