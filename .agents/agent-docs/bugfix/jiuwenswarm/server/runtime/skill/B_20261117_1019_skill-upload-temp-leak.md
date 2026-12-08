@@ -117,8 +117,9 @@ design_note: 两阶段上传缺少文件生命周期归属，属实现缺陷的�
 ### 现象
 
 技能页「文档转技能」上传任意 `.md` 后，无论成功失败，系统临时目录都会残留本次上传的知识
-文档。Web 前端两步上传链路的残留目录为 `jiuwenswarm_skill_upload_*`（批次 1 的 TTL 可
-回收但惰性触发，最后一次上传在不再上传时永久滞留）；HTTP 直传端点
+文档。Web 前端两步上传链路的残留目录为 `jiuwenswarm_skill_upload_*`（批次 1 已按 24h TTL
+回收：启动后台线程与每次上传前各扫描一次，进程存活期间不再上传时最长滞留到下一次扫描）；
+HTTP 直传端点
 `POST /file-api/skills/create-from-knowledge` 的残留目录为 `jiuwenswarm_knowledge_upload_*`，
 该前缀不在任何清理范围内，属永久泄漏。
 
@@ -131,8 +132,8 @@ design_note: 两阶段上传缺少文件生命周期归属，属实现缺陷的�
 2. Agent 侧 `_cleanup_knowledge_upload_file` 只认父路径含 `jiuwenswarm_knowledge_upload_`；
    而 Web 前端复用 upload-temp 两步上传，父目录是 `jiuwenswarm_skill_upload_*`，前缀永不
    匹配，清理逻辑对该链路完全落空（死代码）。
-3. `cleanup_stale_skill_uploads` 只扫 `jiuwenswarm_skill_upload_*` 前缀，且仅在下一次
-   upload-temp 时惰性触发，覆盖面与时效都不足。
+3. `cleanup_stale_skill_uploads` 由启动后台线程与每次 upload-temp 前各扫描一次（批次 1
+   已接入），但只扫 `jiuwenswarm_skill_upload_*` 前缀，knowledge 前缀完全不在覆盖范围。
 4. HTTP 直传端点为 multipart 直接建 `jiuwenswarm_knowledge_upload_*` 目录，依赖 Agent 侧
    清理；其 `finally` 在 Agent 路径下无条件保留目录——RPC 未送达 Agent（超时/断连）时无人
    认领，且该前缀不在 TTL 范围，永久泄漏。
@@ -163,5 +164,6 @@ design_note: 两阶段上传缺少文件生命周期归属，属实现缺陷的�
   本地路径用例失败；TTL 前缀表退回单前缀 → TTL 用例失败（`assert 0 == 1`）；
   `discard_knowledge_input_upload` 去掉 skill 前缀兜底 → 双前缀用例失败。
 - 基线（Windows / Python 3.12.16）：24 passed, 1 skipped（符号链接平台用例跳过）。
-- 遗留：Agent 路径 RPC 已送达时由 Agent 侧清理，未送达时最迟 24h TTL 回收（仍惰性触发，
-  但不再永久泄漏）；前端构建与真实上传功能验证待执行。
+- 遗留：Agent 路径 RPC 已送达时由 Agent 侧在静默任务终态清理；未送达时由 24h TTL 兜底——
+  扫描本身仍是惰性触发（启动后台线程与每次上传前各一次），进程存活期间不再上传时最长
+  滞留到下一次扫描或进程重启，不再永久泄漏；前端构建与真实上传功能验证待执行。
