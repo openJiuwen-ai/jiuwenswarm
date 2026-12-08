@@ -1,0 +1,165 @@
+import type { WebUIComponentEvent, WebUIWireNode, WebUIPreferenceBinding } from '../webui/contracts/wire.js';
+import type { WebUISlotScope } from '../webui/catalog/types';
+import type { WebUIAppearanceChange } from '../webui/appearance/appearance';
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type LocalizedText = Readonly<{ zh: string; en: string }>;
+export type Locale = keyof LocalizedText;
+export type HandlerLevel = 'user' | 'builtin' | 'core';
+export type ExtensionHandlerLevel = Exclude<HandlerLevel, 'core'>;
+type MaybePromise<T> = T | Promise<T>;
+
+export type WebUIEvent<Type extends string = string, Input = unknown> = Readonly<{ type: Type; input: Input }>;
+
+declare const eventForward: unique symbol;
+
+/** Internal instruction consumed by the event bus. */
+export interface EventForward {
+  readonly [eventForward]: true;
+}
+
+/** Delegate to this iterable with yield*. */
+export interface EventContinuation<Result> {
+  [Symbol.iterator](): Generator<EventForward, Result | null, Result | null>;
+  then(_unsupported: 'Use yield* with this continuation'): never;
+}
+
+export interface EventNext<E extends WebUIEvent = WebUIEvent, Result = unknown> {
+  (event: E): EventContinuation<Result>;
+  to(event: E, level: HandlerLevel): EventContinuation<Result>;
+}
+
+/**
+ * The host drives one async generator per invocation. Use yield* next(event)
+ * or yield* next.to(event, level) to advance and receive the downstream result.
+ * Aborting the invocation or activation stops the chain with that signal's reason.
+ * An uncaught browser DOMException named AbortError from an independent operation
+ * also stops the chain. For independent signals, use the standard abort() reason.
+ */
+export type EventHandler<E extends WebUIEvent = WebUIEvent, Result = unknown> = (
+  event: E, ops: WebUIOps | null, next: EventNext<E, Result>,
+) => MaybePromise<Result | null> | AsyncGenerator<EventForward, Result | null, Result | null>;
+
+export interface WebUIEvents {
+  'extension.message': {
+    input: { sourcePackageId: string; name: string; payload: JsonValue };
+    output: JsonValue;
+    match: { sourcePackageId: string; name: string };
+  };
+}
+
+
+export type WebUIRenderRequest =
+  | EntryFrame
+  | {
+      readonly mode: 'clear';
+      readonly target?: WebUIRenderTarget;
+      /** A clear takes an address and nothing else; the host refuses a frame or a visibility condition. */
+      readonly root?: never;
+      readonly visibleWhen?: never;
+    };
+
+/** Names one declared view of the calling package and one of its instance keys. */
+export interface WebUIRenderTarget {
+  readonly viewId: string;
+  readonly instanceKey: string;
+}
+
+export interface EntryFrame {
+  readonly root: WebUIWireNode;
+  readonly mode?: 'replace';
+  /**
+   * Name the instance the frame goes to, by view and key. Omitted, the frame goes to the instance the call
+   * was made for. The address is all that `target` decides: every instance leaves with the slot it was
+   * shown in, and the package submits it again when the view is notified that the slot is ready.
+   */
+  readonly target?: WebUIRenderTarget;
+  /** Show the instance only while the client preference is on; the same binding as `visible_when`. */
+  readonly visibleWhen?: WebUIPreferenceBinding;
+}
+
+export interface WebUIActionInput {
+  readonly actionId: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly data: Readonly<Record<string, unknown>>;
+}
+
+
+
+
+
+
+export interface WebUIOps {
+  readonly page: {
+    readonly locale: Locale;
+    readonly workMode?: ExtensionContext['workMode'];
+    readonly sessionId?: string;
+    readonly scope?: WebUISlotScope;
+    readonly instanceKey?: string;
+    /** The declared view an instance rendered in this page belongs to; together with instanceKey it names it. */
+    readonly viewId?: string;
+    readonly signal: AbortSignal;
+  };
+  readonly ui: {
+    render(request: WebUIRenderRequest): Promise<void>;
+  };
+  readonly appearance: { apply(appearance?: WebUIAppearanceChange | null): Promise<void> };
+  /** Storage belonging to this package in the current browser. A missing key returns undefined. */
+  readonly localStorage: {
+    get(key: string): Promise<JsonValue | undefined>;
+    set(key: string, value: JsonValue): Promise<void>;
+    delete(key: string): Promise<void>;
+  };
+  readonly assets: { url(packagePath: string): string };
+  readonly composer: { setDraft(text: string): Promise<void> };
+  readonly messages: {
+    send(name: string, payload: JsonValue): Promise<JsonValue>;
+    /** Dispatch within the current Handler task using yield*. */
+    sendInChain(name: string, payload: JsonValue): EventContinuation<JsonValue>;
+  };
+}
+
+export interface ExtensionContext {
+  readonly locale: Locale;
+  readonly signal: AbortSignal;
+  readonly workMode?: 'work' | 'code' | 'design';
+  /** Raw local WorkSwarm session ID. Use conversation.ref to identify any service session. */
+  readonly sessionId?: string;
+  readonly ops: WebUIOps;
+  readonly composer: WebUIOps['composer'];
+  send(name: string, payload: JsonValue): Promise<JsonValue>;
+  assetUrl(packagePath: string): string;
+}
+
+
+/**
+ * A declared view takes no options. It receives `ui.ready` when its slot is ready, and draws its frame
+ * then. An instance added under another key of the view leaves with the slot like every instance, so the
+ * package keeps the instances it adds and submits them again from that notification.
+ */
+export type ExtensionView = Readonly<Record<string, never>>;
+
+
+
+export interface WebUIRegistrar {
+  registerEventHandler(
+    type: 'ui.closed', handler: (event: WebUIEvent<'ui.closed', { readonly viewId: string; readonly reason: string;
+      readonly revision?: number; readonly presentation_id?: number }>,
+      ops: WebUIOps) => MaybePromise<void>, matchPattern: { readonly viewId: string },
+  ): number;
+  registerEventHandler(
+    type: 'ui.ready', handler: (event: WebUIEvent<'ui.ready', { readonly viewId: string }>, ops: WebUIOps) => MaybePromise<void>,
+    matchPattern: { readonly viewId: string },
+  ): number;
+  registerEventHandler<K extends WebUIComponentEvent>(
+    type: K, handler: (event: WebUIEvent<K, WebUIActionInput>, ops: WebUIOps) => MaybePromise<void>,
+    matchPattern: { readonly actionId: string },
+  ): number;
+  registerEventHandler<K extends keyof WebUIEvents>(
+    type: K,
+    handler: EventHandler<WebUIEvent<K, WebUIEvents[K]['input']>, WebUIEvents[K]['output']>,
+    matchPattern: WebUIEvents[K]['match'],
+    level?: ExtensionHandlerLevel,
+  ): number;
+  view(id: string, view: ExtensionView): void;
+}

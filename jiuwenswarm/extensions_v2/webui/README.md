@@ -197,3 +197,251 @@ async with directory:
 ```
 
 操作结束后传播取消；同时发生的 I/O 异常保留为取消异常的 `__cause__`。文件路由允许沙箱内的 ES module 和相对 JSON 请求，保持原有沙箱和资源校验。
+
+## 编写页内 WebUI 插件
+
+本例在侧栏提供一个切换密度偏好的按钮，在真实会话的输入区上方显示一段文字，并在工作台设置页编辑同一个偏好。示例只显示和保存选项，界面布局由宿主管理。
+
+### 1. 创建两个文件
+
+```text
+webui-quickstart/
+  manifest.json
+  assets/
+    index.mjs
+```
+
+将以下内容保存为 `manifest.json`。包标识和版本共同标识安装包。修改已安装示例时请提高版本号，例如 `1.0.1`。
+
+```json
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "example.webui.quickstart",
+    "version": "1.0.0",
+    "domain": "webui"
+  },
+  "display": {
+    "name": {
+      "zh": "插件入门",
+      "en": "Plugin quickstart"
+    },
+    "description": {
+      "zh": "体验页内槽位和本地存储",
+      "en": "Try page slots and local storage"
+    }
+  },
+  "frontend": {
+    "entry": "assets/index.mjs"
+  },
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution",
+        "id": "sidebar",
+        "slot": "application.sidebar.footer",
+        "scope": "application",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "conversation",
+        "slot": "conversation.input.above",
+        "scope": "session",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "preferences",
+        "slot": "application.settings",
+        "kind": "menu",
+        "title": {
+          "zh": "插件入门",
+          "en": "Plugin quickstart"
+        },
+        "icon": "image",
+        "location": {}
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "display",
+        "slot": "application.settings",
+        "kind": "section",
+        "title": {
+          "zh": "显示",
+          "en": "Display"
+        },
+        "location": {
+          "menu": "example.webui.quickstart::preferences"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "density",
+        "slot": "application.settings",
+        "scope": "application",
+        "renderer": {
+          "kind": "webui-tree"
+        },
+        "kind": "item",
+        "instanceKey": "display-density",
+        "title": {
+          "zh": "密度偏好",
+          "en": "Density preference"
+        },
+        "location": {
+          "menu": "example.webui.quickstart::preferences",
+          "section": "example.webui.quickstart::display"
+        }
+      }
+    ]
+  }
+}
+```
+
+[槽位目录](../../resources/webui/slots.json)以 `id` 标识槽位，`scopes` 给出该槽位允许的作用范围。侧栏底部的 `application.sidebar.footer` 使用 `application`，输入区上方的 `conversation.input.above` 使用 `session`，进入已有会话才会挂载。目录里的 `rootComponents` 描述可用的根组件，`strictRoot` 表示必须使用列出的类型，`declarationOnly` 表示该槽位接收声明。组件与事件详见 [S_17](../docs/specs/S_17_webui-component-props.md)。
+
+`application.settings` 的菜单和分组通过 `location` 组织，`kind: "item"` 才会挂载 WebUI 控件。设置项的 `id` 是 `density`，所以 `ui.ready` 的匹配条件写 `{ viewId: "density" }`。它的 `instanceKey` 是 `display-density`，可以在 Handler 里通过 `ops.page.instanceKey` 读取。见 [S_18 设置位置](../docs/specs/S_18_settings-location.md)。
+
+将以下内容保存为 `assets/index.mjs`。宿主导入 ES 模块后同步调用 `register(registrar)`。视图挂载后收到 `ui.ready`，按钮通过 `actionId` 把 `ui.click` 交给同一个包的 Handler。回调中的 `ops.ui.render` 更新当前挂载位置。各个视图用同一个 `ops.localStorage` 键共享值，视图挂载时从该键读取已有值。
+
+```js
+const key = 'display.density';
+
+function densityLabel(compact, fromSettings) {
+  const zh = compact ? '紧凑' : '舒适';
+  const en = compact ? 'Compact' : 'Comfortable';
+  return fromSettings
+    ? { zh: '设置密度：' + zh, en: 'Settings density: ' + en }
+    : { zh: '侧栏密度：' + zh, en: 'Sidebar density: ' + en };
+}
+
+function toggleButton(props) {
+  return { component: 'Button', props, events: { 'ui.click': { id: 'toggle-density' } } };
+}
+
+async function renderPreference(ops) {
+  const compact = (await ops.localStorage.get(key)) === 'compact';
+  const fromSettings = ops.page.instanceKey === 'display-density';
+  const label = densityLabel(compact, fromSettings);
+  if (fromSettings) {
+    await ops.ui.render({
+      root: {
+        component: 'Box',
+        children: [
+          { component: 'Text', props: { value: label } },
+          toggleButton({ value: { zh: '在设置切换', en: 'Toggle in settings' } }),
+        ],
+      },
+    });
+    return;
+  }
+
+  await ops.ui.render({
+    root: toggleButton({
+      value: compact ? { zh: '紧凑', en: 'Fit' } : { zh: '舒适', en: 'Wide' },
+      'aria-label': label,
+      type: 'text',
+      size: 'small',
+    }),
+  });
+}
+
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', (_, ops) => renderPreference(ops), { viewId: 'sidebar' });
+  registrar.registerEventHandler('ui.ready', (_, ops) => renderPreference(ops), { viewId: 'density' });
+  registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({
+    root: { component: 'Text', props: { value: { zh: '插件入门 · 当前会话', en: 'Plugin quickstart · Current conversation' } } },
+  }), { viewId: 'conversation' });
+  registrar.registerEventHandler('ui.click', async (_, ops) => {
+    const mode = await ops.localStorage.get(key);
+    await ops.localStorage.set(key, mode === 'compact' ? 'comfortable' : 'compact');
+    await renderPreference(ops);
+  }, { actionId: 'toggle-density' });
+}
+```
+
+### 2. 打包并导入
+
+从示例目录的上一级执行下方命令。生成的 ZIP 在根目录包含 `manifest.json` 和 `assets/`。直接压缩这两项即可，无需额外的 JS 构建步骤。
+
+```sh
+cd webui-quickstart
+zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
+```
+
+在工作台打开「扩展 → 我的扩展」，通过「上传文件创建」导入 ZIP。如果开关处于关闭状态，启用该包。
+
+### 3. 验证示例
+
+1. 停留在当前栏目。侧栏显示「舒适」按钮。点击后，按钮变为「紧凑」。
+2. 打开一个已创建的会话，输入区上方出现「插件入门 · 当前会话」。回到新建对话的空白页，该会话视图随会话卸载。
+3. 打开「设置 → 插件入门 → 显示」。「密度偏好」显示「设置密度：紧凑」。点击「在设置切换」，它变为「设置密度：舒适」。
+4. 刷新页面，侧栏按钮显示「舒适」。再打开该设置项，应看到「设置密度：舒适」。
+
+### 常见安装错误
+
+详情可能附有宿主校验的英文原因。下表列出本例最常碰到的原因。
+
+| 校验原因 | 检查什么 |
+| --- | --- |
+| `package_type must be 'extension'`、`schemaVersion must be 1` | 示例使用 `package_type: "extension"` 和数字 `schemaVersion: 1`。 |
+| `package.domain must be a nonempty string` | 将 `package.domain` 设置为 `webui`。 |
+| `WebUI packages may contain browser modules only` | 清单省略 `extensions`，浏览器入口通过 `frontend.entry` 声明。 |
+| `Unknown WebUI frontend field` | `frontend` 中只写 `entry`。 |
+| `WebUI asset is missing or has an unsupported format` | 入口确实存在于 `assets/`，后缀是 `.js` 或 `.mjs`，路径与大小写一致。 |
+| `Unsupported WebUI contributions` | 使用数字 `ui.apiVersion: 1`，`ui.items` 为数组。 |
+| `Invalid WebUI slot contribution`、`Invalid WebUI slot scope` | 核对 `type: "web.slot.contribution"`、槽位 ID 及 `scope`。 |
+| `Invalid WebUI slot renderer`、`settings items require the webui-tree renderer` | 给普通视图和设置项添加 `renderer: { "kind": "webui-tree" }`。菜单和分组省略 `renderer`。 |
+| `invalid settings location` | 核对设置菜单、分组和设置项的 `location`，插件声明的父节点使用 `包 ID::声明 ID`。 |
+| `zip must contain manifest.json at its root or below one or two unambiguous wrapper directories` | 按上述命令打包，验证包根包含 `manifest.json`。 |
+
+如果包已安装但控件未出现，先检查当前槽位是否已挂载。浏览器控制台里的 `Invalid WebUI ready registration` 表示 `viewId` 与清单中的视图或设置项 ID 对不上。
+
+仅声明外观的插件使用槽位目录中的 `application.appearance`。本例聚焦页面交互，其他已交付接口可在[页内宿主类型](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts)中查询。
+
+### 用 ops.ui.render 增删实例
+
+页内插件和后端插件走同一套实例管理，区别只在消息怎么送到前端：后端插件的渲染请求经 WebSocket 下发，页内插件的渲染请求在浏览器里直接交给前端。两边的内容经过同一套校验，登记到同一份实例表。
+
+位置出现时，这个位置上的全部视图都收到 `ui.ready`，插件提交首帧时才建立实例；收到就绪通知但还没有画内容的视图不占名额。需要由插件决定在某个位置放几份实例时，用带 `target` 的渲染请求：
+
+```js
+const a = { viewId: 'inputProbe', instanceKey: 'A' };
+await ops.ui.render({ target: a, root: cardA });          // 首次添加 A
+await ops.ui.render({ target: a, root: updatedCardA });   // 更新同一张 A，保留原位置，不重复占名额
+await ops.ui.render({ target: a, mode: 'clear' });        // 移除 A，释放名额并撤销它的按钮回调
+```
+
+实例随位置离开，这一点和后端实例相同：位置的宿主离开时（例如切换会话、关闭设置页），前端移除这个位置上的全部实例；位置再次出现时，前端再通知插件就绪，由插件重新提交它想显示的实例。所以页内插件要自己记住添加了哪些实例，并在收到 `ui.ready` 时重新提交。视图不再显示时（例如回复离开页面、切换会话），它在 `ui.ready` 里拿到的 `ops.page.signal` 会中止，插件可以用它移掉只属于这次显示的记录。
+
+- `viewId` 必须是本包声明的视图，宿主据此确定槽位和作用域；`instanceKey` 由插件选定。同一包的两个视图可以使用相同的 `instanceKey`，它们是彼此独立的实例。在右侧面板位置，这样的两个实例是两个独立的页签，从右侧的加号列表按各自的标题打开。
+- 调用者的范围决定可以添加到哪里：应用作用域的视图只能给应用槽位添加，会话作用域的视图可以给本会话的会话槽位和应用槽位添加。插件不能操作其他包或其他会话的实例。
+- 回复位置（`message.assistant.meta`、`conversation.turn.footer.actions`、`conversation.session.content.after`）的 `instanceKey` 必须是当前会话正在显示的助手回复的 `requestId`。设置位置（`application.settings`）的 `instanceKey` 必须是本包声明的设置项键。回复的编号不需要查询：回复位置的视图收到 `ui.ready` 时，`ops.page.instanceKey` 就是这个视图所在回复的编号。
+- 不带 `target` 的请求作用于收到这次调用的实例。`target` 只表示画到哪个实例，不决定实例保留多久。`ops.page.viewId` 和 `ops.page.instanceKey` 给出这个实例的声明视图和键。
+- `visibleWhen: { key, default }` 让实例跟随客户端偏好，与 `Switch` 的 `preference` 使用同一份偏好。偏好关闭时实例收起并让出显示名额，实例和最新帧保留；重新打开后直接显示最新帧。
+- `clear` 只接受 `mode` 和可选的 `target`。带 `root`、`visibleWhen`、额外字段的 `target`，或使用字符串 `target` 的请求都会被拒绝，已有画面保持不变。
+- 新实例要占用槽位的显示名额；每个应用范围或会话最多同时保留 32 份页内插件自行添加的实例，视图在宿主给它的位置上画出的画面不计入（回复位置上按回复标识的画面属于这一类），被偏好隐藏的也计入。名额已满时 `await ops.ui.render(...)` 以错误结束，`error.code` 为 `SLOT_FULL` 或 `INSTANCE_LIMIT`；更新或清除已有实例不受名额限制。只有报错提示的记录不占名额，会给正常画面让位。
+- 视图自己的画面（不传 `target`，或 `target` 就是宿主给这个视图的位置）不受名额限制：位置被后端画面占着时，它排在后面等待，位置空出来就显示。后端画面优先显示。
+- 位置空出名额不会带来新的 `ui.ready`，下一次通知在位置再次出现时发出。
+- 目标位置没有显示时（例如设置页还没打开，或者设置页显示的是另一项），`render` 被拒绝，`error.code` 为 `TARGET_UNMOUNTED`。插件记住这个实例，等位置出现、收到 `ui.ready` 后再提交。后端插件下发的画面不受这条限制，这是保留下来的差异。
+- `ApplicationSurface` 显示的页面必须是本包发布的：可以是服务端为本包发布的资源，也可以是随本包发布到前端的页面。两类插件用同一条规则，都不能显示其他包的页面。
+- 实例在自己的回调里清除自己后，宿主不再执行这次调用后续的渲染。需要同时清理其他实例时，先清理它们，最后清除自己。
+
+插件自己的记录只保存在当前页面内存中，刷新页面后需要重新添加。删除会话或停用所属包时，宿主释放对应的实例。
+
+### 页内插件的生效时机
+
+在当前工作台的“我的扩展”中安装、启停、重载或卸载插件后，当前窗口会重新检查已发布的清单，并在当前页面应用变化。发布版本相同时，已挂载的视图继续使用。补装依赖后，等待中的 WebUI 插件可能在后台才完成发布。发布成功时，已经上报就绪的 WebSocket 窗口会自动重读清单，无需离开当前页面。其余窗口在下次进入工作台栏目或重新打开时检查。
+
+### 页内插件的本地存储
+
+页内 Handler 通过 `ops.localStorage.get(key)`、`set(key, value)` 和 `delete(key)` 异步访问当前浏览器内本包的数据。入口、设置页和其他槽位共享本包的键；无需 Gateway 连接。未写入的键返回 `undefined`，已保存的 JSON `null` 原样返回。写入采用最后一次成功保存的值，失败时 Promise 拒绝。键须为非空白字符串，最多 128 个 UTF-8 字节；JSON 值最多 64 KiB，嵌套深度最多 8 层。数据归属由宿主从活动包确定。Gateway 插件继续使用其独立的包与网关实例范围，通过 `ops.client.local_storage.set/delete` 投递命令。
+
+页内插件可通过清单声明 `application.settings` 菜单、分组和设置项。宿主合并目录并挂载所属插件；处理控件事件及保存值由插件决定，参见 [S_18 设置位置](../docs/specs/S_18_settings-location.md)。

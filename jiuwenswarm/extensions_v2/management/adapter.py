@@ -16,7 +16,9 @@ from openjiuwen.core.extension import ActivationReport, ExtensionFailure
 from openjiuwen.core.extension.bundle import bundle_version_dir, is_bundle_document
 from openjiuwen.core.extension.data.json_values import valid_package_id
 from openjiuwen.core.extension.errors import OperationError
+from openjiuwen.core.extension.install_report import PackageInstallState
 from openjiuwen.core.extension.management import QueryResult
+from openjiuwen.core.extension.manifest import load_manifest
 from openjiuwen.core.extension.package_manager import PackageManager
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
@@ -49,6 +51,7 @@ from jiuwenswarm.extensions_v2.management.registry import CODE_MANAGER_NOT_INITI
 from jiuwenswarm.extensions_v2.manifest_io import (
     DOMAIN_AGENT_SERVER,
     DOMAIN_GATEWAY,
+    DOMAIN_WEBUI,
     package_domain,
     read_manifest_document,
 )
@@ -332,10 +335,18 @@ async def _dispatch(
                 )
             )
         reports = [report for outcome in outcomes for report in outcome.reports]
-        payload: dict[str, Any] = {
-            "reports": reports,
-            "installed_packages": _installed_packages(manager, reports),
-        }
+        installed = _installed_packages(manager, reports)
+        for outcome in outcomes:
+            if outcome.kind != "package" or not any(report.status == "SUCCESS" for report in outcome.reports):
+                continue
+            record = store.get(outcome.container_id, outcome.version)
+            if record is not None and record.domain == DOMAIN_WEBUI:
+                installed.append({
+                    "package_id": record.package_id,
+                    "version": record.version,
+                    "install_path": record.install_path,
+                })
+        payload: dict[str, Any] = {"reports": reports, "installed_packages": installed}
         if len(outcomes) == 1:
             payload["bundle"] = outcomes[0].projection()
         elif outcomes:
@@ -363,6 +374,10 @@ async def _dispatch(
                         return {"reports": reports, "bundle": result["bundle"]}
                 return {"reports": reports, "bundle": None}
         record = store.get(parsed.package_id, parsed.version)
+        if record is not None and record.domain == DOMAIN_WEBUI:
+            return await containers.apply_webui_action(
+                manager, store, parsed.package_id, "uninstall", parsed.version,
+            )
         if record is not None and record.domain == DOMAIN_GATEWAY:
             # The Gateway owns its runtime; mark the copy for the Gateway to
             # unload and delete through its own in-flight-safe uninstall path.
@@ -401,6 +416,10 @@ async def _dispatch(
         if parsed.version:
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
+        if record is not None and record.domain == DOMAIN_WEBUI:
+            return await containers.apply_webui_action(
+                manager, store, parsed.package_id, "reload", "",
+            )
         if record is not None and record.domain == DOMAIN_GATEWAY:
             _ensure_gateway_host_requirement(record)
             store.mark(parsed.package_id, status="pending")
@@ -424,6 +443,10 @@ async def _dispatch(
         if parsed.version:
             raise ValueError("version is only supported for bundle packages")
         record = store.get(parsed.package_id)
+        if record is not None and record.domain == DOMAIN_WEBUI:
+            return await containers.apply_webui_action(
+                manager, store, parsed.package_id, "enable" if parsed.enable else "disable", "",
+            )
         if record is not None and record.domain == DOMAIN_GATEWAY:
             if parsed.enable is True:
                 _ensure_gateway_host_requirement(record)
@@ -494,7 +517,61 @@ async def _dispatch(
                     manager, store, parsed.package_id, active_version or record.version,
                 )
         return {"reports": [report]}
-    return {"state": _agentserver_query_result(await manager.query(parsed.package_id or None))}
+    store = ExtensionInstallState.for_install_dir(resolve_install_dir())
+    requested = store.get(parsed.package_id) if parsed.package_id else None
+    core = (
+        QueryResult() if requested is not None and requested.domain == DOMAIN_WEBUI
+        else await manager.query(parsed.package_id or None)
+    )
+    state = await asyncio.to_thread(_encode_query_state, _agentserver_query_result(core), store, parsed.package_id)
+    return {"state": state}
+
+
+def _encode_query_state(state: QueryResult, store: ExtensionInstallState, package_id: str) -> dict[str, Any]:
+    """Encode the AgentServer report merged with the installed WebUI packages.
+
+    Core keeps ``requires`` as a mapping. A WebUI copy whose manifest cannot be
+    read is reported as ``requires: null`` in the response, while ``{}`` means
+    the selected copy declares no dependency.
+    """
+    records = [
+        record for record in store.packages()
+        if record.domain == DOMAIN_WEBUI
+        and (not package_id or package_id == record.package_id)
+    ]
+    selected_ids = dict.fromkeys(record.package_id for record in records)
+    packages = list(state.packages)
+    unreadable: set[str] = set()
+    for selected_id in selected_ids:
+        record = store.get(selected_id)
+        if record is None or record.domain != DOMAIN_WEBUI:
+            continue
+        reason = {"message": record.error} if record.error else None
+        try:
+            manifest = load_manifest(Path(record.install_path), require_domain=True)
+            requires = {dep.package_id: dep.version for dep in manifest.requires_packages}
+        except ExtensionFailure as exc:
+            # Keep other packages queryable when this installed copy is missing or corrupt.
+            requires = {}
+            unreadable.add(selected_id)
+            reason = {"message": f"{record.error}. {exc.message}" if record.error else exc.message}
+        packages.append(PackageInstallState(
+            package_id=record.package_id, domain=DOMAIN_WEBUI, process_id=None,
+            active_version=record.version if record.active else None, requires=requires,
+            status="success" if record.active else record.status, reason=reason,
+            pending={"version": record.version} if record.status == "pending" else None,
+        ))
+    # Derived fields must see the merged set, so encode once before replacing any value.
+    encoded = _encode(replace(
+        state,
+        installed=tuple(dict.fromkeys((*state.installed, *(Path(record.install_path) for record in records)))),
+        packages=tuple(packages),
+    ))
+    for item in encoded["packages"]:
+        # An AgentServer row may share the package id and still report its own manifest.
+        if item["domain"] == DOMAIN_WEBUI and item["package_id"] in unreadable:
+            item["requires"] = None
+    return encoded
 
 
 async def _install_package_containers(
@@ -660,12 +737,16 @@ async def _notify_installed_packages(
     reports: Sequence[ActivationReport],
     store: ExtensionInstallState | None = None,
 ) -> bool:
-    """Refresh mounted WebUI slots after a package change.
+    """Refresh mounted WebUI slots for local activations and restored instances.
 
+    The Gateway notifies after loading its own packages.
     A failed version switch restores the previously active version, so that
     package must replay ``ui.ready`` even though its Report says FAILED.
     """
-    package_ids = {report.package_id for report in reports if report.status == "SUCCESS"}
+    package_ids = {
+        report.package_id for report in reports
+        if report.status == "SUCCESS" and report.current_generation is not None
+    }
     for report in reports:
         if report.status == "SUCCESS" or store is None:
             continue
@@ -884,12 +965,19 @@ async def _failed_request(
     if request.req_method in (ReqMethod.EXTENSIONS_V2_QUERY, ReqMethod.EXTENSIONS_V2_QUERY.value):
         return _error_response(request, error, code=code)
     extra: dict[str, Any] = {"outcome": "unknown"}
-    state, query_error = await query_after_error(manager, package_id or None)
+    store = ExtensionInstallState.for_install_dir(resolve_install_dir())
+    requested = store.get(package_id) if package_id else None
+    if requested is not None and requested.domain == DOMAIN_WEBUI:
+        state, query_error = QueryResult(), None
+    else:
+        state, query_error = await query_after_error(manager, package_id or None)
     if query_error is not None:
         extra["query_error"] = query_error
     else:
         try:
-            extra["state"] = _encode(_agentserver_query_result(state))
+            extra["state"] = await asyncio.to_thread(
+                _encode_query_state, _agentserver_query_result(state), store, package_id,
+            )
         except Exception:  # noqa: BLE001 - keep the original operation error if state encoding fails
             logger.exception("[ExtensionsV2] could not encode current package state")
             extra["query_error"] = "Current package state could not be confirmed"

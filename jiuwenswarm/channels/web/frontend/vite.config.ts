@@ -1960,6 +1960,7 @@ function portFromEnv(name: string, fallback: number): number {
 const frontendPort = portFromEnv('FRONTEND_PORT', 5173)
 const webPort = portFromEnv('WEB_PORT', 19000)
 const webTarget = `http://127.0.0.1:${webPort}`
+const webAccessTarget = `http://127.0.0.1:${portFromEnv('WORKSWARM_WEB_ACCESS_PORT', 5174)}`
 // In Vite development, reuse the Python OAuth receiver instead of maintaining
 // a second in-memory handoff implementation.
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
@@ -1999,6 +2000,7 @@ export default defineConfig({
       allow: [
         searchForWorkspaceRoot(__dirname),
         __dirname,
+        path.resolve(__dirname, '../../../resources/webui'),
         // Full-duplex audio worklets live outside the web frontend root.
         path.resolve(__dirname, '../../../extensions/video_duplex/frontend'),
       ],
@@ -2027,6 +2029,7 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/skillhub-api/, '/api/v1'),
       },
+      '/webui/': { target: webAccessTarget },
       '/ws': {
         target: webTarget, 
         ws: true,

@@ -22,6 +22,9 @@ import './styles/themes/default/light.css'
 import './index.css'
 import './features/a2ui/a2ui.css'
 import { PresentationWindow } from './features/webui/presentation/PresentationWindow.tsx';
+import { WebUIExtensionRoot } from './features/webuiExtensionsV2/WebUIExtensionRoot';
+import { readWebUIStartup, type WebUIStartup } from './features/webuiExtensionsV2/readInstalledExtensions';
+import { webClient } from './services/webClient';
 
 // Durable desktop drop bridge — must exist before ChatPanel mounts / effect cleanup.
 installDesktopLocalFilesBridge();
@@ -57,6 +60,10 @@ function resolveOpenSourceSettingsRequest(request: SettingsRequest): SettingsReq
   return request
 }
 
+function subscribePublicationChanged(listener: () => void): () => void {
+  return webClient.on('webui.publication.changed', listener);
+}
+
 const runnerQuery = new URLSearchParams(window.location.search)
 const presentationWindow = runnerQuery.get('application-presentation') === '1' && !!window.jiuwenPresentation;
 if (presentationWindow) {
@@ -71,7 +78,12 @@ const runnerJobId = window.location.pathname === '/share-export-runner'
   ? runnerQuery.get('job_id')?.trim() || null
   : null
 const enterpriseLogin = isEnterprise() && isUserLoginRoute(userWebPaths().route)
-
+let extensionStartup: WebUIStartup | null = null;
+try {
+  extensionStartup = readWebUIStartup(document);
+} catch (error) {
+  console.error('WebUI startup descriptor could not be read', error);
+}
 // Login and export runners have no startup gate to take over the first-paint layer.
 if (enterpriseLogin || browserRunner || runnerJobId || runnerSessionId) document.getElementById('workswarm-neutral')?.remove()
 
@@ -87,14 +99,16 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     ) : enterpriseLogin ? (
       <UserLoginPage />
     ) : (
-      <WebUIAppRoot>
-        <EnterpriseEntry>
-          <App
-            settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
-            resolveSettingsRequest={resolveOpenSourceSettingsRequest}
-          />
-        </EnterpriseEntry>
-      </WebUIAppRoot>
+      <WebUIExtensionRoot startup={extensionStartup} subscribePublicationChanged={subscribePublicationChanged}>
+        <WebUIAppRoot>
+          <EnterpriseEntry>
+            <App
+              settingsPageDefinition={isEnterprise() ? enterpriseSettingsPageDefinition : openSourceSettingsPageDefinition}
+              resolveSettingsRequest={resolveOpenSourceSettingsRequest}
+            />
+          </EnterpriseEntry>
+        </WebUIAppRoot>
+      </WebUIExtensionRoot>
     )}
     <SkillPackInstallPlanHost />
   </A2UIProvider>,

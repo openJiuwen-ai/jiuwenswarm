@@ -266,8 +266,10 @@ test('display feedback and render failures are frame-scoped', () => {
   const { transport, runtime } = setup();
   transport.injectRenderFrame(demoRenderFrame({ revision: 2 }));
 
+  const versionBeforeDisplay = runtime.getInstanceVersion(INSTANCE_KEY);
   runtime.reportDisplayed(INSTANCE_KEY, 2, runtime.getInstance(INSTANCE_KEY).localFrameId);
   assert.equal(runtime.getInstance(INSTANCE_KEY).displayedRevision, 2);
+  assert.equal(runtime.getInstanceVersion(INSTANCE_KEY), versionBeforeDisplay, 'display confirmation alone does not notify runtime subscribers');
   runtime.reportDisplayed(INSTANCE_KEY, 1);
   assert.equal(runtime.getInstance(INSTANCE_KEY).displayedRevision, 2, 'stale confirmation ignored');
 

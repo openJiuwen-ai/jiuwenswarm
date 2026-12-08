@@ -184,3 +184,251 @@ async with directory:
 
 Cancellation propagates after the operation finishes; a simultaneous I/O failure becomes its `__cause__`.
 File routes permit sandboxed ES modules and relative JSON requests while retaining sandbox and resource validation.
+
+## Build a WebUI page plugin
+
+This example adds a sidebar button for a density preference, shows a message above the composer in an existing conversation, and edits the same preference in workspace settings. It displays and saves the preference while the host manages the layout.
+
+### 1. Create two files
+
+```text
+webui-quickstart/
+  manifest.json
+  assets/
+    index.mjs
+```
+
+Save the following as `manifest.json`. The package ID and version together identify the installed package. To update an installed copy of the example, increase the version, for example to `1.0.1`.
+
+```json
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "example.webui.quickstart",
+    "version": "1.0.0",
+    "domain": "webui"
+  },
+  "display": {
+    "name": {
+      "zh": "插件入门",
+      "en": "Plugin quickstart"
+    },
+    "description": {
+      "zh": "体验页内槽位和本地存储",
+      "en": "Try page slots and local storage"
+    }
+  },
+  "frontend": {
+    "entry": "assets/index.mjs"
+  },
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution",
+        "id": "sidebar",
+        "slot": "application.sidebar.footer",
+        "scope": "application",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "conversation",
+        "slot": "conversation.input.above",
+        "scope": "session",
+        "renderer": {
+          "kind": "webui-tree"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "preferences",
+        "slot": "application.settings",
+        "kind": "menu",
+        "title": {
+          "zh": "插件入门",
+          "en": "Plugin quickstart"
+        },
+        "icon": "image",
+        "location": {}
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "display",
+        "slot": "application.settings",
+        "kind": "section",
+        "title": {
+          "zh": "显示",
+          "en": "Display"
+        },
+        "location": {
+          "menu": "example.webui.quickstart::preferences"
+        }
+      },
+      {
+        "type": "web.slot.contribution",
+        "id": "density",
+        "slot": "application.settings",
+        "scope": "application",
+        "renderer": {
+          "kind": "webui-tree"
+        },
+        "kind": "item",
+        "instanceKey": "display-density",
+        "title": {
+          "zh": "密度偏好",
+          "en": "Density preference"
+        },
+        "location": {
+          "menu": "example.webui.quickstart::preferences",
+          "section": "example.webui.quickstart::display"
+        }
+      }
+    ]
+  }
+}
+```
+
+In the [slot catalog](../../resources/webui/slots.json), `id` identifies a slot and `scopes` lists the scopes it accepts. The sidebar footer `application.sidebar.footer` uses `application`. The area above the composer `conversation.input.above` uses `session` and mounts in an existing conversation. `rootComponents` lists the allowed root components where applicable, `strictRoot` requires a listed root type, and `declarationOnly` marks a slot that receives declarations. See [S_17](../docs/specs/S_17_webui-component-props.md) for components and events.
+
+Use `location` to place menus and sections in `application.settings`. Only `kind: "item"` mounts a WebUI control. The item has `id: "density"`, so the `ui.ready` handler matches `{ viewId: "density" }`. Its `instanceKey` is `display-density`, which the handler can read through `ops.page.instanceKey`. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).
+
+Save the following as `assets/index.mjs`. The host imports the ES module and calls `register(registrar)` synchronously. A view receives `ui.ready` when it mounts. The button routes `ui.click` to its package handler by `actionId`, and `ops.ui.render` updates the mounted view. The views share a value through the same `ops.localStorage` key. Each view reads the saved value when it mounts.
+
+```js
+const key = 'display.density';
+
+function densityLabel(compact, fromSettings) {
+  const zh = compact ? '紧凑' : '舒适';
+  const en = compact ? 'Compact' : 'Comfortable';
+  return fromSettings
+    ? { zh: '设置密度：' + zh, en: 'Settings density: ' + en }
+    : { zh: '侧栏密度：' + zh, en: 'Sidebar density: ' + en };
+}
+
+function toggleButton(props) {
+  return { component: 'Button', props, events: { 'ui.click': { id: 'toggle-density' } } };
+}
+
+async function renderPreference(ops) {
+  const compact = (await ops.localStorage.get(key)) === 'compact';
+  const fromSettings = ops.page.instanceKey === 'display-density';
+  const label = densityLabel(compact, fromSettings);
+  if (fromSettings) {
+    await ops.ui.render({
+      root: {
+        component: 'Box',
+        children: [
+          { component: 'Text', props: { value: label } },
+          toggleButton({ value: { zh: '在设置切换', en: 'Toggle in settings' } }),
+        ],
+      },
+    });
+    return;
+  }
+
+  await ops.ui.render({
+    root: toggleButton({
+      value: compact ? { zh: '紧凑', en: 'Fit' } : { zh: '舒适', en: 'Wide' },
+      'aria-label': label,
+      type: 'text',
+      size: 'small',
+    }),
+  });
+}
+
+export function register(registrar) {
+  registrar.registerEventHandler('ui.ready', (_, ops) => renderPreference(ops), { viewId: 'sidebar' });
+  registrar.registerEventHandler('ui.ready', (_, ops) => renderPreference(ops), { viewId: 'density' });
+  registrar.registerEventHandler('ui.ready', (_, ops) => ops.ui.render({
+    root: { component: 'Text', props: { value: { zh: '插件入门 · 当前会话', en: 'Plugin quickstart · Current conversation' } } },
+  }), { viewId: 'conversation' });
+  registrar.registerEventHandler('ui.click', async (_, ops) => {
+    const mode = await ops.localStorage.get(key);
+    await ops.localStorage.set(key, mode === 'compact' ? 'comfortable' : 'compact');
+    await renderPreference(ops);
+  }, { actionId: 'toggle-density' });
+}
+```
+
+### 2. Build and import the ZIP
+
+Run the following from the parent of the example directory. The resulting ZIP contains `manifest.json` and `assets/` at its root. The browser loads the ES module directly.
+
+```sh
+cd webui-quickstart
+zip -r ../webui-quickstart-1.0.0.zip manifest.json assets
+```
+
+Open **Extensions → My Extensions** in the workspace. Use **Create from file** to import the ZIP. Enable the package if its switch is off.
+
+### 3. Verify the example
+
+1. Stay in the current section. The sidebar button shows **Wide**. Click it and check that its label changes to **Fit**.
+2. Open an existing conversation. **Plugin quickstart · Current conversation** appears above the composer. Return to the blank new-conversation page and the conversation view unmounts.
+3. Open **Settings → Plugin quickstart → Display**. The **Density preference** item shows **Settings density: Compact**. Click **Toggle in settings** and check that it shows **Settings density: Comfortable**.
+4. Reload and confirm that the sidebar button shows **Wide**. Reopen the item and check that it still shows **Settings density: Comfortable**.
+
+### Common installation errors
+
+Installation details may include the English validation reason. Use these phrases to find the field to check.
+
+| Validation reason | What to check |
+| --- | --- |
+| `package_type must be 'extension'`, `schemaVersion must be 1` | Use `package_type: "extension"` and the number `1` for `schemaVersion`. |
+| `package.domain must be a nonempty string` | Set `package.domain` to `webui`. |
+| `WebUI packages may contain browser modules only` | Omit `extensions` and declare the browser entry under `frontend.entry`. |
+| `Unknown WebUI frontend field` | Use only `entry` under `frontend`. |
+| `WebUI asset is missing or has an unsupported format` | Confirm that the entry exists under `assets/`, ends in `.js` or `.mjs`, and matches the exact path and case. |
+| `Unsupported WebUI contributions` | Use the number `1` for `ui.apiVersion` and an array for `ui.items`. |
+| `Invalid WebUI slot contribution`, `Invalid WebUI slot scope` | Check `type: "web.slot.contribution"`, the slot ID and its `scope`. |
+| `Invalid WebUI slot renderer`, `settings items require the webui-tree renderer` | Add `renderer: { "kind": "webui-tree" }` to views and settings items. Omit `renderer` from menus and sections. |
+| `invalid settings location` | Check the `location` of the menu, section or item. Reference a parent declared by a plugin as `package ID::declaration ID`. |
+| `zip must contain manifest.json at its root or below one or two unambiguous wrapper directories` | Use the command above and check that the package root includes `manifest.json`. |
+
+If a control is missing after installation, check that its slot is mounted. The console error `Invalid WebUI ready registration` indicates a `viewId` that does not match a view or settings item ID in the manifest.
+
+Use `application.appearance` in the slot catalog for appearance declarations. This example focuses on page interaction. Other available operations are listed in the [page host types](../../channels/web/frontend/src/features/webuiExtensionsV2/extensionSdkTypes.ts).
+
+### Add and remove instances with ops.ui.render
+
+Page plugins and backend plugins share one instance management. They differ only in how a render request reaches the frontend: the request of a backend plugin is pushed over the WebSocket, the request of a page plugin is handed to the frontend inside the browser. Content from both sides passes the same validation and enters the same instance table.
+
+When a position appears, every view of that position receives `ui.ready`; an instance is created when the plugin submits the first frame. A view that was notified but has not drawn yet takes no place. When the plugin should decide how many instances a position holds, it renders with a `target`:
+
+```js
+const a = { viewId: 'inputProbe', instanceKey: 'A' };
+await ops.ui.render({ target: a, root: cardA });          // Add A for the first time
+await ops.ui.render({ target: a, root: updatedCardA });   // Update the same A; it keeps its place
+await ops.ui.render({ target: a, mode: 'clear' });        // Remove A, free its place and revoke its callbacks
+```
+
+An instance leaves with its place, as a backend instance does. When the host of a place leaves, for example on a conversation switch or when the settings page closes, the frontend removes every instance of that place. When the place is back, the frontend notifies the plugin again, and the plugin submits the instances it wants shown. A page plugin therefore keeps the instances it added itself, and submits them again when it receives `ui.ready`. When a view is no longer shown, for example after its reply left the page or the conversation changed, the `ops.page.signal` it received with `ui.ready` aborts; a plugin can use it to drop what belonged to that time the view was shown.
+
+- `viewId` has to name a view this package declared; the host derives the slot and scope from it. The plugin chooses `instanceKey`. Two views of one package may use the same `instanceKey`: their instances are independent. In the right panel, two such instances are two separate tabs, each opened by its own title from the plus list.
+- The scope of the calling view decides where an instance can be added. A view in the application scope addresses application slots. A view in a conversation addresses the conversation slots of that conversation and the application slots. A plugin never changes instances of another package or another conversation.
+- For the reply slots (`message.assistant.meta`, `conversation.turn.footer.actions`, `conversation.session.content.after`), `instanceKey` has to be the `requestId` of an assistant reply the conversation shows. For `application.settings`, it has to be a settings item key this package declared. A reply id needs no query: when a view of a reply slot receives `ui.ready`, `ops.page.instanceKey` is the id of the reply that view is shown for.
+- A request without `target` applies to the instance that received the call. `target` only names the instance a frame goes to; it does not decide how long an instance stays. `ops.page.viewId` and `ops.page.instanceKey` name that instance.
+- `visibleWhen: { key, default }` ties the instance to a client preference, the same one `Switch` uses through `preference`. With the preference off, the instance is hidden and frees its display place while the instance and its latest frame are kept. With the preference on, the latest frame shows again.
+- `clear` accepts `mode` and an optional `target` only. A request with a `root`, with a `visibleWhen`, with a `target` that has extra fields, or with a string `target` is refused, and every current frame stays as it was.
+- A new instance needs a free display place in its slot. Each application scope or conversation keeps at most 32 instances that page plugins added; the frame a view draws at the position its host gave it is not counted, whichever key the host used, hidden ones included. When no place is left, `await ops.ui.render(...)` rejects with `error.code` `SLOT_FULL` or `INSTANCE_LIMIT`. Updating or clearing an instance that exists is never limited. A record that only reports an error takes no place and makes room for a frame.
+- The frame of a view itself, sent without a `target` or with the position its host gave the view, is never limited: while a backend frame holds the place, it waits behind, and it shows when the place is free. A backend frame is shown first.
+- A place that frees brings no new `ui.ready`; the next notification comes when the position appears again.
+- When the position of the target is not shown, for example while the settings page is closed or shows another item, `render` rejects with `error.code` `TARGET_UNMOUNTED`. Keep the instance in the plugin and submit it after the view received `ui.ready`. Frames of backend plugins are not subject to this; that difference is kept.
+- An `ApplicationSurface` has to show a page published for its own package: either the assets the service published for the package, or a page published with the package in this page. The rule is the same for both kinds of plugin, and neither may show a page of another package.
+- After an instance clears itself from its own handler, the host runs no further render of that call. To clear other instances as well, clear them first and itself last.
+
+The records a plugin keeps live in the memory of the current page only, so its instances have to be added again after a reload. The host releases them when their conversation is deleted or their package is deactivated.
+
+### When page plugin changes appear
+
+After a user installs, enables, disables, reloads, or uninstalls a plugin in My Extensions, the current window checks the published index and applies any changes on the same page. Mounted views are retained when the publication is unchanged. A WebUI plugin waiting for a dependency may finish publishing in the background after the dependency is installed. Once publication succeeds, WebSocket windows that have signaled readiness automatically read the index again on the same page. Other windows check when the user enters another workspace section or reopens the app.
+
+### Page plugin local storage
+
+Page handlers use `ops.localStorage.get(key)`, `set(key, value)`, and `delete(key)` asynchronously. Every view of an active package shares its keys in the current browser, including when no Gateway is connected. An absent key returns `undefined`; a stored JSON `null` returns `null`. The last successful write wins and failures reject the Promise. Keys are nonblank strings of at most 128 UTF-8 bytes. JSON values are limited to 64 KiB and a nesting depth of 8. The host determines ownership from the active package. Gateway plugins retain their separate package and Gateway instance scope and queue commands with `ops.client.local_storage.set/delete`.
+
+Page plugins can declare menus, sections and items in `application.settings`. The host composes the catalog and mounts the owning plugin. The plugin handles control events and decides how to persist values. See [S_18 settings locations](../docs/specs/S_18_settings-location.md).

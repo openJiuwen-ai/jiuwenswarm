@@ -25,8 +25,8 @@ export const demoCatalog = createCatalog({
     },
   ],
   slots: [
-    { id: DEMO_SLOT, display: 'list' },
-    { id: DEMO_SLOT_SINGLE, display: 'single' },
-    { id: DEMO_SLOT_KEEP_MOUNTED, display: 'single', rerender: 'keep-mounted' },
+    { id: DEMO_SLOT, display: 'list', scopes: ['session'] },
+    { id: DEMO_SLOT_SINGLE, display: 'single', scopes: ['session'] },
+    { id: DEMO_SLOT_KEEP_MOUNTED, display: 'single', scopes: ['session'], rerender: 'keep-mounted' },
   ],
 });

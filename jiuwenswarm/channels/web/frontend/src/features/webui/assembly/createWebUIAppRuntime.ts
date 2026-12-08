@@ -13,10 +13,11 @@ import type { WebUIRuntime } from '../runtime/types.ts';
 import { createWebClientTransport } from '../transport/index.ts';
 import type { WebUIClientLike } from '../transport/index.ts';
 import type { ClientCapabilityHost } from '../client/createClientCapabilityHost.ts';
+import { bindPresentationCommands, type PresentationCommands } from '../presentation/start.ts';
 
 export interface WebUIAppRuntimeOptions {
   clientCapabilities?: ClientCapabilityHost;
-  client: WebUIClientLike;
+  client?: WebUIClientLike;
   catalog: WebUICatalog;
   registry: WebUIRendererRegistry;
   protocol?: WebUIProtocol;
@@ -26,6 +27,7 @@ export interface WebUIAppRuntimeOptions {
 export interface WebUIAppRuntime {
   runtime: WebUIRuntime;
   registry: WebUIRendererRegistry;
+  presentationCommands?: PresentationCommands;
   /** 幂等启动；已销毁的组装对象不可复用。 */
   start(): void;
   dispose(): void;
@@ -33,7 +35,7 @@ export interface WebUIAppRuntime {
 
 export function createWebUIAppRuntime(options: WebUIAppRuntimeOptions): WebUIAppRuntime {
   assertCatalogMatchesRegistry(options.catalog, options.registry);
-  const transport = createWebClientTransport(options.client, options.clientCapabilities);
+  const transport = options.client && createWebClientTransport(options.client, options.clientCapabilities);
   const runtime = createWebUIRuntime({
     transport,
     catalog: options.catalog,
@@ -47,6 +49,7 @@ export function createWebUIAppRuntime(options: WebUIAppRuntimeOptions): WebUIApp
   return {
     runtime,
     registry: options.registry,
+    presentationCommands: options.client && bindPresentationCommands(options.client),
     start() {
       if (disposed) {
         throw new Error('WebUI app runtime is disposed');

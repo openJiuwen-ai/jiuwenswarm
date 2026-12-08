@@ -3,8 +3,10 @@ import { isPluginResourceURL, resolvePluginResourceURL } from '../resources/urls
 import { gatewayFetch } from '../../../services/gatewayFetch';
 import { downloadBlob } from '../../../utils/desktopSave';
 import { browserClientCapabilities as host } from './browserClient.ts';
+import { isPublishedWebUIAsset } from '../../webuiExtensionsV2/packagePaths.ts';
 
 export function needsGatewayResource(url: string): boolean {
+  if (isPublishedWebUIAsset(url)) return false;
   return isPluginResourceURL(url, host.getGatewayUrl())
     || ((host.hasHTTPBindings() || host.isUnavailable()) && host.isGateway(url));
 }
@@ -12,7 +14,8 @@ export function needsGatewayResource(url: string): boolean {
 /** Retain each Blob for its URL and component lifetime; authenticated requests also track credential changes. */
 export function useGatewayResourceState(url?: string): { url?: string; pending: boolean } {
   url = url ? resolvePluginResourceURL(url) : undefined;
-  const published = Boolean(url && typeof window !== 'undefined' && isPluginResourceURL(url, host.getGatewayUrl()));
+  const published = Boolean(url && typeof window !== 'undefined'
+    && (isPublishedWebUIAsset(url) || isPluginResourceURL(url, host.getGatewayUrl())));
   const getRevision = () => published ? `file:${url}` : `request:${host.getEpoch()}:${host.isChanging()}`;
   const revision = useSyncExternalStore(
     (listener) => host.subscribe(() => listener()),

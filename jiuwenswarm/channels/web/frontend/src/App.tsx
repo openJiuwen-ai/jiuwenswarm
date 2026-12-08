@@ -224,6 +224,7 @@ import {
 } from './features/designer/designSessionModelRestore';
 import { chatRoutePath } from './multi-session/routing/route';
 import { ApplicationPresentationHost } from './features/webui/presentation/ApplicationPresentationHost';
+import { useWebUIPagePublication } from './features/webuiExtensionsV2/WebUIExtensionRoot';
 import type { PresentationConversation } from './features/webui/presentation/protocol';
 import { ConversationSidebar, type NewConversationOptions } from './multi-session/sidebar/ConversationSidebar';
 import {
@@ -741,6 +742,9 @@ function AppContent({
   }, [isJiuwenMate]);
   const openInstalledExpertRef = useRef<(packageName: string) => void>(() => {});
   const [webUIPage, setWebUIPage] = useState<WebUIPageTarget | null>(null);
+  useWebUIPagePublication(activeNav === 'webui' && webUIPage
+    ? JSON.stringify([activeNav, webUIPage.packageId, webUIPage.slotId, webUIPage.instanceKey])
+    : activeNav);
   const memoryEnabled = useMemoryEnabled();
   const masterEnabled = usePersonalContextStore(
     (s) => s.config.collection_enabled || s.config.agent_use_enabled,
@@ -5776,6 +5780,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
         if (handleNavigate('webui')) setWebUIPage(target);
       }}
     >
+    {webUIPanels.localViews}
     <div
       className={`shell shell--icon-rail ${activeNav === 'agents' ? 'shell--agent-management' : ''}`}
       data-testid="app-shell"

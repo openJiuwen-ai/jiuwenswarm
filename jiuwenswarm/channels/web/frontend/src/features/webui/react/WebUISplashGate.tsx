@@ -17,13 +17,17 @@ import {
   createSplashController,
   parseSplashPlay,
   type SplashController,
+  type SplashCloseReason,
+  type SplashProvider,
   type SplashTimers,
 } from '../splash/controller.ts';
 import { APPEARANCE_PROVIDER_KEY, readItem, type SplashLaunch, type StartupHint } from '../splash/launch.ts';
-import { createAppearancePreparation, type AppearancePreparation } from '../appearance/preparation.ts';
+import { APPEARANCE_SLOT_ID, createAppearancePreparation, type AppearancePreparation } from '../appearance/preparation.ts';
+import type { WorkMode } from '../../workspace/projectTypes';
 import { WebUIHost } from './WebUIHost.tsx';
 import { useOptionalWebUIAppContext } from './WebUIProvider.tsx';
 import { SplashGateContext } from './splashGateContext.ts';
+import { WebUIExtensionSlot, useWebUIExtensionContext, useWebUIExtensionSnapshot } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 import {
   AppearanceBrandContext, DEFAULT_BRAND_LOGO, DEFAULT_BRAND_NAME, useBrandIdentity, useBrandImage,
 } from './appearanceBrand.tsx';
@@ -40,8 +44,11 @@ const noSubscribe = (): (() => void) => () => undefined;
 export interface WebUISplashGateProps {
   children?: ReactNode;
   launch: SplashLaunch;
-  hint(): Promise<StartupHint>;
-  requestProviders(): Promise<unknown>;
+  workMode?: WorkMode;
+  /** The deployment already presented its startup and released the workspace. */
+  workspacePresented?: boolean;
+  hint?(): Promise<StartupHint>;
+  requestProviders?(): Promise<unknown>;
   /** Subscribe to `webui.splash.play` preview requests (Gateway S_09 section 3.3). */
   subscribePreview?(listener: (payload: unknown) => void): () => void;
   /** 测试或特殊宿主的注入点；生产环境由 WebUIProvider 提供。 */
@@ -115,7 +122,7 @@ function SkipHint({ onSkip }: { onSkip: () => void }) {
 }
 
 /** The neutral layer shows the brand last shown, or the host brand (Gateway S_09 section 4). */
-function NeutralBrand() {
+export function NeutralBrand() {
   const identity = useBrandIdentity();
   const logo = useBrandImage(identity?.logo, DEFAULT_BRAND_LOGO);
   return (
@@ -129,24 +136,57 @@ function NeutralBrand() {
 }
 
 export function WebUISplashGate({
-  children, launch, hint, requestProviders, subscribePreview, runtime: runtimeOverride, registry: registryOverride, timers,
+  children, launch, workMode, workspacePresented, hint, requestProviders, subscribePreview, runtime: runtimeOverride, registry: registryOverride, timers,
 }: WebUISplashGateProps) {
   const context = useOptionalWebUIAppContext();
   const runtime = runtimeOverride ?? context?.runtime;
   const registry = registryOverride ?? context?.registry;
+  const extensionContext = useWebUIExtensionContext();
+  const extensions = extensionContext?.registry;
+  const extensionSnapshot = useWebUIExtensionSnapshot();
+  const { i18n } = useTranslation();
+  const locale = i18n.language?.startsWith('zh') ? 'zh' : 'en';
+  const hasLocalAppearance = extensionSnapshot?.views.some((view) => view.declaration?.slot === APPEARANCE_SLOT_ID);
+  const localProviders = (): SplashProvider[] => (extensions?.getSnapshot().views ?? []).flatMap((view) => {
+    const declaration = view.declaration;
+    if (!declaration?.splash) return [];
+    return [{ ...declaration.splash, packageId: view.activation.packageId,
+      localView: { id: view.id, instanceKey: declaration.instanceKey ?? view.id } }];
+  });
+  const localClosed = (provider: SplashProvider, reason: SplashCloseReason) => {
+    const view = extensions?.getSnapshot().views.find((item) => item.id === provider.localView?.id
+      && item.activation.packageId === provider.packageId);
+    if (view) void extensions?.closed(view, reason, locale).catch((error) => console.error('WebUI splash close failed', error));
+  };
   // The look continues the first-paint layer when index.html showed one.
   const [neutralAtBoot] = useState(() => typeof document !== 'undefined' && !!document.getElementById(STATIC_NEUTRAL_ID));
-  const options = useRef({ launch, hint, requestProviders, timers });
-  options.current = { launch, hint, requestProviders, timers };
+  const options = useRef({ launch, hint, requestProviders, timers, localProviders, localClosed });
+  options.current = { launch, hint, requestProviders, timers, localProviders, localClosed };
   // Created in a layout effect so a remount starts a fresh controller before the first paint.
   const [controller, setController] = useState<SplashController | null>(null);
   const [appearance, setAppearance] = useState<AppearancePreparation | null>(null);
+  const localAppearance = useRef<{ pending?: Set<unknown>; finish: () => void }>();
+  const appearanceReady: NonNullable<Parameters<typeof WebUIExtensionSlot>[0]['onReadySettled']> = useCallback((view) => {
+    const current = localAppearance.current;
+    if (current?.pending?.delete(view) && current.pending.size === 0) current.finish();
+  }, []);
   useLayoutEffect(() => {
     if (!runtime) return undefined;
     const preparation = createAppearancePreparation({ runtime, timers: options.current.timers });
+    const localAppearanceReady = extensions ? new Promise<void>((resolve) => {
+      const release = runtime.holdAppearance();
+      localAppearance.current = { finish() {
+        localAppearance.current = undefined;
+        release();
+        resolve();
+      } };
+    }) : undefined;
     const created = createSplashController({
-      runtime, ...options.current,
-      appearance: preparation,
+      runtime, ...options.current, localAppearanceReady,
+      appearance: {
+        ...preparation,
+        finish() { localAppearance.current?.finish(); preparation.finish(); },
+      },
       // The current colors provider plays first; without a snapshot, the one recorded last time.
       preferredProvider: () => {
         const snapshot = runtime.getAppearance();
@@ -159,9 +199,17 @@ export function WebUISplashGate({
     void created.start();
     return () => {
       created.dispose();
+      localAppearance.current?.finish();
       preparation.dispose();
     };
-  }, [runtime]);
+  }, [runtime, extensions]);
+  // Required entries have already released the workspace. Later registrations must not restart the gate.
+  useLayoutEffect(() => {
+    const current = localAppearance.current;
+    if (!current || current.pending || !extensionSnapshot?.ready) return;
+    current.pending = new Set(extensionSnapshot.views.filter((view) => view.declaration?.slot === APPEARANCE_SLOT_ID));
+    if (current.pending.size === 0) current.finish();
+  }, [runtime, extensions, extensionSnapshot]);
   // A package asks to replay its splash from its own page; the controller ignores it unless the gate is idle.
   useEffect(() => {
     if (!controller || !subscribePreview) return undefined;
@@ -176,7 +224,7 @@ export function WebUISplashGate({
     () => controller?.getState() ?? null,
   );
   // Closed until the controller decides; without a runtime there is nothing to wait for.
-  const open = !runtime || state?.phase === 'open';
+  const open = !runtime || state?.phase === 'open' || (!!workspacePresented && (!state || state.phase === 'deciding'));
 
   useLayoutEffect(() => {
     document.getElementById(STATIC_NEUTRAL_ID)?.remove();
@@ -197,22 +245,36 @@ export function WebUISplashGate({
     () => ({ ...SPLASH_SURFACE_POLICY, onSurfaceEvent: (event: Parameters<SplashController['surfaceEvent']>[0]) => controller?.surfaceEvent(event) }),
     [controller],
   );
-  const provider = state?.phase === 'playing' ? state.provider : null;
+  const provider = state?.phase === 'playing' || state?.provider?.localView ? state.provider : null;
+  const [localSurface, setLocalSurface] = useState<HTMLDivElement | null>(null);
+  const onLocalFrame: NonNullable<Parameters<typeof WebUIExtensionSlot>[0]['onFrame']> = useCallback((_target, tree) => {
+    controller?.localFrame(typeof tree?.props.kind === 'string' ? tree.props.kind : null);
+  }, [controller]);
+  const onLocalFrameStatus: NonNullable<Parameters<typeof WebUIExtensionSlot>[0]['onFrameStatus']> = useCallback((status) => {
+    if (status !== 'displayed') controller?.localFrame(null);
+  }, [controller]);
   // Plain while it is unknown whether a splash plays, so a start without one does not flash the dark backdrop.
   const look = neutralAtBoot || (state && (state.expected || state.phase !== 'deciding')) ? 'neutral' : 'plain';
 
   return (
     <AppearanceBrandContext.Provider value={appearance}>
     <SplashGateContext.Provider value={open}>
+      {runtime && hasLocalAppearance ? <WebUIExtensionSlot slot={APPEARANCE_SLOT_ID} scope="application"
+        workMode={workMode} onReadySettled={appearanceReady} containerFor={() => null} /> : null}
       {children}
       {!open && typeof document !== 'undefined' && createPortal(
         <div className="webui-splash" data-testid="webui-splash" data-variant={state?.phase} data-look={look}>
           {provider ? (
             <MediaSurfacePolicyContext.Provider value={policy}>
-              <WebUIHost slotId={SPLASH_SLOT_ID} packageId={provider.packageId} instanceKey={SPLASH_INSTANCE_KEY}
-                mountOptions={DISPLAY_ONLY} runtime={runtime} registry={registry}
-                className="webui-splash__surface" instanceClassName="webui-splash__instance" />
-              {provider.skippable ? <SkipHint onSkip={() => controller?.skip()} /> : null}
+              {provider.localView ? <>
+                {state?.phase === 'playing' ? <div ref={setLocalSurface} className="webui-splash__surface" /> : <NeutralBrand />}
+                <WebUIExtensionSlot slot={SPLASH_SLOT_ID} scope="application" packageId={provider.packageId}
+                  instanceKey={provider.localView.instanceKey} className="webui-splash__instance"
+                  containerFor={() => localSurface} onFrame={onLocalFrame} onFrameStatus={onLocalFrameStatus} />
+              </> : <WebUIHost slotId={SPLASH_SLOT_ID} packageId={provider.packageId} instanceKey={SPLASH_INSTANCE_KEY}
+                mountOptions={DISPLAY_ONLY} mountLocal={false} runtime={runtime} registry={registry}
+                className="webui-splash__surface" instanceClassName="webui-splash__instance" />}
+              {provider.skippable && state?.phase === 'playing' ? <SkipHint onSkip={() => controller?.skip()} /> : null}
             </MediaSurfacePolicyContext.Provider>
           ) : look === 'neutral' ? <NeutralBrand /> : null}
         </div>,

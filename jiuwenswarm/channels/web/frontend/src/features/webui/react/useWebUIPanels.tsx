@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { WebUIStyleOverrides } from '../renderer/types.ts';
-import type { WebUIMountHandle } from '../runtime/types.ts';
+import type { WebUIInstanceSnapshot, WebUIMountHandle } from '../runtime/types.ts';
+import type { WebUINormalizedTarget } from '../contracts/normalized.ts';
 import { WebUIInstanceView } from './WebUIInstanceView.tsx';
 import { useOptionalWebUIAppContext, type WebUIAppContextValue } from './WebUIProvider.tsx';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +17,7 @@ import { panelNavigation, requestHostPanelOpen } from '../client/panelNavigation
 import { preferenceVersion, readInstanceVisibility, subscribePreferences } from '../client/preferences.ts';
 import { webUIPluginPanelTabId } from './pluginPanelTabs.ts';
 import { getWebUIPluginPanelTabsStore } from './pluginPanelTabsStore.ts';
+import { WebUIExtensionSlot, useWebUIExtensionContext } from '../../webuiExtensionsV2/WebUIExtensionRoot';
 
 export interface WebUIPanelEntry {
   /** Opaque identity including session, slot, package and instance. */
@@ -24,6 +26,8 @@ export interface WebUIPanelEntry {
   panelId: string;
   packageId: string;
   instanceKey: string;
+  /** The declared view, for an instance a package added under a key of its own choice. */
+  viewId?: string;
   title: string;
   /** Optional whitelisted icon name from the root Panel / Iframe `icon` prop. */
   icon?: string;
@@ -36,6 +40,8 @@ export type WebUIPanelOpenTarget =
   | {
       readonly packageId: string;
       readonly instanceKey: string;
+      /** Narrows the request to one declared view when several of its instances share the key. */
+      readonly viewId?: string;
     };
 
 const noopSubscribe = (): (() => void) => () => undefined;
@@ -53,9 +59,20 @@ type WebUIRuntime = NonNullable<WebUIAppContextValue['runtime']>;
 type ScopeSnapshot = ReturnType<WebUIRuntime['getScopeSnapshot']>;
 
 /**
+ * The tab identity of a panel. Service frames and page instances at the key their view declares keep
+ * `package|instance`, which is what saved tabs hold. An instance a package added under a key of its own
+ * choice also names its declared view, so two views of one package can show panels under the same
+ * instance key without sharing a tab.
+ */
+export function webUIPanelIdentity(target: WebUINormalizedTarget, page: WebUIInstanceSnapshot['page']): string {
+  return page === 'chosen' ? `${target.packageId}|${target.instanceKey}|${target.viewId ?? ''}`
+    : `${target.packageId}|${target.instanceKey}`;
+}
+
+/**
  * Split the scope instances into visible panels and panels hidden only by the instance-visibility
- * client preference. Hidden panels are still mounted contributions: a preference round-trip must
- * restore their tabs, so the tab host needs them as a separate list.
+ * client preference. Hidden panels are still registered contributions, from a service or from a page
+ * package: a preference round-trip must restore their tabs, so the tab host needs them as a separate list.
  */
 function discoverScopePanels(
   runtime: Pick<WebUIRuntime, 'getInstance'>,
@@ -80,9 +97,10 @@ function discoverScopePanels(
     const icon = typeof root.props.icon === 'string' ? root.props.icon : undefined;
     const entry: WebUIPanelEntry = {
       key,
-      panelId: `${packageId}|${instanceKey}`,
+      panelId: webUIPanelIdentity(instance.target, instance.page),
       packageId,
       instanceKey,
+      ...(instance.target.viewId === undefined ? {} : { viewId: instance.target.viewId }),
       title: resolveLocalizedText(root.props.title as LocalizedText, scopeLanguage) ?? '',
       icon,
       ...(frame.openWhen ? { openWhen: frame.openWhen } : {}),
@@ -108,9 +126,11 @@ export function useWebUIPanels({
   const context = useOptionalWebUIAppContext();
   const runtime = context?.runtime;
   const registry = context?.registry;
+  const extensions = useWebUIExtensionContext()?.registry;
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
-  const navigation = useMemo(() => (runtime ? panelNavigation(runtime) : null), [runtime]);
+  const navigationOwner = runtime ?? extensions;
+  const navigation = useMemo(() => navigationOwner ? panelNavigation(navigationOwner) : null, [navigationOwner]);
   const consumeOpenRequest = useCallback(
     (id: number, opened = false) => navigation?.consume(id, opened, true),
     [navigation],
@@ -182,6 +202,7 @@ export function useWebUIPanels({
     // `readInstanceVisibility`, which reads `window.localStorage` directly.
   }, [runtime, sessionId, slotId, handle, version, language, preferences]);
 
+  // Service frames and page instances of the scope share one discovery and one tab identity.
   const panels = discovery.visible;
   const hiddenPanels = discovery.hidden;
   const discoveredKeys = useMemo(
@@ -281,24 +302,22 @@ export function useWebUIPanels({
   }, [runtime, navigation, sessionId, slotId, panels, hiddenPanels, signals, autoOpenEnabled]);
 
   const openPanel = useCallback((target: WebUIPanelOpenTarget): boolean => {
-    if (!runtime || !sessionId || slotId !== 'conversation.panel.right') return false;
-    if (typeof target === 'string') {
-      const matched = panels.find((panel) => panel.panelId === target || panel.key === target);
-      if (!matched) return false;
-      return requestHostPanelOpen(runtime, {
-        sessionId,
-        slotId,
-        packageId: matched.packageId,
-        instanceKey: matched.instanceKey,
-      });
+    if (!sessionId || slotId !== 'conversation.panel.right') return false;
+    const matched = panels.find((panel) => typeof target === 'string'
+      ? panel.panelId === target || panel.key === target
+      : panel.packageId === target.packageId && panel.instanceKey === target.instanceKey
+        && (target.viewId === undefined || panel.viewId === target.viewId));
+    if (!matched || !runtime) return false;
+    if (runtime.getInstance(matched.key)?.target.source === 'page') {
+      // An instance rendered in this page is already here: selecting its tab needs no service request.
+      navigation?.open(sessionId, matched.key, { panelId: matched.panelId });
+      return true;
     }
-    return requestHostPanelOpen(runtime, {
-      sessionId,
-      slotId,
-      packageId: target.packageId,
-      instanceKey: target.instanceKey,
+    const remote = typeof target === 'string' ? matched : target;
+    return !!remote && !!sessionId && requestHostPanelOpen(runtime, {
+      sessionId, slotId, packageId: remote.packageId, instanceKey: remote.instanceKey,
     });
-  }, [runtime, sessionId, slotId, panels]);
+  }, [runtime, navigation, sessionId, slotId, panels]);
 
   const renderPanel = useCallback((key: string) => {
     if (!runtime || !registry || !handle || !panels.some((panel) => panel.key === key)) return null;
@@ -314,5 +333,8 @@ export function useWebUIPanels({
     );
   }, [runtime, registry, handle, panels, styles]);
 
-  return { panels, hiddenPanels, renderPanel, openPanel, openRequest, consumeOpenRequest };
+  // The page views of the slot mount here and draw into the table; the tab host renders their records.
+  const localViews = extensions && sessionId && <WebUIExtensionSlot mountOnly slot={slotId} scope="session"
+    sessionId={sessionId ?? undefined} styles={styles} />;
+  return { panels, hiddenPanels, renderPanel, openPanel, openRequest, consumeOpenRequest, localViews };
 }

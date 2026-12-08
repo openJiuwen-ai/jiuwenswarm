@@ -89,7 +89,8 @@ const {
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
   setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
-  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo, SidebarFooterProvider,
+  WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
+  WebUIExtensionView, WebUIRegistry, useChatStore, SidebarFooterProvider,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
 const target = {
@@ -620,6 +621,11 @@ test('Button opens only its own live panel after an accepted receipt; renders ne
     assert.equal(navigation.getSnapshot(), null, 'no navigation while the action is unresolved');
     await act(async () => app.transport.resolveNextDispatch({ accepted: false, status: 'rejected' }));
     assert.equal(navigation.getSnapshot(), null);
+    await click(app.container.querySelector('button'));
+    await app.replace({ component: 'Button', props: { value: 'Details', openPanel: 'details' },
+      events: { 'ui.click': { id: 'details', args: {} } } });
+    await act(async () => app.transport.resolveNextDispatch({ accepted: true, status: 'delivered' }));
+    assert.equal(navigation.getSnapshot(), null, 'a receipt for the retired source frame cannot navigate');
     await click(app.container.querySelector('button'));
     await act(async () => app.transport.resolveNextDispatch({ accepted: true, status: 'delivered' }));
     const request = navigation.getSnapshot();
@@ -3041,6 +3047,43 @@ test('keep-mounted panel resets form fields to the new frame before submission',
   } finally { await app.close(); }
 });
 
+async function localExtensionFixture(t, register, extra = {}, registrationError) {
+  const startup = { schemaVersion: 1, indexUrl: '/webui/releases/' + 'b'.repeat(64) + '/index.json' };
+  const descriptor = {
+    id: 'pkg.local', domain: 'webui', activation: 'c'.repeat(32), version: '1.0.0',
+    entry: 'assets/index.js', resources: ['assets/index.js'], dependencies: [],
+    views: [{ id: 'sample', slot: 'conversation.header.title.after', scope: 'session', order: 0 }], ...extra,
+  };
+  let packages = [descriptor];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url, options) => url === startup.indexUrl
+    ? Promise.resolve(Response.json({ schemaVersion: 1, packages })) : originalFetch(url, options);
+  const registry = new WebUIRegistry(async () => ({ register }));
+  t.after(() => { globalThis.fetch = originalFetch; registry.dispose(); });
+  await registry.loadInstalled(startup);
+  const view = registry.getSnapshot().views[0];
+  assert.equal(registry.getSnapshot().errors.get(descriptor.id), registrationError);
+  assert.equal(Boolean(view), !registrationError);
+  return {
+    registry, view,
+    async disable() { packages = []; await registry.loadInstalled(startup); },
+    async retain() { packages = [descriptor]; await registry.loadInstalled(startup); },
+  };
+}
+
+for (const [description, config, registerReady] of [
+  ['callback-only view', { render: noop }, false],
+  ['render callback alongside ui.ready', { render: noop }, true],
+  ['actions dictionary alongside ui.ready', { actions: { save: noop } }, true],
+]) {
+  test(`local view registration rejects a ${description}`, async (t) => {
+    await localExtensionFixture(t, (registrar) => {
+      if (registerReady) registrar.registerEventHandler('ui.ready', noop, { viewId: 'sample' });
+      registrar.view('sample', config);
+    }, {}, 'REGISTRATION_FAILED');
+  });
+}
+
 test('Form validates on blur and click locally, then sends exactly its current fields', async () => {
   const app = await setup(formTree());
   try {
@@ -4779,7 +4822,11 @@ async function mounted(element) {
   const root = createRoot(container);
   await act(async () => root.render(element));
   await act(async () => settle());
-  return { container, async unmount() { await act(async () => root.unmount()); container.remove(); } };
+  return {
+    container,
+    async render(next) { await act(async () => root.render(next)); },
+    async unmount() { await act(async () => root.unmount()); container.remove(); },
+  };
 }
 
 test('a saved splash order plays as saved instead of putting the appearance provider first', async () => {

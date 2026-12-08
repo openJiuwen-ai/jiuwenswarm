@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build, transform } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -18,7 +19,7 @@ dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEv
 dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
 dom.window.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
 for (const [name, value] of Object.entries({
-  window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+  window: dom.window, document: dom.window.document, navigator: dom.window.navigator, location: dom.window.location,
   Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, SVGElement: dom.window.SVGElement,
   ShadowRoot: dom.window.ShadowRoot, Node: dom.window.Node, MutationObserver: dom.window.MutationObserver,
   PopStateEvent: dom.window.PopStateEvent,
@@ -38,7 +39,7 @@ after(() => {
     else delete globalThis[name];
   }
 });
-const { act, createElement } = await import('react');
+const { act, createElement, Profiler, useState } = await import('react');
 const { createRoot } = await import('react-dom/client');
 
 async function moduleFor(transport) {
@@ -46,7 +47,17 @@ async function moduleFor(transport) {
   await build({
     absWorkingDir: fileURLToPath(new URL('..', import.meta.url)),
     stdin: { resolveDir: fileURLToPath(new URL('..', import.meta.url)), contents: `
+      import './src/i18n/index.ts';
+      export { WebUIExtensionRoot, WebUIExtensionSlot, useWebUIPagePublication } from './src/features/webuiExtensionsV2/WebUIExtensionRoot.tsx';
+      export { useWorkspaceStore } from './src/stores/workspaceStore.ts';
+      export { usePluginSettings } from './src/features/settings/registry/usePluginSettings.tsx';
+      export { SettingsServicesProvider } from './src/features/settings/services/SettingsServicesProvider.tsx';
+      export { systemPluginApi } from './src/services/extensionsV2Api.ts';
       export { WebUIAppRoot } from './src/features/webui/react/WebUIAppRoot.tsx';
+      export { createWebUIAppRuntime } from './src/features/webui/assembly/createWebUIAppRuntime.ts';
+      export { componentCatalog } from './src/features/webui/catalog/componentCatalog.ts';
+      export { createComponentRendererRegistry } from './src/features/webui/renderer/adapters/componentRegistry.ts';
+      export { WebUIProvider } from './src/features/webui/react/WebUIProvider.tsx';
       export { ApplicationPresentationHost } from './src/features/webui/presentation/ApplicationPresentationHost.tsx';
       export { SystemPluginRecoverySettings } from './src/features/settings/modules/systemPluginRecovery/SystemPluginRecoverySettings.tsx';
       export { useOptionalWebUIAppContext } from './src/features/webui/react/WebUIProvider.tsx';
@@ -66,6 +77,7 @@ async function moduleFor(transport) {
 }
 const http = await moduleFor('http');
 const ws = await moduleFor('websocket');
+const noPublicationChanges = () => () => {};
 const presentation = {
   sessionId: 'session-1', connected: true, onSelect: async () => {},
   onSend: async () => ({ accepted: false, conversationKey: 'session-1' }),
@@ -78,19 +90,326 @@ async function mount(tree) {
   return { container, async close() { await act(async () => root.unmount()); container.remove(); } };
 }
 
-test('HTTP pages render without a WebUI runtime, retain native resources and remove the startup cover', async (t) => {
+test('an ordinary start without a publication enters the workspace on the first commit', async () => {
+  const cover = document.createElement('div');
+  cover.id = 'workswarm-neutral';
+  document.body.prepend(cover);
+  const commits = [];
+  const workspace = createElement(Profiler, { id: 'workspace', onRender: () => commits.push('workspace') },
+    createElement(http.WebUIAppRoot, null, 'Workspace'));
+  const tree = createElement(Profiler, { id: 'extensions', onRender: () => commits.push('extensions') },
+    createElement(http.WebUIExtensionRoot, {
+      startup: { schemaVersion: 1, indexUrl: null }, subscribePublicationChanged: noPublicationChanges,
+    }, workspace));
+  const view = await mount(tree);
+  try {
+    assert.deepEqual(commits.slice(0, 2), ['workspace', 'extensions']);
+    assert.equal(cover.isConnected, false);
+    assert.equal(view.container.textContent, 'Workspace');
+    assert.equal(view.container.querySelector('[data-testid="web-extensions-boot"]'), null);
+  } finally { await view.close(); cover.remove(); }
+});
+
+test('the workspace stays mounted while an optional extension index loads and after it fails', async (t) => {
+  const indexUrl = '/webui/releases/' + 'c'.repeat(64) + '/index.json';
+  const startup = { schemaVersion: 1, indexUrl };
+  let finish;
+  t.mock.method(globalThis, 'fetch', (url) => {
+    assert.equal(url, indexUrl);
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  t.mock.method(console, 'error', () => {});
+  const view = await mount(createElement(http.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement('main', { 'data-testid': 'workspace' }, 'Workspace')));
+  try {
+    const workspace = view.container.querySelector('[data-testid="workspace"]');
+    assert.ok(workspace);
+    assert.equal(view.container.querySelector('[data-testid="web-extensions-boot"]'), null);
+    await act(async () => finish(Response.json({ schemaVersion: 1, packages: 'invalid' })));
+    assert.equal(view.container.querySelector('[data-testid="workspace"]'), workspace);
+    assert.equal(view.container.querySelector('[data-testid="web-extensions-startup-error"]'), null);
+    assert.equal(view.container.querySelector('[data-testid="web-extensions-registration-warning"]'), null);
+  } finally { await view.close(); }
+});
+
+test('local package actions refresh the mounted page from its published index', async (t) => {
+  const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  const startup = { schemaVersion: 1, indexUrl: null };
+  let current = startup;
+  const reads = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    reads.push(url);
+    if (url === '/webui/current.json') return Response.json(current);
+    assert.equal(url, indexUrl);
+    return Response.json({ schemaVersion: 1, packages: [] });
+  });
+  t.mock.method(ws.webClient, 'request', async (method, params) => {
+    if (method === 'extensions.v2.import') current = { ...startup, indexUrl };
+    else if (method === 'extensions.v2.set_enabled' && !params.enable) current = startup;
+    else throw new Error('management request rejected');
+    return { reports: [] };
+  });
+  const view = await mount(createElement(ws.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement('main')));
+  try {
+    const workspace = view.container.querySelector('main');
+    await act(async () => ws.systemPluginApi.importPath('/test/browser-plugin.zip'));
+    assert.deepEqual(reads, ['/webui/current.json', indexUrl]);
+    reads.length = 0;
+    await act(async () => { await assert.rejects(ws.systemPluginApi.reload('test.plugin'), /request rejected/); });
+    assert.deepEqual(reads, ['/webui/current.json'], 'an unchanged publication keeps its active packages');
+    reads.length = 0;
+    await act(async () => ws.systemPluginApi.setEnabled('test.plugin', false));
+    assert.deepEqual(reads, ['/webui/current.json']);
+    assert.equal(view.container.querySelector('main'), workspace);
+  } finally { await view.close(); }
+  reads.length = 0;
+  await ws.systemPluginApi.importPath('/test/browser-plugin.zip');
+  assert.deepEqual(reads, [], 'the unmounted host must unsubscribe');
+});
+
+test('the supplied publication notice refreshes the mounted workspace and is unsubscribed on unmount', async (t) => {
+  const startup = { schemaVersion: 1, indexUrl: null };
+  const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  const reads = [];
+  const listeners = new Set();
+  const subscribePublicationChanged = (listener) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const publish = () => { for (const listener of listeners) listener(); };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    reads.push(url);
+    if (url === '/webui/current.json') return Response.json({ ...startup, indexUrl });
+    assert.equal(url, indexUrl);
+    return Response.json({ schemaVersion: 1, packages: [] });
+  });
+  const view = await mount(createElement(ws.WebUIExtensionRoot, { startup, subscribePublicationChanged },
+    createElement('main')));
+  try {
+    const workspace = view.container.querySelector('main');
+    assert.equal(listeners.size, 1);
+    assert.deepEqual(reads, []);
+    await act(async () => publish());
+    assert.deepEqual(reads, ['/webui/current.json', indexUrl]);
+    assert.equal(view.container.querySelector('main'), workspace);
+  } finally { await view.close(); }
+  assert.equal(listeners.size, 0);
+  publish();
+  assert.deepEqual(reads, ['/webui/current.json', indexUrl]);
+});
+
+test('a newer workspace page supersedes an unfinished publication read', async (t) => {
+  const startup = { schemaVersion: 1, indexUrl: null };
+  const pending = [];
+  const indexes = [];
+  const published = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  const stale = '/webui/releases/' + 'b'.repeat(64) + '/index.json';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === '/webui/current.json') {
+      return new Promise((resolve) => pending.push({ signal: options.signal, resolve }));
+    }
+    indexes.push(url);
+    return Response.json({ schemaVersion: 1, packages: [] });
+  });
+  function Workspace() {
+    const [page, setPage] = useState('chat');
+    http.useWebUIPagePublication(page);
+    return createElement('button', { onClick: () => setPage(page === 'chat' ? 'settings' : 'chat') }, page);
+  }
+  const view = await mount(createElement(http.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement(Workspace)));
+  try {
+    const button = view.container.querySelector('button');
+    await act(async () => button.click());
+    await act(async () => button.click());
+    assert.equal(pending.length, 2);
+    assert.equal(pending[0].signal.aborted, true);
+    assert.equal(pending[1].signal.aborted, false);
+    await act(async () => pending[1].resolve(Response.json({ schemaVersion: 1, indexUrl: published })));
+    await act(async () => pending[0].resolve(Response.json({ schemaVersion: 1, indexUrl: stale })));
+    assert.deepEqual(indexes, [published]);
+  } finally { await view.close(); }
+});
+
+test('page changes refresh an empty publication and changing the conversation retains the current release', async (t) => {
+  const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  const startup = { schemaVersion: 1, indexUrl: null };
   const requests = [];
+  let current = startup;
+  let publishIndex;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(url);
+    if (url === '/webui/current.json') return Response.json(current);
+    if (url === indexUrl) return new Promise((resolve) => { publishIndex = resolve; });
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+  function Workspace() {
+    const [page, setPage] = useState('chat');
+    const [sessionId, setSessionId] = useState('session-a');
+    http.useWebUIPagePublication(page);
+    return createElement(http.WebUIAppRoot, null, createElement('main', { 'data-testid': 'workspace' },
+      createElement('button', { onClick: () => setPage('settings') }, 'Settings'),
+      createElement('button', { onClick: () => setPage('chat') }, 'Chat'),
+      createElement(http.WebUIExtensionSlot, { slot: 'application.sidebar.footer', scope: 'application' }),
+      page === 'chat' && createElement('section', null,
+        createElement('button', { onClick: () => setSessionId('session-b') }, 'Switch session'),
+        createElement(http.WebUIExtensionSlot, {
+          slot: 'conversation.header.title.after', scope: 'session', sessionId, sessionKey: sessionId,
+        }),
+        createElement(http.WebUIExtensionSlot, {
+          slot: 'conversation.input.below', scope: 'session', sessionId, sessionKey: sessionId,
+        }))));
+  }
+  const view = await mount(createElement(http.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement(Workspace)));
+  try {
+    const workspace = view.container.querySelector('[data-testid="workspace"]');
+    const click = (label) => act(async () => {
+      Array.from(workspace.querySelectorAll('button')).find((button) => button.textContent === label).click();
+    });
+    assert.deepEqual(requests, []);
+    await click('Settings');
+    assert.deepEqual(requests, ['/webui/current.json']);
+    current = { schemaVersion: 1, indexUrl };
+    await click('Chat');
+    const expectedRequests = ['/webui/current.json', '/webui/current.json', indexUrl];
+    assert.deepEqual(requests, expectedRequests);
+    assert.ok(workspace.isConnected);
+    await act(async () => publishIndex(Response.json({ schemaVersion: 1, packages: [] })));
+    assert.equal(view.container.querySelector('[data-testid="workspace"]'), workspace);
+    assert.equal(document.querySelector('[data-testid="webui-splash"]'), null);
+    assert.equal(view.container.hasAttribute('inert'), false);
+    await click('Switch session');
+    assert.deepEqual(requests, expectedRequests);
+  } finally { await view.close(); }
+});
+
+test('an appearance extension receives the current work mode on first ready and after switching', async (t) => {
+  const base = '/webui/releases/' + 'e'.repeat(64) + '/';
+  const startup = { schemaVersion: 1, indexUrl: base + 'index.json' };
+  const pkg = {
+    id: 'test.appearance', domain: 'webui', version: '1.0.0', entry: 'assets/index.js',
+    resources: ['assets/index.js'], dependencies: [],
+    views: [{ id: 'theme', slot: 'application.appearance', scope: 'application', order: 0 }],
+  };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === '/webui/current.json') return Response.json(startup);
+    assert.equal(url, startup.indexUrl);
+    return Response.json({ schemaVersion: 1, packages: [pkg] });
+  });
+  const source = 'data:text/javascript,' + encodeURIComponent(`
+    export const modes = [];
+    let loaded;
+    export const registered = new Promise(resolve => { loaded = resolve; });
+    export function register(registrar) {
+      registrar.registerEventHandler('ui.ready', (_, ops) => { modes.push(ops.page.workMode); }, { viewId: 'theme' });
+      loaded();
+    }
+  `);
+  const entry = base + 'packages/' + pkg.id + '/' + pkg.version + '/' + pkg.entry;
+  register('data:text/javascript,' + encodeURIComponent(`export function resolve(path, context, next) {
+    return path === ${JSON.stringify(entry)} ? { url: ${JSON.stringify(source)}, shortCircuit: true } : next(path, context);
+  }`), import.meta.url);
+  const { modes, registered } = await import(source);
+  const store = http.useWorkspaceStore;
+  const original = store.getState().workMode;
+  store.setState({ workMode: 'code' });
+  const view = await mount(createElement(http.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement(http.WebUIAppRoot)));
+  try {
+    await act(async () => registered);
+    assert.deepEqual(modes, ['code']);
+    await act(async () => store.setState({ workMode: 'work' }));
+    assert.deepEqual(modes, ['code', 'work']);
+  } finally {
+    await view.close();
+    store.setState({ workMode: original });
+  }
+});
+
+test('a page settings declaration mounts its own item without a Gateway and restores its stored value', async (t) => {
+  const base = '/webui/releases/' + '8'.repeat(64) + '/';
+  const startup = { schemaVersion: 1, indexUrl: base + 'index.json' };
+  const pkg = {
+    id: 'test.preferences', domain: 'webui', version: '1.0.0', entry: 'assets/index.js',
+    resources: ['assets/index.js'], dependencies: [], views: [],
+    settings: [{ id: 'language', kind: 'item', scope: 'application', instance_key: 'choice', presentation: 'content',
+      location: { menu: 'general', section: 'display' } }],
+  };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === '/webui/current.json') return Response.json(startup);
+    assert.equal(url, startup.indexUrl);
+    return Response.json({ schemaVersion: 1, packages: [pkg] });
+  });
+  const plugin = 'data:text/javascript,' + encodeURIComponent(`
+    async function draw(ops) {
+      const value = await ops.localStorage.get('language');
+      await ops.ui.render({ root: { component: 'Box', children: [
+        { component: 'Button', props: { value: value ?? 'choose' }, events: { 'ui.click': { id: 'save' } } },
+      ] } });
+    }
+    export function register(r) {
+      r.registerEventHandler('ui.ready', (_, ops) => draw(ops), { viewId: 'language' });
+      r.registerEventHandler('ui.click', async (_, ops) => { await ops.localStorage.set('language', 'saved'); await draw(ops); }, { actionId: 'save' });
+    }`);
+  const url = base + 'packages/' + pkg.id + '/' + pkg.version + '/' + pkg.entry;
+  register('data:text/javascript,' + encodeURIComponent(`export function resolve(path, context, next) {
+    return path === ${JSON.stringify(url)} ? { url: ${JSON.stringify(plugin)}, shortCircuit: true } : next(path, context);
+  }`), import.meta.url);
+  const settingsBase = { id: 'qa', modules: [{ id: 'general', sections: [{ id: 'display', items: [] }] }] };
+  function SettingsItem() {
+    const { definition } = http.usePluginSettings(settingsBase);
+    const item = definition.modules[0].sections[0].items[0];
+    return item ? createElement(item.render) : null;
+  }
+  const rpc = t.mock.fn(async () => { throw new Error('Unexpected Gateway request'); });
+  const tree = createElement(http.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement(http.WebUIAppRoot, null, createElement(http.SettingsServicesProvider, { request: rpc, isConnected: false },
+      createElement(SettingsItem))));
+  async function buttonWithLabel(view, label) {
+    const button = () => [...view.container.querySelectorAll('button')].find(node => node.textContent === label);
+    for (let i = 0; i < 50 && !button(); i++) await act(() => new Promise(resolve => setTimeout(resolve, 10)));
+    assert.ok(button(), view.container.textContent);
+    return button();
+  }
+  let view = await mount(tree);
+  try {
+    const choose = await buttonWithLabel(view, 'choose');
+    await act(async () => choose.click());
+    await buttonWithLabel(view, 'saved');
+    await view.close();
+    view = await mount(tree);
+    await buttonWithLabel(view, 'saved');
+    assert.equal(rpc.mock.callCount(), 0);
+  } finally {
+    await view.close();
+    dom.window.localStorage.clear();
+  }
+});
+
+test('an HTTP deployment uses the local WebUI host without Gateway RPC and removes the startup cover', async (t) => {
+  const requests = [];
+  const subscriptions = t.mock.method(http.webClient, 'on');
   t.mock.method(http.webClient, 'request', async (...args) => { requests.push(args); throw new Error('unexpected WebUI call'); });
   const fetches = [];
-  t.mock.method(globalThis, 'fetch', async (...args) => { fetches.push(args); return new Response('native'); });
+  const indexUrl = '/webui/releases/' + 'a'.repeat(64) + '/index.json';
+  const startup = { schemaVersion: 1, indexUrl };
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    if (args[0] === '/webui/current.json') return Response.json(startup);
+    if (args[0] === indexUrl) return Response.json({ schemaVersion: 1, packages: [] });
+    fetches.push(args);
+    return new Response('native');
+  });
   const neutral = document.createElement('div'); neutral.id = 'workswarm-neutral'; document.body.append(neutral);
   function Probe() {
-    assert.equal(http.useOptionalWebUIAppContext(), null);
+    assert.equal(http.useOptionalWebUIAppContext().runtime.hasTransport, false);
     return createElement('main', { 'data-testid': 'native-page' },
       createElement(http.ApplicationPresentationHost, presentation),
       createElement(http.GatewayImage, { src: '/file-api/raw-file?path=report.png' }));
   }
-  const view = await mount(createElement(http.WebUIAppRoot, null, createElement(Probe)));
+  const view = await mount(createElement(http.WebUIExtensionRoot, { startup, subscribePublicationChanged: noPublicationChanges },
+    createElement(http.WebUIAppRoot, null, createElement(Probe))));
   try {
     assert.ok(view.container.querySelector('[data-testid="native-page"]'));
     assert.equal(view.container.querySelector('img').getAttribute('src'), '/file-api/raw-file?path=report.png');
@@ -99,10 +418,12 @@ test('HTTP pages render without a WebUI runtime, retain native resources and rem
     await http.gatewayFetch('/file-api/raw-file?path=report.png', { credentials: 'include' });
     assert.deepEqual(fetches, [['/file-api/raw-file?path=report.png', { credentials: 'include' }]]);
     assert.deepEqual(requests, []);
+    assert.ok(subscriptions.mock.calls.every(call => call.arguments[0] !== 'webui.presentation.start'));
   } finally { await view.close(); }
 });
 
 test('a WS Gateway without V2 methods leaves ordinary pages usable after the splash decision', async (t) => {
+  window.sessionStorage.clear();
   const requests = [];
   t.mock.method(ws.webClient, 'getState', () => 'ready');
   t.mock.method(ws.webClient, 'request', async (method) => { requests.push(method); throw new Error('METHOD_NOT_FOUND'); });
@@ -115,6 +436,82 @@ test('a WS Gateway without V2 methods leaves ordinary pages usable after the spl
     assert.equal(document.querySelector('[data-testid="webui-splash"]'), null);
     assert.equal(view.container.hasAttribute('inert'), false);
     assert.ok(requests.includes('webui.splash.providers'));
+  } finally { await view.close(); }
+});
+
+test('presentation commands and native readiness belong to the client that assembled the host', async (t) => {
+  const events = new EventTarget();
+  const results = [];
+  const owner = {
+    getState: () => 'ready', onStateChange: () => () => {},
+    on(name, handler) {
+      events.addEventListener(name, handler);
+      return () => events.removeEventListener(name, handler);
+    },
+    async request(method, params) {
+      if (method === 'webui.presentation.result') results.push(params);
+      return { accepted: true, status: 'ready' };
+    },
+  };
+  const emit = (name, payload) => act(async () => events.dispatchEvent(Object.assign(new Event(name), { payload })));
+  const globalRequests = t.mock.method(ws.webClient, 'request');
+  const opened = [];
+  let ready;
+  window.jiuwenDesktop = { presentation: {
+    open(config) { opened.push(config.key); return new Promise(resolve => { ready = resolve; }); },
+    onRequest: () => () => {}, onClosed: () => () => {}, update: async () => true, close: async () => true,
+  } };
+  t.after(() => { delete window.jiuwenDesktop; });
+  const app = ws.createWebUIAppRuntime({
+    client: owner, catalog: ws.componentCatalog, registry: ws.createComponentRendererRegistry(),
+  });
+  app.start();
+  const tree = createElement(ws.WebUIProvider, app, createElement(ws.ApplicationPresentationHost, presentation));
+  const target = { scope: 'application', slot_id: 'application.presentation', package_id: 'test.forms', instance_key: 'bee' };
+  const command = id => ({
+    target, revision: 1, deadline: Date.now() + 60000, request_id: id.repeat(32),
+  });
+  let view;
+  try {
+    for (const [index, id] of ['a', 'c'].entries()) {
+      view = await mount(tree);
+      await emit('webui.render', { target, revision: 1, mode: 'replace', schema_version: 1,
+        root: { component: 'ApplicationSurface', props: { title: 'Bee', src: '/extension-assets/test.forms/g1/bee.html' } },
+      });
+      await act(async () => ws.webClient.injectEvent({ type: 'event', event: 'webui.presentation.start', payload: command('b') }));
+      assert.equal(opened.length, index, 'the unrelated global client must not open a native surface');
+      await emit('webui.presentation.start', command(id));
+      assert.equal(opened.length, index + 1);
+      assert.equal(opened.at(-1), '|application.presentation|test.forms|bee');
+      assert.equal(results.length, index, 'success must wait for native readiness');
+      await act(async () => ready({ generation: id }));
+      assert.deepEqual(results.at(-1), { request_id: id.repeat(32), code: 'STARTED' });
+      await view.close(); view = undefined;
+      await emit('webui.presentation.start', command('d'));
+      assert.equal(opened.length, index + 1, 'unmounted host must ignore start');
+      assert.equal(results.length, index + 1, 'one result per mounted host');
+      assert.equal(globalRequests.mock.callCount(), 0);
+    }
+  } finally {
+    if (view) await view.close();
+    app.dispose();
+  }
+});
+
+test('WebUIAppRoot forwards presentation commands from its selected WebSocket client', async (t) => {
+  t.mock.method(ws.webClient, 'getState', () => 'ready');
+  t.mock.method(ws.webClient, 'retainConnection', () => () => {});
+  const requests = t.mock.method(ws.webClient, 'request', async () => ({ accepted: false, status: 'no_contribution' }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ candidates: false }));
+  const view = await mount(createElement(ws.WebUIAppRoot, null, createElement(ws.ApplicationPresentationHost, presentation)));
+  try {
+    const requestId = 'a'.repeat(32);
+    await act(async () => ws.webClient.injectEvent({ type: 'event', event: 'webui.presentation.start', payload: {
+      target: { scope: 'application', slot_id: 'application.presentation', instance_key: 'absent', package_id: 'test.forms' },
+      revision: 1, deadline: Date.now() + 60000, request_id: requestId,
+    } }));
+    assert.deepEqual(requests.mock.calls.map(call => call.arguments).filter(([name]) => name === 'webui.presentation.result'),
+      [['webui.presentation.result', { request_id: requestId, code: 'TARGET_INACTIVE' }]]);
   } finally { await view.close(); }
 });
 
@@ -187,10 +584,11 @@ test('persistent JiuwenMate is not disabled by a stale recovery URL', async () =
   assert.equal(window.localStorage.getItem('jiuwenswarm:jiuwenmate-mode'), 'true');
 });
 
-test('login and standalone export entry points clear the neutral layer without opening the WebUI gate', () => {
+test('login and standalone export entry points clear the neutral layer without opening the WebUI gate', async () => {
   const main = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
   const bootstrap = main.slice(main.indexOf('const runnerQuery ='), main.indexOf('ReactDOM.createRoot('));
-  const run = Function('window', 'document', 'isEnterprise', 'isUserLoginRoute', 'userWebPaths', bootstrap);
+  const { code } = await transform(bootstrap, { loader: 'ts' });
+  const run = Function('window', 'document', 'isEnterprise', 'isUserLoginRoute', 'userWebPaths', 'readWebUIStartup', code);
   for (const [pathname, search, route, cleared] of [
     ['/portal/auth', '', '/auth', true],
     ['/share-export-runner', '?client=1', '/share-export-runner', true],
@@ -198,7 +596,7 @@ test('login and standalone export entry points clear the neutral layer without o
   ]) {
     let removals = 0;
     run({ location: { pathname, search } }, { getElementById: () => ({ remove: () => { removals++; } }) },
-      () => true, (value) => value === '/auth', () => ({ route }));
+      () => true, (value) => value === '/auth', () => ({ route }), () => ({ schemaVersion: 1, indexUrl: null }));
     assert.equal(removals > 0, cleared, pathname);
   }
 });

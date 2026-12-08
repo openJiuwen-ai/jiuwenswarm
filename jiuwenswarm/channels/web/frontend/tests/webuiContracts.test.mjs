@@ -31,18 +31,18 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('application.entry'), {
     id: 'application.entry',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
   });
   assert.deepEqual(componentCatalog.getSlot('application.sidebar.footer'), {
     id: 'application.sidebar.footer',
     display: 'list',
-    scope: 'application',
+    scopes: ['application'],
     maxVisible: 3,
   });
   assert.deepEqual(componentCatalog.getSlot('application.background'), {
     id: 'application.background',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
     rootComponents: ['MediaSurface'],
     strictRoot: true,
     rerender: 'keep-mounted',
@@ -56,6 +56,7 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('conversation.input.below'), {
     id: 'conversation.input.below',
     display: 'list',
+    scopes: ['session'],
     maxVisible: 2,
   });
   assert.equal(componentCatalog.getSlot('conversation.header.title.after').maxVisible, 2);
@@ -63,7 +64,7 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('application.splash'), {
     id: 'application.splash',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
     rootComponents: ['MediaSurface'],
     strictRoot: true,
   });
@@ -72,12 +73,12 @@ test('catalog contains the supported components', () => {
   assert.deepEqual(componentCatalog.getSlot('application.menu'), {
     id: 'application.menu',
     display: 'list',
-    scope: 'application',
+    scopes: ['application'],
   });
   assert.deepEqual(componentCatalog.getSlot('application.menu.main'), {
     id: 'application.menu.main',
     display: 'single',
-    scope: 'application',
+    scopes: ['application'],
     rootComponents: ['Iframe'],
     rerender: 'keep-mounted',
   });

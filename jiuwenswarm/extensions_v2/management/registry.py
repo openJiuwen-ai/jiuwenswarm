@@ -51,7 +51,7 @@ from jiuwenswarm.common.system_plugin_recovery import SystemPluginRecovery
 from jiuwenswarm.extensions_v2.event_types.session_start import SessionStartOutput
 from jiuwenswarm.extensions_v2.event_types.session_surface import RenderSurface
 from jiuwenswarm.extensions_v2.management.session_start import SessionStartGate
-from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY
+from jiuwenswarm.extensions_v2.manifest_io import DOMAIN_AGENT_SERVER, DOMAIN_GATEWAY, DOMAIN_WEBUI
 from jiuwenswarm.server.runtime.marketplace.extension_install_state import ExtensionInstallState
 
 logger = logging.getLogger(__name__)
@@ -261,9 +261,15 @@ class ExtensionManager:
             if self._startup_loaded:
                 return []
             roots = tuple(root.resolve() for root in self._registry.package_manager.list_installed())
-            reports = list(await self._registry.load_installed(roots))
+            backend_roots, backend_ids, webui = await asyncio.to_thread(_classify_startup_roots, roots)
+            reports = list(await self._registry.load_installed(backend_roots))
             self._startup_loaded = True
-            self._accepted_roots.update(roots)
+            self._accepted_roots.update(backend_roots)
+            from jiuwenswarm.extensions_v2.management.containers import load_webui_installed
+
+            reports.extend(await load_webui_installed(
+                self.install_dir, webui, backend_ids, recovery_dir=self.report_path.parent,
+            ))
             return reports
 
     def register_managed_root(self, package_id: str, version: str, root: Path) -> Path:
@@ -948,6 +954,27 @@ def _not_installed(
             reason=f"install store has no accepted {package_id}{suffix}",
         ),
     )
+
+
+def _classify_startup_roots(
+    roots: Sequence[Path],
+) -> tuple[list[Path], set[str], list[tuple[Path, Manifest]]]:
+    backend_roots = []
+    backend_ids = set()
+    webui = []
+    for root in roots:
+        try:
+            manifest = load_manifest(root)
+        except ExtensionFailure:
+            # Preserve Core's diagnostics for unreadable or malformed manifests.
+            backend_roots.append(root)
+            continue
+        if manifest.domain == DOMAIN_WEBUI:
+            webui.append((root, manifest))
+        else:
+            backend_roots.append(root)
+            backend_ids.add(manifest.package_id)
+    return backend_roots, backend_ids, webui
 
 
 def _record_recovery_change(

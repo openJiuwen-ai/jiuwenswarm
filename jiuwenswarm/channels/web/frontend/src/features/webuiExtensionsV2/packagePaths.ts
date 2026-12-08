@@ -1,0 +1,22 @@
+export const deploymentPathPattern = /^(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9._~-]+)*$/;
+export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+export const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const assetPattern = /^(.*)\/webui\/releases\/[a-f0-9]{64}\/packages\/([^/]+)\/([^/]+)\/(assets\/.*)$/;
+
+export function validPackagePath(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('assets/') && value.length <= 512
+    && value.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..'
+      && /^[A-Za-z0-9._-]+$/.test(segment));
+}
+
+/** The package a resource published with the page packages belongs to; null for any other address. */
+export function publishedWebUIAssetPackage(url: string): string | null {
+  const match = assetPattern.exec(url);
+  if (!match || !deploymentPathPattern.test(match[1]) || !identityPattern.test(match[2])
+    || !versionPattern.test(match[3].replace('%2B', '+')) || !validPackagePath(match[4])) return null;
+  return match[2];
+}
+
+export function isPublishedWebUIAsset(url: string): boolean {
+  return publishedWebUIAssetPackage(url) !== null;
+}
