@@ -21,6 +21,12 @@ def gateway_proxy_app(monkeypatch, tmp_path):
     from openjiuwen_runtime.foundation.security import link_profile
 
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    # Requests name their instance with the ``cluster_id`` cookie; without it no instance is found.
+    monkeypatch.setattr(Catalog, "instance", AsyncMock(
+        side_effect=lambda db, jid: SimpleNamespace(
+            gateway_http="http://gateway.example:19000", gateway_ws="ws://gateway.example:19000",
+        ) if jid else None,
+    ))
 
     def identity(request):
         assert request.url.path == "/v1/auth/user-session"
@@ -62,9 +68,6 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
     from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
 
     monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
-    monkeypatch.setattr(Catalog, "instance", AsyncMock(
-        return_value=SimpleNamespace(gateway_http="http://gateway.example:19000"),
-    ))
     setup = gateway_proxy_app
     if failure == "link":
         setup.link.endpoint.side_effect = LinkProfileError("unknown endpoint")
@@ -76,7 +79,8 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
         app.router.lifespan_context(app),
         setup.client(transport=httpx.ASGITransport(app=app), base_url="https://web.example") as client,
     ):
-        response = await client.get("/gateway-api/v1/events/stream?scope=alice", headers=[
+        response = await client.get(
+            "/gateway-api/v1/events/stream?scope=alice", cookies={"cluster_id": "X"}, headers=[
             ("Authorization", "Bearer fixture"),
             ("X-Jiuwenswarm-Mtls-Binding-Id", "untrusted-1"),
             ("x-jiuwenswarm-mtls-binding-id", "untrusted-2"),

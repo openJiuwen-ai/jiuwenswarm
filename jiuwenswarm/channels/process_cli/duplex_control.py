@@ -18,7 +18,7 @@ from jiuwenswarm.channels.process_cli.duplex_protocol import decode_control
 from jiuwenswarm.channels.process_cli.machine_io import OneShotWriter
 from jiuwenswarm.channels.process_cli.protocol import RunStatus, RuntimeErrorInfo
 from jiuwenswarm.common.schema.agent import AgentRequest
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 from jiuwenswarm.runtime.interaction import InteractionAnswerInput
 
 _INTERACTIONS = frozenset(
@@ -337,7 +337,7 @@ class DuplexController:
             event = item.event
             if event is None:
                 continue
-            if not event.ok or event.event_type in {"chat.error", "runtime.error"}:
+            if not event.ok or event.event_type in TERMINAL_ERROR_EVENT_TYPES:
                 observe(event)
                 return False
             if event.event_type in _INTERACTIONS:
