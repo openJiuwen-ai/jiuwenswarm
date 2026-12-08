@@ -361,6 +361,7 @@ from jiuwenswarm.runtime.symphony.llm import (
 from jiuwenswarm.common.hooks_config import load_hooks_config
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.log_preview import preview_text
+from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 from jiuwenswarm.common.stage_timer import StageTimer
 from jiuwenswarm.common.tool_ownership import mark_stateless, register_tool, unregister_tool
 from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
@@ -8706,6 +8707,10 @@ class JiuWenSwarmDeepAdapter:
                 raise ValueError(f"invalid model_selection: {exc}") from exc
         session_id = str(getattr(request, "session_id", None) or "").strip()
         explicit_legacy = str(params.get("model_name") or "").strip()
+        if is_qualified_login_model_name(explicit_legacy):
+            # ``#login`` can only mean the login model. A stored selection must not
+            # replace it, or the turn runs on the user's own same-named model.
+            return explicit_legacy
         single_agent = (
             not is_team_mode(getattr(self, "_session_instance_mode", "agent"))
             and not self._is_cron_execution_session(session_id)
@@ -8950,6 +8955,9 @@ class JiuWenSwarmDeepAdapter:
     def _is_uncredentialed_login_model(self, request: AgentRequest, requested: str) -> bool:
         if not requested or self._scoped_login_auth(request) is not None:
             return False
+        if is_qualified_login_model_name(requested):
+            # The same-named configured model below must not vouch for it.
+            return True
         from jiuwenswarm.common.auth.login_credentials import bare_model_name
 
         bare_name = bare_model_name(requested)

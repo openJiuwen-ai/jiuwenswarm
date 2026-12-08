@@ -332,6 +332,71 @@ test('限时免费模型：活动没在跑时，这一栏整个不出现', async
   });
 });
 
+// 免费模型与自配付费模型同名：后端把免费的那条下发成 `<name>#login`，alias 保留原名。
+const sameNameCatalog = [
+  { model_id: 'mdl-paid', model_name: 'glm-5.3', alias: '', is_default: true },
+  { model_name: 'glm-5.3#login', alias: 'glm-5.3', is_free: true, source: 'huawei-maas-login' },
+];
+
+test('a free model sharing a configured model name is listed, selected and sent on its own', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    useSessionStore.getState().setAvailableModels(sameNameCatalog, 'glm-5.3');
+    useSessionStore.getState().setSelectedModelName(sessionId, 'glm-5.3');
+    await mount(createElement(ChatModelSelector));
+    const options = async () => {
+      await click(byId('chat-panel-model-selector-trigger'));
+      return [...byId('chat-panel-model-selector-menu').querySelectorAll('[role="menuitemradio"]')];
+    };
+    const checked = (items) => items.map((node) => node.getAttribute('aria-checked'));
+
+    let items = await options();
+    assert.deepEqual(items.map((node) => node.textContent), ['glm-5.3', 'glm-5.3']);
+    assert.deepEqual(checked(items), ['false', 'true']);
+
+    await click(items[0]);
+    assert.deepEqual(useSessionStore.getState().getModelSelectionPayload(sessionId), { model_name: 'glm-5.3#login' });
+    assert.doesNotMatch(byId('chat-panel-model-selector-trigger').textContent, /#login/);
+
+    items = await options();
+    assert.deepEqual(checked(items), ['true', 'false']);
+    await click(items[1]);
+    assert.deepEqual(useSessionStore.getState().getModelSelectionPayload(sessionId), {
+      model_selection: { type: 'model', id: 'mdl-paid' },
+    });
+  });
+});
+
+test('a scheduled task keeps its free model while a same-named configured model comes and goes', async () => {
+  await withFixture(async ({ mount, click, byId }) => {
+    const submitted = [];
+    const drawer = () => cronDrawer({
+      initial: { ...initialForm, modelName: 'glm-5.3#login' },
+      onSubmit: (value) => submitted.push(value),
+    });
+    const submit = async () => {
+      await click(byId('cron-drawer-submit-btn'));
+      return submitted.at(-1);
+    };
+    await act(async () => useSessionStore.getState().setAvailableModels(sameNameCatalog, 'glm-5.3'));
+    await mount(drawer());
+    assert.equal(byId('cron-drawer-model-unavailable-hint'), null);
+    assert.equal((await submit()).modelName, 'glm-5.3#login');
+
+    // 自配的同名模型删掉后免费条目变回裸名，任务仍指向它，且按当前选择名提交。
+    const free = { model_name: 'glm-5.3', is_free: true, source: 'huawei-maas-login' };
+    await act(async () => useSessionStore.getState().setAvailableModels([free], null));
+    assert.equal(byId('cron-drawer-model-unavailable-hint'), null);
+    assert.equal((await submit()).modelName, 'glm-5.3');
+
+    // 登录失效、只剩自配模型时提示不可用，不能换成付费的那条。
+    await act(async () => useSessionStore.getState().setAvailableModels([sameNameCatalog[0]], 'glm-5.3'));
+    const hint = byId('cron-drawer-model-unavailable-hint');
+    assert.match(hint.textContent, /glm-5\.3/);
+    assert.doesNotMatch(hint.textContent, /#login/);
+    assert.equal((await submit()).modelName, 'glm-5.3#login');
+  });
+});
+
 test('selecting a scheduled-task model submits its ID and leaves the active chat unchanged', async () => {
   await withFixture(async ({ mount, click, byId }) => {
     useSessionStore.setState({ modelGroups: [{

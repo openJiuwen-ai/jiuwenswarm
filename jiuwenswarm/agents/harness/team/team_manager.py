@@ -44,6 +44,7 @@ from agent_gateway.common.cron_team_completion import (
 from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 from jiuwenswarm.common.log_preview import preview_text
+from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 from jiuwenswarm.common.paths import get_trace_dir
 from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
 
@@ -2543,7 +2544,9 @@ class TeamManager:
         # A persisted selection is a business reference, not a runtime
         # snapshot.  Re-resolve it on every cold build so config/credentials
         # and permissions are current.
-        restored_selection = model_selection is None
+        # An explicit ``#login`` name is a choice of its own; a stored selection
+        # would silently put the Team back on the user's same-named model.
+        restored_selection = model_selection is None and not is_qualified_login_model_name(requested_model_name)
         if restored_selection:
             metadata = get_session_metadata(session_id, cache_bust=True)
             team_name = str(metadata.get("team_name") or "").strip()

@@ -162,3 +162,44 @@ def test_stable_selection_clears_previous_free_model_error_classification(adapte
     assert classify_model_error(
         "Error code: 401", login_model=login_credentials.session_uses_login_model("s")
     ) is None
+
+
+def test_qualified_name_selects_the_login_model_over_its_configured_namesake(adapter, monkeypatch):
+    built = {}
+
+    def fake_build(mcc, mco):
+        built.update(mcc)
+        return SimpleNamespace(mcc=mcc)
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.build_model_from_entry", fake_build
+    )
+    request = _request("my-gpt#login", **SCOPED)
+    requested = adapter._requested_model_name(request)
+
+    assert requested == "my-gpt#login"
+    assert adapter._model_config_error(request) is None
+    assert adapter._request_scoped_login_model(request, requested) is not None
+    # The provider only knows the bare name.
+    assert built["model_name"] == "my-gpt"
+    assert built["api_key"] == placeholder_api_key(REF)
+
+
+def test_qualified_name_without_credentials_never_uses_the_configured_namesake(adapter):
+    assert adapter._model_config_error(_request("my-gpt#login"))[0] == "login_required"
+
+
+def test_qualified_name_is_not_replaced_by_the_stored_selection(adapter, monkeypatch):
+    from agent_gateway.common.model_selection import ModelSelection
+
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.model_selection_store.get_session_model_selection",
+        lambda _session_id: ModelSelection(type="model", id="mdl-paid"),
+    )
+    assert adapter._requested_model_name(_request("my-gpt#login", **SCOPED)) == "my-gpt#login"
+
+
+def test_switching_from_the_configured_namesake_to_the_login_model_is_a_switch(adapter):
+    saved = {"type": "model", "id": "mdl-paid"}
+    request = SimpleNamespace(params={"model_name": "my-gpt#login", **SCOPED}, session_id="s", request_id="r")
+    assert adapter._switches_to_login_model(request, "my-gpt#login", saved) is True

@@ -368,6 +368,13 @@ def get_effective_team_model_entries(
         login_model_entry=login_model_entry,
         model_id=model_id,
     )
+    if login_model_entry is not None and selected_entry is login_model_entry:
+        # The pool rotates over entries sharing a name. Keep members that ask for
+        # the selected login model off the user's own same-named endpoint.
+        selected_name = _entry_model_name(login_model_entry)
+        configured_entries = [
+            entry for entry in configured_entries if _entry_model_name(entry) != selected_name
+        ]
     return _prefer_entry_by_model_id(
         _merge_effective_model_entries(
             configured_entries,

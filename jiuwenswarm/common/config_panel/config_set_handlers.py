@@ -37,6 +37,7 @@ from typing import Any
 from openjiuwen.core.foundation.llm import ProviderType
 
 from jiuwenswarm.common.external_cli_runtime import missing_external_cli_sdk_modules
+from jiuwenswarm.common.login_model_name import strip_login_model_suffix
 from jiuwenswarm.common.permission_mode import canonical_permission_facade, permission_profile
 from jiuwenswarm.common.runtime_platform import get_runtime_os
 from jiuwenswarm.common.team_goal_config import leader_goal_enabled, resolve_leader_goal_update
@@ -2276,7 +2277,8 @@ def parse_login_model_settings(raw: Any) -> dict[str, int | None]:
         raise ConfigPanelBadRequest("login_model_settings must be object")
     parsed: dict[str, int | None] = {}
     for name, item in raw.items():
-        model_name = str(name or "").strip()
+        # Settings are stored under the upstream name, whichever name the list published.
+        model_name = strip_login_model_suffix(name)
         if not model_name or not isinstance(item, dict) or "context_window" not in item:
             raise ConfigPanelBadRequest(f"login_model_settings[{name!r}].context_window is required")
         value = item["context_window"]

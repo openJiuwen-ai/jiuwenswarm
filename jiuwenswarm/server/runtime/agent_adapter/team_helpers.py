@@ -65,6 +65,7 @@ from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITED_EVENT_TYPE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
+from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
 from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
@@ -1714,6 +1715,7 @@ def _resolve_team_model_selection(
     params: dict | None,
     *,
     session_id: str,
+    restore_stored: bool = True,
 ) -> dict[str, Any] | None:
     """Resolve the model selection a Team request should carry.
 
@@ -1746,6 +1748,8 @@ def _resolve_team_model_selection(
             selected = SwarmModelSelection.model_validate(model_selection)
             model_selection = ModelSelectionResolver().restore(selected).model_dump()
         return model_selection
+    if not restore_stored:
+        return None
     current_metadata = get_session_metadata(session_id, cache_bust=True)
     stored_selection = None
     team_name_for_selection = str(current_metadata.get("team_name") or "").strip()
@@ -5717,6 +5721,7 @@ async def _process_team_message_stream(
         model_selection = _resolve_team_model_selection(
             params_obj if isinstance(params_obj, dict) else None,
             session_id=session_id,
+            restore_stored=not is_qualified_login_model_name(requested_model_name),
         )
         runtime_model_selection = model_selection
         # Provider-based assembly: build members from the shared config source,
