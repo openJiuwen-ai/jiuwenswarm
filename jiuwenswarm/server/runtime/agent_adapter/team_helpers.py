@@ -6293,8 +6293,6 @@ async def _process_team_message_stream(
         from jiuwenswarm.server.runtime.a2ui.integration import end_enterprise_a2ui
 
         end_enterprise_a2ui(_a2ui_turn)
-        if not stream_kept_lease:
-            await _release_team_create_off_loop(enterprise_create_lease)
         if request_queue is not None:
             _remove_team_waiter(
                 team_manager,
@@ -6309,6 +6307,8 @@ async def _process_team_message_stream(
                     "[TeamHelpers] cleared waiter set: session_id=%s",
                     session_id,
                 )
+        if not stream_kept_lease:
+            await _release_team_create_off_loop(enterprise_create_lease)
         cancelled_submitted_heartbeat = (
             event_stream_cancelled
             and is_heartbeat_request

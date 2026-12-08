@@ -1781,6 +1781,10 @@ class AgentRuntime:
                         response.payload["success"] = merged_pause.success
                         response.payload["has_active_task"] = merged_pause.resumable
                         response.payload["message"] = merged_message
+                    if merged_pause.outcome == "round_fence_refused":
+                        # The Gateway gates pause stream cleanup on the unary status.
+                        # Keep the structured refusal in the E2A error details.
+                        return replace(response, ok=False)
             cancellation_drained = True
             executions_cancelled = False
             # 单 Agent 的 pause 只挂起 ReAct 循环：StreamEventRail 在下一个

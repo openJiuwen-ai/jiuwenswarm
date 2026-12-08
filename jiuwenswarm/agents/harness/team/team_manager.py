@@ -179,6 +179,7 @@ def merge_pause_session_results(
         for candidate in (
             "cancel_preempted",
             "generation_mismatch",
+            "round_fence_refused",
             "failed",
         ):
             if candidate in outcomes:
