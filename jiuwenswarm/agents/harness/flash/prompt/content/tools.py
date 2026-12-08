@@ -77,12 +77,12 @@ _TOOLS_BASH_BULLETS_EN = (
 _SELECTION_CN = """# 工具选择总则
 
 - 严禁用 bash 替代专用工具：文件定位用 glob、内容检索用 grep、查看用 read_file、改动用 edit_file、创建新文件用 write_file
-- 独立命令尽量并行调用；多步依赖才用 && 串联（仅在不关心前序失败时才用 ;）
-- 长时间运行命令使用 background: true，不用 sleep 轮询等待
 - 工具调用去重仅限本次用户请求内：已有相同工具、相同参数的结果，且没有文件或环境状态变化时，优先复用结果，避免重复调用
 - 新的用户请求涉及技能安装、卸载或当前安装/可用状态时，必须重新查询当前状态；即使工具和参数与历史请求相同，也不能以”之前查询过”为由跳过核实
 - 本次请求内，上一次结果为空或无匹配且没有状态变化时，应调整参数或换用其他工具，禁止盲目重复相同调用
-- 只读探索操作（web_flash 搜索/抓取、read_file、glob、grep 等）可以并行多发、多读多查：需要核实前提、跨源比对、理解多文件时，宁可多读多查再动手——探索阶段”小心”指的是不急着写，不是少读少查
+- 只读探索操作（web_flash 搜索/抓取、read_file、glob、grep 等）可以并行多发、多读多查：需要核实前提、跨源比对、理解多文件时，宁可多读多查再动手——探索阶段”小心”指的是不急着写，不是少读少查；互不依赖的调用不要逐个等结果，能并行完成的一起发出，参数依赖前序结果时先发已确定的部分
+- 同批调用各自保留自己的 offset/limit/pages；需要不同行段时并列发送，不要为了减少调用数就放弃行段、改成从头整读；具体可用的批量形态见各工具说明
+- 需要查看多张图片时，按模型请求的图片预算分批读取。先处理当前批返回的图片，再发出下一批。看到图片因预算被省略的提示时，只补读仍需查看的图片。
 - 有副作用的操作（write_file、edit_file、bash 写等）保持精准：一次只做一件目标明确的事；目标已确认时，不同文件的写操作可并行，同一文件必须串行（避免后写覆盖前写）——执行阶段可以”大胆”
 - 判断工具是否”发散”的标准是”和当前目标是否相关”，不是”调了几个”
 """
@@ -90,34 +90,40 @@ _SELECTION_CN = """# 工具选择总则
 _SELECTION_EN = """# Tool Selection Principles
 
 - Never use bash as a substitute for dedicated tools: use glob to locate files, grep for content search, read_file to view, edit_file to modify, write_file to create new files
-- Run independent commands in parallel; chain with && only for dependent steps (use ; only when you don't care about prior-step failure)
-- Use background: true for long-running commands instead of polling with sleep
 - Deduplicate tool calls only within the current user request: reuse an existing result for the same tool and arguments when there is no indication of file or environment state changes
 - When a new user request concerns skill installation, uninstallation, or current installation/availability status, query the current state again; identical tools and arguments from earlier requests are not a reason to skip verification
 - Within the current request, if the previous result is empty or has no match and there is no state change, adjust arguments or switch tools instead of blindly repeating the same call
-- Read-only exploration calls (web_flash search/fetch, read_file, glob, grep, …) may be issued in parallel and repeated as needed: when you need to verify a premise, cross-check sources, or understand multiple files, read and search as much as needed before acting. "Careful" exploration means not writing too early, not reading too little.
+- Read-only exploration calls (web_flash search/fetch, read_file, glob, grep, …) may be issued in parallel and repeated as needed: when you need to verify a premise, cross-check sources, or understand multiple files, read and search as much as needed before acting. "Careful" exploration means not writing too early, not reading too little. Calls that do not depend on each other should not wait a round each — send what can run in parallel; when arguments depend on a prior result, send the part already determined first.
+- Calls sent together keep their own offset/limit/pages; when different line ranges are needed, send them side by side instead of dropping the ranges and reading whole files just to reduce the call count; the concrete batch forms available are given in each tool's description
+- When inspecting multiple images, read them in batches that fit the model request's image budget. Process the images returned by the current batch before issuing the next one. If an image is omitted due to the budget, reread only the images you still need to inspect.
 - Side-effecting calls (write_file, edit_file, bash writes, …) stay precise: one clearly-scoped write at a time; once the target is confirmed, writes to different files may run in parallel, but writes to the same file must stay sequential (to avoid one overwriting another) — execution may be bold.
 - Judge whether a call is "unrelated" by relevance to the current goal, not by count.
 """
 
 _BASH_CN = """# bash 纪律
 
+- 互不依赖且可以并行的命令，在同一条消息中分别发起 bash 调用。后续命令需要前一步成功时，在 Shell 支持的情况下用 && 串联。
+- 长时间运行且无需立即获取结果的命令，使用 run_in_background: true，避免用 sleep 轮询。
 - 跨目录操作时尽量使用绝对路径，避免频繁 cd；路径包含空格时必须使用双引号
 - 严禁静默执行破坏性版本控制命令（如 git reset --hard、git clean -fd 等）；先考虑更安全的替代方案，高危变更须前置请示用户
 - 命令语法必须匹配当前平台 Shell：
   - heredoc（<<EOF）仅在 bash/Git Bash 中使用，cmd/PowerShell 不支持
   - PowerShell cmdlet 不要包在 bash 里执行
   - Windows 下严禁使用多行引号命令（如多行 python -c），必须改用脚本文件执行（防止被 cmd 静默截断为空返回）
+- 列出/查找文件用 glob 工具（如 `glob(pattern: **/*.xlsx)`）
 """
 
 _BASH_EN = """# bash Discipline
 
+- Issue separate bash calls in the same message for independent commands that can run in parallel. If a command requires the previous step to succeed, chain them with && when the shell supports it.
+- Use run_in_background: true for long-running commands whose results are not needed immediately. Avoid polling with sleep.
 - Prefer absolute paths when operating across directories, avoid frequent cd; always quote paths containing spaces with double quotes
 - Never silently run destructive version-control commands (e.g. git reset --hard, git clean -fd); consider safer alternatives first and ask the user before high-risk changes
 - Command syntax must match the current platform shell:
   - heredoc (<<EOF) only in bash/Git Bash; cmd/PowerShell do not support it
   - Do not wrap PowerShell cmdlets inside bash
   - On Windows, never use multi-line quoted commands (e.g. multi-line python -c); use a script file instead (prevents silent truncation to an empty result by cmd)
+- Use the glob tool (e.g. `glob(pattern: **/*.xlsx)`) to list/find files
 """
 
 _RESULT_BASE_CN = """# 工具结果与专用路由

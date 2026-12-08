@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_04 / node-contract |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（主战场：plan_node.py / json_utils.py / thinking_seam.py；executor.py 的回调绑定、LLM 与 ask_user 实现侧） |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | [[F_02]]（`_needs_fallback` 标志检测 + 回调槽 12→11）；[[F_04]]（python_cmd 注入契约）；关联 bugfix [[B_02]]（异常通道 guard 置位 + 标志剥离解耦） |
 
 > 代码定位约定：本文一律用"文件 + 方法名"定位；随附行号必然随代码演进漂移，以方法名为准。
@@ -145,6 +145,12 @@ class PlanNode(ABC):
 | 11 | `_should_skip_subplan_execute` | `should_skip_subplan_execute` | `executor._should_skip_subplan_execute` | HITL resume：completed stage 跳过 |
 
 回调未初始化即调用 → RuntimeError（N5）。槽 11 是 HITL resume 专用**查询接口**（非执行钩子）：编排节点经 `should_skip_subplan` 公开方法查询，回调缺失时返回 False，不 raise；in_progress stage 的重复 task.start 跳过已内联于 `_before_subplan_execute` 按 task_states 快照判定（原槽 12 `should_suppress_subplan_start_banner` 已删，[[F_02]] D7）。
+
+`set_runtime_callbacks` 另接收可选的 `batch_runtime_cache: dict | None` 运行时资源，
+默认 None；它不是新增回调槽，也不改变 11 个回调的语义。Executor 在 deepcopy 节点树之后
+将同一引用递归绑定到全部节点。缓存由本次批次创建并在所有退出路径清空，不进入业务 inputs、
+模型参数、ledger、产物或恢复快照；单段和 legacy full 不注入。技能自行命名缓存键并验证环境身份，
+只复用成功的静态初始化结果；请求级工具可见性仍须由当前执行器探测。
 
 **group / leaf 节点差异**（框架不区分类型，差异纯靠组合）：
 

@@ -36,6 +36,7 @@ _DEFAULT_PROGRESSIVE_EAGER_TOOLS = [
     "fetch_webpage",
     "web_image_search",
     "ask_user",
+    "send_file_to_user",
     "list_files",
     "read_file",
     "write_file",

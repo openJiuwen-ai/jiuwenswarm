@@ -356,3 +356,102 @@ async def test_hot_reload_toggles_catalog(tmp_path) -> None:
     await rail.before_model_call(SimpleNamespace(agent=agent2))
     assert "skills" not in builder2.removed
     assert builder2.sections == {}
+
+
+# ── search_skill 可见性门控（评审：按 search_skill 工具实际可见性 react.disabled_tools，
+#    而非 flash.skill_selection.enabled）──
+
+
+def _manifest(tmp_path):
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "skills:\n  xlsx-craft:\n    default_enabled: true\n    description: Excel\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_default_hides_guidance(tmp_path) -> None:
+    """缺省（无 disabled_tools_provider）→ search_skill 视为不可见，总则不含引导。"""
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path))
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    overview = builder.sections["skill_overview"].content["cn"]
+    assert "search_skill" not in overview
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_visible_includes_guidance(tmp_path) -> None:
+    """search_skill 不在 disabled_tools → 可见，总则含 search_skill 引导。"""
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path), disabled_tools_provider=lambda: [])
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    overview = builder.sections["skill_overview"].content["cn"]
+    assert "search_skill" in overview
+    assert "暂不可检索" not in overview
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_provider_error_falls_back_hidden(tmp_path) -> None:
+    """disabled_tools_provider 抛异常 → 回退视为不可见。"""
+
+    def _boom():
+        raise RuntimeError("boom")
+
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path), disabled_tools_provider=_boom)
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    overview = builder.sections["skill_overview"].content["cn"]
+    assert "search_skill" not in overview
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_hot_reload(tmp_path) -> None:
+    """search_skill 可见性每轮现读：翻禁用后总则不再引导。"""
+    state = {"disabled": []}
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path), disabled_tools_provider=lambda: state["disabled"])
+
+    b1 = _FakeBuilder("cn")
+    a1 = _FakeAgent(b1)
+    rail.init(a1)
+    await rail.before_model_call(SimpleNamespace(agent=a1))
+    assert "search_skill" in b1.sections["skill_overview"].content["cn"]
+
+    state["disabled"] = ["search_skill"]
+    b2 = _FakeBuilder("cn")
+    a2 = _FakeAgent(b2)
+    await rail.before_model_call(SimpleNamespace(agent=a2))
+    assert "search_skill" not in b2.sections["skill_overview"].content["cn"]
+
+
+def test_render_catalog_hidden_tail_respects_gate() -> None:
+    """截断尾注：search_skill 可见时提示检索，不可见时提示仅展示前 N 条。"""
+    skills = [("a", "A"), ("b", "B")]
+    on = FlashSkillRail(catalog_max_entries=1, disabled_tools_provider=lambda: [])
+    assert "search_skill" in on._render_catalog(skills, "cn")
+
+    off = FlashSkillRail(catalog_max_entries=1, disabled_tools_provider=lambda: ["search_skill"])
+    text_off = off._render_catalog(skills, "cn")
+    assert "search_skill" not in text_off
+    assert "仅展示前 1 条" in text_off
+
+
+def test_render_catalog_fallback_branches_respect_gate() -> None:
+    """兜底分支（清单缺失 / 无启用技能）：search_skill 不可见时不再引导。"""
+    on = FlashSkillRail(disabled_tools_provider=lambda: [])
+    assert "search_skill" in on._render_catalog(None, "cn")
+    assert "search_skill" in on._render_catalog([], "cn")
+
+    off = FlashSkillRail(disabled_tools_provider=lambda: ["search_skill"])
+    assert "search_skill" not in off._render_catalog(None, "cn")
+    assert "search_skill" not in off._render_catalog([], "cn")

@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-02 |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -150,6 +150,16 @@ Relay packages/api的结果消费变更已被用户排除，本步不应用此�
 | P4 暂停 | SegmentContext.checkpoint将batch纯数据加入原段控制 → 原ResumeContextManager保存 → AbortError透传，父循环不推进cursor |
 | P5 原批恢复 | _resume_state校验身份/指纹/前缀 → 当前完整源码校验 → 原段恢复inputs/task_states → 当前段完成提交 → 按审阅组合停批或继续 |
 | P6 模型披露 | AcceleratorRail复制请求工具卡 → renderer按batch_enabled输出指南/schema → Deep/Flash实际模型输入；根加载只追加说明和只读进度 |
+
+## 批次内初始化结果复用
+
+`run_batch_stream` 为本次调用创建 `batch_runtime_cache` 字典，各段仍新建 SkillTurbo/Executor，
+经 `SkillTurbo.run_accelerator_stream(batch_runtime_cache=...)` 传入，由门面绑定执行器，
+再通过节点运行时绑定共享该字典。批次编排不访问门面的私有执行器；未传入时默认为 None。
+引擎不识别技能名或初始化节点名，也不把它传入 inputs。
+完整结束、失败、取消、审阅停点和 AbortError 暂停均在 finally 清空缓存；恢复调用创建新字典。
+已完成阶段跳过时不预热缓存，由后续第一个实际执行的阶段初始化。
+缓存不替代原有源码指纹、前置文件、审批、权限及后置校验，不能作为交付完成证据。
 
 ## 异常分支与退出路径
 

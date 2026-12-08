@@ -55,10 +55,10 @@ class FlashPersonaRail(DeepAgentRail):
     def __init__(self) -> None:
         super().__init__()
         self._system_prompt_builder: Any = None
-        # 已拆分过的 builder 身份（id）。按 builder 而非实例级 bool 判断：热重载会重建
+        # 已拆分过的 builder 对象引用。按 builder 而非实例级 bool 判断：热重载会重建
         # system_prompt_builder 并重新带入完整 identity 巨石段，实例级 flag 会阻止对新
-        # builder 再次拆分，导致闪回未拆分的巨石提示词。
-        self._split_builder_id: int | None = None
+        # builder 再次拆分，导致闪回未拆分的巨石提示词。存引用（非 id()）防地址复用误判。
+        self._split_builder_id: Any | None = None
         # 拆分前的原始 identity 段快照（name, priority, content），restore 用（评审 #4）。
         self._original_identity: tuple[str, int, Any] | None = None
 
@@ -67,6 +67,9 @@ class FlashPersonaRail(DeepAgentRail):
 
     def uninit(self, agent: Any) -> None:
         self._system_prompt_builder = None
+        # 评审 P2-2：释放 builder 引用与拆分快照，避免热重载后旧 builder/正文被强引用钉住。
+        self._split_builder_id = None
+        self._original_identity = None
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = (
@@ -85,11 +88,11 @@ class FlashPersonaRail(DeepAgentRail):
     def _maybe_split_identity(self, builder: Any) -> None:
         """按 builder 身份幂等拆分：同一 builder 拆一次；新 builder 重新拆分。
 
-        拆分成功后记录 ``id(builder)``，避免 intro 段仍叫 ``identity``（priority 0）
-        导致每轮重复命中守卫打 warning；热重载重建 builder 后 ``id`` 变化，会重新
+        拆分成功后记录 builder 对象引用，避免 intro 段仍叫 ``identity``（priority 0）
+        导致每轮重复命中守卫打 warning；热重载重建 builder 后对象变化，会重新
         走拆分流程（新 builder 的 identity 段是重新构造的完整巨石）。
         """
-        if self._split_builder_id == id(builder):
+        if self._split_builder_id is builder:
             return
         section = self._get_section(builder, _SECTION_IDENTITY)
         if section is None:
@@ -138,7 +141,7 @@ class FlashPersonaRail(DeepAgentRail):
             if self._get_section(builder, section.name) is None:
                 continue
             builder.add_section(section)
-        self._split_builder_id = id(builder)
+        self._split_builder_id = builder
 
     def restore(self, builder: Any) -> None:
         """撤销本 rail 的拆分（评审 #4）：移除派生段、恢复原始 identity、重置幂等状态。
@@ -151,7 +154,7 @@ class FlashPersonaRail(DeepAgentRail):
         """
         if builder is None or self._original_identity is None:
             return
-        if self._split_builder_id is not None and self._split_builder_id != id(builder):
+        if self._split_builder_id is not None and self._split_builder_id is not builder:
             # 快照来自旧 builder（热重载重建）：保留新 builder 原样，清掉旧快照。
             self._split_builder_id = None
             self._original_identity = None

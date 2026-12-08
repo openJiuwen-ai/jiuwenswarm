@@ -389,7 +389,7 @@ async def handle_session_create(ctx: RequestContext) -> None:
                     session_id=session_id,
                     new_todo_object=adapter_mode == "flash",
                     channel_id=channel_id,
-                    user_id=params.get("user_id", ""),
+                    user_id=identity.get("user_id", ""),
                     title=params.get("title", ""),
                     mode=canonical_mode,
                     project_dir=project_dir,

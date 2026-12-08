@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -141,8 +142,37 @@ async def test_partial_verifies_facts_individually_for_downstream(storage, tmp_p
         await assemble_segment_inputs(ctx, invalid_consumer, {}, ledger)
 
 
-@pytest.mark.parametrize("bad", ["x" * 2049, float("nan"), object()])
-async def test_invalid_big_nonjson_and_undeclared_facts_are_not_submitted(storage, tmp_path, bad):
+@pytest.mark.parametrize("value", [
+    "x" * 2049,
+    "诊断内容" * 200,
+    [{"page": page, "errors": ["页面降级说明" * 100]} for page in range(5)],
+], ids=["ascii", "chinese", "diagnostics"])
+@pytest.mark.parametrize("status", ["ok", "partial"])
+async def test_large_json_facts_roundtrip_through_results_ledger_and_upstream(storage, tmp_path, value, status):
+    ledger, ctx = await setup(storage, tmp_path)
+    spec = make_spec(facts=["receipt", "handover"])
+    inputs, _ = await assemble_segment_inputs(ctx, spec, {}, ledger)
+    (Path(inputs["run_dir"]) / "prep.json").write_text("{}", encoding="utf-8")
+    assert len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > 2048
+    output = await finalize_segment_result(ctx, spec,
+        {"status": status, "facts": {"receipt": value}, "handoff": {"facts": {"handover": value}}},
+        inputs, initial_inputs=copy.deepcopy(inputs))
+    assert output["status"] == status and output["facts"] == {"receipt": value, "handover": value}
+    assert all(item["verified"] for item in output["facts_provenance"].values()) and not output["warnings"]
+    consumer = make_spec(ident="export", properties={"receipt": {}}, required=["receipt"], requires=[
+        {"kind": "ledger_fact", "key": "receipt", "producer": "prep"}])
+    batch_inputs, warnings = await assemble_segment_inputs(ctx, consumer, {}, ledger, output)
+    assert batch_inputs["receipt"] == value and not warnings
+    ledger.record_segment(spec=spec, result=output, plan_code_hash="h")
+    assert await ledger.save(storage.session())
+    reloaded = await SkillRunLedger.load(storage.session(), skill="demo-craft", task_key=ledger.task_key)
+    assert {key: reloaded.data["facts"][key] for key in output["facts"]} == output["facts"]
+    saved_inputs, warnings = await assemble_segment_inputs(ctx, consumer, {}, reloaded)
+    assert saved_inputs["receipt"] == value and not warnings
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), object()])
+async def test_nonjson_and_undeclared_facts_are_not_submitted(storage, tmp_path, bad):
     ledger, ctx = await setup(storage, tmp_path)
     spec = make_spec(facts=["good", "bad"])
     inputs, _ = await assemble_segment_inputs(ctx, spec, {}, ledger)

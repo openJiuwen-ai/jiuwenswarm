@@ -43,7 +43,6 @@ from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
-from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointerProvider
 from openjiuwen.core.single_agent import AgentCard, ReActAgentConfig
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.sys_operation import (
@@ -286,7 +285,11 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     _build_mysql_async_engine,
     _build_postgresql_async_engine,
     _gateway_db_pool_kwargs,
+    attach_enterprise_db_client_if_needed,
+    build_checkpointer_conf,
     ensure_persistent_checkpointer,
+    format_checkpointer_log_target,
+    get_configured_checkpoint_type,
     reset_shared_checkpoint_for_tests,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.parse_utils import (
@@ -532,6 +535,9 @@ from jiuwenswarm.agents.harness.common.rails import (
     SymphonyOrchestrationRail,
     TaskExecutionRail,
     ContextOverflowRecoveryRail,
+)
+from jiuwenswarm.agents.harness.common.rails.ask_user_templates import (
+    ASK_USER_TEMPLATES,
 )
 from jiuwenswarm.agents.harness.common.rails.eternal_conversation import (
     EternalConversationRail,
@@ -5150,7 +5156,7 @@ class JiuWenSwarmDeepAdapter:
         return service_id, agent_id
 
     async def set_checkpoint(self) -> None:
-        """Create / reuse a per-agent sqlite checkpointer under ``workspace_{key}/.checkpoint``."""
+        """Create / reuse a per-agent checkpointer under ``workspace_{key}/.checkpoint``."""
         if self._checkpointer is not None:
             self._bind_checkpointer_to_rails()
             return
@@ -5159,51 +5165,61 @@ class JiuWenSwarmDeepAdapter:
                 self._bind_checkpointer_to_rails()
                 return
             try:
-                PersistenceCheckpointerProvider()
+                checkpoint_type = get_configured_checkpoint_type()
                 user_ws = getattr(self, "_user_workspace_dir", None)
-                checkpoint_path = (
-                    Path(user_ws) / ".checkpoint"
-                    if user_ws is not None
-                    else get_checkpoint_dir()
+                if user_ws is not None:
+                    checkpoint_path = Path(user_ws) / ".checkpoint"
+                    from jiuwenswarm.server.runtime.tenant_agent_pool import (
+                        TenantAgentPool,
+                    )
+
+                    env_svc = getattr(self, "_env_service_id", None)
+                    svc = getattr(self, "_service_id", None)
+                    env_agent = getattr(self, "_env_agent_id", None)
+                    agent = getattr(self, "_agent_id", None)
+                    tenant_scope: tuple[str, str] | None = (
+                        TenantAgentPool.normalize_tenant_id(
+                            env_svc if env_svc is not None else svc
+                        ),
+                        TenantAgentPool.normalize_tenant_id(
+                            env_agent if env_agent is not None else agent
+                        ),
+                    )
+                else:
+                    checkpoint_path = Path(get_checkpoint_dir())
+                    tenant_scope = None
+
+                conf = build_checkpointer_conf(
+                    checkpoint_type,
+                    checkpoint_path,
+                    tenant_scope=tenant_scope,
                 )
-                checkpoint_path.mkdir(parents=True, exist_ok=True)
-                conf: dict[str, Any] = {
-                    "db_type": "sqlite",
-                    "db_path": f"{checkpoint_path}/checkpoint",
-                }
-
-                checkpoint_db_type = os.getenv("CHECKPOINT_DB_TYPE", "").strip().lower()
-                if is_enterprise():
-                    from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
-
-                    if is_mysql(checkpoint_db_type):
-                        mysql_engine = await _build_mysql_async_engine()
-                        if mysql_engine is not None:
-                            conf["db_client"] = mysql_engine
-                            logger.info(
-                                "[JiuWenSwarmDeepAdapter] use mysql db_client for checkpointer"
-                            )
-                    elif is_postgresql(checkpoint_db_type):
-                        postgresql_engine = await _build_postgresql_async_engine()
-                        if postgresql_engine is not None:
-                            conf["db_client"] = postgresql_engine
-                            logger.info(
-                                "[JiuWenSwarmDeepAdapter] use postgresql db_client "
-                                "for checkpointer"
-                            )
+                await attach_enterprise_db_client_if_needed(
+                    checkpoint_type,
+                    conf,
+                    is_enterprise_fn=is_enterprise,
+                    build_mysql_engine=_build_mysql_async_engine,
+                    build_postgresql_engine=_build_postgresql_async_engine,
+                )
 
                 checkpointer = await CheckpointerFactory.create(
-                    CheckpointerConfig(type="persistence", conf=conf),
+                    CheckpointerConfig(type=checkpoint_type, conf=conf),
                 )
                 self._checkpointer = checkpointer
                 # Do not set process-wide default here: concurrent agents must keep
                 # using their own self._checkpointer (align with test/jiuwenclaw).
                 self._bind_checkpointer_to_rails()
                 logger.info(
-                    "[JiuWenSwarmDeepAdapter] persistent checkpointer ready: "
-                    "path=%s",
-                    checkpoint_path / "checkpoint",
+                    "[JiuWenSwarmDeepAdapter] checkpointer ready: type=%s %s",
+                    checkpoint_type,
+                    format_checkpointer_log_target(checkpoint_type, conf),
                 )
+            except ValueError as exc:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] invalid checkpointer configuration: %s",
+                    exc,
+                )
+                raise
             except Exception as exc:
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] fail to setup checkpoint due to: %s",
@@ -8618,9 +8634,17 @@ class JiuWenSwarmDeepAdapter:
         return subagent_rail
 
     def _build_structured_ask_user_rail(self) -> StructuredAskUserRail | None:
-        """Build StructuredAskUserRail for agent mode clarification."""
+        """Build StructuredAskUserRail for agent mode clarification.
+
+        deep / flash 传入模板表：模型可用 ask_user(template_id="revise") 引用
+        再改改两轮卡，题目由引擎展开，System Prompt 不必携带题目全文。
+        code 适配器有自己的构建方法，不传模板表。
+        """
         try:
-            return StructuredAskUserRail(language=self._resolve_runtime_language())
+            return StructuredAskUserRail(
+                language=self._resolve_runtime_language(),
+                templates=ASK_USER_TEMPLATES,
+            )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] StructuredAskUserRail create failed: %s", exc)
             return None

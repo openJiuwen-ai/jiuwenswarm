@@ -97,7 +97,8 @@ def _glob_records(condition, bases: dict[str, Path], roots: tuple[Path, ...]) ->
 
 def _small_json(value: Any) -> bool:
     try:
-        return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= 2048
+        json.dumps(value, ensure_ascii=False, allow_nan=False)
+        return True
     except (TypeError, ValueError):
         return False
 
