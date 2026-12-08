@@ -27,9 +27,39 @@ def _read_projects(path: Path) -> list[dict]:
     return json.loads(p.read_text(encoding="utf-8")).get("projects", [])
 
 
+@pytest.fixture(autouse=True)
+def _real_project_paths(tmp_path, monkeypatch):
+    """Legacy fixtures used fictional drive letters; map them to real temp dirs."""
+    def resolve(path):
+        raw = str(path)
+        if raw.startswith("E:\\"):
+            mapped = tmp_path / raw.removeprefix("E:\\")
+            mapped.mkdir(parents=True, exist_ok=True)
+            return mapped.resolve()
+        candidate = Path(raw).expanduser().resolve(strict=True)
+        if not candidate.is_dir():
+            raise ValueError("project_dir must be an existing directory")
+        return candidate
+
+    from jiuwenswarm.server.runtime.session import project_store
+
+    original_get_by_dir = project_store.get_project_by_dir
+    original_get_by_dir_and_mode = project_store.get_project_by_dir_and_mode
+
+    def get_by_dir(path, **kwargs):
+        return original_get_by_dir(str(resolve(path)), **kwargs)
+
+    def get_by_dir_and_mode(path, mode, **kwargs):
+        return original_get_by_dir_and_mode(str(resolve(path)), mode, **kwargs)
+
+    monkeypatch.setattr(project_store, "resolve_project_dir", resolve)
+    monkeypatch.setattr(project_store, "get_project_by_dir", get_by_dir)
+    monkeypatch.setattr(project_store, "get_project_by_dir_and_mode", get_by_dir_and_mode)
+
+
 class TestCreateProject:
     @staticmethod
-    def test_create_persists_and_get_by_id(project_store_dir):
+    def test_create_persists_and_get_by_id(project_store_dir, tmp_path):
         from jiuwenswarm.server.runtime.session.project_store import (
             create_project, get_project_by_id,
         )
@@ -37,7 +67,7 @@ class TestCreateProject:
         proj = create_project("我的应用", "E:\\projA")
         assert proj.project_id.startswith("proj_")
         assert proj.name == "我的应用"
-        assert proj.project_dir == "E:\\projA"
+        assert proj.project_dir == str((tmp_path / "projA").resolve())
         assert proj.hidden is False
         assert proj.pinned is False
         assert proj.pin_order == 0
@@ -95,7 +125,7 @@ class TestSaveProject:
         assert found.pin_order == 5
 
     @staticmethod
-    def test_save_appends_when_id_not_found(project_store_dir):
+    def test_save_appends_when_id_not_found(project_store_dir, tmp_path):
         from jiuwenswarm.server.runtime.session.project_store import (
             save_project, get_project_by_id, Project,
         )
@@ -106,7 +136,7 @@ class TestSaveProject:
         found = get_project_by_id("proj_manual", cache_bust=True)
         assert found is not None
         assert found.name == "M"
-        assert found.project_dir == "E:\\m"
+        assert found.project_dir == str((tmp_path / "m").resolve())
 
 
 class TestListProjects:
@@ -250,7 +280,7 @@ class TestPinReindex:
 
 class TestCreateProjectChecked:
     @staticmethod
-    def test_create_new_returns_not_restored(project_store_dir):
+    def test_create_new_returns_not_restored(project_store_dir, tmp_path):
         from jiuwenswarm.server.runtime.session.project_store import (
             create_project_checked,
         )
@@ -259,7 +289,7 @@ class TestCreateProjectChecked:
         assert proj.project_id.startswith("proj_")
         assert restored is False
         assert proj.name == "P"
-        assert proj.project_dir == "E:\\p"
+        assert proj.project_dir == str((tmp_path / "p").resolve())
 
 
     @staticmethod
@@ -426,6 +456,7 @@ class TestCrossModeCoexistence:
 
         # 用真实绝对路径,确保 resolve_cron_project_id 的 isabs 校验跨平台通过
         proj_dir = str(project_store_dir.parent / "proj")
+        Path(proj_dir).mkdir()
         proj_work, _ = create_project_checked("App", proj_dir, work_mode="work")
         proj_code, _ = create_project_checked("App", proj_dir, work_mode="code")
 

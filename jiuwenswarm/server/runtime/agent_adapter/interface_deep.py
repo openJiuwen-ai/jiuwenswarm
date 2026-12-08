@@ -19582,7 +19582,6 @@ class JiuWenSwarmDeepAdapter:
             tools = parse_client_tools(params.get("client_tools", []))
             data = {
                 "tools": tools, "data": invocation_data, "agent": self._instance,
-                "role_instructions": metadata.get("role_instructions", ""),
                 "previous_names": set(application_tool_cards(self._instance)),
             }
             _APPLICATION_RUNS[reference] = data
