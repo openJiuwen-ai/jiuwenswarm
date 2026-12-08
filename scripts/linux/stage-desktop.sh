@@ -21,11 +21,13 @@ Categories=Office;
 StartupWMClass=jiuwenswarm-electron
 DESKTOP
 
-chmod 755 "$stage$prefix/chrome-sandbox"
-cat > "$stage/DEBIAN/postinst" <<POSTINST
+# Electron's setuid sandbox ships as package metadata (root:root through
+# dpkg-deb --root-owner-group): dpkg then honours a local dpkg-statoverride,
+# which a postinst chmod would undo on every upgrade.
+chmod 4755 "$stage$prefix/chrome-sandbox"
+cat > "$stage/DEBIAN/postinst" <<'POSTINST'
 #!/bin/sh
-[ "\$1" = configure ] || exit 0
-chown root:root "$prefix/chrome-sandbox" && chmod 4755 "$prefix/chrome-sandbox" || exit 1
+[ "$1" = configure ] || exit 0
 POSTINST
 cat > "$stage/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh

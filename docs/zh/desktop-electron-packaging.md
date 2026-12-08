@@ -100,13 +100,15 @@ Windows upgrade preservation: both installers copy and hash complete old Node pr
 
 安装：双击 deb，或执行 `sudo apt install ./workswarm_<版本>_arm64.deb`。应用位于 `/opt/WorkSwarm`，`/usr/bin/workswarm` 指向包内启动器；安装时为每个普通用户在桌面目录创建一次快捷方式，卸载只删除带本包标记的快捷方式。包的 `Depends` 声明了 Electron 直接链接和运行时加载的系统库（含 `libnotify4`、`libsecret-1-0`、`libxtst6`）以及 `xdg-utils`，缺少依赖的系统会在安装阶段由 apt 补齐或拒绝，而不是装完后启动失败。
 
+从旧的 `workswarm-uos` 包迁移：旧包卸载后，其用户级 `workswarm.service` 可能仍在运行并持有 `~/.jiuwenswarm/.gateway.lock`，新版 Gateway 因工作区被占用而退出，界面停在“加载配置中”。用 `systemctl --user status workswarm.service` 确认旧服务是否在运行，用 `systemctl --user stop workswarm.service` 停止后重新打开 WorkSwarm。
+
 启动器（`scripts/linux/workswarm-launcher.sh`）按桌面环境补充 Electron 参数：
 
 - Deepin/UOS 的 Wayland 会话且有 `DISPLAY` 时追加 `--ozone-platform=x11`，经 XWayland 获取桌面缩放并使用系统中文输入法。
-- X11/XWayland 下取桌面缩放与工作区可容纳最小窗口（1100×760）的较小值，结果不为 1 时追加 `--force-device-scale-factor`（如 2880×1920、缩放 2 时为 `2.00`）。
+- X11/XWayland 下取桌面缩放与主显示器工作区（工作区与 xrandr 主显示器取交集，多屏时不按整个虚拟桌面计算）可容纳最小窗口（1100×760）的较小值。桌面缩放不为 1 或结果不为 1 时追加 `--force-device-scale-factor`（如 2880×1920、缩放 2 时为 `2.00`；缩放 2 而工作区只容得下 1 倍时显式传 `1.00`）。
 - 覆盖方式：命令行显式参数优先；`WORKSWARM_SCALE_FACTOR=<倍率>` 指定倍率，`0`/`off` 关闭自动缩放；`WORKSWARM_OZONE_PLATFORM=auto` 交由 Electron 选择平台，或指定其他平台值。`WORKSWARM_LAUNCHER_DEBUG=1` 在 stderr 输出决策。
 
-Linux arm64 deb: build with `bash scripts/build-linux-deb.sh` (Docker, Debian buster arm64, glibc 2.28); the Electron version comes only from the desktop `package.json`. The package installs to `/opt/WorkSwarm` with `/usr/bin/workswarm` as the launcher, and its `Depends` covers the libraries Electron links or loads at run time plus `xdg-utils`. On Deepin/UOS Wayland sessions the launcher selects XWayland (`--ozone-platform=x11`); on X11 it passes `min(desktop scale, work-area fit)` as `--force-device-scale-factor` whenever that differs from 1. Explicit arguments win; `WORKSWARM_SCALE_FACTOR` and `WORKSWARM_OZONE_PLATFORM` override the automatic choice, and `WORKSWARM_LAUNCHER_DEBUG=1` prints the decision.
+Linux arm64 deb: build with `bash scripts/build-linux-deb.sh` (Docker, Debian buster arm64, glibc 2.28); the Electron version comes only from the desktop `package.json`. The package installs to `/opt/WorkSwarm` with `/usr/bin/workswarm` as the launcher, and its `Depends` covers the libraries Electron links or loads at run time plus `xdg-utils`. When migrating from the old `workswarm-uos` package, its user-level `workswarm.service` may keep running and hold `~/.jiuwenswarm/.gateway.lock`, so the new Gateway exits and the window stays on "loading configuration": check it with `systemctl --user status workswarm.service` and stop it with `systemctl --user stop workswarm.service` before reopening WorkSwarm. On Deepin/UOS Wayland sessions the launcher selects XWayland (`--ozone-platform=x11`); on X11 it passes `min(desktop scale, work-area fit)` as `--force-device-scale-factor`, measuring the work area on the primary monitor, whenever the desktop scale or the result differs from 1. Explicit arguments win; `WORKSWARM_SCALE_FACTOR` and `WORKSWARM_OZONE_PLATFORM` override the automatic choice, and `WORKSWARM_LAUNCHER_DEBUG=1` prints the decision.
 
 ## 4. Electron 运行时（main.cjs）
 

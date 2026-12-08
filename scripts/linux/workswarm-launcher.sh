@@ -4,27 +4,43 @@ min_width=1100
 min_height=720
 title_bar=40
 
+# Prints "width height" of the space the window can use on the primary monitor.
 work_area() {
     desktop=$(xprop -root _NET_CURRENT_DESKTOP 2>/dev/null | awk -F'= ' '$2 ~ /^[0-9]+$/ {print $2}')
-    area=$(xprop -root _NET_WORKAREA 2>/dev/null | LC_ALL=C awk -F' = ' -v d="${desktop:-0}" '
+    # _NET_WORKAREA spans the whole virtual screen (every monitor, minus panels).
+    workarea=$(xprop -root _NET_WORKAREA 2>/dev/null | LC_ALL=C awk -F' = ' -v d="${desktop:-0}" '
         NF == 2 {
-            n = split($2, a, /, */); i = 4*d + 3
-            if (i+1 <= n && a[i] ~ /^[0-9]+$/ && a[i+1] ~ /^[0-9]+$/ && a[i]+0 > 0 && a[i+1]+0 > 0)
-                print a[i], a[i+1]
+            n = split($2, a, /, */); i = 4*d + 1
+            if (i+3 <= n && a[i] ~ /^[0-9]+$/ && a[i+1] ~ /^[0-9]+$/ && a[i+2] ~ /^[0-9]+$/ && a[i+3] ~ /^[0-9]+$/ \
+                && a[i+2]+0 > 0 && a[i+3]+0 > 0)
+                print a[i], a[i+1], a[i+2], a[i+3]
         }')
-    if [ -n "$area" ]; then printf '%s\n' "$area"; return; fi
-    area=$(xrandr --current 2>/dev/null | LC_ALL=C awk '
+    monitor=$(xrandr --current 2>/dev/null | LC_ALL=C awk '
         $2 == "connected" {
             for (i=3; i<=NF; i++) if ($i ~ /^[0-9]+x[0-9]+[+-][0-9]+[+-][0-9]+$/) {
                 split($i, a, /[x+-]/)
                 if (a[1]+0 > 0 && a[2]+0 > 0) {
-                    if ($3 == "primary") { print a[1], a[2]; primary=1; exit }
-                    if (!first) first=a[1] " " a[2]
+                    if ($3 == "primary") { print a[3], a[4], a[1], a[2]; primary=1; exit }
+                    if (!first) first=a[3] " " a[4] " " a[1] " " a[2]
                 }
             }
         }
         END { if (!primary && first) print first }')
-    if [ -n "$area" ]; then printf '%s\n' "$area"; return; fi
+    if [ -n "$workarea" ] || [ -n "$monitor" ]; then
+        # Clip the work area to the primary monitor; either alone is used as is.
+        LC_ALL=C awk -v w="$workarea" -v m="$monitor" 'BEGIN {
+            nw = split(w, a, " "); nm = split(m, b, " ")
+            if (nw == 4 && nm == 4) {
+                left = (a[1] > b[1]) ? a[1] : b[1]; top = (a[2] > b[2]) ? a[2] : b[2]
+                right = (a[1]+a[3] < b[1]+b[3]) ? a[1]+a[3] : b[1]+b[3]
+                bottom = (a[2]+a[4] < b[2]+b[4]) ? a[2]+a[4] : b[2]+b[4]
+                if (right > left && bottom > top) { print right-left, bottom-top; exit }
+                print b[3], b[4]; exit
+            }
+            if (nw == 4) print a[3], a[4]; else print b[3], b[4]
+        }'
+        return
+    fi
     xdpyinfo 2>/dev/null | LC_ALL=C awk '$1 == "dimensions:" && $2 ~ /^[1-9][0-9]*x[1-9][0-9]*$/ {
         split($2, a, "x"); print a[1], a[2]; exit
     }'
@@ -105,7 +121,10 @@ else
             split(s, digits, /[.]/)
             scale100 = digits[1]*100 + substr(digits[2] "00", 1, 2)
             if (scale100 < f) f = scale100
-            if (f >= 60 && (f != 100 || shrink_only == "yes")) printf "%.2f", f/100
+            # Omit the flag only when nothing changes: a desktop already at 1x
+            # that fits. A higher desktop scale clamped down to 1.00 must still
+            # be passed, or Electron would apply the desktop scale itself.
+            if (f >= 60 && (f != 100 || scale100 != 100 || shrink_only == "yes")) printf "%.2f", f/100
         }')
     else decision=no-geometry
     fi

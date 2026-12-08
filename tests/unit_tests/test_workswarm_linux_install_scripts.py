@@ -161,6 +161,64 @@ def test_remove_finds_shortcut_after_desktop_directory_moved(home: Path, applica
     assert not (home / "Desktop" / ENTRY).exists()
 
 
+def test_stamp_records_the_created_shortcut(home: Path, applications: Path) -> None:
+    (home / "Desktop").mkdir()
+    run_worker("configure", home, applications)
+
+    assert stamp(home).read_text(encoding="utf-8") == f"{home / 'Desktop' / ENTRY}\n"
+
+
+def test_remove_uses_recorded_path_after_xdg_desktop_renamed(home: Path, applications: Path) -> None:
+    (home / "工作台").mkdir()
+    set_xdg_desktop(home, "$HOME/工作台")
+    run_worker("configure", home, applications)
+    (home / "新桌面").mkdir()
+    set_xdg_desktop(home, "$HOME/新桌面")
+
+    run_worker("remove", home, applications)
+
+    assert not (home / "工作台" / ENTRY).exists()
+    assert not stamp(home).exists()
+
+
+def test_remove_ignores_a_recorded_file_without_marker(home: Path, applications: Path) -> None:
+    (home / "工作台").mkdir()
+    set_xdg_desktop(home, "$HOME/工作台")
+    run_worker("configure", home, applications)
+    (home / "工作台" / ENTRY).write_text("replaced by the user\n", encoding="utf-8")
+
+    run_worker("remove", home, applications)
+
+    assert (home / "工作台" / ENTRY).read_text(encoding="utf-8") == "replaced by the user\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_failed_write_leaves_no_stamp_and_retries(home: Path, applications: Path) -> None:
+    desktop = home / "Desktop"
+    desktop.mkdir()
+    desktop.chmod(0o555)
+    try:
+        run_worker("configure", home, applications)
+        assert not (desktop / ENTRY).exists()
+        assert not stamp(home).exists()
+    finally:
+        desktop.chmod(0o755)
+
+    run_worker("configure", home, applications)
+
+    assert MARKER in (desktop / ENTRY).read_text(encoding="utf-8")
+    assert stamp(home).exists()
+
+
+def test_users_own_file_is_stamped_without_a_path(home: Path, applications: Path) -> None:
+    (home / "Desktop").mkdir()
+    (home / "Desktop" / ENTRY).write_text("mine\n", encoding="utf-8")
+
+    run_worker("configure", home, applications)
+
+    assert stamp(home).read_text(encoding="utf-8") == "\n"
+
+
 def test_remove_clears_stamp_without_any_desktop(home: Path, applications: Path) -> None:
     (home / "Desktop").mkdir()
     run_worker("configure", home, applications)
@@ -204,15 +262,41 @@ def test_maintainer_loop_runs_worker_for_desktop_users_only(tmp_path: Path) -> N
     ]
 
 
+def can_set_setuid(directory: Path) -> bool:
+    """Return whether this user may set the setuid bit (macOS hosts may refuse)."""
+    probe = directory / "setuid-probe"
+    probe.write_bytes(b"")
+    try:
+        probe.chmod(0o4755)
+    except PermissionError:
+        return False
+    return probe.stat().st_mode & 0o4000 != 0
+
+
 @pytest.fixture
 def staged(tmp_path: Path) -> Path:
     stage = tmp_path / "stage"
     for directory in ("opt/Demo", "usr/bin", "usr/share/applications", "DEBIAN"):
         (stage / directory).mkdir(parents=True)
     (stage / "opt/Demo/chrome-sandbox").write_bytes(b"")
+    env = dict(os.environ)
+    if not can_set_setuid(tmp_path):
+        # The package build runs as root; here record the setuid request and
+        # apply the plain mode so the rest of staging can be checked.
+        shim = tmp_path / "bin"
+        shim.mkdir()
+        (shim / "chmod").write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = 4755 ]; then printf "%s\\n" "$*" >> "$CHMOD_LOG"; shift; exec /bin/chmod 755 "$@"; fi\n'
+            'exec /bin/chmod "$@"\n',
+            encoding="utf-8",
+        )
+        (shim / "chmod").chmod(0o755)
+        env["PATH"] = f"{shim}:{env['PATH']}"
+        env["CHMOD_LOG"] = str(tmp_path / "chmod.log")
     subprocess.run(
         ["bash", str(LINUX / "stage-desktop.sh"), str(stage), "Demo", "demo", "com.example.demo", "demo-pkg"],
-        check=True,
+        check=True, env=env,
     )
     return stage
 
@@ -243,7 +327,19 @@ def test_stage_writes_valid_maintainer_scripts(staged: Path) -> None:
         text = script.read_text(encoding="utf-8")
         assert f'entry="{ENTRY}"\n' in text
         assert text.endswith(SHORTCUTS.read_text(encoding="utf-8"))
-    assert 'chown root:root "/opt/Demo/chrome-sandbox" && chmod 4755 "/opt/Demo/chrome-sandbox" || exit 1' in (
-        postinst.read_text(encoding="utf-8")
-    )
+    assert postinst.read_text(encoding="utf-8").startswith('#!/bin/sh\n[ "$1" = configure ] || exit 0\n')
     assert "case \"$1\" in remove|purge) ;; *) exit 0 ;; esac" in postrm.read_text(encoding="utf-8")
+
+
+def test_stage_ships_the_sandbox_mode_as_package_metadata(staged: Path) -> None:
+    # dpkg applies a local dpkg-statoverride to file metadata; a postinst
+    # chmod would undo it on every upgrade.
+    sandbox = staged / "opt/Demo/chrome-sandbox"
+    log = staged.parent / "chmod.log"
+    if log.exists():
+        assert log.read_text(encoding="utf-8").splitlines() == [f"4755 {sandbox}"]
+    else:
+        assert sandbox.stat().st_mode & 0o7777 == 0o4755
+    postinst = (staged / "DEBIAN/postinst").read_text(encoding="utf-8")
+    assert "chrome-sandbox" not in postinst
+    assert "chmod" not in postinst.split("getent passwd", 1)[0]

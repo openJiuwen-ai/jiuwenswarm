@@ -33,10 +33,11 @@ def run_launcher(
         "gsettings": 'echo "$DEEPIN"',
         "xprop": 'case "$2" in _NET_CURRENT_DESKTOP) echo "desktop = 1";; '
                  '*) echo "workarea = 0, 0, 1920, 1080, 0, 0, $AREA";; esac',
-        "xrandr": 'echo "VGA connected 1920x1080+0+0"; echo "VM connected primary ${RANDR}+1920+0"',
+        "xrandr": 'if [ -n "$XRANDR" ]; then printf "%b\\n" "$XRANDR"; '
+                  'else echo "VGA connected 1920x1080+0+0"; echo "VM connected primary ${RANDR}+1920+0"; fi',
         "xdpyinfo": 'echo "dimensions: $DIMENSIONS pixels"',
     }
-    if "RANDR" not in env:
+    if "RANDR" not in env and "XRANDR" not in env:
         del probes["xrandr"]
     if not geometry:
         del probes["xprop"]
@@ -64,7 +65,11 @@ def run_launcher(
     ("1920, 1080", {"QT_SCALE_FACTOR": "1.25"}, "", "1.25"),
     ("1920, 1080", {"GDK_SCALE": "1.15"}, "", "1.15"),
     ("1920, 1080", {"GDK_SCALE": "1.1599"}, "", "1.15"),
-    ("1100, 760", {"GDK_SCALE": "2"}, "", ""),
+    # A 2x desktop clamped to 1.00 must say so, or Electron applies 2x itself.
+    ("1100, 760", {"GDK_SCALE": "2"}, "", "1.00"),
+    # The work area spans both monitors; only the primary one bounds the window.
+    ("2048, 870", {"XRANDR": "DP-1 connected primary 1024x900+0+0\\nDP-2 connected 1024x900+1024+0"}, "", "0.93"),
+    ("2048, 870", {"XRANDR": "DP-1 connected 1024x900+0+0\\nDP-2 connected 1024x900+1024+0"}, "", "0.93"),
     ("660, 456", {}, "", "0.60"),
     ("2560, 1440", {"GDK_SCALE": "2", "QT_SCALE_FACTOR": "1"}, "", "1.89"),
     ("2560, 1440", {"QT_SCALE_FACTOR": "2"}, "", "1.89"),

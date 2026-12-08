@@ -10,7 +10,9 @@ entry=$3
 applications=$4
 marker="X-Package-Shortcut=$entry"
 # Records that this user already received the shortcut, so a shortcut the user
-# deleted is not recreated by upgrades. Removing the package clears it.
+# deleted is not recreated by upgrades. Its content is the path this package
+# created, so removal finds it after the desktop directory changes. Removing
+# the package clears it.
 stamp="$home/.local/share/desktop-shortcuts/$entry"
 dir=$(sed -n 's/^XDG_DESKTOP_DIR="\(.*\)"$/\1/p' "$home/.config/user-dirs.dirs" 2>/dev/null)
 case "$dir" in
@@ -24,22 +26,31 @@ case "$action" in
         for desktop in "$dir" "$home/Desktop" "$home/桌面"; do
             [ -n "$desktop" ] && [ -d "$desktop" ] || continue
             target="$desktop/$entry"
+            created=
             if [ ! -e "$target" ] && [ ! -L "$target" ]; then
-                { cat "$applications/$entry" && printf '%s\n' "$marker"; } > "$target" &&
-                    chmod 755 "$target"
+                if { cat "$applications/$entry" && printf '%s\n' "$marker"; } > "$target" &&
+                    chmod 755 "$target"; then
+                    created=$target
+                else
+                    # Leave no partial file and no stamp, so an upgrade retries.
+                    rm -f -- "$target"
+                    exit 0
+                fi
             fi
-            # Without a desktop directory nothing is stamped, so a later upgrade
-            # still offers the shortcut once the directory exists.
-            mkdir -p "${stamp%/*}" && : > "$stamp"
+            # A user's own file of the same name also counts as delivered.
+            # Without a desktop directory nothing is stamped, so a later
+            # upgrade still offers the shortcut once the directory exists.
+            mkdir -p "${stamp%/*}" && printf '%s\n' "$created" > "$stamp"
             exit 0
         done ;;
     # Only remove the shortcut this package created, never a user's own file.
     # Every candidate is checked: the user may have moved the desktop directory
     # since installation.
     remove|purge)
-        for desktop in "$dir" "$home/Desktop" "$home/桌面"; do
-            [ -n "$desktop" ] || continue
-            target="$desktop/$entry"
+        recorded=
+        [ -f "$stamp" ] && [ ! -L "$stamp" ] && recorded=$(head -n 1 "$stamp")
+        for target in "$recorded" "${dir:+$dir/$entry}" "$home/Desktop/$entry" "$home/桌面/$entry"; do
+            case "$target" in /*) ;; *) continue ;; esac
             if [ -f "$target" ] && [ ! -L "$target" ] && grep -qxF "$marker" "$target"; then
                 rm -f -- "$target"
             fi
