@@ -572,6 +572,7 @@ generated: true
 | [F_20261202_1533_managed-chat-chrome](F_20261202_1533_managed-chat-chrome.md) | F | 外部 Chrome 按单 Agent 会话并行 | ShowHsiang | 无独立 D：用户明确选择每个会话独立进程和登录态，复用已有 SDK 实例机制，无独立设计文档。 |
 | [F_20261204_1022_session-hitt-toggle](F_20261204_1022_session-hitt-toggle.md) | F | 会话级人类成员（HITT）开关 | alan_cheng | 无独立 D：照搬会话级调度模式 / 启动即建队开关的既有链路，只多一个布尔字段，无独立设计文档。 |
 | [F_20261205_1755_session-leader-harness](F_20261205_1755_session-leader-harness.md) | F | 会话级 Leader 引擎（harness）选择 | alan_cheng | 无独立 D：沿用会话级调度模式 / 人类成员开关的既有链路，落到 core 已有的 LeaderSpec.cli_agent，无独立设计文档。 |
+| [F_20261207_1540_session-state](F_20261207_1540_session-state.md) | F | session.state / ops.session.state 会话运行状态只读查询 | 刘瑜 | 无独立 D：用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。 |
 
 <a id="module-jiuwenswarm-server-runtime-marketplace"></a>
 

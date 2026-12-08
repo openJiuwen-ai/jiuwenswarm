@@ -405,6 +405,7 @@ generated: true
 | [S_03_native-plugin-runtime](jiuwenswarm/server/runtime/agent_adapter/S_03_native-plugin-runtime.md) | S | 原生插件通用运行服务与生命周期 | xinyang_bali | — |
 | [S_04_coding-document-memory](jiuwenswarm/server/runtime/agent_adapter/S_04_coding-document-memory.md) | S | Coding 文档记忆接入契约 | Wang Tao | — |
 | [S_05_managed-chat-browser](jiuwenswarm/server/runtime/agent_adapter/S_05_managed-chat-browser.md) | S | 单 Agent 会话的托管 Chrome | ShowHsiang | — |
+| [S_22_session-state](jiuwenswarm/extensions_v2/S_22_session-state.md) | S | session.state / ops.session.state 会话运行状态查询契约 | 刘瑜 | — |
 
 <a id="module-jiuwenswarm-server-runtime-designer"></a>
 

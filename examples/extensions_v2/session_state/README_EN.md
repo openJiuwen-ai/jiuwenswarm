@@ -17,6 +17,9 @@ record. Each field must match when present; omission is compatible only when bot
 sides omit that field. One-sided omission raises `STATE_ACCESS_DENIED`; the plugin
 must not invent identities. A Runtime owned by a replaced manager raises
 `STATE_UNAVAILABLE`, without rebuilding it as a query side effect.
+Native unary/stream requests bind identity from the host-validated request envelope;
+commands inherit that scope and usage notifications copy matching identity before
+dispatch. Identity is not supplied through command arguments.
 
 ```json
 {"session_id":"session-a","loaded":true,"generation":1,"state":"ready","executions":[]}

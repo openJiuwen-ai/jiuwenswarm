@@ -7,10 +7,15 @@ author_email: liuyu524@huawei.com
 modules:
   - jiuwenswarm/extensions_v2
   - jiuwenswarm/server/runtime/session
+  - jiuwenswarm/server/runtime/agent_adapter
 files:
   - jiuwenswarm/extensions_v2/event_types/session_state.py
   - jiuwenswarm/extensions_v2/event_handlers/session_state.py
   - jiuwenswarm/server/runtime/session/query_state.py
+  - jiuwenswarm/server/runtime/session/history_context.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+  - jiuwenswarm/extensions_v2/event_types/context_usage.py
 ---
 
 # session.state / ops.session.state
@@ -22,6 +27,8 @@ files:
 CORE 使用宿主装配注入的 SessionStateReader，读取已有 `AgentRuntime.get_session_snapshot()`，并通过当前租户原活动会话目录和生命周期状态确认可见身份。对 channel_id、user_id 分别校验：两侧都有值时必须相同，仅两侧都缺少该字段时兼容放行，单边缺失或不一致均报 STATE_ACCESS_DENIED；None/空字符串按缺失处理。身份字段由可信宿主业务入口提供，插件不得自行填写或从目标 metadata 猜测调用者身份。metadata 的 session_id 和 Runtime 的 session/channel/execution 代次不得冲突。不得因为查询而创建 Runtime、装载 Agent、调用模型、创建会话目录或补写 metadata。缺失上下文、服务不可用或读取错误不能伪装为 None/ready。
 
 metadata 与生命周期可见性在既有 lifecycle.resource_lock("session", session_id) 内检查，JSON 读取复用 lifecycle.read_json 的有界 Windows sharing-violation 重试；等待发生在工作线程，不能阻塞 Runtime 事件循环。锁使用既有系统侧资源锁文件，不写回 metadata。不存在的会话在获取锁前返回 None。若宿主当前 _agent_manager 与已有 Runtime 的 agent_manager 不同，读取闭包必须报 STATE_UNAVAILABLE；不得为查询调用可能重建 Runtime 的 _execution_runtime()，也不得使用旧协调器的快照冒充当前状态。
+
+原生入口从宿主已确认的 AgentRequest.channel_id/user_id 绑定请求作用域：普通 unary、Runtime 调度 unary、流式 Facade 以及 Deep Adapter 的直接执行入口均把请求交给 history_context_scope。命令入口继承该作用域创建自己的 SessionContext，插件无需收集身份。notify_context_usage 在调度前只复制同会话、仍有效作用域中的这两个字段，异步通知可以使用已经复制的值；不借用其他会话或已结束作用域。请求 params、目标 metadata 均不能补造调用者身份。嵌套的同请求作用域不能替换已绑定的身份。
 
 ## 2. 输出与字段不变量
 

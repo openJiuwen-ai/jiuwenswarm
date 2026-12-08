@@ -19,6 +19,7 @@ import pytest_asyncio
 from openjiuwen.core.events import Event, HandlerLevel, SessionContext
 
 from jiuwenswarm.common import utils
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import CommandOrigin
 from jiuwenswarm.extensions_v2.event_types.session_queries import SessionQueryError, valid_query_output
@@ -512,6 +513,117 @@ async def test_real_example_zip_and_command_use_host_context(state_host, tmp_pat
     record_context.assert_not_awaited()
     assert (await fixture.host.manager.uninstall("example.session-state")).status == "SUCCESS"
     assert (await _read(fixture))["state"] == "ready"
+
+
+@pytest.mark.parametrize("entry", ["process_message", "execute_message", "process_message_stream"])
+@pytest.mark.parametrize("user_id", ["alice", "bob"])
+async def test_native_request_command_builds_its_own_usable_context(state_host, tmp_path, caplog, entry, user_id):
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.session.history_context import bound_history_context
+
+    fixture = state_host
+
+    class CommandOnlyFacade(JiuWenSwarm):
+        def __init__(self, command_adapter):
+            self.command_adapter = command_adapter
+
+        async def _process_message(self, request, *, schedule_session):
+            output = await self.command_adapter._handle_slash_command(
+                request.params["query"], request.session_id, "agent", request.channel_id,
+            )
+            return AgentResponse(request.request_id, request.channel_id, payload=output)
+
+        async def _process_message_stream(self, request):
+            response = await self._process_message(request, schedule_session=False)
+            yield AgentResponseChunk(request.request_id, request.channel_id, payload=response.payload)
+
+    directory = Path(__file__).resolve().parents[3] / "examples/extensions_v2/session_state"
+    archive = tmp_path / "native-session-state.zip"
+    with ZipFile(archive, "w") as package:
+        for name in ("manifest.json", "extension.py", "README.md", "README_EN.md"):
+            package.write(directory / name, name)
+    assert (await fixture.host.manager.install([archive]))[0].status == "SUCCESS"
+    await fixture.coordinator.register_session("session-a", "web")
+    adapter = JiuWenSwarmDeepAdapter()
+    native = AsyncMock(return_value={"result_type": "text", "output": "native fallback"})
+    adapter._handle_native_slash_command = native
+    request = AgentRequest(
+        request_id="native-state-probe", session_id="session-a", channel_id="web", user_id=user_id,
+        params={"query": "/session_state", "user_id": "alice" if user_id == "bob" else "mallory",
+                "channel_id": "tui"},
+    )
+    facade = CommandOnlyFacade(adapter)
+    if entry == "process_message_stream":
+        chunks = [chunk async for chunk in facade.process_message_stream(request)]
+        payload = chunks[-1].payload
+    else:
+        payload = (await getattr(facade, entry)(request)).payload
+    if user_id == "alice":
+        assert payload.get("source") == "extension", payload
+        view = json.loads(payload["output"])
+        assert view == {"session_id": "session-a", "loaded": True, "generation": 1,
+                        "state": "ready", "executions": []}
+        native.assert_not_awaited()
+    else:
+        assert payload.get("source") != "extension"
+        assert "STATE_ACCESS_DENIED" in caplog.text
+        native.assert_awaited_once()
+    assert bound_history_context("session-a") is None
+    (tmp_path / "command-receipt.json").write_text(json.dumps({
+        "entry": entry, "request_user": user_id, "request_channel": "web", "payload": payload,
+        "native_fallback_calls": native.await_count, "scope_released": True,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", ["active", "expired", "other-session"])
+async def test_usage_notification_carries_only_the_matching_active_request_identity(state_host, scope):
+    from jiuwenswarm.extensions_v2.event_types.context_usage import ContextUsageUpdate, notify_context_usage
+    from jiuwenswarm.server.runtime.session.history_context import history_context_scope
+
+    fixture = state_host
+    observed = []
+
+    async def on_usage(event, ops, next_handler):
+        try:
+            observed.append(await ops.session.state())
+        except SessionQueryError as error:
+            observed.append(error.code)
+        return await next_handler(event)
+
+    fixture.host.bus.register_event_handler("context.usage.updated", on_usage, {}, HandlerLevel.USER)
+    await fixture.coordinator.register_session("session-a", "web")
+    request = AgentRequest("usage-state-probe", session_id="session-a", channel_id="web", user_id="alice")
+    if scope == "other-session":
+        _metadata("session-b")
+    update = ContextUsageUpdate("session-b" if scope == "other-session" else "session-a", "usage-state-probe")
+    with history_context_scope("session-a", request_id=request.request_id, request=request):
+        task = notify_context_usage(update) if scope != "expired" else None
+    if scope == "expired":
+        task = notify_context_usage(update)
+    assert task is not None
+    await task
+    if scope == "active":
+        assert observed[0]["state"] == "ready" and observed[0]["session_id"] == "session-a"
+    else:
+        assert observed == ["STATE_ACCESS_DENIED"]
+
+
+async def test_request_identity_cannot_be_overwritten_by_nested_or_foreign_request(state_host):
+    from jiuwenswarm.server.runtime.session.history_context import bound_history_context, history_context_scope
+
+    request = AgentRequest("nested", session_id="session-a", channel_id="web", user_id="alice")
+    other = AgentRequest("nested", session_id="session-a", channel_id="web", user_id="bob")
+    foreign = AgentRequest("nested", session_id="session-b", channel_id="web", user_id="alice")
+    with history_context_scope("session-a", request_id="nested", request=request):
+        with pytest.raises(ValueError, match="identity"):
+            with history_context_scope("session-a", request_id="nested", request=other):
+                pytest.fail("a nested request replaced the owner")
+        with pytest.raises(ValueError, match="session"):
+            with history_context_scope("session-a", request_id="nested", request=foreign):
+                pytest.fail("a foreign request supplied identity")
+        assert bound_history_context("session-a").metadata["user_id"] == "alice"
+    assert bound_history_context("session-a") is None
 
 
 @pytest.mark.parametrize("view", [

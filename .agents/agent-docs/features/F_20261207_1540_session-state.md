@@ -7,6 +7,7 @@ author_email: liuyu524@huawei.com
 modules:
   - jiuwenswarm/extensions_v2
   - jiuwenswarm/server/runtime/session
+  - jiuwenswarm/server/runtime/agent_adapter
 files:
   - jiuwenswarm/extensions_v2/event_types/session_state.py
   - jiuwenswarm/extensions_v2/event_handlers/session_state.py
@@ -16,6 +17,10 @@ files:
   - jiuwenswarm/server/runtime/session/query_state.py
   - examples/extensions_v2/session_state/extension.py
   - tests/unit_tests/extensions_v2/test_session_state.py
+  - jiuwenswarm/server/runtime/session/history_context.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface.py
+  - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+  - jiuwenswarm/extensions_v2/event_types/context_usage.py
 designs: []
 design_note: 用户已确认本地《会话状态查询方案.html》的 01、04、05、06、08 节并要求开发；没有独立 D 标识，不补造历史设计编号。
 ---
@@ -96,7 +101,7 @@ await bus.trigger(event, trusted_context)     # 平台已有业务入口提供�
 | event.event_input | 空 Mapping；必有 | 同名查询事件的公开输入 | {}；不能在这里传另一个会话或目标状态 | 只能保持空映射 |
 | ops.session_context | Core 只读属性 | 当前 Handler 的会话身份入口；不是一个 await 方法，不负责收集上下文 | 平台提供，插件直接使用本次 Ops | 不可重新绑定 |
 | context.session_id | str；必须有效 | 平台确认的当前会话 ID，CORE 用它查快照和活动目录 | 例如 session-a；由已有命令/业务入口传入 | 不作为插件参数 |
-| context.metadata.channel_id / user_id | 平台身份资料；与目标记录逐项核对 | 两侧有值须相同；只允许两侧都缺少同一字段时兼容，单边缺失或不同即拒绝 | 例如 web / alice；宿主入口提供，插件不得用用户 payload 或目标记录猜测调用者身份 | 不可改写可信绑定 |
+| context.metadata.channel_id / user_id | 平台身份资料；与目标记录逐项核对 | 两侧有值须相同；只允许两侧都缺少同一字段时兼容，单边缺失或不同即拒绝 | 例如 web / alice；来自宿主已确认的 AgentRequest，原生命令继承请求作用域；用量通知在调度前复制同会话身份，插件不用填写 | 不可改写可信绑定 |
 | 当前 TenantContext | 平台请求作用域 | 决定已有路径解析器读取哪个租户的活动会话目录；随 to_thread 传递 | 宿主在业务边界绑定，插件不填写 | 不由查询参数选择 |
 
 session_id 缺失或非法会失败，不会降级查询“默认会话”。有会话 ID 不代表请求已获访问授权；本入口依赖平台在业务边界确认并绑定真实目标，保留现有租户路径与归属校验。
@@ -229,6 +234,16 @@ python -m pytest tests/unit_tests/extensions_v2/test_session_state.py tests/unit
 - 快照闭包核对 Runtime 与当前管理器归属，过期时明确 STATE_UNAVAILABLE；验证旧 getter 和 _execution_runtime 均未被调用、已有 Runtime 未被查询重建，宿主换成匹配的 Runtime 后可正常读取。
 
 新增 9 个参数化行为用例，包含两种字段的单边/双边缺失；原有两会话及旧目录用例同步到新契约。新 state 验收与既有七查询、Ops、assembly、run_command 回归共 **130 passed in 60.01s，无失败或跳过**。证据位于 `artifacts/session-state-review-20261208/candidate/pytest.log` 与 `pytest.xml`，沿用本节记录的依赖 pin、隔离数据根和进程内真实装配范围。远端意见仅在代码推送、PR HEAD 核验后标为已解决；状态同步不能代替远端 CI 通过。
+
+### 2026-12-08 原生请求入口可用性验证与补齐
+
+在 f198815d8 上将验证入口前移到真实 Facade 的 process_message / execute_message → Deep Adapter 原命令方法 → 已安装 ZIP 的 USER Handler，复现两项失败：原生 AgentRequest 已含 channel_id/user_id，但请求作用域未将身份放入 SessionContext，严格校验报 STATE_ACCESS_DENIED；USER 故障隔离后进入了原生命令回退。此前 130 项包含人工提供完整上下文的查询验证，不能证明这一原生入口可用，原验证记录保留其实际范围。
+
+补齐请求作用域的身份传递：history_context_scope 的可选 request 仅取宿主 envelope 属性，不读 params 或目标记录；Facade 的普通/Runtime unary 和 stream、Deep Adapter 直接 unary/stream 共用同一作用域机制，已有工作区和模型资料继续保留。notify_context_usage 在异步调度前复制同会话有效作用域的身份，作用域结束或目标不同则不借用身份。严格查询校验保持原样。
+
+新增普通 unary、Runtime 调度 unary、stream 三个原生入口的正常用户和错误用户用例，实际安装 ZIP 后解析 /session_state 的 JSON；请求 params 中伪造的身份不能覆盖 envelope，正常用户不走 native 回退，错误用户不能获得状态。另验证用量通知的有效/失效/其他会话三种作用域，以及嵌套/外来请求不能替换身份、请求结束后绑定释放。回归命令、查询、装配、用量通知和历史上下文共 **292 passed in 69.79s，无失败或跳过**，证据位于 `artifacts/session-state-usability-20261208/after/pytest.log`、pytest.xml 及 cases 下的 command-receipt.json。实际 Facade 与 Deep Adapter 命令处理器、Registry、Builder、EventBus、Runtime 均被执行；Facade 后续工作路由为只处理命令的受控子类，未启动模型、Gateway/Worker 跨进程或浏览器。该范围不冒充完整产品端到端验收。
+
+额外执行真实 Facade 消费者与 AgentServer 用量回归 `test_adapter_execution_services.py`、`agentserver/test_context_usage.py`，**37 passed in 6.37s**；与上述 292 项没有重复用例，合计 **329 项通过**。额外日志位于同一验收目录的 facade-regression/，不以该结果宣称实际模型或浏览器验收。
 
 ## 7. 参考资料
 
