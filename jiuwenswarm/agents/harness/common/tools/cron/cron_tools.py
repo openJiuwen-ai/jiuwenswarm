@@ -741,6 +741,12 @@ class CronTools:
         if existing is None:
             if not remote_gateway:
                 raise KeyError("job not found")
+            if is_agentos_runtime() and {"project_id", "project_dir", "work_mode"}.intersection(normalized_patch):
+                # Without a snapshot, resolve the binding using the Gateway job's work mode.
+                stored = await self.get_job(job_id)
+                if stored is None:
+                    raise KeyError("job not found")
+                existing = CronJob.from_dict(stored)
 
         channel_id_val = self._resolve_channel_id() or "web"
         from jiuwenswarm.server.runtime.session.project_store import resolve_cron_job_patch
