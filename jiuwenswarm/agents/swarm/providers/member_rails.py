@@ -808,6 +808,8 @@ TEAM_PERMISSION = "swarm.team_permission"
 class TeamPermissionInput(ConstructionInput):
     """Construction inputs for the team permission rail."""
 
+    team_smart: bool = param_field(default=False, description="Use the live native Team Smart session.")
+
     permissions_config: dict[str, Any] = param_field(
         default_factory=dict,
         description="Full permission config dict (as consumed by "
@@ -834,11 +836,31 @@ def _build_team_permission_rail(params: dict[str, Any], context: Any) -> Any | N
     """
     backend = get_team_backend(context)
     messager = get_messager(context)
-    if backend is None or messager is None:
-        return None
-
     inp = TeamPermissionInput.resolve(params, context)
-    if not inp.permissions_config.get("enabled"):
+    if inp.team_smart:
+        session = context.extras.get("swarm.team_smart_permission_session")
+        if session is None:
+            role = getattr(context.role, "value", context.role)
+            ordinary = context.extras.get("swarm.team_ordinary_approval_specs", {}).get(role)
+            if ordinary is not None:
+                rails = []
+                for spec in ordinary:
+                    built = spec.build(language=context.language, workspace=context.workspace, context=context)
+                    if built is not None:
+                        rails.extend(built if isinstance(built, list) else [built])
+                return rails
+        if session is None or not session.active:
+            raise RuntimeError("team_permission_context_unavailable")
+        if backend is None or messager is None:
+            raise RuntimeError("team_permission_context_unavailable")
+        from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+            build_team_smart_permission_rails,
+        )
+        return build_team_smart_permission_rails(
+            context, session.installed_permissions, backend, get_permissions_override(context) or {},
+        )
+
+    if backend is None or messager is None or not inp.permissions_config.get("enabled"):
         return None
 
     from openjiuwen.agent_teams.rails.team_permission_rail import (
