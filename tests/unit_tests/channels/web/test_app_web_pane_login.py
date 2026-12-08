@@ -326,14 +326,25 @@ class _WpsAddin:
         return SuiteStatus(installed=False, problems=(), apps={}, required={})
 
 
-def _remove_wps(port: int) -> int:
+def _remove_wps(port: int, *, cookie: str = _DESKTOP_COOKIE) -> int:
     with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
-        raw.sendall((
-            "POST /desktop-api/office-addins/wps/remove HTTP/1.1\r\n"
-            f"Host: 127.0.0.1:{port}\r\nCookie: {_DESKTOP_COOKIE}\r\nSec-Fetch-Site: same-origin\r\n"
-            "Content-Length: 0\r\nConnection: close\r\n\r\n"
-        ).encode("ascii"))
-        return int(raw.recv(64).split(b" ", 2)[1])
+        headers = [
+            "POST /desktop-api/office-addins/wps/remove HTTP/1.1",
+            f"Host: 127.0.0.1:{port}",
+            "Sec-Fetch-Site: same-origin",
+            "Content-Length: 0",
+            "Connection: close",
+        ]
+        if cookie:
+            headers.append(f"Cookie: {cookie}")
+        raw.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+        status_line = b""
+        while b"\r\n" not in status_line:
+            chunk = raw.recv(64)
+            if not chunk:
+                break
+            status_line += chunk
+        return int(status_line.split(b"\r\n", 1)[0].split(b" ", 2)[1])
 
 
 def test_removing_the_wps_add_in_ends_its_open_panes_and_refuses_them_again(tmp_path: Path) -> None:
@@ -347,3 +358,43 @@ def test_removing_the_wps_add_in_ends_its_open_panes_and_refuses_them_again(tmp_
         assert _ended(pane)
         _handshake(port, f"http://127.0.0.1:{port}", upgraded=False)
         assert not _ended(desktop_window)
+
+
+def test_removing_the_wps_add_in_without_desktop_token_ends_its_open_panes_and_refuses_them_again(
+    tmp_path: Path,
+) -> None:
+    with _recording_gateway() as (gateway_port, _), _desktop(
+        tmp_path, gateway_port, "", _WpsAddin(),
+    ) as (port, _office):
+        pane, _ = _open(port, f"http://127.0.0.1:{port}", path="/ws?app_id=office_word&user_id=office-1")
+        browser_window, _ = _open(port, f"http://localhost:{port}", host=f"localhost:{port}")
+
+        assert _remove_wps(port, cookie="") == 200
+        assert _ended(pane)
+        _handshake(port, f"http://127.0.0.1:{port}", path="/ws?app_id=office_word&user_id=office-1", upgraded=False)
+        assert not _ended(browser_window)
+
+
+def test_a_wps_pane_without_desktop_token_borrows_and_preserves_the_pages_login(desktop) -> None:
+    port, _office, handshakes = desktop
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws?auth_session=session-1")
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws?app_id=office_word&user_id=office-1")
+    assert _login_header(handshakes[-1]) == "session-1"
+
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws?app_id=office_word&user_id=office-2")
+    assert _login_header(handshakes[-1]) == "session-1"
+
+
+def test_another_origin_or_non_loopback_host_with_office_app_id_borrows_no_login(desktop) -> None:
+    port, _office, handshakes = desktop
+    _handshake(port, f"http://127.0.0.1:{port}", path="/ws?auth_session=session-1")
+    _handshake(port, "http://localhost:3000", path="/ws?app_id=office_word&user_id=office-1")
+    assert _login_header(handshakes[-1]) is None
+
+    _handshake(
+        port,
+        f"http://attacker.example:{port}",
+        path="/ws?app_id=office_word&user_id=office-1",
+        host=f"attacker.example:{port}",
+    )
+    assert _login_header(handshakes[-1]) is None
