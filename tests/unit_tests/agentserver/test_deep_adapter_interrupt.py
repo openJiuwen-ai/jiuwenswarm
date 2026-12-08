@@ -12,7 +12,6 @@ import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
-from openjiuwen.harness.schema.task import TodoItem, TodoStatus
 
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, ToolInterruptEntry, ToolInterruptionState
 from openjiuwen.harness.schema.interaction import SendInputRequest
@@ -328,53 +327,31 @@ def test_nonpermission_resume_dispatch_rejects_live_permission_scope() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cancel_pending_todos_uses_public_tool_api(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Cancel unfinished todos through TodoModifyTool.invoke, not its internals."""
-    from jiuwenswarm.agents.harness.common.tools.todo_compat import (
-        CompatibleTodoModifyTool,
-    )
+async def test_cancel_pending_todos_updates_shared_storage(tmp_path) -> None:
+    from openjiuwen.harness.tools.todo import TodoWriteTool
 
-    todos = [
-        TodoItem(id="pending", status=TodoStatus.PENDING),
-        TodoItem(id="running", status=TodoStatus.IN_PROGRESS),
-        TodoItem(id="done", status=TodoStatus.COMPLETED),
-    ]
-    todo_tool = CompatibleTodoModifyTool(operation=MagicMock())
-    todo_tool.load_todos = AsyncMock(return_value=todos)
-    todo_tool.save_todos = AsyncMock()
-    todo_tool.invoke = AsyncMock(wraps=todo_tool.invoke)
-
-    resource_mgr = MagicMock()
-    resource_mgr.get_tool.return_value = todo_tool
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.Runner.resource_mgr",
-        resource_mgr,
-    )
-
-    ability_manager = MagicMock()
-    ability_manager.get.return_value = MagicMock(id="todo_modify")
-    instance = MagicMock(ability_manager=ability_manager, card=None)
-    formatted_todos = [{"id": "pending", "status": "cancelled"}]
+    session_id = "session-1"
+    session = MagicMock()
+    session.get_session_id.return_value = session_id
+    tool = TodoWriteTool(tmp_path)
+    snapshot = await tool.invoke({"todos": [
+        {"id": "pending", "content": "Pending task", "status": "pending"},
+        {"id": "running", "content": "Running task", "status": "in_progress"},
+        {"id": "done", "content": "Completed task", "status": "completed"},
+    ]}, session=session)
+    instance = MagicMock()
+    instance.deep_config.workspace.get_node_path.return_value = tmp_path
+    instance.deep_config.sys_operation = tool.operation
     rail = MagicMock()
-    rail._format_todos_for_frontend.return_value = formatted_todos
+    formatted = [{"id": "pending", "status": "cancelled"}]
+    rail._format_todos_for_frontend.return_value = formatted
     adapter = _make_adapter(_instance=instance, _stream_event_rail=rail)
 
-    result = await adapter._cancel_pending_todos("session-1")
-
-    todo_tool.invoke.assert_awaited_once()
-    invoke_args, invoke_kwargs = todo_tool.invoke.await_args
-    assert invoke_args == ({"action": "cancel", "ids": ["pending", "running"]},)
-    assert invoke_kwargs["session"].get_session_id() == "session-1"
-    todo_tool.save_todos.assert_awaited_once_with("session-1", todos)
-    assert [todo.status for todo in todos] == [
-        TodoStatus.CANCELLED,
-        TodoStatus.CANCELLED,
-        TodoStatus.COMPLETED,
-    ]
-    rail._format_todos_for_frontend.assert_called_once_with(todos)
-    assert result == formatted_todos
+    assert await adapter._cancel_pending_todos(session_id) == formatted
+    updated = await tool.load_snapshot(session_id)
+    assert updated["revision"] != snapshot["revision"]
+    assert [todo["status"] for todo in updated["todos"]] == ["cancelled", "cancelled", "completed"]
+    instance.ability_manager.get.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1615,3 +1592,66 @@ def test_permission_resume_dispatch_reuses_frozen_root_context() -> None:
     )
 
     assert prepared["run"]["context"]["extra"][ROOT_CONTEXT_KEY] == context.to_mapping()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer", ["stream", "interrupt"])
+async def test_todo_consumers_use_the_configured_filesystem(tmp_path, consumer):
+    import hashlib
+    import json
+
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.core.sys_operation import OperationMode
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+
+    workspace = tmp_path / "provider-only-todos"
+    session_id = "session-1"
+    remote_path = f"{workspace.as_posix()}/{session_id}/todo.json"
+    storage = {"content": json.dumps([
+        {"id": "pending", "content": "Pending task", "status": "pending"},
+        {"id": "done", "content": "Completed task", "status": "completed"},
+    ]).encode("utf-8")}
+
+    async def read_file(path, *, mode):
+        assert path == remote_path and mode == "bytes"
+        return SimpleNamespace(
+            code=StatusCode.SUCCESS.code, data=SimpleNamespace(content=storage["content"]),
+        )
+
+    async def write_file(path, data, *, mode, prepend_newline, options):
+        assert path == remote_path and mode == "bytes" and not prepend_newline
+        assert options == {"expected_content_sha256": hashlib.sha256(storage["content"]).hexdigest()}
+        storage["content"] = data
+        return SimpleNamespace(code=StatusCode.SUCCESS.code)
+
+    fs = SimpleNamespace(
+        supports_conditional_write=True,
+        read_file=AsyncMock(side_effect=read_file), write_file=AsyncMock(side_effect=write_file),
+    )
+    operation = SimpleNamespace(mode=OperationMode.SANDBOX, fs=lambda: fs)
+    instance = SimpleNamespace(
+        card=SimpleNamespace(id="main-agent"),
+        deep_config=SimpleNamespace(
+            workspace=SimpleNamespace(get_node_path=lambda _node: workspace),
+            language="en", sys_operation=operation,
+        ),
+    )
+    assert not workspace.exists()
+    rail = JiuSwarmStreamEventRail()
+    if consumer == "stream":
+        rail._deep_agent = instance
+        session = SimpleNamespace(write_stream=AsyncMock())
+        await rail._emit_todo_updated(session, session_id)
+        todos = session.write_stream.await_args.args[0].payload["todos"]
+        assert [todo["status"] for todo in todos] == ["pending", "completed"]
+        assert rail._get_todo_tool().fs is fs
+        fs.write_file.assert_not_awaited()
+    else:
+        adapter = _make_adapter(_instance=instance, _stream_event_rail=rail)
+        todos = await adapter._cancel_pending_todos(session_id)
+        assert todos is not None
+        assert [todo["status"] for todo in todos] == ["cancelled", "completed"]
+        assert [todo["status"] for todo in json.loads(storage["content"])] == ["cancelled", "completed"]
+        fs.write_file.assert_awaited_once()
+    assert fs.read_file.await_count >= 1
+    assert not workspace.exists()

@@ -477,7 +477,8 @@ def test_shipped_catalog_has_one_discovery_entry_and_all_leaf_links_work(tmp_pat
     assert len(description) < 1800
 
 
-def test_catalog_description_carries_names_and_intros_into_the_prompt():
+@pytest.mark.parametrize("with_other_skills", [False, True], ids=["catalog-only", "with-other-skills"])
+def test_catalog_description_carries_names_and_intros_into_the_prompt(tmp_path, with_other_skills):
     """唯一注入的技能条目里要能直接读到内置能力名称与简介。"""
     from types import SimpleNamespace
 
@@ -491,9 +492,20 @@ def test_catalog_description_carries_names_and_intros_into_the_prompt():
                 return SimpleNamespace(code=1, message=str(exc), data=None)
             return SimpleNamespace(code=0, message="", data=SimpleNamespace(content=content))
 
-    skills = _resource_path(utils.get_builtin_skills_dir())
-    # Independent built-ins share this directory. This test only exercises
-    # the catalog entry's prompt, so select that entry explicitly.
+    skills = _resource_path(tmp_path / "skills")
+    catalog = skills / BUILTIN_CATALOG_NAME
+    catalog.mkdir(parents=True)
+    source = _resource_path(utils.get_builtin_skills_dir()) / BUILTIN_CATALOG_NAME / "SKILL.md"
+    shutil.copy2(source, catalog / "SKILL.md")
+    if with_other_skills:
+        for name in ("te-experiment", "te-ideation", "te-planning", "te-review", "te-writing"):
+            sibling = skills / name
+            sibling.mkdir()
+            (sibling / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: A separate installed skill\n---\n",
+                encoding="utf-8",
+            )
+    # This test measures the shipped catalog entry, not every installed skill.
     rail = SkillUseRail(
         skills_dir=str(skills),
         skill_mode="all",
@@ -641,6 +653,8 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
     template = "references/capabilities/<name>/SKILL.md"
     assert template in prompt
     assert args == {"skill_name": BUILTIN_CATALOG_NAME, "relative_file_path": template.replace("<name>", "xlsx")}
+    assert "jiuwen-system-plugin-dev（系统插件开发、测试、打包及查询生效插件）" in prompt
+    assert "jiuwenswarm extension query --json" not in prompt
 
     tool = SkillTool(operation, rail.get_skills_for_session)
     for name, inputs in (
@@ -650,6 +664,16 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
         result = await tool.invoke(inputs)
         assert result.success, result.error
         assert f"\nname: {name}\n" in result.data["skill_content"]
+
+    plugin_path = template.replace("<name>", "jiuwen-system-plugin-dev")
+    plugin = await tool.invoke({**args, "relative_file_path": plugin_path})
+    assert plugin.success, plugin.error
+    assert "列出当前实例生效的系统插件" in plugin.data["skill_content"]
+    query_path = (Path(plugin_path).parent / "references/package-installation.md").as_posix()
+    query = await tool.invoke({**args, "relative_file_path": query_path})
+    assert query.success, query.error
+    assert "jiuwenswarm extension query --json" in query.data["skill_content"]
+    assert "state.active" in query.data["skill_content"]
 
 
 def _catalog_upgrade(tmp_path, monkeypatch):

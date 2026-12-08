@@ -92,16 +92,18 @@ class TrafficRuntime:
             self.shell_probe = SlowShellProbe()
             shell_environment._available_powershell = self.shell_probe
             self.shell_rails = []
+            self.shell_settings = {}
 
-            async def runtime_state(_ctx):
-                # This fixture has no Agent Runtime/configuration or model.
-                # Isolate unrelated attachment IO, retaining the real hook.
-                return {"channel": "diagnostic"}
+            async def capture_attachment(ctx, *, section, content, kind, priority):
+                if section == "runtime.setting":
+                    self.shell_settings[id(ctx)] = content
+                return True
 
             for _ in range(12):
                 rail = RuntimePromptRail(language="en", channel="diagnostic")
                 rail.system_prompt_builder = SystemPromptBuilder(language="en")
-                rail._refresh_dynamic_attachments = runtime_state
+                rail._configured_model_names = lambda: []
+                rail._upsert_prompt_attachment = capture_attachment
                 self.shell_rails.append(rail)
         if mode == "slow-logging":
             from jiuwenswarm.common import utils  # noqa: F401
@@ -261,16 +263,16 @@ class TrafficRuntime:
         }))
 
     async def _slow_shell_request(self, ws, request) -> None:
-        ctx = SimpleNamespace(agent=None, session=None)
+        contexts = [SimpleNamespace(agent=None, session=None, inputs=None, extra={}) for _ in self.shell_rails]
         started = time.monotonic()
 
         async def round_trip():
             await asyncio.gather(
-                *(rail.before_model_call(ctx) for rail in self.shell_rails)
+                *(rail.before_model_call(ctx) for rail, ctx in zip(self.shell_rails, contexts))
             )
             return all(
-                "not yet verified" in rail.system_prompt_builder.build()
-                for rail in self.shell_rails
+                "not yet verified" in self.shell_settings.get(id(ctx), "")
+                for ctx in contexts
             )
 
         unknown = await round_trip()

@@ -40,7 +40,7 @@ DISALLOWED_FOR_SUBAGENTS: set[str] = {
 TOOL_GROUPS: dict[str, list[str]] = {
     "核心": ["Read", "Write", "Edit", "Bash", "LS"],
     "搜索": ["Grep", "Glob", "WebSearch", "WebFetch"],
-    "代码智能": ["LSP", "TodoWrite", "TodoList"],
+    "代码智能": ["LSP", "TodoWrite"],
     "高级": ["MemorySearch", "MemoryGet", "WriteMemory", "EditMemory",
              "CronCreate", "CronList", "CronDelete", "SkillTool"],
     "可视化": ["VisionQA", "ImageOCR", "AudioTranscribe"],
@@ -60,8 +60,7 @@ _DISPLAY_TO_INTERNAL: dict[str, str] = {
     "Glob": "glob",
     "LS": "ls",
     "ListDir": "ls",
-    "TodoWrite": "todo_create",
-    "TodoList": "todo_list",
+    "TodoWrite": "todo_write",
     "WebSearch": "web_search",
     "WebFetch": "web_fetch",
     "ImageOCR": "image_ocr",

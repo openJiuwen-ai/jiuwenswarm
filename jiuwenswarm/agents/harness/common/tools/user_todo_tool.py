@@ -197,7 +197,7 @@ def _write_todos_file(file_path: str, todos: List[TodoItem]):
         "Manage the user's personal todo items and schedule (meetings, reminders, plans). "
         "Proactively invoke when the user mentions future arrangements or plans. "
         "NOTE: This is the user's personal todo tool — do NOT use it for internal agent "
-        "task planning (use todo_create/todo_insert for internal task tracking)."
+        "task planning (use todo_write for internal task tracking)."
     ),
     # Module-level singleton driven by process-wide state (see
     # ``set_global_workspace_dir`` / ``set_global_channel_id``), so every agent
