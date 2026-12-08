@@ -87,7 +87,7 @@ README_TEMPLATE = """# %(title)s
 [TODO: 在 JiuwenSwarm 扩展打开该专家，按引导对话。]
 """
 
-PERSONA_TEMPLATE = """# [TODO: 角色名称] - [TODO: 人设名]
+PERSONA_TEMPLATE_ZH = """# [TODO: 角色名称] - [TODO: 人设名]
 
 [TODO: 一段角色描述——你是谁、服务谁、核心任务是什么、用什么语气工作]
 
@@ -108,6 +108,33 @@ PERSONA_TEMPLATE = """# [TODO: 角色名称] - [TODO: 人设名]
 ## 注意事项
 - [TODO: 约束或边界条件]
 """
+
+PERSONA_TEMPLATE_EN = """# [TODO: Role name] - [TODO: Persona title]
+
+[TODO: One-paragraph role brief — who you are, whom you serve, core task, tone]
+
+## Core capabilities
+1. **[TODO: Capability 1]**: [TODO: describe what and how]
+2. **[TODO: Capability 2]**: [TODO: describe what and how]
+3. **[TODO: Capability 3]**: [TODO: describe what and how]
+
+## Workflow
+1. **[TODO: Stage 1]**: [TODO: when to enter, what to do, which tools/skills]
+2. **[TODO: Stage 2]**: [TODO: ...]
+3. **[TODO: Stage 3]**: [TODO: ...]
+
+## Output norms
+- [TODO: Norm 1]
+- [TODO: Norm 2]
+
+## Constraints
+- [TODO: Boundary or constraint]
+"""
+
+_PERSONA_TEMPLATES_BY_LANG = {
+    "zh": PERSONA_TEMPLATE_ZH,
+    "en": PERSONA_TEMPLATE_EN,
+}
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
 
@@ -193,9 +220,13 @@ def init_package(pkg_dir: Path) -> Path:
     write_stdout("  created README.md\n")
 
     persona_dir = pkg_dir / "persona"
-    persona_dir.mkdir()
-    (persona_dir / f"{name}.md").write_text(PERSONA_TEMPLATE, encoding="utf-8")
-    write_stdout(f"  created persona/{name}.md\n")
+    for lang in ("zh", "en"):
+        lang_dir = persona_dir / lang
+        lang_dir.mkdir(parents=True)
+        (lang_dir / f"{name}.md").write_text(
+            _PERSONA_TEMPLATES_BY_LANG[lang], encoding="utf-8"
+        )
+        write_stdout(f"  created persona/{lang}/{name}.md\n")
 
     write_stdout(f"\nSkeleton ready at {pkg_dir}\n")
     write_stdout("Files contain [TODO] placeholders — fill them in the next step.\n")
