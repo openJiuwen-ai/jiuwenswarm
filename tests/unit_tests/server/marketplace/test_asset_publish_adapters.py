@@ -601,17 +601,19 @@ def test_remote_mcp_url_requires_http_scheme_before_upload(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "token_field",
+    "token_field,value",
     [
-        "max_tokens",
-        "max_output_tokens",
-        "max_completion_tokens",
-        "context_tokens",
-        "budget_tokens",
-        "token_limit",
+        ("max_tokens", 1500),
+        ("max_tokens", "1500"),
+        ("max_output_tokens", 2048),
+        ("max_completion_tokens", 4096),
+        ("context_tokens", 32000),
+        ("budget_tokens", 1024),
+        ("total_tokens", 8192),
+        ("token_limit", 4096),
     ],
 )
-def test_expert_model_allows_numeric_token_budget_keys(tmp_path, token_field):
+def test_expert_model_allows_numeric_token_budget_keys(tmp_path, token_field, value):
     root = package(tmp_path, "agent_template", model={"file": "model.json"})
     write(
         root,
@@ -620,7 +622,7 @@ def test_expert_model_allows_numeric_token_budget_keys(tmp_path, token_field):
             "model": {
                 "model_id": "demo",
                 "api_key": "${LLM_API_KEY}",
-                token_field: 1500,
+                token_field: value,
             }
         },
     )
@@ -634,6 +636,9 @@ def test_expert_model_allows_numeric_token_budget_keys(tmp_path, token_field):
         ("access_token", "privatevalue"),
         ("api_token", "privatevalue"),
         ("refresh_token", 99999),
+        ("token_limit", "sk-live-secret123"),
+        ("max_tokens", "Bearer secret-value"),
+        ("max_tokens", True),
     ],
 )
 def test_expert_model_still_rejects_auth_token_credentials(tmp_path, secret_key, value):
@@ -646,3 +651,47 @@ def test_expert_model_still_rejects_auth_token_credentials(tmp_path, secret_key,
     with pytest.raises(PublishValidationError) as error:
         run(root, "agent_template")
     assert error.value.code == "SENSITIVE_CONTENT"
+
+
+@pytest.mark.parametrize(
+    "extra_args,should_pass",
+    [
+        (["--max-tokens", "1500"], True),
+        (["--max-tokens=1500"], True),
+        (["--budget-tokens", "2048"], True),
+        (["--max-tokens", "sk-live-secret123"], False),
+        (["--max-tokens=sk-live-secret123"], False),
+        (["--api-token", "literal-secret"], False),
+        (["--api-token=literal-secret"], False),
+        (["--api-token", "${API_TOKEN}"], True),
+    ],
+)
+def test_mcp_args_allows_numeric_token_budget_flags_and_rejects_secret_flags(
+    tmp_path, extra_args, should_pass
+):
+    root = package(
+        tmp_path,
+        "mcp",
+        integration={"type": "stdio-mcp", "file": "mcp.json", "entrypoint": "server.py"},
+        credentials={"type": "token", "file": "token-schema.json"},
+    )
+    (root / "server.py").write_text("# MCP entrypoint\n", encoding="utf-8")
+    write(root, "token-schema.json", {"fields": [{"key": "API_TOKEN"}]})
+    write(
+        root,
+        "mcp.json",
+        {
+            "mcpServers": {
+                "demo": {
+                    "command": "python",
+                    "args": ["-B", "${MCP_PACKAGE_ENTRYPOINT}", *extra_args],
+                }
+            }
+        },
+    )
+    if should_pass:
+        assert run(root, "mcp")["wrapper"] is None
+    else:
+        with pytest.raises(PublishValidationError) as error:
+            run(root, "mcp")
+        assert error.value.code == "SENSITIVE_CONTENT"
