@@ -1860,6 +1860,15 @@ class TeamManager:
             ModelSelectionResolver,
         )
 
+        # Enterprise selections are Gateway template UUIDs that never exist
+        # in the local config catalog; the catalog check below would misread
+        # every one as deleted and fall back to the unresolvable placeholder
+        # default. Enterprise callers resolve selections against the
+        # enterprise config instead, so pass them through untouched.
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            return selection
         selected = SwarmModelSelection.model_validate(selection)
         catalog = ModelCatalog()
         if catalog.has_selection(selected):
