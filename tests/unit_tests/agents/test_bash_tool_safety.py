@@ -352,3 +352,23 @@ def test_install_wraps_bash_tool_invoke() -> None:
     install_shell_tool_safety_hooks()
     assert getattr(BashTool.invoke, "jiuwenswarm_safety_wrapped", False)
     assert getattr(BashTool.__init__, "jiuwenswarm_card_wrapped", False)
+
+
+def test_pre_execute_blocks_unsafe_generated_batch(tmp_path) -> None:
+    pytest.importorskip("openjiuwen.harness.security.script_safety")
+    script = tmp_path / "build.bat"
+    script.write_text(
+        '@echo off\nset "BUILD_DIR=%~f3"\nrmdir /s /q "%BUILD_DIR%"\n',
+        encoding="utf-8",
+    )
+    err = _pre_execute_shell_command(f'cmd //c "{script}"')
+    assert err is not None
+    assert "[SCRIPT_SAFETY]" in err
+
+
+def test_pre_execute_allows_safe_generated_batch(tmp_path) -> None:
+    pytest.importorskip("openjiuwen.harness.security.script_safety")
+    script = tmp_path / "build.bat"
+    script.write_text("@echo off\nrmdir /s /q build\n", encoding="utf-8")
+    err = _pre_execute_shell_command(f'cmd //c "{script}"')
+    assert err is None
