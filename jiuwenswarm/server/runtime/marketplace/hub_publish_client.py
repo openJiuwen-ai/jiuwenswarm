@@ -18,7 +18,6 @@ from urllib.parse import urlparse
 
 import httpx
 
-from jiuwenswarm.server.runtime.marketplace.asset_publish_context import publish_traceparent
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import (
     APP_UPLOAD_BODY_BYTES,
     PublishIdentity,
@@ -300,10 +299,6 @@ class HubPublishClient:
         }
         if auth.oauth_provider:
             headers["X-OAuth-Provider"] = auth.oauth_provider
-        keycloak = auth.oauth_provider == "keycloak"
-        traceparent = publish_traceparent()
-        if traceparent:
-            headers["traceparent"] = traceparent
         verify_tls = (
             request.identity.kind not in {"skill", "skillpack"} or hub_tls_verification_enabled()
         )
@@ -341,7 +336,7 @@ class HubPublishClient:
                                 outcome_unknown=True,
                             )
                         raw.extend(chunk)
-                    return self._parse_response(response, raw, request, keycloak=keycloak)
+                    return self._parse_response(response, raw, request)
         except httpx.RequestError:
             raise PublishUploadError(
                 "upload_outcome_unknown", outcome_unknown=True
@@ -349,7 +344,7 @@ class HubPublishClient:
 
     @staticmethod
     def _parse_response(
-        response: httpx.Response, raw: bytearray, request: PublishRequest, *, keycloak: bool = False
+        response: httpx.Response, raw: bytearray, request: PublishRequest
     ) -> PublishResult:
         status = response.status_code
         if status != 200:
@@ -360,15 +355,13 @@ class HubPublishClient:
                 candidate = detail.get("error")
                 if isinstance(candidate, str) and candidate in _KNOWN_ERRORS:
                     code = candidate
-                elif not keycloak:
+                else:
                     # Only an unrecognized rejection name needs the Hub's own guidance:
                     # known codes already have curated local text, and their message may
                     # carry user-specific data that must not be retained.
                     message = _safe_error_message(detail.get("message"))
             except (ValueError, AttributeError, TypeError, RecursionError):
                 pass
-            if keycloak:
-                code = {401: "auth_required", 403: "publish_forbidden"}.get(status, code)
             retry = response.headers.get("Retry-After", "")
             retry_after = (
                 int(retry)
