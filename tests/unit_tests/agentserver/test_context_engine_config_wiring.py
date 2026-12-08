@@ -70,6 +70,7 @@ async def test_code_adapter_passes_context_engine_config_to_deep_agent(
         context = SimpleNamespace(
             tool_owner_id="code-context-test",
             artifacts=SimpleNamespace(tools=[]),
+            extras={},
         )
         return spec, context
 

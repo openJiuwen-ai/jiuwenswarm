@@ -1283,7 +1283,11 @@ function parseSessionHistoryTimelineEntry(
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-error-${sessionId}-${at}`;
     const errorMsg = describeChatError(
-      { code: record.code ?? payload.code, upstream: record.upstream ?? payload.upstream },
+      {
+        code: record.code ?? payload.code,
+        upstream: record.upstream ?? payload.upstream,
+        detail_key: record.detail_key ?? payload.detail_key,
+      },
       errContent,
       (key) => i18n.t(key),
     );

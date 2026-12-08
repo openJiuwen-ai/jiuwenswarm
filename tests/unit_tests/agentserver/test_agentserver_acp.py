@@ -158,15 +158,16 @@ class FakeTeamManager:
 
 
 class FakeContextProcessorRail:
-    def __init__(self, *, processors=None, preset=None, session_memory=None):
+    def __init__(self, *, processors=None, preset=None, session_memory=None, continuation=""):
         self.processors = processors
         self.preset = preset
         self.session_memory = session_memory
+        self.continuation = continuation
 
 
 class FakeContextAssembleRail:
-    def __init__(self):
-        pass
+    def __init__(self, *, include_tools=True):
+        self.include_tools = include_tools
 
 
 class FakeJiuwenBoxRunner:
