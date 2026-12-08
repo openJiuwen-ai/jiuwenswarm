@@ -146,3 +146,7 @@ Official references: [CLI commands](https://learn.chatgpt.com/docs/developer-com
 ---
 
 [Documentation index](../README_EN.md) · [Project home](../../README.md)
+
+## On-demand initialization
+
+Ordinary CLI text requests in the personal edition do not initialize the Web A2UI integration in advance. In Minimal mode, the Skill manager is prepared when first needed: selected Skills are validated and read before the model request, and skill_tool prepares its manager after authorization and before execution. No additional startup option is required. Permission checks, session history recovery, and context compression remain active.
