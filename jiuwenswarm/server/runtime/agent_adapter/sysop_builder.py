@@ -44,7 +44,7 @@ PreserveFileSharingMode = Literal["mount"]
 _PRESERVE_FILE_SHARING_MODE: PreserveFileSharingMode = "mount"
 # Bump when auto bind mounts / filesystem_policy shape changes so idle
 # sandboxes with the previous mount set are not reused.
-_SANDBOX_MOUNT_POLICY_SUFFIX = "cron_ro_sessions_ro"
+_SANDBOX_MOUNT_POLICY_SUFFIX = "profile_cron_ro_sessions_ro"
 
 
 def _normalize_fs_entry(entry: Any) -> dict[str, str] | None:
