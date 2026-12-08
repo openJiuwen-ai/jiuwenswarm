@@ -1273,11 +1273,11 @@ export function SkillPanel({
         filtered = filtered.filter((s) => isLocalSkill(s));
         break;
       case 'user':
-        // 用户自装：广场等安装的 source_type=user；本地扫描/导入单独进「本地」页签
+        // 广场：从技能广场安装的 source_type=user；本地扫描/导入单独进「本地」页签
         filtered = filtered.filter((s) => s.source_type === 'user' && !isLocalSkill(s));
         break;
       default:
-        // 企业版「全部」：本地 > 用户自装 > 预置 > 内置
+        // 企业版「全部」：本地 > 广场 > 预置 > 内置
         if (enterpriseEdition) {
           const priority = (s: SkillItem) => {
             if (isLocalSkill(s)) return 0;
@@ -1620,7 +1620,7 @@ export function SkillPanel({
         labelTags.push(t('skills.memberCountSuffix', { count: skill.member_count }));
       }
     }
-    // 仅真正的内置/预置/本地打标签；广场用户自装即使与内置同名也不标「内置」
+    // 仅真正的内置/预置/本地打标签；广场安装即使与内置同名也不标「内置」
     if (prebuiltCard) {
       labelTags.push(t('skills.mySkillsTabs.prebuilt'));
     } else if (builtinCard) {
@@ -1924,7 +1924,7 @@ export function SkillPanel({
         <div className="flex items-center gap-3" data-testid="skill-panel-toolbar-actions">
           {activeTab === 'my' && (
             <>
-              {/* 企业版：全部 / 企业预置 / 内置 / 用户自装 / 本地；个人版：全部 / 启用 / 禁用 / 内置 */}
+              {/* 企业版：全部 / 本地 / 广场 / 预置 / 内置；个人版：全部 / 启用 / 禁用 / 内置 */}
               <FilterDropdown
                 open={enableFilterOpen}
                 onToggle={(v) => {

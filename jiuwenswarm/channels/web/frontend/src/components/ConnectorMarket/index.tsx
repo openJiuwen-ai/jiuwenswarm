@@ -25,10 +25,6 @@ import { systemPluginApi } from '../../services/extensionsV2Api';
 import { browserClientCapabilities } from '../../features/webui/client/browserClient';
 import { isEnterprise } from '../../edition';
 import { useEnterpriseContext } from '../../services/enterpriseContext';
-import {
-  connectorApi,
-  type ConnectorSourceProvider,
-} from '../../services/connectorApi';
 import { canRegisterCustomConnector } from './connectorPermissions';
 
 // "管理我的插件/MCP" 一次性跳转握手：调用方（InputArea.tsx 的扩展面板）先把目标 tab 存进这个
@@ -107,9 +103,9 @@ export function ConnectorMarketPanel({
 }: ConnectorMarketPanelProps = {}) {
   const { t } = useTranslation();
   const [view, setView] = useState<View>({ name: 'market' });
-  // Enterprise hides the plugin plaza; personal keeps the original default.
+  // Enterprise hides plugin plaza and connector plaza; personal keeps both.
   const [topTab, setTopTab] = useState<TopTab>(() =>
-    pendingManageView ? 'my' : isEnterprise() ? 'mcp' : 'plugin',
+    pendingManageView || isEnterprise() ? 'my' : 'plugin',
   );
   const [myKind, setMyKind] = useState<MarketKind>(() => {
     if (isEnterprise()) {
@@ -127,8 +123,6 @@ export function ConnectorMarketPanel({
   // Office 加载项套件只有桌面端有：网页端状态接口 404，suites 为 null，广场不出卡片。
   const office = useOfficeSuites();
   const officeStatus = view.name === 'office-suite' ? office.suites?.[view.suite] : undefined;
-  const [connectorSources, setConnectorSources] = useState<ConnectorSourceProvider[]>([]);
-  const [selectedConnectorSourceId, setSelectedConnectorSourceId] = useState('');
 
   const loadConnectorList = useConnectorStore((s) => s.loadList);
   const loadPluginList = usePluginPackageStore((s) => s.loadList);
@@ -249,56 +243,7 @@ export function ConnectorMarketPanel({
   // 就是它本身，topTab 是 'my'（我的扩展）时看 myKind 子筛选。
   const activeKind: MarketKind = topTab === 'my' ? myKind : topTab === 'mcp' ? 'mcp' : 'plugin';
 
-  // 企业版拉取连接器远端源；单机不请求，避免多源页签（CMS-V-04）。
-  // Empty enabled list ≠ request failure: do not forge a fake source; catalogue
-  // effect already skips when selectedConnectorSourceId is empty.
-  useEffect(() => {
-    if (!enterpriseEdition) {
-      setConnectorSources([]);
-      setSelectedConnectorSourceId('');
-      return;
-    }
-    let cancelled = false;
-    void connectorApi
-      .listSourceProviders()
-      .then((providers) => {
-        if (cancelled) return;
-        const enabled = providers.filter(
-          (item) =>
-            item.enabled !== false &&
-            (!item.capabilities || item.capabilities.length === 0 || item.capabilities.includes('search')),
-        );
-        setConnectorSources(enabled);
-        setSelectedConnectorSourceId((current) => {
-          if (current && enabled.some((item) => item.source_id === current)) return current;
-          return enabled[0]?.source_id || '';
-        });
-        if (enabled.length === 0) {
-          toast.open({
-            content: t('connectorMarket.sources.noSources'),
-            variant: 'info',
-            duration: 5,
-            testId: 'connector-market-toast',
-          });
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        // Keep prior connectorSources / selection; surface failure instead of
-        // forging DEFAULT_CONNECTOR_SOURCE_ID (openjiuwen-hub).
-        toast.open({
-          id: CONNECTOR_ERROR_TOAST_ID,
-          content: t('connectorMarket.sources.loadFailed'),
-          variant: 'error',
-          duration: 5,
-          testId: 'connector-market-toast',
-          dataVariant: 'error',
-        });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [enterpriseEdition, t]);
+  // 企业版连接器广场已隐藏，不再拉取远端源目录。预置连接器走 filter=local。
 
   // 一键还原会重启后端，此时列表请求必然失败，还原前的旧快照（开关仍为开启）会留在页面上。
   // 记录连接与客户端声明是否就绪：未就绪时先不拉取，就绪后（含重连成功）effect 会自动重跑。
@@ -319,17 +264,12 @@ export function ConnectorMarketPanel({
     const scope = topTab === 'my' ? 'mine' : 'catalog';
     const options = { silent };
     if (activeKind === 'mcp') {
-      // Enterprise catalogue aligns with skills.source.search: no list until a
-      // source is selected; source_id is always sent. Personal omits source_id.
-      if (enterpriseEdition && scope === 'catalog' && !selectedConnectorSourceId) {
+      // Enterprise connector plaza is hidden, so the hub catalogue is not loaded.
+      // Preset connectors arrive on filter=local ("我的").
+      if (enterpriseEdition && scope === 'catalog') {
         return true;
       }
-      const catalogSourceId =
-        enterpriseEdition && scope === 'catalog' ? selectedConnectorSourceId : undefined;
-      return loadConnectorList(equipmentListFilter('mcp', scope), {
-        ...options,
-        sourceId: catalogSourceId,
-      });
+      return loadConnectorList(equipmentListFilter('mcp', scope), options);
     }
     const results = await Promise.all([
       loadPluginList(equipmentListFilter('plugin', scope), options),
@@ -350,7 +290,6 @@ export function ConnectorMarketPanel({
     loadSystemCatalog,
     loadSystemMine,
     enterpriseEdition,
-    selectedConnectorSourceId,
   ]);
 
   // 还原重启后 AgentServer 仍在启动，首批列表请求会超时；只对失败结果按梯度静默重试，
@@ -404,7 +343,6 @@ export function ConnectorMarketPanel({
     connected,
     clientContextReady,
     scheduleReload,
-    selectedConnectorSourceId,
     enterpriseEdition,
   ]);
 
@@ -418,11 +356,8 @@ export function ConnectorMarketPanel({
     setRefreshNonce((value) => value + 1);
     if (activeKind === 'mcp') {
       const scope = topTab === 'my' ? 'mine' : 'catalog';
-      await loadConnectorList(equipmentListFilter('mcp', scope), {
-        refresh: true,
-        sourceId:
-          enterpriseEdition && scope === 'catalog' ? selectedConnectorSourceId : undefined,
-      });
+      if (enterpriseEdition && scope === 'catalog') return;
+      await loadConnectorList(equipmentListFilter('mcp', scope), { refresh: true });
     } else if (pluginKind === 'system') await loadSystemCatalog({ refresh: true });
     else await loadPluginList('builtin+hub', { refresh: true });
   };
@@ -480,9 +415,9 @@ export function ConnectorMarketPanel({
           }}
           onRefresh={handleRefresh}
           refreshNonce={refreshNonce}
-          connectorSources={enterpriseEdition ? connectorSources : []}
-          selectedConnectorSourceId={selectedConnectorSourceId}
-          onConnectorSourceChange={setSelectedConnectorSourceId}
+          connectorSources={[]}
+          selectedConnectorSourceId=""
+          onConnectorSourceChange={() => {}}
         />
       )}
 

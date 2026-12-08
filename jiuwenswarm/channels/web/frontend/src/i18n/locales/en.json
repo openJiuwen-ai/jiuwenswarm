@@ -4178,7 +4178,7 @@
       "disabled": "Disabled",
       "builtin": "Builtin",
       "prebuilt": "Prebuilt",
-      "user": "User-installed",
+      "user": "Marketplace",
       "local": "Local"
     },
     "mySkillsGroups": {
@@ -4201,7 +4201,7 @@
       "packs": "No skill packs yet"
     },
     "noPrebuiltSkills": "No prebuilt skills",
-    "noUserSkills": "No user-installed skills",
+    "noUserSkills": "No marketplace skills",
     "noLocalSkills": "No local skills",
     "skillTypes": {
       "skill": "Skill Pack",
