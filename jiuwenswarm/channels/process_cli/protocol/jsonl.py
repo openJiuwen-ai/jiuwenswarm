@@ -106,7 +106,12 @@ def decode_jsonl(document: str) -> tuple[OneShotRecord, ...]:
 
     if not isinstance(document, str):
         raise TypeError("document must be a string")
-    lines = document.splitlines()
+    # Split only on the record delimiter. ``str.splitlines`` also breaks on
+    # U+2028, U+2029 and U+0085, which are valid unescaped inside JSON strings
+    # (``encode_jsonl`` uses ``ensure_ascii=False``) and would corrupt records.
+    lines = document.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if not lines or any(not line.strip() for line in lines):
         raise ValueError("document must contain non-empty JSON records")
 
