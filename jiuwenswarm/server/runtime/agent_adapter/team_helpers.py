@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, aclosing
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
@@ -5045,6 +5045,19 @@ async def _process_team_message_stream(
     human_text = extract_permission_user_content(inputs.get("query"))
     if human_text:
         run_context = team_memory_user_context(run_context, human_text)
+    memory_context_extra = (
+        run_context.get("extra") if isinstance(run_context, dict) else getattr(run_context, "extra", None)
+    )
+    if not isinstance(memory_context_extra, Mapping):
+        memory_context_extra = {}
+    server_logger.info(
+        "[TeamMemoryTrace] input_context request_id=%s session_id=%s execution_context=%s "
+        "human_envelope=%s run_context=%s raw_query_origin=%s raw_query_present=%s",
+        getattr(request, "request_id", ""), session_id, has_execution_context,
+        bool(human_text), run_context is not None,
+        memory_context_extra.get("raw_query_origin", ""),
+        bool(memory_context_extra.get("raw_query")),
+    )
 
     # Attach-only subscription: entering a running Team Session observes the
     # live stream without submitting input. It must short-circuit before the

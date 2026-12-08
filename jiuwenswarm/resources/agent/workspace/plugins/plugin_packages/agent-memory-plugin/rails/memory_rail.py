@@ -162,7 +162,17 @@ def _team_lifecycle(base: type, enabled: Any) -> type:
                 await super().after_tool_call(ctx)
 
         def _submit_sources(self, sources: list) -> bool:
-            return self._active() and super()._submit_sources(sources)
+            active = self._active()
+            accepted = active and super()._submit_sources(sources)
+            roles = sorted({
+                source.get("role") for source in sources
+                if isinstance(source, dict) and isinstance(source.get("role"), str)
+            })
+            logger.info(
+                "[TeamMemoryTrace] source_submit source_count=%s source_roles=%s active=%s accepted=%s",
+                len(sources), roles, active, accepted,
+            )
+            return accepted
 
         async def on_task_accepted(self, event: Any) -> None:
             if self._active():
@@ -175,7 +185,10 @@ class MemoryRailFactory(DeepAgentRail):
     @classmethod
     def prepare_plugin_context(cls, runtime: Any) -> dict[str, Any]:
         runtime.require("memory_context")
-        if set(runtime.options) - {"mode", "base_url", "api_key", "identity_org", "identity_user", "sdk"}:
+        if set(runtime.options) - {
+            "mode", "base_url", "api_key", "identity_org", "identity_user", "sdk",
+            "connection", "install_id", "project",
+        }:
             raise ValueError("Unknown Agent Memory plugin options")
         options = resolve_memory_plugin_options(runtime.host_config, runtime.package_config, runtime.options)
         import_module("jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider")

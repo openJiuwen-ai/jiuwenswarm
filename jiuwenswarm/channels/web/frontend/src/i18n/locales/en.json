@@ -6388,7 +6388,11 @@
       "memoryAccess": {
         "managedHttp": "Built-in HTTP service",
         "serviceRunning": "Service running",
-        "serviceStopped": "Service not running"
+        "serviceStopped": "Service not running",
+        "localService": "Local memory service",
+        "localConfigured": "Configured. The service starts when memory is used.",
+        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
+        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
       },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",

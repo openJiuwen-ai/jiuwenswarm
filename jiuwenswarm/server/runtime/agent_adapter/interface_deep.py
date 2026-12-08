@@ -3747,16 +3747,27 @@ class JiuWenSwarmDeepAdapter:
             )
         keep_memory_binding = False
         if isinstance(selected_plugins, list) and MEMORY_PLUGIN_ID in selected_plugins:
-            from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+            from jiuwenswarm.server.runtime.managed_memory_http import bundled_memory_available
 
-            memory_running = managed_memory_http.status()["running"]
+            try:
+                config = self._config_base_cache or get_config()
+                memory_available = bundled_memory_available(config)
+            except ValueError as exc:
+                return self._equipment_error_response(request, str(exc))
             if non_fresh_turn:
                 keep_memory_binding = MEMORY_PLUGIN_ID in mounted_plugins
                 if not keep_memory_binding:
                     params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-            elif not memory_running:
+            elif not memory_available:
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    bundled_memory_unavailable_reason,
+                )
+
                 params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-                logger.warning("Agent Memory HTTP is unavailable; continuing the turn without memory")
+                logger.warning(
+                    "Agent Memory is unavailable (%s); continuing the turn without memory",
+                    bundled_memory_unavailable_reason(config),
+                )
 
         # Rule3: can only load package at fresh turn(no peer in-flight turn / goal attached).
         # The current chat.send may already be reserved as busy for permission reload;
