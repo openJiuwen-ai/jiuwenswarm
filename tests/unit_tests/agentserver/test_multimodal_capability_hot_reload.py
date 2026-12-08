@@ -98,11 +98,31 @@ def test_multimodal_switch_hot_reload_registers_and_removes_vision_tools(
     assert unregistered == [tool]
     assert ability_manager.removed == ["image_ocr"]
     assert adapter._tool_cards == []
-    assert adapter._resolve_enable_read_image_multimodal({}) is None
+    assert adapter._resolve_enable_read_image_multimodal({}) is False
     assert adapter._resolve_enable_read_image_multimodal(
         {"enable_read_image_multimodal": True}
     ) is True
     assert native_config.enable_read_image_multimodal is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "should_probe"), [(None, False), (True, False), ("auto", True)])
+async def test_core_background_probe_requires_explicit_auto(monkeypatch, value, should_probe):
+    from openjiuwen.harness import deep_agent as core_deep_agent
+
+    model = object()
+    scheduled = MagicMock()
+    monkeypatch.setattr(core_deep_agent, "schedule_image_support_probe", scheduled)
+    monkeypatch.setattr(core_deep_agent, "get_cached_image_support", lambda _model: None)
+    policy = JiuWenSwarmDeepAdapter._resolve_enable_read_image_multimodal(
+        {"enable_read_image_multimodal": value},
+    )
+    agent = SimpleNamespace(_deep_config=SimpleNamespace(model=model, enable_read_image_multimodal=policy))
+    await core_deep_agent.DeepAgent._resolve_read_image_multimodal(agent)
+    if should_probe:
+        scheduled.assert_called_once_with(model)
+    else:
+        scheduled.assert_not_called()
 
 
 def test_multimodal_reload_preserves_video_and_visual_generation_groups(
@@ -152,8 +172,14 @@ def test_native_image_auto_uses_probe_cache_independently_of_vision_tools(
         lambda candidate: candidate is model,
     )
 
-    assert adapter._native_image_input_enabled({}, model) is True
-    assert adapter._native_image_input_enabled({}, object()) is False
+    auto_config = {"enable_read_image_multimodal": "auto"}
+    assert adapter._native_image_input_enabled(auto_config, model) is True
+    assert adapter._native_image_input_enabled(auto_config, object()) is False
+    assert adapter._native_image_input_enabled({}, model) is False
+    assert adapter._native_image_input_enabled(
+        {"enable_read_image_multimodal": None},
+        model,
+    ) is False
     assert adapter._native_image_input_enabled(
         {"enable_read_image_multimodal": False},
         model,

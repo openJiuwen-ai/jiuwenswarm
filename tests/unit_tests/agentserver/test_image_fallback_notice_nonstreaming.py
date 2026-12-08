@@ -63,17 +63,11 @@ def _request(with_image: bool = True) -> AgentRequest:
 
 
 def _adapter(
-    model_name: str, *, native_image_input: bool | None
+    model_name: str, *, native_image_input: bool | str
 ) -> JiuWenSwarmDeepAdapter:
     adapter = JiuWenSwarmDeepAdapter()
     adapter._is_session_scoped_adapter = True
-    # ``None`` leaves ``enable_read_image_multimodal`` unset, which is what
-    # sends ``_native_image_input_status`` to the probe cache for a verdict.
-    adapter._config_cache = (
-        {}
-        if native_image_input is None
-        else {"enable_read_image_multimodal": native_image_input}
-    )
+    adapter._config_cache = {"enable_read_image_multimodal": native_image_input}
     # The notice under test is the one that says an image-understanding tool
     # stood in for the model, so the adapter must carry a vision tool config.
     adapter._vision_model_config = SimpleNamespace(model_name="vision-stub")
@@ -182,8 +176,8 @@ def quiet_runtime(monkeypatch):
     "config_flag, cached_verdict, expected_status",
     [
         (False, None, "disabled"),
-        (None, False, "unsupported"),
-        (None, None, "unknown"),
+        ("auto", False, "unsupported"),
+        ("auto", None, "unknown"),
     ],
 )
 @pytest.mark.asyncio

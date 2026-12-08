@@ -568,6 +568,7 @@ from jiuwenswarm.common.config import (
     get_ttse_embedding_config,
     get_ttse_enabled,
     resolve_env_vars,
+    resolve_read_image_multimodal,
 )
 from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.mcp_config import (
@@ -10700,8 +10701,8 @@ class JiuWenSwarmDeepAdapter:
                 if isinstance(supports_vision, bool):
                     return "supported" if supports_vision else "disabled"
 
-        configured = config.get("enable_read_image_multimodal")
-        if isinstance(configured, bool):
+        configured = JiuWenSwarmDeepAdapter._resolve_enable_read_image_multimodal(config)
+        if configured is not None:
             return "supported" if configured else "disabled"
         supported = get_cached_image_support(model)
         if isinstance(supported, bool):
@@ -10713,10 +10714,7 @@ class JiuWenSwarmDeepAdapter:
     def _resolve_enable_read_image_multimodal(
         config: dict[str, Any],
     ) -> bool | None:
-        configured = config.get("enable_read_image_multimodal")
-        if isinstance(configured, bool):
-            return configured
-        return None
+        return resolve_read_image_multimodal(config.get("enable_read_image_multimodal"))
 
     def _apply_model_to_react_agent(
         self,

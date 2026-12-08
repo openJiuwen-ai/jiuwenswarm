@@ -305,7 +305,7 @@ async def warm_image_modality_cache(
     if get_configured_read_image_multimodal(effective_config) is not None:
         logger.info(
             "[ImageModalityWarmup] skipped (%s): "
-            "react.enable_read_image_multimodal is set explicitly",
+            "react.enable_read_image_multimodal is not set to auto",
             reason,
         )
         return True if report_status else None

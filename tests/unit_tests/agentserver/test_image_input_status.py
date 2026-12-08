@@ -33,8 +33,9 @@ def _request():
 @pytest.mark.parametrize("verdict, expected", [(True, "supported"), (False, "unsupported"), (None, "unknown")])
 def test_cached_verdict_preserves_unknown_and_routing(monkeypatch, verdict, expected):
     monkeypatch.setattr(interface_deep, "get_cached_image_support", lambda _model: verdict)
-    assert Adapter._native_image_input_status({}, _model()) == expected
-    assert Adapter._native_image_input_enabled({}, _model()) is (verdict is True)
+    config = {"enable_read_image_multimodal": "auto"}
+    assert Adapter._native_image_input_status(config, _model()) == expected
+    assert Adapter._native_image_input_enabled(config, _model()) is (verdict is True)
 
 
 @pytest.mark.parametrize("declared, global_flag, expected", [
@@ -62,8 +63,9 @@ def test_notice_and_prompt_agree_without_changing_attachment_routing(
         interface_deep, "get_cached_image_support",
         lambda _model: False if status == "unsupported" else None,
     )
-    model = _model(False) if status == "disabled" else _model()
-    snapshot = Adapter._native_image_input_status({}, model)
+    model = _model()
+    config = {"enable_read_image_multimodal": False if status == "disabled" else "auto"}
+    snapshot = Adapter._native_image_input_status(config, model)
     assert snapshot == status
     request = _request()
     inputs = Adapter._prepare_multimodal_image_inputs(request, {"query": request.params["query"]})
@@ -144,13 +146,14 @@ def test_steer_forces_path_prompt_without_changing_primary_model_capability(read
 async def test_existing_core_timeout_stays_unknown_and_recovery_enables_images():
     probe = image_modality_probe
     probe.reset_image_support_cache()
+    config = {"enable_read_image_multimodal": "auto"}
     model = _model()
     model.invoke = AsyncMock(side_effect=asyncio.TimeoutError())
     try:
         assert await probe.probe_image_support(model) is None
-        status = Adapter._native_image_input_status({}, model)
+        status = Adapter._native_image_input_status(config, model)
         assert status == "unknown"
-        assert not Adapter._native_image_input_enabled({}, model)
+        assert not Adapter._native_image_input_enabled(config, model)
         notice = Adapter._build_image_tool_fallback_notice(
             _request(), model=model,
             vision_tool_available=False, image_input_status=status,
@@ -160,6 +163,6 @@ async def test_existing_core_timeout_stays_unknown_and_recovery_enables_images()
         assert "不支持" not in notice["content"]
         model.invoke = AsyncMock(return_value=SimpleNamespace(content="red", finish_reason="stop"))
         assert await probe.probe_image_support(model) is True
-        assert Adapter._native_image_input_enabled({}, model)
+        assert Adapter._native_image_input_enabled(config, model)
     finally:
         probe.reset_image_support_cache()

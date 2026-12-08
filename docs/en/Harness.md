@@ -256,6 +256,8 @@ JiuwenSwarm video tools use the separate `models.video` model configuration:
 
 Multimodal model configuration can be passed explicitly or constructed from environment variables. `VisionModelConfig.from_env()` reads variables such as `VISION_API_KEY`, `VISION_BASE_URL`, and `VISION_MODEL`; `AudioModelConfig.from_env()` reads variables such as `AUDIO_API_KEY`, `AUDIO_BASE_URL`, `AUDIO_TRANSCRIPTION_MODEL`, and `AUDIO_QUESTION_ANSWERING_MODEL`. When `enable_read_image_multimodal=True`, reading an image through `read_file` can include native multimodal input. When it is disabled, `read_file` returns only image metadata and suggests using vision tools.
 
+In JiuwenSwarm, an omitted `react.enable_read_image_multimodal` or a legacy `null` is treated as `false`. Only an explicit `auto` enables probing. Environment values such as `true`, `false`, and `auto` are accepted as strings, with case and surrounding whitespace ignored.
+
 In JiuwenSwarm, Work and default Code share multimodal configuration resolution, tool construction, registration, and hot reload:
 
 - Vision, audio, and video understanding read `models.vision/audio/video` from `config.yaml`, accepting either `model_config` or `model_client_config`. Configuration must include an API key, endpoint, model name, and provider. The `VISION_ENABLED`, `AUDIO_ENABLED`, and `VIDEO_ENABLED` environment switches take precedence over the corresponding model block's `enabled` field. Complete legacy configurations without an explicit switch remain enabled.
