@@ -172,6 +172,8 @@ const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/in
 const { isMultiModelCollaborationEnabled, setMultiModelCollaborationEnabled } =
   await import('../node_modules/.cache/input-area-permission-merge/features/multiModelCollaboration/featureConfig.js');
 const { webClient } = await import('../node_modules/.cache/input-area-permission-merge/services/webClient.js');
+const { clearAttachmentDrafts } =
+  await import('../node_modules/.cache/input-area-permission-merge/features/sessionAssets/attachmentDraftRegistry.js');
 const { useGoalStore } = await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { beginPromptSubmit, endPromptSubmit, isPromptSubmitInFlight, queueActionAfterModeCommit } =
   await import('../node_modules/.cache/input-area-permission-merge/features/sessionMode/modeSwitchGate.js');
@@ -1499,6 +1501,127 @@ test('composer exposes Full-duplex only when idle with no text or attachments', 
     assert.ok(byId('chat-panel-input-send'));
   });
 });
+
+function delayDesignModelValidation(t) {
+  const { availableModels, chatAvailableModels, defaultModelName, modelsLoaded } = useSessionStore.getState();
+  const modelPreferences = [
+    'jiuwenclaw_selected_model', 'jiuwenclaw_last_model_selection', 'jiuwenclaw_last_legacy_model',
+  ].map(key => [key, localStorage.getItem(key)]);
+  t.after(() => {
+    useSessionStore.setState({ availableModels, chatAvailableModels, defaultModelName, modelsLoaded });
+    for (const [key, value] of modelPreferences) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  });
+  const generationModels = Promise.withResolvers();
+  const request = webClient.request.bind(webClient);
+  t.mock.method(webClient, 'request', (method, ...args) => {
+    if (method === 'models.list') return Promise.resolve({ models: [{ model_name: 'chat' }] });
+    if (method === 'multimodal.models.list') return generationModels.promise;
+    return request(method, ...args);
+  });
+  return (available = true) => generationModels.resolve({ models: available ? [
+    { protocol: 'modelark', capabilities: ['visual_gen', 'video_gen'] },
+  ] : [] });
+}
+
+for (const outcome of ['ready', 'missing model', 'changed session', 'replaced draft']) {
+  test(`design landing protects the prompt during model validation: ${outcome}`, async t => {
+    const finishValidation = delayDesignModelValidation(t);
+    await mount({ sessionId: 'new' }, async ({ props, render }) => {
+      const sent = [];
+      props.onSubmit = content => sent.push(content);
+      await render();
+      await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+      await typeInput('first prompt');
+      await click(byId('chat-panel-input-send'));
+      const chat = useChatStore.getState();
+      const other = 'design-validation-other-session';
+      if (outcome === 'changed session') {
+        chat.ensureRuntime(other);
+        t.after(() => chat.removeRuntime(other));
+        await act(async () => {
+          chat.setInputValue(other, 'a different draft');
+          chat.setActiveSessionId(other);
+        });
+      } else {
+        assert.equal(byId('chat-panel-input').getAttribute('contenteditable'), 'false');
+        assert.equal(byId('chat-panel-input-send').dataset.variant, 'submitting');
+        assert.equal(byId('chat-panel-input').textContent, 'first prompt');
+        await click(byId('chat-panel-input-send'));
+        if (outcome === 'replaced draft') {
+          await act(async () => {
+            chat.setInputValue('new', 'a replacement draft');
+            window.dispatchEvent(new CustomEvent('chat-input-sync', {
+              detail: { sessionId: 'new', value: 'a replacement draft' },
+            }));
+          });
+        }
+      }
+      await act(async () => finishValidation(outcome !== 'missing model'));
+      assert.deepEqual(sent, outcome === 'ready' ? ['first prompt'] : []);
+      const expected = {
+        ready: '',
+        'missing model': 'first prompt',
+        'changed session': 'a different draft',
+        'replaced draft': 'a replacement draft',
+      }[outcome];
+      assert.equal(byId('chat-panel-input').textContent, expected);
+      assert.equal(chat.getRuntime(outcome === 'changed session' ? other : 'new').inputValue, expected);
+      assert.equal(byId('chat-panel-input').getAttribute('contenteditable'), 'true');
+    });
+  });
+}
+
+for (const change of ['added', 'removed', 'replaced', 'cleared externally', 'unchanged']) {
+  test(`design landing protects attachments during model validation: ${change}`, async t => {
+    const finishValidation = delayDesignModelValidation(t);
+    await mount({ sessionId: 'new' }, async ({ props, render }) => {
+      const sent = [];
+      props.onSubmit = (text, media) => sent.push({
+        text, files: media.map(item => Buffer.from(item.base64Data, 'base64').toString()),
+      });
+      await render();
+      await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+      await typeInput('design prompt');
+      const input = byId('chat-panel-input-file-input');
+      function chooseFile(content) {
+        const file = new dom.window.File([content], 'reference.txt', { type: 'text/plain' });
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      }
+      async function waitForFile() {
+        for (let i = 0; i < 50 && !document.querySelector('[data-testid="chat-panel-input-attachment-rename"]'); i++) {
+          await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+        }
+        assert.ok(byId('chat-panel-input-attachment-rename'));
+      }
+      if (change !== 'added') {
+        await act(async () => chooseFile('original'));
+        await waitForFile();
+      }
+      await click(byId('chat-panel-input-send'));
+      assert.deepEqual(sent, []);
+      await act(async () => {
+        if (change === 'removed' || change === 'replaced') byId('chat-panel-input-attachment-remove').click();
+        if (change === 'added' || change === 'replaced') chooseFile('updated');
+        if (change === 'cleared externally') clearAttachmentDrafts('new');
+        finishValidation();
+      });
+      if (change !== 'unchanged') {
+        assert.deepEqual(sent, []);
+        assert.equal(byId('chat-panel-input').textContent, 'design prompt');
+        if (change === 'added' || change === 'replaced') await waitForFile();
+        else assert.equal(document.querySelector('[data-testid="chat-panel-input-attachment-card"]'), null);
+        await click(byId('chat-panel-input-send'));
+      }
+      const files = { added: ['updated'], replaced: ['updated'], unchanged: ['original'] };
+      assert.deepEqual(sent, [{ text: 'design prompt', files: files[change] ?? [] }]);
+      assert.equal(byId('chat-panel-input').textContent, '');
+    });
+  });
+}
 
 test('design landing plus menu only offers file attachment', async () => {
   await mount({ sessionId: 'new' }, async () => {
