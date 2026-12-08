@@ -27,6 +27,8 @@ from jiuwenbox.server.sandbox_manager import (
     SandboxManager,
     SandboxNotFoundError,
     SandboxStateError,
+    SandboxUnavailableError,
+    sandbox_unavailable_reason,
 )
 from jiuwenbox.server.policy_reader import PolicyReader
 from jiuwenbox.server.proxy_manager import ProxyManager
@@ -483,6 +485,22 @@ def create_app() -> FastAPI:
     async def conflict_error_handler(request: Request, exc: SandboxConflictError):
         return JSONResponse(status_code=409, content={"error": str(exc)})
 
+    @application.exception_handler(SandboxUnavailableError)
+    async def sandbox_unavailable_handler(
+        request: Request,
+        exc: SandboxUnavailableError,
+    ):
+        # 503 = the host cannot provide the sandbox runtime (e.g. missing
+        # ``bwrap``). Returning this at create time prevents the old 201 +
+        # ``phase=error`` sequence that made callers think a sandbox existed.
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "sandbox_unavailable",
+                "detail": str(exc),
+            },
+        )
+
     @application.exception_handler(InvalidSandboxIdError)
     async def invalid_sandbox_id_handler(request: Request, exc: InvalidSandboxIdError):
         return JSONResponse(status_code=400, content={"error": str(exc)})
@@ -568,10 +586,26 @@ def create_app() -> FastAPI:
                 headers={"Content-Type": "text/plain"},
             )
 
+        # Whether the default process runtime can create sandboxes on this
+        # host (Linux: the ``bwrap`` executable is on PATH). Uses the same
+        # predicate as the create-time 503. Note that conch/lite sandboxes do
+        # not need ``bwrap`` and stay usable even when this is ``False``.
+        # Probe errors are reported as unsupported rather than failing /health.
+        sandbox_supported = False
+        if _sandbox_manager is not None:
+            try:
+                sandbox_supported = (
+                    sandbox_unavailable_reason(_sandbox_manager.runtime) is None
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("Sandbox availability probe failed", exc_info=True)
+                sandbox_supported = False
+
         return HealthResponse(
             version=__version__,
             landlock_supported=detect_landlock_abi() > 0,
             sandboxes_active=active,
+            sandbox_supported=sandbox_supported,
         )
 
     from jiuwenbox.server.routes.mcp import mcp_server
