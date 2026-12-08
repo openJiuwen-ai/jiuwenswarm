@@ -960,3 +960,69 @@ async def test_retirement_card_check_preserves_empty_and_non_native_rosters(nati
     assert await team_permission_recovery._read_roster_cards(h.db, h.team, team, require_cards=True) == []
     with pytest.raises(ValueError, match="checkpoint_identity_missing"):
         await team_permission_recovery._read_roster_cards(h.db, h.team, team, require_all=True)
+
+
+@pytest.mark.asyncio
+async def test_plan_admission_uses_native_team_checkpoint(native_cutover, monkeypatch):
+    from jiuwenswarm.runtime import team_plan_admission
+
+    h = native_cutover
+    monkeypatch.setattr(team_plan_admission, "get_existing_team_manager", lambda: None)
+    with pytest.raises(team_plan_admission.TeamPlanAdmissionError, match="Smart approvals"):
+        await team_plan_admission._check_persisted_approval_mode(h.sid, h.team, True)
+    with pytest.raises(team_plan_admission.TeamPlanAdmissionError, match="Smart approvals"):
+        await team_plan_admission._check_persisted_approval_mode(h.sid, None, True)
+    await team_plan_admission._check_persisted_approval_mode(h.sid + "-new", None, True)
+    with pytest.raises(team_plan_admission.TeamPlanAdmissionError, match="specification"):
+        await team_plan_admission._check_persisted_approval_mode(h.sid + "-new", h.team, True)
+
+
+
+@pytest.mark.asyncio
+async def test_plan_cold_ordinary_recovery_opens_existing_roster_read_only(native_cutover, tmp_path, monkeypatch):
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+    from openjiuwen.agent_teams.tools.database import DatabaseConfig, TeamDatabase
+
+    from jiuwenswarm.runtime import team_plan_admission
+
+    h = native_cutover
+    roster_path = tmp_path / "plan-roster.sqlite"
+    config = DatabaseConfig(db_type="sqlite", connection_string=str(roster_path))
+    db = TeamDatabase(config)
+    await db.initialize()
+    try:
+        assert await db.team.create_team(h.team, h.team, "leader")
+        for member in await h.db.member.get_team_members(h.team):
+            assert await db.member.create_member(
+                member.member_name, h.team, member.member_name, member.agent_card, "stopped",
+            )
+    finally:
+        await db.close()
+
+    monkeypatch.setattr(TeamAgentSpec, "resolve_db_config", lambda self: config)
+    initialize = AsyncMock(side_effect=AssertionError("Plan admission initialized the Team database"))
+    monkeypatch.setattr(TeamDatabase, "initialize", initialize)
+    before = roster_path.read_bytes()
+
+    with pytest.raises(ValueError, match="uncleared_smart_interruption"):
+        await team_plan_admission._check_persisted_approval_mode(h.sid, h.team, False)
+    await team_permission_recovery.complete_team_permission_cutover(**h.kwargs)
+    await h.fresh()
+    await team_plan_admission._check_persisted_approval_mode(h.sid, h.team, False)
+    assert roster_path.read_bytes() == before
+    initialize.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
+async def test_plan_accepts_ordinary_specs_but_rejects_missing_leader_rails(monkeypatch, complete):
+    from jiuwenswarm.runtime import team_plan_admission
+
+    leader = {"rails": []} if complete else {}
+    stored = {"teams": {"team": {"spec": {"team_name": "team", "agents": {"leader": leader}}}}}
+    monkeypatch.setattr(team_plan_admission, "_read_team_state", AsyncMock(return_value=stored))
+    if complete:
+        await team_plan_admission._check_persisted_approval_mode("session", "team", True)
+    else:
+        with pytest.raises(team_plan_admission.TeamPlanAdmissionError, match="approval rails"):
+            await team_plan_admission._check_persisted_approval_mode("session", "team", True)
