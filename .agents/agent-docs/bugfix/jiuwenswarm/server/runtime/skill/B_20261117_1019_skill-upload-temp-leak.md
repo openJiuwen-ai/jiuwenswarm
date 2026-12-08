@@ -141,10 +141,13 @@ HTTP 直传端点
 ### 修复决策
 
 - 前端 `handleCreateFromKnowledge`：RPC 确认终态（收到响应，成功或失败）后在 `finally` 对
-  上传路径发起 `discardTempFile`，不等待结果，避免拖住 loading 态。前端 600s 超时或 WS
-  断连等传输层错误不视为终态，不在前端释放——此时 Agent 静默任务可能仍在按路径读取源
-  文档，该场景交给 Agent 侧终态清理与 TTL 兜底。知识转技能没有「同名覆盖确认后复用同一
-  路径重试」的流程，RPC 终态后临时文档无保留价值，可安全释放。
+  上传路径发起 `discardTempFile`，不等待结果，避免拖住 loading 态。前端 600s 超时、WS
+  断连等传输层错误，以及网关等待 Agent 响应超时/断连下发的 Agent 层不确定码
+  （`AGENT_SERVER_TIMEOUT` / `AGENT_SERVER_CONNECTION_CLOSED`，与 `commitSessionMode`
+  UNCERTAIN_CODES、office-addin `conversationModel` 先例同口径）均不视为终态，不在前端
+  释放——此时 RPC 未必到达终态，Agent 静默任务可能仍在按路径读取源文档，该场景交给
+  Agent 侧终态清理与 TTL 兜底。知识转技能没有「同名覆盖确认后复用同一路径重试」的流程，
+  RPC 终态后临时文档无保留价值，可安全释放。
 - 新增纯函数 `discard_knowledge_input_upload`：兼容两类落点——knowledge 前缀目录（HTTP 直传，
   目录内仅本次上传文档，整目录删除）与 skill 前缀目录（Web 复用 upload-temp，交由
   `discard_skill_upload` 兜底）。两类落点与 `discard_skill_upload` 共用同一套符号链接解析
@@ -169,7 +172,8 @@ HTTP 直传端点
   mkdtemp 成功但写文件失败（文件名含 NUL）时目录即时回收且返回 500。
 - 前端 `tests/skillHubEndpointContract.test.mjs` 新增契约用例：`handleCreateFromKnowledge`
   仅在 RPC 确认终态（收到响应）后发起 `discardTempFile`；`REQUEST_TIMEOUT` / `WS_*` /
-  `CONTEXT_CHANGED` 等传输层错误不置终态标志、不在前端释放。
+  `CONTEXT_CHANGED` 传输层错误与 `AGENT_SERVER_TIMEOUT` / `AGENT_SERVER_CONNECTION_CLOSED`
+  等网关 Agent 层不确定码不置终态标志、不在前端释放。
 - 变异验证（逐项确认用例可抓回归，验证后还原）：handler `finally` 跳过 `rmtree` → 直传
   本地路径用例失败；TTL 前缀表退回单前缀 → TTL 用例失败（`assert 0 == 1`）；
   `discard_knowledge_input_upload` 去掉 skill 前缀兜底 → 双前缀用例失败；knowledge 分支
