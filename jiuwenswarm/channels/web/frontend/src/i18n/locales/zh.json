@@ -6136,6 +6136,7 @@
     "title": "应用更新",
     "subtitle": "检查新版本并下载安装包。",
     "configTitle": "更新源配置",
+    "configHint": "配置文件：config/config-gateway.yaml（updater 配置段）",
     "checkNow": "检查更新",
     "checking": "检查中...",
     "downloadAndInstall": "下载更新",
