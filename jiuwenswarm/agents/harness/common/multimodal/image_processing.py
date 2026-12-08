@@ -260,9 +260,15 @@ def shrink_image(path: str, *, max_bytes: int, max_dimension: int) -> str:
             max_bytes=max_bytes,
             max_dimension=max_dimension,
         )
-        # core 缩小链路可能原样透传 WebP/GIF；统一在出口收敛为 PNG，
-        # 保证无论走 core 还是本地实现，发送格式都不触发上游图片审核 403。
-        return _ensure_png_data_uri(data_uri)
+        # core 缩小链路可能原样透传 WebP/GIF；在本函数（上传/内联路径）出口
+        # 收敛为 PNG，保证走 core 或本地实现发送格式都不触发上游图片审核 403。
+        # 转码后必须复用同一上限收敛：无损 PNG 相对 WebP 会膨胀，
+        # 不压回 max_bytes 会击穿单图 1MB 闸门（B_16 的 413 根因）。
+        # 已知缺口：flash read_file 路径直接走 agent-core ReadFileTool 的
+        # image_shrink，不经过本函数，webp/gif 归一需在 core 侧另行落地。
+        return _ensure_png_data_uri(
+            data_uri, max_bytes=max_bytes, max_dimension=max_dimension
+        )
     except TypeError as exc:
         # 未来 core 改了同名函数签名时不得让请求失败：回退本地实现。
         logger.warning(
@@ -329,8 +335,14 @@ def _build_data_uri(data: bytes, mime_type: str) -> str:
     return f"data:{mime_type};base64,{encoded}"
 
 
-def _ensure_png_data_uri(data_uri: str) -> str:
-    """把 WebP/GIF data URI 重编码为 PNG；其它格式原样返回，失败返回空串。"""
+def _ensure_png_data_uri(
+    data_uri: str, *, max_bytes: int, max_dimension: int
+) -> str:
+    """把 WebP/GIF data URI 重编码为 PNG；其它格式原样返回，失败返回空串。
+
+    转码后走与 ``_shrink_image_local`` 相同的缩小链路（最长边约束 +
+    逐档压到 max_bytes 内），保证 core / 本地两条实现对单图上限语义一致。
+    """
 
     header = data_uri.partition(";base64,")[0]
     mime_type = header.removeprefix("data:")
@@ -340,8 +352,8 @@ def _ensure_png_data_uri(data_uri: str) -> str:
         raw = base64.b64decode(data_uri.partition("base64,")[2])
         with Image.open(io.BytesIO(raw)) as image:
             image.load()
-            encoded = _save_image(_prepare_for_resize(image), image_format="PNG", optimize=True)
-        return _build_data_uri(encoded, "image/png")
+            encoded = _shrink_image_to_bytes(image, "image/png", max_bytes, max_dimension)
+        return _build_data_uri(encoded, "image/png") if encoded else ""
     except Exception:
         logger.debug("webp/gif data uri transcode to png failed", exc_info=True)
         return ""

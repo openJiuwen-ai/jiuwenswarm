@@ -137,11 +137,56 @@ def test_core_shrink_webp_output_converged_to_png(tmp_path: Path, monkeypatch) -
     assert data_uri.startswith("data:image/png;base64,")
 
 
+def test_core_shrink_near_cap_webp_png_stays_within_limits(tmp_path: Path, monkeypatch) -> None:
+    """core 透传接近 1MB 的 webp：转 PNG 膨胀后仍须压回 max_bytes / max_dimension 内。
+
+    回归点：_ensure_png_data_uri 若只做无损重编码不走缩小链路，
+    照片类 webp 转 PNG 会膨胀数倍，击穿单图 1MB 闸门（B_16 的 413 根因）。
+    """
+
+    import random
+    import sys
+    import types
+
+    rng = random.Random(20261208)
+    pixels = bytes(rng.getrandbits(8) for _ in range(1200 * 900 * 3))
+    path = tmp_path / "photo.webp"
+    Image.frombytes("RGB", (1200, 900), pixels).save(path, "WEBP", quality=90)
+    raw = path.read_bytes()
+    assert len(raw) <= image_processing._MAX_VISION_INLINE_IMAGE_BYTES
+
+    raw_uri = "data:image/webp;base64," + base64.b64encode(raw).decode("ascii")
+    module_name = "openjiuwen.harness.tools.multimodal.image_shrink"
+    fake = types.ModuleType(module_name)
+    fake.shrink_image_to_data_uri = lambda *a, **k: raw_uri
+    monkeypatch.setitem(sys.modules, module_name, fake)
+
+    data_uri = image_processing.shrink_image(
+        str(path),
+        max_bytes=image_processing._MAX_VISION_INLINE_IMAGE_BYTES,
+        max_dimension=image_processing._MAX_VISION_INLINE_IMAGE_DIMENSION,
+    )
+
+    assert data_uri.startswith("data:image/png;base64,")
+    sent = _decode_data_uri(data_uri)
+    assert len(sent) <= image_processing._MAX_VISION_INLINE_IMAGE_BYTES
+    with Image.open(io.BytesIO(sent)) as image:
+        assert max(image.size) <= image_processing._MAX_VISION_INLINE_IMAGE_DIMENSION
+
+
 def test_ensure_png_data_uri_passthrough_for_png() -> None:
     uri = "data:image/png;base64,aGVsbG8="
-    assert image_processing._ensure_png_data_uri(uri) == uri
+    assert image_processing._ensure_png_data_uri(
+        uri,
+        max_bytes=image_processing._MAX_VISION_INLINE_IMAGE_BYTES,
+        max_dimension=image_processing._MAX_VISION_INLINE_IMAGE_DIMENSION,
+    ) == uri
 
 
 def test_ensure_png_data_uri_corrupt_webp_returns_empty() -> None:
     uri = "data:image/webp;base64," + base64.b64encode(b"not an image").decode("ascii")
-    assert image_processing._ensure_png_data_uri(uri) == ""
+    assert image_processing._ensure_png_data_uri(
+        uri,
+        max_bytes=image_processing._MAX_VISION_INLINE_IMAGE_BYTES,
+        max_dimension=image_processing._MAX_VISION_INLINE_IMAGE_DIMENSION,
+    ) == ""
