@@ -580,6 +580,14 @@ class TeamManager:
             Callable[[str], Awaitable[None]] | None
         ) = None
         self._teammate_quota_notice_emitted: dict[str, bool] = {}
+        # Request id of the last round that ENDED per session — normally the
+        # round whose terminal frame was broadcast, and also a round released
+        # without one (interrupt / abort), refreshed at release_round so an
+        # interrupted round can not leave a stale earlier record behind. The
+        # ownership guard compares against it to drop stale close-ups, and the
+        # close-up producer attributes its terminal via the getter
+        # (issue #7303).
+        self._last_terminal_broadcast: dict[str, str] = {}
 
     def bind_generation(self, session_id: str, generation: int) -> None:
         """Bind future process-local Team handles to one Session generation."""
@@ -993,6 +1001,85 @@ class TeamManager:
                 event.get("rid"),
             )
             return False
+        frame_request_id = str(event.get("request_id") or "").strip()
+        if terminal and frame_request_id:
+            # A terminal frame that carries a request_id declares which round
+            # it belongs to. Compare that against the round state (#7303):
+            #   - while a round is active and has not produced any work yet
+            #     (no final seen, no task created), a terminal attributed to
+            #     another round is the previous round's quiescence arriving
+            #     late and would truncate the new round's event stream
+            #     (issue #7303, variant 2);
+            #   - while a round is active and HAS produced work — its final
+            #     seen, or tasks it dispatched finished — the frame is that
+            #     round's own close-up whose attribution was polluted by the
+            #     previous round's broadcast record (the core idle marker
+            #     carries no round identity, and a task.created after an
+            #     interim final resets the completion latch, so the close-up
+            #     may well be the round's only terminal). Re-attribute it to
+            #     the active round so delivery keeps the legacy behavior:
+            #     the round closes and releases instead of hanging with its
+            #     only terminal frame dropped;
+            #   - in the inter-round window the unarmed guard above is blind,
+            #     so a terminal repeating the last finalized round is a
+            #     duplicate close-up and is dropped (issue #7303, variant 1).
+            # Frames without a request_id keep the legacy behavior (e.g. a
+            # mailbox round's only terminal).
+            if current_round is not None and frame_request_id != current_round.request_id:
+                # The frame carries another round's request_id. Whether it is
+                # THIS round's own close-up (whose attribution was polluted by
+                # the previous round's broadcast record) or the previous
+                # round's late quiescence is told by the round's own state of
+                # rest, never by work in flight: a round with tasks still
+                # open is running, so the quiescence the frame describes
+                # cannot be its own — drop it rather than deliver an early
+                # terminal (review: the round must not be cut short while its
+                # tasks are unfinished). A deferred round (cron / heartbeat)
+                # never feeds the completion state — the observer skips
+                # deferred rounds — so its latch-based signals are unusable
+                # and its close-up is dropped too; bounded rounds own a
+                # separate completion chain (the grace finisher emits their
+                # terminal), so dropping costs a short delay instead of a
+                # truncated round. Prefer dropping over mis-attribution.
+                has_work = current_round.completion_state.get("leader_final_seen") or (
+                    current_round.completion_state.get("tasks_ever_created")
+                    and not current_round.completion_state.get("open_team_tasks")
+                )
+                if not has_work:
+                    # Dropped frame note (self-healing paths): a round that
+                    # reached this branch without any recorded work is a
+                    # freshly admitted round whose own closing chain is still
+                    # ahead — the grace finisher synthesizes its terminal on
+                    # the leader's final, the stream finally emits a terminal
+                    # when the runtime ends without one, and rounds broken by
+                    # steering/interrupt release through the abort chain. The
+                    # core idle marker only fires once every member is at
+                    # rest, and a leader at rest has settled its round — so a
+                    # genuinely workless round seeing a close-up here is the
+                    # previous round's late quiescence, not this round's only
+                    # terminal.
+                    logger.warning(
+                        "[TeamManager] ignored terminal attributed to a released round: "
+                        "session_id=%s request_id=%s active_round=%s",
+                        session_id,
+                        frame_request_id,
+                        current_round.request_id,
+                    )
+                    return False
+                # The active round already produced work: accept this as its
+                # close-up, re-attributed to the active round.
+                event = {**event, "request_id": current_round.request_id}
+                frame_request_id = current_round.request_id
+            if current_round is None:
+                last_terminal = self._last_terminal_broadcast.get(session_id)
+                if last_terminal is not None and last_terminal == frame_request_id:
+                    logger.warning(
+                        "[TeamManager] ignored duplicate terminal after round release: "
+                        "session_id=%s request_id=%s",
+                        session_id,
+                        frame_request_id,
+                    )
+                    return False
         if not terminal and current_round is not None:
             current_round.terminal_armed = True
         if current_round is not None and self._is_workflow_terminal_event(event):
@@ -1023,6 +1110,19 @@ class TeamManager:
         if projected is None:
             return
         event = projected
+        if terminal:
+            # Record the terminal owner only after the frame passed the group
+            # projection: a frame the projection drops must not become the
+            # recorded "last broadcast" owner, or a later close-up attributed
+            # to it would be mistaken for a duplicate and dropped too — the
+            # session would then never receive a terminal at all (issue #7303).
+            terminal_owner = (
+                current_round.request_id
+                if current_round is not None
+                else str(event.get("request_id") or "").strip()
+            )
+            if terminal_owner:
+                self._last_terminal_broadcast[session_id] = terminal_owner
         waiters = self._select_broadcast_waiters(session_id)
 
         if not waiters:
@@ -1334,6 +1434,17 @@ class TeamManager:
             payload["idle"] = True
         await self.broadcast_event(session_id, payload)
 
+    def last_terminal_broadcast(self, session_id: str) -> str | None:
+        """Return the request id of the last round that ended.
+
+        Normally the round whose terminal frame was broadcast; a round released
+        without one (interrupt / abort) refreshes the record at release time so
+        the close-up producer attributes to the round that actually ended, not
+        a stale earlier one, and the broadcast guard can compare ownership
+        instead of guessing (issue #7303).
+        """
+        return self._last_terminal_broadcast.get(session_id)
+
     def note_new_user_content(self, session_id: str) -> None:
         """Cancel a quiet-end timer when the user sends a new sentence.
 
@@ -1433,6 +1544,14 @@ class TeamManager:
         ):
             return False
         self._active_rounds.pop(session_id, None)
+        # Mark the round as the session's last ended one even when it never
+        # delivered a terminal frame (interrupt / abort releases): a stale
+        # record from an earlier round would otherwise make the inter-round
+        # duplicate check drop this round's own late close-up, and the
+        # close-up producer would attribute to a round that ended long ago
+        # (issue #7303 review).
+        if str(request_id or "").strip():
+            self._last_terminal_broadcast[session_id] = str(request_id).strip()
         # The round terminal ends the turn's in-flight window as well, so the
         # archive guard stops treating a finished Team Session as running.
         self.end_request(session_id, request_id, generation=generation)
@@ -3364,6 +3483,7 @@ class TeamManager:
         self.clear_session_initialized(session_id)
         self.pop_cron_completion(session_id)
         self._pending_team_evolution_watcher_sessions.discard(session_id)
+        self._last_terminal_broadcast.pop(session_id, None)
 
     def _assert_session_not_deleting(self, session_id: str) -> None:
         """Reject execution admission after permanent-delete quiesce starts."""
