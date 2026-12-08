@@ -669,6 +669,12 @@ def _is_ask_user_answer_resume(params: Any) -> bool:
     """
     if not isinstance(params, dict):
         return False
+    from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+        is_subagent_approval_answer,
+    )
+
+    if is_subagent_approval_answer(params):
+        return True
     if str(params.get("source") or "").strip() != "ask_user_interrupt":
         return False
     answers = params.get("answers")
@@ -945,7 +951,7 @@ async def _persist_ask_user_answer_history(
         timestamp=time.time(),
         extra={
             "request_id": answer_request_id,
-            "source": "ask_user_interrupt",
+            "source": params.get("source", "ask_user_interrupt"),
             "answers": redact_sensitive_answers(params["answers"]),
         },
         mode=params.get("mode", "unknown"),
@@ -2486,6 +2492,10 @@ class JiuWenSwarm:
         # context. Keep the prompt and routing on the same parsing rules, and
         # clear stale nested selections even when this turn selects nothing.
         run_extra["skills"] = turn.resolved_skills
+        run_extra.pop("__jiuwenswarm_chat_send_source__", None)
+        source = str(params.get("source") or "").strip()
+        if source:
+            run_extra["__jiuwenswarm_chat_send_source__"] = source
         run_extra.pop(SESSION_MESSAGE_INTERNAL_KEY, None)
         cross_session = metadata.get(SESSION_MESSAGE_INTERNAL_KEY)
         if isinstance(cross_session, dict):
@@ -2619,6 +2629,15 @@ class JiuWenSwarm:
         from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
         interactive_input = InteractiveInput()
+
+        if source == "permission_interrupt" and answers and isinstance(answers[0], dict):
+            from jiuwenswarm.runtime.interaction import read_skill_approval_action
+
+            skill_action = read_skill_approval_action(answers[0])
+            if skill_action is not None:
+                # The Skill gate's callback is located by the original tool call.
+                interactive_input.update(request_id, {"action": skill_action})
+                return interactive_input
 
         def address(value: Any) -> None:
             if interrupt_id:
@@ -4565,6 +4584,26 @@ class JiuWenSwarm:
     ) -> AsyncIterator[AgentResponseChunk]:
         """Delegate continuation execution and persistence to its owned service."""
         _validate_application_channel(request)
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+            is_subagent_approval_answer,
+        )
+
+        params = request.params if isinstance(request.params, dict) else {}
+        if is_subagent_approval_answer(params):
+            adapter = self._ensure_adapter(mode=self._adapter_mode_for_request(request))
+            session_id = self._session_manager.get_session_id(request.session_id)
+            response = await adapter.handle_user_answer(request)
+            if response.payload.get("resolved") is True:
+                await _persist_ask_user_answer_history(request, session_id, params)
+            yield AgentResponseChunk(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                payload={"event_type": "runtime.accepted", **response.payload},
+                metadata=response.metadata,
+                is_complete=False,
+            )
+            return
+
         from jiuwenswarm.server.runtime.agent_adapter.control_input_execution import (
             ControlInputExecutionService, ControlInputPorts,
         )
