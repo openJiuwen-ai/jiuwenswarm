@@ -433,6 +433,11 @@ class TeamSmartPermissionSession:
         if record is not None and asyncio.current_task() is record.producer:
             record.exhausted = True
 
+    @property
+    def pause_completion(self) -> _PauseCompletion | None:
+        """Read the original producer's pause record without replacing it."""
+        return self._pause_completion
+
     def invalidate_pause_completion(self) -> None:
         self._pause_completion = None
 

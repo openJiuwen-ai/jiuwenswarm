@@ -549,8 +549,12 @@ def supports_native_smart_team(spec: Any) -> bool:
         return False
     if spec.enable_hitt or spec.enable_bridge or spec.external_cli_agents:
         return False
-    return all(type(member) is TeamMemberSpec and member.role_type == TeamRole.TEAMMATE
-               for member in spec.predefined_members)
+    for member in spec.predefined_members:
+        # Bridge and external CLI specs inherit TeamMemberSpec.
+        native = type(member) is TeamMemberSpec  # pylint: disable=huawei-unidiomatic-typecheck
+        if not native or member.role_type != TeamRole.TEAMMATE:
+            return False
+    return True
 
 
 def require_native_smart_team(spec: Any) -> None:

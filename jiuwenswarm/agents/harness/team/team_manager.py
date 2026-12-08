@@ -2662,13 +2662,17 @@ class TeamManager:
                 from openjiuwen.core.runner.runner import GLOBAL_RUNNER
 
                 entry = await _runner_team_runtime_manager(GLOBAL_RUNNER).pool.get(spec.team_name)
-                if (self.get_smart_permission_session(session_id) is not permission_state
-                        or has_binding or permission_state.team_name or permission_state.members
-                        or permission_state.paused_intent is not None or permission_state.recover_checkpoints
-                        or permission_state.paused_handles or self.is_session_initialized(session_id)
-                        or self.get_team_agent(session_id) is not None or self.has_stream_task(session_id)
-                        or self.is_runtime_active(session_id) or self.is_runtime_pending(session_id)
-                        or entry is not None):
+                session_changed = self.get_smart_permission_session(session_id) is not permission_state
+                if session_changed or has_binding or permission_state.team_name:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if permission_state.members or permission_state.paused_intent is not None:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if permission_state.recover_checkpoints or permission_state.paused_handles:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if (self.is_session_initialized(session_id) or self.get_team_agent(session_id) is not None
+                        or self.has_stream_task(session_id)):
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if self.is_runtime_active(session_id) or self.is_runtime_pending(session_id) or entry is not None:
                     raise ValueError("team_smart_permission_execution_shape_unsupported")
                 permission_state.close()
                 spec.build_context.extras.pop("swarm.team_smart_permission_session", None)
@@ -3990,15 +3994,17 @@ class TeamManager:
         members = tuple(state.cutover_members.values())
 
         def assert_owner() -> None:
-            if (self._smart_permission_sessions.get(session_id) is not state
-                    or state.cutover_id != cutover_id
-                    or not self.generation_matches(session_id, state.generation)
+            if self._smart_permission_sessions.get(session_id) is not state or state.cutover_id != cutover_id:
+                raise ValueError("team_permission_recovery_owner_changed")
+            if (not self.generation_matches(session_id, state.generation)
                     or session_id in self._terminal_delete_sessions):
                 raise ValueError("team_permission_recovery_owner_changed")
 
         async with self._get_lifecycle_lock(session_id):
             assert_owner()
-            if not cutover_id or not members or state.team_name != team_name or state.paused_intent is None:
+            if not cutover_id or not members:
+                raise ValueError("team_permission_recovery_stop_required")
+            if state.team_name != team_name or state.paused_intent is None:
                 raise ValueError("team_permission_recovery_stop_required")
             for member in members:
                 task = member.handoff.delivery_task if member.handoff is not None else None
@@ -4021,13 +4027,13 @@ class TeamManager:
             pool = _runner_team_runtime_manager(GLOBAL_RUNNER).pool
             entry = await pool.get(team_name)
             assert_owner()
-            pause = state._pause_completion
-            if (pause is None or pause.generation != state.generation or not pause.producer_drained()
-                    or any(handle is None or handle.is_alive for handle in state.paused_handles)):
+            pause = state.pause_completion
+            if pause is None or pause.generation != state.generation or not pause.producer_drained():
+                raise ValueError("team_permission_recovery_waiting_for_previous_member")
+            if any(handle is None or handle.is_alive for handle in state.paused_handles):
                 raise ValueError("team_permission_recovery_waiting_for_previous_member")
             if not state.cutover_stopped:
-                if (entry is not pause.entry or entry.current_session_id != session_id
-                        or entry.agent is not pause.agent or entry.state != "paused"):
+                if not pause.matches_owner(entry, state.generation, session_id):
                     raise ValueError("team_permission_recovery_owner_changed")
                 if not state.complete_pause(entry, runner_paused=True):
                     raise ValueError("team_permission_recovery_waiting_for_previous_member")
@@ -4092,10 +4098,13 @@ class TeamManager:
 
             def assert_owner() -> None:
                 if (self._smart_permission_sessions.get(session_id) is not state
-                        or self._session_generations.get(session_id) != generation
-                        or self.has_stream_task(session_id) or self.is_runtime_active(session_id)
-                        or (state is not None and (state.members or state.cutover_members))
-                        or session_id in self._terminal_delete_sessions):
+                        or self._session_generations.get(session_id) != generation):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if self.has_stream_task(session_id) or self.is_runtime_active(session_id):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if state is not None and (state.members or state.cutover_members):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if session_id in self._terminal_delete_sessions:
                     raise ValueError("team_permission_recovery_owner_changed")
 
             assert_owner()
@@ -5009,13 +5018,15 @@ class TeamManager:
                         or not self.generation_matches(session_id, permission_state.generation)):
                     return PauseSessionResult(work_stopped=False, resumable=False, outcome="generation_mismatch")
                 producer = self.get_stream_task(session_id)
-                pause = permission_state._pause_completion
+                pause = permission_state.pause_completion
                 retain_original_pause = (bool(permission_state.cutover_members) and pause is not None
                                          and entry is pause.entry)
-                if (not retain_original_pause and reason == "user_pause" and entry is not None
-                        and isinstance(producer, asyncio.Task) and not producer.done()
-                        and (active_round is None or (permission_state.context is not None
-                             and permission_state.context.request_id == active_round.request_id))):
+                new_user_pause = not retain_original_pause and reason == "user_pause" and entry is not None
+                should_freeze = new_user_pause and isinstance(producer, asyncio.Task) and not producer.done()
+                if should_freeze and active_round is not None:
+                    context = permission_state.context
+                    should_freeze = context is not None and context.request_id == active_round.request_id
+                if should_freeze:
                     from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import (
                         freeze_prebuild_leader_approval,
                     )

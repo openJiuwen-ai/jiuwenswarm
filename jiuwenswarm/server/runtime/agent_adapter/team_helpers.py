@@ -4554,9 +4554,9 @@ async def process_team_message_stream(
             if state is not None and isinstance(execution, TeamExecutionContext):
                 manager.bind_generation(session_id, execution.session.generation)
                 state = manager.get_smart_permission_session(session_id)
-            if (state is None and not manager.is_session_initialized(session_id)
-                    and not manager.has_stream_task(session_id)
-                    and not manager.is_runtime_pending(session_id)
+            not_initialized = (state is None and not manager.is_session_initialized(session_id)
+                               and not manager.has_stream_task(session_id))
+            if (not_initialized and not manager.is_runtime_pending(session_id)
                     and not manager.is_runtime_active(session_id)):
                 team_name = get_session_metadata(session_id, cache_bust=True, enable_writeback=False).get("team_name")
                 if not team_name or await _has_persisted_team_smart_rail(session_id, team_name):
