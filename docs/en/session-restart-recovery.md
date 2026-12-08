@@ -14,7 +14,11 @@ Context snapshot serialization and fsync, including the recovery hint, stage as 
 
 Cancellation during unarchive registration also marks an already persisted operation failed and wakes recovery. Execution ownership remains held until accepted file operations finish. Failure marking only affects the matching operation_id.
 
-Small snapshots can reuse the existing native checkpoint reference when the complete payload, including the history and voice recovery boundaries, matches the verified published file. Checkpoint writes enter the Worker quota in arrival order. Snapshot cleanup runs after releasing that quota and retains Session-local ordering.
+Small snapshots can reuse the existing native checkpoint reference when the complete payload, including the history and voice recovery boundaries, matches the verified published file. Each Worker allows four different sessions to prepare and write checkpoints concurrently by default. Checkpoints for the same session run serially across event loops. Set `JIUWENSWARM_CHECKPOINT_CONCURRENCY` to a value from 1 to 4 before starting the Worker. A value of 1 restores single-slot admission. Eligible sessions are admitted in arrival order, and snapshot cleanup runs after releasing the Worker quota.
+
+For an ordinary streaming request to an idle, warm Web single-agent session with an existing context reference, the output stream owner commits the completed round. The turn identity is persisted by the pre-model or native interrupt checkpoint. On normal completion, the owner commits the final state before releasing the stream. Tool and approval interruption boundaries keep their existing persistence rules. The output owner retries a failed final commit once. If the retry fails, the server logs the failure and preserves the generated reply.
+
+After a tool iteration, the next model call can reuse the committed checkpoint when the effective context, native state, recovery boundary and committed file can all be verified as unchanged. If verification fails or any state changed, the model call still waits for a checkpoint. Publishing a new snapshot only flushes a recovery hint if it is missing.
 
 After the personal-edition Worker is ready, it prepares one default Web Work session while idle for a subsequent ordinary session creation. Session metadata is written when the slot is claimed. Disposing an unclaimed slot removes its temporary workspace. Set `JIUWENSWARM_AGENT_PREWARM=0` to disable prewarming or `1` to use the existing shared-resource prewarming mode.
 

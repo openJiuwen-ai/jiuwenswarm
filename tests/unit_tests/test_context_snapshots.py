@@ -134,6 +134,31 @@ async def test_snapshot_reuses_file_only_with_same_payload_and_recovery_boundary
 
 
 @pytest.mark.asyncio
+async def test_changed_snapshot_only_flushes_a_missing_hint(stored, monkeypatch):
+    stored.write([user("old")])
+    engine = await save(stored, [UserMessage(content="first")])
+    writes = []
+    original = snapshots.lc.atomic_json
+
+    def record(path, value):
+        if path.name.endswith(".hint.tmp"):
+            writes.append(path)
+        return original(path, value)
+
+    monkeypatch.setattr(snapshots.lc, "atomic_json", record)
+    context = engine.get_context(session_id=stored.sid)
+    context.set_messages([UserMessage(content="second")])
+    await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    assert not writes
+
+    snapshots.invalidate_snapshot_hint(stored.sid)
+    context.set_messages([UserMessage(content="third")])
+    await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    assert len(writes) == 1
+    assert snapshots.has_snapshot_hint(stored.sid)
+
+
+@pytest.mark.asyncio
 async def test_checkpoint_pruning_does_not_block_another_session(stored, monkeypatch):
     other_sid = "other-snapshot-test"
     lc.claim_runtime(other_sid)
@@ -162,9 +187,11 @@ async def test_checkpoint_pruning_does_not_block_another_session(stored, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_cancelled_checkpoint_waiter_passes_its_slot_to_next_session():
+async def test_cancelled_checkpoint_waiter_passes_its_slot_to_next_session(monkeypatch):
+    from jiuwenswarm.runtime import checkpoint_budget
     from jiuwenswarm.runtime.checkpoint_budget import admit_context_checkpoint
 
+    monkeypatch.setattr(checkpoint_budget, "_concurrency", 1)
     admitted = []
 
     async def reserve(session_id):

@@ -173,6 +173,7 @@ from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
 
 from agent_gateway.common.interrupt_resume import answers_paused_calls, is_client_tool_resume
 
+from jiuwenswarm.runtime.checkpoint_budget import OWNED_ROUND_CHECKPOINT, checkpoint_source
 from jiuwenswarm.runtime.checkpointer import (
     ensure_persistent_checkpointer, close_persistent_checkpointer as close_persistent_checkpointer,
 )
@@ -19014,6 +19015,7 @@ class JiuWenSwarmDeepAdapter:
         inputs: dict[str, Any],
         *,
         send_without_output: bool,
+        own_round_checkpoint: bool = False,
     ) -> tuple[Any | None, bool]:
         answer = inputs.get(_ROOT_PERMISSION_ANSWER_KEY)
         if answer is not None and not isinstance(answer, RootPermissionAnswer):
@@ -19076,10 +19078,25 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.runtime.execution_telemetry import observe_execution_entry
             observe_execution_entry(request, str((request.params or {}).get("mode")
                                                 or getattr(self, "_session_instance_mode", "agent")))
+            dispatch_inputs = self._permission_inputs_for_dispatch(request, inputs, mode)
+            if own_round_checkpoint and stream is not None and mode in (None, InputDispatchMode.FOLLOW_UP):
+                from jiuwenswarm.server.runtime.session.context_snapshot import has_checkpoint_reference
+
+                session = self._active_loop_session()
+                if (
+                    session is not None
+                    and self._instance.active_round is None
+                    and not getattr(session.get_state(INTERRUPTION_KEY), "interrupted_tools", None)
+                    and isinstance(dispatch_inputs.get("query"), str)
+                    and has_checkpoint_reference(session)
+                    and self._turn_tracker.stage(session)
+                ):
+                    stream.checkpoint_session = session
+                    dispatch_inputs = {**dispatch_inputs, OWNED_ROUND_CHECKPOINT: request.request_id}
             dispatched = await self._send_input_with_permission_resume_guard(
                 SendInputRequest(
                     request_id=request.request_id,
-                    inputs=self._permission_inputs_for_dispatch(request, inputs, mode),
+                    inputs=dispatch_inputs,
                     mode=mode,
                 )
             )
@@ -19202,35 +19219,42 @@ class JiuWenSwarmDeepAdapter:
             continues_turn=self._continues_current_turn(params),
         )
 
-    async def _commit_round_state(self, session_id: str) -> None:
+    async def _commit_round_state(self, session_id: str, *, required_session: Any = None) -> None:
         """Persist the loop Session once a request's round output has closed.
 
-        The only other commit is ``SessionTurnTracker.sync`` at dispatch,
-        before the round runs; the DeepAgent loop never commits at round end.
-        A rebuilt adapter (restart, idle eviction) would restore that earlier
-        state, for example an interrupt this round already answered, and take
-        the next message as the answer to it.
+        The DeepAgent loop does not commit the final state itself. A rebuilt
+        adapter would otherwise restore an earlier checkpoint, for example
+        an interrupt this round already answered.
 
         Only the request that held the round's output lease calls this; a
         request accepted into another reader's round has no round to end.
 
         Args:
             session_id: Session the request ran in, for the log line.
+            required_session: Session owned by a stream that coalesced its
+                earlier commits. Propagate a failure to its output owner for retry.
         """
         session = self._active_loop_session()
+        if required_session is not None and session is not required_session:
+            raise RuntimeError("The output owner's checkpoint session changed")
         if session is None:
             return
         try:
             # A second cancel must not cut the commit short, nor skip the
             # cleanup that follows this call in the caller's ``finally``.
-            await asyncio.shield(session.commit())
+            with checkpoint_source("round_end"):
+                await asyncio.shield(session.commit())
         except asyncio.CancelledError:
+            if required_session is not None:
+                raise
             logger.info(
                 "[JiuWenSwarmDeepAdapter] round state commit continues after cancel: "
                 "session_id=%s",
                 session_id,
             )
         except Exception:
+            if required_session is not None:
+                raise
             logger.warning(
                 "[JiuWenSwarmDeepAdapter] round state commit failed: session_id=%s",
                 session_id,
@@ -21707,7 +21731,8 @@ class JiuWenSwarmDeepAdapter:
             # ``update_state`` alone is process-local. Checkpoint the resolved
             # turn before waiting on the runner so a server restart cannot
             # reset this session's next turn number to 1.
-            await self._turn_tracker.sync(self._active_loop_session())
+            with checkpoint_source("turn_dispatch"):
+                await self._turn_tracker.sync(self._active_loop_session())
             if interaction_stream is None:
                 return AgentResponse(
                     request_id=request.request_id,
@@ -22922,6 +22947,7 @@ class JiuWenSwarmDeepAdapter:
         moa_progress = None
         moa_mailbox = None
         interaction_stream_abort = True
+        owned_round_commit_started = False
         # 提前 import 观测 span 工具（同 7382 处理由）：原 import 在 try 内
         # _sync_prompt_attachments 之后，该处异常会让 finally 的
         # close_agent_run_span 因名字未绑定抛 UnboundLocalError，掩盖真因。
@@ -23322,6 +23348,12 @@ class JiuWenSwarmDeepAdapter:
                         request,
                         inputs,
                         send_without_output=False,
+                        own_round_checkpoint=(
+                            cid == "web"
+                            and request.req_method is ReqMethod.CHAT_SEND
+                            and not attach_subscription
+                            and moa_progress is None
+                        ),
                     )
                 )
                 if interaction_stream is None:
@@ -23360,11 +23392,12 @@ class JiuWenSwarmDeepAdapter:
                         },
                         is_complete=False,
                     )
-            # A brand-new message resolved its turn before the loop had a
-            # session, so the durable write was a no-op then. Every branch above
-            # has handed the message over, so the session exists now — persist
-            # it, or a HITL resume that outlives this adapter loses the turn.
-            await self._turn_tracker.sync(self._active_loop_session())
+            # Owned warm rounds stage the turn before dispatch. The model or
+            # interrupt checkpoint persists it, and the stream owns final commit.
+            checkpoint_session = getattr(interaction_stream, "checkpoint_session", None)
+            if checkpoint_session is None:
+                with checkpoint_source("turn_dispatch"):
+                    await self._turn_tracker.sync(self._active_loop_session())
 
             def observe_runner_stream_chunk(
                 chunk: Any,
@@ -23778,6 +23811,25 @@ class JiuWenSwarmDeepAdapter:
                         is_complete=False,
                     )
 
+            if checkpoint_session is not None and run_failure is None:
+                # Cancellation leaves the shielded commit in charge of the
+                # frozen state. The cleanup path must not enqueue a second one.
+                owned_round_commit_started = True
+                try:
+                    await self._commit_round_state(session_id, required_session=checkpoint_session)
+                except Exception:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] retrying owned round checkpoint: session_id=%s",
+                        session_id, exc_info=True,
+                    )
+                    try:
+                        await self._commit_round_state(session_id, required_session=checkpoint_session)
+                    except Exception:
+                        logger.warning(
+                            "[JiuWenSwarmDeepAdapter] round state commit failed: session_id=%s",
+                            session_id, exc_info=True,
+                        )
+
             pending_usage = usage_projection.drain()
             if pending_usage is not None:
                 yield pending_usage
@@ -23997,7 +24049,7 @@ class JiuWenSwarmDeepAdapter:
                         )
                     except Exception:
                         logger.debug("[Goal] interaction stream close failed", exc_info=True)
-                    if not attach_subscription:
+                    if not attach_subscription and not owned_round_commit_started:
                         await self._commit_round_state(session_id)
                 close_agent_run_span(
                     _run_span,
