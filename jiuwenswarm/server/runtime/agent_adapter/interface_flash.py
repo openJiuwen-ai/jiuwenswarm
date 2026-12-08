@@ -430,6 +430,43 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         self._flash_context_rail_lock = asyncio.Lock()
         self._flash_evolution_rail_lock = asyncio.Lock()
         self._flash_context_agent_sysop = None
+        self._background_host = None
+
+    def has_background_work(self):
+        if self._is_session_scoped_adapter:
+            return self._background_host is not None and self._background_host.pinned
+        return any(child.has_background_work() for child in self._session_adapters.values())
+
+    async def process_interrupt(self, request):
+        host = self._background_host
+        stopping = (request.params or {}).get("intent", "cancel") in ("cancel", "supplement")
+        turn = host.attached_id if host and stopping else None
+        response = await super().process_interrupt(request)
+        if turn and response.ok:
+            host.interrupted(turn)
+        return response
+
+    async def stop_background_sessions(self):
+        children = [self] if self._is_session_scoped_adapter else list(self._session_adapters.values())
+        for child in children:
+            if getattr(child, "_background_host", None) is not None:
+                try:
+                    await child.stop_interaction()
+                except Exception:
+                    logger.exception("Failed to stop Flash background session %s", child._parent_session_id)
+
+    def background_host_for_session(self, session_id):
+        child = self if self._is_session_scoped_adapter else self._get_cached_session_adapter(session_id)
+        if child is not None and child._parent_session_id == session_id:
+            return getattr(child, "_background_host", None)
+        return None
+
+    async def stop_interaction(self):
+        host = getattr(self, "_background_host", None)
+        if host is not None:
+            await host.close()
+            self._background_host = None
+        await super().stop_interaction()
 
     @contextmanager
     def _prepare_flash_startup(self, request=None):
@@ -455,11 +492,27 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
 
     async def process_message_stream_impl(self, request, inputs):
         with self._prepare_flash_startup(request):
+            if self._is_session_scoped_adapter:
+                from jiuwenswarm.server.runtime.agent_adapter.background_tools import FlashBackgroundHost
+                await FlashBackgroundHost.bind(self, request)
             stream = super().process_message_stream_impl(request, inputs)
+            host = getattr(self, "_background_host", None)
+            resuming = host is not None and host.owns_resume(request)
+            if resuming:
+                request.background_turn_id = host.candidate
+            output = host.observe_resume(request, stream) if resuming else stream
             try:
-                async for chunk in stream:
+                async for chunk in output:
+                    payload = chunk.payload or {}
+                    if host and payload.get("event_type") == "chat.background_tool_notification":
+                        if request.background_turn_id:
+                            host.record_notices(request.request_id, payload)
+                        elif host.matches(request):
+                            host.remember_in_turn(request.request_id, payload)
                     yield chunk
             finally:
+                if output is not stream:
+                    await output.aclose()
                 await stream.aclose()
 
     async def process_message_impl(self, request, inputs):

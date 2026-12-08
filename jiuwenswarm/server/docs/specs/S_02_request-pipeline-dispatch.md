@@ -7,12 +7,14 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / request-pipeline-dispatch |
 | 关联模块 | jiuwenswarm/server/{dispatch.py, pipeline.py, context.py, wire_parse.py, wire_truncate.py, ws_send.py, handlers/, transports/} |
-| 最近一次修订日期 | 2026-12-03 |
-| 关联 feature | F_01_outbound-event-stream-hook.md |
+| 最近一次修订日期 | 2026-12-08 |
+| 关联 feature | F_01_outbound-event-stream-hook.md、[Flash 后台工具](../features/F_09_flash-background-tools.md) |
 
 ## 范围 / 边界
 
 ### 本规约管什么
+
+OfficeClaw 的 Flash 后台控制通过注册表进入现存会话。查询和取消使用 `background_task.list`、`background_task.cancel`；终止使用 `background_task.terminate_session`。Relay 登记独立的 C 请求后通过 `background_turn.attach` 接流，完成消息入库后发 `background_turn.ack`。对该轮的 Stop 使用 `background_turn.cancel`。控制方法以请求渠道、租户、会话、业务线程和绑定标识定位宿主，改变运行状态还需匹配宿主代次。会话就绪信号定向发往登记的连接。
 
 - HANDLERS 注册表（`dispatch.HANDLERS: dict[ReqMethod, HandlerSpec]`）的条目结构、注册时机、动态注册路径（permissions.*）。
 - HandlerSpec frozen dataclass 契约（fn + args + kwargs + stream_fn）与 `resolve_fn(is_stream)` 分支。

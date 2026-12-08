@@ -1913,6 +1913,8 @@ class JiuWenSwarmDeepAdapter:
         session_id: str,
         adapter: "JiuWenSwarmDeepAdapter",
     ) -> None:
+        if getattr(getattr(adapter, "_background_host", None), "pinned", False) is True:
+            return
         current_version = self._session_adapter_config_version
         if self._session_adapter_versions.get(session_id, 0) >= current_version:
             return
@@ -2146,6 +2148,8 @@ class JiuWenSwarmDeepAdapter:
             checkpoint_uncertain = bool(
                 getattr(adapter, "_deepresearch_rewrite_tx_uncertain", False)
             )
+            if getattr(getattr(adapter, "_background_host", None), "pinned", False) is True:
+                continue
             if sid in self._sessions_awaiting_tool_permission:
                 continue
             last_used = self._session_adapter_last_used.get(sid, 0.0)
@@ -2176,6 +2180,8 @@ class JiuWenSwarmDeepAdapter:
         if self._is_session_scoped_adapter:
             if _session_adapter_key(self._parent_session_id) != sid:
                 return False
+            if getattr(getattr(self, "_background_host", None), "pinned", False) is True:
+                return False
             if self.is_session_active(sid) or self.is_deep_agent_executing_for_session(sid):
                 return False
             await self.release_subagent_runtime_for_session(
@@ -2205,6 +2211,8 @@ class JiuWenSwarmDeepAdapter:
                 self._session_adapter_reload_failures.pop(sid, None)
                 remove_lock_after_release = True
             else:
+                if getattr(getattr(adapter, "_background_host", None), "pinned", False) is True:
+                    return False
                 if adapter.is_session_active(sid) or adapter.is_deep_agent_executing_for_session(sid):
                     return False
                 try:
@@ -18732,7 +18740,15 @@ class JiuWenSwarmDeepAdapter:
                     is_complete=True,
                 )
 
-            if pending_goal_op is not None:
+            if request.req_method == ReqMethod.BACKGROUND_TURN_ATTACH:
+                host = getattr(self, "_background_host", None)
+                if host is not None:
+                    interaction_stream = await host.claim_reader(rid)
+                if interaction_stream is None:
+                    yield AgentResponseChunk(request_id=rid, channel_id=cid,
+                                             payload={"event_type": "background_turn.deferred"}, is_complete=True)
+                    return
+            elif pending_goal_op is not None:
                 interaction_stream = await self._instance.attach_output()
                 control = await self._dispatch_goal_control(
                     action=str(pending_goal_op.get("action") or "get"),

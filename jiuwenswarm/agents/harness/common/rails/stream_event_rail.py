@@ -77,6 +77,7 @@ from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
 )
 from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
     PRE_NORMALIZE_RESULT_KEY,
+    is_background_receipt,
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     business_failure_signal,
@@ -2150,6 +2151,11 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
                 "result": _format_tool_result_for_stream(result),
             }
+            if is_background_receipt(result):
+                receipt = result.data
+                tool_result_payload.update(result=receipt["content"], background_pending=True,
+                                           background_task_id=receipt["background_task_id"],
+                                           output_file=receipt.get("output_file"))
             if raw_output is not None:
                 tool_result_payload["raw_output"] = raw_output
                 self._symphony_stream_handler.enrich_result_payload(

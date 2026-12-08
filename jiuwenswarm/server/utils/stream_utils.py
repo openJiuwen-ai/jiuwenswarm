@@ -71,6 +71,9 @@ def build_tool_result_payload(result_info: Any) -> dict[str, Any]:
         raw_output = result_info.get("rawOutput")
     if raw_output is not None:
         result_payload["raw_output"] = raw_output
+    if result_info.get("background_pending") is True and isinstance(result_info.get("background_task_id"), str):
+        result_payload.update(background_pending=True, background_task_id=result_info["background_task_id"],
+                              output_file=result_info.get("output_file"))
 
     for key in (
         "status",

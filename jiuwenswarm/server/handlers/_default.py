@@ -999,7 +999,9 @@ async def _handle_stream(
         if foreground:
             await manager.begin_foreground_chat()
         try:
-            await _handle_stream_impl(ctx, request)
+            from jiuwenswarm.server.runtime.agent_adapter.background_tools import bind_background_transport
+            with bind_background_transport(ctx):
+                await _handle_stream_impl(ctx, request)
         finally:
             # 兜底注销:覆盖 _handle_stream_impl 内所有分支的任何异常/提前
             # return 路径——注册在分支选择之前,分支内 prepare 阶段抛错时,

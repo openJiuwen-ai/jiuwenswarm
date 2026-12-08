@@ -1325,6 +1325,9 @@ class JiuWenSwarm:
         return {}
 
     def _append_history_record(self, *, request: Any | None = None, **kwargs: Any) -> None:
+        turn_id = getattr(request, "background_turn_id", None)
+        if turn_id and kwargs.get("role") == "assistant":
+            kwargs["extra"] = {**(kwargs.get("extra") or {}), "background_turn_id": turn_id}
         if kwargs.get("sessions_root") is None:
             enterprise_root = self._history_kwargs().get("sessions_root")
             if enterprise_root is not None:
@@ -1852,6 +1855,9 @@ class JiuWenSwarm:
 
         Session managers that predate task tracking simply report idle.
         """
+        pinned = getattr(getattr(self, "_adapter", None), "has_background_work", None)
+        if callable(pinned) and pinned() is True:
+            return True
         checker = getattr(self._session_manager, "has_active_tasks", None)
         if not callable(checker):
             return False
@@ -2919,6 +2925,15 @@ class JiuWenSwarm:
         plan_language = str(params.get("plan_language") or "").strip().lower()
         return plan_language in {"cn", "en"}
 
+    def background_host_for_session(self, session_id: str):
+        lookup = getattr(self._adapter, "background_host_for_session", None)
+        return lookup(session_id) if callable(lookup) else None
+
+    async def stop_background_sessions(self) -> None:
+        stop = getattr(self._adapter, "stop_background_sessions", None)
+        if callable(stop):
+            await stop()
+
     def owns_steering_request(self, request: AgentRequest) -> bool:
         check = getattr(self._adapter, "owns_steering_request", None)
         return callable(check) and check(request)
@@ -3598,7 +3613,7 @@ class JiuWenSwarm:
                 type(hook_adapter).__name__,
                 "None" if _adapter_instance is None else "bound",
             )
-            if stream_permission_key is None:
+            if stream_permission_key is None and request.req_method != ReqMethod.BACKGROUND_TURN_ATTACH:
                 # ask_user/HITL 应答（P2 协议化）：进 prepare hooks 前先过状态机
                 # 终态守卫（与 unary 路径对称）——会话已 cancel/supplement 或死卡
                 # 应答直接拒绝，不触发 runtime 重放。

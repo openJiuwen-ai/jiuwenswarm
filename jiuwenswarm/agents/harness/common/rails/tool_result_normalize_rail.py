@@ -33,6 +33,11 @@ from typing import Any
 
 from openjiuwen.harness.rails.base import DeepAgentRail
 
+try:
+    from openjiuwen.core.foundation.tool.tool_runtime import BackgroundReceipt
+except ImportError:  # Older SDKs have no managed background receipt.
+    BackgroundReceipt = None
+
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     normalize_tool_result,
     render_tool_result_for_llm,
@@ -67,8 +72,14 @@ class _ResultDict(dict):
             raise AttributeError(name) from exc
 
 
+def is_background_receipt(result: Any) -> bool:
+    return BackgroundReceipt is not None and isinstance(result, BackgroundReceipt)
+
+
 def _is_internal_protocol_result(result: Any) -> bool:
     """内部协议信封不归一：保持原对象交由各自协议消费方处理。"""
+    if is_background_receipt(result):
+        return True
     # dict 子类：只有 symphony AgenticToolResult（dict + detailed_output 双通道，
     # LLM payload 与前端明细语义不同）必须保持原对象；普通 dict 子类
     # （如 openjiuwen TodoResult：dict + todo_snapshot 元数据）应正常归一，
