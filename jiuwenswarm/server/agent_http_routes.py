@@ -31,6 +31,7 @@ from jiuwenswarm.common.log_context import (
 from jiuwenswarm.common.request_ext import METADATA_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.server import http_chat
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
@@ -144,7 +145,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
         body = await _read_json(request)
         is_stream = bool(body.get("is_stream"))
         if is_stream:
-            sink = SSESink()
+            sink = _chat_sink()
             ctx = _context_from_mapping(
                 app_services,
                 body,
@@ -353,11 +354,17 @@ async def _stop_background_chat(task: asyncio.Task[None]) -> None:
                 current.cancel()
 
 
+def _chat_sink() -> SSESink:
+    # A complete model chunk can precede a control frame. Enterprise chat must
+    # drain Runtime before invoke_stream closes the HTTP stream.
+    return SSESink(defer_terminal=is_enterprise())
+
+
 async def _runtime_chat(app_services: AppServices, request: Request, req_method: ReqMethod):
     """runtime 客户端的聊天。请求体是业务参数，身份在请求头里。"""
     body = await _read_json(request)
     is_stream = _wants_stream(request)
-    sink = SSESink() if is_stream else UnaryHTTPSink()
+    sink = _chat_sink() if is_stream else UnaryHTTPSink()
     ctx = _context_from_runtime(
         app_services,
         request,

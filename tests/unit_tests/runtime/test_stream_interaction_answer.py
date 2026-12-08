@@ -28,6 +28,7 @@ from jiuwenswarm.runtime.context import (
     reset_runtime_context,
     set_runtime_context,
 )
+from jiuwenswarm.enterprise.tenant.single_tenant_strategy import SingleTenantStrategy
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.runtime.interaction import InteractionAnswerInput
 from jiuwenswarm.runtime.service import AgentRuntime
@@ -143,6 +144,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch):
     )
     runtime = AgentRuntime(
         agent_manager=manager,
+        tenant_strategy=SingleTenantStrategy(manager),
         initializer=AsyncMock(),
         plan_controller=plan,
         admission_controller=admission,
