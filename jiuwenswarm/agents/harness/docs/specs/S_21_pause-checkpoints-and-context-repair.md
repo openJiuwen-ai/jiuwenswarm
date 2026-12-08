@@ -8,7 +8,7 @@
 | 编号 / slug | S_21 / pause-checkpoints-and-context-repair |
 | 关联模块（agent-core 仓） | `openjiuwen/core/sys_operation/shell_process_registry.py`（`set_shell_session_id` / `kill_shell_processes_for_session_tree` / `reset_shell_session_id`）；`openjiuwen/core/single_agent/interrupt/`（`ToolInterruptException` / `ToolCallInterruptRequest` / `RESUME_USER_INPUT_KEY`） |
 | 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（本 spec 本体：pause/resume/abort 原语 @808-927、早 checkpoint @1026-1080、call_goal 注入 @1082-1132 与提示词 @1134-1176、上下文修复 @1849-2021、占位检测 @641-786、HITL 改写 @1338-1437）；`jiuwenswarm/common/tool_display.py`（`inject_call_goal_schema` / `extract_call_goal`）；`server/runtime/skill_turbo/skill_turbo_tools.py`（`_SKILL_TURBO_HITL_*` 常量族 / TIC get/set）；`server/runtime/agent_adapter/interface_deep.py`（`rail.abort` @15248 / cleanup 调用 @3672）；`server/runtime/skill_turbo/context_binding.py`（skill_turbo 10 个 ContextVar 绑定） |
-| 最近一次修订日期 | 2026-12-04 |
+| 最近一次修订日期 | 2026-12-07 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -36,7 +36,7 @@
 
 ## 不变量
 
-- **N1（abort 三合一语义）**：`abort(sid)` 必须同时（a）置 `_abort_requested[sid]=True`、（b）`_get_pause_event(sid).set()`、（c）击杀该 sid 的 shell 进程树。缺 (b) 会让暂停中的任务永远停在 `_pause_event.wait()`——abort 是"解除暂停再终止"，不是静默挂起。shell 击杀失败仅 `logger.debug`（exc_info），进程存活但模型链路仍会被 (a) 的 checkpoint 检查终止。
+- **N1（abort 三合一语义）**：`abort(sid)` 必须同时（a）置 `_abort_requested[sid]=True`、（b）`_get_pause_event(sid).set()`、（c）击杀该 sid 仍由前台持有的 shell 进程树。缺 (b) 会让暂停中的任务永远停在 `_pause_event.wait()`——abort 是"解除暂停再终止"，不是静默挂起。shell 击杀失败仅 `logger.debug`（exc_info），进程存活但模型链路仍会被 (a) 的 checkpoint 检查终止。在启用后台 SDK 的会话中，成功交接的 Shell 由会话级 ToolRuntime 持有。启动回执未写入时由 SDK 回收，回执已提交后由单任务取消或会话终止负责清理。
 - **N2（reset_for_new_task 故意不清 abort）**：取消后新任务入口必须能启动（event.set 解除 wait），但 abort 标志**保持 True** 直到下一任务的 `process_message_*_impl` 调 `reset_abort()`——这保证 in-flight 的 checkpoint（`before_model_call` / `before_tool_call`）仍能观察到标志并 raise `CancelledError`，不会把取消误当作正常继续。`reset_for_new_task` 同时清 `_conversation_ids[sid]` / `_main_sessions[sid]`，让 sid 归还 default 回落路径。
 - **N3（resume = 清 abort + 解除暂停）**：`resume(sid)` 先 `_abort_requested.pop(sid, None)` 再 event.set——顺序无关但缺 pop 会导致"恢复后立刻在下一 checkpoint 被 abort"。
 - **N4（清理分两级）**：`reset_for_new_task` 是**任务间**复位（保 abort，见 N2）；`cleanup_session` 是**会话终局**清理（adapter Counter 归零时调，五字典全清：abort / pause_events / conversation_ids / main_sessions / cancelled_tool_results——防长生命周期 adapter 上多会话字典无界增长）。`_inflight_tool_calls` 不在其中：跨会话共享（同 workspace 同工具实例），由 `collect_cancelled_tool_updates` 与 `after_tool_call` 完成时逐项摘除。
