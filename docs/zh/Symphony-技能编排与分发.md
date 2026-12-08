@@ -322,11 +322,13 @@ Symphony 只会使用已安装技能。请先在左侧导航栏 **技能** 页�
 - 面板的「发现技能包」保存 `orchestration.experience.enabled`。规划是否采用已有动态观测由 `orchestration.plan.dynamic_graph_enabled` 独立配置。
 - 分类树和关系图使用宿主默认模型构建；在线编排使用当前会话模型。没有独立检索 `llm` 配置。指纹 `max_output_tokens: null` 沿用宿主模型输出预算。
 - Discovery 的 `retrieval.prompt.context_window_tokens` 缺省由实际会话模型解析，显式值优先。配置保存影响新会话；已建立会话的预算与索引版本保持冻结。工具和提示 Rail 共用绑定在智能体 Runtime 上的能力目录。
-- `capability.sources` 按 `type` 和 `root` 声明目录。Skill 与独立专家包共用一棵分类树。会话 Skill 检索按宿主可见范围和禁用规则过滤。单智能体和团队会话均从宿主已安装目录检索专家。显式配置专家来源时，检索和专家规划均按已安装独立专家的实际 manifest 路径取交集。省略专家来源时，检索目录也包含已安装专家组的非队长成员。关系图以一个 Skill 来源为基础，可同时纳入配置的专家来源。
+- `capability.sources` 按 `type` 和 `root` 声明目录。Skill 与独立专家包共用一棵分类树。会话 Skill 检索按宿主可见范围和禁用规则过滤。单智能体和团队会话均从宿主已安装目录检索专家。存在专家来源时，检索和专家规划均按已安装独立专家的实际 manifest 路径取交集。如需检索已安装专家组的非队长成员，可显式填写 `sources` 并省略专家来源。关系图以一个 Skill 来源为基础，可同时纳入配置的专家来源。
 
 ### 目录与重建
 
-省略 `capability.sources` 时，Swarm 使用工作区 `skills` 目录。显式列表整体替换默认值。`storage.artifact_root` 为空时使用工作区 `symphony/runtime`。模板允许通过 `SYMPHONY_ARTIFACT_ROOT` 设置产物根目录。多目录或含专家的集合在 `taxonomy_collections/<scope_id>` 下构建分类树。添加专家来源后刷新分类树和编排图，混合图从原图谱入口发布。
+省略 `capability.sources` 时，Swarm 使用工作区的 `skills` 目录，并纳入已存在的 `plugins/agent_templates/local` 和 `plugins/agent_templates/built_in`。显式列表整体替换这些默认目录。
+
+`storage.artifact_root` 为空时使用工作区 `symphony/runtime`。模板允许通过 `SYMPHONY_ARTIFACT_ROOT` 设置产物根目录。多目录或含专家的集合在 `taxonomy_collections/<scope_id>` 下构建分类树。采用新的默认来源或修改来源列表后，刷新分类树和编排图。混合图从原图谱入口发布。
 
 旧的 `paths`、`fingerprint`、`build`、`skill_retrieval`、`evolution` 顶层配置以及旧模型后端节点不再接受。旧检索索引和缓存需要按新配置重新构建。格式兼容的技能图谱按上述升级流程导入。刷新失败保留上一可用版本，取消后不发布。
 
