@@ -1,6 +1,7 @@
 """Regression coverage for the stable-ID model-pool contract."""
 
 from copy import deepcopy
+import json
 from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -730,3 +731,62 @@ async def test_strict_file_store_rejects_corruption(tmp_path):
     assert await store.list_jobs() == []
     with pytest.raises(ValueError):
         await store.list_jobs(strict=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_mode", ["auto", "manual"])
+async def test_session_selection_persists_and_returns_model_mode(monkeypatch, tmp_path, model_mode):
+    from jiuwenswarm.common.config_panel import model_resource_handlers
+    from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+
+    from jiuwenswarm.common import external_providers, model_selection_store
+    from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
+
+    for module in (model_selection_store, lifecycle, session_metadata):
+        monkeypatch.setattr(module, "get_agent_sessions_dir", lambda: tmp_path)
+    monkeypatch.setitem(external_providers._providers, "session_metadata", session_metadata)
+    session_metadata.init_session_metadata(
+        session_id="session-a", project_id="default", title="keep",
+        model_mode="manual" if model_mode == "auto" else "auto",
+        model_selection={"type": "model", "id": "old"},
+    )
+    monkeypatch.setattr(ModelSelectionResolver, "resolve", lambda self, selection: selection)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await model_resource_handlers.session_selection_handler(
+        channel, None, "request",
+        {
+            "model_mode": model_mode,
+            "model_selection": {"type": "model", "id": "model-a"},
+        },
+        "session-a",
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is True
+    assert response["payload"]["model_mode"] == model_mode
+    saved = json.loads((tmp_path / "session-a" / "metadata.json").read_text(encoding="utf-8"))
+    assert saved["model_mode"] == model_mode
+    assert saved["model_selection"]["id"] == "model-a"
+    assert saved["title"] == "keep"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("params", [
+    {"model_mode": "default", "model_selection": {"type": "model", "id": "model-a"}},
+    {"model_mode": "auto"},
+    {"model_mode": "auto", "model_selection": {"type": "model_group", "id": "group-a"}},
+])
+async def test_session_selection_rejects_invalid_model_policy(monkeypatch, params):
+    from jiuwenswarm.common.config_panel import model_resource_handlers
+
+    from unittest.mock import Mock
+
+    persist = Mock()
+    monkeypatch.setattr("jiuwenswarm.common.model_selection_store.set_session_model_selection", persist)
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await model_resource_handlers.session_selection_handler(
+        channel, None, "request", params, "session-a",
+    )
+    response = channel.send_response.call_args.kwargs
+    assert response["ok"] is False
+    assert response["code"] == "BAD_REQUEST"
+    persist.assert_not_called()

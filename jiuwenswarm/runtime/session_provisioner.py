@@ -161,6 +161,7 @@ class SessionCreateInput:
     user_id: str = ""
     model_name: str = ""
     model_selection: dict[str, Any] | None = None
+    model_mode: str | None = None
     moa_enabled: bool | None = None
     cron_id: str = ""
     client_app: str = ""
@@ -184,9 +185,17 @@ class SessionCreateInput:
         _require_bool("team_hint", self.team_hint)
         _require_bool("npc_session", self.npc_session)
         _require_optional_bool("moa_enabled", self.moa_enabled)
+        from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+        selection_type = None
         if self.model_selection is not None:
             from agent_gateway.common.model_selection import ModelSelection
-            ModelSelection.model_validate(self.model_selection)
+
+            selection_type = ModelSelection.model_validate(self.model_selection).type
+        try:
+            validate_model_mode(self.model_mode, selection_type)
+        except ValueError as exc:
+            raise SessionProvisionError(str(exc), code="BAD_REQUEST") from exc
         _require_optional_bool("work_mode_explicit", self.work_mode_explicit)
 
 
@@ -1014,6 +1023,10 @@ class RuntimeSessionProvisioner:
                         persist_session=persist_session,
                         work_mode=final_work_mode,
                         model=str(provision_input.model_name or "").strip(),
+                        model_mode=provision_input.model_mode,
+                        model_selection=(
+                            selection.model_dump() if provision_input.model_mode is not None else None
+                        ),
                         moa_enabled=moa_enabled,
                         cron_id=str(provision_input.cron_id or "").strip(),
                         channel_metadata=channel_metadata,
@@ -1060,10 +1073,14 @@ class RuntimeSessionProvisioner:
                 if not explicit_tui_session:
                     self._agent_manager.activate_session_prewarm(session_id)
 
-            if provision_input.model_selection is not None:
+            mode_written_at_create = session_created and provision_input.model_mode is not None
+            if provision_input.model_selection is not None and not mode_written_at_create:
                 from jiuwenswarm.server.runtime.session.model_selection_store import set_session_model_selection
 
-                set_session_model_selection(session_id, selection)
+                if provision_input.model_mode is None:
+                    set_session_model_selection(session_id, selection)
+                else:
+                    set_session_model_selection(session_id, selection, model_mode=provision_input.model_mode)
             switch_context, dispatch_signals = await self._prepare_create_owner(
                 channel_id=channel_id,
                 session_id=session_id,

@@ -1110,6 +1110,15 @@ def _write_metadata_unfenced(
                 to_write["model_selection"] = current["model_selection"]
             else:
                 to_write.pop("model_selection", None)
+        # Only explicit model policy updates own model_mode; chat snapshots
+        # and legacy selection writes must preserve the committed policy.
+        owns_model_mode = options.merge_fields is not None and "model_mode" in options.merge_fields
+        if current is not None and not owns_model_mode:
+            to_write = dict(to_write)
+            if "model_mode" in current:
+                to_write["model_mode"] = current["model_mode"]
+            else:
+                to_write.pop("model_mode", None)
         # Only the explicit Front projection owns this field. An older Runtime
         # snapshot must neither erase a new failure nor resurrect a cleared one.
         owns_turn_error = options.merge_fields is not None and "last_turn_error" in options.merge_fields
@@ -1183,12 +1192,21 @@ def _write_metadata_unfenced(
 
 def update_session_model_selection(
     session_id: str, selection: dict[str, Any] | None, *, expected_selection: tuple[bool, Any] | None = None,
+    model_mode: str | None = None,
 ) -> None:
-    """Update only selection through the shared lifecycle/atomic-write boundary."""
+    """Atomically update selection and an explicitly supplied client policy."""
+    from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+    validate_model_mode(model_mode, selection.get("type") if selection is not None else None)
+    fields = {"model_selection": selection}
+    if model_mode is not None:
+        if expected_selection is not None:
+            raise ValueError("model_mode cannot be combined with a selection migration")
+        fields["model_mode"] = model_mode
     _write_metadata_sync(
-        session_id, {"model_selection": selection},
+        session_id, fields,
         _MetadataWriteOptions(
-            merge_fields=frozenset({"model_selection"}),
+            merge_fields=frozenset(fields),
             expected_fields={"model_selection": expected_selection} if expected_selection is not None else None,
         ),
     )
@@ -1483,6 +1501,8 @@ def init_session_metadata(
     project_id: str = "",
     persist_session: bool = False,
     model: str = "",
+    model_mode: str | None = None,
+    model_selection: dict[str, Any] | None = None,
     moa_enabled: bool = False,
     cron_id: str = "",
     work_mode: str = "",
@@ -1536,6 +1556,13 @@ def init_session_metadata(
         "status": "idle",
         "work_mode": resolved_work_mode,
     }
+    from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+    validate_model_mode(model_mode, model_selection.get("type") if model_selection is not None else None)
+    if model_mode is not None:
+        metadata["model_mode"] = model_mode
+    if model_selection is not None:
+        metadata["model_selection"] = model_selection
     if agent_group_name:
         metadata["agent_group_name"] = agent_group_name
     if client_app:
@@ -1586,7 +1613,15 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
-    _write_metadata_sync(session_id, metadata)
+    if model_mode is None:
+        _write_metadata_sync(session_id, metadata)
+    else:
+        # Publish the full metadata on first write. If another writer has already
+        # initialized it, merge only the explicitly supplied model policy.
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+        )
 
 
 def update_session_metadata(

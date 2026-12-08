@@ -3559,3 +3559,127 @@ def test_session_equipment_survives_full_metadata_write(sessions_dir):
 
     assert get_session_equipment("sess_expert", cache_bust=True)["agent_template_name"] == "pkg-a"
     assert _read_json(sessions_dir / "sess_expert" / "metadata.json")["title"] == "renamed"
+
+
+@pytest.mark.parametrize("already_published", [False, True])
+def test_init_session_metadata_persists_model_policy_atomically(sessions_dir, already_published):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        init_session_metadata,
+    )
+
+    path = sessions_dir / "auto-session" / "metadata.json"
+    if already_published:
+        path.parent.mkdir()
+        path.write_text(json.dumps({
+            "session_id": "auto-session", "project_id": "default",
+            "title": "existing", "message_count": 3,
+            "model_mode": "manual", "model_selection": {"type": "model", "id": "old"},
+        }), encoding="utf-8")
+    init_session_metadata(
+        session_id="auto-session",
+        channel_id="web",
+        project_id="default",
+        model_mode="auto",
+        model_selection={"type": "model", "id": "chosen"},
+    )
+    metadata = get_session_metadata("auto-session", cache_bust=True)
+    assert metadata["model_mode"] == "auto"
+    assert metadata["model_selection"]["id"] == "chosen"
+    assert _read_json(path)["model_mode"] == "auto"
+    if already_published:
+        assert metadata["title"] == "existing"
+        assert metadata["message_count"] == 3
+    from jiuwenswarm.server.runtime.session.session_info import to_session_info
+    assert to_session_info(metadata)["model_mode"] == "auto"
+
+
+def test_stale_metadata_write_preserves_model_policy(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        _write_metadata_sync,
+        update_session_model_selection,
+    )
+
+    original = {
+        "session_id": "auto-session",
+        "project_id": "default",
+        "title": "before",
+        "model_mode": "manual",
+        "model_selection": {"type": "model", "id": "old"},
+    }
+    _write_metadata_sync("auto-session", original)
+    update_session_model_selection(
+        "auto-session", {"type": "model", "id": "new"}, model_mode="auto",
+    )
+    saved = _write_metadata_sync("auto-session", {**original, "title": "after"})
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"]["id"] == "new"
+    assert saved["title"] == "after"
+    assert _read_json(sessions_dir / "auto-session" / "metadata.json") == saved
+
+
+@pytest.mark.parametrize("selection", [
+    {"type": "model", "id": "new"}, {"type": "model_group", "id": "group"}, None,
+])
+def test_legacy_selection_update_preserves_mode_and_does_not_invent_one(sessions_dir, selection):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        _write_metadata_sync,
+        get_session_metadata,
+        update_session_model_selection,
+    )
+
+    _write_metadata_sync("legacy-session", {
+        "session_id": "legacy-session", "project_id": "default",
+        "model_mode": "auto",
+    })
+    update_session_model_selection("legacy-session", selection)
+    saved = _read_json(sessions_dir / "legacy-session" / "metadata.json")
+    assert saved["model_mode"] == "auto"
+    assert saved["model_selection"] == selection
+
+    _write_metadata_sync("old-client-session", {
+        "session_id": "old-client-session", "project_id": "default",
+    })
+    update_session_model_selection("old-client-session", selection)
+    assert "model_mode" not in get_session_metadata("old-client-session", cache_bust=True)
+
+
+@pytest.mark.parametrize("model_mode, selection", [
+    ("default", {"type": "model", "id": "new"}),
+    (True, {"type": "model", "id": "new"}),
+    ("auto", {"type": "model_group", "id": "group"}),
+    ("auto", None),
+])
+def test_invalid_model_policy_keeps_metadata(sessions_dir, model_mode, selection):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    session_metadata.init_session_metadata(
+        session_id="auto-session", project_id="default", model_mode="manual",
+        model_selection={"type": "model", "id": "old"},
+    )
+    path = sessions_dir / "auto-session" / "metadata.json"
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="model_mode"):
+        session_metadata.update_session_model_selection("auto-session", selection, model_mode=model_mode)
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_failed_model_policy_write_keeps_metadata(sessions_dir, monkeypatch):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    session_metadata.init_session_metadata(
+        session_id="auto-session", project_id="default", model_mode="manual",
+        model_selection={"type": "model", "id": "old"},
+    )
+    path = sessions_dir / "auto-session" / "metadata.json"
+    before = path.read_text(encoding="utf-8")
+
+    def fail_replace(*args, **kwargs):
+        raise OSError("write failed")
+
+    monkeypatch.setattr(session_metadata, "_atomic_replace", fail_replace)
+    with pytest.raises(OSError, match="write failed"):
+        session_metadata.update_session_model_selection(
+            "auto-session", {"type": "model", "id": "new"}, model_mode="auto",
+        )
+    assert path.read_text(encoding="utf-8") == before
