@@ -4256,9 +4256,9 @@ class XiaoyiChannel(BaseChannel):
         app_ver / device_type 从入站消息 data part 的
         variables.systemVariables 提取（与 push_id 同层的既有字段），按
         逻辑会话同帧成对记录。手表端（device_type=smartWatch）按独立版本线
-        门限 ASK_USER_TABS_MIN_WATCH_APP_VER 判定，手机/平板端按手机端门限
-        ASK_USER_TABS_MIN_APP_VER。app_ver 缺失/非法或 device_type 缺失
-        （无法判断版本线）一律按不支持处理（fail-closed，不弹卡）：低于
+        门限 ASK_USER_TABS_MIN_WATCH_APP_VER 判定，其余端侧（含未上报
+        device_type 的帧）按手机端门限 ASK_USER_TABS_MIN_APP_VER（保持旧
+        行为）。app_ver 缺失/非法一律按不支持处理（fail-closed）：低于
         门限的已发端侧不识别选项卡契约字段（严格 schema 校验会剔字段甚至
         报错），宁可不发卡。
         """

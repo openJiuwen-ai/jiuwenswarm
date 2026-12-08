@@ -2613,9 +2613,9 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         非 xiaoyi 渠道不受此开关约束（恒 True）。xiaoyi 渠道按 app_ver /
         device_type 判定：达到对应门限（手机端 ASK_USER_TABS_MIN_APP_VER，
         手表端 smartWatch 走独立版本线 ASK_USER_TABS_MIN_WATCH_APP_VER）
-        才开启；版本或 device_type 未上报/缺失按不支持处理（fail-closed——
-        无法判断版本线，旧端侧不识别选项卡契约字段）。与 gateway 出站
-        分流（xiaoyi_connect _ask_user_tabs_enabled）共用同一判定实现。
+        才开启；版本未上报/缺失按不支持处理（fail-closed），device_type
+        缺失按手机端门限（保持旧行为）。与 gateway 出站分流
+        （xiaoyi_connect _ask_user_tabs_enabled）共用同一判定实现。
         """
         if not self._is_xiaoyi_channel():
             return True

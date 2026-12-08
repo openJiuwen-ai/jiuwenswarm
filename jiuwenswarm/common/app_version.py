@@ -11,9 +11,10 @@ variables.systemVariables 携带（与 push_id 同层，既有字段，四段如
 （fail-closed）——旧端侧对契约外字段做严格 schema 校验，宁可不发卡也
 不能破坏旧版本。
 
-判定前提：端侧均上报 device_type——手表端为 smartWatch，手机/平板端为
-phone/pad。device_type 缺失（未上报/空值）时无法判断端侧属于哪条版本线
-（手机线与手表线版本号不可比），一律按不支持处理（fail-closed，不弹卡）。
+判定前提：手表端固件上报 device_type=smartWatch，手机/平板端上报
+device_type=phone/pad。device_type 缺失（未上报/空值）按手机端门限判定
+（保持旧行为，避免只上报 app_ver 的旧手机失去结构化选项卡）；因此不上报
+device_type 的旧手表固件无法被手表门限拦住，端侧契约需保证手表端上报。
 
 gateway（xiaoyi_connect）与 server（agent_adapter）共用同一实现，
 避免两份拷贝语义漂移。
@@ -89,26 +90,24 @@ def xiaoyi_ask_user_tabs_supported(
     """端侧是否支持 AskUser 结构化选项卡（按设备类型选版本门限）。
 
     手表端（device_type 归一后为 smartWatch）用独立版本线门限
-    ASK_USER_TABS_MIN_WATCH_APP_VER；其余已上报设备（phone/pad 等）用
+    ASK_USER_TABS_MIN_WATCH_APP_VER；其余设备（phone/pad/缺失）用
     ASK_USER_TABS_MIN_APP_VER。均为完整元组逐段比较（>= 含等号），版本
-    缺失/非法解析为 None，或 device_type 缺失无法判断版本线时，均按不支持
-    处理（fail-closed）。
+    缺失/非法解析为 None，按不支持处理（fail-closed）。
 
-    device_type 缺失（未上报/空值）时无法判断端侧属于哪条版本线——
-    手机线与手表线版本号不可比，故不弹卡。
+    device_type 缺失（未上报/空值）无法判断端侧属于哪条版本线，按手机端
+    门限判定以保持旧行为（只上报 app_ver 的旧手机仍可用）；代价是不上报
+    device_type 的旧手表固件无法被手表门限拦住，端侧契约需保证手表端上报。
 
     Args:
         app_ver: 端侧上报的版本字符串；缺失按不支持处理。
         device_type: 端侧上报的设备类型（systemVariables.device_type）；
-            缺失/空值按不支持处理；smartWatch 走手表门限，其余按手机门限。
+            缺失/空值按手机端门限判断；smartWatch 走手表门限。
 
     Returns:
         版本达到对应门限时为 True，否则 False。
     """
     parsed = parse_version_tuple(app_ver)
     if parsed is None:
-        return False
-    if not str(device_type or "").strip():
         return False
     if is_watch_device_type(device_type):
         return parsed >= ASK_USER_TABS_MIN_WATCH_APP_VER

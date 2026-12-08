@@ -331,7 +331,7 @@ def test_build_inputs_gates_xiaoyi_user_interaction_by_app_ver(monkeypatch):
       版本号不适用。
     - 平板端（metadata.xiaoyi_device_type=pad）：与 phone 同门限
       ASK_USER_TABS_MIN_APP_VER（11.7.10.208 含等号）。
-    - device_type 缺失（未上报）：无法判断版本线，fail-closed 关闭。
+    - device_type 缺失（未上报）：回落手机端门限（保持旧行为）。
     """
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
@@ -422,14 +422,19 @@ def test_build_inputs_gates_xiaoyi_user_interaction_by_app_ver(monkeypatch):
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(_build(""))
     assert inputs["supports_user_interaction"] is False
 
-    # device_type 缺失：无法判断版本线，fail-closed 关闭（手机版本线同样关闭）
+    # device_type 缺失：回落手机端门限（保持旧行为）
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
         _build("11.7.10.900", "")
     )
-    assert inputs["supports_user_interaction"] is False
+    assert inputs["supports_user_interaction"] is True
 
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
         _build("13.26.11.302", "")
+    )
+    assert inputs["supports_user_interaction"] is True
+
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("11.7.10.207", "")
     )
     assert inputs["supports_user_interaction"] is False
 
@@ -439,7 +444,7 @@ def test_deep_adapter_records_client_info_as_frame_pair():
 
     app_ver 非空的帧为权威帧整对覆盖（device_type 缺失记空），与 gateway
     口径一致；手表版本线走手表门限，手机端走手机门限，device_type 缺失
-    无法判断版本线时 fail-closed。
+    回落手机端门限（保持旧行为）。
     """
     adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
     adapter._instance_overrides = {"channel_id": "xiaoyi"}
@@ -461,10 +466,10 @@ def test_deep_adapter_records_client_info_as_frame_pair():
     assert adapter._xiaoyi_interaction_supported() is True
 
     # 手机端帧未带 device_type：整对覆盖，不沿用残留 smartWatch；
-    # device_type 缺失无法判断版本线 → fail-closed
+    # device_type 缺失回落手机端门限 → 达到门限放行
     adapter._mark_xiaoyi_client_app_ver({"xiaoyi_app_ver": "11.7.10.900"})
     assert adapter._client_device_type == ""
-    assert adapter._xiaoyi_interaction_supported() is False
+    assert adapter._xiaoyi_interaction_supported() is True
 
     # 手机端上报 device_type=phone：按手机门限放行
     adapter._mark_xiaoyi_client_app_ver(
@@ -1516,10 +1521,10 @@ def test_deep_adapter_gates_xiaoyi_rails_by_app_ver(monkeypatch):
     """xiaoyi 渠道 ask_user/permission rails 按端侧版本/设备类型判定。
 
     装配期 app_ver/device_type 尚未上报（会话 adapter 创建先于首条请求）→
-    保守摘除，与未达门限的已发端侧行为一致；上报达到门限且能判断版本线
-    （device_type 非空）→ 装配即挂载。运行期补挂/摘除由
-    _set_user_interaction_enabled/_set_permission_rail_enabled
-    （_update_runtime_config）按请求版本执行。
+    保守摘除，与未达门限的已发端侧行为一致；上报达到门限即挂载。仅上报
+    app_ver、device_type 缺失时回落手机端门限（保持旧行为）；手表端按独立
+    版本线门限。运行期补挂/摘除由 _set_user_interaction_enabled/
+    _set_permission_rail_enabled（_update_runtime_config）按请求版本执行。
     """
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
@@ -1554,14 +1559,21 @@ def test_deep_adapter_gates_xiaoyi_rails_by_app_ver(monkeypatch):
     assert ask_user_rail not in rails
     assert permission_rail not in rails
 
-    # 仅上报 app_ver、device_type 缺失：无法判断版本线 → 仍不装配（fail-closed）
+    # 仅上报 app_ver、device_type 缺失：回落手机端门限，达到门限即装配
     adapter._client_app_ver = "11.7.10.900"
+    rails = adapter._build_agent_rails({}, {"models": {}}, mode="agent")
+    assert ask_user_rail in rails
+    assert permission_rail in rails
+
+    # 手表端低于独立版本线门限：不装配
+    adapter._client_app_ver = "13.26.11.301"
+    adapter._client_device_type = "smartWatch"
     rails = adapter._build_agent_rails({}, {"models": {}}, mode="agent")
     assert ask_user_rail not in rails
     assert permission_rail not in rails
 
-    # 端侧成对上报（手机端，达到门限）：装配即挂载
-    adapter._client_device_type = "phone"
+    # 手表端达到门限：装配即挂载
+    adapter._client_app_ver = "13.26.11.302"
     rails = adapter._build_agent_rails({}, {"models": {}}, mode="agent")
     assert ask_user_rail in rails
     assert permission_rail in rails

@@ -76,7 +76,7 @@ def _make_channel(captured: list, sent: list) -> XiaoyiChannel:
     # AskUser 结构化选项卡出站/应答路径开启；版本开关相关用例显式覆盖本表
     # （未达门限 / 未上报 → 文本回退，见 test_ask_user_prompt_falls_back_*）。
     # 端侧版本/设备类型同帧成对记录（默认手机端 phone；device_type 缺失
-    # 按 fail-closed 关闭，未上报用例显式覆盖本表）。
+    # 回落手机端门限）。
     ch._session_client_infos = {
         "conv-1": {"app_ver": "11.7.10.900", "device_type": "phone"}
     }
@@ -885,7 +885,7 @@ async def test_ask_user_client_info_pair_overwritten_atomically(cfg_file):
     同一 logical_session 多端共用时，两字段必须来自同一帧：a) 只带
     device_type、不带 app_ver 的帧不更新成对事实（否则手表版本会拼上手机
     device_type 而走手机门限）；b) app_ver 帧缺 device_type 时整对覆盖为
-    (app_ver, "")，不沿用上一台设备的 device_type，并按 fail-closed 关闭。
+    (app_ver, "")，不沿用上一台设备的 device_type，并按手机端门限判定。
     """
     captured, sent = [], []
     ch = _make_channel(captured, sent)
@@ -929,8 +929,8 @@ async def test_ask_user_client_info_pair_overwritten_atomically(cfg_file):
         }
         assert captured[-1].metadata["xiaoyi_app_ver"] == "11.7.10.900"
         assert captured[-1].metadata["xiaoyi_device_type"] == ""
-        # device_type 缺失无法判断版本线：fail-closed 不弹卡
-        assert ch._ask_user_tabs_enabled("conv-1") is False
+        # device_type 缺失回落手机端门限：达到门限放行（保持旧行为）
+        assert ch._ask_user_tabs_enabled("conv-1") is True
     finally:
         _cleanup_tasks(ch)
 
