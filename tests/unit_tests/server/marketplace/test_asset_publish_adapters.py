@@ -598,3 +598,51 @@ def test_remote_mcp_url_requires_http_scheme_before_upload(tmp_path):
     with pytest.raises(PublishValidationError) as error:
         run(root, "mcp")
     assert error.value.field == "mcp.url"
+
+
+@pytest.mark.parametrize(
+    "token_field",
+    [
+        "max_tokens",
+        "max_output_tokens",
+        "max_completion_tokens",
+        "context_tokens",
+        "budget_tokens",
+        "token_limit",
+    ],
+)
+def test_expert_model_allows_numeric_token_budget_keys(tmp_path, token_field):
+    root = package(tmp_path, "agent_template", model={"file": "model.json"})
+    write(
+        root,
+        "model.json",
+        {
+            "model": {
+                "model_id": "demo",
+                "api_key": "${LLM_API_KEY}",
+                token_field: 1500,
+            }
+        },
+    )
+    assert run(root, "agent_template")["wrapper"] is None
+
+
+@pytest.mark.parametrize(
+    "secret_key,value",
+    [
+        ("token", 12345),
+        ("access_token", "privatevalue"),
+        ("api_token", "privatevalue"),
+        ("refresh_token", 99999),
+    ],
+)
+def test_expert_model_still_rejects_auth_token_credentials(tmp_path, secret_key, value):
+    root = package(tmp_path, "agent_template", model={"file": "model.json"})
+    write(
+        root,
+        "model.json",
+        {"model": {"model_id": "demo", secret_key: value}},
+    )
+    with pytest.raises(PublishValidationError) as error:
+        run(root, "agent_template")
+    assert error.value.code == "SENSITIVE_CONTENT"

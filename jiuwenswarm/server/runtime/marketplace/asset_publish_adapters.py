@@ -165,6 +165,17 @@ _PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _SENSITIVE = re.compile(
     r"(token|secret|password|passwd|api[_-]?key|authorization|credential|cookie)", re.I
 )
+_NON_SECRET_TOKEN_COUNT_KEY = re.compile(
+    r"^(?:max|min|target|context|input|output|prompt|completion|budget)_?(?:[a-z_]*_)?tokens?$"
+    r"|^tokens?_(?:limit|budget|count|window)$",
+    re.I,
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    return bool(_SENSITIVE.search(key)) and not bool(
+        _NON_SECRET_TOKEN_COUNT_KEY.fullmatch(key)
+    )
 
 
 def _check_config(value, key=""):
@@ -204,13 +215,13 @@ def _check_config(value, key=""):
                         "integration",
                         "Replace credentials with declared placeholders",
                     )
-    elif not isinstance(value, str) and value is not None and _SENSITIVE.search(key):
+    elif not isinstance(value, str) and value is not None and _is_sensitive_key(key):
         _fail(
             "SENSITIVE_CONTENT", "integration", "Credential values must be placeholders"
         )
     elif isinstance(value, str):
         if (
-            _SENSITIVE.search(key)
+            _is_sensitive_key(key)
             and value
             and not re.fullmatch(
                 r"(?:Bearer |Basic )?\$\{[A-Za-z_][A-Za-z0-9_]*\}", value
