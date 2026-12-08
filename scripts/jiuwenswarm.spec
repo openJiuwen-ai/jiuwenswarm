@@ -332,6 +332,16 @@ for lazy_package in (
     lazy_runtime_submodules += collect_submodules(lazy_package)
 
 hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdown"] + webview_hiddenimports + http2_submodules + [
+    # server/worker/management_adapters.py registers _PROVIDERS by module name
+    # and loads them with import_module(), which PyInstaller cannot follow. The
+    # webui and voice adapters have no other importer; the package adapter is
+    # reached only through an unrelated import, and the jiuwenmate one is built
+    # by the execution host. Every registered module is declared so the rule
+    # stays checkable (tests/unit_tests/scripts/test_frozen_management_adapters.py).
+    "jiuwenswarm.extensions_v2.management.adapter",
+    "jiuwenswarm.extensions_v2.webui.adapter",
+    "jiuwenswarm.server.jiuwenmate.web_adapter",
+    "jiuwenswarm.server.runtime.video_task.server_adapter",
     "jiuwenswarm.channels.cli.extension",  # Shared extension command in frozen subprocesses.
     "jiuwenswarm.common.extension_cli",
     # Installed Gateway packages import WebUI ops outside the entry point graph.
