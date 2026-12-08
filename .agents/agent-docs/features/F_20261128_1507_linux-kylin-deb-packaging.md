@@ -182,6 +182,36 @@ gateway 引用并强制入 spec**（带退化守卫），以后上游新增 hand
 契约 + scripts + gateway bundle 套件 128 passed / 15 skipped（含新增兄弟服务守护与
 清单归属测试）。
 
+2026-12-08 处置 PR 人工行评第三批（XinchenZzz 4 条）：3 条修复，1 条为设计权衡答复：
+
+- **行评 207533809（P2，`-c` 重入丢失调用方 cwd）**：冻结入口模块级 chdir（服务双击
+  启动的日志落盘契约）使全部重入形态（`-c`/`.py`/`-m`）的相对路径解析到应用数据目录，
+  与原生解释器语义不一致。修复：`_ORIGINAL_CWD` 补模块级 `None` 默认值（原先仅在冻结
+  门控块内赋值，特殊清理/恢复路径引用有 NameError 隐患）；重入分发块在 flag 剥离后、
+  全部执行分支前 `os.chdir(_ORIGINAL_CWD)` 恢复启动目录，失败仅吞 OSError（`.py` 分支
+  保留既有按 `_ORIGINAL_CWD` 的相对路径解析作兜底）。bash 工具守护路径
+  （`-I -S _posix_command.py`）由模块级 `_dispatch_core_posix_command` execv 接管、
+  不经过 chdir，不受本修复影响。
+- **行评 207533832（P2，路线 A 解释器路径未与 PYTHON_BIN 统一）**：NT-11864-003 只把
+  解释器二进制改为复用 PY_BIN，libpython/stdlib 仍硬编码 `/usr/local`。本次全部改由
+  `"$PY_BIN" -c 'import sysconfig; ...'` 统一解析（LIBDIR / INSTSONAME / stdlib）：
+  标准前缀构建机上解析结果与旧硬编码逐字节相同，非标前缀（如发行版的 `/usr/lib`）
+  不再静默降级；WARN 兜底语义不变。
+- **行评 207533774（P1，postinst root 直写用户桌面）**：桌面目录用户可写，root 直接
+  `rm/cp/chown/chmod` 存在预置软链被跟随、root 写穿到系统文件的攻击面。修复：写入
+  收敛为单条 `runuser -u "$user" -- /bin/sh -c 'rm -f "$1" && cp "$2" "$1" &&
+  chmod 0755 "$1"'`（目标/源经位置参数传入防注入），降权后属主天然为目标用户、
+  chown 移除；复用既有 runuser 存在性守卫（缺失即 return 0），gio 标记本就降权执行
+  不受影响。
+- **行评 207533789（P1，deb launcher `--no-sandbox`）**：不改码，设计权衡——内置浏览器
+  场景 + 麒麟无 chrome-sandbox 提权链，beta 系列实测无沙箱路线可用；恢复 SUID 沙箱
+  （chrome-sandbox 4755 + 去 `--no-sandbox`）需麒麟实机验证，列入遗留并在 PR 答复。
+
+契约测试新增钉桩：cwd 恢复点先于 `-c` 分支、`_ORIGINAL_CWD` 模块级默认值、sysconfig
+三查询、`/usr/local/lib` 硬编码清零、postinst runuser 降权写入与 chown 清零（负向）。
+本地验证：`bash -n`、`py_compile`、postinst heredoc 展开生成体 `sh -n`、涉及改动文件
+的 13 个套件 305 passed / 111 skipped。
+
 ## 与设计评估的偏差（关键）
 
 1. **deb 布局改用 `electron/resources/{app,backend}`**：上游壳打包态按
@@ -216,9 +246,10 @@ D 块关闭；守护模式无界面探针验收与 beta9 完整构建复验 + GU
 2. **TUI 原生二进制与 office-addin 未捆绑**：macOS 链路会用 bun 构建 `jiuwenswarm-tui` 并
    打进 .app；deb 链路本次未做（与原麒麟链路一致）。若社区需要 TUI 通道或 Office 加载项，
    需另补 linux 构建步。
-3. **Python 运行时自包含的脆弱点**：路线 A 依赖构建机 `/usr/local/lib/python3.13` 与
-   `libpython3.13.so.1.0` 在位；缺失时脚本仅 WARN，产物在目标机可能静默退回系统 Python。
-   路线 B（预建 venv 直拷）为兜底。vendor 准备见 `scripts/linux/README.md`。
+3. **Python 运行时自包含的脆弱点**：路线 A 的 libpython/stdlib 已由 PY_BIN 的 sysconfig
+   解析（行评 207533832），不再依赖固定 `/usr/local` 前缀；但解析出的文件缺失时脚本仅
+   WARN，产物在目标机仍可能静默退回系统 Python。路线 B（预建 venv 直拷）为兜底。
+   vendor 准备见 `scripts/linux/README.md`。
 4. **extension 扫描契约测试的覆盖面**：`test_spec_bundles_path_loaded_gateway_handlers`
    只扫 `*/extension.py` 入口（与 loader `ENTRY_FILENAME` 约定一致）；若未来某 extension
    从子模块懒导入 gateway 会漏扫（当前全仓无此形态）。
@@ -226,6 +257,10 @@ D 块关闭；守护模式无界面探针验收与 beta9 完整构建复验 + GU
    package.json；应用内「关于/更新」的版本来自 `pyproject.toml`，经 `uv sync --locked`
    冻结进 dist-info，构建期无法联动改写。默认构建（不传 VERSION）三处一致，仅覆盖
    VERSION 的测试构建有差异（beta9 实测：deb 为 0.2.9.beta9、应用内显示 0.2.9b5）。
+6. **deb launcher 未恢复 SUID 沙箱**：当前 launcher 以 `--no-sandbox` 启动（麒麟 beta
+   实测可用，见行评 207533789 答复）；恢复 Chromium SUID 沙箱路线（保留 chrome-sandbox
+   并置 4755、去掉 `--no-sandbox`）需麒麟实机验证 dpkg 解包后 SUID 位保持与 kysec
+   策略放行，本次未做。
 
 ## 验证
 

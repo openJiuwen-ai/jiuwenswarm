@@ -209,21 +209,26 @@ if [ "$DO_BUNDLE_PYTHON" = "1" ]; then
             --find-links "$WHEELS_DIR" -r "$SCRIPT_DIR/linux/requirements-python-runtime.txt" | tail -5
         # 自包含化：venv 的 bin/python3.13 是指向构建机解释器的软链，普通 cp 会顺链
         # 写回源文件（源=目标）返 1，set -e 下静默中止后续拷贝——必须 --remove-destination。
-        # PY_BASE 复用已解析并通过版本校验的 PY_BIN，不再单独探测 python3.13：
-        # 只有 python3(>=3.13) 的构建机上旧探测会落到不存在的路径（NT-11864-003）。
+        # 解释器二进制、libpython、stdlib 路径全部由 PY_BIN 的 sysconfig 统一解析：
+        # 不再二次探测 PATH（NT-11864-003），也不硬编码 /usr/local 前缀（行评
+        # 207533832）——标准前缀构建机上解析结果与旧硬编码逐字节相同，非标前缀
+        # （如发行版包管理器的 /usr/lib）不再静默降级。
         PY_BASE="$(command -v "$PY_BIN")"
+        PY_LIBDIR="$("$PY_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+        PY_LIBSO="$("$PY_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("INSTSONAME") or "")')"
+        PY_STDLIB="$("$PY_BIN" -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"] or "")')"
         cp -f --remove-destination "$PY_BASE" "$PY_TARGET/bin/python3.13"
         ln -sf python3.13 "$PY_TARGET/bin/python3"
         mkdir -p "$PY_TARGET/lib"
-        if [ -f /usr/local/lib/libpython3.13.so.1.0 ]; then
-            cp -f /usr/local/lib/libpython3.13.so.1.0 "$PY_TARGET/lib/"
+        if [ -n "$PY_LIBSO" ] && [ -f "$PY_LIBDIR/$PY_LIBSO" ]; then
+            cp -f "$PY_LIBDIR/$PY_LIBSO" "$PY_TARGET/lib/"
         else
-            echo "  WARNING: /usr/local/lib/libpython3.13.so.1.0 missing; bundled python needs LD_LIBRARY_PATH at runtime"
+            echo "  WARNING: libpython ($PY_LIBDIR/${PY_LIBSO:-libpython3.13.so.1.0}) missing; bundled python needs LD_LIBRARY_PATH at runtime"
         fi
-        if [ -d /usr/local/lib/python3.13 ]; then
-            cp -a /usr/local/lib/python3.13/. "$PY_TARGET/lib/python3.13/"
+        if [ -d "$PY_STDLIB" ]; then
+            cp -a "$PY_STDLIB/." "$PY_TARGET/lib/python3.13/"
         else
-            echo "  WARNING: /usr/local/lib/python3.13 missing; stdlib falls back to venv copy"
+            echo "  WARNING: stdlib ($PY_STDLIB) missing; stdlib falls back to venv copy"
         fi
         rm -rf "$PY_TARGET/lib/python3.13/test" "$PY_TARGET/lib/python3.13/ensurepip"
         # 删 pyvenv.cfg：否则 CPython 按 home= 把 stdlib 解析回构建机路径；删掉后靠
@@ -513,11 +518,11 @@ place_desktop_shortcut() {
         ""|"\$home") desktop="\$home/Desktop"; [ -d "\$home/桌面" ] && desktop="\$home/桌面" ;;
     esac
     [ -d "\$desktop" ] || return 0
-    # 先 rm 再 cp：不跟随用户预置软链。
-    rm -f "\$desktop/$PACKAGE_NAME.desktop"
-    cp /usr/share/applications/$PACKAGE_NAME.desktop "\$desktop/$PACKAGE_NAME.desktop" || return 0
-    chown "\$uid:\$(getent passwd "\$uid" | cut -d: -f4)" "\$desktop/$PACKAGE_NAME.desktop" || true
-    chmod 0755 "\$desktop/$PACKAGE_NAME.desktop"
+    # 写入全程降权到目标用户（行评 207533774）：桌面目录用户可写，root 直写存在
+    # 预置软链被跟随、root 写穿到系统文件的攻击面；降权写入后文件属主天然为
+    # 目标用户，无需再修正属主。先 rm 再 cp：不跟随用户预置软链；目标/源路径
+    # 经 sh -c 位置参数传入，HOME 含空格或特殊字符同样安全。
+    runuser -u "\$user" -- /bin/sh -c 'rm -f "\$1" && cp "\$2" "\$1" && chmod 0755 "\$1"' sh "\$desktop/$PACKAGE_NAME.desktop" /usr/share/applications/$PACKAGE_NAME.desktop || return 0
     if command -v gio >/dev/null 2>&1; then
         runuser -u "\$user" -- env HOME="\$home" gio set "\$desktop/$PACKAGE_NAME.desktop" metadata::trusted true 2>/dev/null || true
     fi

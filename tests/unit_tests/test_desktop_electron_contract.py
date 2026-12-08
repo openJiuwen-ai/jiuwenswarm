@@ -1208,6 +1208,20 @@ def test_linux_deb_packaging_invariants() -> None:
     # NT-11864-003:自包含化的 PY_BASE 复用已解析且通过 >=3.13 校验的 PY_BIN,
     # 不再单独探测 python3.13(只有 python3 的构建机上旧探测落到不存在的路径)。
     assert 'PY_BASE="$(command -v "$PY_BIN")"' in source
+    # 行评 207533832:libpython/stdlib 路径由 PY_BIN 的 sysconfig 统一解析,
+    # 不得再硬编码 /usr/local 前缀(标准前缀构建机上解析结果与旧硬编码逐字节
+    # 相同;非标前缀不再静默降级为 WARNING)。
+    assert 'sysconfig.get_config_var("LIBDIR")' in source
+    assert 'sysconfig.get_config_var("INSTSONAME")' in source
+    assert 'sysconfig.get_paths()["stdlib"]' in source
+    assert "/usr/local/lib" not in source
+
+    # 行评 207533774:postinst 桌面快捷方式写入全程 runuser 降权到目标用户
+    # (root 不直写用户可写目录,消除预置软链把 root 写穿到系统文件的攻击面);
+    # 降权后属主天然是用户,postinst 内不得再出现 chown(负向钉桩)。
+    postinst_block = source[source.index("DEBIAN/postinst"):source.index("DEBIAN/prerm")]
+    assert 'runuser -u "\\$user" -- /bin/sh -c' in postinst_block
+    assert "chown" not in postinst_block
 
     # WM class 三处一致:.desktop StartupWMClass、launch.sh --class、Package 名,
     # 不一致会导致任务栏双图标。
@@ -1276,6 +1290,12 @@ def test_frozen_entry_emulates_python_reinvocation() -> None:
     assert "_run_inline_code" in source
     assert source.index("_run_inline_code(sys.argv[2]") < source.index('arg.endswith(".py")')
     assert "unhandled frozen re-invocation" in source
+    # 行评 207533809:重入执行的是调用方代码,cwd 必须先恢复到启动目录(相对路径
+    # 语义与原生解释器一致),恢复点先于 -c/.py/-m 全部执行分支;_ORIGINAL_CWD
+    # 有模块级 None 默认值,非冻结/特殊清理路径引用不再 NameError。
+    assert "_ORIGINAL_CWD: str | None = None" in source
+    assert "os.chdir(_ORIGINAL_CWD)" in source
+    assert source.index("os.chdir(_ORIGINAL_CWD)") < source.index('sys.argv[1] == "-c"')
 
     spec = _read(JIUWENSWARM_SPEC)
     for helper in ("_posix_command.py", "_capacity_commit.py", "local_markdown.py"):

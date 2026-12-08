@@ -104,6 +104,10 @@ def _dispatch_core_posix_command() -> str | None:
 
 _CORE_POSIX_HELPER_ERROR = _dispatch_core_posix_command() if __name__ == "__main__" else None
 
+# 调用方启动目录快照：仅在下方冻结门控块内被真实赋值（chdir 之前捕获）；非冻结
+# 或特殊清理/恢复路径保持 None，冻结重入分发块据此跳过 cwd 恢复。
+_ORIGINAL_CWD: str | None = None
+
 # frozen（PyInstaller 打包）模式下，macOS 双击 .app 启动时 cwd 为 "/"，
 # 导致 openjiuwen 的默认日志路径 "./logs/" 解析为 "/logs/"（只读）。
 # 在任何业务 import 之前，将 cwd 切换到用户数据目录 ~/.jiuwenswarm，
@@ -777,6 +781,14 @@ def _dispatch() -> int | None:
             sys.argv.pop(1)
         if len(sys.argv) < 2:
             return 0
+        # 恢复调用方工作目录（行评 207533809）：模块级 chdir 服务的是双击启动的
+        # 日志落盘契约；重入执行的是调用方代码，相对路径语义必须与原生解释器一致
+        # （cwd = 启动目录而非应用数据目录），故先于 -c/.py/-m 全部分支恢复。
+        if _ORIGINAL_CWD:
+            try:
+                os.chdir(_ORIGINAL_CWD)
+            except OSError:
+                pass
         # -c 必须先于 .py 扫描判定：代码串本身可能以 .py 结尾，先扫描会误入 runpy。
         if sys.argv[1] == "-c" and len(sys.argv) >= 3:
             return _run_inline_code(sys.argv[2], sys.argv[3:])
