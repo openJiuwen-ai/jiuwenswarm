@@ -3524,12 +3524,14 @@ class JiuWenSwarm:
     def _cleanup_knowledge_upload_file(input_file: str) -> None:
         if not input_file:
             return
-        try:
-            path = Path(input_file)
-            if path.is_file() and "jiuwenswarm_knowledge_upload_" in str(path.parent):
-                shutil.rmtree(path.parent, ignore_errors=True)
-        except OSError:
-            pass
+        # 两种上传前缀的回收规则集中在 skills_multipart_http，见
+        # discard_knowledge_input_upload：Web 前端知识转技能复用 upload-temp
+        # 两步上传，文件并不总是落在 knowledge 前缀目录，需统一兜底。
+        from jiuwenswarm.server.runtime.skill.skills_multipart_http import (
+            discard_knowledge_input_upload,
+        )
+
+        discard_knowledge_input_upload(input_file)
 
     async def _run_skills_create_from_knowledge_silent(
         self,
