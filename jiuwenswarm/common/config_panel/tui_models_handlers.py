@@ -29,6 +29,7 @@ import asyncio
 import inspect
 import logging
 import os
+import stat
 import sys
 import time
 from typing import Any
@@ -207,6 +208,13 @@ def get_auto_harness_config() -> dict[str, Any]:
 def _save_auto_harness_config(config: dict[str, Any]) -> None:
     """Save auto-harness config.yaml."""
     _AUTO_HARNESS_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    # The file stores the plaintext GitCode access token: keep it owner-only like
+    # .env. touch creates a new file as 0600; for an existing file only strip the
+    # group/other bits so a deliberately read-only file stays read-only.
+    _AUTO_HARNESS_CONFIG_FILE.touch(mode=0o600, exist_ok=True)
+    _AUTO_HARNESS_CONFIG_FILE.chmod(
+        stat.S_IMODE(_AUTO_HARNESS_CONFIG_FILE.stat().st_mode) & 0o700
+    )
     _AUTO_HARNESS_CONFIG_FILE.write_text(
         yaml.dump(config, allow_unicode=True, sort_keys=False, default_flow_style=False),
         encoding="utf-8"
