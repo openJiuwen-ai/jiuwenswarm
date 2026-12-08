@@ -122,11 +122,11 @@ def _resolve_existing(path: Path) -> Path | None:
         return None
 
 
-def discard_skill_upload(path_value: str) -> bool:
-    """删除某次上传的专属目录（幂等）。
+def _discard_prefixed_upload_dir(path_value: str, prefix: str) -> bool:
+    """删除系统临时目录下 ``prefix*`` 上传专属目录（幂等）。
 
-    仅接受系统临时目录下 ``SKILL_UPLOAD_PREFIX*`` 目录内的文件；解析符号链接
-    后仍须满足该布局，其余路径一律拒绝，避免误删用户文件。
+    解析符号链接后要求父目录就是系统临时目录且目录名带 ``prefix``，
+    其余路径一律拒绝，避免误删用户文件。
     """
     text = str(path_value or "").strip()
     if not text:
@@ -138,10 +138,19 @@ def discard_skill_upload(path_value: str) -> bool:
     if resolved is None:
         return False
     upload_dir = resolved.parent
-    if upload_dir.parent != tmpdir or not upload_dir.name.startswith(SKILL_UPLOAD_PREFIX):
+    if upload_dir.parent != tmpdir or not upload_dir.name.startswith(prefix):
         return False
     shutil.rmtree(upload_dir, ignore_errors=True)
     return not upload_dir.exists()
+
+
+def discard_skill_upload(path_value: str) -> bool:
+    """删除某次上传的专属目录（幂等）。
+
+    仅接受系统临时目录下 ``SKILL_UPLOAD_PREFIX*`` 目录内的文件；解析符号链接
+    后仍须满足该布局，其余路径一律拒绝，避免误删用户文件。
+    """
+    return _discard_prefixed_upload_dir(path_value, SKILL_UPLOAD_PREFIX)
 
 
 def discard_knowledge_input_upload(path_value: str) -> bool:
@@ -149,20 +158,13 @@ def discard_knowledge_input_upload(path_value: str) -> bool:
 
     兼容两类落点：create-from-knowledge HTTP 直传创建的 knowledge 前缀目录
     （目录内仅本次上传的文档，直接整目录删除），以及 Web 前端复用 upload-temp
-    落在 skill 前缀目录的文档（交由 discard_skill_upload 的安全校验把关）。
-    两类前缀之外的路径一律拒绝，避免误删用户文件。
+    落在 skill 前缀目录的文档（交由 discard_skill_upload 兜底）。两类落点与
+    discard_skill_upload 共用同一套符号链接解析与临时目录归属校验，其余路径
+    一律拒绝，避免误删用户文件。
     """
-    text = str(path_value or "").strip()
-    if not text:
-        return False
-    try:
-        path = Path(text)
-        if path.is_file() and KNOWLEDGE_UPLOAD_PREFIX in str(path.parent):
-            shutil.rmtree(path.parent, ignore_errors=True)
-            return not path.parent.exists()
-    except (OSError, ValueError):
-        return False
-    return discard_skill_upload(text)
+    if _discard_prefixed_upload_dir(path_value, KNOWLEDGE_UPLOAD_PREFIX):
+        return True
+    return discard_skill_upload(path_value)
 
 
 def cleanup_stale_skill_uploads(
@@ -523,7 +525,13 @@ def _parse_knowledge_upload_fields(
         filename = str(file_field.get("filename") or "document.bin")
         safe_name = Path(filename).name or "document.bin"
         dest = upload_dir / safe_name
-        dest.write_bytes(bytes(file_field["content"]))
+        try:
+            dest.write_bytes(bytes(file_field["content"]))
+        except (OSError, ValueError, TypeError):
+            # 与 upload-temp 一致：mkdtemp 成功但写文件失败时立即回收空目录，
+            # 不留到 TTL；不回收会绕过 handler finally（此时 upload_dir 尚未返回）。
+            shutil.rmtree(upload_dir, ignore_errors=True)
+            raise
         params["file_path"] = str(dest)
     return params, upload_dir
 

@@ -472,8 +472,9 @@ def test_stale_knowledge_upload_dirs_are_cleaned(upload_server):
 
 
 def test_discard_knowledge_input_upload_covers_both_prefixes(upload_server, tmp_path):
-    """Agent 侧回收兼容两种上传前缀；前缀之外的路径一律拒绝."""
-    knowledge_dir = tmp_path / f"{KNOWLEDGE_UPLOAD_PREFIX}direct"
+    """Agent 侧回收兼容两种上传前缀；临时目录布局之外的路径一律拒绝."""
+    _, upload_root = upload_server
+    knowledge_dir = upload_root / f"{KNOWLEDGE_UPLOAD_PREFIX}direct"
     knowledge_dir.mkdir()
     doc = knowledge_dir / "doc.md"
     doc.write_bytes(b"doc")
@@ -482,7 +483,6 @@ def test_discard_knowledge_input_upload_covers_both_prefixes(upload_server, tmp_
     assert not knowledge_dir.exists()
 
     # Web 前端复用 upload-temp 的落点：skill 前缀目录走 discard 兜底
-    _, upload_root = upload_server
     skill_dir = upload_root / f"{SKILL_UPLOAD_PREFIX}ws"
     skill_dir.mkdir()
     skill_doc = skill_dir / "doc.md"
@@ -490,12 +490,21 @@ def test_discard_knowledge_input_upload_covers_both_prefixes(upload_server, tmp_
     assert discard_knowledge_input_upload(str(skill_doc)) is True
     assert not skill_dir.exists()
 
-    ordinary = tmp_path / "ordinary"
+    # 临时目录内无前缀目录拒绝
+    ordinary = upload_root / "ordinary"
     ordinary.mkdir()
     keep = ordinary / "keep.md"
     keep.write_bytes(b"keep")
     assert discard_knowledge_input_upload(str(keep)) is False
     assert keep.is_file()
+
+    # 路径中段含 knowledge 前缀子串但不在临时目录布局内的路径同样拒绝
+    outside = tmp_path / f"keep_{KNOWLEDGE_UPLOAD_PREFIX}notes"
+    outside.mkdir()
+    outside_doc = outside / "note.md"
+    outside_doc.write_bytes(b"note")
+    assert discard_knowledge_input_upload(str(outside_doc)) is False
+    assert outside_doc.is_file()
 
     assert discard_knowledge_input_upload("") is False
     assert discard_knowledge_input_upload("bad\x00path") is False
@@ -547,4 +556,23 @@ def test_http_create_from_knowledge_local_path_reclaims_upload_dir(
     )
     assert status == 400, payload
     assert payload["code"] == ERROR_SKILL_KNOWLEDGE_INPUT_CONFLICT
+    assert list(upload_root.iterdir()) == []
+
+
+def test_http_create_from_knowledge_write_failure_reclaims_upload_dir(upload_server):
+    """mkdtemp 成功但写文件失败时立即回收空目录，不滞留到 TTL."""
+    _, upload_root = upload_server
+    boundary = "----PackagedSkillUploadBoundary"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="bad\x00name.md"\r\n'
+        "Content-Type: text/markdown\r\n\r\n"
+    ).encode("utf-8") + b"# doc" + f"\r\n--{boundary}--\r\n".encode()
+    content_type = f'multipart/form-data; boundary="{boundary}"'
+
+    status, payload = handle_skills_create_from_knowledge_http(
+        content_type=content_type, body=body, use_local_manager=True,
+    )
+    assert status == 500, payload
+    assert payload["code"] == "SKILL_INVALID_PACKAGE"
     assert list(upload_root.iterdir()) == []
