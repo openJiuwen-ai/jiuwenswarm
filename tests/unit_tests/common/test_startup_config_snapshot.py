@@ -149,6 +149,13 @@ def test_snapshot_observes_exec_credential_completion(config_path, monkeypatch, 
         ["models", "*", "model_client_config", "api_key"],
     ])
     monkeypatch.setattr(resolver, "_RESOLVED_SECRETS", {})
+    # The background resolve queue is process-global and its worker thread
+    # outlives each parametrized instance: under xdist a task enqueued by one
+    # instance can be consumed while the next instance's monkeypatch is
+    # mid-teardown, running the real command (spawn FileNotFoundError) or
+    # killing the worker via the pytest.fail guard. Resolution is simulated
+    # here through _release_claim, so stub the enqueue out for determinism.
+    monkeypatch.setattr(resolver, "_enqueue_resolve", lambda *args, **kwargs: None)
 
     def unexpected_command(*_args, **_kwargs):
         pytest.fail("configuration reads must not execute credential commands")

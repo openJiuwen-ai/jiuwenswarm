@@ -6,13 +6,23 @@ from unittest.mock import mock_open
 
 import pytest
 
+import jiuwenswarm.common.paths as paths_module
 from jiuwenswarm.common import file_download_token
 
 
 @pytest.fixture
 def secret_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("JIUWENSWARM_FILE_DOWNLOAD_SECRET", raising=False)
-    monkeypatch.setenv("JIUWENSWARM_WORKSPACE", str(tmp_path))
+    # The secret file is pinned to the data-root config dir; point the data
+    # root at tmp_path (resetting path caches) instead of the deprecated
+    # JIUWENSWARM_WORKSPACE env var, which path resolution no longer honours.
+    monkeypatch.setattr(paths_module, "_user_home", None)
+    monkeypatch.setattr(paths_module, "_workspace_base_dir", None)
+    monkeypatch.setattr(paths_module, "_initialized", False)
+    monkeypatch.setattr(paths_module, "_config_dir", None)
+    monkeypatch.setattr(paths_module, "_workspace_dir", None)
+    monkeypatch.setattr(paths_module, "_root_dir", None)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(tmp_path / "data"))
     path = file_download_token._get_secret_file_path()
     path.parent.mkdir(parents=True)
     return path

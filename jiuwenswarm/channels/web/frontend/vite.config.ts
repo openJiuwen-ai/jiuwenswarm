@@ -333,14 +333,30 @@ function resolveFileDownloadSecret(): string | null {
   const envSecret = process.env.JIUWENSWARM_FILE_DOWNLOAD_SECRET
   if (envSecret && envSecret.length >= 32) return envSecret
 
-  const workspace = process.env.JIUWENSWARM_WORKSPACE || path.join(process.env.HOME || process.env.USERPROFILE || '', '.jiuwenswarm')
-  const secretPath = path.join(workspace, 'config', '.file_download_secret')
-  try {
-    const secret = fs.readFileSync(secretPath, 'utf8').trim()
-    return secret.length >= 32 ? secret : null
-  } catch {
-    return null
+  // Mirrors the Python-side resolution in
+  // jiuwenswarm/common/file_download_token.py: the shared secret lives in the
+  // resolved config dir, which honors JIUWENSWARM_DATA_DIR (multi-instance /
+  // enterprise tenant isolation). The Python side never reads the deprecated
+  // JIUWENSWARM_WORKSPACE variable, so keep that legacy lookup strictly last:
+  // putting it earlier would shadow the standard path for deployments whose
+  // old workspace still holds a stale secret (Python would sign with the
+  // standard-path key while the proxy verifies with the legacy one -> 403s).
+  const home = process.env.HOME || process.env.USERPROFILE || ''
+  const candidates: string[] = []
+  const dataDir = process.env.JIUWENSWARM_DATA_DIR
+  if (dataDir) candidates.push(path.join(dataDir, 'config', '.file_download_secret'))
+  candidates.push(path.join(home, '.jiuwenswarm', 'config', '.file_download_secret'))
+  const legacyWorkspace = process.env.JIUWENSWARM_WORKSPACE
+  if (legacyWorkspace) candidates.push(path.join(legacyWorkspace, 'config', '.file_download_secret'))
+  for (const secretPath of candidates) {
+    try {
+      const secret = fs.readFileSync(secretPath, 'utf8').trim()
+      if (secret.length >= 32) return secret
+    } catch {
+      // try the next candidate
+    }
   }
+  return null
 }
 
 function validateFileDownloadToken(token: string): { path: string } | null {
