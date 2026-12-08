@@ -5886,10 +5886,13 @@ async def _process_team_message_stream(
                         except asyncio.QueueEmpty:
                             break
                         drained += 1
+                        agent_ref, metadata = _build_team_event_chunk_meta(event)
                         yield AgentResponseChunk(
                             request_id=rid,
                             channel_id=channel_id,
                             payload=event,
+                            agent_ref=agent_ref,
+                            metadata=metadata,
                             is_complete=False,
                         )
                         if isinstance(event, dict):
