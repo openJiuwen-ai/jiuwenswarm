@@ -149,10 +149,10 @@ def collect_archive_files(
     目录/敏感文件/.env 的条目记入 excluded 供调用方展示；超出文件数/
     单文件/总量/深度上限抛 ``LIMIT_EXCEEDED``。
 
-    ``app_payload=True``（app 发布载荷）追加语义：文件与目录名大小写
-    折叠比较、剔除 app 私有根（data/.git/.jiuwenswarm/.ssh/
-    .workswarm-app-release）与生成的启动脚本、``out`` 目录保留
-    （app 构建产物目录）。
+    ``app_payload=True``（app 发布载荷）追加语义：剔除 app 私有根
+    （data/.git/.jiuwenswarm/.ssh/.workswarm-app-release）与生成的启动脚本、
+    ``out`` 目录保留（app 构建产物目录）。文件与目录名始终大小写折叠比较
+    （导出目标可能是大小写不敏感文件系统）。
     """
     root = Path(root)
     if not root.is_dir() or _is_link(root):
@@ -166,7 +166,7 @@ def collect_archive_files(
         for name in dirs[:]:
             path = Path(directory) / name
             rel = path.relative_to(root)
-            dirname = name.casefold() if app_payload else name
+            dirname = name.casefold()
             builtin_excluded = dirname in EXCLUDED_DIRS and not (
                 app_payload and dirname == "out"
             )
@@ -607,7 +607,7 @@ def pack_directory_single_root(
         source, limits=limits, exclude_paths=exclude_paths
     )
     for path in files:
-        if path.name in ALLOWED_ENV_TEMPLATES:
+        if path.name.casefold() in ALLOWED_ENV_TEMPLATES:
             validate_environment_template(path)
     entries = {
         f"{root_name}/{path.relative_to(source).as_posix()}": path for path in files

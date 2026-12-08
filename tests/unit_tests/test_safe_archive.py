@@ -267,6 +267,20 @@ def test_pack_filters_sensitive_names_case_insensitively(source, tmp_path):
     assert packed.excluded == (".ENV", "ID_ECDSA", "ID_RSA", "server.KEY")
 
 
+def test_pack_excludes_uppercase_excluded_dirs(source, tmp_path):
+    for name in (".GIT", "NODE_MODULES"):
+        (source / name).mkdir()
+        (source / name / "payload.bin").write_bytes(b"x")
+    (source / ".GIT" / "config").write_text(
+        "[remote]\n\turl = https://user:synthetic@example.com/repo.git\n"
+    )
+
+    packed = pack_directory_single_root(source, tmp_path / "a.zip")
+
+    assert packed.files == ("source/SKILL.md",)
+    assert packed.excluded == (".GIT/", "NODE_MODULES/")
+
+
 def test_pack_rejects_empty_source(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -334,6 +348,18 @@ def test_pack_rejects_non_utf8_env_template(source, tmp_path):
     (source / ".env.example").write_bytes(b"API_TOKEN=\xff\xfe\x00binary\n")
     with pytest.raises(SafeArchiveError, match="INVALID_PACKAGE"):
         pack_directory_single_root(source, tmp_path / "a.zip")
+
+
+def test_pack_rejects_credential_in_uppercase_env_template(source, tmp_path):
+    (source / ".ENV.EXAMPLE").write_text("API_TOKEN=synthetic-private-value\n")
+    with pytest.raises(SafeArchiveError, match="CREDENTIAL_VALUE"):
+        pack_directory_single_root(source, tmp_path / "a.zip")
+
+
+def test_pack_allows_placeholder_in_uppercase_env_template(source, tmp_path):
+    (source / ".ENV.EXAMPLE").write_text("API_TOKEN=${API_TOKEN}\n")
+    packed = pack_directory_single_root(source, tmp_path / "a.zip")
+    assert "source/.ENV.EXAMPLE" in packed.files
 
 
 def test_write_zip_entries_mixed_files_and_bytes(source, tmp_path):
