@@ -308,7 +308,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(_CLUSTER_COOKIE, httponly=True, samesite="lax")
         return {"code": 200, "message": "success", "data": {"cleared": True}}
 
-    async def proxy(request: Request, origin: str, path: str, *, surface=False):
+    async def proxy(request: Request, origin: str, path: str, *, surface=False, to_gateway=False):
         """Forward one HTTP request to ``origin`` with its headers and body as sent."""
         headers = _headers(request.headers, {"host", "x-jiuwen-web-surface"})
         if surface:
@@ -319,7 +319,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             content = request.stream()
         client = app.state.upstream
-        if user is not None and gateway_link is not None:
+        if to_gateway and gateway_link is not None:
             from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
 
             try:
@@ -386,7 +386,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # request reaches the Gateway too, which reconciles it with the session.
         target = await instance(request)
         return await proxy(
-            request, _gateway_origin(target.gateway_http or cfg.default_http), path,
+            request, _gateway_origin(target.gateway_http or cfg.default_http), path, to_gateway=True,
         )
 
     @app.websocket("/ws")
