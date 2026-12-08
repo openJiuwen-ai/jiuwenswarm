@@ -3728,15 +3728,15 @@
     "template": {
       "trend": {
         "title": "Daily industry news",
-        "description": "Every day at 8am, send me the latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
+        "description": "Send me today's latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
       },
       "newspaper": {
         "title": "Market sentiment tracking",
-        "description": "Every day at noon, search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
+        "description": "Search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
       },
       "briefcase": {
         "title": "Weekly work report",
-        "description": "Every Friday at 6pm, generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
+        "description": "Generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
       }
     },
     "status": {
