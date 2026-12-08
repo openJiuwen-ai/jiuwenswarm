@@ -3937,9 +3937,10 @@ async def process_team_message_stream(
 
     params = getattr(request, "params", None) or {}
     session_id = getattr(request, "session_id", None) or "default"
-    manager = get_existing_team_manager()
+    attach_only = params.get(TEAM_ATTACH_ONLY_PARAM) is True
+    manager = None if attach_only else get_existing_team_manager()
     state = manager.get_smart_permission_session(session_id) if manager is not None else None
-    query = inputs.get("query")
+    query = None if attach_only else inputs.get("query")
     permission_reply = isinstance(query, InteractiveInput) and params.get("source") == "permission_interrupt"
     permissions = swarm_config.get_config().get("permissions", {})
     original_user_turn = inputs.get(TEAM_USER_TURN_KEY)
@@ -3948,7 +3949,7 @@ async def process_team_message_stream(
     eligible = (
         not is_enterprise() and fresh
         and isinstance(original_user_turn.text, str) and original_user_turn.text.strip()
-        and not isinstance(query, InteractiveInput) and params.get(TEAM_ATTACH_ONLY_PARAM) is not True
+        and not isinstance(query, InteractiveInput) and not attach_only
         and request.channel_id == "web"
         and params.get("mode") in {"team.work.normal", "team.code.normal", "team", "code.team"}
         and params.get("team_dispatch_mode", "autonomous") == "autonomous"
