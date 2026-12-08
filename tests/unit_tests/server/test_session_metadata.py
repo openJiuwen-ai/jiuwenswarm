@@ -37,6 +37,21 @@ def sessions_dir(tmp_path, monkeypatch):
 
 
 
+def test_session_lists_skip_prewarm_marker_directory(sessions_dir: Path) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        collect_all_sessions_metadata,
+        get_all_sessions_metadata,
+    )
+
+    (sessions_dir / ".prewarm").mkdir()
+    (sessions_dir / "legacy.session").mkdir()
+
+    sessions, total = get_all_sessions_metadata(limit=1)
+    assert total == 1
+    assert [session["session_id"] for session in sessions] == ["legacy.session"]
+    assert [session["session_id"] for session in collect_all_sessions_metadata()] == ["legacy.session"]
+
+
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -2525,13 +2540,15 @@ class TestLazyMigrationOnRead:
         # 准备 project_store: 创建一个有路径的项目
         root = tmp_path / "agent"
         root.mkdir()
+        project_dir = tmp_path / "legacy_app"
+        project_dir.mkdir()
         monkeypatch.setattr(
             "jiuwenswarm.server.runtime.session.project_store.get_agent_root_dir",
             lambda: root,
         )
         from jiuwenswarm.server.runtime.session import project_store
         project_store.invalidate_cache()
-        proj = project_store.create_project("P", "E:\\legacy_app")
+        proj = project_store.create_project("P", str(project_dir))
 
         from jiuwenswarm.server.runtime.session.session_metadata import (
             get_session_metadata,
@@ -2542,7 +2559,7 @@ class TestLazyMigrationOnRead:
         sdir = sessions_dir / "s_legacy"
         sdir.mkdir()
         (sdir / "metadata.json").write_text(
-            json.dumps({"session_id": "s_legacy", "project_dir": "E:\\legacy_app"}),
+            json.dumps({"session_id": "s_legacy", "project_dir": str(project_dir)}),
             encoding="utf-8",
         )
         _METADATA_CACHE.pop("s_legacy", None)
@@ -2551,7 +2568,7 @@ class TestLazyMigrationOnRead:
         _drain_queue()
         assert data["project_id"] == proj.project_id
         # project_dir 保留不变
-        assert data["project_dir"] == "E:\\legacy_app"
+        assert data["project_dir"] == str(project_dir)
         # 写盘后磁盘也有 project_id
         assert _read_json(sdir / "metadata.json")["project_id"] == proj.project_id
 

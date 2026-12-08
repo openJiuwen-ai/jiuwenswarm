@@ -5321,13 +5321,13 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                           </div>
                         )}
                         <LeaderHarnessOption
-                          visible={isTeamMode}
+                          visible={isTeamMode && !enterprise}
                           value={teamLeaderHarness}
                           config={teamLeaderHarnessConfig}
                           disabled={teamDispatchToggleDisabled}
                           onChange={setTeamLeaderHarness}
                         />
-                        {isTeamMode && (
+                        {isTeamMode && !enterprise && (
                           <div
                             className={cx(
                               'chat-mode-select__option',
@@ -5666,9 +5666,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     {teamQuotaHint}
                   </span>
                 ) : null}
-                {!enterprise && !isTeamMode && (
+                {!enterprise && (
+                  !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                ) && (
                   <PermissionSelector
                     mode={mode}
+                    teamSmartSupported={isTeamMode && !teamEnableHitt}
+                    unsupportedReason={
+                      isTeamMode && teamEnableHitt && permissionProfile === 'automatic'
+                        ? t('chat.config.permission.teamHittFallback')
+                        : undefined
+                    }
                     permissionProfile={permissionProfile}
                     onSavePermission={onSavePermission}
                   />
@@ -6793,12 +6801,14 @@ function ComposerSuggestionMenu({
 }
 
 function PermissionSelector({
-  disabled = false,
+  teamSmartSupported = false,
+  unsupportedReason,
   mode,
   permissionProfile,
   onSavePermission,
 }: {
-  disabled?: boolean;
+  teamSmartSupported?: boolean;
+  unsupportedReason?: string;
   mode: AgentMode;
   permissionProfile: Permission;
   onSavePermission: (updates: Record<string, string>) => Promise<void>;
@@ -6806,8 +6816,8 @@ function PermissionSelector({
   ptcRequiresFullAccess?: boolean;
 }) {
   const { t } = useTranslation();
-  const permission = effectivePermissionProfile(permissionProfile, mode);
-  const permissionOptions = permissionOptionsForMode(mode);
+  const permission = effectivePermissionProfile(permissionProfile, mode, teamSmartSupported);
+  const permissionOptions = permissionOptionsForMode(mode, teamSmartSupported);
 
   const [isOpen, setIsOpen] = useState(false);
   const [menuDirection, setMenuDirection] = useState<'up' | 'down'>('up');
@@ -6859,14 +6869,12 @@ function PermissionSelector({
           type="button"
           className={clsx(
             'chat-mode-select__trigger',
-            permission === 'full_access' && !disabled && 'chat-mode-select__trigger--danger',
+            permission === 'full_access' && 'chat-mode-select__trigger--danger',
           )}
-          disabled={disabled}
           data-testid="chat-panel-permission-selector-trigger"
+          title={unsupportedReason}
           data-variant={permission}
-          title={disabled ? t('chat.configLockedHistory') : undefined}
           onClick={() => {
-            if (disabled) return;
             if (!isOpen && menuRef.current) {
               const rect = menuRef.current.getBoundingClientRect();
               setMenuDirection(resolveMenuDirection(rect.bottom, 358));

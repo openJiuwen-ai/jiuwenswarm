@@ -3626,9 +3626,26 @@ async def test_enterprise_followup_submits_without_taking_the_session_waiter(mon
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("first_outcome", ["success", "error", "cancel"])
+@pytest.mark.parametrize("first_outcome", ["success", "error", "cancel", "before_publication", "after_publication"])
 async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, first_outcome):
+    from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+        HOST_USER_ORIGIN_EXTERNAL,
+    )
     from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+    from jiuwenswarm.server.runtime.agent_adapter.user_turn import (
+        TEAM_USER_TURN_KEY,
+        UserTurn,
+    )
+
+    mixed = first_outcome in {"before_publication", "after_publication"}
+    first_succeeds = first_outcome not in {"error", "cancel"}
+    published = asyncio.Event()
+    second_at_lock = asyncio.Event()
+    admitted, notices, specs = [], [], []
+    tasks = []
+
+    def mixed_capabilities():
+        return {"enable_hitt": True, "enable_bridge": True, "external_cli_agents": ["codex"]}
 
     preparing = asyncio.Event()
     allow_prepare = asyncio.Event()
@@ -3641,12 +3658,45 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
     spec_calls = []
 
     class _FakeManager(TeamManager):
+        def get_startup_lock(self, session_id):
+            if mixed and len(tasks) == 2 and asyncio.current_task() is tasks[1]:
+                second_at_lock.set()
+            return super().get_startup_lock(session_id)
+
+        def accept_smart_permission_turn(self, *args, **kwargs):
+            state = super().accept_smart_permission_turn(*args, **kwargs)
+            if mixed and not any(state is item for item in admitted):
+                admitted.append(state)
+            return state
+
         async def get_swarm_enriched_team_spec(self, **kwargs):
             spec_calls.append(kwargs["request_id"])
-            if len(spec_calls) == 1:
+            spec = SimpleNamespace(team_name="unit-team", enable_swarmflow=False, agents={})
+            if mixed:
+                state = self.get_smart_permission_session(session_id)
+                first = kwargs["request_id"] == "req-weather"
+                if first:
+                    assert state is not None
+                    state.close()
+                else:
+                    assert state is None
+                vars(spec).update(mixed_capabilities(), metadata={"team_smart_permission_fallback": first,
+                                                                  "capability_settings": mixed_capabilities()})
+                specs.append(spec)
+            elif len(spec_calls) == 1:
                 preparing.set()
                 await allow_prepare.wait()
-            return SimpleNamespace(team_name="unit-team", enable_swarmflow=False, agents={})
+            return spec
+
+        async def prepare_runtime_activation(self, session_id, team_name):
+            if mixed:
+                preparing.set()
+                await allow_prepare.wait()
+            await super().prepare_runtime_activation(session_id, team_name)
+
+        def register_stream_task(self, session_id, task, *, generation=None):
+            super().register_stream_task(session_id, task, generation=generation)
+            published.set()
 
         async def interact(self, session_id, query, *, run_context=None):
             interactions.append(_delivered_content(query))
@@ -3684,6 +3734,21 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
     monkeypatch.setattr(team_helpers, "increment_session_round_count", _increment_round)
     monkeypatch.setattr(team_helpers, "_handle_team_slash_command", AsyncMock(return_value=None))
 
+    if mixed:
+        config = {**team_helpers.get_config(), "permissions": {"enabled": True, "mode": "auto"}}
+        monkeypatch.setattr("jiuwenswarm.common.config.get_config", lambda: config)
+        monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+        monkeypatch.setattr("jiuwenswarm.common.team_runtime_registry.get_existing_team_manager", lambda: manager)
+        monkeypatch.setattr(team_helpers, "get_session_metadata", lambda *_a, **_kw: {})
+        monkeypatch.setattr(team_helpers, "update_session_metadata", Mock())
+        monkeypatch.setattr(team_helpers, "append_history_record", Mock())
+
+        def persist_notice(*_args, event, **_kwargs):
+            assert published.is_set() and manager.has_stream_task(session_id)
+            notices.append(event)
+
+        monkeypatch.setattr(team_helpers, "_persist_team_notice", persist_notice)
+
     async def _submit(request_id, query):
         request = AgentRequest(
             session_id=session_id, request_id=request_id, channel_id="web",
@@ -3691,24 +3756,40 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
         )
         if request_id == "req-gold":
             second_entered.set()
-        return [
-            chunk async for chunk in team_helpers.process_team_message_stream(
-                request, {"query": query}, object(),
-            )
-        ]
+        inputs = {"query": query}
+        if mixed:
+            inputs[TEAM_USER_TURN_KEY] = UserTurn(query, "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+        chunks = []
+        async for chunk in team_helpers.process_team_message_stream(request, inputs, object()):
+            if mixed and (chunk.payload or {}).get("notice_type") == "team_smart_permission_fallback":
+                assert published.is_set()
+            chunks.append(chunk)
+        return chunks
 
-    tasks = [asyncio.create_task(_submit("req-weather", "查询杭州天气"))]
+    tasks.append(asyncio.create_task(_submit("req-weather", "查询杭州天气")))
     try:
         await asyncio.wait_for(preparing.wait(), timeout=1)
-        tasks.append(asyncio.create_task(_submit("req-gold", "查询今日金价")))
-        await asyncio.wait_for(second_entered.wait(), timeout=1)
-        assert spec_calls == ["req-weather"]
+        if mixed:
+            assert manager.get_startup_lock(session_id).locked() and not published.is_set()
+            assert not notices and len(admitted) == 1 and not admitted[0].active
+        if first_outcome != "after_publication":
+            tasks.append(asyncio.create_task(_submit("req-gold", "查询今日金价")))
+            await asyncio.wait_for(second_entered.wait(), timeout=1)
+            assert spec_calls == ["req-weather"]
+            if mixed:
+                await asyncio.wait_for(second_at_lock.wait(), timeout=1)
+                assert not tasks[1].done() and not published.is_set()
         if first_outcome == "cancel":
             tasks[0].cancel()
         else:
             allow_prepare.set()
+        if mixed:
+            await asyncio.wait_for(published.wait(), timeout=2)
+            assert manager.has_stream_task(session_id) and not manager.is_session_initialized(session_id)
+            if first_outcome == "after_publication":
+                tasks.append(asyncio.create_task(_submit("req-gold", "查询今日金价")))
         await asyncio.wait_for(runner_started.wait(), timeout=2)
-        if first_outcome == "success":
+        if first_succeeds:
             await asyncio.wait_for(interacted.wait(), timeout=1)
             assert starts == ["查询杭州天气"]
             assert interactions == ["查询今日金价"]
@@ -3717,12 +3798,23 @@ async def test_concurrent_team_cold_start_delivers_output_once(monkeypatch, firs
             assert starts == ["查询今日金价"]
             assert interactions == []
             expected_waiter = "req-gold"
+        if mixed:
+            assert manager.get_smart_permission_session(session_id) is None
+            assert len(admitted) == 1 and not admitted[0].active
+            assert config["permissions"] == {"enabled": True, "mode": "auto"}
+            capabilities = mixed_capabilities()
+            for spec in specs:
+                assert spec.metadata["capability_settings"] == capabilities
+                assert all(getattr(spec, name) == value for name, value in capabilities.items())
         assert [rid for rid, _ in manager.get_waiters(session_id)] == [expected_waiter]
         emit_output.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
         assert isinstance(results[1], list)
-        if first_outcome == "success":
+        if first_succeeds:
             assert isinstance(results[0], list)
+            if mixed:
+                assert [notice["notice_type"] for notice in notices] == ["team_smart_permission_fallback"]
+                assert all(chunks[-1].is_complete for chunks in results)
         elif first_outcome == "error":
             assert isinstance(results[0], RuntimeError)
             assert str(results[0]) == "startup failed"

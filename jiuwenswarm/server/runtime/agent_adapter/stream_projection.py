@@ -235,46 +235,45 @@ class StreamResponsePipeline:
                         continue
                     yield chunk
         finally:
+            unfinished_a2ui_tasks = [
+                task
+                for task in self.projector.team_a2ui_tasks.values()
+                if not task.done()
+            ]
+            for task in unfinished_a2ui_tasks:
+                task.cancel()
             try:
-                await self.history_committer.persist_team_member_pending()
-                # proactive 请求：流结束时把缓存的话术轮 final 补落（带 source/rec_id）。
-                # 流里的非空 final 都被延迟到此刻按序落盘，只有最后一个非工具轮 final
-                # （=推荐话术）带 proactive 标记，其余（工具轮总结/延续轮）为普通气泡。
-                if (
-                    self.is_proactive_request
-                    and self.proactive_pending_final is not None
-                ):
-                    await self._persist_proactive_final_record(
-                        content=str(self.proactive_pending_final["content"]),
-                        payload=self.proactive_pending_final["payload"],
-                        marked=True,
-                    )
-                # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
-                # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
-                # 消失，和实时看到的不是一回事。非 Goal 流不进这里。
-                if self.history_committer.saw_goal_stream_output:
-                    await self.history_committer.persist_pending_final_text()
-                else:
-                    # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
-                    # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
-                    # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
-                    # 不该当 chat.final 写进历史。
-                    await self.history_committer.persist_pending_reasoning()
+                # Close the request's adapter stream and detach its Team waiter
+                # before awaiting history writes that can stall after disconnect.
+                await self.driver.close()
             finally:
-                # The adapter producer owns RuntimeOutputStream.  Cancelling and
-                # awaiting it releases the runtime output lease and aborts the
-                # in-flight round when the outer WebSocket consumer disappears.
-                unfinished_a2ui_tasks = [
-                    task
-                    for task in self.projector.team_a2ui_tasks.values()
-                    if not task.done()
-                ]
-                for task in unfinished_a2ui_tasks:
-                    task.cancel()
-                if unfinished_a2ui_tasks:
-                    await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
                 try:
-                    await self.driver.close()
+                    if unfinished_a2ui_tasks:
+                        await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
+                    await self.history_committer.persist_team_member_pending()
+                    # proactive 请求：流结束时把缓存的话术轮 final 补落（带 source/rec_id）。
+                    # 流里的非空 final 都被延迟到此刻按序落盘，只有最后一个非工具轮 final
+                    # （=推荐话术）带 proactive 标记，其余（工具轮总结/延续轮）为普通气泡。
+                    if (
+                        self.is_proactive_request
+                        and self.proactive_pending_final is not None
+                    ):
+                        await self._persist_proactive_final_record(
+                            content=str(self.proactive_pending_final["content"]),
+                            payload=self.proactive_pending_final["payload"],
+                            marked=True,
+                        )
+                    # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
+                    # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
+                    # 消失，和实时看到的不是一回事。非 Goal 流不进这里。
+                    if self.history_committer.saw_goal_stream_output:
+                        await self.history_committer.persist_pending_final_text()
+                    else:
+                        # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
+                        # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
+                        # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
+                        # 不该当 chat.final 写进历史。
+                        await self.history_committer.persist_pending_reasoning()
                 finally:
                     # Once the producer has stopped, nothing more is accepted.
                     await self._persist_undelivered_inputs()

@@ -1295,8 +1295,44 @@ for (const mode of ['agent', 'auto_harness']) {
   });
 }
 
-test('team hides the permission selector without overwriting the persisted profile', async () => {
-  await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId }) => {
+for (const workMode of ['work', 'code']) {
+  test(`new autonomous ${workMode} Team offers all three profiles`, async () => {
+    await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+        useSessionStore.getState().setTeamEnableHitt(sessionId, false);
+      });
+      await render();
+      const trigger = byId('chat-panel-permission-selector-trigger');
+      assert.equal(trigger.dataset.variant, 'automatic');
+      assert.equal(trigger.disabled, false);
+      await click(trigger);
+      const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.deepEqual(options.map((option) => option.dataset.variant), ['default', 'automatic', 'full_access']);
+      assert.deepEqual(saved, []);
+    });
+  });
+  test(`historical autonomous ${workMode} Team hides the global profile`, async () => {
+    await mount({ mode: 'team' }, async ({ saved, sessionId, props, render }) => {
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      for (const profile of ['default', 'automatic', 'full_access']) {
+        props.permissionProfile = profile;
+        await render();
+        assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+      }
+      assert.deepEqual(saved, []);
+    });
+  });
+}
+
+test('scheduled team hides the permission selector without overwriting the persisted profile', async () => {
+  await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId, render }) => {
+    await act(async () => useSessionStore.getState().setTeamDispatchMode(sessionId, 'scheduled'));
+    await render();
     assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
     await act(async () => useSessionStore.getState().setMode(sessionId, 'agent'));
     assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
@@ -2160,4 +2196,26 @@ test('enterprise default_enabled mirrors the welcome toggle on (untouched)', asy
   const off = useSessionStore.getState().ensureRuntime('new');
   assert.equal(off.enableSwarmflow, false);
   useSessionStore.getState().setSwarmflowGate(null);
+});
+
+test('HITT retains ordinary approval and the global automatic preference until explicitly disabled', async () => {
+  await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+    await act(async () => {
+      useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      useSessionStore.getState().setTeamEnableHitt(sessionId, true);
+    });
+    await render();
+    const trigger = byId('chat-panel-permission-selector-trigger');
+    assert.equal(trigger.dataset.variant, 'default');
+    assert.equal(trigger.title, i18n.t('chat.config.permission.teamHittFallback'));
+    await click(trigger);
+    assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-option"][data-variant="automatic"]'), null);
+    await click(byId('chat-panel-permission-selector-option', 'default'));
+    assert.deepEqual(saved, []);
+    assert.equal(useSessionStore.getState().runtimes[sessionId].teamEnableHitt, true);
+    await act(async () => useSessionStore.getState().setTeamEnableHitt(sessionId, false));
+    await render();
+    assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
+    assert.deepEqual(saved, []);
+  });
 });

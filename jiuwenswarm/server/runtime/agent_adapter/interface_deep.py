@@ -3417,16 +3417,27 @@ class JiuWenSwarmDeepAdapter:
             )
         keep_memory_binding = False
         if isinstance(selected_plugins, list) and MEMORY_PLUGIN_ID in selected_plugins:
-            from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+            from jiuwenswarm.server.runtime.managed_memory_http import bundled_memory_available
 
-            memory_running = managed_memory_http.status()["running"]
+            try:
+                config = self._config_base_cache or get_config()
+                memory_available = bundled_memory_available(config)
+            except ValueError as exc:
+                return self._equipment_error_response(request, str(exc))
             if non_fresh_turn:
                 keep_memory_binding = MEMORY_PLUGIN_ID in mounted_plugins
                 if not keep_memory_binding:
                     params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-            elif not memory_running:
+            elif not memory_available:
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    bundled_memory_unavailable_reason,
+                )
+
                 params["plugin_names"] = [name for name in selected_plugins if name != MEMORY_PLUGIN_ID]
-                logger.warning("Agent Memory HTTP is unavailable; continuing the turn without memory")
+                logger.warning(
+                    "Agent Memory is unavailable (%s); continuing the turn without memory",
+                    bundled_memory_unavailable_reason(config),
+                )
 
         # Rule3: can only load package at fresh turn(no peer in-flight turn / goal attached).
         # The current chat.send may already be reserved as busy for permission reload;
@@ -6392,6 +6403,9 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
+        # 非企业请求不会进入下面的分支，但失败分流要读这个变量，
+        # 因此必须在分支外先置空，避免 UnboundLocalError。
+        enterprise_names: set[str] | None = None
         if execution_request is not None and resolve_config_source() == ConfigSource.ENTERPRISE:
             enterprise_names = await child.load_enterprise_mcp_names(execution_request)
             exec_params = (
@@ -6430,6 +6444,7 @@ class JiuWenSwarmDeepAdapter:
         )
         changed = False
         failed_names: set[str] = set()
+        skipped_names: set[str] = set()
         # Add: in needed but not yet self-loaded.
         for name in needed_set - selected:
             try:
@@ -6437,6 +6452,19 @@ class JiuWenSwarmDeepAdapter:
                 selected.add(name)
                 changed = True
             except Exception as exc:  # noqa: BLE001
+                if (
+                    enterprise_names is not None
+                    and name in enterprise_names
+                    and get_mcp_server_config(name) is None
+                ):
+                    # 企业模板 MCP 不可达：跳过该工具，保留健康工具继续回答。
+                    # 本地同名条目优先——上一条件不成立时仍按原规则抛错。
+                    skipped_names.add(name)
+                    logger.warning(
+                        "Enterprise MCP '%s' unavailable; skipping for this turn: %s",
+                        name, mask_sensitive(str(exc) or repr(exc)),
+                    )
+                    continue
                 failed_names.add(name)
                 logger.warning(
                     "[JiuWenSwarmDeepAdapter] reconcile add '%s' failed: %s",
@@ -6475,13 +6503,19 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] refresh_skill_rails after "
                     "reconcile failed: %s", exc,
                 )
-        if failed_names:
+        if failed_names or skipped_names:
             # A construction-time MCP hint may put unavailable bundled Skills in
             # the immutable appendix. Keep the live-session freeze, but do not
             # persist that optimistic snapshot after a transient registration
             # failure. A restored profile remains the authoritative state.
             child.discard_transient_skill_retrieval_session_profile()
+        if failed_names:
             raise RuntimeError("Requested MCP capability unavailable: " + ", ".join(sorted(failed_names)))
+        if skipped_names:
+            logger.warning(
+                "Enterprise MCP unavailable; continuing chat session_id=%s request_id=%s mcp_names=%s",
+                session_id, getattr(execution_request, "request_id", None), sorted(skipped_names),
+            )
 
     def _start_mcp_prewarm(self) -> None:
         """后台预热 connected MCP 的进程级连接缓存（仅 web root adapter）。
@@ -19523,6 +19557,7 @@ class JiuWenSwarmDeepAdapter:
                 await self._handle_memory_rail_by_config(mode)
 
             from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                TEAM_PREPARED_TURN_KEY,
                 bind_team_heartbeat_service,
                 process_team_message_stream,
                 reset_team_heartbeat_service,
@@ -19579,7 +19614,7 @@ class JiuWenSwarmDeepAdapter:
                 language=self._resolve_runtime_language(),
             )
             if rewrite_turn_text:
-                inputs[TEAM_USER_TURN_KEY] = team_turn.with_text(inputs["query"])
+                inputs[TEAM_PREPARED_TURN_KEY] = team_turn.with_text(inputs["query"])
                 inputs["query"] = rendered_query
             if image_tool_fallback_notice is not None:
                 yield AgentResponseChunk(

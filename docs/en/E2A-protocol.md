@@ -490,6 +490,10 @@ as cancellation rather than being classified as a `chat.error`.
 
 ---
 
+### Team pause rejected by the round check
+
+When the active Team round is outside the pause snapshot, AgentServer returns `e2a.error` with `status` set to `failed`. The `body.details` field retains the `chat.interrupt_result` fields, including `outcome: round_fence_refused`, `success: false`, and `work_stopped: false`. Runtime and Gateway keep the existing output streams open.
+
 ## 13. Security notes
 
 - Prefer `credential_ref` / `api_key_ref` and ticket exchange at the Gateway; do not log full `bearer_token`.

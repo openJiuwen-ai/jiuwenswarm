@@ -13,6 +13,7 @@ from jiuwenswarm.extensions.app_market.app_market.storage import MarketStorage
 from jiuwenswarm.server.runtime.marketplace.asset_publish_api import (
     AssetPublishAPI,
     PublishAPIError,
+    resolve_local_asset,
 )
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import PublishResult
 from jiuwenswarm.server.runtime.marketplace.hub_publish_client import HubPublishClient
@@ -464,9 +465,6 @@ def test_real_equipment_resolver_accepts_installed_package(
     tmp_path, monkeypatch, kind, directory
 ):
     from jiuwenswarm.server.runtime import extension_package_manager as packages
-    from jiuwenswarm.server.runtime.marketplace.asset_publish_api import (
-        resolve_local_asset,
-    )
 
     monkeypatch.setattr(packages, "get_agent_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(packages, "get_workspace_root_dir", lambda: tmp_path)
@@ -487,12 +485,11 @@ def test_real_equipment_resolver_accepts_installed_package(
             }
         )
     )
-    assert resolve_local_asset(kind, "demo") == root
+    assert resolve_local_asset(kind, "demo").samefile(root)
 
 
 def test_agent_group_publish_resolves_installed_hub_asset_id(tmp_path, monkeypatch):
     from jiuwenswarm.server.runtime import extension_package_manager as packages
-    from jiuwenswarm.server.runtime.marketplace.asset_publish_api import resolve_local_asset
     from jiuwenswarm.server.runtime.marketplace.hub_install_state import (
         HubInstallRecord,
         HubInstallStateStore,
@@ -515,7 +512,30 @@ def test_agent_group_publish_resolves_installed_hub_asset_id(tmp_path, monkeypat
         )
     )
 
-    assert resolve_local_asset("agent_group", "b80afb7afff147bd801ed5f788fa767c") == root
+    assert resolve_local_asset("agent_group", "b80afb7afff147bd801ed5f788fa767c").samefile(root)
+
+
+def test_real_equipment_resolver_rejects_invalid_local_id():
+    with pytest.raises(PublishAPIError, match="RESOURCE_NOT_FOUND"):
+        resolve_local_asset("agent_group", "../agent-group")
+
+
+def test_skill_resolver_rejects_symlink(tmp_path, monkeypatch):
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_skills_dir", lambda: skills)
+    try:
+        (skills / "demo").symlink_to(package, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows requires permission to create symbolic links")
+        raise
+
+    with pytest.raises(PublishAPIError, match="RESOURCE_NOT_FOUND"):
+        resolve_local_asset("skill", "demo")
 
 
 @pytest.mark.asyncio
@@ -577,7 +597,8 @@ async def test_agent_describe_uses_resolved_package_name_for_publish_identity(
                 "description": "Issue 4799 regression",
             },
             ensure_ascii=False,
-        )
+        ),
+        encoding="utf-8",
     )
     instance = AssetPublishAPI(
         tmp_path / "state",

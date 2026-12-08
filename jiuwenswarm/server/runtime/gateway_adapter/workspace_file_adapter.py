@@ -893,39 +893,117 @@ def _append_upload_chunk(target: Path, chunk: bytes) -> None:
 
 def _import_url_file(item: dict[str, Any], *, overwrite: bool = False) -> dict[str, Any]:
     """下载单个外部 url 文件到注入 workspace 并返回带本地 path 的元数据。"""
-    import mimetypes as _mimetypes
+    import ipaddress
+    import urllib.parse
     import urllib.request
 
     file_url = str(item.get("url") or item.get("uri") or "").strip()
     if not file_url:
         raise ValueError("missing url for file import")
-    fallback_name = "download"
-    try:
-        fallback_name = Path(file_url.split("?")[0]).name or "download"
-    except (ValueError, IndexError):
-        pass
-    filename = str(
-        item.get("name") or item.get("filename") or fallback_name
-    ).strip() or "download"
 
-    workspace_dir = get_agent_workspace_dir()
+    def validate_url(url: str) -> None:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("file import url must use http or https")
+        if parsed.username or parsed.password:
+            raise ValueError("file import url must not contain credentials")
+        host = parsed.hostname.strip("[]").rstrip(".").lower()
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            try:
+                import socket
+
+                addresses = [
+                    ipaddress.ip_address(info[4][0])
+                    for info in socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+                ]
+            except (OSError, ValueError) as exc:
+                raise ValueError("file import url host could not be resolved") from exc
+        if not addresses or any(
+            not address.is_global or address.is_loopback or address.is_private
+            or address.is_link_local or address.is_multicast or address.is_reserved
+            or address.is_unspecified
+            for address in addresses
+        ):
+            raise ValueError("file import url must target a public network address")
+
+    validate_url(file_url)
+
+    class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            validate_url(newurl)
+            allowed = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if allowed is None:
+                raise ValueError("file import redirect target is not allowed")
+            return allowed
+
+    fallback_name = Path(urllib.parse.unquote(urllib.parse.urlparse(file_url).path)).name
+    raw_filename = str(
+        item.get("name") or item.get("filename") or fallback_name or "download"
+    ).strip()
+    if Path(raw_filename).name != raw_filename or raw_filename in {"", ".", ".."}:
+        raise ValueError("file import name must be a plain file name")
+    if any(character in raw_filename for character in ("/", "\\", "\x00")):
+        raise ValueError("file import name must be a plain file name")
+    filename = raw_filename
+
+    workspace_dir = get_agent_workspace_dir().resolve()
     workspace_dir.mkdir(parents=True, exist_ok=True)
     target = workspace_dir / filename if overwrite else unique_upload_path(workspace_dir / filename)
+    if target.parent != workspace_dir or target.is_symlink():
+        raise ValueError("file import target must stay inside the workspace")
 
     req = urllib.request.Request(file_url, headers={"User-Agent": "jiuwenswarm-agent"})
-    with urllib.request.urlopen(req, timeout=60) as upstream:  # noqa: S310
-        with open(target, "wb") as out:
-            while True:
-                chunk = upstream.read(65536)
-                if not chunk:
-                    break
-                out.write(chunk)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SafeRedirectHandler())
+    temp_name: str | None = None
+    created_target = False
+    try:
+        # The safe handler rejects private/redirected schemes before urllib
+        # creates a second request. Failures remove only files created by this
+        # call, so an existing target is never deleted.
+        with opener.open(req, timeout=60) as upstream:
+            if overwrite:
+                descriptor, temp_name = tempfile.mkstemp(
+                    dir=workspace_dir, prefix=f".{filename}.", suffix=".part"
+                )
+                with os.fdopen(descriptor, "wb") as out:
+                    while True:
+                        chunk = upstream.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+            else:
+                with open(target, "xb") as out:
+                    created_target = True
+                    while True:
+                        chunk = upstream.read(65536)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+        if temp_name is not None:
+            os.replace(temp_name, target)
+            temp_name = None
+    except Exception:
+        if created_target:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        # G.FIO.04: remove the exact filename returned by mkstemp directly.
+        if temp_name is not None and os.path.exists(temp_name):
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
     size = 0
     try:
         size = target.stat().st_size
     except OSError:
         pass
-    mime_type, _ = _mimetypes.guess_type(target.name)
+    mime_type, _ = mimetypes.guess_type(target.name)
     return {
         **item,
         "path": str(target),

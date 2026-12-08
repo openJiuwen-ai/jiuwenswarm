@@ -76,6 +76,11 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
 from jiuwenswarm.agents.swarm import registry
 from jiuwenswarm.agents.swarm.providers import tools as _tools
 
+TEAM_APPROVAL_RAIL_TYPES = frozenset({
+    registry.STREAM_EVENT, registry.STRUCTURED_ASK_USER, registry.TEAM_PERMISSION_POLICY,
+    registry.CODE_CONFIRM_INTERRUPT, registry.PERMISSION_INTERRUPT, registry.TEAM_PERMISSION,
+})
+
 # Modes that route to the code adapter and get the code member profile.
 _CODE_MODES: frozenset[str] = frozenset(
     {
@@ -788,6 +793,7 @@ def build_member_capability_specs(
     role: str,
     *,
     enable_permissions: bool = False,
+    team_smart: bool = False,
 ) -> tuple[list[RailSpec], list[BuiltinToolSpec]]:
     """Build the rail and tool specs for a team member.
 
@@ -836,6 +842,12 @@ def build_member_capability_specs(
             tools.append(BuiltinToolSpec(type=registry.ORGANIZATION_MODEL_TOOLS))
             rails.append(RailSpec(type=registry.ORGANIZATION_OWNER_INBOX))
             tools.append(BuiltinToolSpec(type=registry.ORGANIZATION_OWNER_INBOX_TOOLS))
+    if team_smart:
+        rails = [rail for rail in rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
+        rails.append(RailSpec(
+            type=registry.TEAM_PERMISSION,
+            params={**_rail_params(registry.TEAM_PERMISSION, config), "team_smart": True},
+        ))
     return rails, tools
 
 
@@ -1016,6 +1028,14 @@ def build_member_subagent_specs(
     return specs
 
 
+def with_team_smart_permission(config: dict[str, Any], spec: DeepAgentSpec) -> DeepAgentSpec:
+    """Replace only approval declarations after the final Team roster is known."""
+    rails = [rail for rail in spec.rails or () if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
+    rails.append(RailSpec(type=registry.TEAM_PERMISSION,
+                          params={**_rail_params(registry.TEAM_PERMISSION, config), "team_smart": True}))
+    return spec.model_copy(update={"rails": rails})
+
+
 def build_member_deep_agent_spec(
     config: dict[str, Any],
     mode: str,
@@ -1025,6 +1045,7 @@ def build_member_deep_agent_spec(
     enable_permissions: bool = False,
     mcp_configs: list[McpServerConfig] | None = None,
     disable_code_todo_reminder: bool = False,
+    team_smart: bool = False,
 ) -> DeepAgentSpec:
     """Fold the member capability specs onto *base_spec*.
 
@@ -1052,10 +1073,13 @@ def build_member_deep_agent_spec(
         mode,
         role,
         enable_permissions=enable_permissions,
+        team_smart=team_smart,
     )
 
     # Keep the blueprint's parameters when enriching it again for a private team.
     merged_rails = list(base_spec.rails or [])
+    if team_smart:
+        merged_rails = [rail for rail in merged_rails if rail.type not in TEAM_APPROVAL_RAIL_TYPES]
     rail_types = {rail.type for rail in merged_rails}
     for rail in rails_specs:
         if rail.type not in rail_types:

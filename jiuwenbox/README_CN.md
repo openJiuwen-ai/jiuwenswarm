@@ -239,7 +239,7 @@ UDS 相关环境变量：
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `JIUWENBOX_LISTEN` | `http://0.0.0.0:8321` | 管理 API 监听 URI；接受 `http://host:port` 或 `unix:///abs/socket/path`。 |
-| `JIUWENBOX_UDS_MODE` | `0666` | UDS socket 文件权限 (八进制字符串)。Docker 场景下宿主与容器内 uvicorn uid 通常不同，默认放开；多租户 / 强隔离场景建议显式 `JIUWENBOX_UDS_MODE=0660` 并 `docker run --user $(id -u):$(id -g)` 收紧。 |
+| `JIUWENBOX_UDS_MODE` | `0600` | UDS socket 文件权限 (八进制字符串)。默认仅属主可读写。需要其他 uid 连接时，显式放宽（例如 `0660`）并用 `docker run --user $(id -u):$(id -g)` 对齐 uid/gid。 |
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | `run_docker.sh` 把宿主 socket 目录挂载到容器内的位置。 |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | 容器内挂载点，必须与 `JIUWENBOX_LISTEN` 里 socket 路径所在的目录一致。 |
 

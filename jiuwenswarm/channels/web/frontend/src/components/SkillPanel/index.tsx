@@ -1645,6 +1645,24 @@ export function SkillPanel({
               </button>
               <div className="hidden group-hover:block">
                 <div className="dropdown-menu">
+                  {/* Keep parity with the detail menu: skillpack export is not supported by the asset adapter. */}
+                  {skill.skill_type !== 'skillpack' ? (
+                    <button
+                      onClick={
+                        exportingSkill
+                          ? undefined
+                          : (e: React.MouseEvent) => {
+                              e.stopPropagation();
+                              void handleExportSkill(skill.name, skill.skill_type);
+                            }
+                      }
+                      disabled={exportingSkill}
+                      className="flex items-center w-full px-3 py-2 text-xs text-left text-text hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed"
+                      data-testid="skill-panel-my-skill-card-menu-export"
+                    >
+                      {t('skills.actions.exportSkill')}
+                    </button>
+                  ) : null}
                   <button
                     onClick={
                       isDisabled

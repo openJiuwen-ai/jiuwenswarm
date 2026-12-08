@@ -238,6 +238,19 @@ class Catalog:
                 return entry["ref_template_id"]
         return ""
 
+    async def instance(self, db: AsyncConnection, jid: str) -> Any | None:
+        """Return the address row of one instance, without any admission check.
+
+        The user backend uses it to find the Gateway that serves a request. Who may
+        use the instance is decided when the instance is selected and, per request,
+        by that Gateway.
+        """
+        if not jid:
+            return None
+        return (await db.execute(select(self.instances).where(
+            self.instances.c.cluster_id == jid,
+        ))).one_or_none()
+
     async def resolve(
         self, db: AsyncConnection, user: User, jid: str, bot: str = "", group: str = "",
     ) -> Any | None:
@@ -253,9 +266,7 @@ class Catalog:
             ))).one_or_none()
             if agent is None or not self._matches(agent, user, group):
                 return None
-        return (await db.execute(select(self.instances).where(
-            self.instances.c.cluster_id == jid,
-        ))).one_or_none()
+        return await self.instance(db, jid)
 
     def tables(self) -> Iterable[Table]:
         return (

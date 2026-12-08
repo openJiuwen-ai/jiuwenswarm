@@ -14,7 +14,27 @@ def supports_team_memory_membership() -> bool:
     """Whether the installed memory package exposes the collective management API."""
     from jiuwen_memory import api
 
-    return hasattr(api, "COLLECTIVE_MANAGER_ID")
+    required_api = ("COLLECTIVE_MANAGER_ID", "Member", "Scope", "dimensions_of")
+    if not all(hasattr(api, name) for name in required_api):
+        return False
+    if hasattr(api, "Dimension"):
+        return True
+    # Dimension was briefly available from the storage module before it was
+    # re-exported from the public API. Keep supporting those installations.
+    try:
+        from jiuwen_memory.storage.collective_members import Dimension  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _dimension_type():
+    """Resolve Dimension across JiuwenMemory releases which changed its export."""
+    try:
+        from jiuwen_memory.storage.collective_members import Dimension
+    except ImportError:
+        from jiuwen_memory.api import Dimension
+    return Dimension
 
 
 def _admin_context(org, *, http=False):
@@ -77,7 +97,26 @@ async def _membership_client(config=None, *, create=False, sdk_media_globals=Non
     from . import jiuwen_rail_builder as builder
 
     config = builder.load_memory_config() if config is None else config
-    if not builder.is_jiuwen_builtin_memory(config) or not supports_team_memory_membership():
+    if not builder.is_jiuwen_builtin_memory(config):
+        yield None
+        return
+    if builder.get_jiuwen_builtin_mode(config) == "local":
+        from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
+
+        options, _ = builder.memory_connection_options(config)
+        provider = AgentMemoryMemoryProvider(**options, portal={"enabled": False})
+        try:
+            await provider.initialize()
+            membership = provider.local_collective_membership()
+            if membership is None:
+                yield None
+                return
+            # The Local service authorizes membership operations with the install token.
+            yield membership, None, membership.owner
+        finally:
+            await provider.shutdown()
+        return
+    if not supports_team_memory_membership():
         yield None
         return
     owner = managed_memory_http.collective_owner()
@@ -167,12 +206,13 @@ async def prepare_team_memory(ctx, *, seed: dict | None = None) -> bool:
 def apply_membership_change(api: Any, org: str, user: str, kind: str, subject: str,
                             team: str, project: str) -> None:
     """Apply a journaled membership change against the listener's own store."""
-    from jiuwen_memory.api import Dimension, Member, Scope, dimensions_of
+    from jiuwen_memory.api import Member, Scope, dimensions_of
     from jiuwenswarm.common.team_memory_binding import team_memory_key
 
+    dimension_type = _dimension_type()
     admin = _admin_context(org)
     if kind == "group":
-        dimension = Dimension(org, "", "team", team_memory_key(org, "", user, subject))
+        dimension = dimension_type(org, "", "team", team_memory_key(org, "", user, subject))
         targets = [member.scope for member in api.list_collective_members(dimension, status="active", security=admin)]
         if targets:
             api.remove_collective_members(dimension, targets, security=admin)
@@ -180,7 +220,7 @@ def apply_membership_change(api: Any, org: str, user: str, kind: str, subject: s
 
     target = Scope(org=org, user=user, agent=subject)
     if kind == "group_rejoin":
-        dimension = Dimension(org, "", "team", team)
+        dimension = dimension_type(org, "", "team", team)
         departed = api.list_collective_members(dimension, status="departed", security=admin)
         if any(member.scope == target for member in departed):
             api.add_collective_members(dimension, [Member(target)], security=admin)
@@ -204,7 +244,47 @@ async def _revoke_membership(kind: str, subject: str, *, config: dict | None = N
     config = builder.load_memory_config() if config is None else config
     if not builder.is_jiuwen_builtin_memory(config):
         return
+    if builder.get_jiuwen_builtin_mode(config) == "local":
+        # The Local service owns a separate data root and never replays the
+        # managed HTTP journal, so the revocation must reach it directly.
+        await _revoke_local_membership(kind, subject, config, team=team, project=project)
+        return
     await asyncio.to_thread(managed_memory_http.revoke_membership, kind, subject, team=team, project=project)
+
+
+async def _revoke_local_membership(kind: str, subject: str, config: dict, *,
+                                  team: str, project: str) -> None:
+    """Apply a revocation through the Local service's collective management lease."""
+    from jiuwen_memory.api import Scope
+    from jiuwenswarm.common.team_memory_binding import team_memory_key
+
+    from . import jiuwen_rail_builder as builder
+
+    dimension_type = _dimension_type()
+    async with asyncio.timeout(10), _membership_client(config) as lease:
+        if lease is None:
+            logger.warning(
+                "Memory membership revocation for %s was not applied: Local memory membership is unavailable",
+                subject,
+            )
+            return
+        membership, admin, (org, space, user) = lease
+        if kind == "group":
+            # Same key the team was enrolled under; the Local space is the installed project.
+            group_team = team_memory_key(*builder.get_collective_memory_owner(config), subject)
+            dimension = dimension_type(org, space, "team", group_team)
+            targets = await membership.active_collective_members(dimension, admin)
+            if targets:
+                await membership.detach_collective(dimension, targets, admin)
+            return
+        target = Scope(org=org, space=space, user=user, agent=subject)
+        if kind == "template":
+            await membership.detach_collective(None, [target], admin)
+            return
+        if kind == "member":
+            coordinates = {key: value for key, value in (("team", team), ("project", project)) if value}
+            for dimension in (dimension_type(org, space, key, value) for key, value in coordinates.items()):
+                await membership.detach_collective(dimension, [target], admin)
 
 
 async def revoke_expert_group_memory(group: str) -> None:
@@ -230,19 +310,28 @@ async def change_expert_membership(ctx, member_name: str, template_ref: dict, ad
     if agent is None:
         return
 
-    if not added:
-        await _revoke_membership("member", agent, config=ctx.config, team=ctx.memory_team, project=ctx.memory_project)
-        return
-
-    async with _membership_client(ctx.config, create=True) as session:
-        if session is None:
+    try:
+        if not added:
+            await _revoke_membership(
+                "member", agent, config=ctx.config, team=ctx.memory_team, project=ctx.memory_project,
+            )
             return
-        from jiuwen_memory.api import Member, Scope, dimensions_of
 
-        client, admin, (org, space, user) = session
-        scope = Scope(org=org, space=space, user=user, agent=agent)
-        coordinates = {"team": ctx.memory_team}
-        if ctx.memory_project:
-            coordinates["project"] = ctx.memory_project
-        for dimension in dimensions_of(scope, coordinates):
-            await client.attach_collective(dimension, [Member(scope)], admin)
+        async with _membership_client(ctx.config, create=True) as session:
+            if session is None:
+                return
+            from jiuwen_memory.api import Member, Scope, dimensions_of
+
+            client, admin, (org, space, user) = session
+            scope = Scope(org=org, space=space, user=user, agent=agent)
+            coordinates = {"team": ctx.memory_team}
+            if ctx.memory_project:
+                coordinates["project"] = ctx.memory_project
+            for dimension in dimensions_of(scope, coordinates):
+                await client.attach_collective(dimension, [Member(scope)], admin)
+    except Exception as exc:
+        # Local mode has no journal replay, so name the subject for manual follow-up.
+        logger.warning(
+            "Memory membership change failed for %s (team=%s, project=%s, added=%s): %s",
+            agent, ctx.memory_team, ctx.memory_project, added, type(exc).__name__,
+        )
