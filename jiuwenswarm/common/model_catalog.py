@@ -13,9 +13,8 @@ from agent_gateway.common.model_selection import ModelSelection
 
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
 from jiuwenswarm.common.config import get_config, load_models_config
+from jiuwenswarm.common.edition import is_enterprise
 from jiuwenswarm.common.model_errors import MODEL_RUNTIME_UNAVAILABLE, MODEL_SELECTION_NOT_FOUND, ModelSelectionError
-
-from jiuwenswarm.enterprise import is_enterprise
 
 logger = logging.getLogger(__name__)
 
