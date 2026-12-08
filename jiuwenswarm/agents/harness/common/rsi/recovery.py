@@ -46,7 +46,10 @@ class RsiWorkspaceRecovery:
                 self.projector.load_from_disk(task.task_id)
                 self.projector.register_root(task.task_id)
                 target, cause = self._target_status(task)
-                self.store.update_status(task.task_id, [task.status], target, cause=cause)
+                if task.artifact_type == "PRESENTATION" and target == TaskStatus.PAUSED.value:
+                    self.store.update_status(task.task_id, [task.status], target, cause=cause, stop_state="stopped")
+                else:
+                    self.store.update_status(task.task_id, [task.status], target, cause=cause)
             except Exception as exc:  # noqa: BLE001 - isolate one corrupt task at startup
                 logger.exception("[RSI] workspace recovery failed: task=%s", task.task_id)
                 summary["errors"].append({"task_id": task.task_id, "error": str(exc)})

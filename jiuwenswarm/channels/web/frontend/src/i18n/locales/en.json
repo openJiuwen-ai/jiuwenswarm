@@ -3786,6 +3786,35 @@
     }
   },
   "rsi": {
+    "analysis": {
+      "title": "Analysis report",
+      "loading": "Loading analysis…",
+      "error": "Could not load the analysis report.",
+      "legacy": "Stage metrics were not recorded for this task.",
+      "totalTokens": "Total tokens",
+      "totalDuration": "Active runtime",
+      "phase": "Stage",
+      "duration": "Duration",
+      "unavailable": "Not recorded",
+      "minutes": "{{value}} min",
+      "partial": "{{value}} (partial)",
+      "unassigned": "{{value}} tokens were not assigned to a stage.",
+      "timing": "User wait time is excluded. Evaluation preparation includes rendering and screenshots.",
+      "accepted": "Accepted",
+      "not_accepted": "Not accepted",
+      "completed": "Completed",
+      "failed": "Failed",
+      "interrupted": "Interrupted",
+      "stage": {
+        "brief": "Questionnaire",
+        "outline": "Outline",
+        "content": "Content",
+        "generate": "PPT generation",
+        "evaluation_preparation": "Evaluation preparation",
+        "evaluate": "Evaluation",
+        "modify": "Modification"
+      }
+    },
     "sessionHarness": {
       "label": "Session Harness",
       "default": "Use default Harness",
@@ -3983,6 +4012,10 @@
       "actionInstallSuccess": "{{taskName}} - {{snapshotName}} installed successfully!",
       "actionClose": "Close",
       "actionResume": "Resume task",
+      "actionRestore": "Resume task",
+      "statusStopping": "Stopping…",
+      "statusStopped": "Stopped",
+      "stopPresentationBody": "Stop execution now? You can resume from the saved progress later.",
       "actionStart": "Start training",
       "actionInstall": "Install plugin",
       "actionDownload": "Download",

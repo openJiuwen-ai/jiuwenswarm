@@ -175,6 +175,16 @@ test('running tasks stop and paused tasks resume across scenarios', () => {
   ]);
 });
 
+test('presentation tasks can stop at a confirmation gate and restore after cleanup', () => {
+  const actions = (status, stopState) =>
+    actionsForStatus(status, 'ARTIFACT', false, null, 'PRESENTATION', stopState);
+  assert.deepEqual(actions('QUEUED'), ['config', 'delete', 'stop']);
+  assert.deepEqual(actions('RUNNING', 'stopping'), ['config']);
+  assert.deepEqual(actions('PAUSED'), ['config', 'delete', 'resume', 'stop']);
+  assert.deepEqual(actions('PAUSED', 'stopped'), ['config', 'delete', 'resume']);
+  assert.deepEqual(actions('TERMINATED'), ['config', 'delete']);
+});
+
 test('parallel program candidates get attempt numbering without exposing provider ids', () => {
   const nodes = [
     {

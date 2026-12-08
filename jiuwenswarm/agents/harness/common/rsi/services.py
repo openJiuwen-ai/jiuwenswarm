@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
+import time
 from dataclasses import asdict, is_dataclass
 from collections.abc import Mapping
 from pathlib import Path
@@ -49,6 +51,24 @@ from jiuwenswarm.agents.harness.common.rsi.models import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _presentation_runtime_seconds(task: RsiTask) -> float | None:
+    """Read the active-time budget used by the PPT engine."""
+    path = Path(task.run_dir) / "ppt_flow" / "budget" / "ledger.json"
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ledger, dict):
+        return None
+    used = ledger.get("used_runtime_seconds")
+    if type(used) not in (int, float) or not math.isfinite(used) or used < 0:
+        return None
+    active_since = ledger.get("active_since")
+    if task.status == TaskStatus.RUNNING.value and type(active_since) in (int, float) and math.isfinite(active_since):
+        used += max(0, time.time() - active_since)
+    return used
 
 
 def _normalize_web_proxy(value: object) -> str | None:
@@ -431,6 +451,9 @@ class RsiTaskService:
         if not task_id:
             raise RsiBadRequest("task_id 必填")
         task = self.store.get(task_id)
+        timing = {}
+        if task.artifact_type == ArtifactType.PRESENTATION.value:
+            timing["runtime_seconds"] = _presentation_runtime_seconds(task)
         if adapter is None and self.adapter_resolver is not None:
             adapter = self.adapter_resolver(task.scenario, task.artifact_type)
         if adapter is not None:
@@ -448,11 +471,11 @@ class RsiTaskService:
                 best_artifact = provider_best_artifact(report) if report is not None else None
                 if best_artifact is None:
                     best_artifact = artifact_service.best_artifact(task_id)
-                return task.get_projection(
+                return {**task.get_projection(
                     progress=progress,
                     usage=usage,
                     best_artifact=best_artifact,
-                )
+                ), **timing}
             # A task can be CREATED before the Provider has made its first
             # snapshot; retain the normal service-side projection then.
         progress: dict[str, Any] | None = None
@@ -462,7 +485,10 @@ class RsiTaskService:
             progress = None
         usage = usage_recorder.usage_summary(task_id)
         best_artifact = artifact_service.best_artifact(task_id)
-        return task.get_projection(progress=progress, usage=usage, best_artifact=best_artifact)
+        return {
+            **task.get_projection(progress=progress, usage=usage, best_artifact=best_artifact),
+            **timing,
+        }
 
     # -- I5 delete --
 
@@ -602,7 +628,12 @@ class RsiReportService:
             state = _read_provider_snapshot(adapter, "read_state", task_id)
             report = _read_provider_snapshot(adapter, "read_report", task_id)
             if report is not None or state is not None:
-                return provider_report_to_web(report, state)
+                result = provider_report_to_web(report, state)
+                if task.artifact_type == "PRESENTATION" and task.status == TaskStatus.COMPLETED.value:
+                    analysis = _read_provider_snapshot(adapter, "read_analysis", task_id)
+                    if analysis is not None:
+                        result["presentation_analysis"] = analysis
+                return result
             # CREATED tasks legitimately have no Provider report yet.
         progress = self.projector.derive_progress(task_id)
         usage = self.usage_recorder.usage_summary(task_id)

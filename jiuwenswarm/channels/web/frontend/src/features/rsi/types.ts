@@ -114,6 +114,8 @@ export interface RsiTaskGetResult {
   scenario: RsiScenario;
   artifact_type: RsiArtifactType | null;
   status: RsiTaskStatus;
+  stop_state?: 'stopping' | 'stopped' | null;
+  runtime_seconds?: number | null;
   config: {
     model: { optimizer: string; tester: string | null };
     input_file: string | null;
@@ -147,7 +149,40 @@ export interface RsiTrainingControlResult {
 }
 
 // §8.1 rsi.report.get
+export type PptTokenStatus = 'recorded' | 'partial' | 'unavailable';
+export type PptAnalysisStageKind =
+  | 'brief' | 'outline' | 'content' | 'generate' | 'evaluation_preparation' | 'evaluate' | 'modify';
+
+export interface PptAnalysisMeasurement {
+  duration_seconds: number | null;
+  tokens: number | null;
+  token_status: PptTokenStatus;
+}
+
+export interface PptAnalysisStage extends PptAnalysisMeasurement {
+  kind: PptAnalysisStageKind;
+  iteration: number | null;
+  artifact_id: string | null;
+  output_artifact_id?: string | null;
+  selection_status?: 'accepted' | 'not_accepted';
+  attempts: Array<PptAnalysisMeasurement & {
+    id: string;
+    status: 'completed' | 'failed' | 'interrupted';
+    output_artifact_id: string | null;
+  }>;
+}
+
+export interface PptAnalysis {
+  schema_version: 1;
+  total_tokens: number;
+  total_duration_seconds: number | null;
+  token_status: PptTokenStatus;
+  unassigned_tokens: number;
+  stages: PptAnalysisStage[];
+}
+
 export interface RsiReportGetResult {
+  presentation_analysis?: PptAnalysis;
   status: RsiTaskStatus;
   best_score: number | null;
   baseline: number | null;
@@ -214,6 +249,7 @@ export interface RsiTrainingStatusChangedPayload {
   old_status?: RsiTaskStatus;
   new_status?: RsiTaskStatus;
   failure_reason?: string | null;
+  stop_state?: RsiTaskGetResult['stop_state'];
 }
 
 // P2 rsi.training.progress —— 迭代进度 + score + 累计开销

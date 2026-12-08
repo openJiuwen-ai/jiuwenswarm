@@ -97,6 +97,46 @@ class TestTaskCreate:
         )
         assert data["config"]["max_runtime_seconds"] == 7200
 
+    def test_presentation_runtime_uses_budget_across_pause_and_resume(self, ctx, monkeypatch):
+        from jiuwenswarm.agents.harness.common.rsi import services
+
+        task_id = ctx.task_service.create({
+            "scenario": "ARTIFACT",
+            "artifact_type": "PRESENTATION",
+            "name": "ppt-runtime",
+            "model_refs": {"optimizer": "opt-model"},
+            "optimization_instruction": "做一页汇报",
+        })["task_id"]
+        ctx.projector.register_root(task_id)
+        task = ctx.store.get(task_id)
+        ledger = Path(task.run_dir) / "ppt_flow" / "budget" / "ledger.json"
+
+        def runtime():
+            return ctx.task_service.get(
+                {"task_id": task_id}, projector=ctx.projector,
+                usage_recorder=ctx.usage_recorder, artifact_service=ctx.artifact_service,
+            )["runtime_seconds"]
+
+        assert runtime() is None
+        ledger.parent.mkdir(parents=True)
+        ctx.store.update_status(task_id, [task.status], TaskStatus.QUEUED.value, cause="test")
+        ctx.store.update_status(task_id, [TaskStatus.QUEUED.value], TaskStatus.RUNNING.value, cause="test")
+        ledger.write_text(json.dumps({"used_runtime_seconds": 0, "active_since": 100}), encoding="utf-8")
+        monkeypatch.setattr(services.time, "time", lambda: 120)
+        assert runtime() == 20
+
+        ledger.write_text(json.dumps({"used_runtime_seconds": 20, "active_since": None}), encoding="utf-8")
+        ctx.store.update_status(task_id, [TaskStatus.RUNNING.value], TaskStatus.PAUSED.value, cause="test",
+                                stop_state="stopped")
+        monkeypatch.setattr(services.time, "time", lambda: 3720)
+        assert runtime() == 20
+
+        ctx.store.update_status(task_id, [TaskStatus.PAUSED.value], TaskStatus.QUEUED.value, cause="test")
+        ctx.store.update_status(task_id, [TaskStatus.QUEUED.value], TaskStatus.RUNNING.value, cause="test")
+        ledger.write_text(json.dumps({"used_runtime_seconds": 20, "active_since": 3720}), encoding="utf-8")
+        monkeypatch.setattr(services.time, "time", lambda: 3730)
+        assert runtime() == 30
+
     def test_presentation_assets_require_uploads_from_the_same_session(self, ctx, tmp_path, monkeypatch):
         from jiuwenswarm.server.rsi import ppt_brief
 

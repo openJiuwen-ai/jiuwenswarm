@@ -6,6 +6,7 @@ import type {
   RsiNodeChange,
   RsiNodeType,
   RsiScenario,
+  RsiTaskGetResult,
   RsiTaskStatus,
   RsiTreeNode,
   RsiTreeGetResult,
@@ -649,13 +650,16 @@ export function actionsForStatus(
   scenario: RsiScenario,
   installed = false,
   tree: RsiTreeGetResult | null = null,
-  _artifactType: RsiArtifactType | null = null,
+  artifactType: RsiArtifactType | null = null,
+  stopState?: RsiTaskGetResult['stop_state'],
 ): RsiActionKind[] {
   const actions: RsiActionKind[] = ['config', 'delete'];
+  const presentation = artifactType === 'PRESENTATION';
+  if (presentation && stopState === 'stopping') return ['config'];
   switch (status) {
     case 'QUEUED':
     case 'CREATED':
-      actions.push('pause');
+      actions.push(presentation ? 'stop' : 'pause');
       break;
     case 'RUNNING':
       // 引擎不支持运行中暂停，统一提供停止任务（后端 terminate）。
@@ -664,6 +668,7 @@ export function actionsForStatus(
     case 'PAUSED':
       // 暂停后统一可继续（resume）；论文恢复依赖 agent-core 的 PaperArtifactProviderImpl 支持。
       actions.push('resume');
+      if (presentation && stopState !== 'stopped') actions.push('stop');
       break;
     case 'COMPLETED':
       if (!installed) {

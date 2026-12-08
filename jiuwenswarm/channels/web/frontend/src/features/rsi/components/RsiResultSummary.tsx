@@ -56,12 +56,9 @@ export function RsiResultSummary({
   const liveProgress = useRsiStore((s) => (s.selectedTaskId ? s.detail[s.selectedTaskId]?.liveProgress : null));
   const tree = useRsiStore((s) => s.detail[task.task_id]?.tree ?? null);
   const isPresentationTask = task.artifact_type === 'PRESENTATION';
-  // 演示文稿从「开始生成 PPT」起算；其它类型仍用任务创建时间。
-  const startedAt = isPresentationTask
-    ? (task.progress?.generate_started_at ?? null)
-    : (task.created_at ?? createdAt);
+  const startedAt = task.created_at ?? createdAt;
   const liveElapsed =
-    task.status === 'RUNNING' || task.status === 'PAUSED' || task.status === 'QUEUED' || task.status === 'CREATED';
+    !isPresentationTask && ['RUNNING', 'PAUSED', 'QUEUED', 'CREATED'].includes(task.status);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -72,8 +69,9 @@ export function RsiResultSummary({
   }, [liveElapsed, startedAt, task.task_id]);
 
   // 分数优先取运行时推送，回退 task.progress/report；演示文稿运行中可能先有 workbench 分后有 progress。
-  const score =
-    liveProgress?.score ?? task.progress?.score ?? report?.best_score ?? null;
+  const score = task.artifact_type === 'PRESENTATION'
+    ? task.progress?.score ?? report?.best_score ?? liveProgress?.score ?? null
+    : liveProgress?.score ?? task.progress?.score ?? report?.best_score ?? null;
   const baseline =
     liveProgress?.baseline ?? task.progress?.baseline ?? report?.baseline ?? null;
   const gain = score != null && baseline != null && baseline > 0 ? (score - baseline) / baseline : null;
@@ -83,7 +81,7 @@ export function RsiResultSummary({
     tree?.nodes.find((node) => bestArtifactId != null && (
       node.snapshot_artifact_id === bestArtifactId || (task.scenario === 'HARNESS' && node.node_id === bestArtifactId)
     )) ??
-    (task.scenario === 'HARNESS' && bestArtifactId != null
+    ((task.scenario === 'HARNESS' || task.artifact_type === 'PRESENTATION') && bestArtifactId != null
       ? null
       : [...(tree?.nodes ?? [])].filter((node) => node.type === 'ADOPTED')
         .sort((a, b) => b.iteration - a.iteration)[0] ?? null);
@@ -129,7 +127,9 @@ export function RsiResultSummary({
   const isProgram = task.artifact_type === 'PROGRAM';
   const isPresentation = isPresentationTask;
   const usageFmt = tokenUsage ? formatTokensK(tokenUsage.tokens) : null;
-  const runtimeSec = elapsedSeconds(startedAt, task.updated_at, liveElapsed, nowMs);
+  const runtimeSec = isPresentationTask
+    ? task.runtime_seconds ?? report?.presentation_analysis?.total_duration_seconds ?? null
+    : elapsedSeconds(startedAt, task.updated_at, liveElapsed, nowMs);
   const metrics: Array<{ key: string; value: string; unit?: string; label: string }> = [
     {
       key: 'baseline',

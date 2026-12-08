@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html
+import inspect
 import json
+import logging
 import re
 import shutil
 import zipfile
@@ -36,6 +38,8 @@ from openjiuwen.rsi.schema import (
 
 if TYPE_CHECKING:
     from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import FlowConfig
+
+logger = logging.getLogger(__name__)
 
 _SLIDE_XML = re.compile(r"(?:^|/)ppt/slides/slide(\d+)\.xml$")
 _TEXT = re.compile(r"<a:t[^>]*>(.*?)</a:t>")
@@ -327,7 +331,7 @@ class PresentationArtifactProvider:
 
     def read_state(self, task_id: str) -> Any:
         run_dir = self._run_dir(task_id)
-        _sync_live_metrics(run_dir)
+        metrics = _sync_live_metrics(run_dir)
         state = self._load_json(task_id, "presentation_state.json")
         if state is None:
             raise FileNotFoundError(f"presentation state not found: {task_id}")
@@ -338,8 +342,8 @@ class PresentationArtifactProvider:
             status=str(state.get("status") or "created"),
             iteration=int(state.get("iteration", 0) or 0),
             total_iterations=int(state.get("total_iterations", 0) or 0),
-            best_node_id=state.get("best_node_id"),
-            score=state.get("score"),
+            best_node_id=metrics["best_ref"].node_id if metrics["best_ref"] else state.get("best_node_id"),
+            score=metrics["best_score"] if metrics["best_ref"] else state.get("score"),
             baseline=state.get("baseline"),
             usage=_usage_from_dict(state.get("usage")),
             updated_at=str(state.get("updated_at") or ""),
@@ -348,21 +352,28 @@ class PresentationArtifactProvider:
             generate_started_at=(str(state.get("generate_started_at") or "").strip() or None),
         )
 
+    def read_analysis(self, task_id: str) -> dict | None:
+        return self._load_json(task_id, "presentation_analysis.json")
+
     def read_report(self, task_id: str) -> EngineReport:
         run_dir = self._run_dir(task_id)
-        _sync_live_metrics(run_dir)
+        metrics = _sync_live_metrics(run_dir)
         report = self._load_json(task_id, "presentation_report.json")
         if report is None:
             raise FileNotFoundError(f"presentation report not found: {task_id}")
-        refs = [ArtifactRef(**item) for item in report.get("artifact_index") or []]
+        refs = metrics["flow_refs"] or [ArtifactRef(**item) for item in report.get("artifact_index") or []]
+        best = metrics["best_ref"]
+        summary = report.get("summary")
+        if best and isinstance(summary, dict):
+            summary = {**summary, "version": best.name, "best_artifact": best.name}
         return EngineReport(
             task_id=task_id,
             status=str(report.get("status") or "created"),
-            best_node_id=report.get("best_node_id"),
+            best_node_id=best.node_id if best else report.get("best_node_id"),
             usage=_usage_from_dict(report.get("usage")),
             artifact_index=refs,
-            summary=report.get("summary"),
-            best_score=report.get("best_score"),
+            summary=summary,
+            best_score=metrics["best_score"] if best else report.get("best_score"),
             baseline=report.get("baseline"),
         )
 
@@ -452,37 +463,20 @@ def _flow_result_metrics(run_dir: Path) -> dict[str, Any]:
                 flow = loaded
         except (OSError, json.JSONDecodeError):
             flow = {}
-    versions = flow.get("versions") if isinstance(flow.get("versions"), dict) else {}
-    scores: list[tuple[str, float]] = []
-    for ppt_id, meta in versions.items():
-        if not isinstance(meta, dict):
-            continue
-        score = meta.get("score")
-        if isinstance(score, (int, float)):
-            scores.append((str(ppt_id), float(score)))
+    from jiuwenswarm.server.rsi.ppt_workbench import _preferred_flow_version, _scored_flow_versions
 
-    def _ppt_num(ppt_id: str) -> int:
-        match = re.search(r"(\d+)", ppt_id)
-        return int(match.group(1)) if match else 0
-
-    scores.sort(key=lambda item: _ppt_num(item[0]))
-    baseline = scores[0][1] if scores else None
-    best_id = str(flow.get("best_artifact_id") or "").strip()
-    best_score = None
-    if best_id:
-        for ppt_id, score in scores:
-            if ppt_id == best_id:
-                best_score = score
-                break
-    if best_score is None and scores:
-        best_score = max(item[1] for item in scores)
-    best_label = None
-    best_art = flow.get("best_artifact") if isinstance(flow.get("best_artifact"), dict) else None
-    if isinstance(best_art, dict):
-        best_label = str(best_art.get("version") or best_art.get("artifact_id") or "").strip() or None
-    if not best_label and best_id:
-        match = re.fullmatch(r"ppt-v(\d+)", best_id, flags=re.IGNORECASE)
-        best_label = f"V{match.group(1)}" if match else best_id
+    entries = _scored_flow_versions(SimpleNamespace(run_dir=run_dir), flow)
+    best = _preferred_flow_version(entries, flow)
+    refs = [
+        ArtifactRef(
+            artifact_id=entry["artifact_id"], node_id=f"node-{entry['artifact_id']}", name=entry["label"],
+            kind="artifact_package", path=str(entry["source"]), sha256=None, download_url=None,
+        )
+        for entry in entries
+    ]
+    best_ref = next((ref for ref in refs if best and ref.artifact_id == best["artifact_id"]), None)
+    scores = [entry["score"] for entry in entries if entry["score"] is not None]
+    baseline = scores[0] if scores else None
     iteration = int(flow.get("current_iteration") or 0)
     if iteration <= 0 and scores:
         iteration = max(1, len(scores) - 1)
@@ -502,9 +496,9 @@ def _flow_result_metrics(run_dir: Path) -> dict[str, Any]:
             pass
     return {
         "baseline": baseline,
-        "best_score": best_score,
-        "best_label": best_label,
-        "best_ppt_id": best_id or (scores[0][0] if scores else None),
+        "best_score": best["score"] if best else None,
+        "best_ref": best_ref,
+        "flow_refs": refs,
         "iteration": iteration,
         "max_iterations": max_iterations,
         "used_tokens": used_tokens,
@@ -610,6 +604,7 @@ async def _run_rounds_with_progress(
     try:
         materials = str(getattr(request, "materials_path", None) or "").strip()
         templates = str(getattr(request, "template_path", None) or "").strip()
+        recovery = {"recover_interrupted": True} if "recover_interrupted" in inspect.signature(run_rounds).parameters else {}
         return await run_rounds(
             instruction,
             workspace=flow_ws,
@@ -619,6 +614,7 @@ async def _run_rounds_with_progress(
             config=config,
             materials=[materials] if materials else None,
             templates=[templates] if templates else None,
+            **recovery,
         )
     finally:
         stop.set()
@@ -636,6 +632,20 @@ def _persist_pending(
     instruction: str,
     baseline: str | None,
 ) -> None:
+    if (run_dir / "ppt_flow" / "task.json").is_file():
+        try:
+            state_path = run_dir / "presentation_state.json"
+            report_path = run_dir / "presentation_report.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        else:
+            state.update(status="running", error_code=None, error_message=None, updated_at=_utcnow())
+            report["status"] = "running"
+            _write_json(state_path, state)
+            _write_json(report_path, report)
+            return
     usage = _usage_dict(
         RsiUsage(
             tokens=RsiUsageTokens(input=0, output=0, cache_hit=0),
@@ -708,6 +718,7 @@ async def _finalize(
         _evaluation_report_for_artifact,
         _evaluation_summary_from_report,
         _latest_evaluation_report,
+        _publish_flow_deck,
     )
 
     metrics = _sync_live_metrics(run_dir)
@@ -716,12 +727,13 @@ async def _finalize(
     baseline = metrics.get("baseline")
     iteration = int(metrics.get("iteration") or (0 if str(artifact_id).endswith("v0") else 1))
     total_iterations = int(metrics.get("max_iterations") or request.max_iterations or iteration)
-    best_label = str(metrics.get("best_label") or version_label)
+    best = metrics["best_ref"]
+    if deck_path is not None and best is not None and best.artifact_id != artifact_id:
+        artifact_id = best.artifact_id
+        version_label = best.name
+        deck_path = _publish_flow_deck(SimpleNamespace(run_dir=run_dir), Path(best.path), artifact_id)
+    best_label = version_label
     preferred_artifact = artifact_id
-    best_ppt = str(metrics.get("best_ppt_id") or "").strip()
-    match = re.fullmatch(r"ppt-v(\d+)", best_ppt, flags=re.IGNORECASE)
-    if match:
-        preferred_artifact = f"art_v{match.group(1)}"
     slides = _slide_titles(str(deck_path) if deck_path else None) if deck_path else []
     node_id = f"node-{preferred_artifact}"
     root = RsiTreeNode(
@@ -845,6 +857,16 @@ async def _finalize(
             "error_message": error_message,
         },
     )
+    if status == "completed":
+        try:
+            from openjiuwen.rsi.artifact_rsi.ppt_opt.analysis import read_analysis
+            from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.state import write_json
+
+            analysis = read_analysis(run_dir / "ppt_flow" / "budget")
+            if analysis is not None:
+                write_json(run_dir / "presentation_analysis.json", analysis)
+        except (ImportError, OSError, ValueError, TypeError, KeyError) as error:
+            logger.warning("PPT stage analysis unavailable for %s: %s", request.task_id, error)
     if refs:
         await _emit(
             on_event,

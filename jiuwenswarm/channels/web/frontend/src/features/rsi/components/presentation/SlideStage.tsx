@@ -9,6 +9,7 @@ interface SlideStageProps {
   total: number;
   versionLabel: string;
   renderStatus: PptRenderStatus;
+  suspended?: boolean;
   /** 真 PPTX 可 fetch 的 URL；有值时优先用 Artifacts PresentationPreview 打开。 */
   pptxUrl?: string | null;
   pptxTitle?: string;
@@ -25,6 +26,7 @@ export function SlideStage({
   total,
   versionLabel,
   renderStatus,
+  suspended = false,
   pptxUrl = null,
   pptxTitle = 'presentation.pptx',
   pptxArtifactId = 'ppt-preview',
@@ -37,8 +39,8 @@ export function SlideStage({
   const locked = Boolean(slide?.locked);
   // 只有渲染完成才拉 PPTX。生成中的 download_url 指向还不存在的文件，提前打开会显示下载失败。
   const useRealPptx = Boolean(pptxUrl) && renderStatus === 'ready';
-  const showPending = !useRealPptx && renderStatus === 'pending';
-  const showFailed = renderStatus === 'failed';
+  const showPending = !suspended && !useRealPptx && renderStatus === 'pending';
+  const showFailed = !suspended && renderStatus === 'failed';
   const showContent = useRealPptx || renderStatus === 'ready';
 
   const openInNewWindow = () => {

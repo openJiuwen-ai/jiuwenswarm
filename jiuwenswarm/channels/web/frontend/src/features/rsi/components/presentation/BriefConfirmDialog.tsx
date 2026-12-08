@@ -204,13 +204,15 @@ export function BriefConfirmDialog({
   }, [stageThought]);
 
   useEffect(() => {
-    if (!open || !questionStage) return;
+    if (!open || !questionStage || readOnly) return;
+    openedAtRef.current = Date.now();
+    setElapsedSec(0);
     const timer = window.setInterval(() => {
       if (openedAtRef.current == null) return;
       setElapsedSec(Math.floor((Date.now() - openedAtRef.current) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [open, questionStage]);
+  }, [open, questionStage, readOnly]);
 
   const markEdited = () => {
     editedRef.current = true;

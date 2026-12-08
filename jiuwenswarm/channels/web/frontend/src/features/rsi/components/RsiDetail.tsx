@@ -10,6 +10,7 @@ import { visibleRsiTree } from '../rsiPresentation';
 import { RsiDetailHeader } from './RsiDetailHeader';
 import { RsiResultSummary } from './RsiResultSummary';
 import { RsiCanvasArea } from './RsiCanvasArea';
+import { PptAnalysisDialog } from './PptAnalysisDialog';
 import { ConfigInfoDialog } from './ConfigInfoDialog';
 import { RsiArtifactDetailDialog } from './RsiArtifactDetailDialog';
 import { PresentationWorkbench } from './presentation/PresentationWorkbench';
@@ -26,6 +27,7 @@ export function RsiDetail() {
     s.selectedTaskId ? s.detail[s.selectedTaskId]?.liveProgress : null,
   );
 
+  const [analysisTaskId, setAnalysisTaskId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [artifactSource, setArtifactSource] = useState<RsiArtifactSource | null>(null);
   const [artifactTitle, setArtifactTitle] = useState('RSI 产物');
@@ -68,6 +70,7 @@ export function RsiDetail() {
     return <div className="rsi-loading">{t('rsi.list.loading', { defaultValue: '加载中…' })}</div>;
   }
 
+  const taskId = detail.task.task_id;
   const listItem = list.find((item) => item.task_id === selectedTaskId);
   const createdAt = listItem?.created_at ?? null;
   const tree = visibleRsiTree(detail.tree, detail.task.artifact_type);
@@ -89,6 +92,7 @@ export function RsiDetail() {
         report={detail.report}
         tree={tree}
         createdAt={createdAt}
+        onOpenAnalysis={() => setAnalysisTaskId(taskId)}
         onOpenConfig={() => setConfigOpen(true)}
         onOpenArtifact={(path, title) => {
           if (!selectedTaskId) return;
@@ -119,6 +123,9 @@ export function RsiDetail() {
           <RsiCanvasArea task={detail.task} tree={tree} />
         )}
       </div>
+      {analysisTaskId === taskId && isPresentation && detail.task.status === 'COMPLETED' && (
+        <PptAnalysisDialog taskId={analysisTaskId} onClose={() => setAnalysisTaskId(null)} />
+      )}
       <ConfigInfoDialog open={configOpen} task={detail.task} onClose={() => setConfigOpen(false)} />
       {artifactSource && (
         <RsiArtifactDetailDialog

@@ -224,6 +224,25 @@ def test_running_task_becomes_paused_and_can_be_enqueued_for_resume(tmp_path: Pa
     assert restarted.worker._queue.qsize() == 1  # noqa: SLF001 - durable recovery must not auto-enqueue
 
 
+def test_interrupted_presentation_recovers_as_manually_stopped(tmp_path: Path) -> None:
+    original = build_rsi_service_context(tmp_path)
+    task_id = "ppt-interrupted"
+    original.store.create(RsiTask(
+        task_id, "PPT", "ARTIFACT", "CREATED", utcnow_iso(), artifact_type="PRESENTATION",
+    ))
+    original.store.update_status(task_id, ["CREATED"], "QUEUED")
+    original.store.update_status(task_id, ["QUEUED"], "RUNNING")
+    original.store.update_status(task_id, ["RUNNING"], "RUNNING", stop_state="stopping")
+
+    restarted = build_rsi_service_context(tmp_path, adapters={"ARTIFACT:PRESENTATION": SnapshotAdapter()})
+    RsiAgentServerHandlers(restarted)
+
+    task = restarted.store.get(task_id)
+    assert (task.status, task.stop_state) == ("PAUSED", "stopped")
+    assert task.get_projection()["stop_state"] == "stopped"
+    assert restarted.worker._queue.empty()
+
+
 def test_running_task_uses_provider_terminal_status_during_recovery(tmp_path: Path) -> None:
     tasks_root = tmp_path / "tasks"
     _, task_id = _create_task(tasks_root, TaskStatus.RUNNING)

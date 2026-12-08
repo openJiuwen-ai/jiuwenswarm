@@ -479,6 +479,12 @@ class ArtifactEngineAdapter:
         self._register_program_run_dir(task_id)
         return self.provider.read_state(task_id)
 
+    def read_analysis(self, task_id: str) -> dict | None:
+        reader = getattr(self.provider, "read_analysis", None)
+        if self.artifact_type == "PRESENTATION" and callable(reader):
+            return reader(task_id)
+        return None
+
     def read_report(self, task_id: str) -> Any:
         self._register_program_run_dir(task_id)
         return self.provider.read_report(task_id)
