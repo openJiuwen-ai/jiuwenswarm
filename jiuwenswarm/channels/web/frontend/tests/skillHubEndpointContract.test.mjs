@@ -87,9 +87,12 @@ test('knowledge-to-skill source doc is discarded only after the RPC settles', ()
   assert.match(knowledgeSource, /let rpcSettled = false;/);
   assert.match(knowledgeSource, /await doCreate\(\);/);
   assert.match(knowledgeSource, /rpcSettled = true;\s*\n\s*if \(!data\.success\)/);
-  // 前端超时 / WS 断连等传输层错误不视为终态，不在前端释放
-  assert.match(knowledgeSource, /\^\(REQUEST_\|WS_\|CONTEXT_CHANGED\)/);
-  assert.match(knowledgeSource, /if \(!\/\^\(REQUEST_\|WS_\|CONTEXT_CHANGED\)\/\.test\(code \?\? ''\)\) rpcSettled = true;/);
+  // 前端超时 / WS 断连 / 网关 Agent 层不确定码（AGENT_SERVER_*）不视为终态，不在前端释放
+  assert.match(knowledgeSource, /\^\(REQUEST_\|WS_\|CONTEXT_CHANGED\|AGENT_SERVER_\)/);
+  assert.match(
+    knowledgeSource,
+    /if \(!\/\^\(REQUEST_\|WS_\|CONTEXT_CHANGED\|AGENT_SERVER_\)\/\.test\(code \?\? ''\)\) rpcSettled = true;/,
+  );
   assert.match(knowledgeSource, /if \(filePath && rpcSettled\) void discardTempFile\(filePath\);/);
 });
 

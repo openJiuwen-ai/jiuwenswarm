@@ -1114,10 +1114,13 @@ export function SkillPanel({
       } catch (error) {
         console.error(error);
         const code = (error as { code?: string } | null)?.code;
-        // 前端超时 / WS 断连等传输层错误意味着 RPC 未必到达终态：Agent 静默任务可能仍在
-        // 按路径读取源文档，此时不在前端释放，交给 Agent 侧终态清理与 24h TTL 兜底；
-        // 其余错误（含服务端错误响应、上传失败）视为已终态。
-        if (!/^(REQUEST_|WS_|CONTEXT_CHANGED)/.test(code ?? '')) rpcSettled = true;
+        // 传输层与网关层不确定码意味着 RPC 未必到达终态：前端超时（REQUEST_*）、
+        // WS 断连（WS_*）、上下文切换（CONTEXT_CHANGED_*），以及网关等待 Agent
+        // 响应超时/断连下发的 AGENT_SERVER_TIMEOUT / AGENT_SERVER_CONNECTION_CLOSED
+        // （对齐 commitSessionMode UNCERTAIN_CODES 与 office-addin conversationModel
+        // 先例）。此时 Agent 静默任务可能仍在按路径读取源文档，不在前端释放，交给
+        // Agent 侧终态清理与 24h TTL 兜底；其余错误（含服务端错误响应、上传失败）视为已终态。
+        if (!/^(REQUEST_|WS_|CONTEXT_CHANGED|AGENT_SERVER_)/.test(code ?? '')) rpcSettled = true;
         const payload = (error as { payload?: { skill_name?: string; code?: string } } | null)?.payload;
         const skillName = payload?.skill_name || '';
         if (
