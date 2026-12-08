@@ -600,6 +600,8 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
     pane_logins = PaneLogins()
     # The desktop window's gateway connection; its other sockets (code mode's git watch) carry no login.
     _GATEWAY_WS_PATHS = frozenset({"/ws", "/ws/gateway"})
+    # The app_ids Office and WPS task panes pass on /ws (gatewayClient.ts -> profile.json).
+    _OFFICE_PANE_APP_IDS = frozenset({"office_powerpoint", "office_word", "office_excel"})
 
     project_root = _get_user_workspace_dir()
     workspace_root = _get_agent_root_dir()
@@ -1412,9 +1414,17 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         finally:
             self.pane_logins.close_pane(self.connection)
 
+    def _is_office_pane_ws(self) -> bool:
+        """Whether this /ws handshake carries an Office/WPS task pane's ``app_id``."""
+        app_id = parse_qs(urlparse(self.path).query).get("app_id", [""])[0].strip()
+        return app_id in self._OFFICE_PANE_APP_IDS
+
     def _is_desktop_window_handshake(self) -> bool:
-        return getattr(self.server, "pane_origin", None) is None and bool(self.headers.get("Origin")) and (
-            self._is_this_machines_page()
+        return (
+            getattr(self.server, "pane_origin", None) is None
+            and bool(self.headers.get("Origin"))
+            and self._is_this_machines_page()
+            and not self._is_office_pane_ws()
         )
 
     def _pane_suite(self) -> PaneSuite | None:
@@ -1431,10 +1441,12 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         """The origin of a WPS task pane: this desktop server's own, over a loopback name.
 
         WPS loads its panes from this server over HTTP, outside the desktop window, so they hold no desktop cookie.
-        No other page of this origin runs there: a document this server serves inline is sandboxed to an opaque
-        origin, and the Host check keeps out a site that points its own name at 127.0.0.1.
+        Without a desktop token (unlocked loopback mode), WPS panes are distinguished from the browser page by
+        their Office ``app_id`` on ``/ws``. No other page of this origin runs there: a document this server serves
+        inline is sandboxed to an opaque origin, and the Host check keeps out a site that points its own name at
+        127.0.0.1.
         """
-        if not self.desktop_token:
+        if not self.desktop_token and not self._is_office_pane_ws():
             return None
         host = self.headers.get("Host", "")
         hostname = urlparse(f"//{host}").hostname or ""
