@@ -48,6 +48,14 @@ and update helper scripts are retained.
 Regression checks: `node --test tests/electron/file_transfer.test.cjs` from the
 repository root and `npm run test:desktop-file-drop` from the frontend directory.
 
+## Package desktop launch artwork
+
+The [product builders](../../../../scripts/mindagent/README.md) accept a release manifest. The optional `brand` field pins the source ZIP by package ID, version and SHA-256. The builders apply the application name and platform icons and copy the static launch image and its localized description to `resources/app/webui-launch/`. A plain build uses the WorkSwarm defaults. The optional `installationId` controls the platform installer identity. Omitting it preserves the original WorkSwarm identity.
+
+After installing the application, users import and enable WebUI extensions in **My Extensions** to use their workspace appearance, sign-in screens and native services. The source ZIP is delivered beside the application. Installing or opening the application does not install extensions. Electron can display its launch artwork before the WebUI is ready even in an empty workspace.
+
+Branded builds use the same local data root as WorkSwarm, normally `~/.jiuwenswarm`. Fully quit one application before opening the other to continue using the same projects, conversations, and local model settings.
+
 ## Development
 
 From this directory:
