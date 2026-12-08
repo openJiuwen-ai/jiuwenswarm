@@ -70,6 +70,7 @@ export interface RsiArtifactTaskCreateParams extends RsiTaskCreateBase {
   artifact_path?: string;
   /** Optional template PPTX used as layout/style reference for PRESENTATION. */
   template_path?: string;
+    ppt_backend?: 'html' | 'relay_native';
   /** Optional folder of related materials (images, docs, etc.) for PRESENTATION. */
   materials_path?: string;
 }
@@ -125,6 +126,7 @@ export interface RsiTaskGetResult {
     optimization_instruction: string | null;
     artifact_path: string | null;
     template_path: string | null;
+      ppt_backend?: 'html' | 'relay_native';
     materials_path: string | null;
     web_proxy_configured: boolean;
   };

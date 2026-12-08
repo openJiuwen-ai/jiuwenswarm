@@ -187,6 +187,7 @@ class RsiTask:
             "optimization_instruction": self.optimization_instruction,
             "artifact_path": self.artifact_path,
             "template_path": (self.config or {}).get("template_path"),
+            "ppt_backend": (self.config or {}).get("ppt_backend", "html"),
             "materials_path": (self.config or {}).get("materials_path"),
             # The URL may contain proxy credentials.  Return only whether a
             # task-scoped proxy was configured.

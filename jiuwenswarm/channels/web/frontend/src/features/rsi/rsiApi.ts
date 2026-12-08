@@ -339,6 +339,7 @@ function normalizeTask(value: unknown): RsiTaskGetResult {
       optimization_instruction: asNullableString(config.optimization_instruction),
       artifact_path: asNullableString(config.artifact_path),
       template_path: asNullableString(config.template_path),
+      ppt_backend: config.ppt_backend === 'relay_native' ? 'relay_native' : 'html',
       materials_path: asNullableString(config.materials_path),
       web_proxy_configured: config.web_proxy_configured === true,
     },
@@ -643,6 +644,9 @@ export function rsiTaskCreate(params: RsiTaskCreateParams): Promise<RsiTaskCreat
   if (params.artifact_path?.trim()) wire.artifact_path = params.artifact_path;
   if (params.scenario === 'ARTIFACT' && params.template_path?.trim()) {
     wire.template_path = params.template_path.trim();
+  }
+  if (params.scenario === 'ARTIFACT' && params.artifact_type === 'PRESENTATION' && params.ppt_backend) {
+    wire.ppt_backend = params.ppt_backend;
   }
   if (params.scenario === 'ARTIFACT' && params.materials_path?.trim()) {
     wire.materials_path = params.materials_path.trim();

@@ -39,6 +39,16 @@ def _harness_create_params(**overrides):
 
 
 class TestTaskCreate:
+    def test_presentation_persists_native_backend_without_connecting(self, ctx, monkeypatch):
+        monkeypatch.delenv("JIUWENSWARM_RELAY_PPT_CONNECTION", raising=False)
+        result = ctx.task_service.create({
+            "scenario": "ARTIFACT", "artifact_type": "PRESENTATION", "name": "native",
+            "model_refs": {"optimizer": "opt"}, "optimization_instruction": "做一页汇报",
+            "ppt_backend": "relay_native",
+        })
+        task = ctx.store.get(result["task_id"])
+        assert task.config["ppt_backend"] == "relay_native"
+
     def test_harness_ok(self, ctx):
         result = ctx.task_service.create(_harness_create_params())
         assert result["status"] == TaskStatus.CREATED.value

@@ -53,6 +53,8 @@ interface WorkbenchState {
   evaluation: PptEvaluationSummary | null;
   openIssueCount: number;
   renderStatus: PptRenderStatus;
+  pptBackend: 'html' | 'relay_native';
+  hostStatus: string | null;
   downloadUrl: string | null;
   briefQuestion: string | null;
   briefRevision: number;
@@ -131,6 +133,8 @@ function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         evaluation: payload.evaluation_summary,
         openIssueCount: payload.open_issue_count,
         renderStatus: payload.render_status,
+        pptBackend: payload.ppt_backend ?? 'html',
+        hostStatus: payload.host_status ?? null,
         downloadUrl: payload.download_url ?? null,
         briefQuestion: payload.brief_question?.trim() || null,
         briefRevision: payload.brief_revision ?? 0,
@@ -191,6 +195,8 @@ const initialState: WorkbenchState = {
   evaluation: null,
   openIssueCount: 0,
   renderStatus: 'pending',
+  pptBackend: 'html',
+  hostStatus: null,
   downloadUrl: null,
   briefQuestion: null,
   briefRevision: 0,
@@ -538,6 +544,11 @@ export function PresentationWorkbench({ task, onArtifactReadyChange }: Presentat
 
   return (
     <div className="rsi-ppt-workbench" data-testid="rsi-ppt-workbench">
+      {state.pptBackend === 'relay_native' ? (
+        <div className="rsi-ppt-workbench__meta" role="status">
+          Relay 原生 PPT · {({ connecting: '连接中', connected: '已连接', idle: '会话已释放', failed: '连接或执行失败', pending: '等待连接' } as Record<string, string>)[state.hostStatus ?? 'pending'] ?? '等待连接'}
+        </div>
+      ) : null}
       {showWorkbenchMeta ? (
         <div className="rsi-ppt-workbench__meta">
           <span>{activeVersion?.version ?? activeVersion?.label ?? '—'}</span>

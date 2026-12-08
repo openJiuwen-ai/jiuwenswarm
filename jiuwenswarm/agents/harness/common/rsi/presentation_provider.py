@@ -605,6 +605,10 @@ async def _run_rounds_with_progress(
         materials = str(getattr(request, "materials_path", None) or "").strip()
         templates = str(getattr(request, "template_path", None) or "").strip()
         recovery = {"recover_interrupted": True} if "recover_interrupted" in inspect.signature(run_rounds).parameters else {}
+        backend_name = getattr(request, "ppt_backend", "html")
+        if backend_name != "html":
+            from jiuwenswarm.server.rsi.relay_ppt_backend import make_ppt_backend
+            recovery["artifact_backend"] = make_ppt_backend(backend_name)
         return await run_rounds(
             instruction,
             workspace=flow_ws,

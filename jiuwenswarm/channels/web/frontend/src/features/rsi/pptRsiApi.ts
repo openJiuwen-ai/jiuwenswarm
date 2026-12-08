@@ -53,6 +53,8 @@ export interface PptComparisonSummary {
 }
 
 export interface PptWorkbenchResult {
+  ppt_backend?: 'html' | 'relay_native';
+  host_status?: string | null;
   task_id: string;
   artifact_id: string;
   versions: PptVersionInfo[];
@@ -307,6 +309,8 @@ function normalizeWorkbench(value: unknown, taskId: string): PptWorkbenchResult 
       ? raw.comparison_rounds.map(normalizeComparisonRound)
       : undefined,
     render_status: normalizeRenderStatus(raw.render_status ?? raw.status),
+    ppt_backend: raw.ppt_backend === 'relay_native' ? 'relay_native' : 'html',
+    host_status: asNullableString(raw.host_status),
     download_url: asNullableString(raw.download_url),
     brief_question: asNullableString(raw.brief_question ?? raw.question),
     wait_reason: asNullableString(raw.wait_reason),

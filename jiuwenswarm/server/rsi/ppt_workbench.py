@@ -109,6 +109,8 @@ def workbench_get(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         download_url = None
     return {
         "task_id": task_id,
+        "ppt_backend": task.config.get("ppt_backend", "html"),
+        "host_status": _native_host_status(flow_ws) if task.config.get("ppt_backend") == "relay_native" else None,
         "artifact_id": artifact_id,
         "render_status": render_status,
         "versions": versions,
@@ -413,17 +415,33 @@ def _resolve_flow_deck(task: Any) -> Path | None:
     return None
 
 
+def _native_host_status(workspace: Path) -> str:
+    try:
+        return str(json.loads((workspace / "native_host_state.json").read_text(encoding="utf-8"))["status"])
+    except (OSError, ValueError, KeyError):
+        return "pending"
+
+
 def _publish_flow_deck(task: Any, source: Path, artifact_id: str = "art_v0") -> Path:
     """Copy live ppt_flow deck into the HTTP-facing artifacts tree."""
     dest = Path(task.run_dir).expanduser() / "artifacts" / artifact_id / "deck.pptx"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    native = source.with_suffix("") / "native-evidence"
     if (
         dest.is_file()
         and dest.stat().st_size == source.stat().st_size
         and dest.stat().st_mtime >= source.stat().st_mtime
     ):
+        if native.is_dir():
+            shutil.copytree(native, dest.with_suffix("") / "native-evidence", dirs_exist_ok=True)
         return dest
     shutil.copy2(source, dest)
+    if native.is_dir():
+        shutil.copytree(native, dest.with_suffix("") / "native-evidence", dirs_exist_ok=True)
+    metadata = source.with_suffix("") / "native.json"
+    if metadata.is_file():
+        dest.with_suffix("").mkdir(exist_ok=True)
+        shutil.copyfile(metadata, dest.with_suffix("") / "native.json")
     return dest
 
 
