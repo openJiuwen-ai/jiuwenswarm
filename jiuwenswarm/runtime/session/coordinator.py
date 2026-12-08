@@ -1102,6 +1102,21 @@ class RuntimeSessionCoordinator:
         handle = self._registry.get(execution_id)
         return None if handle is None else handle.snapshot()
 
+    def can_admit_background_notification(
+        self, session_id: str, generation: int, request_id: str,
+    ) -> bool:
+        """Keep a background notification behind user work and pending controls."""
+        record = self._sessions.get(session_id)
+        if (
+            record is None or record.generation != generation or not record.control_ready.is_set()
+            or record.state in {RuntimeSessionState.QUIESCING, RuntimeSessionState.CLOSED}
+        ):
+            return False
+        return not any(
+            row.request_id != request_id
+            for row in self._registry.select(session_id=session_id, generation=generation, active_only=True)
+        )
+
     def snapshot_session(self, session_id: str) -> RuntimeSessionSnapshot | None:
         record = self._sessions.get(session_id)
         return None if record is None else self._snapshot(record)

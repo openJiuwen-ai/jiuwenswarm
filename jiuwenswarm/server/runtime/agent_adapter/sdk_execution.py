@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import asynccontextmanager
 from typing import Any, Callable
 
 from openjiuwen.harness.goal.schema import GoalStatus
@@ -43,6 +44,84 @@ class SDKExecutionDriver:
     def __init__(self, backend: Any, *, create_session: Callable[..., Any]) -> None:
         self._owner = backend
         self._create_session = create_session
+        self._background_output_task: asyncio.Task | None = None
+
+    def _bind_background_output(self, request: AgentRequest) -> None:
+        from jiuwenswarm.runtime.background_notifications import background_output_dispatcher
+
+        dispatch = background_output_dispatcher.get()
+        instance = self._owner._instance
+        setter = getattr(instance, "set_background_turn_wakeup_callback", None)
+        if request.channel_id != "web" or dispatch is None or not callable(setter):
+            return
+
+        def wake(session_id: str) -> None:
+            if session_id != request.session_id or instance is not self._owner._instance:
+                return
+            if self._background_output_task is None or self._background_output_task.done():
+                self._background_output_task = asyncio.create_task(dispatch(self, instance, request))
+                self._background_output_task.add_done_callback(self._observe_background_task)
+
+        setter(wake)
+
+    @staticmethod
+    def _observe_background_task(task: asyncio.Task) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("Background notification dispatch stopped", exc_info=error)
+
+    async def wait_background_output_released(self, instance: Any) -> None:
+        previous = getattr(self._owner, "_interaction_output_handoff", None)
+        if previous is not None and previous.owner is instance:
+            await previous.wait()
+
+    @asynccontextmanager
+    async def background_output(self, instance: Any, request: AgentRequest):
+        from jiuwenswarm.agents.harness.common.a4p.execution_context import (
+            AUTHORIZATION_EXECUTION_CONTEXTS,
+            build_authorization_execution_context,
+        )
+        from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
+            cleanup_permission_context,
+            setup_permission_context,
+        )
+        from jiuwenswarm.server.runtime.agent_adapter.output_handoff import OutputHandoff
+
+        owner = self._owner
+        previous = getattr(owner, "_interaction_output_handoff", None)
+        if instance is not owner._instance or (
+            previous is not None and previous.owner is instance and not previous.drained.is_set()
+        ):
+            yield None
+            return
+        context = build_authorization_execution_context(
+            request, agent_id=owner._agent_name, mode=(request.params or {}).get("mode") or "agent",
+        )
+        with owner._bind_permission_request_context(request):
+            token = setup_permission_context(request)
+            handoff = None
+            drained = False
+            try:
+                AUTHORIZATION_EXECUTION_CONTEXTS.activate(context)
+                stream = await instance.attach_output(background_request_id=request.request_id)
+                if stream is not None:
+                    handoff = OutputHandoff(instance, stream)
+                    owner._interaction_output_handoff = handoff
+                yield handoff
+                drained = True
+            finally:
+                try:
+                    if handoff is not None:
+                        await handoff.close(abort_active_round=not drained)
+                finally:
+                    AUTHORIZATION_EXECUTION_CONTEXTS.release(context.session_id, context.request_id)
+                    cleanup_permission_context(token)
+
+    @property
+    def background_owner(self) -> Any:
+        return self._owner
+
+    def parse_background_output(self, chunk: Any) -> Any:
+        return self._owner._parse_stream_chunk(chunk, _parent_session_id=self._owner._parent_session_id)
 
     async def start(self, session_id: str) -> None:
         """Bind a product Session and start this adapter's DeepAgent interaction loop.
@@ -86,6 +165,11 @@ class SDKExecutionDriver:
     async def stop(self) -> None:
         """Stop this adapter's DeepAgent interaction loop if it was started."""
         owner = self._owner
+        task = self._background_output_task
+        self._background_output_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if owner._instance is None:
             return
         session = (
@@ -133,6 +217,7 @@ class SDKExecutionDriver:
                     and not owner._goal_record_is_active()
                 ):
                     await previous.wait()
+            self._bind_background_output(request)
             stream = await owner._instance.attach_output()
             if stream is None and (answer is not None or not send_without_output):
                 if answer is not None:

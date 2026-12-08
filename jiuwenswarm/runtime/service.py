@@ -2988,7 +2988,12 @@ class AgentRuntime:
                     work_mode=(request.params or {}).get("work_mode"),
                 )
             )
+            from jiuwenswarm.runtime.background_notifications import background_output_dispatcher
+
             response_stream = agent.process_message_stream(request)
+            background_token = background_output_dispatcher.set(
+                getattr(self, "background_notification_dispatcher", None),
+            )
             try:
                 async for chunk in response_stream:
                     event = RuntimeEvent.from_agent_message(
@@ -3040,9 +3045,16 @@ class AgentRuntime:
                     yield event
                 activity_execution_succeeded = True
             finally:
-                close_stream = getattr(response_stream, "aclose", None)
-                if callable(close_stream):
-                    await close_stream()
+                try:
+                    close_stream = getattr(response_stream, "aclose", None)
+                    if callable(close_stream):
+                        await close_stream()
+                finally:
+                    try:
+                        background_output_dispatcher.reset(background_token)
+                    except ValueError:
+                        # A server-side stream closer can own a different Context.
+                        background_output_dispatcher.set(None)
         except GeneratorExit as exc:
             generator_exit = exc
             raise

@@ -1350,6 +1350,7 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
             runtime.set_session_message_service(
                 getattr(self, "_session_message_service", None)
             )
+        runtime.background_notification_dispatcher = self.execute_internal_background_notification
         return runtime
 
     async def send_push(self, msg) -> bool:

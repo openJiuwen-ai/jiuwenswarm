@@ -1114,6 +1114,7 @@ function parseSessionHistoryTimelineEntry(
   const at = recordTimestampIso(record) ?? '';
   const forkedFromSessionId = readForkSourceSessionId(record);
 
+  if (role === 'user' && record.message_origin === 'background_tool_notification') return null;
   if (role === 'user') {
     const userEventType = typeof record.event_type === 'string' ? record.event_type.trim() : '';
     if (userEventType.startsWith('design.')) return null;
