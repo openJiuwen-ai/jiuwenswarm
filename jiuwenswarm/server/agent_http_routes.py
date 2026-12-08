@@ -29,19 +29,33 @@ from jiuwenswarm.common.log_context import (
     unbind_log_session,
 )
 from jiuwenswarm.common.request_ext import METADATA_KEY
-from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import http_chat
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
 from jiuwenswarm.server.handlers import agents as agent_handlers
 from jiuwenswarm.server.http_invoke import invoke_stream, invoke_unary
+from jiuwenswarm.server.runtime.marketplace.asset_publish_context import (
+    PublishContextError,
+    publish_auth_mode,
+    publish_log_id,
+    publish_owner,
+)
 from jiuwenswarm.server.transports.http_sink import SSESink, UnaryHTTPSink
 
 logger = logging.getLogger(__name__)
 
 HTTP_CONNECTION_ID = "http"
 API_PREFIX = "/api/v1"
+_ASSET_PUBLISH_OPERATIONS = {
+    "describe": ReqMethod.ASSETS_PUBLISH_DESCRIBE,
+    "prepare": ReqMethod.ASSETS_PUBLISH_PREPARE,
+    "commit": ReqMethod.ASSETS_PUBLISH_COMMIT,
+    "status": ReqMethod.ASSETS_PUBLISH_STATUS,
+    "records": ReqMethod.ASSETS_PUBLISH_RECORDS,
+    "local-status": ReqMethod.ASSETS_PUBLISH_LOCAL_STATUS,
+}
 
 
 class _RequestBodyTooLarge(Exception):
@@ -127,6 +141,13 @@ def build_http_app(app_services: AppServices) -> FastAPI:
     @app.get(f"{API_PREFIX}/health")
     async def health() -> JSONResponse:
         return JSONResponse({"ok": True})
+
+    @app.post(f"{API_PREFIX}/marketplace/asset-publish/{{operation}}")
+    async def asset_publish(request: Request, operation: str) -> JSONResponse:
+        req_method = _ASSET_PUBLISH_OPERATIONS.get(operation)
+        if req_method is None:
+            return JSONResponse({"ok": False, "error": {"code": "METHOD_NOT_FOUND"}}, status_code=404)
+        return await _runtime_asset_publish(app_services, request, req_method)
 
     @app.post(f"{API_PREFIX}/agents/list")
     async def agents_list(request: Request) -> JSONResponse:
@@ -274,6 +295,55 @@ def _make_method_endpoint(
 
     endpoint.__name__ = "http_" + method_name.replace(".", "_")
     return endpoint
+
+
+async def _runtime_asset_publish(
+    app_services: AppServices, request: Request, req_method: ReqMethod
+) -> JSONResponse:
+    params = await _read_json(request)
+    sink = UnaryHTTPSink()
+    request_id = _header(request, "x-request-id", "") or _default_request_id()
+    try:
+        mode = publish_auth_mode()
+        if mode != "keycloak":
+            raise PublishContextError("AUTH_MODE_UNSUPPORTED")
+        owner = publish_owner(request, params, mode=mode)
+        user_id, _ = _rebuild_identity_from_headers(request)
+        if user_id != owner or _header(request, "x-channel-id", "") != "web":
+            raise PublishContextError("IDENTITY_MISMATCH")
+        publish = app_services.asset_publish
+        if publish is None:
+            raise PublishContextError("PUBLISH_UNAVAILABLE")
+    except PublishContextError as exc:
+        code = str(exc)
+        logger.warning(
+            "event=asset_publish.ingress_rejected service=agentserver method=%s request_id=%s result_code=%s",
+            req_method.value, publish_log_id(request_id), code,
+        )
+        await sink.send_response(AgentResponse(
+            request_id=request_id, channel_id="web", ok=False,
+            payload={"code": code, "error": code},
+        ))
+        return JSONResponse(_client_json(sink.body or {}))
+
+    ctx = _context_from_runtime(
+        app_services, request, params, req_method=req_method, sink=sink, is_stream=False,
+    )
+    ctx.request.request_id = request_id
+    ctx.request.metadata = {
+        **(ctx.request.metadata or {}),
+        "traceparent": _header(request, "traceparent", ""),
+    }
+
+    async def handle_publish(context: RequestContext) -> None:
+        await context.sink.send_response(await publish(context.request, request))
+
+    await invoke_unary(ctx, handle_publish)
+    body = _client_json(sink.body or {})
+    if body["ok"]:
+        # Runtime unwraps data.result. An operation record also has a result field.
+        body["data"] = {"result": body["data"]}
+    return JSONResponse(body, status_code=sink.status_code)
 
 
 async def _serve_method(

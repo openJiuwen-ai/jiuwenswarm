@@ -232,7 +232,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._adapter_registry = LazyAdapterRegistry(self)
         self._tokenizer_service_instance = None
         self._jiuwenmate_web_instance = None
-        self._ensure_app_services().adapter_registry = self._adapter_registry
+        app_services = self._ensure_app_services()
+        app_services.adapter_registry = self._adapter_registry
+        app_services.asset_publish = self._publish_asset
         # Tokenizer downloads are best-effort background work. Context creation
         # is local-only and falls back to string length while these tasks run.
         self._tokenizer_warmup_tasks: set[asyncio.Task] = set()
