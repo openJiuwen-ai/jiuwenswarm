@@ -61,15 +61,37 @@ const CONNECTED_MCP = {
 };
 const DISCONNECTED = { type: 'disconnected', name: MCP_NAME, applied: true, item: {} };
 const DELETED = { type: 'deleted', name: MCP_NAME, applied: true, item: {} };
+// uninstallPackage 读 response.item.id/name 定位要保留的目录卡（翻成未安装态）。
+const UNINSTALLED = {
+  type: 'uninstalled',
+  name: MCP_NAME,
+  applied: true,
+  item: { id: 'demo-hub', name: 'demo-hub' },
+};
+
+const HUB_MCP = {
+  id: 'demo-hub',
+  name: 'demo-hub',
+  runtimePackageName: 'demo-hub',
+  displayName: 'demo-hub',
+  description: 'Hub connector for uninstall path regression',
+  source: 'hub',
+  installed: true,
+  connectionState: 'connected',
+  integrationType: 'remote-mcp',
+  tags: [],
+};
 
 let disconnectCalls = 0;
 let deleteCalls = 0;
+let uninstallCalls = 0;
 let backCalls = 0;
 let disconnectGate = null;
 let deleteGate = null;
+let uninstallGate = null;
 
 function makeImpl() {
-  return async (method) => {
+  return async (method, params) => {
     if (method === 'mcp.disconnect') {
       disconnectCalls += 1;
       return disconnectGate ? disconnectGate.promise.then(() => DISCONNECTED) : DISCONNECTED;
@@ -78,15 +100,21 @@ function makeImpl() {
       deleteCalls += 1;
       return deleteGate ? deleteGate.promise.then(() => DELETED) : DELETED;
     }
+    if (method === 'mcp.uninstall') {
+      uninstallCalls += 1;
+      return uninstallGate
+        ? uninstallGate.promise.then(() => UNINSTALLED)
+        : UNINSTALLED;
+    }
     // mcp.show / equipment defaults 等挂载期读取：空对象即可，详情页按缺省渲染。
     return {};
   };
 }
 
-async function renderDetail() {
+async function renderDetail(name = MCP_NAME) {
   await act(async () => {
     rootEl.render(React.createElement(McpDetailPage, {
-      name: MCP_NAME,
+      name,
       fromMy: true,
       onBack: () => { backCalls += 1; },
     }));
@@ -103,9 +131,11 @@ const dialogTitle = () => q('connector-market-confirm-dialog')?.querySelector('h
 beforeEach(() => {
   disconnectCalls = 0;
   deleteCalls = 0;
+  uninstallCalls = 0;
   backCalls = 0;
   disconnectGate = null;
   deleteGate = null;
+  uninstallGate = null;
   globalThis.__webRequestImpl = makeImpl();
   useConnectorStore.setState({
     connectors: [],
@@ -258,4 +288,39 @@ test('弹窗打开期间连接态被后台改写：快照与实时不一致时�
   assert.ok(!q('connector-market-confirm-dialog'), '实时已重连时删除弹窗应自动关闭');
   assert.equal(disconnectCalls, 0, '不一致场景不应发出断开请求');
   assert.equal(deleteCalls, 0, '不一致场景不应发出删除请求');
+});
+
+// PR #11933 二次检视：hub 恒为卸载语义（isDeleteMode 与 linked 无关），已连接的 hub 连接器
+// 走"卸载"是设计内路径，且详情页 uninstallPackage 是全目录唯一入口——delete 互斥关窗
+// 若不限定 customize，弹窗会在打开瞬间被关掉，整条 hub 卸载路径被关死。
+test('已连接 hub 连接器卸载：删除语义弹窗正常打开并走 mcp.uninstall', async () => {
+  uninstallGate = deferred();
+  useConnectorStore.setState({
+    connectors: [{ ...HUB_MCP }],
+    myConnectors: [],
+  });
+  await renderDetail('demo-hub');
+
+  const uninstallBtn = q('connector-market-mcp-detail-unbind');
+  assert.ok(uninstallBtn, '已连接 hub 应渲染卸载按钮');
+  assert.equal(uninstallBtn.textContent.trim(), 'Uninstall', 'hub 连接态按钮文案应是卸载（Uninstall）');
+
+  await act(async () => { uninstallBtn.click(); });
+  assert.ok(q('connector-market-confirm-dialog'), '点卸载后应弹出确认弹窗');
+  assert.ok(dialogTitle().includes('Permanently delete demo-hub?'), 'hub 弹窗即删除语义');
+  // 关键回归断言：hub + connected 不应被 delete 互斥关窗关掉（基线缺陷为弹窗闪现即消失）。
+  await act(async () => { await new Promise((r) => setImmediate(r)); });
+  await act(async () => {});
+  assert.ok(q('connector-market-confirm-dialog'), 'hub 已连接态弹窗不应被自动关窗');
+  assert.ok(dialogTitle().includes('Permanently delete demo-hub?'), '停留期间文案保持删除语义');
+
+  await act(async () => { q('connector-market-confirm-ok').click(); });
+  assert.equal(uninstallCalls, 1, '确认应走 mcp.uninstall（uninstallPackage 唯一入口）');
+  assert.equal(disconnectCalls, 0, 'hub 卸载不应走 mcp.disconnect');
+  assert.equal(deleteCalls, 0, 'hub 卸载不应走 mcp.delete_custom');
+
+  await act(async () => { uninstallGate.resolve(); });
+  await act(async () => {});
+  assert.ok(!q('connector-market-confirm-dialog'), '卸载完成后弹窗应关闭');
+  assert.equal(backCalls, 1, '卸载成功后应返回列表');
 });
