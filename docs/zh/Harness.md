@@ -255,6 +255,8 @@ JiuwenSwarm 的视频工具由独立的 `models.video` 模型配置驱动：
 
 多模态模型配置可以显式传入，也可以通过环境变量构造：`VisionModelConfig.from_env()` 会读取 `VISION_API_KEY`、`VISION_BASE_URL`、`VISION_MODEL` 等变量；`AudioModelConfig.from_env()` 会读取 `AUDIO_API_KEY`、`AUDIO_BASE_URL`、`AUDIO_TRANSCRIPTION_MODEL`、`AUDIO_QUESTION_ANSWERING_MODEL` 等变量。`enable_read_image_multimodal=True` 时，`read_file` 读取图片可以附带原生多模态输入；关闭后只返回图片元数据并提示使用视觉工具。
 
+JiuwenSwarm 将缺失的 `react.enable_read_image_multimodal` 和旧配置中的 `null` 都按 `false` 处理。只有显式配置 `auto` 才会探测。使用环境变量时也支持 `true`、`false` 和 `auto` 等字符串，忽略首尾空格和大小写。
+
 在 JiuwenSwarm 应用中，Work 与默认 Code 共用多模态配置解析、工具构建、注册和热更新逻辑：
 
 - 视觉、音频、视频理解读取 `config.yaml` 的 `models.vision/audio/video`，支持 `model_config` 和 `model_client_config`。配置需要包含 API key、地址、模型名及 provider；能力开关优先读取 `VISION_ENABLED`、`AUDIO_ENABLED`、`VIDEO_ENABLED`，其次读取对应模型块的 `enabled`。未显式设置开关的完整旧配置继续生效。

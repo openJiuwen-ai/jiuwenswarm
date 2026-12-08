@@ -384,8 +384,7 @@ models:
         # 该模型是否接受图片输入（原生多模态）。可选键，默认不填。
         #   true： 直接按「支持」处理。
         #   false：不向该模型发送原生图片输入，且服务启动时不再为该条目发探测请求。
-        #   不填： 视为「未声明」，交给 react.enable_read_image_multimodal，
-        #          再退回启动探测（image_modality_warmup）得出的结论。
+        #   不填： 视为「未声明」，交给 react.enable_read_image_multimodal；仅 auto 会用探测缓存。
         # 优先级：supports_vision > react.enable_read_image_multimodal > 探测缓存。
         # 纯文本模型建议显式填 false。探测会发一张纯红小图并问「这是什么颜色」，
         # 判定标准是回答里是否出现该颜色词。收不到图的文本模型也可能猜中 red，
@@ -755,9 +754,9 @@ kv_cache_affinity_config:
 react:
   agent_name: main_agent
   enable_task_loop: true
-  # read_file 图片输入策略：null=自动探测，false=纯文本，true=启用多模态。
+  # read_file 图片输入策略：false/null/缺失=纯文本，true=启用多模态，auto=主动探测。
   # 必须在模板中显式声明，否则配置迁移会将用户或 Benchmark 写入的值当作废弃字段删除。
-  enable_read_image_multimodal: null
+  enable_read_image_multimodal: false
   # 单轮任务循环等待上限（秒）；null 表示不限时，避免长任务被静默截断
   completion_timeout: null
   # 主 Agent 内层 ReAct 轮次上限。不配则无上限；显式配置后即使开启 task_loop 也会生效。
