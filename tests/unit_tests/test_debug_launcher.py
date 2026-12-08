@@ -206,12 +206,13 @@ def test_wait_for_port_banner_stops_when_service_dies(tmp_path: Path):
     log_path = tmp_path / "swarm.log"
     log_path.write_text("boom\n", encoding="utf-8")
 
+    clock = MagicMock(time=debug_launcher.time.time, sleep=MagicMock())
     with patch.object(debug_launcher, "is_process_alive", return_value=False):
-        with patch.object(debug_launcher.time, "sleep") as sleeper:
+        with patch.object(debug_launcher, "time", clock):
             banner = debug_launcher._wait_for_port_banner(log_path, 4242, timeout=30.0)
 
     assert banner is None
-    sleeper.assert_not_called()
+    clock.sleep.assert_not_called()
 
 
 def test_wait_for_port_banner_falls_back_to_partial(tmp_path: Path):

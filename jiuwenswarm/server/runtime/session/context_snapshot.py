@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -382,7 +383,8 @@ def _prune_snapshots(session_id: str, current: dict, previous: Any) -> None:
 
 
 async def save_context_snapshot(*, context_engine: Any, session: Any,
-                                 consumed_request_ids: set[str] | None = None) -> bool:
+                                 consumed_request_ids: set[str] | None = None,
+                                 prepare_commit: Callable[[], None] | None = None) -> bool:
     """Commit the actual window and its consumed boundary with native HITL state."""
     session_id = str(session.get_session_id())
     context = context_engine.get_context(session_id=session_id)
@@ -407,6 +409,8 @@ async def save_context_snapshot(*, context_engine: Any, session: Any,
                 states = await prepare_context_snapshot(context_engine=context_engine, session=session, states=states)
                 session.update_state({"context": None})
                 session.update_state({"context": states})
+                if prepare_commit is not None:
+                    prepare_commit()
                 with prepared_context_checkpoint(binding):
                     await session.commit()
             except BaseException:

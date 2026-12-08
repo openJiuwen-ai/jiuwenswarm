@@ -22,7 +22,7 @@ from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.session.model import TEAM_ATTACH_ONLY_PARAM
-from jiuwenswarm.server.ipc.protocol import request_scope
+from jiuwenswarm.server.ipc.protocol import load_agent_request, request_scope
 
 
 _SESSION_INSPECTION_METHODS = frozenset({
@@ -190,6 +190,17 @@ class WorkerEventStore:
         """Resolve a server push target before acquiring its publication lock."""
         metadata = wire.get("metadata") or {}
         target = str(wire.get("session_id") or "")
+        body = wire.get("body") or {}
+        if (metadata.get(E2A_WIRE_SERVER_PUSH_KEY) and isinstance(body, dict)
+                and body.get("event_type") == "team.permission.retired"):
+            event = body.get("delta") or {}
+            if not isinstance(event, dict) or event.get("session_id") != target or not wire.get("channel"):
+                raise ValueError("Team permission retirement has no verified session route")
+            if "user_id" not in metadata or "app_id" not in metadata or "agent_ref" not in wire:
+                raise ValueError("Team permission retirement has no original caller scope")
+            # The publishing task can inherit an unrelated dispatch or outlive it.
+            return load_agent_request({"session_id": target, "channel_id": wire["channel"],
+                                       "agent_ref": wire["agent_ref"], "metadata": metadata})
         if metadata.get(E2A_WIRE_SERVER_PUSH_KEY) and target:
             if record is not None and target == record.scope[-1]:
                 return None

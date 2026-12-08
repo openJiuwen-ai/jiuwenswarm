@@ -165,6 +165,7 @@ def test_exact_and_recent_fetch_routes(tmp_path: Path) -> None:
         workspace_root=tmp_path,
         original_user_intent=discovery,
         recent_url_sources=recent,
+        guarded_fetch=True,
     )
 
     assert explicit_route.source == SEMANTIC_REVIEW_SOURCE

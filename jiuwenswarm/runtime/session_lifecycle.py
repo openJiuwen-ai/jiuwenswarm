@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol
 
+from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.runtime.session.model import (
     ExecutionLifecycleContext,
     SessionLifecycleContext,
 )
-
 
 class SessionKind(str, Enum):
     """Stable business kind used by lifecycle participants."""
@@ -277,6 +277,12 @@ class SessionRuntimeLifecyclePort(Protocol):
         session_id: str,
     ) -> None:
         """Release one ``begin_request_stop`` hold for the session."""
+        ...
+
+    async def publish_member_permission_retired(
+        self, session_id: str, *, generation: int, delivery: AgentRequest, control_id: str,
+    ) -> None:
+        """Publish the exact successfully retired Team Smart control identity."""
         ...
 
     async def publish_pause_completed(
