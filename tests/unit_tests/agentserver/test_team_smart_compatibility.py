@@ -6,14 +6,137 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from openjiuwen.agent_teams.runtime.gate import InteractGate
 from openjiuwen.agent_teams.spawn.inprocess_handle import InProcessSpawnHandle
 
-from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
-    TeamSmartPermissionSession,
-)
+from jiuwenswarm.agents.harness.team.team_manager import TeamManager
+from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import TeamSmartPermissionSession
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import HOST_USER_ORIGIN_EXTERNAL
+from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+from jiuwenswarm.server.runtime.agent_adapter import team_permission_recovery
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capability", ["enable_hitt", "enable_bridge", "external_cli_agents"])
+@pytest.mark.parametrize("bound", [False, True])
+async def test_manager_falls_back_only_for_uninstalled_candidate(monkeypatch, capability, bound):
+    import jiuwenswarm.agents.harness.team.team_manager as module
+
+    config = {"permissions": {"enabled": True, "mode": "auto"}}
+    monkeypatch.setattr(module, "get_session_metadata", lambda *_args, **_kw: {})
+    manager = TeamManager()
+    manager.bind_generation("compat", 1)
+    manager.begin_request("compat", "first", generation=1)
+    turn = UserTurn("Start mixed team", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+    state = manager.accept_smart_permission_turn("compat", "first", turn, permissions=config["permissions"])
+    state.runtime = object()  # Real admission sets this service before assembly.
+    spec = SimpleNamespace(team_name="mixed", leader=SimpleNamespace(goal=None, cli_agent=None),
+                           dispatch_mode="autonomous", spawn_mode="inprocess", transport=None,
+                           enable_hitt=False, enable_bridge=False, external_cli_agents=[],
+                           predefined_members=[], metadata={}, bootstrap_mode="leader",
+                           build_context=SimpleNamespace(extras={}))
+    setattr(spec, capability, [{"cli_agent": "codex"}] if capability == "external_cli_agents" else True)
+    original = getattr(spec, capability)
+    monkeypatch.setattr(manager, "_ensure_postgresql_for_leader", AsyncMock())
+    monkeypatch.setattr(manager, "_load_session_team_spec", lambda *_a, **_kw: (spec, bound))
+    monkeypatch.setattr(manager, "_apply_session_scoped_team_name", lambda *_a, **_kw: None)
+    monkeypatch.setattr("jiuwenswarm.agents.swarm.enrich_team_spec_for_swarm", lambda *_a, **_kw: None)
+    monkeypatch.setattr("jiuwenswarm.agents.harness.common.memory.team_memory_members.prepare_team_memory", AsyncMock())
+    monkeypatch.setattr(module, "_runner_team_runtime_manager",
+                        lambda _: SimpleNamespace(pool=SimpleNamespace(get=AsyncMock(return_value=None))))
+    async with manager.get_startup_lock("compat"):
+        if bound:
+            with pytest.raises(ValueError, match="execution_shape_unsupported"):
+                await manager.get_swarm_enriched_team_spec("compat", mode="team", config_base=config)
+            assert manager.get_smart_permission_session("compat") is state
+        else:
+            result = await manager.get_swarm_enriched_team_spec("compat", mode="team", config_base=config)
+            assert result is spec
+            assert result.metadata["team_smart_permission_fallback"] is True
+            assert manager.get_smart_permission_session("compat") is None
+    assert getattr(spec, capability) == original
+    assert config["permissions"]["mode"] == "auto"
+
+
+def _install_pause_runner(monkeypatch, manager, entry, finish, *, check, get_entry=None):
+    from jiuwenswarm.agents.harness.team import team_manager as module
+
+    pool = SimpleNamespace(get=get_entry if get_entry is not None else AsyncMock(return_value=entry))
+    monkeypatch.setattr(module, "_runner_team_runtime_manager", lambda _: SimpleNamespace(pool=pool))
+    monkeypatch.setattr(module, "_persist_session_paused_flag", lambda *_a, **_kw: None)
+    for name in ("_pause_swarmflow_runs", "_broadcast_running_task_freeze", "_cleanup_runtime_locals"):
+        monkeypatch.setattr(manager, name, AsyncMock())
+
+    async def pause_runner(**_kw):
+        check()
+        entry.state = "paused"
+        await entry.interact_gate.close_and_drain()
+        finish.set()
+        return True
+
+    monkeypatch.setattr(module.Runner, "pause_agent_team", pause_runner)
+
+
+def _register_pause_producer(manager, state, entry, finish, exhausted, commit):
+    async def produce():
+        await finish.wait()
+        state.observe_stream_exhausted()
+        exhausted.set()
+        await commit.wait()
+
+    task = asyncio.create_task(produce())
+    manager.register_stream_task(state.session_id, task, generation=state.generation)
+    manager._active_team_names[state.session_id] = state.team_name
+    manager._runner_team_agents[state.session_id] = entry.agent
+    return task
+
+
+@pytest.mark.asyncio
+async def test_manager_pause_waits_for_original_commit_before_recovery(monkeypatch):
+    sid, team = "pause-compat", "pause-team"
+    manager = TeamManager()
+    manager.bind_generation(sid, 1)
+    state = TeamSmartPermissionSession(sid, 1, team_name=team)
+    state.members["old"] = SimpleNamespace(member_name="member", role="teammate")
+    manager._smart_permission_sessions[sid] = state
+    finish, exhausted, commit = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    gate = InteractGate()
+    agent = SimpleNamespace(spawn_manager=SimpleNamespace(spawned_handles={}, _spawning=set(),
+                            recovery_tasks=set(), _approval_recovery_attempts={}), channel_id="web")
+    entry = SimpleNamespace(agent=agent, current_session_id=sid, state="running", interact_gate=gate)
+
+    producer = _register_pause_producer(manager, state, entry, finish, exhausted, commit)
+
+    def check():
+        assert manager.is_request_stop_pending(sid)
+
+    _install_pause_runner(monkeypatch, manager, entry, finish, check=check)
+    pause = asyncio.create_task(manager.pause_session_runtime(sid, generation=1))
+    try:
+        await asyncio.wait_for(exhausted.wait(), 2)
+        assert state.paused_handles == (None,)
+        assert manager.is_request_stop_pending(sid)
+        assert not pause.done()
+        commit.set()
+        result = await asyncio.wait_for(pause, 2)
+        assert result.resumable
+        assert state.paused_handles == ()
+        assert not manager.is_request_stop_pending(sid)
+        state.request_ids.append("continue")
+        checkpoint = AsyncMock()
+        monkeypatch.setattr(team_permission_recovery, "retire_abandoned_teammate_approvals", checkpoint)
+        assert await team_permission_recovery.prepare_team_permission_recovery(
+            manager, sid, team, None, "continue",
+        ) is state
+        checkpoint.assert_awaited_once()
+        assert state._pause_completion is None
+    finally:
+        finish.set()
+        commit.set()
+        await asyncio.gather(producer, pause, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -105,3 +228,90 @@ async def test_pause_proof_preserves_historical_unknowns_and_late_live_handles()
     finally:
         live.cancel()
         await asyncio.gather(live, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_pause_holds_smart_admitted_while_waiting_for_lifecycle_owner(monkeypatch):
+    sid, team = "late-smart", "late-smart-team"
+    manager = TeamManager()
+    manager.bind_generation(sid, 1)
+    stop_entered, stop_release = asyncio.Event(), asyncio.Event()
+    pool_entered, pool_release = asyncio.Event(), asyncio.Event()
+    stream_release = asyncio.Event()
+    followup_entered = asyncio.Event()
+    samples = []
+
+    lifecycle_lock = manager._get_lifecycle_lock(sid)
+
+    class HeldLifecycle:
+        async def __aenter__(self):
+            stop_entered.set()
+            await stop_release.wait()
+            await lifecycle_lock.acquire()
+
+        async def __aexit__(self, *_args):
+            lifecycle_lock.release()
+
+    monkeypatch.setattr(manager, "_get_lifecycle_lock", lambda _: HeldLifecycle())
+    gate = InteractGate()
+    agent = SimpleNamespace(spawn_manager=SimpleNamespace(spawned_handles={}, _spawning=set(),
+                            recovery_tasks=set(), _approval_recovery_attempts={}), channel_id="web")
+    entry = SimpleNamespace(agent=agent, current_session_id=sid, state="running", interact_gate=gate)
+
+    async def get_entry(_name):
+        samples.append(manager.is_request_stop_pending(sid))
+        pool_entered.set()
+        await pool_release.wait()
+        return entry
+
+    def check():
+        assert manager.is_request_stop_pending(sid)
+
+    _install_pause_runner(monkeypatch, manager, entry, stream_release, check=check, get_entry=get_entry)
+    pause = asyncio.create_task(manager.pause_session_runtime(sid, generation=1))
+    producer = followup = None
+    try:
+        await asyncio.wait_for(stop_entered.wait(), 2)
+        assert not manager.is_request_stop_pending(sid)
+        # First admission occurs after the wrapper checks, while lifecycle entry awaits.
+        manager.begin_request(sid, "first", generation=1)
+        turn = UserTurn("Start team", "web", "en", {}, origin_kind=HOST_USER_ORIGIN_EXTERNAL)
+        state = manager.accept_smart_permission_turn(
+            sid, "first", turn, permissions={"enabled": True, "mode": "auto"},
+        )
+        state.runtime = object()
+        state.team_name = team
+        state.members["old"] = SimpleNamespace(member_name="member", role="teammate")
+        manager._active_team_names[sid] = team
+        manager._runner_team_agents[sid] = agent
+
+        async def original():
+            await stream_release.wait()
+            state.observe_stream_exhausted()
+
+        producer = asyncio.create_task(original())
+        manager.register_stream_task(sid, producer, generation=1)
+        stop_release.set()
+        await asyncio.wait_for(pool_entered.wait(), 2)
+        assert samples == [True]  # Hold precedes the first captured-owner await.
+
+        async def replacement():
+            followup_entered.set()
+            await manager.wait_for_request_stop(sid)
+
+        followup = asyncio.create_task(replacement())
+        await asyncio.wait_for(followup_entered.wait(), 2)
+        assert not followup.done()
+        pool_release.set()
+        result = await asyncio.wait_for(pause, 2)
+        await asyncio.wait_for(followup, 2)
+        assert result.resumable
+        assert samples == [True, True]
+        assert not manager.is_request_stop_pending(sid)
+        assert state.paused_handles == ()
+    finally:
+        stop_release.set()
+        pool_release.set()
+        stream_release.set()
+        await asyncio.gather(*(task for task in (pause, producer, followup) if task is not None),
+                             return_exceptions=True)
