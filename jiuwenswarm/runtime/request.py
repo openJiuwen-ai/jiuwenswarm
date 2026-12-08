@@ -395,6 +395,7 @@ async def prepare_chat_turn(
     *,
     sync_metadata: bool = True,
     metadata_sync: Callable[..., str | None] = sync_chat_request_metadata,
+    recheck_team_plan: Callable[[], None] | None = None,
     agent_definition: dict[str, Any] | None = None,
     agent_definition_fingerprint: str | None = None,
 ) -> tuple[str, str | None, Any]:
@@ -481,6 +482,8 @@ async def prepare_chat_turn(
 
     def admit_request() -> str | None:
         nonlocal session_metadata
+        if recheck_team_plan is not None:
+            recheck_team_plan()
         if sync_metadata:
             project_dir = metadata_sync(
                 request,
