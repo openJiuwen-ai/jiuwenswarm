@@ -27,26 +27,22 @@ generated: true
 | [gateway/channel_manager/web](#module-gateway-channel_manager-web) |
 | [jiuwenswarm](#module-jiuwenswarm) |
 | [jiuwenswarm/agents/harness](#module-jiuwenswarm-agents-harness) |
-| [jiuwenswarm/agents/harness/code/rails](#module-jiuwenswarm-agents-harness-code-rails) |
 | [jiuwenswarm/agents/harness/code/rails/heartbeat](#module-jiuwenswarm-agents-harness-code-rails-heartbeat) |
 | [jiuwenswarm/agents/harness/common](#module-jiuwenswarm-agents-harness-common) |
 | [jiuwenswarm/agents/harness/common/memory](#module-jiuwenswarm-agents-harness-common-memory) |
 | [jiuwenswarm/agents/harness/common/prompt](#module-jiuwenswarm-agents-harness-common-prompt) |
 | [jiuwenswarm/agents/harness/common/rails](#module-jiuwenswarm-agents-harness-common-rails) |
 | [jiuwenswarm/agents/harness/common/rails/eternal_conversation](#module-jiuwenswarm-agents-harness-common-rails-eternal_conversation) |
-| [jiuwenswarm/agents/harness/common/rails/interrupt](#module-jiuwenswarm-agents-harness-common-rails-interrupt) |
 | [jiuwenswarm/agents/harness/common/recommendation](#module-jiuwenswarm-agents-harness-common-recommendation) |
 | [jiuwenswarm/agents/harness/common/rsi](#module-jiuwenswarm-agents-harness-common-rsi) |
 | [jiuwenswarm/agents/harness/common/tools](#module-jiuwenswarm-agents-harness-common-tools) |
 | [jiuwenswarm/agents/harness/common/tools/cron](#module-jiuwenswarm-agents-harness-common-tools-cron) |
-| [jiuwenswarm/agents/harness/minimal](#module-jiuwenswarm-agents-harness-minimal) |
 | [jiuwenswarm/agents/harness/team](#module-jiuwenswarm-agents-harness-team) |
 | [jiuwenswarm/agents/harness/team/rails](#module-jiuwenswarm-agents-harness-team-rails) |
 | [jiuwenswarm/agents/swarm](#module-jiuwenswarm-agents-swarm) |
 | [jiuwenswarm/channels/desktop](#module-jiuwenswarm-channels-desktop) |
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
 | [jiuwenswarm/channels/desktop/office_addins](#module-jiuwenswarm-channels-desktop-office_addins) |
-| [jiuwenswarm/channels/process_cli](#module-jiuwenswarm-channels-process_cli) |
 | [jiuwenswarm/channels/tui](#module-jiuwenswarm-channels-tui) |
 | [jiuwenswarm/channels/tui/frontend](#module-jiuwenswarm-channels-tui-frontend) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
@@ -236,14 +232,6 @@ generated: true
 | [F_20261124_1130_prompt-source-consolidation](features/F_20261124_1130_prompt-source-consolidation.md) | F | 普通 Code 与共享英文提示词原地精简 | MengHan18 | 无独立 D：依据用户明确授权的提交版整理任务及已确认的共享英文原地精简范围，无独立仓内设计编号。 |
 | [F_20261201_1200_todo-write-consumer-migration](features/F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 
-<a id="module-jiuwenswarm-agents-harness-code-rails"></a>
-
-## jiuwenswarm/agents/harness/code/rails
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与启动依赖按需加载 | 刘瑜 | 无独立 D：用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。 |
-
 <a id="module-jiuwenswarm-agents-harness-code-rails-heartbeat"></a>
 
 ## jiuwenswarm/agents/harness/code/rails/heartbeat
@@ -314,14 +302,6 @@ generated: true
 |---|---|---|---|---|
 | [B_20261207_0902_swarm-request-latency](bugfix/jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 
-<a id="module-jiuwenswarm-agents-harness-common-rails-interrupt"></a>
-
-## jiuwenswarm/agents/harness/common/rails/interrupt
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与启动依赖按需加载 | 刘瑜 | 无独立 D：用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。 |
-
 <a id="module-jiuwenswarm-agents-harness-common-recommendation"></a>
 
 ## jiuwenswarm/agents/harness/common/recommendation
@@ -362,14 +342,6 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261027_1553_reminder-tool-routing](bugfix/jiuwenswarm/agents/harness/common/tools/cron/B_20261027_1553_reminder-tool-routing.md) | B | Code 模式中文提醒错误路由到 heartbeat | MengHan18 | 无独立 D：针对 Issue 5615 的局部工具选路缺陷修复，无独立设计。 |
-
-<a id="module-jiuwenswarm-agents-harness-minimal"></a>
-
-## jiuwenswarm/agents/harness/minimal
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与启动依赖按需加载 | 刘瑜 | 无独立 D：用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。 |
 
 <a id="module-jiuwenswarm-agents-harness-team"></a>
 
@@ -442,14 +414,7 @@ generated: true
 |---|---|---|---|---|
 | [B_20261201_1720_pane-borrows-desktop-login](bugfix/jiuwenswarm/channels/web/B_20261201_1720_pane-borrows-desktop-login.md) | B | Office 侧边栏连接不带登录身份，登录送的免费模型不可选 | zhiwen | 无独立 D：网关按握手读取登录身份的既有约定不变；桌面本地服务在转发侧边栏握手时补上桌面窗口的登录。无独立设计文档，取舍记录在本文。 |
 
-<a id="module-jiuwenswarm-channels-process_cli"></a>
-
-## jiuwenswarm/channels/process_cli
-
-| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
-|---|---|---|---|---|
-| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与启动依赖按需加载 | 刘瑜 | 无独立 D：用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。 |
-
+| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 接入极简模式 | 刘瑜 | 无独立 D：用户明确要求回退启动依赖优化，仅保留 CLI 极简模式接入；复用已有 MinimalAdapter，不更改后端架构。 |
 <a id="module-jiuwenswarm-channels-tui"></a>
 
 ## jiuwenswarm/channels/tui
@@ -1085,7 +1050,6 @@ generated: true
 | [F_20261123_1526_bundled-agent-memory](features/F_20261123_1526_bundled-agent-memory.md) | F | Work 与 Code 主 Agent 迁移到内置 Agent Memory 插件 | y00841611 | 无独立 D：本文记录插件迁移的实现与决策；运行契约见仓内 S_04。 |
 | [F_20261201_1200_todo-write-consumer-migration](features/F_20261201_1200_todo-write-consumer-migration.md) | F | 对齐共享 todo_write 的宿主消费链路 | MengHan18 | 无独立 D：按用户确认，将完整提交版拆为 Todo 接口迁移和提示词精简两批；本记录只描述第一批。 |
 | [F_20261202_1533_managed-chat-chrome](features/F_20261202_1533_managed-chat-chrome.md) | F | 外部 Chrome 按单 Agent 会话并行 | ShowHsiang | 无独立 D：用户明确选择每个会话独立进程和登录态，复用已有 SDK 实例机制，无独立设计文档。 |
-| [F_20261208_1210_cli-minimal-lazy-startup](features/F_20261208_1210_cli-minimal-lazy-startup.md) | F | Process CLI 极简模式与启动依赖按需加载 | 刘瑜 | 无独立 D：用户明确要求联合优化、验证并适配 0.2.10/develop；本次复用已有 MinimalAdapter，调整 CLI 入口和导入边界，不新增运行时架构。 |
 | [B_20261031_0946_ttse-codecheck-boundaries](bugfix/jiuwenswarm/B_20261031_0946_ttse-codecheck-boundaries.md) | B | TTSE 相关 CodeCheck 受保护访问与关闭条件复杂度修复 | xinyang_bali | 无独立 D：按用户提供的 20 项 CodeCheck 清单修复实现边界，沿用当前 TTSE 通用运行契约，无独立 D。 |
 | [B_20261031_1042_pr9317-review](bugfix/jiuwenswarm/server/B_20261031_1042_pr9317-review.md) | B | PR 9317 插件模式校验与 Front 遗留启动链清理 | xinyang_bali | 无独立 D：根据 openJiuwen-bot 检视意见清理现有实现，不引入新接口或架构方案，无独立 D。 |
 | [B_20261031_1053_atomgit-review](bugfix/jiuwenswarm/server/B_20261031_1053_atomgit-review.md) | B | PR 9317 AtomGit 取消、补丁兼容与注销恢复修复 | xinyang_bali | 无独立 D：根据机器人检视修复现有资源生命周期和可选补丁边界，不引入独立方案。 |

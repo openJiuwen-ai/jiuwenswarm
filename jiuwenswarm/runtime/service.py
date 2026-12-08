@@ -4362,7 +4362,7 @@ class AgentRuntime:
         """
         # Keep this dependency lazy with the request-shape inspection path.
         # pylint: disable-next=import-outside-toplevel
-        from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
+        from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
             is_interrupt_resume_payload,
         )
 

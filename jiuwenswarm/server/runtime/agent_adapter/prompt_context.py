@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from openjiuwen.core.events import Event, SessionContext
 
-from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     is_interrupt_resume_payload,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
