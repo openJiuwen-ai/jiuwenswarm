@@ -79,7 +79,7 @@ CLI 入口变更位于 commands.py、display_context.py、main.py、repl.py，�
 
 耗时记录来自 Windows 11/Python 3.11.15、新 OS 进程、隔离 home/config/data 和 legacy 布局，使用本地固定 HTTP/SSE 模型隔离外网与文本生成波动。五阶段之和到模型派发，Agent 首段正文和父进程收到回复另计；不是远端大模型性能或稳定 P95。回退后的测试和实际安装包检查在完成后追加，不把优化版本的通过数当作回退后结果。
 
-## 回退后的实际验收
+## 历史：回退后的实际验收
 
 - 两分支净差异均为 12 个文件：四个 CLI 产品文件、三份 CLI 回归、中英文文档、当前 F 和两份索引。全部后端及 Harness 文件与固定目标一致。
 - 回退后相关回归：0.2.10 **1269 passed，2 skipped in 219.58s**；develop **1271 passed，2 skipped in 202.48s**。
@@ -90,7 +90,7 @@ CLI 入口变更位于 commands.py、display_context.py、main.py、repl.py，�
 
 ## 后续实施：仅 Swarm 按需初始化
 
-用户随后要求重新处理“注册后依赖加载与初始化”，并明确限定 Core 不改。本轮只修改 Swarm，pyproject.toml、uv.lock、Core 源码和依赖 revision 保持原样。撤销的 Core 实验不计入本轮性能和验收结果。
+用户随后要求重新处理“注册后依赖加载与初始化”，并明确限定 Core 不改。本轮只修改 Swarm，pyproject.toml、uv.lock、Core 源码和依赖 revision 保持原样。
 
 ### 实际改动与触发时机
 
@@ -98,7 +98,7 @@ CLI 入口变更位于 commands.py、display_context.py、main.py、repl.py，�
 - Minimal 的上下文窗口、tokenizer、压缩与 KV affinity 配置复用共享轻量配置模块，避免为了取得配置函数而导入完整 Work 适配器。其计算结果和模型切换行为保持一致。
 - AgentManager 仅为 Minimal 选择延迟 SkillManager 的 Facade 构造路径。无选定 Skill 的普通请求不构造技能管理器或执行 Facade 的 Team Skill 准备；有选定 Skill 时在模型请求前完成校验和正文读取，调用 skill_tool 时在授权之后、实际执行之前完成管理器准备。
 - SkillManager 工厂使用锁保证单次构造，成功后绑定安装回调。工具准备放在线程中；已拒绝工具不触发准备，准备失败通过 AbortError 阻止继续执行，不能吞错后运行工具。
-- 非 Web UserTurn 直接进入原有文本/中断渲染流程；prompt-context 和响应封装不为非 Web 请求提前加载 A2UI 集成。渠道判断不导入集成层；0.2.10 的 Team A2UI 缓冲器仅在 Team 分支构造，develop 的个人版快照路径不加载企业 A2UI 服务。Web 原有事件渲染与企业配置路径保留。
+- 非 Web UserTurn 直接进入原有文本/中断渲染流程；prompt-context 和响应封装不为非 Web 请求提前加载 A2UI 集成。渠道判断不导入集成层；两分支的 Team A2UI 缓冲器仅在 Team 分支构造，develop 的个人版快照路径不加载企业 A2UI 服务。Web 原有事件渲染与企业配置路径保留。
 
 ### 保留与限制
 
@@ -108,4 +108,27 @@ Core 的聚合导入、连接器/解析器注册、DeepAgent 装配等依然由�
 
 ### 本轮验收
 
-证据目录：cli-demand-swarm-only-20261208。验证完成后写入两分支的行为回归、安装包/Core 一致性及配对测量结果；当前不将历史或已撤销的 Core 实验作为本轮通过证据。
+证据目录：cli-demand-swarm-only-20261208。固定 Windows / Python 3.11.15、隔离 legacy profile、自然文件缓存与本地固定 HTTP/SSE 响应。计时从启动命令进程前到实际 CLI 首段正文；不代表真实模型网络延迟或 OS 清缓存冷启动。
+
+- 0.2.10 完整定向回归：1516 passed、2 skipped；develop：1539 passed、2 skipped。develop 末次快照调整后 116 项、响应管线调整后 214 项相关复验通过，数字不作重复累加。
+- 两分支共 56 次实际安装包运行全部退出 0 并收到回复：8 次预热、40 次正式、8 次无探针对照。每种版本/模式/快照组合正式 n=5；测量时串行交错，启动前校验配置 SHA，诊断目录与测量目录隔离。
+- 本分支 1830 个产品 Python 文件与源码/WHL/安装位置一致；2926 个 Core Python 文件与原对照环境逐字节一致，依赖版本和 Core pin 一致。pyproject.toml、uv.lock 未改。
+- Minimal 三工具集合保持 bash/read_file/skill_tool；Code 工具名称集合也与各自基线一致。所有正式样本中，候选 Minimal 的 Work、SkillManager、Code 规划、CUA 审批辅助模块在首次模型请求前均未加载；两个模式的个人版单 Agent CLI 均未加载 A2UI 集成。
+
+本分支五阶段均值（秒，五段闭合至首次模型派发）：
+
+| 模式 | 快照 | 解释器/Core | 注册窗口 | 注册后依赖 | Runner/扩展 | Agent→派发 | 命令→派发 | 命令→首段回复 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| minimal | base | 1.168 | 3.580 | 2.310 | 0.395 | 2.280 | 9.733 | 10.401 |
+| minimal | candidate | 1.014 | 3.149 | 0.404 | 1.340 | 2.210 | 8.117 | 8.754 |
+| code.normal | base | 1.019 | 3.255 | 2.149 | 0.358 | 3.368 | 10.150 | 11.042 |
+| code.normal | candidate | 0.997 | 3.005 | 0.412 | 1.324 | 4.105 | 9.843 | 10.708 |
+
+Minimal 的整体观测均值：0.2.10 10.401→8.754s，develop 8.980→8.436s；无探针单次均同向缩短。Core 未改，前两段窗口也有波动，不能把全部差值归因于 Swarm 改动。后三段合计观测缩短分别为 1.030s、0.304s；第三段缩短仍有部分成本进入 Runner/Agent：release 后两段合计增加约 0.876s，develop 增加约 1.137s。
+
+Code.normal 带探针均值为 release 11.042→10.708s、develop 10.767→9.944s；但 develop 无探针单次 9.777→9.789s 基本持平，其稳定收益尚未确认。不得把 n=5 的均值或 n=1 的控制样本写成固定性能承诺。
+
+Core 的解析器和 Symphony 聚合模块集合保持一致，未通过跳过配置校验、关闭权限、历史或压缩来提速。完整逐次数据、范围、标准差、阶段归因与终端时间戳在 results.json / analysis.html / runs/。未作远端 CI、真实外网模型、全部渠道或其他平台的验收声明。
+
+
+优化入口为模式已知的 AgentManager 装配路径；直接调用 JiuWenSwarm() 保留既有默认初始化行为，避免未知模式的公开调用方改变契约。
