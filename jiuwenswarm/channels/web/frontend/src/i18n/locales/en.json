@@ -2149,7 +2149,17 @@
       "stopTeam": "Failed to stop team",
       "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
       "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
-      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid."
+      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid.",
+      "interact": {
+        "notActive": "Team is initializing, please try again later",
+        "sessionMismatch": "Session state mismatch, please refresh and retry",
+        "gateClosed": "Team is shutting down, please try again later",
+        "unknownHumanAgent": "Member not found, please check the name. Note: $ only addresses human members; to reach an AI member, use @member_name instead.",
+        "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
+        "noTeamBackend": "Team backend not ready, please try again later",
+        "agentUnavailable": "Target member not available, please check the member name",
+        "sendFailed": "Failed to send message, please try again later"
+      }
     }
   },
   "team": {

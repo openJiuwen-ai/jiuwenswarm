@@ -2149,7 +2149,17 @@
       "stopTeam": "停止团队失败",
       "teamMigrationLinkedPathUnsupported": "团队数据迁移失败：团队目录中存在指向团队主目录之外的链接路径，暂不支持该链接。",
       "teamMigrationPathLeavesHome": "团队数据迁移失败：存在超出团队目录的路径。",
-      "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。"
+      "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。",
+      "interact": {
+        "notActive": "团队正在初始化，请稍后再试",
+        "sessionMismatch": "会话状态不一致，请刷新后重试",
+        "gateClosed": "团队正在关闭，请稍后再试",
+        "unknownHumanAgent": "未找到该成员，请检查名称。注意：$ 仅用于指定人类成员；联系 AI 成员请使用 @成员名。",
+        "humanAgentNotEnabled": "团队未启用人类成员，无法使用 $ 指定成员。联系 AI 成员请使用 @成员名。",
+        "noTeamBackend": "团队后端尚未就绪，请稍后再试",
+        "agentUnavailable": "目标成员不可用，请检查成员名称",
+        "sendFailed": "消息发送失败，请稍后再试"
+      }
     }
   },
   "team": {
