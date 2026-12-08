@@ -118,25 +118,69 @@ async def test_broadcast_reattributes_closeup_of_round_with_work(monkeypatch):
     test_logger.info("close-up of the round that dispatched tasks released it")
 
 
-async def test_broadcast_reattributes_closeup_of_deferred_round(monkeypatch):
+async def test_broadcast_drops_closeup_of_deferred_round(monkeypatch):
     """A bounded round (defer_terminal_release) never feeds the completion
     state — the observer skips deferred rounds — so the latch-based signals
-    stay false even while it produces work. Its own close-up must still pass
-    the guard: it may be the round's only terminal, and dropping it leaves
-    the session without an end lamp (issue #7303 review)."""
+    are unusable: with work in flight they would mis-attribute the previous
+    round's late quiescence to the bounded round and cut it short. The
+    close-up is dropped instead; bounded rounds own a separate completion
+    chain (the grace finisher emits their terminal), so the cost is a short
+    delay, not a truncated round (issue #7303 review)."""
     manager = TeamManager()
     manager.begin_round(SESSION, "rid-bounded", defer_terminal_release=True)
     manager._active_rounds[SESSION].terminal_armed = True
     push_mock = await _drop_push(monkeypatch, manager)
 
-    delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
-    assert delivered is False  # no waiter registered: pushed, not enqueued
-    push_mock.assert_awaited_once()
-    # Re-attributed and delivered; the bounded round itself stays active —
-    # its release belongs to its own completion chain (defer_terminal_release).
-    assert manager.last_terminal_broadcast(SESSION) == "rid-bounded"
+    dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
+    assert dropped is False
+    push_mock.assert_not_called()
+    # The bounded round stays active — its release and terminal belong to its
+    # own completion chain (defer_terminal_release).
     assert manager._active_rounds.get(SESSION) is not None
-    test_logger.info("close-up of the bounded round delivered and re-attributed")
+    assert manager.last_terminal_broadcast(SESSION) is None
+    test_logger.info("close-up of the bounded round dropped; its chain owns the terminal")
+
+
+async def test_broadcast_drops_terminal_of_previous_round_while_tasks_open(monkeypatch):
+    """Review: the previous round's late quiescence must not be delivered as
+    the active round's terminal while the active round still has tasks in
+    flight — "has work" alone is not proof the quiescence is the round's
+    own; a round with open tasks is running, so the frame cannot be its."""
+    manager = TeamManager()
+    manager.begin_round(SESSION, "rid-new")
+    manager._active_rounds[SESSION].terminal_armed = True
+    state = manager._active_rounds[SESSION].completion_state
+    state["tasks_ever_created"] = True
+    state["open_team_tasks"] = {"task-1": True}
+    push_mock = await _drop_push(monkeypatch, manager)
+
+    dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-old"))
+    assert dropped is False
+    push_mock.assert_not_called()
+    assert manager._active_rounds.get(SESSION) is not None
+    test_logger.info("late quiescence dropped while the round's tasks are open")
+
+
+async def test_release_round_refreshes_last_ended_without_terminal(monkeypatch):
+    """Review: a round released without a terminal (interrupt / abort) must
+    become the recorded last-ended round — a stale earlier record would make
+    the inter-round duplicate check drop this round's own late close-up."""
+    manager = TeamManager()
+    manager._last_terminal_broadcast[SESSION] = "rid-ancient"
+    manager.begin_round(SESSION, "rid-interrupted")
+    # Interrupted: released without ever broadcasting a terminal.
+    released = await manager.release_round(SESSION, "rid-interrupted")
+    assert released is True
+    assert manager.last_terminal_broadcast(SESSION) == "rid-interrupted"
+
+    # The interrupted round's own late close-up is still a duplicate of the
+    # ended round: dropped by the inter-round guard (the interrupt itself is
+    # that round's terminal surface).
+    push_mock = await _drop_push(monkeypatch, manager)
+    dropped = await manager.broadcast_event(SESSION, _terminal_event("rid-interrupted"))
+    assert dropped is False
+    push_mock.assert_not_called()
+    test_logger.info("interrupted round refreshes the record; its close-up is a duplicate")
 
 
 async def test_broadcast_reattributes_closeup_of_round_with_final(monkeypatch):
