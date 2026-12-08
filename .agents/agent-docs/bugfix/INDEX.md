@@ -362,6 +362,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261202_1126_file-size-unit-carry-residual](jiuwenswarm/channels/web/frontend/B_20261202_1126_file-size-unit-carry-residual.md) | B | 文件大小单位进位残留：7 处 formatBytes 仍显示 1024KB/1024MB | CharlesWang2030 | 无独立 D：前端展示层单位进位缺陷的收尾补丁，沿用既有 B_20261126_1055_file-size-unit-rounding 的修复约定，无独立设计。 |
+| [B_20261202_1811_team-turn-end-history-replay-timeline](jiuwenswarm/channels/web/frontend/B_20261202_1811_team-turn-end-history-replay-timeline.md) | B | 集群轮末历史回放抹掉实时 team 成员消息时间线 | weixin_44262710 | 无独立 D：前端历史回放合并策略修复，复用现有 team 消息形态与 history 恢复路径，无独立设计文档。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-AgentManagementPanel"></a>
 

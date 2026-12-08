@@ -8,7 +8,11 @@ import { ApplicationConversationRuntimes } from './applicationPlugins/Applicatio
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
 import { isEnterprise, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
-import { isTeamSessionLive, retainBubblesArrivedDuringHistory } from './services/sessionLive';
+import {
+  isTeamSessionLive,
+  mergeLiveTeamMessagesDuringHistory,
+  retainBubblesArrivedDuringHistory,
+} from './services/sessionLive';
 
 function isAuthRequiredError(error: unknown): boolean {
   const value = error as { code?: unknown; status?: unknown; payload?: unknown } | undefined;
@@ -3403,13 +3407,17 @@ function AppContent({
             mergeCronRunUserSeed(messages, sessionId, seed).map((message) => ({ ...message, historyBatchSeq: 1 })),
           ),
         );
+        const currentMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
         replaceHistoryMessages(
           sessionId,
-          retainBubblesArrivedDuringHistory(
-            restored,
-            idsAtHistoryStart,
-            useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
-            isTeamSessionLive(sessionId),
+          mergeLiveTeamMessagesDuringHistory(
+            retainBubblesArrivedDuringHistory(
+              restored,
+              idsAtHistoryStart,
+              currentMessages,
+              isTeamSessionLive(sessionId),
+            ),
+            currentMessages,
           ),
           true,
         );
@@ -3457,15 +3465,19 @@ function AppContent({
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyAutoRetryRef.current.delete(sessionId);
         if (!alreadyRestored) {
+          const currentMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
           replaceHistoryMessages(
             sessionId,
-            retainBubblesArrivedDuringHistory(
-              mergePersistedGoalCompletionMessages(
-                sessionId, mergeCronRunUserSeed([], sessionId, seed),
+            mergeLiveTeamMessagesDuringHistory(
+              retainBubblesArrivedDuringHistory(
+                mergePersistedGoalCompletionMessages(
+                  sessionId, mergeCronRunUserSeed([], sessionId, seed),
+                ),
+                idsAtHistoryStart,
+                currentMessages,
+                isTeamSessionLive(sessionId),
               ),
-              idsAtHistoryStart,
-              useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
-              isTeamSessionLive(sessionId),
+              currentMessages,
             ),
             true,
           );
