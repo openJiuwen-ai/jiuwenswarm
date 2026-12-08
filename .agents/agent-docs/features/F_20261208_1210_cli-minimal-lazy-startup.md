@@ -153,3 +153,27 @@ design_note: 用户明确要求联合优化、验证并适配 0.2.10/develop；�
 - 最终 WHL 的源码、包内及安装位置 Python 文件逐字节一致：release 1829 个，develop 1953 个，RECORD 有效；同分支对照的依赖版本和 Core pin 一致。
 - 最终安装包冷 Facade 通配导出：release 115 个、develop 106 个名称均与各自同步基线一致；SkillManager/SkillRpcError 保持真实对象身份，普通 import 不加载 SkillManager。
 - 最终安装包两分支共 6 个行为场景全部退出 0：真实 CLI 首次 skill_tool 通过真实 SkillManager 读取 SKILL.md，随机正文未写入提示词，在下一轮实际 tool 消息独立核实；选中 Skill 经 CLI 共用 Runtime client 在首次模型请求前读取完整 YAML/正文；真实 CLI 拒绝 skill_tool 时实例化计数为 0，模型未收到文件正文。前两种准备均不在 Runtime 事件循环线程执行。冻结的机器 JSON schema 未扩展 Minimal，选中 Skill 的程序驱动不当作完整 CLI 入口证据。
+
+
+### 本轮最终安装包五阶段对照
+
+测量代码提交 `8746c6b8560f67f0eb6c313f5261b413445295f3`，base 为本轮上述固定目标叠加旧 PR 的同步结果。使用实际安装 WHL，包内 Python 文件与提交、源码及安装位置均已核对；后续只追加本段文档，不改测量代码。两分支八组共 48 次启动全部退出 0：每组额外预热一次，Minimal n=5、code.normal n=3，另有每组一次无探针；各次均为新 OS 进程，串行交错顺序，复用前一轮隔离测试 profile，系统文件缓存保持自然状态。预热不进入均值，不据此比较空 profile 或完全冷文件缓存。
+
+单位秒，正式样本均值，全部保留：
+
+| 构成 | 模式 | n | 解释器/核心 | 注册 | 注册后依赖 | Runner/扩展 | Agent→派发 | 派发累计 | Agent 首段正文 | CLI 首段回复 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| base | minimal | 5 | 1.117 | 3.286 | 0.406 | 1.305 | 2.393 | 8.507 | 9.148 | 9.148 |
+| candidate | minimal | 5 | 1.081 | 3.301 | 0.421 | 1.339 | 2.254 | 8.396 | 9.063 | 9.063 |
+| base | code.normal | 3 | 1.037 | 3.530 | 0.429 | 1.375 | 4.098 | 10.469 | 11.325 | 11.325 |
+| candidate | code.normal | 3 | 0.970 | 3.216 | 0.437 | 1.352 | 4.156 | 10.130 | 11.042 | 11.042 |
+
+Minimal 的 CLI 回复中位数 base/candidate 为 9.103/9.091 秒；范围分别为 8.644–9.904、8.257–9.752 秒。无探针单次为 8.960/8.536 秒，仅作链路与探针核对，不单独作为稳定提速证据。
+
+首次模型派发前的 Facade import 均值 base/candidate 为 0.722/0.702 秒，Facade 构造为 0.664/0.000 秒，SkillManager 构造为 0.004/0.000 秒；这些是嵌套 span，不与五阶段重复累加，整个端到端降幅也不全部归因于 Skill 延迟。所有 candidate Minimal 普通回复快照均未加载 SkillManager、Team bootstrap、完整 Deep/Code、Code planning、计划审批或 CUA 审批，仍为真实 MinimalAdapter 与三个原工具。
+
+本地固定 OpenAI HTTP/SSE 返回用于隔离网络与文本生成波动；实际经过 CLI → Runtime → Agent → Model → HTTP。五阶段之和到首次 Model.stream，Agent 首段正文和父进程读到 CLI 回复分别记录。注册窗口包含伴随 import，Runner 窗口包含持久化及共享启动，不等于纯 Runner.start。n=5/3 的小样本和单次无探针不能承诺稳定 P95；code.normal 只是控制组，不将其波动归因为本轮提速。
+
+本轮完整日志和脚本单列于 `cli-minimal-next-final-20261208-1820`，不混入旧候选或 importtime 诊断。仍未验证默认 profile 迁移、Linux/macOS、Web/TUI/IM 完整联调和远端 CI，也不把旧版实模型成功当作本轮远端模型性能证据。
+
+本轮 Minimal 回复均值仅减少约 0.085 秒，中位数仅减少约 0.012 秒。Facade 构造减少约 0.664 秒，而 Agent→派发阶段仅减少约 0.139 秒；部分共享依赖仍在后续装配中需要，不能将构造窗口下降全部视为净收益。 样本范围明显重叠，控制组亦有波动，当前数据不能作为稳定端到端提速的充分证明。
