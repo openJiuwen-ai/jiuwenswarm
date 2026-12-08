@@ -935,11 +935,30 @@ class TeamManager:
             # Frames without a request_id keep the legacy behavior (e.g. a
             # mailbox round's only terminal).
             if current_round is not None and frame_request_id != current_round.request_id:
+                # A bounded round (cron / heartbeat, defer_terminal_release)
+                # never feeds the completion state — the observer skips
+                # deferred rounds — so its latch-based signals stay false
+                # even while it is clearly producing work. Its own close-up
+                # must pass the guard too, or the round ends with no terminal
+                # delivered at all.
                 has_work = (
                     current_round.completion_state.get("leader_final_seen")
                     or current_round.completion_state.get("tasks_ever_created")
+                    or current_round.defer_terminal_release
                 )
                 if not has_work:
+                    # Dropped frame note (self-healing paths): a round that
+                    # reached this branch without any recorded work is a
+                    # freshly admitted round whose own closing chain is still
+                    # ahead — the grace finisher synthesizes its terminal on
+                    # the leader's final, the stream finally emits a terminal
+                    # when the runtime ends without one, and rounds broken by
+                    # steering/interrupt release through the abort chain. The
+                    # core idle marker only fires once every member is at
+                    # rest, and a leader at rest has settled its round — so a
+                    # genuinely workless round seeing a close-up here is the
+                    # previous round's late quiescence, not this round's only
+                    # terminal.
                     logger.warning(
                         "[TeamManager] ignored terminal attributed to a released round: "
                         "session_id=%s request_id=%s active_round=%s",
@@ -962,18 +981,6 @@ class TeamManager:
                         frame_request_id,
                     )
                     return False
-        if terminal:
-            # Record the terminal owner before delivery: frames arriving in
-            # the inter-round window (from the producer's close-up path or the
-            # waiter-less fallbacks) compare against this to detect stale
-            # duplicates (issue #7303).
-            terminal_owner = (
-                current_round.request_id
-                if current_round is not None
-                else str(event.get("request_id") or "").strip()
-            )
-            if terminal_owner:
-                self._last_terminal_broadcast[session_id] = terminal_owner
         if not terminal and current_round is not None:
             current_round.terminal_armed = True
         if current_round is not None and self._is_workflow_terminal_event(event):
@@ -1004,6 +1011,19 @@ class TeamManager:
         if projected is None:
             return
         event = projected
+        if terminal:
+            # Record the terminal owner only after the frame passed the group
+            # projection: a frame the projection drops must not become the
+            # recorded "last broadcast" owner, or a later close-up attributed
+            # to it would be mistaken for a duplicate and dropped too — the
+            # session would then never receive a terminal at all (issue #7303).
+            terminal_owner = (
+                current_round.request_id
+                if current_round is not None
+                else str(event.get("request_id") or "").strip()
+            )
+            if terminal_owner:
+                self._last_terminal_broadcast[session_id] = terminal_owner
         waiters = self._select_broadcast_waiters(session_id)
 
         if not waiters:

@@ -118,6 +118,27 @@ async def test_broadcast_reattributes_closeup_of_round_with_work(monkeypatch):
     test_logger.info("close-up of the round that dispatched tasks released it")
 
 
+async def test_broadcast_reattributes_closeup_of_deferred_round(monkeypatch):
+    """A bounded round (defer_terminal_release) never feeds the completion
+    state — the observer skips deferred rounds — so the latch-based signals
+    stay false even while it produces work. Its own close-up must still pass
+    the guard: it may be the round's only terminal, and dropping it leaves
+    the session without an end lamp (issue #7303 review)."""
+    manager = TeamManager()
+    manager.begin_round(SESSION, "rid-bounded", defer_terminal_release=True)
+    manager._active_rounds[SESSION].terminal_armed = True
+    push_mock = await _drop_push(monkeypatch, manager)
+
+    delivered = await manager.broadcast_event(SESSION, _terminal_event("rid-previous"))
+    assert delivered is False  # no waiter registered: pushed, not enqueued
+    push_mock.assert_awaited_once()
+    # Re-attributed and delivered; the bounded round itself stays active —
+    # its release belongs to its own completion chain (defer_terminal_release).
+    assert manager.last_terminal_broadcast(SESSION) == "rid-bounded"
+    assert manager._active_rounds.get(SESSION) is not None
+    test_logger.info("close-up of the bounded round delivered and re-attributed")
+
+
 async def test_broadcast_reattributes_closeup_of_round_with_final(monkeypatch):
     """A close-up attributed to the previous round's record but belonging to
     the active round (that round already reported its final and is at rest)
