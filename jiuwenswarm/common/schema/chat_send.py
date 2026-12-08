@@ -241,7 +241,12 @@ class ChatSendParams(TypedDict, total=False):
     """Whether Swarmflow is enabled for this session's Team mode.
 
     When True, the server activates the swarmflow orchestration loop for the
-    session; when False or absent, swarmflow stays off.
+    session; when False, it stays off for the request. Omit the field when the
+    user never expressed a preference: the server then falls back to the
+    session's persisted choice > the enterprise ``default_enabled`` >
+    ``config.yaml`` ``enable_swarmflow``. Always sending an explicit ``False``
+    occupies the request-params tier and permanently defeats the enterprise
+    default.
     """
 
     swarmflow_budget: NotRequired[int]
