@@ -659,24 +659,28 @@ async def config_set_handler(
             return
         env_updates[env_key] = "" if val is None else str(val).strip()
 
+    # Validate before any setter writes, so a rejected request leaves config.yaml untouched.
+    if (
+        "preferred_language" in params
+        and str(params["preferred_language"]).strip().lower()
+        not in PREFERRED_LANGUAGE_OPTIONS
+    ):
+        await channel.send_response(
+            ws,
+            req_id,
+            ok=False,
+            error=(
+                f"preferred_language must be one of "
+                f"{list(PREFERRED_LANGUAGE_OPTIONS)}"
+            ),
+            code="BAD_REQUEST",
+        )
+        return
+
     for param_key, setter in CLI_CONFIG_YAML_SETTERS.items():
         if param_key not in params:
             continue
         raw_value = str(params[param_key]).strip()
-        if param_key == "preferred_language":
-            normalized_lang = raw_value.lower()
-            if normalized_lang not in PREFERRED_LANGUAGE_OPTIONS:
-                await channel.send_response(
-                    ws,
-                    req_id,
-                    ok=False,
-                    error=(
-                        f"preferred_language must be one of "
-                        f"{list(PREFERRED_LANGUAGE_OPTIONS)}"
-                    ),
-                    code="BAD_REQUEST",
-                )
-                return
         try:
             if param_key == "preferred_language":
                 setter(raw_value)
@@ -750,6 +754,33 @@ async def config_set_handler(
         pk: params[pk] for pk, _ in _embed_param_key_map.items()
         if pk in params
     }
+
+    # 当 models / embed / yaml 配置改动时，后台通知 AgentServer 清缓存并热重载。
+    # 必须在 send_response 之前 fire-and-forget：reload 在 AgentServer 端要重建
+    # 全部 agent + session adapter（单次可达 25~44s），若同步 await 会阻塞当前
+    # WebSocket 消息循环（同连接 `async for raw in ws` 串行），导致后续 config.get
+    # 等本地帧排队等满 reload 超时（25s），前端 30s 超时报 request timeout: config.get。
+    # 写盘（上面 setter + persist_env_updates）已同步完成，config.get 直接读
+    # config.yaml 即可立即验证；reload 仅用于 AgentServer 内存热更新，本就尽力而为，
+    # 故丢后台不阻塞回包。与 command_model_handler._model_switch_background 对齐。
+    def _schedule_config_reload() -> None:
+        if not (yaml_updated or _yaml_sections_updated):
+            return
+        real_client = _resolve_agent_client(agent_client)
+
+        async def _config_set_reload_background() -> None:
+            try:
+                await clear_agent_config_cache(
+                    real_client,
+                    user_id=getattr(ws, "_gateway_user_id", None),
+                    send_request=send_request,
+                )
+            except Exception as _e_reload:
+                logger.warning(
+                    "[cli config.set] AGENT_RELOAD_CONFIG failed: %s", _e_reload
+                )
+
+        asyncio.create_task(_config_set_reload_background())
 
     # ── 单事务改 models.defaults[0] / 多模态 / embed，避免并发丢失更新 ──
     if _changed_main_params or _changed_mm_by_section or _changed_embed_params:
@@ -844,6 +875,8 @@ async def config_set_handler(
                     logger.warning("[cli config.set] 写回 .env 失败: %s", env_exc)
                 else:
                     os.environ.update(env_updates)
+            # YAML setters above may already have committed config.yaml; reload them
+            _schedule_config_reload()
             await channel.send_response(
                 ws,
                 req_id,
@@ -855,33 +888,6 @@ async def config_set_handler(
 
     if _yaml_sections_updated:
         applied_without_restart = False  # YAML 改动需要热重载才生效
-
-    # 当 models / embed / yaml 配置改动时，后台通知 AgentServer 清缓存并热重载。
-    # 必须在 send_response 之前 fire-and-forget：reload 在 AgentServer 端要重建
-    # 全部 agent + session adapter（单次可达 25~44s），若同步 await 会阻塞当前
-    # WebSocket 消息循环（同连接 `async for raw in ws` 串行），导致后续 config.get
-    # 等本地帧排队等满 reload 超时（25s），前端 30s 超时报 request timeout: config.get。
-    # 写盘（上面 setter + persist_env_updates）已同步完成，config.get 直接读
-    # config.yaml 即可立即验证；reload 仅用于 AgentServer 内存热更新，本就尽力而为，
-    # 故丢后台不阻塞回包。与 command_model_handler._model_switch_background 对齐。
-    def _schedule_config_reload() -> None:
-        if not (yaml_updated or _yaml_sections_updated):
-            return
-        real_client = _resolve_agent_client(agent_client)
-
-        async def _config_set_reload_background() -> None:
-            try:
-                await clear_agent_config_cache(
-                    real_client,
-                    user_id=getattr(ws, "_gateway_user_id", None),
-                    send_request=send_request,
-                )
-            except Exception as _e_reload:
-                logger.warning(
-                    "[cli config.set] AGENT_RELOAD_CONFIG failed: %s", _e_reload
-                )
-
-        asyncio.create_task(_config_set_reload_background())
 
     if env_updates:
         try:
