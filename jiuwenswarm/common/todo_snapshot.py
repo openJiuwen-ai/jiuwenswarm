@@ -18,20 +18,22 @@ Write location follows DeepAgent ``WorkspaceNode.TODO``:
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from openjiuwen.harness.schema.task import TodoStatus
-
 from agent_gateway.common.mode_matrix import is_code_profile_mode, is_team_mode, normalize_work_mode
+from filelock import AsyncFileLock, FileLock, Timeout
+
+from jiuwenswarm.common.paths import get_runtime_state_dir
 from jiuwenswarm.common.utils import get_deepagent_todo_dir
 
+_TODO_SNAPSHOT_LOCK_TIMEOUT = 0.25
+
 _STATUS_TO_FRONTEND = {
-    TodoStatus.PENDING: "pending",
-    TodoStatus.IN_PROGRESS: "in_progress",
-    TodoStatus.COMPLETED: "completed",
-    TodoStatus.CANCELLED: "cancelled",
     "pending": "pending",
     "waiting": "pending",
     "in_progress": "in_progress",
@@ -44,6 +46,12 @@ _STATUS_TO_FRONTEND = {
 # Items removed via todo ``delete`` are gone from the workspace by design;
 # ``cancel`` keeps the item so the progress view can file it under "cancelled".
 _DELETED_STATUSES = frozenset({"deleted"})
+
+
+def _status_value(status: Any) -> str:
+    """Accept SDK enums through their value without importing the SDK in Front."""
+    value = getattr(status, "value", status)
+    return str(value or "pending").lower()
 
 
 def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
@@ -60,7 +68,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
 
         if isinstance(item, dict):
             status_raw = item.get("status", "pending")
-            status_key = status_raw.value if hasattr(status_raw, "value") else str(status_raw).lower()
+            status_key = _status_value(status_raw)
             if status_key in _DELETED_STATUSES:
                 continue
             todo_id = item.get("id")
@@ -75,14 +83,14 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
                     "id": str(todo_id),
                     "content": content,
                     "activeForm": active_form,
-                    "status": _STATUS_TO_FRONTEND.get(status_raw, _STATUS_TO_FRONTEND.get(status_key, "pending")),
+                    "status": _STATUS_TO_FRONTEND.get(status_key, "pending"),
                 }
             )
             continue
 
         status = getattr(item, "status", None)
-        status_value = getattr(status, "value", None)
-        if isinstance(status_value, str) and status_value.lower() in _DELETED_STATUSES:
+        status_value = _status_value(status)
+        if status_value in _DELETED_STATUSES:
             continue
 
         todo_id = getattr(item, "id", None)
@@ -98,7 +106,7 @@ def format_todos_for_frontend(todos_data: list[Any]) -> list[dict[str, Any]]:
                 "id": str(todo_id),
                 "content": content if isinstance(content, str) else "",
                 "activeForm": active_form,
-                "status": _STATUS_TO_FRONTEND.get(status, status_value or "pending"),
+                "status": _STATUS_TO_FRONTEND.get(status_value, "pending"),
             }
         )
     return formatted
@@ -162,11 +170,30 @@ def todo_snapshot_candidate_paths(
     return unique
 
 
+def _todo_lock_path(path: str | Path) -> Path:
+    # Filesystem paths from the sandbox are identifiers here, never resolved
+    # or opened by the AgentServer writer on the host.
+    identity = str(PurePosixPath(str(path).replace("\\", "/")))
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    directory = get_runtime_state_dir() / ".todo-locks"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory / f"{key}.lock"
+
+
+@asynccontextmanager
+async def todo_storage_lock(path: str) -> AsyncIterator[None]:
+    """Serialize host-mediated access to a sandbox todo file across workers."""
+    async with AsyncFileLock(str(_todo_lock_path(path)), timeout=30):
+        yield
+
+
 def _load_todo_json(path: Path) -> list[dict[str, Any]] | None:
-    if not path.is_file():
-        return None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        # A writer may already hold the lock while creating the first snapshot.
+        with FileLock(str(_todo_lock_path(path)), timeout=_TODO_SNAPSHOT_LOCK_TIMEOUT):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+    except Timeout:
+        raise
     except Exception:
         return None
     if not isinstance(raw, list):
@@ -180,11 +207,12 @@ def load_todo_snapshot_for_frontend(
     project_dir: str | None = None,
     work_mode: str | None = None,
     mode: str | None = None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Load and format the session todo.json snapshot.
 
     Missing / unreadable / empty files return ``[]`` so callers can explicitly
-    clear the frontend panel on session restore.
+    clear the frontend panel on session restore. A busy file returns ``None``
+    so callers can skip the update and retain the current panel state.
     """
     sid = (session_id or "").strip()
     if not sid:
@@ -196,7 +224,11 @@ def load_todo_snapshot_for_frontend(
         work_mode=work_mode,
         mode=mode,
     ):
-        loaded = _load_todo_json(path)
+        try:
+            loaded = _load_todo_json(path)
+        except Timeout:
+            # A lower-priority file may contain an old snapshot.
+            return None
         if loaded is not None:
             return loaded
     return []

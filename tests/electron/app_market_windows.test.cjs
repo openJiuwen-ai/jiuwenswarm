@@ -294,6 +294,19 @@ test('embedded pages hide for invalid bounds and owner close disposes all native
   assert.ok(created.every(win => win.destroyed && win.appView.destroyed));
 });
 
+test('reopening a visible embedded page keeps the panel page shown', async () => {
+  const { open, setViewport, created } = setup();
+  const url = 'http://localhost:8080/';
+  await open('one', url, 'Game', true);
+  const view = created[0].appView;
+  assert.equal(setViewport('one', { x: 0, y: 40, width: 800, height: 600 }), true);
+  assert.equal(view.visible, true);
+  await open('one', url, 'Game', true);
+  assert.equal(view.visible, true);
+  assert.equal(created[0].loads, 1);
+  assert.equal(created.length, 1);
+});
+
 test('closed standalone page is recreated in the editor with the same partition and supports repeated reloads', async () => {
   const { open, setViewport, reload, created, owner } = setup();
   const url = 'http://localhost:8080/';

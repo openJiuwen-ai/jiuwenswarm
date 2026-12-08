@@ -206,6 +206,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     const visibilityChanged =
       existing?.snapshot.frame?.visibleWhen?.key !== frame.visibleWhen?.key ||
       existing?.snapshot.frame?.visibleWhen?.default !== frame.visibleWhen?.default;
+    const recoveredFromError = !!existing && !existing.snapshot.frame;
     invalidateBindings(key);
     const snapshot = buildSnapshot(
       frame.target,
@@ -226,7 +227,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
     }
     notifyInstance(key);
-    if (existing && (catalog.getSlot(frame.target.slotId)?.display === 'single' || visibilityChanged)) {
+    if (existing && (catalog.getSlot(frame.target.slotId)?.display === 'single' || visibilityChanged || recoveredFromError)) {
       notifyScope(webUISlotKey(frame.target.sessionId, frame.target.slotId));
     }
   }
@@ -687,7 +688,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
         payload,
       });
       if (!nodeBindings.has(request.nodeLeaseId!) || records.get(record.key)?.snapshot.localFrameId !== request.localFrameId) {
-        return { status: 'stale' };
+        return { status: 'stale', receipt };
       }
       return { status: 'sent', receipt };
     } catch (error) {
@@ -827,6 +828,24 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
       .map((owner) => { owner.readySent = false; return sendReady(owner, owner.instanceKey ?? ''); }));
   }
 
+  async function refreshPackage(sessionId: string, slotId: string, packageId: string): Promise<void> {
+    if (disposed || !packageId) return;
+    const tasks: Array<Promise<void>> = [];
+    const targets = new Set<string>();
+    for (const owner of owners.values()) {
+      if (owner.closed || owner.sessionId !== sessionId || owner.slotId !== slotId) continue;
+      if (owner.packageId !== undefined && owner.packageId !== packageId) continue;
+      const instances = owner.ready.size ? owner.ready : new Set([owner.instanceKey ?? '']);
+      for (const instanceKey of instances) {
+        const key = JSON.stringify([owner.sessionId, owner.slotId, packageId, instanceKey]);
+        if (targets.has(key)) continue;
+        targets.add(key);
+        tasks.push(sendReady(owner, instanceKey, packageId));
+      }
+    }
+    await Promise.all(tasks);
+  }
+
   function subscribe(listener: Listener): () => void {
     globalListeners.add(listener);
     return () => {
@@ -875,6 +894,7 @@ export function createWebUIRuntime(options: WebUIRuntimeOptions): WebUIRuntime {
     confirmSystemPluginRestore,
     resetRequestContext,
     refreshContributions,
+    refreshPackage,
     getConnectionState: () => connectionState,
     getAppearance: () => appearance,
     holdAppearance,

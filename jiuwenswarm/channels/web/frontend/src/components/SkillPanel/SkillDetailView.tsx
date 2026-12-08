@@ -33,6 +33,7 @@ import { isEnterprise } from '../../edition';
 import {
   formatSkillVersionLabel,
   isAdminManagedSkill,
+  isSkillDescriptionFileLink,
   resolveSkillFileReference,
   shouldShowEnableSwitch,
   shouldShowSkillPublish,
@@ -346,6 +347,7 @@ export function SkillDetailView(props: SkillDetailViewProps) {
             testId={`${tid}-content`}
             content={hubDetail?.data?.detail_desc || null}
             emptyText={t('skills.noContent')}
+            plainLink={isSkillDescriptionFileLink}
           />
         ) : (
           /* 包含技能成员列表（未安装，无启停开关） */

@@ -8,9 +8,13 @@ from typing import Any
 from agent_gateway.common.mode_matrix import resolve_request_mode
 
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+    LOCAL_MEMORY_DEPENDENCY_ERROR,
     _build_security_provider,
     get_jiuwen_memory_scope,
     get_jiuwen_builtin_config,
+    local_memory_install_id,
+    resolve_jiuwen_memory_mode,
+    supports_local_memory,
 )
 from jiuwenswarm.common.config import _merge_config_dict, get_config
 from jiuwenswarm.common.team_memory_binding import uses_jiuwen_team_memory
@@ -19,15 +23,42 @@ from jiuwenswarm.runtime.request import resolve_agent_request_mode
 
 MEMORY_PLUGIN_ID = "agent-memory-plugin"
 
+# Same contract as the AgentGroup shelf marker: the bundled package is seeded
+# once per home; an explicit uninstall is recorded so later starts respect it
+# instead of silently reinstalling the plugin.
+
+
+def memory_plugin_builtin_seeded() -> bool:
+    """Whether the bundled memory plugin was already seeded in this home."""
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        builtin_package_seeded,
+        _PLUGIN_PACKAGE_KIND,
+    )
+
+    return builtin_package_seeded(_PLUGIN_PACKAGE_KIND, MEMORY_PLUGIN_ID)
+
+
+def _mark_memory_plugin_seeded() -> None:
+    from jiuwenswarm.server.runtime.extension_package_manager import (
+        mark_builtin_package_seeded,
+        _PLUGIN_PACKAGE_KIND,
+    )
+
+    mark_builtin_package_seeded(_PLUGIN_PACKAGE_KIND, MEMORY_PLUGIN_ID)
+
 
 def ensure_memory_plugin_installed() -> None:
     from jiuwenswarm.server.runtime import extension_package_manager as packages
 
+    if memory_plugin_builtin_seeded():
+        return
     if packages.plugin_package_exists(MEMORY_PLUGIN_ID):
+        _mark_memory_plugin_seeded()
         return
     root = packages.get_equipment_resources_plugin_packages_dir()
     if root is not None and (root / MEMORY_PLUGIN_ID / "manifest.json").is_file():
         packages.install_plugin_package({"id": MEMORY_PLUGIN_ID})
+        _mark_memory_plugin_seeded()
 
 
 @dataclass(frozen=True)
@@ -114,7 +145,15 @@ def default_memory_plugins(
         return mounted
     saved = get_session_equipment(session_id)
     if "plugin_names" in saved:
-        return saved["plugin_names"]
+        names = saved["plugin_names"]
+        if isinstance(names, list) and MEMORY_PLUGIN_ID in names:
+            from jiuwenswarm.server.runtime.extension_package_manager import is_plugin_allowed
+
+            # A saved selection can outlive an explicit uninstall. Do not hand
+            # an unavailable package to the equipment mount path.
+            if not is_plugin_allowed(MEMORY_PLUGIN_ID):
+                return [name for name in names if name != MEMORY_PLUGIN_ID]
+        return names
     if memory_plugin_selected_by_default(params):
         return [*mounted, MEMORY_PLUGIN_ID] if MEMORY_PLUGIN_ID not in mounted else mounted
     return [name for name in mounted if name != MEMORY_PLUGIN_ID]
@@ -143,25 +182,41 @@ def resolve_memory_plugin_options(
 
     if is_enterprise():
         raise ValueError("Built-in memory HTTP is unavailable in multi-tenant deployments")
-    settings = _merge_memory_plugin_config(host_config, package_config, overrides)
+    settings = merge_memory_plugin_config(host_config, package_config, overrides)
     routing = {
         name: settings[name] for name in ("user_id", "scope_id", "agent_id", "session_id", "session_end_extract")
         if name in settings
     }
+    if plugin_uses_local_memory(settings):
+        install_id = local_memory_install_id(settings)
+        if not install_id:
+            raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
+        if not supports_local_memory():
+            raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
+        return {
+            **routing, "connection": "local", "install_id": install_id,
+            "project": settings.get("project", ""),
+        }
     return {**routing, "mode": "http", **managed_memory_http.connection_options()}
+
+
+def plugin_uses_local_memory(settings: Mapping[str, Any]) -> bool:
+    """A connected Local installation takes precedence over legacy transport settings."""
+    return resolve_jiuwen_memory_mode(settings) == "local"
 
 
 def memory_http_server_options(
     host_config: Mapping[str, Any], package_config: Mapping[str, Any], overrides: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Keep legacy model configuration for the server, not client transport settings."""
-    options = _merge_memory_plugin_config(host_config, package_config, overrides)
-    return {name: options[name] for name in ("sdk", "identity_org", "identity_user") if name in options}
+    options = merge_memory_plugin_config(host_config, package_config, overrides)
+    return {name: options[name] for name in ("sdk", "identity_org", "user_id") if name in options}
 
 
-def _merge_memory_plugin_config(
+def merge_memory_plugin_config(
     host_config: Mapping[str, Any], package_config: Mapping[str, Any], overrides: Mapping[str, Any],
 ) -> dict[str, Any]:
+    """Merge package defaults, host settings, and plugin overrides in that order."""
     options = mutable_config(package_config)
     _merge_config_dict(options, get_jiuwen_builtin_config(mutable_config(host_config)))
     _merge_config_dict(options, mutable_config(overrides))

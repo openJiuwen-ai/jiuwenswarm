@@ -139,9 +139,8 @@ def _run_worker() -> int:
     )
 
     enable_background_logging()
-    from jiuwenswarm.server.worker.diagnostics import enable_worker_diagnostics
+    from jiuwenswarm.server.worker.diagnostics import disable_worker_diagnostics, enable_worker_diagnostics
 
-    enable_worker_diagnostics()
     parser = argparse.ArgumentParser(prog="jiuwenswarm-runtime-worker")
     parser.add_argument(
         "--socket", help="Unix socket or named-pipe path (resident mode)."
@@ -169,6 +168,11 @@ def _run_worker() -> int:
 
         payload = read_launch_payload()
         code_identity_value = payload["code_identity"]
+    if not args.stub:
+        from jiuwenswarm.server.worker.early_import import start_early_import
+
+        start_early_import()
+    if args.identity_from_parent:
         if mode == FRONT_LOOPBACK:
             from jiuwenswarm.server.ipc.loopback import FrontConnectSessionSource, LoopbackParameters
 
@@ -204,6 +208,24 @@ def _run_worker() -> int:
                 exit_process(exit_code)
         return exit_code
 
+    # Lightweight trace preparation: one clock base and a YAML-only config read.
+    # The recorder is created after Agent Runtime preloads (see lifecycle.py),
+    # so this never imports OpenTelemetry or OpenJiuwen. The clock must start
+    # before the external CLI path activation so its cost is in the config phase.
+    from jiuwenswarm.runtime_trace.clock import ClockBase
+    from jiuwenswarm.runtime_trace.config import load_runtime_trace_settings
+
+    trace_clock = ClockBase()
+    trace_settings = load_runtime_trace_settings()
+    trace_clock.mark("config")
+    trace_state = {
+        "settings": trace_settings,
+        "clock": trace_clock,
+        "instance": None,
+        "generation": None,
+    }
+
+    enable_worker_diagnostics()
     _activate_managed_external_cli_paths()
     from jiuwenswarm.server.worker.service import WorkerForceExit, serve_worker
 
@@ -211,7 +233,8 @@ def _run_worker() -> int:
     loop = runner.get_loop()
     task = loop.create_task(serve_worker(args.socket or "", host=args.host, port=args.port,
                                        code_identity_value=code_identity_value,
-                                       session_source=session_source))
+                                       session_source=session_source,
+                                       trace_state=trace_state))
     restore_handlers: Callable[[], None] | None = None
     exit_code = 1
     try:
@@ -237,6 +260,13 @@ def _run_worker() -> int:
             logging.shutdown()
         # A cancelled to_thread load may still own non-daemon executor threads.
         # SystemExit waits for those threads and can exceed the shared deadline.
+        # Kill registered children first so a stuck wait() is not left behind.
+        try:
+            from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+            stop_owned_subprocesses()
+        except Exception:  # noqa: BLE001 - exit must not wait on cleanup failures
+            logging.getLogger(__name__).warning("owned subprocess reap failed before force exit", exc_info=True)
         exit_process(1)
     except Exception as exc:
         write_worker_failure(exc)
@@ -253,8 +283,11 @@ def _run_worker() -> int:
                 if not stop_background_logging():
                     exit_process(exit_code)
             finally:
-                if restore_handlers is not None:
-                    restore_handlers()
+                try:
+                    disable_worker_diagnostics()
+                finally:
+                    if restore_handlers is not None:
+                        restore_handlers()
     return exit_code
 
 

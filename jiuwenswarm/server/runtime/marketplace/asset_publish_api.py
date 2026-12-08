@@ -117,15 +117,29 @@ def resolve_local_asset(kind: str, local_id: str):
         ]
         if not candidates:
             raise PublishAPIError("RESOURCE_NOT_FOUND")
-        record = ExtensionInstallState.for_install_dir(root).get(local_id)
+        state = ExtensionInstallState.for_install_dir(root)
+        record = state.get(local_id)
+        preferred = (
+            record.version if record is not None else _active_bundle_version(state, local_id)
+        )
         chosen = next(
-            (path for path in candidates if record is not None and path.name == record.version),
+            (path for path in candidates if preferred and path.name == preferred),
             None,
         ) or max(candidates, key=_version_key)
         if not chosen.resolve().is_relative_to(root.resolve()):
             raise PublishAPIError("RESOURCE_NOT_FOUND")
         return chosen
     raise PublishAPIError("INVALID_KIND")
+
+
+def _active_bundle_version(state, bundle_id: str) -> str:
+    """Prefer the loaded bundle version; fall back to the newest installed one."""
+
+    records = [record for record in state.bundles() if record.bundle_id == bundle_id]
+    if not records:
+        return ""
+    active = next((record for record in records if record.active), None)
+    return (active or records[0]).version
 
 
 def _version_key(path: Path) -> tuple[int, int, int, str]:
@@ -470,10 +484,16 @@ class AssetPublishAPI:
                     allowed_fields.add("requires_project")
                 if set(metadata) - allowed_fields:
                     raise PublishAPIError("INVALID_METADATA")
+                version = metadata.get("version", "")
+                if isinstance(source, AppManifest):
+                    # An app is published under the locally registered version.
+                    # The entry page declaration is aligned to it while packaging,
+                    # so the form value cannot change the distributed version.
+                    version = source.version
                 identity = PublishIdentity(
                     kind,
                     metadata.get("asset_name", ""),
-                    metadata.get("version", ""),
+                    version,
                     params.get("target_asset_id") or None,
                 )
                 force = params.get("force", False)

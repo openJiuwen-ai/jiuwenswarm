@@ -115,7 +115,7 @@ async def test_health_failure_publishes_restart_decision_before_completing_reque
         retiring.set()
         await release_retirement.wait()
 
-    async def schedule_restart(failure_reason) -> bool:
+    async def schedule_restart(failure_reason, *, reason_code="ipc_eof") -> bool:
         restarts.append(failure_reason)
         return False
 
@@ -431,12 +431,13 @@ async def test_legacy_pongs_keep_worker_outside_stall_detection(
 
 
 @pytest.mark.asyncio
-async def test_business_frame_proves_the_worker_loop_ran() -> None:
+async def test_buffered_business_frame_does_not_override_reported_stall() -> None:
     supervisor = RuntimeSupervisor(Readiness(), forwarder=EventForwarder())
     async with _running(supervisor) as (conn, _pump):
         await conn.messages.put(_pong(beat_age=30.0))
         stalled = time.monotonic() - 30.0
         await _until(lambda: abs(supervisor._worker_last_beat - stalled) < 1.0)
+        reported = supervisor._worker_last_beat
 
         await conn.messages.put(
             {
@@ -446,6 +447,9 @@ async def test_business_frame_proves_the_worker_loop_ran() -> None:
                 "payload": {"request_id": "r1"},
             }
         )
+        await _until(conn.messages.empty)
+        assert supervisor._worker_last_beat == reported
+        await conn.messages.put(_pong(beat_age=0.0))
         await _until(lambda: supervisor._worker_last_beat > stalled + 5.0)
 
 
@@ -496,7 +500,7 @@ async def test_business_stall_logs_running_business_and_retains_thresholds(age, 
         assert "_run_ffmpeg" in caplog.text
         assert "must-never-be-logged" not in caplog.text
         assert module._WORKER_STALL_WARN == 30 and module._WORKER_STALL_RESTART == 180
-        supervisor._note_worker_beat({"kind": KIND_WIRE})
+        supervisor._note_worker_beat(_pong(0.0))
         assert supervisor._worker_stall_context == {}
 
 

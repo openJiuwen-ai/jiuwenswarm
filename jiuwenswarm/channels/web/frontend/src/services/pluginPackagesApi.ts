@@ -98,7 +98,11 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
     displayDescription: raw.displayDescription,
     category: raw.category ?? '',
     tags: raw.tags ?? [],
-    source: normalizeEquipmentSource(raw.source, 'local'),
+    // Plugins have no mcp_template "preset" source; collapse it to local.
+    source: (() => {
+      const normalized = normalizeEquipmentSource(raw.source, 'local');
+      return normalized === 'preset' ? 'local' : normalized;
+    })(),
     avatar: raw.avatar,
     installed: raw.installed ?? false,
     ...(raw.default_enabled === undefined ? {} : { defaultEnabled: raw.default_enabled }),

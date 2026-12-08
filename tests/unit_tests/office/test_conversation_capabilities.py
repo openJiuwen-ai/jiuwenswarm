@@ -14,6 +14,7 @@ import pytest
 from openjiuwen.core.foundation.llm import ToolCall
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
+from openjiuwen.harness.prompts.sections import SectionName, reload as reload_prompt
 from openjiuwen.harness.rails import SubagentRail
 
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
@@ -36,12 +37,16 @@ from tests.unit_tests.agentserver.client_attachments_support import CLIENT_APP
 from tests.unit_tests.office.conftest import ScriptedModel
 
 MODE = "agent.work.normal"
-LEFT_OUT_SECTIONS = {"subagent_tools", "input", "output"}
+DELEGATION_SECTIONS = {"subagent_tools", "subagent_delegation"}
+LEFT_OUT_SECTIONS = DELEGATION_SECTIONS | {"input", "output"}
 LEFT_OUT_TOOLS = {"subagent_spawn", "subagent_wait", "subagent_list", "subagent_send_input", "subagent_close",
                   "subagent_resume", "send_file_to_user"}
-KEPT_SECTIONS = {"identity", "safety", "tools", "skills", "external_memory", "progressive_tool_rules", "env",
-                 "directory_boundaries", "offload", "memory_forbidden"}
-KEPT_TOOLS = {"skill_tool", "tool_search", "tool_call", "todo_create", "ask_user", "fetch_webpage",
+KEPT_SECTIONS = {
+    "identity", "tools", "skills", "external_memory", "env", "directory_boundaries", "memory_forbidden",
+    SectionName.SAFETY, SectionName.PROGRESSIVE_TOOL_RULES,
+    getattr(reload_prompt, "CONTEXT_RELOAD_SECTION", "offload"),
+}
+KEPT_TOOLS = {"skill_tool", "tool_search", "tool_call", "todo_write", "ask_user", "fetch_webpage",
               "read_file", "write_file", "bash"}
 MEMORY_TOOLS = {"agent_memory_search", "agent_memory_read_md_file", "agent_memory_edit_md_file"}
 OFFICE_TOOLS = {"read_presentation_context", "list_open_documents"}
@@ -78,6 +83,12 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     listener = managed_memory_http.managed_memory_http
     monkeypatch.setattr(listener, "connection_options", lambda: {"base_url": url})
     monkeypatch.setattr(listener, "status", lambda: {"running": True, "base_url": url})
+    # Only the bundled HTTP listener is simulated here; the shipped default (Local)
+    # needs a connected installation, which a unit test does not have.
+    previous = copy.deepcopy(get_config())
+    http_config = copy.deepcopy(previous)
+    http_config["memory"]["builtin"]["jiuwen"]["mode"] = "http"
+    update_config(lambda _config: http_config)
     monkeypatch.setattr("jiuwenswarm.common.utils.external_cli_state_sidecar_path",
                         lambda _workspace: tmp_path / "external-cli-state.json")
     memory_plugin.ensure_memory_plugin_installed()
@@ -107,6 +118,7 @@ async def server(sessions, tmp_path, monkeypatch, memory_service):
     for session_id in list(root._session_adapters):
         await root.cleanup_session_adapter(session_id)
     await Runner.stop()
+    update_config(lambda _config: previous)
     await checkpointer.close_persistent_checkpointer()
     session_metadata.flush_pending_writes()
     session_metadata._METADATA_CACHE.clear()
@@ -188,7 +200,9 @@ async def test_a_conversation_of_no_client_app_keeps_every_capability(server) ->
 
     sections, tools, subagent_rail, memory_tools = await server.turn("web-chat")
 
-    assert LEFT_OUT_SECTIONS | KEPT_SECTIONS <= sections and LEFT_OUT_TOOLS | KEPT_TOOLS <= tools and subagent_rail
+    assert KEPT_SECTIONS | {"input", "output"} <= sections
+    assert len(sections & DELEGATION_SECTIONS) == 1
+    assert LEFT_OUT_TOOLS | KEPT_TOOLS <= tools and subagent_rail
     assert memory_tools == MEMORY_TOOLS
     assert not tools & OFFICE_TOOLS
 

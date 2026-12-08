@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from jiuwenbox import perf_trace
+from jiuwenbox.supervisor import rtnetlink
 from jiuwenbox.logging_config import configure_logging
 from jiuwenbox.models.policy import (
     NetworkMode,
@@ -515,17 +516,19 @@ def namespace_exists(namespace: str) -> bool:
 
 def create_named_namespace(namespace: str) -> None:
     """Create a persistent named network namespace."""
-    subprocess.run([IP_BINARY, "netns", "add", namespace], check=True, capture_output=True, text=True)
+    with _netns_name_lock:
+        subprocess.run([IP_BINARY, "netns", "add", namespace], check=True, capture_output=True, text=True)
 
 
 def delete_named_namespace(namespace: str) -> None:
     """Delete a persistent named network namespace."""
-    subprocess.run(
-        [IP_BINARY, "netns", "delete", namespace],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    with _netns_name_lock:
+        subprocess.run(
+            [IP_BINARY, "netns", "delete", namespace],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
 
 def rename_named_namespace(old: str, new: str) -> None:
@@ -588,6 +591,10 @@ class UplinkHandle:
     sandbox_ip: str
     management_ports: list[int] = field(default_factory=list)
     forward_rules: list[list[str]] = field(default_factory=list)
+    # Set when the namespace is an unshared fd instead of a ``/run/netns`` mount.
+    netns_fd: int | None = None
+    # False when host NAT/FORWARD/filter rules are the shared startup rules.
+    owns_host_firewall: bool = True
 
 
 _nat_refcounts: dict[tuple[str, str], int] = {}
@@ -607,6 +614,10 @@ _UPLINK_DEFAULT_POOLS: tuple[str, ...] = (
     "172.16.0.0/12",
     "192.168.0.0/16",
 )
+# Pools that may receive one shared MASQUERADE. The last three default pools
+# overlap ordinary host and LAN routes; a single rule for 10/8 or 192.168/16
+# would NAT traffic that is not a sandbox.
+_AGGREGATE_UPLINK_POOLS: tuple[str, ...] = _UPLINK_DEFAULT_POOLS[:-3]
 _LINK_LOCAL_NETWORK = ipaddress.ip_network("169.254.0.0/16")
 _MAX_UPLINK_BLOCK_SCAN = 4096
 _UPLINK_BLOCK_PREFIX = 30
@@ -631,6 +642,14 @@ def _interface_names(sandbox_id: str) -> tuple[str, str]:
 
 _cached_routes: list[ipaddress.IPv4Network] | None = None
 _route_lock = threading.Lock()
+# One in-flight command per kernel resource. A sandbox holds each lock only
+# for its own ``ip`` process, so the next sandbox can create a netns while
+# this one builds the host veth, and can build its host veth while this one
+# configures the peer inside the namespace. Running dozens of the same
+# command at once only adds queueing inside rtnl.
+_netns_name_lock = threading.Lock()
+_veth_host_lock = threading.Lock()
+_veth_netns_lock = threading.Lock()
 
 
 def _invalidate_route_cache() -> None:
@@ -719,15 +738,13 @@ def _is_usable_uplink_block(
     return not any(block.overlaps(route) for route in routes)
 
 
-def _allocate_uplink_block(
+def _select_uplink_block(
+    pools: list[ipaddress.IPv4Network],
+    routes: list[ipaddress.IPv4Network],
     sandbox_id: str,
-    subnet: str,
-    slot: int = 0,
-) -> tuple[ipaddress.IPv4Address, ipaddress.IPv4Address, int, str]:
-    """Pick a /30 block and return gateway, sandbox IP, prefix length, and block CIDR."""
-    pools = _resolve_uplink_pools(subnet)
-    routes = _route_networks()
-
+    slot: int,
+) -> tuple[ipaddress.IPv4Address, ipaddress.IPv4Address, int, ipaddress.IPv4Network] | None:
+    """Pick a free /30. Caller holds ``_route_lock`` and reserves the block."""
     for pool in pools:
         region = _uplink_search_region(pool, sandbox_id, slot)
         if region.prefixlen > _UPLINK_BLOCK_PREFIX:
@@ -751,7 +768,29 @@ def _allocate_uplink_block(
                 continue
             gateway = block.network_address + 1
             sandbox_ip = block.network_address + 2
-            return gateway, sandbox_ip, _UPLINK_BLOCK_PREFIX, str(block)
+            return gateway, sandbox_ip, _UPLINK_BLOCK_PREFIX, block
+    return None
+
+
+def _allocate_uplink_block(
+    sandbox_id: str,
+    subnet: str,
+    slot: int = 0,
+) -> tuple[ipaddress.IPv4Address, ipaddress.IPv4Address, int, str]:
+    """Pick a /30 block and return gateway, sandbox IP, prefix length, and block CIDR.
+
+    The block is reserved in the route cache before this returns, so a second
+    sandbox running at the same time cannot select it.
+    """
+    pools = _resolve_uplink_pools(subnet)
+    with _route_lock:
+        routes = _load_route_cache()
+        chosen = _select_uplink_block(pools, routes, sandbox_id, slot)
+        if chosen is not None:
+            gateway, sandbox_ip, prefix_len, block = chosen
+            if block not in routes:
+                routes.append(block)
+            return gateway, sandbox_ip, prefix_len, str(block)
 
     raise NetworkSetupError(
         f"No available /{_UPLINK_BLOCK_PREFIX} IPv4 block for sandbox uplink "
@@ -1088,6 +1127,235 @@ def apply_uplink_firewall(handle: UplinkHandle) -> None:
             _mgmt_refcounts[key] = _mgmt_refcounts.get(key, 0) + 1
 
 
+_shared_network: NetworkPolicy | None = None
+_shared_nat_pools: tuple[ipaddress.IPv4Network, ...] = ()
+
+
+def _shareable_network(network: NetworkPolicy) -> bool:
+    """True when host FORWARD drops can stand in for the per-sandbox filter.
+
+    ``default: deny`` needs a per-sandbox allow list inside the namespace.
+    ``default: allow`` only adds a block list, and that list is the same for
+    every sandbox that still equals the policy installed at startup.
+    """
+    return (
+        network.mode == NetworkMode.ISOLATED
+        and network.uplink.nat
+        and network.egress.default == "allow"
+        and network.ingress.default == "allow"
+    )
+
+
+def _aggregate_pool_texts(network: NetworkPolicy) -> list[str]:
+    pools = list(_AGGREGATE_UPLINK_POOLS)
+    custom = network.uplink.subnet.strip()
+    if custom and custom not in pools:
+        pools.append(custom)
+    return pools
+
+
+def shared_host_firewall_lines(
+    network: NetworkPolicy,
+    management_ports: list[int],
+    uplink_if: str,
+    blocked_v4: list[str],
+    blocked_v6: list[str],
+    egress_ports: list[int],
+    ingress_ports: list[int],
+    ingress_blocked_v4: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Return filter, nat, and ip6 filter lines inserted with ``-I``.
+
+    ``iptables-restore`` applies ``-I`` from top to bottom, so each line
+    becomes the new first rule. Drop lines are emitted last and are therefore
+    checked before the broad ``jwbH+`` accept.
+    """
+    pools = _aggregate_pool_texts(network)
+    filter_lines = [
+        "-I FORWARD -o jwbH+ -m state --state RELATED,ESTABLISHED -j ACCEPT",
+        "-I FORWARD -i jwbH+ -j ACCEPT",
+    ]
+    nat_lines: list[str] = []
+    for pool in pools:
+        for ip in blocked_v4:
+            filter_lines.append(f"-I FORWARD -s {pool} -d {ip} -j DROP")
+        for ip in ingress_blocked_v4:
+            filter_lines.append(f"-I FORWARD -o jwbH+ -s {ip} -d {pool} -j DROP")
+        for port in egress_ports:
+            filter_lines.append(f"-I FORWARD -s {pool} -p tcp --dport {port} -j DROP")
+        for port in ingress_ports:
+            filter_lines.append(f"-I FORWARD -o jwbH+ -p tcp --dport {port} -j DROP")
+        for port in management_ports:
+            filter_lines.append(
+                f"-I INPUT -s {pool} -p tcp --dport {port} -j REJECT",
+            )
+        if network.uplink.nat:
+            nat_lines.append(f"-I POSTROUTING -s {pool} -o {uplink_if} -j MASQUERADE")
+    ip6_lines = []
+    if blocked_v6:
+        # Sandboxes are not given an IPv6 address, but a process inside can
+        # still emit IPv6. Match the veth prefix rather than the IPv4 pool.
+        ip6_lines = [
+            "-I FORWARD -o jwbH+ -m state --state RELATED,ESTABLISHED -j ACCEPT",
+            "-I FORWARD -i jwbH+ -j ACCEPT",
+        ]
+        for ip in blocked_v6:
+            ip6_lines.append(f"-I FORWARD -i jwbH+ -d {ip} -j DROP")
+    return filter_lines, nat_lines, ip6_lines
+
+
+def nat_pool_covers(subnet: str) -> bool:
+    """True when ``subnet`` is inside a pool that has the shared MASQUERADE."""
+    try:
+        block = ipaddress.ip_network(subnet, strict=False)
+    except ValueError:
+        return False
+    return any(block.subnet_of(pool) for pool in _shared_nat_pools)
+
+
+def shared_firewall_covers(network: NetworkPolicy) -> bool:
+    """True when this sandbox can skip per-sandbox iptables."""
+    installed = _shared_network
+    return installed is not None and network == installed
+
+
+def install_shared_host_firewall(network: NetworkPolicy, management_ports: list[int]) -> None:
+    """Install one set of host rules for every sandbox in the aggregate pools.
+
+    Safe to call more than once. A sandbox whose network policy still equals
+    ``network`` does not install its own NAT, FORWARD, or filter rules.
+    """
+    global _shared_network, _shared_nat_pools
+    if _shared_network is not None:
+        return
+    uplink_if = resolve_uplink_interface(network.uplink.interface)
+    egress = build_network_rules(network.egress)
+    ingress = build_network_rules(network.ingress)
+    blocked_v4 = [ip for ip in egress.blocked_ips if _ip_version(ip) == 4]
+    blocked_v6 = [ip for ip in egress.blocked_ips if _ip_version(ip) == 6]
+    ingress_v4 = [ip for ip in ingress.blocked_ips if _ip_version(ip) == 4]
+    shareable = _shareable_network(network)
+    filter_lines, nat_lines, ip6_lines = shared_host_firewall_lines(
+        network,
+        management_ports,
+        uplink_if,
+        blocked_v4 if shareable else [],
+        blocked_v6 if shareable else [],
+        list(egress.blocked_ports) if shareable else [],
+        list(ingress.blocked_ports) if shareable else [],
+        ingress_v4 if shareable else [],
+    )
+    v6_ready = not blocked_v6
+    if not _iptables_rule_exists(["FORWARD", "-i", "jwbH+", "-j", "ACCEPT"]):
+        _run_iptables_restore(
+            _restore_script({"filter": filter_lines, "nat": nat_lines}),
+            ip_version=4,
+            namespace=None,
+            noflush=True,
+        )
+        if ip6_lines and _can_iptables_restore(6):
+            _run_iptables_restore(
+                _restore_script({"filter": ip6_lines}),
+                ip_version=6,
+                namespace=None,
+                noflush=True,
+            )
+            v6_ready = True
+    elif not blocked_v6 or _can_iptables_restore(6):
+        v6_ready = True
+    pools = []
+    for text in _aggregate_pool_texts(network):
+        network_obj = ipaddress.ip_network(text, strict=False)
+        if isinstance(network_obj, ipaddress.IPv4Network):
+            pools.append(network_obj)
+    _shared_nat_pools = tuple(pools)
+    if shareable and (not blocked_v6 or v6_ready):
+        _shared_network = network
+        logger.info(
+            "Shared host firewall installed for %d pool(s) via %s",
+            len(pools),
+            uplink_if,
+        )
+
+
+def setup_fast_uplink(
+    sandbox_id: str,
+    uplink: NetworkUplinkPolicy,
+    *,
+    management_ports: list[int] | None = None,
+) -> UplinkHandle:
+    """Create a netns fd and veth with netlink. No ``ip`` process and no iptables.
+
+    The host NAT and filter rules were installed once at startup. ``subnet``
+    must fall inside those pools; otherwise the caller uses the named-netns path.
+    """
+    ensure_ip_forward()
+    uplink_if = resolve_uplink_interface(uplink.interface)
+    host_if, sandbox_if = _interface_names(sandbox_id)
+    last_error: Exception | None = None
+    netns_fd: int | None = None
+    try:
+        for slot in range(64):
+            with perf_trace.span("uplink.allocate", sandbox_id):
+                gateway, sandbox_ip, prefix_len, subnet = _allocate_uplink_block(
+                    sandbox_id,
+                    uplink.subnet,
+                    slot,
+                )
+            if not nat_pool_covers(subnet):
+                _invalidate_route_cache()
+                raise NetworkSetupError(
+                    f"Uplink {subnet} is outside the shared NAT pools",
+                )
+            try:
+                netns_fd = rtnetlink.provision_fast_veth(
+                    host_if,
+                    sandbox_if,
+                    str(gateway),
+                    str(sandbox_ip),
+                    prefix_len,
+                    str(gateway),
+                    sandbox_id,
+                )
+                break
+            except OSError as exc:
+                last_error = exc
+                netns_fd = None
+                _invalidate_route_cache()
+                continue
+        else:
+            raise NetworkSetupError(
+                f"Failed to allocate uplink addresses for sandbox {sandbox_id}: {last_error}",
+            ) from last_error
+    except Exception:
+        if netns_fd is not None:
+            os.close(netns_fd)
+        raise
+
+    _remember_route(subnet)
+    handle = UplinkHandle(
+        host_if=host_if,
+        sandbox_if=sandbox_if,
+        subnet=subnet,
+        uplink_if=uplink_if,
+        nat=False,
+        sandbox_ip=str(sandbox_ip),
+        management_ports=[],
+        forward_rules=[],
+        netns_fd=netns_fd,
+        owns_host_firewall=False,
+    )
+    logger.info(
+        "Fast uplink applied for sandbox %s: host_if=%s sandbox_ip=%s subnet=%s",
+        sandbox_id,
+        host_if,
+        sandbox_ip,
+        subnet,
+    )
+    del management_ports
+    return handle
+
+
 def setup_network_uplink(
     namespace: str,
     sandbox_id: str,
@@ -1115,24 +1383,27 @@ def setup_network_uplink(
         host_addr = f"{gateway}/{prefix_len}"
         sandbox_addr = f"{sandbox_ip}/{prefix_len}"
         try:
-            with perf_trace.span("uplink.veth_host", sandbox_id):
-                _run_ip_batch([
-                    f"link add {host_if} type veth peer name {sandbox_if} netns {namespace}",
-                    f"addr add {host_addr} dev {host_if}",
-                    f"link set {host_if} up",
-                ])
-            with perf_trace.span("uplink.veth_netns", sandbox_id):
-                _run_ip_batch([
-                    "link set lo up",
-                    f"addr add {sandbox_addr} dev {sandbox_if}",
-                    f"link set {sandbox_if} up",
-                    f"route add default via {gateway} dev {sandbox_if}",
-                ], namespace=namespace)
+            with _veth_host_lock:
+                with perf_trace.span("uplink.veth_host", sandbox_id):
+                    _run_ip_batch([
+                        f"link add {host_if} type veth peer name {sandbox_if} netns {namespace}",
+                        f"addr add {host_addr} dev {host_if}",
+                        f"link set {host_if} up",
+                    ])
+            with _veth_netns_lock:
+                with perf_trace.span("uplink.veth_netns", sandbox_id):
+                    _run_ip_batch([
+                        "link set lo up",
+                        f"addr add {sandbox_addr} dev {sandbox_if}",
+                        f"link set {sandbox_if} up",
+                        f"route add default via {gateway} dev {sandbox_if}",
+                    ], namespace=namespace)
             break
         except (subprocess.CalledProcessError, NetworkSetupError) as exc:
             last_error = exc
             _invalidate_route_cache()
-            _run_ip(["link", "del", host_if], check=False)
+            with _veth_host_lock:
+                _run_ip(["link", "del", host_if], check=False)
             continue
     else:
         raise NetworkSetupError(
@@ -1161,7 +1432,8 @@ def setup_network_uplink(
         try:
             apply_uplink_firewall(handle)
         except Exception:
-            _run_ip(["link", "del", host_if], check=False)
+            with _veth_host_lock:
+                _run_ip(["link", "del", host_if], check=False)
             raise
 
     logger.info(
@@ -1179,13 +1451,26 @@ def setup_network_uplink(
 
 
 def teardown_network_uplink(handle: UplinkHandle) -> None:
-    for rule in reversed(handle.forward_rules):
-        _remove_iptables_rule(rule)
-    if handle.nat:
-        _release_nat(handle.subnet, handle.uplink_if)
-    for port in handle.management_ports:
-        _release_management_port_block(handle.subnet, port)
-    _run_ip(["link", "del", handle.host_if], check=False)
+    if handle.owns_host_firewall:
+        for rule in reversed(handle.forward_rules):
+            _remove_iptables_rule(rule)
+        if handle.nat:
+            _release_nat(handle.subnet, handle.uplink_if)
+        for port in handle.management_ports:
+            _release_management_port_block(handle.subnet, port)
+        with _veth_host_lock:
+            _run_ip(["link", "del", handle.host_if], check=False)
+    else:
+        try:
+            rtnetlink.delete_host_link(handle.host_if)
+        except OSError:
+            logger.warning("Failed to delete host veth %s", handle.host_if, exc_info=True)
+    if handle.netns_fd is not None:
+        try:
+            os.close(handle.netns_fd)
+        except OSError:
+            pass
+        handle.netns_fd = None
 
 
 def is_jiuwenbox_veth_name(name: str) -> bool:
@@ -1385,7 +1670,8 @@ def _kill_namespace_processes(namespace: str) -> int:
 
 def _delete_host_link(name: str) -> bool:
     try:
-        result = _run_ip(["link", "del", name], check=False)
+        with _veth_host_lock:
+            result = _run_ip(["link", "del", name], check=False)
     except FileNotFoundError:
         return False
     except Exception:
@@ -1396,12 +1682,13 @@ def _delete_host_link(name: str) -> bool:
 
 def _delete_named_namespace_best_effort(namespace: str) -> bool:
     try:
-        result = subprocess.run(
-            [IP_BINARY, "netns", "delete", namespace],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        with _netns_name_lock:
+            result = subprocess.run(
+                [IP_BINARY, "netns", "delete", namespace],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
     except FileNotFoundError:
         return False
     except Exception:

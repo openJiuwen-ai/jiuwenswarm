@@ -11,6 +11,7 @@ export type SettingsAccessNode =
   | { kind: 'module'; moduleId: string }
   | { kind: 'section'; moduleId: string; sectionId: string }
   | { kind: 'item'; moduleId: string; sectionId: string; itemId: string };
+export type SettingsSectionAccessNode = Extract<SettingsAccessNode, { kind: 'section' }>;
 export type SettingsAccessContext = { compositionMode: SettingsCompositionMode };
 export type SettingsAccessResult = { level: SettingsAccessLevel; reasonKey?: I18nKey };
 export interface SettingsAccessPolicy {
@@ -67,6 +68,8 @@ export type SettingItemDefinition =
       key: string;
       options: readonly SettingSelectOption[];
       optionsFromSource?: boolean;
+      placeholderKey?: I18nKey;
+      controlSuffix?: ComponentType;
       configure?: ComponentType<{ onClose: () => void }>;
     })
   | (SettingItemBase & {

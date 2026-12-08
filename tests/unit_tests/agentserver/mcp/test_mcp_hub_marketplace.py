@@ -13,6 +13,7 @@ from jiuwenswarm.server.runtime.marketplace.hub_asset_port import (
     HubResolvedDownload,
     HubSearchPage,
 )
+from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 from jiuwenswarm.server.runtime.mcp import marketplace
 
 
@@ -664,10 +665,7 @@ async def test_list_routes_by_source_id_via_provider(
         ConnectorSourceConfig,
         ConnectorSourceProvider,
     )
-    from jiuwenswarm.server.runtime.connector import (
-        get_connector_source_manager,
-        reset_connector_source_manager,
-    )
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 
     class FakeProvider(ConnectorSourceProvider):
         source_id = "corp-hub"
@@ -698,8 +696,7 @@ async def test_list_routes_by_source_id_via_provider(
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
-    reset_connector_source_manager()
-    runtime = get_connector_source_manager()
+    runtime = ConnectorSourceManager()
     runtime.register_provider(
         ConnectorSourceConfig(
             source_id="corp-hub",
@@ -766,7 +763,7 @@ async def test_list_routes_by_source_id_via_provider(
         )
     )
 
-    cards = await marketplace.list_mcps_with_hub("hub", source_id="corp-hub")
+    cards = await marketplace.list_mcps_with_hub("hub", source_id="corp-hub", manager=runtime)
     assert len(cards) == 1
     assert cards[0]["id"] == "corp-asset"
     assert cards[0]["source"] == "hub"
@@ -781,9 +778,8 @@ async def test_list_routes_by_source_id_via_provider(
     assert all(item["name"] != "builtin-mcp" for item in cards)
     assert all(item["name"] != "installed-only-mcp" for item in cards)
 
-    providers = await marketplace.list_connector_source_providers()
+    providers = await marketplace.list_connector_source_providers(manager=runtime)
     assert any(item["source_id"] == "corp-hub" for item in providers)
-    reset_connector_source_manager()
 
 
 @pytest.mark.anyio
@@ -797,10 +793,7 @@ async def test_enterprise_catalogue_dual_version_equal_and_uninstalled(
         ConnectorSourceConfig,
         ConnectorSourceProvider,
     )
-    from jiuwenswarm.server.runtime.connector import (
-        get_connector_source_manager,
-        reset_connector_source_manager,
-    )
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
     from jiuwenswarm.server.runtime.marketplace.hub_install_state import HubInstallRecord
 
     class FakeProvider(ConnectorSourceProvider):
@@ -839,8 +832,7 @@ async def test_enterprise_catalogue_dual_version_equal_and_uninstalled(
     monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
     monkeypatch.setattr(marketplace.registry, "list_marketplace_mcps", lambda mcp_filter="builtin": [])
-    reset_connector_source_manager()
-    runtime = get_connector_source_manager()
+    runtime = ConnectorSourceManager()
     runtime.register_provider(
         ConnectorSourceConfig(
             source_id="corp-hub",
@@ -863,7 +855,9 @@ async def test_enterprise_catalogue_dual_version_equal_and_uninstalled(
         )
     )
 
-    cards = await marketplace.list_mcps_with_hub("hub", source_id="corp-hub")
+    cards = await marketplace.list_mcps_with_hub(
+        "hub", source_id="corp-hub", manager=runtime
+    )
     by_id = {card["id"]: card for card in cards}
     same = by_id["same-asset"]
     assert same["installed"] is True
@@ -876,7 +870,6 @@ async def test_enterprise_catalogue_dual_version_equal_and_uninstalled(
     assert fresh["version"] == "3.0.0"
     assert "installed_version" not in fresh
     assert "has_update" not in fresh
-    reset_connector_source_manager()
 
 
 @pytest.mark.anyio
@@ -929,10 +922,7 @@ async def test_personal_default_hub_skips_spi_provider(
         ConnectorSourceConfig,
         ConnectorSourceProvider,
     )
-    from jiuwenswarm.server.runtime.connector import (
-        get_connector_source_manager,
-        reset_connector_source_manager,
-    )
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 
     class SpyProvider(ConnectorSourceProvider):
         source_id = "openjiuwen-hub"
@@ -982,8 +972,7 @@ async def test_personal_default_hub_skips_spi_provider(
     )
 
     SpyProvider.searches = 0
-    reset_connector_source_manager()
-    get_connector_source_manager().register_provider(
+    ConnectorSourceManager().register_provider(
         ConnectorSourceConfig(
             source_id="openjiuwen-hub",
             provider_type="openjiuwen-hub",
@@ -1002,20 +991,22 @@ async def test_personal_default_hub_skips_spi_provider(
     await marketplace.list_mcps_with_hub(cache_mode="prefer_cache")
     assert SpyProvider.searches == 0
     assert len(cache_ports) == 1
-    reset_connector_source_manager()
 
 
 @pytest.mark.anyio
 async def test_unknown_source_id_rejected_without_hub_port(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from jiuwenswarm.server.runtime.connector import reset_connector_source_manager
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
-    reset_connector_source_manager()
     with pytest.raises(ValueError, match="not registered"):
-        await marketplace.list_mcps_with_hub("hub", source_id="missing-source")
+        await marketplace.list_mcps_with_hub(
+            "hub",
+            source_id="missing-source",
+            manager=ConnectorSourceManager(),
+        )
 
 
 @pytest.mark.anyio
@@ -1026,7 +1017,7 @@ async def test_enterprise_catalogue_requires_source_id(
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
     with pytest.raises(ValueError, match="source_id is required"):
-        await marketplace.list_mcps_with_hub("hub")
+        await marketplace.list_mcps_with_hub("hub", manager=ConnectorSourceManager())
 
 
 @pytest.mark.anyio
@@ -1040,7 +1031,9 @@ async def test_enterprise_local_list_skips_source_id(
     monkeypatch.setattr(
         marketplace.registry, "list_marketplace_mcps", lambda mcp_filter="builtin": []
     )
-    cards = await marketplace.list_mcps_with_hub("local")
+    cards = await marketplace.list_mcps_with_hub(
+        "local", manager=ConnectorSourceManager()
+    )
     assert cards == []
 
 
@@ -1050,12 +1043,17 @@ async def test_enterprise_rejects_unknown_filter(
 ) -> None:
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
+    mgr = ConnectorSourceManager()
     with pytest.raises(ValueError, match="filter must be hub or local"):
-        await marketplace.list_mcps_with_hub("mine", source_id="corp-hub")
+        await marketplace.list_mcps_with_hub(
+            "mine", source_id="corp-hub", manager=mgr
+        )
     with pytest.raises(ValueError, match="filter must be hub or local"):
-        await marketplace.list_mcps_with_hub("builtin", source_id="corp-hub")
+        await marketplace.list_mcps_with_hub(
+            "builtin", source_id="corp-hub", manager=mgr
+        )
     with pytest.raises(ValueError, match="filter must be hub or local"):
-        await marketplace.list_mcps_with_hub(source_id="corp-hub")
+        await marketplace.list_mcps_with_hub(source_id="corp-hub", manager=mgr)
 
 
 def _corp_mcp_zip_bytes(
@@ -1104,10 +1102,7 @@ async def test_enterprise_install_uses_caller_version_without_get_detail(
         ConnectorSourceConfig,
         ConnectorSourceProvider,
     )
-    from jiuwenswarm.server.runtime.connector import (
-        get_connector_source_manager,
-        reset_connector_source_manager,
-    )
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 
     zip_bytes = _corp_mcp_zip_bytes()
 
@@ -1151,8 +1146,7 @@ async def test_enterprise_install_uses_caller_version_without_get_detail(
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
-    reset_connector_source_manager()
-    runtime = get_connector_source_manager()
+    runtime = ConnectorSourceManager()
     provider = InstallProvider()
     runtime.register_provider(
         ConnectorSourceConfig(
@@ -1166,13 +1160,14 @@ async def test_enterprise_install_uses_caller_version_without_get_detail(
     )
 
     with pytest.raises(ValueError, match="version_id is required"):
-        await marketplace.install_hub_mcp("corp-asset", source_id="corp-hub")
+        await marketplace.install_hub_mcp("corp-asset", source_id="corp-hub", manager=runtime)
 
     installed = await marketplace.install_hub_mcp(
         "corp-asset",
         source_id="corp-hub",
         version_id="2.0.0",
         package_name="corp-mcp",
+        manager=runtime,
     )
     assert installed == {
         "id": "corp-asset",
@@ -1184,7 +1179,6 @@ async def test_enterprise_install_uses_caller_version_without_get_detail(
     assert InstallProvider.detail_calls == 0
     assert InstallProvider.artifact_calls == 1
     assert (tmp_path / "mcp" / "mcp_hub" / "corp-mcp" / "manifest.json").is_file()
-    reset_connector_source_manager()
 
 
 @pytest.mark.anyio
@@ -1198,10 +1192,7 @@ async def test_enterprise_install_accepts_flat_hub_zip(
         ConnectorSourceConfig,
         ConnectorSourceProvider,
     )
-    from jiuwenswarm.server.runtime.connector import (
-        get_connector_source_manager,
-        reset_connector_source_manager,
-    )
+    from jiuwenswarm.server.runtime.connector import ConnectorSourceManager
 
     zip_bytes = _corp_mcp_zip_bytes(package_id="harmonyos-mcp", version="1.0.0", flat=True)
 
@@ -1237,8 +1228,7 @@ async def test_enterprise_install_accepts_flat_hub_zip(
     monkeypatch.setattr(marketplace, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace.registry, "get_workspace_dir", lambda: tmp_path)
     monkeypatch.setattr(marketplace, "_is_enterprise_edition", lambda: True)
-    reset_connector_source_manager()
-    runtime = get_connector_source_manager()
+    runtime = ConnectorSourceManager()
     runtime.register_provider(
         ConnectorSourceConfig(
             source_id="corp-hub",
@@ -1255,9 +1245,9 @@ async def test_enterprise_install_accepts_flat_hub_zip(
         source_id="corp-hub",
         version_id="1.0.0",
         package_name="harmonyos-mcp",
+        manager=runtime,
     )
     assert installed["name"] == "harmonyos-mcp"
     assert (
         tmp_path / "mcp" / "mcp_hub" / "harmonyos-mcp" / "manifest.json"
     ).is_file()
-    reset_connector_source_manager()

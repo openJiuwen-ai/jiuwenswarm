@@ -147,11 +147,38 @@ def apply_enterprise_models_and_mcp(
     return merged, models_applied, mcp_applied
 
 
+def _merge_swarmflow_policy(config_base: dict, policy: dict) -> dict:
+    """把 Swarmflow 企业策略写入 ``modes.team.jiuwen_team.swarmflow``。
+
+    深拷贝后写入，保留本地 ``config.yaml`` 已配置而企业策略未覆盖的键。
+    """
+    import copy
+
+    merged = copy.deepcopy(config_base)
+    modes = merged.get("modes")
+    modes_cfg = dict(modes) if isinstance(modes, dict) else {}
+    team = modes_cfg.get("team")
+    team_cfg = dict(team) if isinstance(team, dict) else {}
+    jiuwen_team = team_cfg.get("jiuwen_team")
+    jiuwen_team_cfg = dict(jiuwen_team) if isinstance(jiuwen_team, dict) else {}
+    existing = jiuwen_team_cfg.get("swarmflow")
+    swarmflow_cfg = dict(existing) if isinstance(existing, dict) else {}
+    swarmflow_cfg.update(policy)
+    jiuwen_team_cfg["swarmflow"] = swarmflow_cfg
+    team_cfg["jiuwen_team"] = jiuwen_team_cfg
+    modes_cfg["team"] = team_cfg
+    merged["modes"] = modes_cfg
+    return merged
+
+
 def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credentials: bool = True) -> dict:
     from jiuwenswarm.agents.harness.common.memory.config import (
         merge_memory_config_into_config,
     )
     from jiuwenswarm.common.mcp_dynamic_token_patch import apply_dispatched_credentials
+    from jiuwenswarm.enterprise.config.effective.apply_a2ui_config import (
+        apply_enterprise_a2ui_config_to_config,
+    )
     from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
         apply_enterprise_advanced_config_to_config,
     )
@@ -171,10 +198,24 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
     merged = merge_memory_config_into_config(merged)
     merged, _ = apply_enterprise_permissions_to_config(merged, loaded)
     merged, _ = apply_enterprise_react_to_config(merged, loaded)
-    # advanced_config（含 a4p_enabled）→ config.a4p.enabled 等
+    # 高级配置：先代码默认铺底，有启用模板再用 DB 列覆盖（企业不依赖 yaml 四开关）
     merged, _ = apply_enterprise_advanced_config_to_config(merged, loaded)
+    # a2ui 模板 → config.a2ui；无启用模板 fail closed（enabled=false）
+    merged, _ = apply_enterprise_a2ui_config_to_config(merged, loaded)
     if bind_request_credentials:
         apply_dispatched_credentials(loaded)
+    # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*
+    swarmflow_policy = getattr(loaded, "swarmflow", None)
+    if isinstance(swarmflow_policy, dict) and swarmflow_policy:
+        merged = _merge_swarmflow_policy(merged, swarmflow_policy)
+    elif getattr(loaded, "swarmflow_load_failed", False):
+        # Fail closed: 策略加载失败 ≠ 策略缺省。门禁语义下宁可错关不可错开，
+        # 置 allowed=False 并告警，避免瞬时 DB 故障把企业门禁静默放行。
+        logger.warning(
+            "[enterprise_config] swarmflow policy load failed; failing closed "
+            "(allowed=False) for this resolve",
+        )
+        merged = _merge_swarmflow_policy(merged, {"allowed": False})
     return merged
 
 

@@ -238,6 +238,14 @@ class OfficeAddins:
                 self._listener.close()
             return self._status(suite, refused)
 
+    def registered(self, suite: str) -> bool:
+        """Whether an app of ``suite`` holds a registration; an unreadable one might."""
+        if suite not in self.suites:
+            return False
+        unreadable: list[str] = []
+        registered = _per_app(self.suites[suite].apps, lambda app: self._registrations[app].read(), unreadable)
+        return bool(unreadable) or any(manifest is not None for manifest in registered.values())
+
     def _no_other_https_registered(self, suite: str) -> bool:
         """Whether removing ``suite`` leaves no registration needing the certificate; an unreadable one might."""
         unreadable: list[str] = []

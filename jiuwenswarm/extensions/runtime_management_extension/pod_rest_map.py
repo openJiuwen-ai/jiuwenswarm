@@ -59,6 +59,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     # 避免两个方法抢同一个网址。
     ("session.pin", "POST", "/sessions/{session_id}/actions/pin"),
     ("session.switch", "POST", "/sessions/{session_id}/actions/switch"),
+    # 企业版模型下拉持久化：与 Gateway southbound rest_map / 北向 mapped 对齐。
+    ("session.selection.set", "POST", "/sessions/{session_id}/actions/selection"),
     ("session.fork", "POST", "/sessions/{session_id}/actions/fork"),
     ("session.rewind", "POST", "/sessions/{session_id}/actions/rewind"),
     ("session.rewind_and_restore", "POST", "/sessions/{session_id}/actions/rewind-restore"),
@@ -71,6 +73,10 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("chat.steer", "POST", "/chat/{session_id}/actions/steer"),
     ("chat.steer.status", "POST", "/chat/{session_id}/actions/steer/status"),
     ("chat.user_answer", "POST", "/chat/{session_id}/actions/answer"),
+    # SwarmFlow 人工轮回复：与 chat.user_answer 同平面进聊天适配（http_chat），
+    # 缺这条会让企业版回复停在网关（空壳应答后 HttpMethodNotHandled），
+    # 工作流节点的人工轮 future 等不到投递。
+    ("chat.swarmflow_reply", "POST", "/chat/{session_id}/actions/swarmflow-reply"),
     ("command.session", "POST", "/sessions/{session_id}/commands"),
     ("command.compact", "POST", "/sessions/{session_id}/commands/compact"),
     ("command.compact_partial", "POST", "/sessions/{session_id}/commands/compact-partial"),
@@ -144,6 +150,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("team.quota.get", "GET", "/teams/quota"),
     ("team.delete", "DELETE", "/teams/{team_name}"),
     ("skills.list", "GET", "/skills"),
+    ("skills.list_page", "GET", "/skills/query"),
     ("skills.installed", "GET", "/skills/installed"),
     ("skills.marketplace.list", "GET", "/skills/marketplace"),
     ("skills.marketplace.add", "POST", "/skills/marketplace"),
@@ -196,6 +203,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("skills.versions.list", "GET", "/skills/{name}/versions"),
     ("skills.get", "GET", "/skills/{name}"),
     ("skills.uninstall", "DELETE", "/skills/{name}"),
+    ("skills.uninstall_batch", "POST", "/skills/actions/uninstall-batch"),
     ("skills.toggle", "POST", "/skills/{name}/actions/toggle"),
     ("extensions.list", "GET", "/extensions"),
     ("extensions.import", "POST", "/extensions"),
@@ -210,6 +218,10 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("plugins.disable", "POST", "/plugins/{name}/actions/disable"),
     # 统一资产导入导出：包体经 /file-api/assets/upload-temp 上传、
     # /file-api/download 短效链接下载，此处只登记控制面 RPC。
+    # assets.stage_local 有意不声明：桌面本机路径暂存为 WS 专用入口，
+    # 不向 HTTP 北向暴露「按服务端任意路径复制 .zip」能力。前提有运行时
+    # 校验兜底：前端 stageLocalAssetPackage 发请求前检查传输方式，http
+    # 传输直接按 ASSET_UPLOAD_FAILED 契约码拒绝（见 features/assetTransfer）。
     ("assets.export", "POST", "/assets/export"),
     ("assets.import", "POST", "/assets/import"),
     ("schedule.check_config", "GET", "/schedule/config"),
@@ -387,9 +399,7 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
 
     平台展示身份 ``channel_context.agent_identity`` 中只透传 ``agent_id`` /
     ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` / ``X-Agent-Template-Id``，
-    且仅企业版透传（个人版请求即使携带也不下发）；``agent_name`` 仅保留在
-    metadata，供 Gateway 本地展示/技能上传判定使用，不进入 AgentServer 的
-    HTTP 头（避免非 ASCII/控制字符导致请求失败）。
+    且仅企业版透传（个人版请求即使携带也不下发）。``agent_name`` 不属于身份链路。
 
     企业版另附 ``X-Jiuwenswarm-Expert-Packages``。值按这只 bot 的专家包模板展开，
     不用 ``channel_context`` 里客户端自带的字段。
@@ -448,8 +458,7 @@ def identity_headers(envelope: E2AEnvelope, *, accept: str) -> dict[str, str]:
         )
     # 展示身份只透传可用于跨进程的 id / 模板 id，且仅企业版透传：个人版请求
     # 即使 channel_context 携带 agent_identity 也不下发。``X-Agent-Id`` 已被
-    # 路由层 Agent id 占用，展示 id 改用 ``X-Agent-Identity-Id``。``agent_name``
-    # 是人类可读展示名，可能含非 ASCII/控制字符，只保留在 metadata，不进入 HTTP 头。
+    # 路由层 Agent id 占用，展示 id 改用 ``X-Agent-Identity-Id``。
     from agent_gateway.enterprise.edition import is_enterprise
 
     if is_enterprise():

@@ -8,6 +8,7 @@ export * from './skillTree';
 export * from './beamSearch';
 export * from './todo';
 export * from './websocket';
+export * from './askUserDisposition';
 export * from './subagent';
 export * from './contextUsage';
 export * from './sessionTokenUsage';
@@ -50,6 +51,8 @@ export interface Session {
   updated_at: string;
   is_active?: boolean;
   is_processing?: boolean;
+  /** Front-persisted failure, retained across Worker and browser restarts. */
+  last_turn_error?: { request_id: string; error: string; code: string; timestamp: number } | null;
   organization_owner_stopped?: boolean;
   /** Team runtime parked in Runner pool (RuntimeState.PAUSED); enterprise HTTP refresh source. */
   is_paused?: boolean;
@@ -82,6 +85,7 @@ export interface Session {
     agent_template_name?: string;
     plugin_names?: string[];
     mcp?: string[];
+    preset_mcp_applied?: string[];
   };
 }
 
@@ -89,8 +93,9 @@ export type AgentMode =
   // 旧 UI 基础模式（localStorage 兼容期保留）
   | 'agent'
   | 'team'
+  | 'ptc'
   | 'auto_harness'
-  // 新三段命名 canonical（与 TUI ClientMode 对齐，前端 normalizeAgentMode 仍归一到基础三态）
+  // 新三段命名 canonical（与 TUI ClientMode 对齐，前端 normalizeAgentMode 仍归一到基础态）
   | 'agent.work.normal'
   | 'agent.work.plan'
   | 'agent.code.normal'
@@ -98,7 +103,11 @@ export type AgentMode =
   | 'team.work.normal'
   | 'team.work.plan'
   | 'team.code.normal'
-  | 'team.code.plan';
+  | 'team.code.plan'
+  | 'ptc.work.normal'
+  | 'ptc.work.plan'
+  | 'ptc.code.normal'
+  | 'ptc.code.plan';
 export type SessionStatus = 'active' | 'paused' | 'completed' | 'interrupted' | 'processing' | 'idle';
 export type Permission = 'default' | 'automatic' | 'full_access';
 

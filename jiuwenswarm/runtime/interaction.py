@@ -14,6 +14,7 @@ from agent_gateway.common.interrupt_resume import (
     INTERRUPT_RESUME_SOURCES,
     answers_paused_calls,
 )
+from jiuwenswarm.common.request_identity import apply_routing_metadata, web_routing_identity
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
 from jiuwenswarm.runtime.evolution import (
@@ -29,6 +30,13 @@ _WORK_MODES = frozenset({"work", "code"})
 
 #: The events that ask the user, or the user's client, for an answer the turn waits on.
 USER_INTERACTION_EVENTS = frozenset({"chat.ask_user_question", EventType.CHAT_CLIENT_TOOL_REQUEST.value})
+
+
+def expired_permission_card_payload() -> dict[str, Any]:
+    """Return a terminal refusal for an obsolete Web permission card."""
+    code = "permission_card_expired"
+    return {"event_type": "chat.error", "error": code, "code": code, "output_suppressed": True}
+
 
 # The id an answer names, per event that asks for one.
 _INTERACTION_ID_KEYS: dict[str, str] = {
@@ -47,6 +55,40 @@ def interaction_ids(event: RuntimeEvent) -> frozenset[str]:
 def asked_interaction_ids(events: Iterable[RuntimeEvent]) -> frozenset[str]:
     """The interactions a run of events asks to be answered."""
     return frozenset().union(*map(interaction_ids, events))
+
+
+def team_control_outcome(event: RuntimeEvent) -> bool | None:
+    """Read the delivery receipt without confusing a terminal frame with success."""
+    from jiuwenswarm.runtime.events import TERMINAL_ERROR_EVENT_TYPES
+
+    if not event.ok or event.event_type in TERMINAL_ERROR_EVENT_TYPES | {"team.interact.failed"}:
+        return False
+    if event.event_type in {
+        "team.input.accepted", "team.group_message.accepted", "chat.processing_status_deferred",
+    }:
+        return True
+    return None
+
+
+def team_control_result(events: Iterable[RuntimeEvent]) -> bool | None:
+    """Keep an accepted answer delivered if later Team business output fails."""
+    result = None
+    for event in events:
+        outcome = team_control_outcome(event)
+        if outcome is True:
+            return True
+        if outcome is False:
+            result = False
+    return result
+
+
+def team_permission_delivery(request: AgentRequest) -> AgentRequest:
+    """Keep only the accepted Team execution's original delivery identity."""
+    metadata = request.metadata or {}
+    route = apply_routing_metadata({"app_id": str(metadata.get("app_id") or "")}, web_routing_identity(metadata))
+    route["user_id"] = str(request.user_id or metadata.get("user_id") or "")
+    return AgentRequest("", channel_id=request.channel_id or "default", session_id=request.session_id,
+                        agent_ref=deepcopy(request.agent_ref), metadata=route)
 
 
 class InteractionAnswerError(ValueError):

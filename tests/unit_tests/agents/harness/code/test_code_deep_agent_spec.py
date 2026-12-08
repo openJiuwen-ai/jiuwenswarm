@@ -60,6 +60,9 @@ class _FakeCodeAdapter:
     def _get_tool_build_func(self, tool_name, agent_id):
         raise AssertionError(f"unexpected tool build: {tool_name}/{agent_id}")
 
+    def _build_skill_retrieval_toolkit(self, _agent_id):
+        return None
+
     def _register_multimodal_tools(self, _agent_id, *, fail_on_error=False):
         return []
 
@@ -93,6 +96,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
         "react": {
             "enable_task_loop": True,
             "max_iterations": 23,
+            "tool_call_timeouts": {"tools": {"free_search": 60}},
             "subagents": {"code_agent": {"enabled": True}},
         },
         "modes": {
@@ -138,6 +142,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert spec.rails[0].params == {"configured_rails": ["SkillUseRail"]}
     assert spec.tools[0].params == {
         "configured_tools": ["web_free_search"], "include_multimodal": True,
+        "include_skill_retrieval": True,
     }
     assert spec.subagents[0].factory_kwargs == {
         "subagents": {"code_agent": {"enabled": True}},
@@ -148,6 +153,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert spec.progressive_tool.enabled is True
     assert spec.max_iterations == 23
     assert spec.completion_timeout is None
+    assert spec.tool_call_timeouts.tools == {"free_search": 60}
     assert spec.workspace.root_path == str(tmp_path)
     assert spec.sys_operation.id == sysop_card.id
     assert context.session_id == "session-1"

@@ -129,7 +129,7 @@ _MINIMAX_IMAGE_ASPECT_RATIOS = {"1:1", "16:9", "4:3", "3:2", "2:3", "3:4", "9:16
 _MINIMAX_H3_IMAGE_MIN_PIXELS = 655_360
 _MINIMAX_H3_IMAGE_MAX_PIXELS = 20_000_000
 _MINIMAX_H3_IMAGE_AREAS = ("1K", "2K", "4K")
-_MINIMAX_H3_IMAGE_TIMEOUT = 600
+_MINIMAX_IMAGE_TIMEOUT = 600
 _MINIMAX_VIDEO_RATIOS = {"16:9", "21:9", "4:3", "1:1", "3:4", "9:16"}
 _MINIMAX_MAX_POLL_SECONDS = 120
 _MINIMAX_VIDEO_PROMPT_LIMIT = 7000
@@ -144,6 +144,7 @@ _MINIMAX_REGION_ROOTS = ("https://api.minimax.io", "https://api.minimaxi.com")
 _MINIMAX_AUTH_STATUS_CODES = (1004, 2049)
 
 _MODELARK_HOST = re.compile(r"^ark\.[\w-]+\.(bytepluses\.com|volces\.com)$", re.IGNORECASE)
+_MODELARK_IMAGE_TIMEOUT = 600  # For recently observed slow API response
 _MODELARK_VIDEO_RATIOS = {"16:9", "4:3", "1:1", "3:4", "9:16", "21:9"}
 _MODELARK_VIDEO_RESOLUTIONS = {"480p", "720p", "1080p"}
 # A 5 s Seedance clip takes ~2.5 min to render; wait long enough that one call usually finishes.
@@ -155,6 +156,7 @@ _DASHSCOPE_CN_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _DASHSCOPE_INTL_BASE = "https://dashscope-intl.aliyuncs.com/api/v1"
 _DASHSCOPE_REGION_BASES = (_DASHSCOPE_CN_BASE, _DASHSCOPE_INTL_BASE)
 _DASHSCOPE_AUTH_CODES = ("InvalidApiKey",)
+_DASHSCOPE_IMAGE_TIMEOUT = 600  # Unified timeout guard behavior
 _DASHSCOPE_MAX_POLL_SECONDS = 300
 _DASHSCOPE_MAX_IMAGE_REFERENCES = 3
 _DASHSCOPE_MAX_WAN2_REFERENCES = 5
@@ -175,6 +177,7 @@ _DASHSCOPE_SDK_LOCK = threading.Lock()
 
 _VLLM_OMNI_MAX_POLL_SECONDS = 300
 
+_OPENROUTER_IMAGE_TIMEOUT = 600  # Unified timeout guard behavior
 _OPENROUTER_MAX_POLL_SECONDS = 300
 _OPENROUTER_FAILED_STATUSES = ("failed", "cancelled", "expired")
 # A POST that fails while connecting or sending (incl. a TLS record error such as
@@ -633,7 +636,7 @@ async def _minimax_generate_image(
     roots = _minimax_candidate_roots(api_base)
     payload: Any = None
     try:
-        async with httpx.AsyncClient(timeout=_MINIMAX_H3_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
+        async with httpx.AsyncClient(timeout=_MINIMAX_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
             for index, root in enumerate(roots):
                 logger.info(
                     "[generate_visual] MiniMax model: %s (root: %s, path: %s, size: %s)",
@@ -909,7 +912,7 @@ async def _modelark_generate_image(
         body["image"] = list(options.reference_image_uris[:_MODELARK_MAX_REFERENCE_IMAGES])
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
-        async with httpx.AsyncClient(timeout=180, verify=get_requests_verify()) as client:
+        async with httpx.AsyncClient(timeout=_MODELARK_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
             _, resp, payload, error = await _modelark_post(
                 client, api_base, "/images/generations", headers, body
             )
@@ -1171,7 +1174,7 @@ async def _dashscope_generate_image(
     }
     headers = {"Authorization": f"Bearer {target.api_key}"}
     try:
-        async with httpx.AsyncClient(timeout=300, verify=get_requests_verify()) as client:
+        async with httpx.AsyncClient(timeout=_DASHSCOPE_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
             _, resp, payload, error = await _dashscope_post(
                 client, _dashscope_candidate_bases(target.api_base),
                 "/services/aigc/multimodal-generation/generation", headers, body,
@@ -1567,7 +1570,7 @@ async def _openrouter_generate_image(
     headers = {"Authorization": f"Bearer {target.api_key}"}
     base = target.api_base.strip().rstrip("/")
     try:
-        async with httpx.AsyncClient(timeout=180, verify=get_requests_verify()) as client:
+        async with httpx.AsyncClient(timeout=_OPENROUTER_IMAGE_TIMEOUT, verify=get_requests_verify()) as client:
             resp = await _openrouter_post(client, f"{base}/chat/completions", headers, body)
             if resp.status_code != 200:
                 return f"[ERROR]: OpenRouter image generation failed: {_openrouter_error_detail(resp)}"

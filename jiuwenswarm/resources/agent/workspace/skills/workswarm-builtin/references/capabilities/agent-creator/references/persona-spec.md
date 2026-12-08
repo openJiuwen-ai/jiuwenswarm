@@ -1,6 +1,30 @@
 # persona markdown 规范
 
-persona 文件是 agent 的角色定义，路径固定为 `persona/<agent-name>.md`。**纯 markdown，无 frontmatter**——不像 skill 的 SKILL.md，persona 不靠 frontmatter 被识别，靠 manifest 的 `persona.dir` 指向。
+persona 文件是 agent 的角色定义。**纯 markdown，无 frontmatter**——不像 skill 的 SKILL.md，persona 不靠 frontmatter 被识别，靠 manifest 的 `persona.dir` 指向。
+
+## 目录布局（双语）
+
+规范目标（新包 / 补双语时必须）。**包内中文标识统一为 `zh`**（与 `display_name` 同形），不要再写 `cn`：
+
+```text
+persona/
+  zh/
+    <agent-name>.md
+  en/
+    <agent-name>.md
+```
+
+- `persona.dir` 指向专属人设目录（推荐 `./persona`），不要再用 `"."` 把成员根目录当人设根。
+- 包内语言键 / 目录名 / 后缀只用 `zh` / `en`。加载器把 `zh` 映射到运行时 prompt 槽位 `cn`；存量误用的 `cn` 目录或 `*.cn.md` 仍可读，但新包禁止再写。
+- **禁止**单文件冒充双语：一份中文正文不得同时充当中英两槽。
+
+存量兼容（加载器优先级，不强制立刻改包）：
+
+1. 存在 `persona/{zh|en}/`（及存量 `cn/`）子目录 → 各语言只读自己的目录；缺的语言不填槽。
+2. 否则存在 `*.zh.md` / `*.en.md`（及存量 `*.cn.md`）→ 按后缀分桶；无后缀的 `*.md` 不与分语种文件混拼。
+3. 否则仅有平铺 `*.md` → 只填一个槽（`persona.language` 为 `zh`/`en`，或默认中文槽）。
+
+最小增量补英文示例：`persona/<name>.zh.md` + `persona/<name>.en.md`（可由现有平铺文件改名），再逐步迁到 `persona/{zh,en}/`。
 
 ## 正文结构（四段式）
 
@@ -39,6 +63,7 @@ persona 文件是 agent 的角色定义，路径固定为 `persona/<agent-name>.
 
 ## 关键约束
 
-- **文件名 = agent-name**：`persona/<agent-name>.md`，不要用通用名如 `persona.md`。
+- **文件名 = agent-name**：在对应语言目录或后缀下使用 `<agent-name>.md`，不要用通用名如 `persona.md`（存量平铺除外）。
 - **无 frontmatter**：persona 是纯正文，不要加 `---` YAML 头。
 - **标题用角色名**：第一行 `# {角色名} - {人设名}`；人设名只属于 persona 正文，不写入 manifest 的唯一标识。
+- **双语成对**：补英文时必须提供真实英文正文；`display_name` 双语 ≠ persona 双语。

@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -223,6 +224,92 @@ async def test_stream_event_rail_emits_beam_progress_as_tool_update():
 
     await rail.after_tool_call(ctx)
     assert current_tool_progress() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events", "success", "expected_round"),
+    [
+        (("started", "completed"), True, 1),
+        (("completed", "route_reconsidered", "started", "completed"), True, 3),
+        (("completed", "route_reconsidered"), True, None),
+        (("started",), True, None),
+        (("started",), False, None),
+        (("completed",), False, None),
+        ((), True, None),
+    ],
+)
+async def test_cluster_compose_result_projects_only_accepted_beam_snapshot(
+    events, success, expected_round,
+):
+    rail = JiuSwarmStreamEventRail(role="leader")
+    session = _StreamSession()
+    result = {"success": True, "planned_graph": _minimal_planned_graph()} if success else {
+        "success": False, "detail": "Planning failed",
+    }
+    ctx = _ctx(session, "symphony_compose_graph", tool_call_id="beam-call", tool_result=result)
+    nodes = [
+        {"id": "writer", "label": "Writer", "status": "seed", "seed": True},
+        {"id": "reviewer", "label": "Reviewer", "status": "final", "seed": False},
+    ]
+    edges = [{"source": "writer", "target": "reviewer", "status": "final"}]
+
+    await rail.before_tool_call(ctx)
+    callback = current_tool_progress()
+    assert callback is not None
+    for round_index, event in enumerate(events):
+        if event == "route_reconsidered":
+            await callback({"event": event, "reason": "Retry"})
+        else:
+            await callback({
+                "event": event,
+                "language": "cn",
+                "round_index": round_index,
+                "graph": {
+                    "nodes": [{**node, "internal": "omit"} for node in nodes],
+                    "edges": [{**edge, "internal": "omit"} for edge in edges],
+                },
+            })
+    await rail.after_tool_call(ctx)
+
+    terminal = next(chunk.payload["tool_result"] for chunk in session.chunks if chunk.type == "tool_result")
+    assert terminal["tool_call_id"] == "beam-call"
+    assert terminal["result"] == str(result)
+    assert terminal["success"] is success
+    if expected_round is None:
+        assert terminal["raw_output"] == result
+    else:
+        snapshot = {"language": "cn", "round_index": expected_round, "graph": {"nodes": nodes, "edges": edges}}
+        assert terminal["raw_output"] == {**result, "beam_search": snapshot}
+    assert "beam_search" not in result
+    assert current_tool_progress() is None
+
+    next_ctx = _ctx(session, "symphony_compose_graph", tool_call_id="next-call", tool_result=result)
+    await rail.before_tool_call(next_ctx)
+    await rail.after_tool_call(next_ctx)
+    assert session.chunks[-1].payload["tool_result"]["raw_output"] == result
+
+
+@pytest.mark.asyncio
+async def test_cancelled_compose_releases_beam_progress():
+    rail = JiuSwarmStreamEventRail(role="leader")
+    session = _StreamSession()
+    ctx = _ctx(session, "symphony_compose_graph")
+    await rail.before_tool_call(ctx)
+    callback = current_tool_progress()
+    completed = {"event": "completed", "graph": {"nodes": [], "edges": []}}
+    await callback(completed)
+
+    ctx.inputs.tool_result = None
+    ctx.exception = asyncio.CancelledError()
+    await rail.after_tool_call(ctx)
+
+    assert current_tool_progress() is None
+    assert ctx.extra == {}
+    emitted = len(session.chunks)
+    await callback(completed)
+    assert len(session.chunks) == emitted
+    assert ctx.extra == {}
 
 
 @pytest.mark.asyncio

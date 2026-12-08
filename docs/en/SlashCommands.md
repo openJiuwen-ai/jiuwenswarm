@@ -3,6 +3,8 @@
 Commands are grouped by entry point: `TUI Local Parsing`, `Web Local Parsing`, and `Gateway / Agent Parsing`.
 For quick reference of current behavior; final implementation follows the code.
 
+Chat text that reaches AgentServer follows the 0.2.8 behavior: `/name` or `/name body` that neither a native command nor an extension claims is passed unchanged to the Agent, including scheduled-task text. The Agent handles any skill use. Recognized commands still parse arguments according to their own syntax; adding a body does not universally turn a command into chat. This does not change earlier TUI/Gateway routing or separate `command.*` requests.
+
 ---
 
 ## Overview: By Parsing Side
@@ -45,6 +47,21 @@ Executed locally in the terminal UI, not through Gateway control pipeline.
 > Note: `/mode` controlled switching logic is primarily on Gateway side, see "`/mode` and `/switch`" below. The TUI local command additionally supports `/mode plan` and `/mode team.normal`; see the TUI guide for details.
 
 ### Web Local Parsing (Chat Input)
+
+The single-agent chat composer preserves the existing 0.2.8 controls. Availability still follows the current mode and edition settings.
+
+| Command | Without a body | With a nonempty body |
+| --- | --- | --- |
+| `/fork` | Copy the current conversation and switch to it; requires an existing session | Send the original text as chat; the body is not a branch name |
+| `/plan` | Toggle Plan for the next message | Send the original text as chat; the prefix does not enable Plan |
+| `/compact` | Compact the current conversation; requires an existing session | Still compact, ignoring the body |
+| `/goal` | Arm the Goal tag so the next message supplies the objective | Exact pause/resume/clear control the goal; set followed by a body or other arguments set the objective, including get/stop |
+| `/persist` | On the welcome page, request a task body; in an existing session, reject changes | On the welcome page, create a Persist session and submit the task without the prefix; reject changes to existing sessions |
+
+Busy-state guards, Goal interlocks, overwrite confirmation, and argument errors do not fall back to chat.
+The Team composer skips these local controls, but welcome-page session creation still recognizes `/persist`.
+Scheduled tasks and API requests carrying a raw query bypass the composer; these names remain chat when neither a native backend handler nor an extension claims them.
+Registered extension commands execute according to their matching rules. A valid claim with no text still consumes the command without starting an ordinary Agent turn.
 
 Use `/extension` in a single-agent Web conversation to manage V2 extension packages.
 It also works immediately in a new conversation, before sending the first chat message.

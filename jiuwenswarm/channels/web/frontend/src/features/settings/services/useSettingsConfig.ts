@@ -8,6 +8,7 @@ import {
   setMultiModelCollaborationEnabled,
 } from '../../multiModelCollaboration/featureConfig';
 import { setTeamScheduledDispatchEnabled } from '../../teamDispatch/featureConfig';
+import { getTeamLeaderHarnessConfig, setTeamLeaderHarnessConfig } from '../../teamDispatch/leaderHarness';
 import { setComfyuiWorkflowEnabled } from '../../designer/comfyuiFeatureConfig';
 import { setTeamOrganizationUiEnabled } from '../../teamOrganization/featureConfig';
 import { buildConfigSavePayload, parseConfigBoolean, SETTINGS_CONFIG_CHANGED_EVENT } from './settingsContract';
@@ -54,6 +55,7 @@ export function useSettingsConfig() {
         setTeamOrganizationUiEnabled(visible.team_organization_ui_enabled);
         setComfyuiWorkflowEnabled(visible.comfyui_workflow_enabled);
         setTeamScheduledDispatchEnabled(visible.team_scheduled_dispatch_enabled);
+        setTeamLeaderHarnessConfig(visible);
       }
     } catch (loadError) {
       if (id === requestId.current) setError(loadError instanceof Error ? loadError.message : String(loadError));
@@ -89,6 +91,20 @@ export function useSettingsConfig() {
       }
       if ('team_scheduled_dispatch_enabled' in payload.config) {
         setTeamScheduledDispatchEnabled(payload.config.team_scheduled_dispatch_enabled);
+      }
+      if (
+        'external_cli_agent_claude_enabled' in payload.config
+        || 'external_cli_agent_codex_enabled' in payload.config
+      ) {
+        // 外部智能体开关决定 Leader 选择器里 Claude / Codex 是否可选。
+        const leaderHarness = getTeamLeaderHarnessConfig();
+        setTeamLeaderHarnessConfig({
+          team_leader_harness: leaderHarness.defaultHarness,
+          external_cli_agent_claude_enabled:
+            payload.config.external_cli_agent_claude_enabled ?? leaderHarness.available.claude,
+          external_cli_agent_codex_enabled:
+            payload.config.external_cli_agent_codex_enabled ?? leaderHarness.available.codex,
+        });
       }
       if ('multi_model_collaboration_enabled' in payload.config) {
         setMultiModelCollaborationEnabled(payload.config.multi_model_collaboration_enabled);

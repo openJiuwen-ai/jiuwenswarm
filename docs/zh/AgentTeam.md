@@ -4,6 +4,10 @@
 
 Agent Team 是JiuwenSwarm 平台的核心协作功能，它让多个智能体（Agent）能够围绕同一目标形成协作团队，共同完成复杂任务。与单个 Agent 的能力增强不同，Agent Team 强调的是团队协作、分工执行和持续交付。
 
+团队成员通过发送消息工具向人类成员发送消息后，主对话按人类收件人分别展示内容并标明收件人。单播只展示给被点名的人类成员；多播同时包含人类和 AI 时，仅生成给人类收件人的展示；广播则为各个人类收件人分别展示。同一消息发给两个人类成员时会显示两份，各自标明收件人。
+
+企业版可将消息正文中 `team-workspace/artifacts/` 下的文件路径转换为文件卡片；个人版保留正文中的路径，不额外生成此类卡片。个人版通过正式文件消息发送的已有文件卡片保持不变。
+
 
 ---
 
@@ -210,6 +214,10 @@ Agent Team 模式是 JiuwenSwarm 平台的一种特殊协作模式，用户可�
 3. **提供约束**：如果有格式、篇幅、风格等要求，一并说明，例如"报告需要包含数据图表，篇幅不少于5000字"
 4. **一次输入完整需求**：尽量在一次 Prompt 中给出完整需求，避免分多次输入导致团队反复调整
 
+**重新打开团队会话**
+
+重新打开会话或恢复已停止的团队后，展开右侧的「团队」即可查看当前队友。即使「进度」显示「当前暂无任务」，已在册的成员也会显示。已离队的成员重新注册后也会回到名单中。
+
 ### 2.4 Team Skills
 
 Agent Team 模式下同样支持技能（Skills）的使用和开发。团队中的每个 Agent 都可以配置和使用技能。
@@ -325,6 +333,15 @@ member_goal: null
 
 `leader.goal` 和 `member_goal` 缺省或为 `null` 表示关闭，`{}` 表示使用默认策略和次数。策略可选 `agent_report`、`transcript`、`hybrid`；次数支持正整数，显式 `null` 表示无次数上限。设置页只提供领导开关，保留已启用配置的手工策略及次数；成员策略仅支持 YAML/模板配置，默认关闭。当前配置不接受 `token_budget` 或其他未知策略字段。
 
+### 2.9 按会话选择 Leader 引擎
+
+团队会话输入框的「+」菜单中有「Leader 引擎」选择，可让本次对话的 Leader 运行在 **Jiuwen**（原生）、**Claude** 或 **Codex** 上。默认值取配置文件里的 `modes.team.jiuwen_team.leader.cli_agent`，未配置即 Jiuwen。
+
+- Claude / Codex 需先在「设置 → 智能体 → 三方 Agent」中启用，并已安装对应 SDK；未启用的选项置灰。
+- 选择在首条消息建队时生效，并记录在会话里，刷新页面或团队自动恢复后保持不变。
+- 团队建好后选择变为只读：运行中的 Leader 不会被切到另一个引擎，原生 Leader 的对话历史与三方 harness 的会话线程无法互相迁移。需要换引擎时请新建对话。
+- 三方 Leader 不支持领导目标驱动（`leader.goal`）：调度模式下开启了领导目标时选择 Claude / Codex，建队会报错，需先关掉领导目标。
+
 ---
 
 ## 三、案例实践
@@ -348,7 +365,7 @@ Leader Agent 接收目标后，分析任务：
 - 需要角色：行业分析师、竞争分析师、技术分析师、市场分析师、报告撰写专家
 - 执行计划：先调研，再分析，最后撰写
 
-![leader analysis](../assets/images/leader 分析需求.png)
+![leader analysis](../assets/images/leader分析需求.png)
 
 **Leader 组建团队**
 
@@ -359,7 +376,7 @@ Leader Agent 组建团队：
 - 市场分析师：负责市场前景预测
 - 报告撰写专家：负责报告整合与撰写
 
-![leader build teams](../assets/images/leader 组建团队.png)
+![leader build teams](../assets/images/leader组建团队.png)
 
 **Teammate Agent 执行**
 Teammate Agent 接收指派任务后，开始执行
@@ -373,7 +390,7 @@ Leader Agent 整合所有结果：
 - 整合最终报告
 - 向用户交付成果
 
-![Team execute tasks](../assets/images/leader 总结结果.png)
+![Team execute tasks](../assets/images/leader总结结果.png)
 
 ### 3.4 产出结果
 
@@ -383,7 +400,7 @@ Leader Agent 整合所有结果：
 - 技术趋势总结
 - 数据图表展示
 
-![Team execute tasks](../assets/images/team 结果.png)
+![Team execute tasks](../assets/images/team结果.png)
 
 
 ---

@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -237,12 +238,16 @@ def write_debug_state(state: DebugState) -> None:
     """
     state_path = get_debug_state_path()
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = state_path.with_suffix(".tmp")
-    temp_path.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
-    # Windows rename() fails when the destination exists.
-    if state_path.exists():
-        state_path.unlink()
-    temp_path.rename(state_path)
+    # A fixed temp name collided between concurrent writers, and unlinking the
+    # target first left a window where ``status``/``stop`` saw no state at all.
+    temp_path = state_path.with_name(f".{state_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp_path.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
+        # os.replace overwrites an existing destination on Windows, unlike rename.
+        os.replace(temp_path, state_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def clear_debug_state() -> bool:

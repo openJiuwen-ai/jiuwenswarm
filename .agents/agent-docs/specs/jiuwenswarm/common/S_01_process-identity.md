@@ -24,7 +24,7 @@ files:
 
 # 受限系统进程身份与 PID 重用校验
 
-最近修订日期：2026-11-26。
+最近修订日期：2026-12-04。
 
 ## 范围与事实源
 
@@ -60,7 +60,12 @@ develop 的可选 `process_started` 保存平台原生的稳定启动标记，�
 其读取受限时发送 null，不得因此中断仍有有效 ticks 的 HELLO；它也不能替代 protocol 2 必须声明的
 `process_created` / `process_start_ticks`。双方有可比较 ticks 时仍以 ticks 为准；否则可用同字段的精确
 标记比较兼容观察方 psutil 时钟修正差异，并保留本地 OS 出生身份供后续检查。
-未声明稳定标记的旧时间戳仍须通过原有身份比较，不增加通用时间容差以放行无法确认的 PID。
+未声明稳定标记的旧时间戳仍按原有身份比较规则校验。
+
+macOS 常驻 Worker 退出时，如果旧 HELLO 只上报墙钟创建时间且时间不符，
+退役流程可以用已连接 Unix socket 的内核对端 PID 复核归属。对端 PID 必须与 HELLO 匹配，
+部署、用户、可执行文件和端点仍须通过既有校验。复核后以本端观察到的进程身份确认退出。
+内核对端 PID 不可读取或不匹配时拒绝退役。
 
 实例 PID 文件的 `started_at` 保持数值展示时间；新增的 `process_identity` 字段保存受限系统上的身份凭据。
 群 owner 兼容旧数值与稳定 psutil hash；回退记录使用带类型的内核计数。
@@ -80,12 +85,17 @@ debug 兼容旧时间戳记录；OAuth 兼容旧纯 PID 文件的时间校验。
 5. **S-PID-05**：权限不足是未知状态。已有 owner 状态检查保守保留未知，终止路径拒绝未验证目标。
 6. **S-PID-06**：解析进程名时使用最后一个右括号定位字段起点，不能直接按空格切整行。
 7. **S-PID-07**：仅 protocol 1 可省略 HELLO 身份；protocol 2 缺少身份字段必须拒绝，不能用本地身份补齐对端声明。
+8. **S-PID-08**：常驻 Worker 退役须先验证进程身份并观察退出，再确认 `.owner.lock` 生命周期锁已释放。
+   退出观测先返回而锁稍后释放时，在同一个退役截止时间内异步等待；截止时仍被持有则拒绝替换。
+   不删除锁文件、不扩大退役预算，也不以退出快照或关闭 ACK 单独授权新 Worker 启动。
 
 真实系统仍可能拒绝其他 psutil API；该回退仅替代创建身份读取，不证明整个 HarmonyOS 应用已经验收。
 
 ## 验证入口与依据
 
 - `tests/unit_tests/agentserver/test_worker_process_identity.py`：权限拒绝、不同端权限、PID 重用、HELLO 和清理。
+- `tests/unit_tests/agentserver/test_worker_identity_replacement.py`：退出后的生命周期锁延迟释放、截止拒绝和真实 Worker 替换。
 - `tests/unit_tests/server/test_runtime_owner_identity.py`：旧 owner 记录及保守失败。
 - `tests/unit_tests/common/test_process_identity_contracts.py`：debug/OAuth 未知状态、信号前重验及异常类型兼容。
 - [修复与验证记录](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/10796)。
+- [macOS Worker 时间戳漂移的修复与验证](../../../bugfix/jiuwenswarm/server/supervisor/B_20261127_1636_macos-resident-worker-clock-drift.md)。

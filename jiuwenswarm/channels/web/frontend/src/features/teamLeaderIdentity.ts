@@ -8,6 +8,29 @@ export interface TeamLeaderIdentity {
   avatar?: string;
 }
 
+export function normalizeTeamMemberId(member?: string): string {
+  return member?.trim().toLowerCase().replace(/[\s-]+/g, '_') ?? '';
+}
+
+export function isTeamLeaderMember(member?: string): boolean {
+  const normalized = normalizeTeamMemberId(member);
+  return normalized === 'team_leader' || normalized === 'teamleader';
+}
+
+export function isTeamPanelTeammate(
+  member: { member_id: string; name?: string; mode?: string },
+  leaderIds: string[] = [],
+): boolean {
+  if (isTeamLeaderMember(member.member_id) || member.mode === 'leader' || member.mode === 'team_leader') return false;
+  const key = (value: string) => value.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const id = key(member.member_id);
+  const name = key(member.name ?? '');
+  return !leaderIds.some(leaderId => {
+    const leader = key(leaderId);
+    return leader === id || leader === name;
+  });
+}
+
 export function isSafeTeamLeaderAvatar(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const avatar = value.trim();

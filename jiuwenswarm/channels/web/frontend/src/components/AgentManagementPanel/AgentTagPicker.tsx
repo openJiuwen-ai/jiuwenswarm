@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AGENT_TAG_OPTIONS } from '../../features/agentManagement/tagOptions';
+import { AGENT_CUSTOM_TAG_MAX_LENGTH } from '../../features/agentManagement/limits';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
 
 type AgentTagPickerProps = {
@@ -54,7 +55,7 @@ export function AgentTagPicker({ tagIds, customTags, label, placeholder, onChang
     update(tagIds.includes(tagId) ? tagIds.filter((id) => id !== tagId) : [...tagIds, tagId]);
   const addCustomTag = () => {
     const value = customTagInput.trim();
-    if (!value || customTags.includes(value)) return;
+    if (!value || value.length > AGENT_CUSTOM_TAG_MAX_LENGTH || customTags.includes(value)) return;
     update(tagIds, [...customTags, value]);
     setCustomTagInput('');
   };
@@ -195,6 +196,7 @@ export function AgentTagPicker({ tagIds, customTags, label, placeholder, onChang
             <input
               data-testid="agent-tag-picker-custom-input"
               value={customTagInput}
+              maxLength={AGENT_CUSTOM_TAG_MAX_LENGTH}
               onChange={(event) => setCustomTagInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {

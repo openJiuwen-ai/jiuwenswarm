@@ -77,17 +77,29 @@ def _coordinated(session_id: str | None, message_id: str, client_message_id: str
 
 def _verified_public_broadcast(
     message: Any, meta: Any, trigger_id: str, member_name: str, team_name: str, session_id: str | None = None,
+    allowed_senders: set[str] | None = None,
 ) -> bool:
     """Accept only the persisted broadcast that addresses this member.
 
     A member is addressed by a mention, a notification, or a joint decision
-    that includes it.
+    that includes it. Group-member senders are accepted only via explicit
+    mentions and never via notifications or joint organization decisions.
     """
     if message is None or not isinstance(meta, dict):
         return False
     if meta.get("type") != "group_chat" or message.team_name != team_name:
         return False
-    if message.from_member_name != "user" or not message.broadcast:
+    if not message.broadcast:
+        return False
+    sender = message.from_member_name
+    is_user = sender == "user"
+    is_group_member = (
+        allowed_senders is not None
+        and isinstance(sender, str)
+        and sender in allowed_senders
+        and sender != member_name
+    )
+    if not is_user and not is_group_member:
         return False
     if message.message_id != trigger_id:
         return False
@@ -97,6 +109,8 @@ def _verified_public_broadcast(
     mentions = meta.get("mentions")
     if not isinstance(mentions, list):
         return False
+    if not is_user:
+        return member_name in mentions
     return (
         member_name in mentions or _notified(session_id, trigger_id, member_name)
         or _coordinated(session_id, trigger_id, client_message_id, member_name)
@@ -107,7 +121,9 @@ def is_group_notice(part: str) -> bool:
     return _NOTICE.match(str(part)) is not None
 
 
-async def expand_public_group_inputs(parts: list[str], backend: Any, session_id: str, member_name: str) -> None:
+async def expand_public_group_inputs(
+    parts: list[str], backend: Any, session_id: str, member_name: str, group: dict | None = None,
+) -> None:
     """Normalize public broadcasts delivered by the ordinary mailbox handler.
 
     Only the outer envelope identifies a message; its body and archived
@@ -116,6 +132,11 @@ async def expand_public_group_inputs(parts: list[str], backend: Any, session_id:
     """
     from openjiuwen.agent_teams.group_chat.handler import context_for
 
+    allowed_senders = {
+        item["member_name"]
+        for item in (group or {}).get("members", [])
+        if isinstance(item, dict) and isinstance(item.get("member_name"), str)
+    }
     for index, part in enumerate(parts):
         header = re.match(r'\A<team-inbound\b[^>]*>', str(part))
         if header is None:
@@ -125,7 +146,10 @@ async def expand_public_group_inputs(parts: list[str], backend: Any, session_id:
         except ET.ParseError:
             parts[index] = "Group message notice.\nInvalid inbound envelope."
             continue
-        if attrs.get("from") != "user" or attrs.get("type") != "broadcast":
+        if attrs.get("type") != "broadcast":
+            continue
+        sender = attrs.get("from")
+        if sender != "user" and sender not in allowed_senders:
             continue
         # A failed lookup is public input with unknown identity, not an
         # internal reminder that may keep the previous message binding.
@@ -139,6 +163,7 @@ async def expand_public_group_inputs(parts: list[str], backend: Any, session_id:
             meta = json.loads(raw) if isinstance(raw, str) else raw
             if not _verified_public_broadcast(
                 message, meta, trigger_id, member_name, backend.team_name, session_id,
+                allowed_senders=allowed_senders,
             ):
                 continue
             parts[index] = await context_for(backend, member_name, message)
@@ -228,7 +253,7 @@ async def bind_consumed_group_turn(ctx: Any, backend: Any, session_id: str, memb
     from jiuwenswarm.agents.swarm.group_route import expand_route_notices
 
     await expand_route_notices(parts, backend, session_id, member_name)
-    await expand_public_group_inputs(parts, backend, session_id, member_name)
+    await expand_public_group_inputs(parts, backend, session_id, member_name, group=group)
     notice_parts = [part for part in parts if str(part).startswith(("群聊消息通知。", "Group message notice."))]
     if not notice_parts:
         # Internal reminders and interrupt answers do not introduce another
@@ -321,12 +346,23 @@ async def resolve_group_turn(
                 break
     except (OSError, ValueError, AttributeError, TypeError):
         return unknown("The triggering group message could not be verified.")
-    if message is None or message.get("sender") != "user":
+    members = {item["member_name"]: item for item in group.get("members", [])}
+    if message is None:
+        return unknown("The trigger is not a persisted user message.")
+    sender = message.get("sender")
+    is_user = sender == "user"
+    is_group_member = isinstance(sender, str) and sender in members and sender != member_name
+    if not is_user and not is_group_member:
         return unknown("The trigger is not a persisted user message.")
     mentions = message.get("mentions") or []
     client_id = message.get("client_message_id")
     if not isinstance(client_id, str) or not client_id:
         return unknown("The trigger does not address this member or lacks its stable identity.")
+    if not is_user:
+        if member_name not in mentions:
+            return unknown("The trigger does not address this member or lacks its stable identity.")
+        # Member-to-member @mentions stay direct and never form a Team Organization.
+        return GroupTurn(session_id, member_name, client_id, "direct")
     if member_name not in mentions:
         # The Owner is woken by its notification, the other teams by the Owner's
         # private notice; neither is mentioned.
@@ -336,7 +372,6 @@ async def resolve_group_turn(
             return unknown("The trigger does not address this member or lacks its stable identity.")
         # A notified member answers on its own; a notification alone never forms an organization.
         return GroupTurn(session_id, member_name, client_id, "direct")
-    members = {item["member_name"]: item for item in group.get("members", [])}
     selected = [members.get(name) for name in dict.fromkeys(mentions)]
     organization = len(selected) >= 2 and all(
         member is not None and member.get("kind") == "agent_group" for member in selected

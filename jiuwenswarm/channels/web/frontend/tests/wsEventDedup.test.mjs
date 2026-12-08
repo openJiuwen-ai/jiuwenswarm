@@ -6,6 +6,26 @@ import { makeEventDedupKey } from '../node_modules/.cache/ws-event-dedup/utils/w
 const session = 'web_sess_1';
 const requestId = 'req_msr7rhfm_290';
 
+test('distinct Team idle frames on one request do not suppress each other', () => {
+  const idle = {
+    session_id: session,
+    event_type: 'chat.processing_status',
+    request_id: requestId,
+    is_processing: false,
+    is_complete: true,
+    runtime_event: { worker_instance: 'worker', sequence: 10 },
+  };
+  const completed = { ...idle, rid: 1, runtime_event: { worker_instance: 'worker', sequence: 11 } };
+  assert.notEqual(
+    makeEventDedupKey('chat.processing_status', idle),
+    makeEventDedupKey('chat.processing_status', completed),
+  );
+  assert.equal(
+    makeEventDedupKey('chat.processing_status', completed),
+    makeEventDedupKey('chat.processing_status', { ...completed, timestamp: 'later delivery' }),
+  );
+});
+
 const modelRetryNotice = {
   session_id: session,
   event_type: 'chat.notice',
@@ -174,6 +194,89 @@ test('other chat events with the same request_id are unchanged', () => {
   assert.doesNotMatch(first, /::proc:/);
 });
 
+test('chat.final frames in one request are distinct by runtime sequence', () => {
+  const first = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: 'visible segment',
+    runtime_event: { worker_instance: 'worker-a', sequence: 10170 },
+  });
+  const terminal = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: '',
+    runtime_event: { worker_instance: 'worker-a', sequence: 10174 },
+  });
+
+  assert.notEqual(first, terminal);
+  assert.match(first, /::frame:worker-a:10170$/);
+  assert.match(terminal, /::frame:worker-a:10174$/);
+});
+
+test('an exact chat.final runtime replay remains deduplicated', () => {
+  const marker = { worker_instance: 'worker-a', sequence: 10174 };
+  const first = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: 'done',
+    runtime_event: marker,
+  });
+  const replay = makeEventDedupKey('chat.final', {
+    session_id: session,
+    request_id: requestId,
+    content: 'a replay wrapper may carry different content metadata',
+    runtime_event: { ...marker, replayed: true },
+  });
+
+  assert.equal(first, replay);
+});
+
+test('Goal terminal processing=false is distinct from an ordinary false frame', () => {
+  const ordinary = makeEventDedupKey('chat.processing_status', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'chat.processing_status',
+    is_processing: false,
+  });
+  const goalTerminal = makeEventDedupKey('chat.processing_status', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'chat.processing_status',
+    is_processing: false,
+    goal_stream_terminal: true,
+  });
+
+  assert.notEqual(ordinary, goalTerminal);
+  assert.match(goalTerminal, /::proc:0::goal-terminal/);
+});
+
+test('Goal terminal marker is distinct from the preceding goal.updated frame', () => {
+  const goal = { goal_id: 'goal-1', status: 'completed', revision: 2 };
+  const updated = makeEventDedupKey('goal.updated', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'goal.updated',
+    goal,
+  });
+  const terminal = makeEventDedupKey('goal.updated', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'goal.updated',
+    goal,
+    goal_stream_terminal: true,
+  });
+
+  assert.notEqual(updated, terminal);
+  assert.match(terminal, /::goal-terminal$/);
+  assert.equal(terminal, makeEventDedupKey('goal.updated', {
+    session_id: session,
+    request_id: requestId,
+    event_type: 'goal.updated',
+    goal,
+    goal_stream_terminal: true,
+  }));
+});
+
 test('chat.error stream failure and cron failure record stay distinct', () => {
   // 回归：gateway 的 _finish_failed_stream 与 cron 调度器的失败记录推送共用
   // request_id（间隔 < 1500ms），旧键只认 rid 会把第二条当重复投递吞掉，
@@ -267,6 +370,21 @@ test('chat.file with the same request_id and overlapping files dedups by file id
     files: [{ name: 'qa-red.txt', size: 7, path: '/ws/qa-red.txt' }],
   });
   assert.equal(first, second);
+});
+
+test('history segments and lifecycle frame identities both survive deduplication', () => {
+  const frame = { session_id: session, request_id: requestId, event_type: 'chat.final',
+    segment_id: 'segment-A', runtime_event: { worker_instance: 'worker', sequence: 10 } };
+  const key = makeEventDedupKey('chat.final', frame);
+  assert.equal(key, makeEventDedupKey('chat.final', { ...frame }));
+  assert.notEqual(key, makeEventDedupKey('chat.final', { ...frame, segment_id: 'segment-B' }));
+  assert.notEqual(key, makeEventDedupKey('chat.final', {
+    ...frame, runtime_event: { worker_instance: 'worker', sequence: 11 },
+  }));
+  const idle = { ...frame, event_type: 'chat.processing_status', is_processing: false };
+  assert.notEqual(makeEventDedupKey('chat.processing_status', idle), makeEventDedupKey('chat.processing_status', {
+    ...idle, runtime_event: { worker_instance: 'worker', sequence: 11 },
+  }));
 });
 
 test('chat.file different file sets in one request stay distinct', () => {

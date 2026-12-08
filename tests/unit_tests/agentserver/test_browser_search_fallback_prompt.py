@@ -67,20 +67,17 @@ async def test_no_search_configuration_adds_fallback_to_sync_task_prompt(
 
     await rail.before_model_call(ctx)
 
-    section = rail.system_prompt_builder.get_section("task_tool")
+    section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert section is not None
     base = build_browser_task_prompt(language)
     extended = build_browser_task_prompt(language, search_fallback_enabled=True)
     assert extended.startswith(base + "\n\n")
-    assert extended in section.content[language]
+    assert section.content[language].count(extended.strip()) == 1
     assert tuple(rail.tools) == tools_before
     if runtime:
         tools = {tool.card.name: tool for tool in rail.tools}
         assert tools["task_tool"]._allowed_subagent_types == frozenset({"browser_agent"})
         assert tools["subagent_spawn"]._allowed_subagent_types == frozenset({"research_agent"})
-        runtime_section = rail.system_prompt_builder.get_section("subagent_tools")
-        assert runtime_section is not None
-        assert extended not in runtime_section.content[language]
 
 
 @pytest.mark.asyncio
@@ -95,7 +92,7 @@ async def test_configured_search_preserves_original_browser_prompt(
     await rail.before_model_call(ctx)
 
     assert rail._task_prompt_extension(ctx, "en") == build_browser_task_prompt("en")
-    section = rail.system_prompt_builder.get_section("task_tool")
+    section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert "Browser Search When No Search Engine Is Configured" not in section.content["en"]
     assert "test-key" not in section.content["en"]
 
@@ -110,7 +107,7 @@ async def test_empty_keys_and_disabled_flags_still_add_fallback(monkeypatch: pyt
 
     await rail.before_model_call(ctx)
 
-    section = rail.system_prompt_builder.get_section("task_tool")
+    section = rail.system_prompt_builder.get_section("subagent_delegation")
     assert "Browser Search When No Search Engine Is Configured" in section.content["en"]
 
 
@@ -126,15 +123,15 @@ async def test_prompt_refreshes_after_search_configuration_changes(
     heading = "Browser Search When No Search Engine Is Configured"
 
     await rail.before_model_call(ctx)
-    assert heading in rail.system_prompt_builder.get_section("task_tool").content["en"]
+    assert heading in rail.system_prompt_builder.get_section("subagent_delegation").content["en"]
 
     monkeypatch.setenv(name, "true" if name in _FREE_FLAGS else "test-key")
     await rail.before_model_call(ctx)
-    assert heading not in rail.system_prompt_builder.get_section("task_tool").content["en"]
+    assert heading not in rail.system_prompt_builder.get_section("subagent_delegation").content["en"]
 
     monkeypatch.delenv(name)
     await rail.before_model_call(ctx)
-    assert rail.system_prompt_builder.get_section("task_tool").content["en"].count(heading) == 1
+    assert rail.system_prompt_builder.get_section("subagent_delegation").content["en"].count(heading) == 1
 
 
 @pytest.mark.asyncio
@@ -145,10 +142,9 @@ async def test_no_browser_does_not_advertise_fallback(runtime: bool) -> None:
     await rail.before_model_call(ctx)
 
     assert rail._task_prompt_extension(ctx, "en") is None
-    for name in ("task_tool", "subagent_tools"):
-        section = rail.system_prompt_builder.get_section(name)
-        if section is not None:
-            assert "Browser Search When No Search Engine Is Configured" not in section.content["en"]
+    section = rail.system_prompt_builder.get_section("subagent_delegation")
+    assert section is not None
+    assert "Browser Search When No Search Engine Is Configured" not in section.content["en"]
 
 
 @pytest.mark.asyncio
@@ -160,18 +156,20 @@ async def test_unmounted_browser_removes_fallback_from_existing_prompt() -> None
     await rail.before_model_call(ctx)
 
     assert "Browser Search When No Search Engine Is Configured" not in (
-        rail.system_prompt_builder.get_section("task_tool").content["en"]
+        rail.system_prompt_builder.get_section("subagent_delegation").content["en"]
     )
 
 
 def test_search_fallback_preserves_user_constraints_and_does_not_bypass_failures() -> None:
     prompt = build_browser_task_prompt("en", search_fallback_enabled=True)
-    assert '`subagent_type="browser_agent"`' in prompt
-    assert "no-browser/no-network use take precedence" in prompt
-    assert "`fetch_webpage` remains available" in prompt
-    assert "not timeouts, CAPTCHAs, access restrictions, low relevance, or exhausted budgets" in prompt
-    assert "Do not use it to bypass retrieval budgets, access restrictions, or permission checks" in prompt
-    assert "do not fall back to launching a browser from the command line" in prompt
+    assert 'subagent_type="browser_agent"' in prompt
+    assert "no-browser/no-network constraints prevail" in prompt
+    assert "known-URL text can use fetch_webpage" in prompt
+    assert "never to bypass timeouts, CAPTCHA, access restrictions, poor relevance, exhausted budgets" in prompt
+    assert "permission checks" in prompt
+    assert "never subagent_spawn" in prompt
+    assert "browser automation via code/script execution, shell" in prompt
+    assert "subprocesses or direct Chrome/Edge launches" in prompt
 
 
 def test_unknown_prompt_language_preserves_chinese_default() -> None:
@@ -203,17 +201,17 @@ async def test_missing_sdk_search_helpers_preserve_prompt_refresh(monkeypatch, m
     for flag in _FREE_FLAGS:
         monkeypatch.setenv(flag, "false")
     await rail.before_model_call(ctx)
-    assert heading in rail.system_prompt_builder.get_section("task_tool").content["en"]
+    assert heading in rail.system_prompt_builder.get_section("subagent_delegation").content["en"]
 
     monkeypatch.setenv(name, " Enabled " if name in _FREE_FLAGS else " test-key ")
     await rail.before_model_call(ctx)
-    prompt = rail.system_prompt_builder.get_section("task_tool").content["en"]
+    prompt = rail.system_prompt_builder.get_section("subagent_delegation").content["en"]
     assert heading not in prompt
     assert "test-key" not in prompt
 
     monkeypatch.setenv(name, "  ")
     await rail.before_model_call(ctx)
-    assert heading in rail.system_prompt_builder.get_section("task_tool").content["en"]
+    assert heading in rail.system_prompt_builder.get_section("subagent_delegation").content["en"]
 
 
 def test_available_sdk_search_helpers_remain_authoritative(monkeypatch) -> None:

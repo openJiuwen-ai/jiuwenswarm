@@ -60,7 +60,6 @@ class EternalConversationRail(DeepAgentRail):
         self._tool_registered = False
         self._task_id: str | None = None
         self._interaction_resume = False
-        self._pending_projection: dict[str, Any] | None = None
         self._prefetched_memory: dict[str, Any] | None = None
 
     def init(self, agent: Any) -> None:
@@ -236,12 +235,6 @@ class EternalConversationRail(DeepAgentRail):
                         self._session_id,
                         self._task_id,
                     )
-        # In the real ReactAgent lifecycle BEFORE_INVOKE fires before the
-        # ModelContext is initialized. Prepare the revision here, then apply it
-        # in ON_USER_MESSAGE, which runs after context initialization but before
-        # the new user input is admitted. This creates an actual safe boundary
-        # without changing the framework's Rail mechanism.
-        self._pending_projection = await self._coordinator.projection_for_boundary()
         await self._coordinator.evidence.append(
             "task-started",
             {
@@ -258,40 +251,31 @@ class EternalConversationRail(DeepAgentRail):
             return
         source = getattr(ctx.inputs, "source", None)
         if not self._interaction_resume and source == "query":
-            if self._pending_projection is None:
-                self._pending_projection = (
-                    await self._coordinator.projection_for_boundary()
-                )
             context = getattr(ctx, "context", None)
-            if self._pending_projection is None and context is not None:
-                messages = context.get_messages()
-                encoded_size = len(
-                    json.dumps(
-                        jsonable(messages),
-                        ensure_ascii=False,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
+            if context is not None:
+                # Read the formal projection at the actual input boundary.
+                # The earlier hook has no ModelContext and cannot decide whether
+                # an already applied revision is needed to cap the live window.
+                projection = await self._coordinator.projection_for_boundary(
+                    force_if=lambda: self._context_exceeds_limit(context),
                 )
-                if (
-                    len(messages) > FOREGROUND_CONTEXT_REPLACEMENT_MESSAGE_LIMIT
-                    or encoded_size > FOREGROUND_CONTEXT_REPLACEMENT_BYTE_LIMIT
-                ):
-                    self._pending_projection = (
-                        await self._coordinator.projection_for_boundary(force=True)
-                    )
-            await self._apply_pending_projection(ctx)
+                if projection is not None:
+                    await self._apply_projection(context, projection)
         await self._coordinator.evidence.append(
             "user-message",
             {"parts": getattr(ctx.inputs, "parts", []), "source": source},
             task_id=self._task_id,
         )
 
-    async def _apply_pending_projection(self, ctx: AgentCallbackContext) -> None:
-        projection = self._pending_projection
-        context = getattr(ctx, "context", None)
-        if projection is None or context is None or self._coordinator is None:
-            return
+    @staticmethod
+    def _context_exceeds_limit(context: Any) -> bool:
+        messages = context.get_messages()
+        if len(messages) > FOREGROUND_CONTEXT_REPLACEMENT_MESSAGE_LIMIT:
+            return True
+        encoded = json.dumps(jsonable(messages), ensure_ascii=False, separators=(",", ":"))
+        return len(encoded.encode("utf-8")) > FOREGROUND_CONTEXT_REPLACEMENT_BYTE_LIMIT
+
+    async def _apply_projection(self, context: Any, projection: dict[str, Any]) -> None:
         previous = context.get_messages()
         context.set_messages([])
         await self._coordinator.evidence.append(
@@ -308,7 +292,6 @@ class EternalConversationRail(DeepAgentRail):
         await self._coordinator.mark_projection_applied(
             int(projection.get("snapshot_revision") or 0)
         )
-        self._pending_projection = None
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         if not self._enabled or self._coordinator is None or self._builder is None:
@@ -409,7 +392,6 @@ class EternalConversationRail(DeepAgentRail):
         # retire short-lived Adapters before Extractor/Builder has converged.
         self._agent = None
         self._builder = None
-        self._pending_projection = None
         self._prefetched_memory = None
 
     async def wait_idle(self) -> None:

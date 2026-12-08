@@ -1,5 +1,6 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
+import type { AutoReviewerMetadata } from '../../types';
 import {
   getSymphonyCommandLabel,
   isSymphonyCommandTool,
@@ -148,7 +149,7 @@ register([
 
 // 团队协作类
 // 创建待办（todo_insert 也是新增待办；todo_complete/todo_remove/todo_list 无对应动作 → 扳手兜底）
-register(['todo_create', 'todo_insert'], { category: 'other', actionKey: 'chatUi.toolAction.todoCreate', iconKey: 'todo' });
+register(['todo_write', 'todo_create', 'todo_insert'], { category: 'other', actionKey: 'chatUi.toolAction.todoCreate', iconKey: 'todo' });
 register(['skill_tool'], { category: 'other', actionKey: 'chatUi.toolAction.skill', iconKey: 'skill' });
 // 创建成员（各 spawn_* 变体都是创建成员）。spawn_external_cli 已并入 spawn_teammate，
 // 保留它只为让旧会话里的这类调用照常显示为"创建成员"
@@ -224,9 +225,12 @@ export function getToolIconKey(name: string): ToolIconKey {
  * 忽略旧事件里的 display_name；call_goal 由调用方单独作副标题展示。
  */
 export function describeToolCall(
-  toolCall: { name: string; arguments?: Record<string, unknown> },
+  toolCall: { name: string; arguments?: Record<string, unknown>; reviewer?: AutoReviewerMetadata },
   t: (key: string, options?: Record<string, unknown>) => string
 ): string {
+  if (toolCall.reviewer?.tool_category === 'team_coordination' && toolCall.reviewer.action_summary) {
+    return toolCall.reviewer.action_summary;
+  }
   if (isSymphonyCommandTool(toolCall.name)) {
     const action = parseSymphonyCommandAction(toolCall.arguments);
     if (action) {

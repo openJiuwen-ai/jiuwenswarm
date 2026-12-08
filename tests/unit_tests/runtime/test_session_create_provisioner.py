@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -332,6 +333,49 @@ async def test_npc_team_token_retry_conflict_is_rejected(monkeypatch, tmp_path):
         ))
     # The stored roster must be untouched by the rejected retry.
     assert get_session_metadata("created-session")["npc_team"]["members"][0]["name"] == "fisherman"
+
+
+@pytest.mark.asyncio
+async def test_application_create_persists_role_instructions(monkeypatch, tmp_path):
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata, patch_session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    prepared = await provisioner.prepare_session_create(_input(
+        channel_id="ag-ui",
+        role_instructions="  Help with the counter.  ",
+    ))
+    result = prepared.result
+    metadata = get_session_metadata(result.session_id, cache_bust=True)
+    assert "execution_policy" not in metadata
+    assert "capabilities" not in metadata
+    assert metadata["role_instructions"] == "Help with the counter."
+    patch_session_metadata(result.session_id, {"role_instructions": "  Help with the counter.  "})
+    reused = await provisioner.prepare_session_create(_input(
+        channel_id="ag-ui",
+        role_instructions="Help with the counter.",
+    ))
+    assert reused.result.created is False
+    with pytest.raises(SessionProvisionError, match="different role instructions"):
+        await provisioner.prepare_session_create(_input(channel_id="ag-ui"))
+    await provisioner.abort_session_provision(reused)
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_oversized_role_instructions(monkeypatch, tmp_path):
+    from jiuwenswarm.runtime.app_role import MAX_ROLE_INSTRUCTIONS_CHARS
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="at most 12000") as error:
+        await provisioner.prepare_session_create(_input(
+            channel_id="ag-ui",
+            role_instructions="x" * (MAX_ROLE_INSTRUCTIONS_CHARS + 1),
+        ))
+    assert error.value.code == "BAD_REQUEST"
 
 
 @pytest.mark.asyncio
@@ -953,6 +997,8 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
     state = _State()
     _install_product_hooks(monkeypatch, tmp_path, state)
     first = _provisioner(state)
@@ -962,16 +1008,22 @@ async def test_explicit_tui_id_is_serialized_across_runtime_instances(
         requested_session_id="shared-explicit-session",
         create_token="",
         work_mode="code",
+        model_mode="manual",
+        model_selection={"type": "model", "id": "original"},
     )
 
     first_prepared = await first.prepare_session_create(explicit)
-    second_prepare = asyncio.create_task(second.prepare_session_create(explicit))
+    updated = replace(explicit, model_mode="auto", model_selection={"type": "model", "id": "updated"})
+    second_prepare = asyncio.create_task(second.prepare_session_create(updated))
     await asyncio.sleep(0)
     assert not second_prepare.done()
 
     await first.abort_session_provision(first_prepared)
     second_prepared = await asyncio.wait_for(second_prepare, timeout=0.2)
     assert second_prepared.result.created is False
+    metadata = get_session_metadata("shared-explicit-session", cache_bust=True)
+    assert metadata["model_mode"] == "auto"
+    assert metadata["model_selection"]["id"] == "updated"
     await second.abort_session_provision(second_prepared)
 
 
@@ -1061,3 +1113,50 @@ async def test_project_work_mode_mismatch_keeps_exact_legacy_error(
     assert str(captured.value) == (
         f"work_mode mismatch: project is 'code'{' ' * 37}but request specified 'work'"
     )
+
+
+@pytest.mark.asyncio
+async def test_application_create_rejects_team_before_creation(monkeypatch, tmp_path):
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    with pytest.raises(SessionProvisionError, match="ordinary Work"):
+        await provisioner.prepare_session_create(_input(channel_id="ag-ui", is_swarm=True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_mode", ["auto", "manual"])
+async def test_create_persists_model_mode_with_selection(monkeypatch, tmp_path, model_mode):
+    from jiuwenswarm.server.runtime.session import session_metadata
+
+    state = _State()
+    _install_product_hooks(monkeypatch, tmp_path, state)
+    provisioner = _provisioner(state)
+    published = []
+    original_replace = session_metadata._atomic_replace
+
+    def replace(source, destination, **kwargs):
+        if destination.name == "metadata.json":
+            published.append(json.loads(source.read_text(encoding="utf-8")))
+        return original_replace(source, destination, **kwargs)
+
+    monkeypatch.setattr(session_metadata, "_atomic_replace", replace)
+    prepared = await provisioner.prepare_session_create(_input(
+        model_mode=model_mode, model_selection={"type": "model", "id": "chosen-model"},
+    ))
+    assert published[0]["model_mode"] == model_mode
+    assert published[0]["model_selection"]["id"] == "chosen-model"
+    metadata = session_metadata.get_session_metadata(prepared.result.session_id, cache_bust=True)
+    assert metadata["model_mode"] == model_mode
+    assert metadata["model_selection"]["id"] == "chosen-model"
+    await provisioner.abort_session_provision(prepared)
+
+
+@pytest.mark.parametrize("params", [
+    {"model_mode": "default", "model_selection": {"type": "model", "id": "chosen"}},
+    {"model_mode": "auto"},
+    {"model_mode": "auto", "model_selection": {"type": "model_group", "id": "group"}},
+])
+def test_create_rejects_invalid_model_policy(params):
+    with pytest.raises(SessionProvisionError, match="model_mode"):
+        _input(**params)

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from jiuwenswarm.extensions.video_duplex.backend import queue_manager, video_search
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_tools import parse_qwen_omni_tool_call, qwen_omni_tools
+from jiuwenswarm.extensions.video_duplex.backend.realtime_tools import parse_qwen_omni_tool_call, qwen_omni_tools
 from jiuwenswarm.extensions.video_duplex.backend.task_adapter import task_identity
 from jiuwenswarm.extensions.video_duplex.backend.tasks.errors import QueueVersionConflict, TaskRevisionConflict
 from jiuwenswarm.extensions.video_duplex.tests.backend.task_bridge_support import (
@@ -117,7 +117,6 @@ async def queue(monkeypatch, tmp_path):
         SimpleNamespace(send_event=send_event, send_response=send_response),
         SimpleNamespace(send_request=send_request),
         log_event=lambda _: None,
-        qwen_active=lambda: True,
         path=tmp_path / "tasks.sqlite",
         authorize=lambda ws, scope: ("alice", scope),
     )
@@ -756,7 +755,7 @@ async def test_5597_voice_query_sees_scheduled_jobs_created_in_another_conversat
     service.started = True
     service.kick = Mock(return_value=None)
     manager = video_search.VideoSearchManager(
-        SimpleNamespace(), SimpleNamespace(), log_event=lambda _: None, qwen_active=lambda: True,
+        SimpleNamespace(), SimpleNamespace(), log_event=lambda _: None,
         path=tmp_path / "unused.sqlite",
     )
     manager._service = service
@@ -932,22 +931,6 @@ async def test_unknown_ids_and_new_delegations_cannot_execute(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_joyai_manager_cannot_submit_information_answers(monkeypatch):
-    manager = SimpleNamespace(operate=AsyncMock(return_value={"jobs": [{"job_id": "form", "revision": 1}]}))
-    step = AsyncMock(return_value=json.dumps({"tool": {"name": "jiuwen_task_answer", "arguments": {
-        "job_id": "form", "interaction_id": "question", "answers": ["yes"]}}}))
-    monkeypatch.setattr(queue_manager, "request_step", step)
-    result = await queue_manager.manage_queue(
-        manager, "alice", "voice", management_call(), "回答问题", allow_answers=False, reply_language="en",
-    )
-    assert result["state"] == "incomplete"
-    assert manager.operate.await_count == 1
-    context = json.loads(step.call_args.args[0][1]["content"])
-    assert context["reply_language"] == "en"
-    assert "jiuwen_task_answer" not in [t["function"]["name"] for t in context["allowed_tools"]]
-
-
-@pytest.mark.asyncio
 async def test_failure_after_write_preserves_receipt_without_repeating(monkeypatch):
     result, operate, _ = await run_queue(monkeypatch, [
         tool_proposal("jiuwen_task_cancel", {"job_id": "feishu"}), TimeoutError(),
@@ -1012,7 +995,7 @@ async def test_gateway_duplicate_call_shares_execution(monkeypatch):
     from jiuwenswarm.extensions.video_duplex.backend.task_adapter import VideoSearchManager
 
     channel = SimpleNamespace(send_response=AsyncMock())
-    manager = VideoSearchManager(channel, None, log_event=lambda *a, **k: None, qwen_active=lambda: True)
+    manager = VideoSearchManager(channel, None, log_event=lambda *a, **k: None)
     manager.scope = AsyncMock(return_value=("alice", "voice"))
     gate = asyncio.Event()
 
@@ -1042,7 +1025,7 @@ async def test_text_manager_changes_real_queue_order(tmp_path, monkeypatch):
     service.kick = Mock()
     wechat = service.submit("alice", "voice", "create-wechat", "打开微信")
     feishu = service.submit("alice", "voice", "create-feishu", "打开飞书")
-    manager = VideoSearchManager(None, None, log_event=lambda *a, **k: None, qwen_active=lambda: True)
+    manager = VideoSearchManager(None, None, log_event=lambda *a, **k: None)
     manager._service = service
     monkeypatch.setattr(queue_manager, "request_step", AsyncMock(side_effect=[
         json.dumps({"tool": {"name": "jiuwen_task_reorder", "arguments": {
@@ -1082,12 +1065,14 @@ async def test_pending_management_is_cancellable_and_does_not_repeat_operations(
 
 
 @pytest.mark.asyncio
-async def test_model_request_preserves_configured_network_timeout(monkeypatch):
+@pytest.mark.parametrize("requested", ["", "test-id", "test-alias", "test-model"])
+async def test_model_request_preserves_configured_network_timeout(monkeypatch, requested):
     from jiuwenswarm.common import config
     from openjiuwen.core.foundation import llm
 
-    monkeypatch.delenv("DUPLEX_QUEUE_MANAGER_MODEL", raising=False)
+    monkeypatch.setenv("DUPLEX_QUEUE_MANAGER_MODEL", requested)
     monkeypatch.setattr(config, "get_default_models", lambda: [{
+        "model_id": "test-id", "alias": "test-alias",
         "model_client_config": {
             "model_name": "test-model", "client_provider": "OpenAI",
             "api_key": "test-only", "api_base": "https://example.invalid", "timeout": 77,
@@ -1150,7 +1135,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
         expired if session == "expired-session" else None
     ))
     monkeypatch.setattr(service, "get_auth_service", lambda: SimpleNamespace(try_refresh=refresh))
-    monkeypatch.setattr(passthrough, "refreshed_credential_for_ref", lambda ref: (
+    monkeypatch.setattr(passthrough, "refreshed_credential_for_ref", lambda ref, *, service=None: (
         {"credential_ref": ref, "revoked": True} if login == "revoked-session" else
         {"credential_ref": ref, "api_key": "id-fresh"}
     ))
@@ -1170,7 +1155,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
 
     manager = VideoSearchManager(
         RecordingChannel(), SimpleNamespace(send_request=send_request),
-        log_event=lambda event: None, qwen_active=lambda: True, path=tmp_path / "tasks.sqlite",
+        log_event=lambda event: None, path=tmp_path / "tasks.sqlite",
     )
     try:
         public = await manager.start(
@@ -1209,7 +1194,7 @@ async def test_duplex_login_auth_is_bound_to_caller_and_sent_on_each_model_reque
                 "type": "model", "id": "selected-login-model",
             }
         if bound:
-            live_session.assert_called_once_with(login, allow_refresh=False)
+            live_session.assert_called_once_with(login, allow_refresh=False, service=None)
         else:
             live_session.assert_not_called()
         if login == "expired-session":

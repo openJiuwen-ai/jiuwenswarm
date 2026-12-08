@@ -258,6 +258,7 @@ class ReqMethod(Enum):
     ASSETS_PUBLISH_DESCRIBE = "assets.publish.describe"
     ASSETS_EXPORT = "assets.export"
     ASSETS_IMPORT = "assets.import"
+    ASSETS_STAGE_LOCAL = "assets.stage_local"
     ASSETS_PUBLISH_PREPARE = "assets.publish.prepare"
     ASSETS_PUBLISH_COMMIT = "assets.publish.commit"
     ASSETS_PUBLISH_STATUS = "assets.publish.status"
@@ -281,6 +282,7 @@ class ReqMethod(Enum):
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"
     SKILLS_LIST = "skills.list"
+    SKILLS_LIST_PAGE = "skills.list_page"
     SKILLS_INSTALLED = "skills.installed"
     SKILLS_GET = "skills.get"
     SKILLS_VERSIONS_LIST = "skills.versions.list"
@@ -306,6 +308,7 @@ class ReqMethod(Enum):
     SKILLS_MARKETPLACE_REMOVE = "skills.marketplace.remove"
     SKILLS_MARKETPLACE_TOGGLE = "skills.marketplace.toggle"
     SKILLS_UNINSTALL = "skills.uninstall"
+    SKILLS_UNINSTALL_BATCH = "skills.uninstall_batch"
     SKILLS_ONLINE_SEARCH = "skills.online_search.search"
     SKILLS_ONLINE_SEARCH_INSTALL = "skills.online_search.install"
     SKILLS_SKILLNET_SEARCH = "skills.skillnet.search"
@@ -707,6 +710,10 @@ class ReqMethod(Enum):
     CLIENT_LIST = "client.list"
     CLIENT_CONVERSATION_MESSAGES = "client.conversation.messages"
     CLIENT_CONVERSATIONS = "client.conversations"
+    # Session default equipment (web): read/replace the global default MCP set
+    # that fresh sessions inherit.
+    SESSION_EQUIPMENT_DEFAULTS_GET = "session_equipment.defaults.get"
+    SESSION_EQUIPMENT_DEFAULTS_SET = "session_equipment.defaults.set"
 
 
 @dataclass

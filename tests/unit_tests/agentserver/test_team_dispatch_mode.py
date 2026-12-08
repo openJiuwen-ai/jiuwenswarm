@@ -99,6 +99,8 @@ async def _build_spec(
     *,
     config_bootstrap_mode: str = "leader",
     config_dispatch_mode: str = "scheduled",
+    enable_hitt: bool | None = None,
+    config_enable_hitt: bool = True,
 ) -> SimpleNamespace:
     spec = SimpleNamespace(
         team_name="team",
@@ -108,6 +110,7 @@ async def _build_spec(
         enable_task_verification=True,
         enable_member_messaging=True,
         max_subtask_depth=2,
+        enable_hitt=config_enable_hitt,
     )
 
     async def fake_ensure_postgresql(self, config_base: dict) -> None:
@@ -127,6 +130,7 @@ async def _build_spec(
         request_metadata={"mode": "team"},
         dispatch_mode=dispatch_mode,
         bootstrap_mode=bootstrap_mode,
+        enable_hitt=enable_hitt,
     )
 
 
@@ -240,3 +244,58 @@ def test_framework_build_check_uses_session_team_row_not_first_request(
     _patch_metadata(monkeypatch, {"session_id": "s2", "team_name": "team-2"})
 
     assert team_helpers._framework_bootstrap_will_build("s2") is False
+
+
+# ---------------------------------------------------------------------------
+# Human-in-the-Team switch: the session decides TeamAgentSpec.enable_hitt
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_enable_hitt_prefers_request_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_metadata(monkeypatch, {"session_id": "s1", "session_team_enable_hitt": True})
+
+    assert team_helpers._resolve_session_team_enable_hitt({"team_enable_hitt": False}, session_id="s1") is False
+
+
+def test_resolve_enable_hitt_falls_back_to_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_metadata(monkeypatch, {"session_id": "s1", "session_team_enable_hitt": False})
+
+    assert team_helpers._resolve_session_team_enable_hitt({}, session_id="s1") is False
+
+
+def test_resolve_enable_hitt_ignores_non_boolean_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_metadata(monkeypatch, {"session_id": "s1", "session_team_enable_hitt": "false"})
+
+    assert team_helpers._resolve_session_team_enable_hitt({"team_enable_hitt": "true"}, session_id="s1") is None
+
+
+def test_persist_enable_hitt_writes_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _patch_metadata(monkeypatch, {"session_id": "s1", "title": "t"})
+
+    team_helpers.persist_session_team_enable_hitt("s1", False)
+
+    assert written == [
+        (
+            {"session_id": "s1", "title": "t", "session_team_enable_hitt": False},
+            {
+                "sync_write": True,
+                "merge_fields": frozenset({"session_team_enable_hitt"}),
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("session_value", "config_value", "expected"),
+    [(False, True, False), (True, False, True), (None, True, True), (None, False, False)],
+)
+async def test_session_enable_hitt_overrides_team_config(
+    monkeypatch: pytest.MonkeyPatch,
+    session_value: bool | None,
+    config_value: bool,
+    expected: bool,
+) -> None:
+    spec = await _build_spec(monkeypatch, None, enable_hitt=session_value, config_enable_hitt=config_value)
+
+    assert spec.enable_hitt is expected

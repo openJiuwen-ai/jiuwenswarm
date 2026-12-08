@@ -8,6 +8,7 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +58,23 @@ def _owner_identity_required() -> bool:
     return is_enterprise()
 
 
+def _same_directory(left: str, right: str) -> bool:
+    """Compare two directories by canonical path, treating Windows case alike."""
+    try:
+        left_path = Path(left).expanduser().resolve()
+        right_path = Path(right).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return os.path.normcase(str(left_path)) == os.path.normcase(str(right_path))
+
+
+def _confirmed_work_dir(manifest: AppManifest, confirm_work_dir: str) -> bool:
+    """Require the caller to echo the exact directory before deleting its files."""
+    if not manifest.work_dir or not confirm_work_dir.strip():
+        return False
+    return _same_directory(manifest.work_dir, confirm_work_dir)
+
+
 @dataclass
 class InstallJob:
     job_id: str
@@ -71,12 +89,18 @@ class InstallJob:
     cancel_requested: bool = False
     result: dict[str, Any] | None = None
     task: asyncio.Task | None = field(default=None, repr=False)
+    resolved_app_id: str | None = None
+
+    @property
+    def is_active(self) -> bool:
+        return self.state in ("queued", "running")
 
     def snapshot(self) -> dict[str, Any]:
         return {
             "job_id": self.job_id,
             "kind": self.kind,
             "app_id": self.app_id,
+            "resolved_app_id": self.resolved_app_id,
             "state": self.state,
             "phase": self.phase,
             "cancellable": self.cancellable,
@@ -197,8 +221,9 @@ class AppMarketManager:
     def _reject_active_job(self, app_id: str) -> None:
         active = self._active_job(app_id)
         if active is not None:
+            action = "installing" if active.kind == "install" else "updating"
             raise AppMarketError(
-                "app_operation_conflict", f"Application is busy with a {active.kind} operation",
+                "app_operation_conflict", f"Application is busy {action}",
             )
 
     async def edit_session(self, app_id: str, owner_id: str, request: Any, options: dict[str, Any]) -> dict:
@@ -418,6 +443,14 @@ class AppMarketManager:
 
     def list_apps(self, owner_id: str = "") -> dict[str, Any]:
         apps = self._sorted_apps([a for a in self._service.list_apps() if a.owner_id == owner_id])
+        # A copy is registered before its install job finishes binding the
+        # project. Every operation on it conflicts until then, so expose the
+        # state instead of letting the UI render an unusable card.
+        installing = {
+            job.resolved_app_id
+            for job in self._jobs.values()
+            if job.is_active and job.resolved_app_id
+        }
         return {
             "apps": [
                 {
@@ -436,6 +469,7 @@ class AppMarketManager:
                     "created_at": a.created_at,
                     "pinned": bool(a.pinned),
                     "source": a.source,
+                    "installing": a.app_id in installing,
                     "hub_asset_id": a.hub_asset_id,
                     "artifact_sha256": a.artifact_sha256,
                     "requires_project": a.requires_project,
@@ -663,12 +697,51 @@ class AppMarketManager:
 
         return create_default_hub_asset_port()
 
-    def _installed_hub_app(self, asset_id: str, owner_id: str, hub_url: str):
+    def _hub_installations(
+        self, owner_id: str, hub_url: str
+    ) -> dict[str, list[AppManifest]]:
+        """Group Hub copies by asset id in one storage pass.
+
+        The plaza checks every card, so callers should reuse this snapshot
+        instead of rescanning the registrations per asset.
+        """
+        origin = str(hub_url or "").rstrip("/")
+        grouped: dict[str, list[AppManifest]] = {}
+        for app in self._service.list_apps():
+            if app.source != "hub" or app.owner_id != owner_id or not app.hub_asset_id:
+                continue
+            if origin and app.hub_url and str(app.hub_url).rstrip("/") != origin:
+                continue
+            grouped.setdefault(app.hub_asset_id, []).append(app)
+        return grouped
+
+    def _installed_hub_app(
+        self,
+        asset_id: str,
+        owner_id: str,
+        hub_url: str,
+        installations: dict[str, list[AppManifest]] | None = None,
+    ):
+        """Find the Hub copy of one asset, including copies with a suffixed id.
+
+        Installation ids stay deterministic while free, so a copy next to a
+        converted local app gets a destination-derived id. Look the asset up by
+        provenance instead of only by the deterministic id; converted local
+        registrations keep no Hub provenance and never match.
+        """
         from .hub_install import app_install_id
 
         app_id = app_install_id(asset_id, owner_id, hub_url)
+        if installations is None:
+            installations = self._hub_installations(owner_id, hub_url)
+        candidates = installations.get(asset_id) or []
+        if candidates:
+            exact = next((app for app in candidates if app.app_id == app_id), None)
+            return app_id, exact or max(candidates, key=lambda app: app.created_at or "")
+        # Older registrations may predate the asset-id field; their deterministic
+        # id is still the only way to recognize them.
         manifest = self._service.get_app(app_id)
-        return app_id, manifest if manifest and manifest.source == "hub" else None
+        return app_id, manifest if manifest is not None and manifest.source == "hub" else None
 
     @staticmethod
     def _hub_endpoint():
@@ -721,8 +794,11 @@ class AppMarketManager:
             )
         )
         items = []
+        installations = self._hub_installations(owner_id, hub_url)
         for item in result.items:
-            _, installed = self._installed_hub_app(item.asset_id, owner_id, hub_url)
+            _, installed = self._installed_hub_app(
+                item.asset_id, owner_id, hub_url, installations,
+            )
             missing = installed is not None and not Path(installed.work_dir).is_dir()
             items.append(
                 {
@@ -817,29 +893,36 @@ class AppMarketManager:
         port = self._hub_port()
         hub_url = str(getattr(port, "base_url", "") or "")
         app_id = app_install_id(asset_id, owner_id, hub_url)
-        active = self._active_job(app_id)
+        active = next(
+            (
+                job for job in self._jobs.values()
+                if job.is_active and job.kind == "install" and job.app_id == app_id
+            ),
+            None,
+        )
+        installed = None
+        if active is None:
+            # A converted local app has no Hub provenance. An installed Hub
+            # copy may have a derived id, which is also the key for its updates.
+            _, installed = self._installed_hub_app(asset_id, owner_id, hub_url)
+            if installed is not None:
+                active = self._active_job(installed.app_id)
         if active is not None:
             return {
                 "job_id": active.job_id,
                 "state": active.state,
-                "app_id": app_id,
+                "app_id": active.app_id,
                 "already_installed": False,
             }
-        existing = self._service.get_app(app_id)
-        if existing is not None:
-            if existing.source == "local":
-                raise AppMarketError(
-                    "install_path_conflict",
-                    "To reinstall, remove the local registration and use an empty destination.",
-                )
+        if installed is not None:
             expected = str(expected_sha256 or "").strip().lower()
-            version_matches = not version or existing.version == version
-            sha_matches = not expected or existing.artifact_sha256.lower() == expected
+            version_matches = not version or installed.version == version
+            sha_matches = not expected or installed.artifact_sha256.lower() == expected
             if version_matches and sha_matches:
                 return {
                     "job_id": "",
                     "state": "done",
-                    "app_id": app_id,
+                    "app_id": installed.app_id,
                     "already_installed": True,
                 }
             raise AppMarketError(
@@ -908,14 +991,13 @@ class AppMarketManager:
         return {"job_id": job.job_id, "state": job.state, "app_id": app_id}
 
     def _active_job(self, app_id: str) -> InstallJob | None:
-        return next(
-            (
-                job
-                for job in self._jobs.values()
-                if job.app_id == app_id and job.state in ("queued", "running")
-            ),
-            None,
-        )
+        for job in self._jobs.values():
+            if not job.is_active:
+                continue
+            job_app_id = job.resolved_app_id if job.kind == "install" else job.app_id
+            if job_app_id == app_id:
+                return job
+        return None
 
     def _new_job(self, kind: str, owner_id: str, app_id: str) -> InstallJob:
         if len(self._jobs) >= 100:
@@ -981,7 +1063,11 @@ class AppMarketManager:
         job.state = "running"
         job.phase = "resolving"
         try:
-            async with self._operation_lock(job.app_id):
+            async with AsyncExitStack() as locks:
+                async def lock_app(app_id: str) -> None:
+                    job.resolved_app_id = app_id
+                    await locks.enter_async_context(self._operation_lock(app_id))
+
                 result = await install_hub_app(
                     manager=self,
                     asset_id=asset_id,
@@ -996,6 +1082,7 @@ class AppMarketManager:
                     job_id=job.job_id,
                     project_request=project_request,
                     on_committed=remember_commit,
+                    on_app_id_resolved=lock_app,
                 )
             job.state = "done"
             job.phase = "done"
@@ -1098,7 +1185,12 @@ class AppMarketManager:
             self._reject_active_job(app_id)
             return await self._uninstall_app_locked(app_id, owner_id, remove_files)
 
-    async def _uninstall_app_locked(self, app_id: str, owner_id: str, remove_files: bool) -> dict[str, Any]:
+    async def _uninstall_app_locked(
+        self,
+        app_id: str,
+        owner_id: str,
+        remove_files: bool,
+    ) -> dict[str, Any]:
         from .hub_install import AppInstallError, uninstall_hub_app
 
         try:
@@ -1140,18 +1232,32 @@ class AppMarketManager:
                 raise AppMarketError("app_operation_conflict", "Could not stop the active application")
 
     async def delete_app(
-        self, app_id: str, owner_id: str = "", remove_files: bool = False
+        self,
+        app_id: str,
+        owner_id: str = "",
+        remove_files: bool = False,
+        confirm_work_dir: str = "",
     ) -> dict[str, Any]:
         """Remove an app from the market, optionally deleting its program files.
 
-        Both modes leave the app project and its editor sessions untouched.
+        A local app directory may also be its project directory, so ``data`` and
+        ``.git`` are archived but the remaining project files are deleted. A
+        ``remove_files`` request must therefore name that directory in
+        ``confirm_work_dir``. Filesystem failures are reported after deregistration.
+        Project and editor session records themselves are not modified.
         """
         from .hub_install import cleanup_local_app_files
 
+        self._reject_active_job(app_id)
         async with self._operation_lock(app_id):
             app = self._service.get_app(app_id)
             if not app or app.owner_id != owner_id:
                 return {"deleted": False}
+            if remove_files and app.source != "hub" and not _confirmed_work_dir(app, confirm_work_dir):
+                raise AppMarketError(
+                    "app_delete_confirm_required",
+                    "Confirm the application directory before deleting its files",
+                )
             self._reject_active_job(app_id)
             if app.source == "hub":
                 result = await self._uninstall_app_locked(app_id, owner_id, remove_files)
@@ -1159,24 +1265,29 @@ class AppMarketManager:
             if not await self._service.delete_app(app_id) or self._service.get_app(app_id) is not None:
                 return {"deleted": False}
 
-            removed_dir = preserved_dir = cleanup_warning = ""
+            removed_dir = preserved_dir = cleanup_warning = cleanup_code = ""
             if remove_files:
                 async with self._local_work_dirs_lock:
                     cleanup = asyncio.create_task(asyncio.to_thread(cleanup_local_app_files, app, self.storage))
                     try:
-                        removed_dir, preserved_dir, cleanup_warning = await asyncio.shield(cleanup)
+                        removed_dir, preserved_dir, cleanup_warning, cleanup_code = await asyncio.shield(cleanup)
                     except asyncio.CancelledError:
                         # Keep both locks until the filesystem work finishes.
                         await cleanup
                         raise
+        project_retained = not (
+            bool(removed_dir) and app.project_dir and _same_directory(app.work_dir, app.project_dir)
+        )
         return {
             "deleted": True,
             "removed_files": bool(removed_dir),
             "removed_dir": removed_dir,
             "preserved_dir": preserved_dir,
-            "project_retained": True,
+            "project_retained": project_retained,
+            "project_files_removed": bool(removed_dir) and not project_retained,
             "work_dir": app.work_dir,
             "cleanup_warning": cleanup_warning,
+            "cleanup_code": cleanup_code,
         }
 
     async def shutdown(self) -> None:

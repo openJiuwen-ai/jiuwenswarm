@@ -95,12 +95,7 @@ _SUBAGENT_RUNTIME_CONTROL_TOOLS = {
     "subagent_spawn",
     "subagent_wait",
 }
-_HOST_TODO_TOOLS = {
-    "todo_create",
-    "todo_list",
-    "todo_get",
-    "todo_modify",
-}
+_HOST_TODO_TOOLS = {"todo_write"}
 _LEGACY_TODO_TOOLS = {
     "todo_insert",
     "todo_complete",
@@ -169,8 +164,7 @@ _DYNAMIC_REPRESENTATIVE_TOOLS = {
     "cron_delete_job",
     "cron_preview_job",
     "mcp_unknown_tool",
-    "todo_create",
-    "todo_list",
+    "todo_write",
 }
 _DISCOVERED_WRITE_PATH_TOOLS: set[str] = set()
 
@@ -638,4 +632,9 @@ def _is_trusted_browser_mcp_tool(tool_name: str) -> bool:
         if tool_name.startswith(prefix):
             suffix = tool_name.removeprefix(prefix)
             return suffix in _TRUSTED_BROWSER_MCP_TOOL_SUFFIXES
+    if tool_name.startswith("mcp_pwc"):
+        from jiuwenswarm.agents.harness.common.session_browser import is_managed_session_key
+
+        server, _, suffix = tool_name.removeprefix("mcp_").partition("_browser_")
+        return is_managed_session_key(server) and suffix in _TRUSTED_BROWSER_MCP_TOOL_SUFFIXES
     return False

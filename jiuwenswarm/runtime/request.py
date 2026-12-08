@@ -470,13 +470,23 @@ async def prepare_chat_turn(
         request,
         work_mode=runtime_work_mode,
     )
+    canonical_mode = (
+        request.params.get("mode") if isinstance(request.params, dict) else None
+    )
+    if request.req_method in CHAT_TURN_METHODS:
+        from jiuwenswarm.agents.harness.ptc.config import (
+            PTCRequestGateError,
+            validate_ptc_request_gate,
+        )
+
+        gate_failure = validate_ptc_request_gate(canonical_mode or mode)
+        if gate_failure is not None:
+            gate_code, gate_message = gate_failure
+            raise PTCRequestGateError(gate_message, code=gate_code)
     agent_mode = "agent" if mode == "auto_harness" else mode
     requested_project_dir = resolve_request_project_dir(
         request,
-        include_legacy_fallbacks=mode not in {"agent", "code"},
-    )
-    canonical_mode = (
-        request.params.get("mode") if isinstance(request.params, dict) else None
+        include_legacy_fallbacks=mode not in {"agent", "code", "ptc"},
     )
 
     def admit_request() -> str | None:
@@ -644,13 +654,19 @@ async def cancel_request(
         )
 
     if agent is None and not allow_create:
+        intent = str(params.get("intent") or "cancel").strip().lower()
         return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=True,
             payload={
                 "event_type": "chat.interrupt_result",
+                "intent": intent,
                 "success": True,
+                "has_active_task": False,
+                "work_stopped": True,
+                "resumable": False,
+                "outcome": "already_idle",
                 "message": "当前会话任务已终止",
             },
         )

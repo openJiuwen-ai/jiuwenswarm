@@ -10,7 +10,7 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -75,6 +75,72 @@ def test_websocket_door_off_skips_listen_but_starts_heartbeat() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("edition", "mode", "enabled", "should_start", "tls"),
+    [
+        ("enterprise", "enforce", "false", True, True),
+        ("enterprise", "off", "false", False, False),
+        ("enterprise", "off", "true", True, False),
+        ("personal", "enforce", "true", True, False),
+    ],
+)
+async def test_http_startup_honors_edition_and_mtls(monkeypatch, edition, mode, enabled, should_start, tls):
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
+    from jiuwenswarm.server import agent_http_server
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mode)
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", enabled)
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    link = object()
+    load = Mock(return_value=link)
+    listener = Mock(return_value=SimpleNamespace(start=AsyncMock()))
+    monkeypatch.setattr(LinkMTLSConfig, "from_env", load)
+    monkeypatch.setattr(agent_http_server, "AgentHTTPServer", listener)
+
+    app_services = object()
+    await agent_http_server.start_http_if_enabled(app_services)
+    if should_start:
+        assert listener.call_args.args == (app_services,)
+        assert listener.call_args.kwargs["link_mtls"] is (link if tls else None)
+        listener.return_value.start.assert_awaited_once()
+    else:
+        listener.assert_not_called()
+    if tls:
+        load.assert_called_once_with(role="agentserver")
+    else:
+        load.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", [None, "enterprsie", "enterprise"])
+async def test_enforced_http_rejects_bad_edition_or_missing_identity(monkeypatch, tmp_path, edition):
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSError
+    from jiuwenswarm.server import agent_http_server
+
+    if edition is None:
+        monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    else:
+        monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_PROFILE", str(tmp_path / "missing.json"))
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    listener = Mock()
+    monkeypatch.setattr(agent_http_server, "AgentHTTPServer", listener)
+
+    if edition == "enterprise":
+        with pytest.raises(LinkMTLSError, match="link identity is not installed"):
+            await agent_http_server.start_http_if_enabled(object())
+    else:
+        with pytest.raises(RuntimeError, match="explicit JIUWENSWARM_EDITION"):
+            await agent_http_server.start_http_if_enabled(object())
+    listener.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_second_door_does_not_start_the_process_again() -> None:
     """进程只启动一次。后调用的那扇门看到已经启动，就不会再拉起运行环境。"""
     from jiuwenswarm.server.process_services import ProcessServices
@@ -120,13 +186,15 @@ def test_http_modules_do_not_use_the_websocket_dispatch() -> None:
 
 @pytest.mark.asyncio
 async def test_a4p_config_http_round_trip_without_session(monkeypatch, tmp_path) -> None:
-    from jiuwenswarm.agents.harness.common.a4p import rpc, runtime
+    from jiuwenswarm.agents.harness.common.a4p import rpc
     from jiuwenswarm.common import config
 
     path = tmp_path / "config.yaml"
     path.write_text("a4p:\n  enabled: false\n", encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
-    monkeypatch.setattr(runtime, "get_config", config.get_config_raw)
+    # rpc 直接 import get_config；个人版回读/reconfigure 都走 rpc.get_config。
+    monkeypatch.setattr(rpc, "get_config", config.get_config_raw)
+    monkeypatch.setattr(rpc, "is_enterprise", lambda: False)
     reconfigure = AsyncMock()
     monkeypatch.setattr(rpc, "reconfigure_a4p_runtime", reconfigure)
     transport = httpx.ASGITransport(app=build_http_app(AppServices()))
@@ -143,7 +211,8 @@ async def test_a4p_config_http_round_trip_without_session(monkeypatch, tmp_path)
         {"enabled": False}, {"enabled": True}, {"enabled": True},
     ]
     assert config.get_config_raw()["a4p"]["enabled"] is True
-    reconfigure.assert_awaited_once_with()
+    reconfigure.assert_awaited_once()
+    assert "config" in reconfigure.await_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -1005,6 +1074,53 @@ async def test_enterprise_events_stream_forwards_fanout(monkeypatch) -> None:
     finally:
         await gen.aclose()
         reset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_enterprise_event_stream_cleans_up_waiters_on_exit(monkeypatch, cancel):
+    from jiuwenswarm.enterprise.team import push_fanout
+    from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    hub = get_http_push_hub()
+    hub_count = hub.subscriber_count()
+    team_subscribers = set(push_fanout._subscribers)
+    entered_wait = asyncio.Event()
+    waiters = []
+
+    async def wait(tasks, **_kwargs):
+        waiters.extend(tasks)
+        entered_wait.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise RuntimeError("failed to wait for events")
+
+    monkeypatch.setattr(asyncio, "wait", wait)
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    stream = _event_frames(request)
+    assert "gateway.push_ready" in await anext(stream)
+    task = asyncio.create_task(anext(stream))
+    try:
+        await asyncio.wait_for(entered_wait.wait(), 2)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(RuntimeError, match="failed to wait for events"):
+                await task
+        assert len(waiters) == 2
+        assert all(waiter.cancelled() for waiter in waiters)
+        assert hub.subscriber_count() == hub_count
+        assert push_fanout._subscribers == team_subscribers
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for waiter in waiters:
+            waiter.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        await stream.aclose()
 
 
 @pytest.mark.asyncio

@@ -410,12 +410,16 @@ class PluginRuntimeManager:
         # Include business configuration changes without logging credentials.
         fingerprint = {"manifest": manifest, "config": config, "package_config": package_config}
         if "memory_context" in services:
-            from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
+            from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID, mutable_config
 
             memory_context = services["memory_context"]
             fingerprint["memory_project_dir"] = memory_context.project_dir
             if name == MEMORY_PLUGIN_ID:
-                fingerprint["memory_endpoint"] = [runtime.options.get("base_url"), runtime.options.get("api_key")]
+                # An unrelated host reload must not interrupt the current memory writer.
+                fingerprint.pop("config")
+                fingerprint.pop("package_config")
+                fingerprint["memory_options"] = mutable_config(runtime.options)
+                fingerprint["member_card_id"] = runtime.member_card_id
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         return PluginCandidate(name, version, path, contract, runtime, digest)
 

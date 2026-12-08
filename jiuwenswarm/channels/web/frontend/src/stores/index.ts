@@ -8,6 +8,8 @@ export { useGoalStore } from './goalStore';
 export { usePlanStore } from './planStore';
 export {
   useSessionStore,
+  parseSwarmflowGate,
+  parseSwarmflowDefaultEnabled,
   resolveChatModelSelection,
   resolveConfiguredModelName,
   resolveEffectiveModel,

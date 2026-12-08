@@ -173,6 +173,14 @@ const CRON_HISTORY_UI_ENABLED = false;
 // "执行记录"弹层首屏条数；点击"查看更多"按此步长向后端追加请求（offset 递增）
 const TRIGGERED_SESSIONS_PAGE_SIZE = 10;
 
+export type CronSelectSessionOptions = {
+  /**
+   * 任务推送渠道（对齐 CronJob.targets）。
+   * 个人版非 web 渠道不乐观亮「任务执行」灯，避免网页永远收不到终态。
+   */
+  deliveryChannel?: string;
+};
+
 interface CronPanelProps {
   sessionId: string;
   onCreateViaChat: (initialInputValue: string) => void;
@@ -181,7 +189,11 @@ interface CronPanelProps {
    * 传 Session 对象（如"触发的会话"列表里已有完整数据）或直接传 session_id 字符串
    * （如立即执行返回的 session_id，还没有完整 Session 数据）。
    */
-  onSelectSession: (session: Session | string, seedUserMessage?: string) => void | Promise<void>;
+  onSelectSession: (
+    session: Session | string,
+    seedUserMessage?: string,
+    options?: CronSelectSessionOptions,
+  ) => void | Promise<void>;
 }
 
 type TabKey = 'list' | 'template' | 'history';
@@ -953,7 +965,11 @@ export default function CronPanel({ sessionId, onCreateViaChat, onSelectSession 
         useCronStore.getState().setLastRunSessionId(confirmState.job.id, result.session_id);
         try {
           const reused = result.reused_pending_session || result.awaiting_approval;
-          await onSelectSession(result.session_id, reused ? undefined : job.description || job.name);
+          await onSelectSession(
+            result.session_id,
+            reused ? undefined : job.description || job.name,
+            { deliveryChannel: job.deliveryChannel },
+          );
         } catch {
           throw new Error(t('cron.errors.sessionOpenFailed'));
         }

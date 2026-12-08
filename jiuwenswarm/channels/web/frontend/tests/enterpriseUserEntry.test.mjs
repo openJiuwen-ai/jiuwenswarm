@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
@@ -8,21 +9,14 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 const appBase = process.env.TEST_APP_BASE ?? '';
+const locale = (language) =>
+  JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}.json`, import.meta.url), 'utf8'));
 
 await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: {
-    en: {
-      translation: {
-        enterpriseEntry: {
-          emptyTitle: 'No Agent Available',
-          emptyTitleNoTemplate: 'No Agent',
-          noContext: 'No Agent is available for this account. Please grant access in the Manager console first.',
-          noContextNoTemplate:
-            'No Agent is available for this account. Please ask your administrator to add Agent Templates in the Manager console.',
-        },
-      },
-    },
+    en: { translation: locale('en') },
+    zh: { translation: locale('zh') },
   },
   interpolation: { escapeValue: false },
 });
@@ -44,7 +38,7 @@ await build({
   outfile: 'node_modules/.cache/enterprise/userEntry.mjs',
 });
 const { EnterpriseEntry, useEnterpriseContext } = await import('../node_modules/.cache/enterprise/userEntry.mjs');
-const context = { user_id: 'u', group_id: 'g', bot_id: 'b', jiuwenclaw_id: 'cluster' };
+const context = { user_id: 'u', group_id: 'g', bot_id: 'b', cluster_id: 'cluster' };
 
 async function render(backend, run, enterprise = true, simulate = false, pathname = '/chat/new') {
   const dom = new JSDOM('<div id="root"></div>', { url: `http://localhost${appBase}${pathname}?user_id=forged` });
@@ -111,7 +105,7 @@ test('raw Identity user and Manager context win over query; initial active clust
     assert.equal(value.selected.user_id, 'u');
     const active = calls.find(([url]) => url.endsWith('/active-cluster'));
     assert.equal(active[1].method, 'POST');
-    assert.deepEqual(JSON.parse(active[1].body), { jiuwenclaw_id: 'cluster' });
+    assert.deepEqual(JSON.parse(active[1].body), { cluster_id: 'cluster' });
     assert.match(window.location.search, /user_id=u/);
   });
 });
@@ -123,9 +117,32 @@ test('bootstrap preserves an existing session deep link', async () => {
   }, true, false, '/chat/existing-session');
 });
 
+test('only the reserved organization name follows the interface language', async () => {
+  const unassigned = { ...context, group_id: '__none__', group_name: '无组织' };
+  const realGroup = { ...context, group_name: '无组织' };
+  await render((url) => url.endsWith('/agent-contexts')
+    ? [200, { code: 200, data: { contexts: [unassigned, realGroup] } }]
+    : success(url), async (calls, getContext) => {
+    const requests = calls.length;
+    try {
+      for (const [language, expected] of [['en', 'No organization'], ['zh', '无组织'], ['en', 'No organization']]) {
+        await act(async () => { await i18n.changeLanguage(language); });
+        const { selected, contexts } = getContext();
+        assert.equal(selected, contexts[0]);
+        assert.equal(selected.group_id, '__none__');
+        assert.equal(selected.group_name, expected);
+        assert.equal(contexts[1].group_name, '无组织');
+      }
+      assert.equal(calls.length, requests);
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en'); });
+    }
+  });
+});
+
 for (const pathname of ['/chat/existing-session', '/chat/new']) {
   test(`Agent switch from ${pathname} opens a new conversation with the target identity`, async () => {
-    const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', jiuwenclaw_id: 'cluster2' };
+    const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', cluster_id: 'cluster2' };
     await render((url) => url.endsWith('/agent-contexts')
       ? [200, { code: 200, data: { contexts: [context, target] } }]
       : success(url), async (calls, getContext, navigations) => {
@@ -138,16 +155,16 @@ for (const pathname of ['/chat/existing-session', '/chat/new']) {
       for (const [key, value] of Object.entries(target)) assert.equal(destination.searchParams.get(key), value);
       assert.equal(destination.searchParams.get('debug_context'), null);
       const active = calls.filter(([url]) => url.endsWith('/active-cluster')).at(-1);
-      assert.deepEqual(JSON.parse(active[1].body), { jiuwenclaw_id: 'cluster2' });
+      assert.deepEqual(JSON.parse(active[1].body), { cluster_id: 'cluster2' });
     }, true, false, pathname);
   });
 }
 
 test('failed Agent switch preserves the current conversation and exposes the error', async () => {
-  const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', jiuwenclaw_id: 'cluster2' };
+  const target = { user_id: 'u', group_id: 'g2', bot_id: 'b2', cluster_id: 'cluster2' };
   await render((url, init) => {
     if (url.endsWith('/agent-contexts')) return [200, { code: 200, data: { contexts: [context, target] } }];
-    if (url.endsWith('/active-cluster') && JSON.parse(init.body).jiuwenclaw_id === 'cluster2') return [503, {}];
+    if (url.endsWith('/active-cluster') && JSON.parse(init.body).cluster_id === 'cluster2') return [503, {}];
     return success(url);
   }, async (_calls, getContext, navigations) => {
     await act(async () => {
@@ -157,6 +174,19 @@ test('failed Agent switch preserves the current conversation and exposes the err
     assert.equal(window.location.pathname, `${appBase}/chat/existing-session`);
     assert.ok(getContext().contextError);
     assert.equal(getContext().contextSwitching, false);
+  }, true, false, '/chat/existing-session');
+});
+
+test('custom context requires all four identity fields', async () => {
+  await render(success, async (_calls, getContext, navigations) => {
+    await act(async () => {
+      getContext().onCustomContextApply({ botId: 'b', groupId: '', userId: 'u', clusterId: 'cluster' });
+    });
+    assert.equal(navigations.length, 0);
+    assert.equal(
+      getContext().contextError,
+      'bot_id, group_id, user_id and cluster_id are required',
+    );
   }, true, false, '/chat/existing-session');
 });
 
@@ -183,25 +213,6 @@ test('no authorized context shows the original grant hint', async () => {
       assert.match(
         document.querySelector('[data-testid="enterprise-entry-title"]').textContent,
         /No Agent Available/i,
-      );
-    },
-  );
-});
-
-test('missing agent templates shows the add-template hint', async () => {
-  await render(
-    (url) => (url.endsWith('/agent-contexts')
-      ? [200, { code: 200, data: { contexts: [], empty_reason: 'no_agent_template' } }]
-      : success(url)),
-    () => {
-      assert.equal(document.querySelector('[data-testid="probe"]'), null);
-      assert.match(
-        document.querySelector('[data-testid="enterprise-entry-status"]').textContent,
-        /add Agent Templates/i,
-      );
-      assert.match(
-        document.querySelector('[data-testid="enterprise-entry-title"]').textContent,
-        /^No Agent$/i,
       );
     },
   );

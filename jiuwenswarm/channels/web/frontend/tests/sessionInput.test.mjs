@@ -212,6 +212,18 @@ function addOriginalUser(c, content = 'original question') {
   }));
 }
 
+function receiveGoalTerminal(c, { requestId, goal, goalId = goal?.goal_id, revision = goal?.revision }) {
+  c.receive('goal.updated', {
+    request_id: requestId,
+    goal,
+    goal_id: goalId,
+    goal_revision: revision,
+    is_processing: false,
+    is_complete: true,
+    goal_stream_terminal: true,
+  });
+}
+
 test('a restored unanswered question renders only when no live prompt owns it', async (context) => {
   const c = await mount(context);
   try {
@@ -257,6 +269,23 @@ test('terminal forwarding error settles the current stream without sending queue
     assert.equal(c.runtime().executionError, 'Gateway forwarding queue is full');
     assert.ok(c.runtime().taskQueue.some(task => task.id === queued));
     assert.equal(c.requests().length, 0);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a replayed idle restores the UI without marking an in-flight metadata snapshot stale', async (context) => {
+  const c = await mount(context);
+  try {
+    const before = c.runtime().processingEndRevision;
+    c.receive('chat.processing_status', {
+      request_id: 'previous', is_processing: false,
+      runtime_event: { worker_instance: 'worker', sequence: 18, replayed: true },
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().processingEndRevision, before);
+    c.receive('chat.processing_status', { request_id: 'original', is_processing: false });
+    assert.equal(c.runtime().processingEndRevision, before + 1);
   } finally {
     await c.dispose();
   }
@@ -346,6 +375,42 @@ test('MoA status events stay transient, isolate executions and clear after termi
     assert.deepEqual(c.runtime().moaOperations, {});
     status('late-verifier', 'verification');
     assert.deepEqual(c.runtime().moaOperations, {}, 'late starts must not revive a finished turn');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('duplicate execution.error adds only one conversation error', async (context) => {
+  const c = await mount(context);
+  try {
+    const error = { request_id: 'original', execution_id: 'execution-A', message: 'round failed' };
+    c.receive('execution.error', error);
+    const messages = c.runtime().messages;
+    assert.ok(messages.some(message => message.role === 'system' && message.content.includes(error.message)));
+    c.receive('execution.error', error);
+    assert.equal(c.runtime().messages, messages);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('late execution.error leaves the current conversation running', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => c.store.setThinking(c.sid, true));
+    const before = c.runtime();
+    assert.equal(before.activeExecutionId, 'execution-A');
+    assert.equal(before.isProcessing, true);
+    assert.ok(before.currentStreamId);
+    c.receive('execution.error', {
+      request_id: 'old-request', execution_id: 'old-execution', message: 'old round failed',
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().isThinking, true);
+    assert.equal(c.runtime().currentStreamId, before.currentStreamId);
+    assert.equal(c.runtime().activeExecutionId, before.activeExecutionId);
+    assert.equal(c.runtime().messages, before.messages);
+    assert.equal(c.runtime().executionError, before.executionError);
   } finally {
     await c.dispose();
   }
@@ -583,6 +648,188 @@ for (const mode of ['team', 'team.plan']) {
       const label = document.querySelector('[data-testid="chat-panel-completed-work-chip-label"]')
         ?? document.querySelector('[data-testid="chat-panel-turn-elapsed-label"]');
       assert.match(label.textContent, /任务用时.*\d/);
+    } finally {
+      await c.dispose();
+    }
+  });
+}
+
+test('a Team leader streams after switching from a single agent in the same session', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    const single = await sendNormalMessage(c);
+    const singlePhase = { request_id: single.requestId, output_phase_id: 'single-agent-phase' };
+    c.receive('chat.output_phase', singlePhase);
+    c.receive('chat.delta', { ...singlePhase, content: 'Single-agent reply' });
+    await c.tick(16);
+    c.receive('chat.final', { ...singlePhase, content: 'Single-agent reply' });
+    c.receive('chat.processing_status', { request_id: single.requestId, is_processing: false });
+    assert.equal(c.runtime().outputPhaseId, singlePhase.output_phase_id);
+
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    const team = await sendNormalMessage(c);
+    const id = 'team-leader-segment-after-switch';
+    const leader = { request_id: team.requestId, role: 'leader', output_phase_id: id };
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    c.receive('chat.delta', { ...leader, output_suppressed: true, content: 'Hidden text' });
+    assert.equal(reply(), undefined);
+
+    c.receive('chat.delta', { ...leader, content: 'Team reply' });
+    assert.equal(reply()?.content, 'Team reply');
+    assert.equal(reply()?.isStreaming, true);
+    c.receive('chat.delta', { ...leader, content: ' keeps streaming' });
+    assert.equal(reply()?.content, 'Team reply keeps streaming');
+    c.receive('chat.final', { request_id: team.requestId, role: 'leader', segment_id: id, content: 'Team reply keeps streaming' });
+    assert.equal(reply()?.isStreaming, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a second Team model call keeps the previous leader bubble after the final', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    act(() => {
+      c.store.clearMessages(c.sid);
+      useSessionStore.getState().setMode(c.sid, 'team');
+    });
+    const sent = await sendNormalMessage(c);
+    const leader = { request_id: sent.requestId, role: 'leader' };
+    const diagram = '```mermaid\nflowchart TD\nA-->B\n```';
+    // E2A deltas carry output_phase_id. The Gateway final carries segment_id.
+    c.receive('chat.delta', { ...leader, output_phase_id: 'team-leader-segment-diagram', content: diagram });
+    c.receive('chat.llm_call_start', {
+      ...leader, segment_id: 'team-leader-segment-diagram', team_output_segment_id: 'diagram',
+    });
+    c.receive('chat.delta', { ...leader, output_phase_id: 'team-leader-segment-summary', content: 'Delivered' });
+    c.receive('chat.final', { ...leader, segment_id: 'team-leader-segment-summary', content: 'Delivery confirmed' });
+    c.receive('chat.processing_status', { ...leader, is_processing: false });
+
+    const replies = c.runtime().messages.filter((message) => message.id.startsWith('team-leader-'));
+    assert.deepEqual(replies.map((message) => message.id), [
+      'team-leader-segment-diagram', 'team-leader-segment-summary',
+    ]);
+    assert.equal(replies[0].content, diagram);
+    assert.equal(replies[0].isStreaming, false);
+    assert.match(replies[1].content, /Delivery confirmed/);
+    assert.equal(replies[1].isStreaming, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Team history overlap leaves a resumed reply streaming until its matching final', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    act(() => {
+      c.store.clearMessages(c.sid);
+      useSessionStore.getState().setMode(c.sid, 'team');
+    });
+    const sent = await sendNormalMessage(c);
+    const id = 'team-leader-segment-resumed';
+    const timestamp = Date.now();
+    const history = (batch) => parseHistoryJsonFileToPreviewMessages([{
+      id: 'segment-resumed', event_type: 'chat.final', role: 'assistant', mode: 'team',
+      content: 'Archived', timestamp: (timestamp - 500) / 1000, completed_at: timestamp / 1000,
+    }], c.sid).map((message) => ({ ...message, historyBatchSeq: batch }));
+    const frame = (sequence, replayed = false) => ({
+      request_id: sent.requestId, role: 'leader', timestamp: timestamp + sequence,
+      runtime_event: { worker_instance: 'team-worker', sequence, replayed },
+    });
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    act(() => c.store.replaceHistoryMessages(c.sid, history(1), true));
+    const originalRenderKey = reply().renderKey;
+    c.receive('chat.delta', { ...frame(1, true), timestamp, output_phase_id: id, content: 'Archived' });
+    assert.equal(reply().isStreaming, undefined);
+
+    c.receive('chat.delta', { ...frame(2), output_phase_id: id, content: ' and live' });
+    assert.equal(reply().content, 'Archived and live');
+    assert.equal(reply().isStreaming, true);
+    act(() => c.store.prependMessages(c.sid, history(2)));
+    assert.equal(reply().content, 'Archived and live');
+    assert.ok(reply().teamStream);
+    assert.equal(reply().isStreaming, true);
+    act(() => c.store.replaceHistoryMessages(c.sid, history(1), true));
+    c.receive('chat.delta', { ...frame(2, true), output_phase_id: id, content: ' and live' });
+    c.receive('chat.delta', { ...frame(3), output_phase_id: id, content: ' text' });
+    assert.equal(reply().content, 'Archived and live text');
+    assert.equal(reply().renderKey, originalRenderKey);
+
+    c.receive('chat.final', { ...frame(4), segment_id: id, content: 'The complete final answer' });
+    c.receive('chat.final', { ...frame(3, true), segment_id: id, content: 'Archived' });
+    c.receive('chat.delta', { ...frame(5), output_phase_id: id, content: ' late text' });
+    act(() => c.store.prependMessages(c.sid, history(2)));
+    assert.match(reply().content, /The complete final answer/);
+    assert.doesNotMatch(reply().content, /late text/);
+    assert.equal(reply().isStreaming, false);
+    assert.equal(c.runtime().messages.filter((message) => message.id === id).length, 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Team replay can complete history and a later live final still updates the same reply', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    const id = 'team-leader-segment-restored';
+    const history = parseHistoryJsonFileToPreviewMessages([{
+      id: 'segment-restored', event_type: 'chat.final', role: 'assistant', mode: 'team',
+      content: 'Archived', timestamp: Date.now() / 1000,
+    }], c.sid);
+    act(() => {
+      useSessionStore.getState().setMode(c.sid, 'team');
+      c.store.replaceHistoryMessages(c.sid, history.map((message) => ({ ...message, historyBatchSeq: 1 })), true);
+    });
+    const final = { request_id: 'team-turn', role: 'leader', segment_id: id };
+    const reply = () => c.runtime().messages.find((message) => message.id === id);
+    c.receive('chat.final', { ...final, content: 'Archived and completed', runtime_event: { replayed: true } });
+    assert.match(reply().content, /Archived and completed/);
+    c.receive('chat.final', { ...final, content: 'Corrected final' });
+    c.receive('chat.final', { ...final, content: 'Final revision' });
+    c.receive('chat.final', { ...final, content: 'Final revision from an older replay', runtime_event: { replayed: true } });
+    assert.match(reply().content, /Final revision/);
+    assert.doesNotMatch(reply().content, /older replay/);
+    assert.equal(c.runtime().messages.filter((message) => message.id === id).length, 1);
+  } finally {
+    await c.dispose();
+  }
+});
+
+for (const withDelta of [true, false]) {
+  test(`a Team reply adopts its file placeholder with ${withDelta ? 'a delta' : 'a final'}`, async (context) => {
+    const c = await mount(context);
+    try {
+      c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+      act(() => {
+        c.store.clearMessages(c.sid);
+        useSessionStore.getState().setMode(c.sid, 'team');
+      });
+      const sent = await sendNormalMessage(c);
+      const leader = { request_id: sent.requestId, role: 'leader' };
+      const file = { name: 'diagram.svg', size: 128, download_url: '/files/diagram.svg' };
+      const id = 'team-leader-segment-with-file';
+      const replies = () => c.runtime().messages.filter((message) => message.id.startsWith('team-leader-'));
+      c.receive('chat.file', { ...leader, files: [file] });
+      const [placeholder] = replies();
+      assert.equal(placeholder.content, '');
+
+      if (withDelta) {
+        c.receive('chat.delta', { ...leader, output_phase_id: id, content: 'Drawing ready' });
+        assert.deepEqual(replies().map((message) => message.id), [id]);
+      }
+      c.receive('chat.final', { ...leader, segment_id: id, content: 'Drawing ready' });
+
+      assert.deepEqual(replies().map((message) => message.id), [id]);
+      const [reply] = replies();
+      assert.equal(reply.renderKey, placeholder.renderKey);
+      assert.match(reply.content, /Drawing ready/);
+      assert.deepEqual(reply.fileItems, [file]);
+      assert.equal(reply.isStreaming, false);
+      assert.equal(document.querySelectorAll('[data-testid="chat-panel-file-download-item"]').length, 1);
     } finally {
       await c.dispose();
     }
@@ -1075,6 +1322,45 @@ test('the original final completes one task without duplicating text around the 
   }
 });
 
+for (const language of ['zh', 'en']) {
+  for (const withImage of [false, true]) {
+    test(`queue rejection shows its reason and allows manual retry (${language}, image=${withImage})`, async (context) => {
+      const c = await mount(context);
+      const previousLanguage = i18n.language;
+      try {
+        await act(async () => i18n.changeLanguage(language));
+        const media = withImage ? [{
+          type: 'image', path: '/uploads/shot.png', filename: 'shot.png', mime_type: 'image/png',
+        }] : undefined;
+        const id = c.queue('keep this body', media);
+        const originalStream = c.runtime().currentStreamId;
+        await c.click(id, 'send');
+        const request = c.requests()[0];
+        assert.equal(request.params.input_mode, 'steer');
+        const error = 'session is waiting for an interaction answer; supplemental input was not sent';
+        c.receive('chat.error', { request_id: request.id, code: 'SESSION_INPUT_REJECTED', error });
+        await c.flush();
+        const feedback = c.find(id, 'feedback');
+        assert.equal(feedback.textContent, i18n.t('chat.taskDeliveryFailed', { error }));
+        assert.equal(feedback.getAttribute('role'), 'status');
+        assert.equal(c.runtime().taskQueue[0].status, 'failed');
+        assert.equal(c.runtime().currentStreamId, originalStream);
+        assert.equal(c.runtime().isProcessing, true);
+        await c.click(id, 'send');
+        assert.equal(c.requests().length, 2);
+        assert.equal(c.find(id, 'feedback'), null, 'retry clears the previous failure');
+        c.receive('runtime.accepted', { request_id: c.requests()[1].id });
+        await c.flush();
+        assert.equal(c.runtime().taskQueue.length, 0);
+        assert.equal(c.runtime().isProcessing, true);
+      } finally {
+        await act(async () => i18n.changeLanguage(previousLanguage));
+        await c.dispose();
+      }
+    });
+  }
+}
+
 test('Host rejection preserves original output, pending question and Goal, and requires manual retry', async (context) => {
   const c = await mount(context);
   try {
@@ -1100,6 +1386,7 @@ test('Host rejection preserves original output, pending question and Goal, and r
     assert.equal(c.runtime().interruptResult, null, 'request feedback does not overwrite interrupt feedback');
     assert.equal(c.receipt(id).status, 'failed');
     assert.equal(c.receipt(id).error, "session is waiting for an interaction answer");
+    assert.ok(c.find(id, 'feedback').textContent.includes(c.receipt(id).error));
     assert.equal(c.requests().length, 1);
     assert.equal(c.find(id, 'send').disabled, false);
     assert.equal(c.find(id, 'requeue'), null, 'no additional UI controls');
@@ -1125,6 +1412,7 @@ test('unknown delivery is retained and never drained/retried; late ACK only sett
     await c.flush();
     assert.equal(c.runtime().taskQueue[0].status, 'unknown');
     assert.equal(c.receipt(id).status, 'unknown');
+    assert.equal(c.find(id, 'feedback').textContent, i18n.t('chat.taskDeliveryUnknown'));
     assert.equal(c.receipt(id).error, "delivery uncertain");
     assert.equal(c.runtime().taskInputReceipts[id].errorCode, 'SESSION_INPUT_DELIVERY_UNKNOWN');
     assert.equal(c.find(id, 'send').disabled, false);
@@ -1965,14 +2253,17 @@ test('Goal pause then clear ends processing without revealing the old steering t
   const c = await mount(context);
   try {
     addOriginalUser(c);
-    const goal = (status) => c.receive('goal.updated', { goal: status ? {
+    await act(async () => c.api().setGoalObjective(c.sid, 'keep working'));
+    const goalRequest = c.socket.requests.find((request) => request.method === 'command.goal');
+    assert.ok(goalRequest);
+    const goal = (status) => c.receive('goal.updated', { request_id: goalRequest.id, goal: status ? {
       goal_id: 'goal-clear', session_id: c.sid, objective: 'keep working',
       status, revision: 1, attempt_count: 1,
     } : null });
     let sequence = 0;
     const emit = (event, payload = {}) => c.receive(event, {
-      request_id: 'original', output_phase_id: 'attempt-1',
-      output_order: { request_id: 'original', sequence: ++sequence },
+      request_id: goalRequest.id, output_phase_id: 'attempt-1',
+      output_order: { request_id: goalRequest.id, sequence: ++sequence },
       timestamp: Date.now(), ...payload,
     });
     goal('active');
@@ -1988,9 +2279,16 @@ test('Goal pause then clear ends processing without revealing the old steering t
     assert.equal(c.runtime().isProcessing, true);
     goal('paused');
     goal(null);
-    // The adapter's stream-end control is unsuppressed even though this input
-    // was never consumed. Goal streams have no chat.processing_status=false.
-    emit('chat.final', { content: '' });
+    // A segment final only closes its bubble. The explicit Goal terminal owns
+    // the Session lifecycle and replaces the old "any final means idle" guess.
+    emit('chat.final', { content: '', final_mode: 'patch_segment' });
+    assert.equal(c.runtime().isProcessing, true);
+    receiveGoalTerminal(c, {
+      requestId: goalRequest.id,
+      goal: null,
+      goalId: 'goal-clear',
+      revision: 1,
+    });
     await c.flush();
     assert.equal(c.runtime().isProcessing, false);
     assert.equal(c.runtime().isThinking, false);
@@ -1998,6 +2296,463 @@ test('Goal pause then clear ends processing without revealing the old steering t
     assert.equal(useGoalStore.getState().getRuntime(c.sid).goal, null);
     const visible = [...document.querySelectorAll('[data-testid="chat-panel-message-bubble"]')].map(n => n.textContent.trim());
     assert.deepEqual(visible, ['original question', 'original answer', 'new instruction']);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('command Goal waits for its explicit terminal and preserves the last nonempty final', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'finish the report'));
+    const goalRequest = c.socket.requests.find((request) => request.method === 'command.goal');
+    assert.ok(goalRequest);
+    assert.equal(goalRequest.params.action, 'set');
+
+    c.receive('goal.snapshot', { request_id: goalRequest.id, goal: {
+      goal_id: 'goal-terminal', session_id: c.sid, objective: 'finish the report',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+    const completedGoal = {
+      goal_id: 'goal-terminal', session_id: c.sid, objective: 'finish the report',
+      status: 'completed', revision: 2, attempt_count: 1,
+    };
+    c.receive('goal.updated', { request_id: goalRequest.id, goal: completedGoal });
+    c.receive('chat.final', {
+      request_id: goalRequest.id,
+      content: 'goal answer',
+      final_mode: 'patch_segment',
+      runtime_event: { worker_instance: 'worker-a', sequence: 10170 },
+    });
+    assert.equal(c.runtime().isProcessing, true, 'a Goal segment final does not settle the Session');
+    assert.equal(c.runtime().lastFinalReply?.content, 'goal answer');
+
+    c.receive('chat.final', {
+      request_id: goalRequest.id,
+      content: '',
+      runtime_event: { worker_instance: 'worker-a', sequence: 10174 },
+    });
+    assert.equal(c.runtime().isProcessing, true, 'a second final under the Goal request still waits for terminal');
+    assert.equal(c.runtime().lastFinalReply?.content, 'goal answer', 'empty Goal final keeps the visible reply cache');
+
+    const beforeTerminalRevision = c.runtime().processingEndRevision;
+    receiveGoalTerminal(c, { requestId: goalRequest.id, goal: completedGoal });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isThinking, false);
+    assert.equal(c.runtime().processingEndRevision, beforeTerminalRevision + 1);
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a delayed old Goal terminal cannot stop a newer Goal request', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'old goal'));
+    const oldRequest = c.socket.requests.find((request) => request.method === 'command.goal');
+    assert.ok(oldRequest);
+    const oldGoal = {
+      goal_id: 'goal-old', session_id: c.sid, objective: 'old goal',
+      status: 'active', revision: 1, attempt_count: 1,
+    };
+    c.receive('goal.snapshot', { request_id: oldRequest.id, goal: oldGoal });
+
+    await act(async () => c.api().setGoalObjective(c.sid, 'new goal'));
+    const goalRequests = c.socket.requests.filter((request) => request.method === 'command.goal');
+    const newRequest = goalRequests.at(-1);
+    assert.ok(newRequest);
+    assert.notEqual(newRequest.id, oldRequest.id);
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status', request_id: newRequest.id, is_processing: true,
+    });
+    c.receive('goal.snapshot', { request_id: newRequest.id, goal: {
+      goal_id: 'goal-new', session_id: c.sid, objective: 'new goal',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+    c.receive('chat.delta', { request_id: newRequest.id, content: 'new goal is running' });
+    await c.tick(16);
+    assert.equal(c.runtime().isProcessing, true);
+    const currentStreamId = c.runtime().currentStreamId;
+    const currentMessages = c.runtime().messages;
+
+    c.receive('chat.final', {
+      request_id: oldRequest.id,
+      content: '',
+      runtime_event: { worker_instance: 'worker-a', sequence: 10180 },
+    });
+    assert.equal(c.runtime().currentStreamId, currentStreamId, 'an old Goal final cannot close the new stream');
+    assert.equal(c.runtime().messages, currentMessages, 'an old Goal final cannot rewrite the new bubble');
+
+    receiveGoalTerminal(c, {
+      requestId: oldRequest.id,
+      goal: { ...oldGoal, status: 'completed', revision: 2 },
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a later logical Goal can finish on the earlier physical Goal stream', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'goal A'));
+    const requestA = c.socket.requests.find((request) => request.method === 'command.goal');
+    assert.ok(requestA);
+    c.receive('goal.snapshot', { request_id: requestA.id, goal: {
+      goal_id: 'goal-a', session_id: c.sid, objective: 'goal A',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+
+    await act(async () => c.api().setGoalObjective(c.sid, 'goal B'));
+    const requests = c.socket.requests.filter((request) => request.method === 'command.goal');
+    const requestB = requests.at(-1);
+    assert.ok(requestB);
+    assert.notEqual(requestB.id, requestA.id);
+
+    const activeGoalB = {
+      goal_id: 'goal-b', session_id: c.sid, objective: 'goal B',
+      status: 'active', revision: 1, attempt_count: 1,
+    };
+    // B's short command stream did not acquire the output lease. Its Goal
+    // lifecycle and answer continue on A's physical request id.
+    c.receive('goal.snapshot', { request_id: requestA.id, goal: activeGoalB });
+    c.receive('chat.delta', { request_id: requestA.id, content: 'goal B answer' });
+    await c.tick(16);
+    c.receive('chat.final', {
+      request_id: requestA.id,
+      content: 'goal B answer',
+      final_mode: 'patch_segment',
+      runtime_event: { worker_instance: 'worker-a', sequence: 10185 },
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().lastFinalReply?.content, 'goal B answer');
+
+    const completedGoalB = { ...activeGoalB, status: 'completed', revision: 2 };
+    c.receive('goal.updated', { request_id: requestA.id, goal: completedGoalB });
+    receiveGoalTerminal(c, { requestId: requestA.id, goal: completedGoalB });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('an older terminal revision cannot close a resumed active Goal', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'same goal'));
+    const request = c.socket.requests.find((item) => item.method === 'command.goal');
+    assert.ok(request);
+    const activeGoal = {
+      goal_id: 'goal-same', session_id: c.sid, objective: 'same goal',
+      status: 'active', revision: 3, attempt_count: 2,
+    };
+    c.receive('goal.snapshot', { request_id: request.id, goal: activeGoal });
+
+    receiveGoalTerminal(c, {
+      requestId: request.id,
+      goal: { ...activeGoal, status: 'completed', revision: 2 },
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(useGoalStore.getState().getRuntime(c.sid).goal.status, 'active');
+    assert.equal(useGoalStore.getState().getRuntime(c.sid).goal.revision, 3);
+    assert.equal(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a newer clear terminal settles when its Goal payload is null', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'clear after completion'));
+    const request = c.socket.requests.find((item) => item.method === 'command.goal');
+    assert.ok(request);
+    c.receive('goal.snapshot', { request_id: request.id, goal: {
+      goal_id: 'goal-clear-newer', session_id: c.sid, objective: 'clear after completion',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+
+    receiveGoalTerminal(c, {
+      requestId: request.id,
+      goal: null,
+      goalId: 'goal-clear-newer',
+      revision: 2,
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(useGoalStore.getState().getRuntime(c.sid).goal, null);
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a recovered Goal terminal can establish identity from its physical stream', async (context) => {
+  const c = await mount(context);
+  try {
+    const completedGoal = {
+      goal_id: 'goal-recovered-terminal', session_id: c.sid, objective: 'recovered goal',
+      status: 'completed', revision: 4, attempt_count: 2,
+    };
+    receiveGoalTerminal(c, { requestId: 'original', goal: completedGoal });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(useGoalStore.getState().getRuntime(c.sid).goal.status, 'completed');
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Goal terminal settles during history loading without touching stream or queue', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'finish during restore'));
+    const goalRequest = c.socket.requests.find((request) => request.method === 'command.goal');
+    assert.ok(goalRequest);
+    c.receive('goal.snapshot', { request_id: goalRequest.id, goal: {
+      goal_id: 'goal-history', session_id: c.sid, objective: 'finish during restore',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+    const completedGoal = {
+      goal_id: 'goal-history', session_id: c.sid, objective: 'finish during restore',
+      status: 'completed', revision: 2, attempt_count: 1,
+    };
+    const queuedTaskId = c.queue('do not auto-send while history is loading');
+    const streamId = c.runtime().currentStreamId;
+    act(() => {
+      c.store.setThinking(c.sid, true);
+      c.store.setLoadingHistory(c.sid, true);
+    });
+
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status',
+      request_id: goalRequest.id,
+      is_processing: false,
+    });
+    assert.equal(c.runtime().isProcessing, true, 'ordinary status remains ignored during history loading');
+
+    receiveGoalTerminal(c, { requestId: goalRequest.id, goal: completedGoal });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isThinking, false);
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+    assert.equal(c.runtime().currentStreamId, streamId, 'history replacement still owns message/stream cleanup');
+    assert.equal(c.runtime().taskQueue.find((task) => task.id === queuedTaskId)?.status, 'queued');
+    assert.equal(c.requests().length, 0, 'terminal settlement does not drain the queue during history loading');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('resumed Goal clears the old settle barrier and establishes a new one at terminal', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('goal.updated', { goal: {
+      goal_id: 'goal-resume', session_id: c.sid, objective: 'resume me',
+      status: 'paused', revision: 1, attempt_count: 1,
+    } });
+    act(() => {
+      c.store.setProcessing(c.sid, false);
+      c.store.markInterruptSettled(c.sid);
+    });
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+
+    await act(async () => c.api().resumeGoal(c.sid));
+    const request = c.socket.requests.find((item) => item.method === 'command.goal');
+    assert.ok(request);
+    assert.equal(request.params.action, 'resume');
+    assert.equal(c.runtime().interruptSettledEpoch, null, 'dispatching resume starts a new ownership window');
+
+    c.receive('goal.snapshot', { request_id: request.id, goal: {
+      goal_id: 'goal-resume', session_id: c.sid, objective: 'resume me',
+      status: 'active', revision: 2, attempt_count: 2,
+    } });
+    c.receive('chat.delta', { request_id: request.id, content: 'resumed output' });
+    await c.tick(16);
+    assert.equal(c.runtime().isProcessing, true, 'resume output restores the active execution state');
+    const completedGoal = {
+      goal_id: 'goal-resume', session_id: c.sid, objective: 'resume me',
+      status: 'completed', revision: 3, attempt_count: 2,
+    };
+    c.receive('goal.updated', { request_id: request.id, goal: completedGoal });
+    receiveGoalTerminal(c, { requestId: request.id, goal: completedGoal });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Goal terminal is not hidden by a pending steer input', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('goal.updated', { goal: {
+      goal_id: 'goal-steer-terminal', session_id: c.sid, objective: 'keep working',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+    let sending;
+    await act(async () => {
+      sending = c.api().sendMessage('one more constraint', c.sid);
+    });
+    const steerRequest = c.requests().at(-1);
+    assert.ok(steerRequest);
+    assert.equal(steerRequest.params.input_mode, 'steer');
+    await act(async () => {
+      c.socket.response(steerRequest.id);
+      assert.equal(await sending, true);
+    });
+
+    const completedGoal = {
+      goal_id: 'goal-steer-terminal', session_id: c.sid, objective: 'keep working',
+      status: 'completed', revision: 2, attempt_count: 1,
+    };
+    c.receive('goal.updated', { request_id: 'original', goal: completedGoal });
+    receiveGoalTerminal(c, { requestId: 'original', goal: completedGoal });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.notEqual(c.runtime().interruptSettledEpoch, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('Goal terminal settles while a steering attachment is still persisting', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'review the attachment'));
+    const goalRequest = c.socket.requests.find((item) => item.method === 'command.goal');
+    assert.ok(goalRequest);
+    const activeGoal = {
+      goal_id: 'goal-upload-steer', session_id: c.sid, objective: 'review the attachment',
+      status: 'active', revision: 1, attempt_count: 1,
+    };
+    c.receive('goal.snapshot', { request_id: goalRequest.id, goal: activeGoal });
+
+    let sending;
+    await act(async () => {
+      sending = c.api().sendMessage('use this note', c.sid, [{
+        type: 'document', filename: 'note.txt', base64Data: 'bm90ZQ==',
+      }]);
+      await Promise.resolve();
+    });
+    const persistRequest = c.socket.requests.find((item) => item.method === 'document.persist');
+    assert.ok(persistRequest);
+    assert.equal(c.requests().length, 0, 'chat.send waits for attachment persistence');
+
+    receiveGoalTerminal(c, {
+      requestId: goalRequest.id,
+      goal: { ...activeGoal, status: 'completed', revision: 2 },
+    });
+    assert.equal(c.runtime().isProcessing, false, 'the in-flight steer does not hide Goal settlement');
+
+    await act(async () => {
+      c.socket.response(persistRequest.id, true, { payload: { media_items: [{
+        type: 'document', filename: 'note.txt', path: 'C:/session/uploads/note.txt',
+      }] } });
+      await Promise.resolve();
+    });
+    await c.flush();
+    const steerRequest = c.requests().at(-1);
+    assert.ok(steerRequest);
+    assert.equal(steerRequest.params.input_mode, 'steer', 'send intent is fixed before the upload wait');
+    await act(async () => {
+      c.socket.response(steerRequest.id);
+      assert.equal(await sending, true);
+      const registerRequest = c.socket.requests.find((item) => item.method === 'session.assets.register');
+      if (registerRequest) c.socket.response(registerRequest.id);
+    });
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a pending ordinary send wins over the previous Goal terminal', async (context) => {
+  const c = await mount(context);
+  try {
+    await act(async () => c.api().setGoalObjective(c.sid, 'old goal'));
+    const goalRequest = c.socket.requests.find((request) => request.method === 'command.goal');
+    assert.ok(goalRequest);
+    c.receive('goal.snapshot', { request_id: goalRequest.id, goal: {
+      goal_id: 'goal-before-chat', session_id: c.sid, objective: 'old goal',
+      status: 'active', revision: 1, attempt_count: 1,
+    } });
+    const completedGoal = {
+      goal_id: 'goal-before-chat', session_id: c.sid, objective: 'old goal',
+      status: 'completed', revision: 2, attempt_count: 1,
+    };
+    c.receive('goal.updated', { request_id: goalRequest.id, goal: completedGoal });
+
+    let sending;
+    await act(async () => {
+      sending = c.api().sendMessage('start an ordinary follow-up', c.sid);
+    });
+    const ordinaryRequest = c.requests().at(-1);
+    assert.ok(ordinaryRequest);
+    assert.equal(ordinaryRequest.params.input_mode, undefined);
+
+    receiveGoalTerminal(c, { requestId: goalRequest.id, goal: completedGoal });
+    assert.equal(c.runtime().isProcessing, true, 'the old terminal cannot close a locally pending new turn');
+    assert.equal(c.runtime().interruptSettledEpoch, null);
+
+    await act(async () => {
+      c.socket.response(ordinaryRequest.id);
+      assert.equal(await sending, true);
+    });
+    c.receive('chat.processing_status', {
+      event_type: 'chat.processing_status', request_id: ordinaryRequest.id,
+      is_processing: true,
+    });
+    c.receive('goal.updated', {
+      request_id: goalRequest.id,
+      goal: { ...completedGoal, status: 'active', revision: 1 },
+    });
+    await c.tick(1_600);
+    receiveGoalTerminal(c, { requestId: goalRequest.id, goal: completedGoal });
+    assert.equal(
+      c.runtime().isProcessing,
+      true,
+      'a delayed Goal active + terminal sequence cannot reclaim or close an ordinary owner',
+    );
+    c.receive('chat.delta', { request_id: ordinaryRequest.id, content: 'new ordinary answer' });
+    await c.tick(16);
+    const streamId = c.runtime().currentStreamId;
+    const messages = c.runtime().messages;
+
+    c.receive('chat.final', {
+      request_id: goalRequest.id,
+      content: 'late old Goal answer',
+      runtime_event: { worker_instance: 'worker-a', sequence: 10190 },
+    });
+    assert.equal(c.runtime().isProcessing, true);
+    assert.equal(c.runtime().currentStreamId, streamId, 'old Goal final cannot close the ordinary turn');
+    assert.equal(c.runtime().messages, messages, 'old Goal final cannot rewrite the ordinary answer');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('ordinary whole-turn chat.final keeps its existing idle fallback', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.final', { request_id: 'original', content: 'ordinary answer complete' });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isThinking, false);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('ordinary patch_segment chat.final keeps its existing idle fallback', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.final', {
+      request_id: 'original',
+      content: 'ordinary patched answer',
+      final_mode: 'patch_segment',
+    });
+    assert.equal(c.runtime().isProcessing, false);
+    assert.equal(c.runtime().isThinking, false);
   } finally {
     await c.dispose();
   }
@@ -2277,6 +3032,30 @@ for (const tailOnly of [false, true]) {
   });
 }
 
+test('a routing replay without the worker marker still keeps one final answer', async context => {
+  const c = await mount(context);
+  try {
+    const restored = restoreCompletedSteerReply(c);
+    const replay = sequence => ({
+      request_id: restored.requestId,
+      execution_id: 'restored-execution',
+      output_phase_id: restored.phase,
+      output_order: { request_id: restored.requestId, sequence },
+      timestamp: restored.completedAt - 100,
+    });
+    c.receive('chat.output_phase', { ...replay(8), content: undefined });
+    c.receive('chat.delta', { ...replay(9), content: '9' });
+    await c.tick(16);
+    c.receive('chat.final', { ...replay(9), content: restored.content, timestamp: restored.completedAt });
+    await c.flush();
+    const answers = c.runtime().messages.filter(message => message.role === 'assistant');
+    assert.deepEqual(answers.map(message => [message.id, message.content]), [['restored-answer', restored.content]]);
+    assert.equal(c.runtime().currentStreamId, null);
+  } finally {
+    await c.dispose();
+  }
+});
+
 test('an old replay cannot reset the phase or close a newer running answer', async context => {
   const c = await mount(context);
   try {
@@ -2361,6 +3140,143 @@ test('history without an explicit completion boundary still restores unfinished 
     assert.equal(c.runtime().messages.at(-1).content, 'Continuation');
     assert.ok(c.runtime().currentStreamId);
     assert.equal(c.runtime().isProcessing, true);
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('a prompt sent while a mode switch is pending waits in the queue until the switch settles', async (context) => {
+  const c = await mount(context);
+  try {
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    act(() => c.store.setModeSwitchPending(c.sid, true));
+    let sent;
+    await act(async () => {
+      sent = await c.api().sendMessage('held prompt', c.sid);
+    });
+    assert.equal(sent, true, 'the prompt is accepted into the queue, not refused');
+    assert.equal(c.requests().length, 0);
+    const held = c.runtime().taskQueue[0];
+    assert.equal(held.content, 'held prompt');
+    assert.equal(c.runtime().isProcessing, false, 'a held prompt does not mark the Session busy');
+
+    // Steering and automatic draining wait as well, without a failure banner.
+    await act(async () => {
+      sent = await c.api().sendMessage('', c.sid, [], { queuedTaskId: held.id });
+    });
+    assert.equal(sent, false);
+    act(() => c.api().drainTaskQueueIfIdle(c.sid));
+    assert.equal(c.requests().length, 0);
+    assert.equal(c.runtime().taskQueue[0].status, 'queued');
+    assert.equal(c.runtime().interruptResult, null);
+
+    act(() => c.store.setModeSwitchPending(c.sid, false));
+    act(() => c.api().drainTaskQueueIfIdle(c.sid));
+    await c.flush();
+    assert.equal(c.requests().length, 1);
+    assert.equal(c.requests()[0].params.content, 'held prompt');
+    assert.equal(c.runtime().taskQueue.length, 0);
+    act(() => c.socket.response(c.requests()[0].id));
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('team mode shows prompts left in the queue and sends them one at a time', async (context) => {
+  const c = await mount(context);
+  try {
+    const first = c.queue('first leftover');
+    const second = c.queue('second leftover');
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    assert.ok(c.find(first, 'delete'), 'Team mode shows the queue');
+    assert.equal(c.find(first, 'send'), null, 'steering a queued prompt is Agent-only');
+
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    assert.equal(c.requests().length, 1);
+    const firstRequest = c.requests()[0];
+    assert.equal(firstRequest.params.content, 'first leftover');
+    assert.match(String(firstRequest.params.mode), /^team/);
+    assert.equal(firstRequest.params.input_mode, undefined, 'an ordinary Leader prompt, not steering');
+    assert.deepEqual(c.runtime().taskQueue.map((task) => task.id), [second]);
+    act(() => c.socket.response(firstRequest.id));
+
+    c.receive('chat.processing_status', { is_processing: true, request_id: firstRequest.id });
+    assert.equal(c.requests().length, 1, 'the next prompt waits for this round');
+    c.receive('chat.processing_status', { is_processing: false, request_id: firstRequest.id });
+    await c.flush();
+    assert.equal(c.requests().length, 2);
+    assert.equal(c.requests()[1].params.content, 'second leftover');
+    assert.equal(c.runtime().taskQueue.length, 0);
+    act(() => c.socket.response(c.requests()[1].id));
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('team mode Stop pauses the queue instead of sending the next prompt', async (context) => {
+  const { loadCallback } = await import('./loadProductionCallback.mjs');
+  const c = await mount(context);
+  try {
+    c.queue('must wait after stop');
+    act(() => useSessionStore.getState().setMode(c.sid, 'team'));
+    const paused = [];
+    const handleCancel = loadCallback('App.tsx', 'handleCancel', {
+      sessionIdRef: { current: c.sid },
+      NEW_CONVERSATION_ID: 'new',
+      useGoalStore,
+      useChatStore,
+      mode: 'team',
+      organizationOwnerStopTarget: () => null,
+      cancel: () => assert.fail('a Team round is paused, not cancelled'),
+      pause: (id) => paused.push(id),
+      pauseGoal: () => assert.fail('no goal is active'),
+    });
+    act(() => handleCancel());
+    assert.deepEqual(paused, [c.sid]);
+    assert.equal(c.runtime().queuePaused, true);
+    // The stopped round ends with an ordinary processing_status(false).
+    c.receive('chat.processing_status', { is_processing: false, request_id: 'original' });
+    await c.flush();
+    assert.equal(c.requests().length, 0);
+    assert.equal(c.runtime().taskQueue.length, 1);
+    assert.ok(document.querySelector('[data-testid="chat-panel-task-queue-resume"]'), 'Resume is offered in Team mode');
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('chat.send omits enable_swarmflow until the user touches the toggle', async (context) => {
+  const c = await mount(context);
+  try {
+    // 直接走主 sendMessage 路径：queue + click 在 processing 态下是 steer
+    // 重放（sessionInput.sendQueuedTaskInput），那条路径本就不带 swarmflow 字段。
+    const sending = c.api().sendMessage('plain message', c.sid);
+    await c.flush();
+    const req = c.requests()[0];
+    assert.equal(req.method, 'chat.send');
+    // 未表态：省略 enable_swarmflow，后端按 persisted > 企业 default_enabled > config.yaml 兜底。
+    assert.equal(req.params.enable_swarmflow, undefined);
+    c.receive('runtime.accepted', { request_id: req.id });
+    await c.flush();
+  } finally {
+    await c.dispose();
+  }
+});
+
+test('chat.send carries enable_swarmflow once the user touched the toggle', async (context) => {
+  const c = await mount(context);
+  try {
+    act(() => useSessionStore.getState().setSwarmflowTouched(c.sid, true));
+    act(() => useSessionStore.getState().setSwarmflowActive(c.sid, true));
+    const sending = c.api().sendMessage('message after touching the toggle', c.sid);
+    await c.flush();
+    const req = c.requests()[0];
+    assert.equal(req.method, 'chat.send');
+    assert.equal(req.params.enable_swarmflow, true);
+    c.receive('runtime.accepted', { request_id: req.id });
+    await c.flush();
   } finally {
     await c.dispose();
   }

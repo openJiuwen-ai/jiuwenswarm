@@ -7,9 +7,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-
 from openjiuwen.core.foundation.tool import ToolCard
 
+from jiuwenswarm.agents.harness.common.prompt.prompt_builder import LocalSectionName
+from jiuwenswarm.agents.harness.common.rails.symphony.retrieval_context_processor import (
+    SymphonyRetrievalCompactProcessorConfig,
+)
 from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     MemberInfo,
     RuntimeInfo,
@@ -21,11 +24,7 @@ from jiuwenswarm.agents.harness.team.team_runtime_inheritance import (
     filter_inheritable_ability_cards,
     resolve_model_config,
 )
-from jiuwenswarm.agents.harness.common.prompt.prompt_builder import LocalSectionName
 from jiuwenswarm.server.runtime.a2ui.config import A2UIConfig
-from jiuwenswarm.agents.harness.common.rails.symphony.retrieval_context_processor import (
-    SymphonyRetrievalCompactProcessorConfig,
-)
 
 
 class _FakeAbilityManager:
@@ -256,6 +255,7 @@ def test_build_evolution_llm_fallback_to_react_config():
             patch("openjiuwen.core.foundation.llm.Model", return_value=fake_model):
         model, model_name = build_evolution_llm(config)
 
+    assert model is fake_model
     assert model_name == "react-model"
 
 
@@ -267,6 +267,7 @@ def test_build_evolution_llm_default_model_name():
             patch("openjiuwen.core.foundation.llm.Model", return_value=fake_model):
         model, model_name = build_evolution_llm(config)
 
+    assert model is fake_model
     assert model_name == "gpt-4"
 
 
@@ -314,7 +315,7 @@ def test_build_member_rails_wires_team_trajectory_processor_to_evolution_rails(
         lambda config=None: (object(), "model"),
     )
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.team.team_runtime_inheritance.SkillEvolutionRail",
+        "jiuwenswarm.agents.harness.team.team_runtime_inheritance.TeamMemberSkillEvolutionRail",
         _FakeSkillEvolutionRail,
     )
     global_skills_dir = tmp_path / "global-skills"
@@ -449,7 +450,10 @@ def test_build_member_rails_wires_leader_team_skill_evolution_active_review_rail
         runtime=RuntimeInfo(channel="web"),
         team_workspace=TeamWorkspaceInfo(
             skills_dir=str(tmp_path / "skills"),
-            config={"react": {"evolution": {"skill_evolution": True, "auto_save": auto_save}}},
+            config={
+                "permissions": {"enabled": not auto_save},
+                "react": {"evolution": {"skill_evolution": True, "auto_save": auto_save}},
+            },
         ),
     )
 
@@ -495,7 +499,7 @@ def test_build_member_rails_builds_teammate_skill_evolution_with_fixed_triggers(
         _FakeEvolutionInterruptRail,
     )
     monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.team.team_runtime_inheritance.SkillEvolutionRail",
+        "jiuwenswarm.agents.harness.team.team_runtime_inheritance.TeamMemberSkillEvolutionRail",
         _FakeSkillEvolutionRail,
     )
     monkeypatch.setattr(

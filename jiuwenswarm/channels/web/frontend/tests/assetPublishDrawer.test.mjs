@@ -97,10 +97,77 @@ test('app publishing previews the storefront identity and uses the default proje
     assert.equal(find('asset-publish-resource-version').textContent, 'v1.0.0');
     assert.equal(find('asset-publish-resource-description').textContent, 'Example');
     assert.equal(find('asset-publish-resource-id'), null);
+    // The distributed version is the registered one; the form cannot override it.
+    assert.equal(find('asset-publish-version').readOnly, true);
     assert.ok(document.querySelector('[data-testid="asset-publish-form-section"][data-variant="publish"]'));
     assert.equal(find('asset-publish-app-requires-project'), null);
   } finally {
     assetPublishApi.describe = describe;
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an app version conflict directs the user to update the local registration', async () => {
+  const { describe, prepare } = assetPublishApi;
+  assetPublishApi.describe = async () => description;
+  assetPublishApi.prepare = async () => ({ ...draft, can_submit: false, errors: [{ code: 'VERSION_CONFLICT' }] });
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'version-conflict-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    await tick();
+    const conflict = () => document.querySelector('[data-testid="asset-publish-review-item"][data-variant="errors-0"]');
+    assert.match(conflict().textContent, /re-register it before publishing a new version/);
+    assert.match(conflict().textContent, /enable overwrite in advanced settings/);
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.match(conflict().textContent, /更新应用版本并重新登记/);
+    assert.match(conflict().textContent, /在高级设置中开启覆盖/);
+  } finally {
+    assetPublishApi.describe = describe;
+    assetPublishApi.prepare = prepare;
+    await act(async () => i18next.changeLanguage('en'));
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an oversized app entry head gives a specific way to retry', async () => {
+  const { describe, prepare } = assetPublishApi;
+  assetPublishApi.describe = async () => description;
+  assetPublishApi.prepare = async () => { throw { code: 'APP_ENTRY_HEAD_TOO_LARGE' }; };
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'oversized-head-app' }));
+    await tick();
+    await act(async () =>
+      find('asset-publish-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })),
+    );
+    await tick();
+    assert.match(find('asset-publish-error').textContent, /Shorten the head/);
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.match(find('asset-publish-error').textContent, /请缩短 head/);
+  } finally {
+    assetPublishApi.describe = describe;
+    assetPublishApi.prepare = prepare;
+    await act(async () => i18next.changeLanguage('en'));
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
+  }
+});
+
+test('an invalid registered app version points at re-registration, not the locked field', async () => {
+  const describe = assetPublishApi.describe;
+  assetPublishApi.describe = async () => ({ ...description, defaults: { ...defaults, version: 'v1' } });
+  const fieldErrors = () => [...document.querySelectorAll('[data-testid="asset-publish-field-error"]')];
+  try {
+    await act(async () => openAssetPublish({ kind: 'app', local_id: 'invalid-version-app' }));
+    await tick();
+    assert.equal(find('asset-publish-version').readOnly, true);
+    assert.ok(fieldErrors().some((node) => /Re-register the app in the app market/.test(node.textContent)));
+    await act(async () => i18next.changeLanguage('zh'));
+    assert.ok(fieldErrors().some((node) => /重新登记应用/.test(node.textContent)));
+  } finally {
+    assetPublishApi.describe = describe;
+    await act(async () => i18next.changeLanguage('en'));
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
   }
 });

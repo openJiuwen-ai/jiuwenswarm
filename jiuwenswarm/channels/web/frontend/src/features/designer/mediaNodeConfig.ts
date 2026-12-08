@@ -51,16 +51,14 @@ export function isTextLikeNodeType(nodeType: string): boolean {
   return nodeType === 'text' || nodeType === 'table';
 }
 
-/** Mirrors the server's ``is_uploaded_media_node``: the node's output is a user upload, never generated. */
+/** Upload mode also applies to imported media inputs awaiting their first file. */
 export function isUploadedMediaNode(node: {
+  type?: string;
   config?: Record<string, unknown> | object;
-  output_ref?: { uri?: string } | null;
 }): boolean {
   const config = (node.config ?? {}) as Record<string, unknown>;
   if (String(config.user_reference_id ?? '').trim()) return true;
-  if (config.interaction_mode !== 'upload') return false;
-  const upload = (config.upload ?? {}) as { uri?: unknown };
-  return Boolean(String(upload.uri ?? '').trim() || String(node.output_ref?.uri ?? '').trim());
+  return config.interaction_mode === 'upload' && isMediaNodeType(node.type ?? '');
 }
 
 function normalizeInteractionMode(

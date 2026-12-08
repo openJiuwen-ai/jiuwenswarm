@@ -564,17 +564,23 @@ class SessionCoordinator:
                 "builds", {"batch": str(output), "review": review, "result": result}
             )
 
-    async def projection_for_boundary(self, *, force: bool = False) -> dict[str, Any] | None:
+    async def projection_for_boundary(
+        self, *, force: bool = False, force_if: Callable[[], bool] | None = None,
+    ) -> dict[str, Any] | None:
         """Return a projection only when no newer foreground task can be lost."""
         if not (self.root / "memory" / "memory.sqlite3").exists():
             return None
         formal = await self.memory.projection()
-        requested = int((read_json(self.state_path, {}) or {}).get("requested_cursor") or 0)
         revision = int(formal.get("snapshot_revision") or 0)
         state = read_json(self.state_path, {}) or {}
+        requested = int(state.get("requested_cursor") or 0)
         applied = int(state.get("applied_snapshot_revision") or 0)
-        if (revision <= applied and not force) or int(formal.get("covered_through") or 0) != requested:
+        if int(formal.get("covered_through") or 0) != requested:
             return None
+        if revision <= applied:
+            forced = force or (force_if is not None and force_if())
+            if not forced:
+                return None
         return formal
 
     async def mark_projection_applied(self, revision: int) -> None:

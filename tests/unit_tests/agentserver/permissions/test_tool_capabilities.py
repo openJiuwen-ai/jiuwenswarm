@@ -335,7 +335,10 @@ def test_read_pdf_is_a_static_read_path_tool() -> None:
 
 
 def test_host_todo_tools_have_static_authority() -> None:
-    assert classify_tool("todo_get").operation_family == "task_state"
+    info = classify_tool("todo_write")
+    assert info.operation_family == "task_state"
+    assert info.facts_source == "host_static"
+    assert info.high_flex is False
 
 
 @pytest.mark.parametrize("tool_name", ["todo_insert", "todo_complete", "todo_remove"])

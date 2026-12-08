@@ -154,6 +154,88 @@ def test_unknown_mode_falls_back_to_sdk():
     assert jrb.get_jiuwen_builtin_mode(_cfg({"mode": "socks"})) == "sdk"
 
 
+@pytest.mark.asyncio
+async def test_local_task_tool_normalizes_legacy_error(monkeypatch):
+    upstream = AsyncMock(return_value='{"error":"provider not initialized"}')
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", upstream, raising=False)
+    provider = jrb._instantiate_memory_provider(
+        _cfg({"mode": "local"}), options={"connection": "local"}, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+    ctx = SimpleNamespace(extra={}, session=None, inputs=SimpleNamespace(conversation_id="chat-id"))
+    provider.enter_memory_turn(ctx, create=True)
+    try:
+        args = {"request": {"operation": "find"}}
+        result = await provider.handle_tool_call("agent_memory_continuity_task", args)
+        upstream.assert_awaited_once_with("agent_memory_continuity_task", args, host_session_id="chat-id")
+        assert json.loads(result) == {"success": False, "error": "provider not initialized"}
+    finally:
+        provider.leave_memory_turn(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_local_turn_ids_survive_aborted_and_overlapping_invokes(monkeypatch, failure):
+    prefetch = AsyncMock(return_value="")
+    sync = AsyncMock(return_value=None)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "sync_turn", sync, raising=False)
+    provider = jrb._instantiate_memory_provider(
+        _cfg({"mode": "local"}), options={"connection": "local"}, markdown_root=None,
+        scene="agent", provider_options={}, agent_id="main_agent",
+    )
+
+    class Rail:
+        _provider = provider
+
+        async def before_invoke(self, ctx):
+            if ctx.inputs.query == "fail":
+                raise failure()
+
+        async def before_model_call(self, ctx):
+            await provider.prefetch(ctx.inputs.query)
+
+        async def after_invoke(self, ctx):
+            ctx.extra["write"] = asyncio.create_task(provider.sync_turn(ctx.inputs.query, "reply"))
+
+    def callback(query):
+        return SimpleNamespace(
+            extra={}, session=None, inputs=SimpleNamespace(conversation_id="shared", query=query),
+        )
+
+    rail = jrb._with_local_memory_turn(Rail)()
+    aborted = callback("fail")
+    with pytest.raises(failure):
+        await rail.before_invoke(aborted)
+    assert aborted.extra == {}
+    # A later BEFORE_INVOKE callback can abort the chain without firing AFTER_INVOKE.
+    await rail.before_invoke(callback("abandoned"))
+
+    first_ready = asyncio.Event()
+    second_ready = asyncio.Event()
+
+    async def turn(query, ready, peer_ready):
+        ctx = callback(query)
+        await rail.before_invoke(ctx)
+        ready.set()
+        await peer_ready.wait()
+        await rail.before_model_call(callback(query))  # Separate inner callback context.
+        await rail.after_invoke(ctx)
+        await ctx.extra["write"]
+        assert set(ctx.extra) == {"write"}
+
+    await asyncio.wait_for(asyncio.gather(
+        turn("first", first_ready, second_ready), turn("second", second_ready, first_ready),
+    ), timeout=2)
+    recalls = {call.args[0]: call.kwargs for call in prefetch.await_args_list}
+    writes = {call.args[0]: call.kwargs for call in sync.await_args_list}
+    assert set(recalls) == set(writes) == {"first", "second"}
+    for query in recalls:
+        assert recalls[query]["host_session_id"] == writes[query]["host_session_id"] == "shared"
+        assert recalls[query]["event_id"] == writes[query]["event_id"]
+    assert recalls["first"]["event_id"] != recalls["second"]["event_id"]
+
+
 # ---------------------------------------------------------------------------
 # build: http mode (unchanged behavior)
 # ---------------------------------------------------------------------------
@@ -165,6 +247,7 @@ def test_http_mode_builds_network_provider():
     assert init["base_url"] == "http://127.0.0.1:8137"
     assert init["config_path"] is None
     assert init["identity_org"] == "local"
+    assert rail.PREFETCH_TIMEOUT == 6.0
     # rail wiring: cross-session sharing default
     assert _FakeJiuwenRail.last_args["session_id"] == ""
     assert _FakeJiuwenRail.last_args["session_end_extract"] is False
@@ -592,7 +675,7 @@ def test_http_connection_and_fingerprint_agree_on_empty_api_key(monkeypatch):
 async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatch, mode):
     prefetch = AsyncMock(return_value="")
     sync_turn = AsyncMock()
-    tool = AsyncMock(return_value='{"result": "ok"}')
+    tool = AsyncMock(return_value='{"success":true}')
     monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
     monkeypatch.setattr(_FakeAgentMemoryProvider, "sync_turn", sync_turn, raising=False)
     monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", tool, raising=False)
@@ -611,52 +694,20 @@ async def test_jiuwen_provider_uses_default_project_across_operations(monkeypatc
         "agent_memory_conclude", "agent_memory_search", "agent_memory_video_submit",
         "agent_memory_read_md_file", "agent_memory_edit_md_file",
     ):
-        await provider.handle_tool_call(tool_name, {})
+        assert await provider.handle_tool_call(tool_name, {}) == tool.return_value
         tool.assert_awaited_with(tool_name, {"project": "default"})
     await provider.handle_tool_call("agent_memory_read_md_file", {"project": ""})
     tool.assert_awaited_with("agent_memory_read_md_file", {"project": ""})
     await provider.handle_tool_call("agent_memory_conclude", {"project": "testMemory"})
     tool.assert_awaited_with("agent_memory_conclude", {"project": "testMemory"})
-
-
-@pytest.mark.parametrize("mode", ["sdk", "http"])
-@pytest.mark.parametrize(("tool_name", "result", "expected"), [
-    (
-        "agent_memory_conclude",
-        '{"error": "AgentMemory add failed (server unavailable)."}',
-        {"error": "AgentMemory add failed (server unavailable).", "success": False},
-    ),
-    (
-        "agent_memory_search",
-        '{"error": "Missing required parameter: query"}',
-        {"error": "Missing required parameter: query", "success": False},
-    ),
-    ("agent_memory_conclude", '{"result": "Fact stored."}', None),
-    ("agent_memory_search", '{"results": [], "count": 0}', None),
-    ("agent_memory_search", '{"error": ""}', None),
-    ("agent_memory_video_status", '{"status": "pending", "error": "waiting"}', None),
-    ("agent_memory_search", '{"success": false, "error": "failed"}', None),
-    ("agent_memory_search", "plain text", None),
-    ("agent_memory_search", None, None),
-    ("agent_memory_search", {"error": "SDK dictionary result"}, None),
-    ("agent_memory_search", object(), None),
-    ("agent_memory_search", '["empty"]', None),
-])
-@pytest.mark.asyncio
-async def test_jiuwen_provider_normalizes_legacy_tool_errors(monkeypatch, mode, tool_name, result, expected):
-    monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", AsyncMock(return_value=result), raising=False)
-    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
-
-    actual = await provider.handle_tool_call(tool_name, {})
-
-    if expected is None:
-        assert actual == result
-    else:
-        assert json.loads(actual) == expected
+    pending = json.dumps({"status": "pending", "error": "Previous attempt failed"})
+    tool.return_value = pending
+    assert await provider.handle_tool_call("agent_memory_video_status", {"job_id": "ing-1"}) == pending
 
 
 @pytest.mark.asyncio
-async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["standard-failure", "legacy-error"])
+async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch, legacy):
     from openjiuwen.core.foundation.tool import ToolExposure
     from openjiuwen.harness.tools.tool_discovery.tool_call import ToolCallTool
 
@@ -678,7 +729,8 @@ async def test_sdk_memory_failure_reaches_tool_result_event(monkeypatch):
     monkeypatch.setattr(_FakeAgentMemoryProvider, "get_tool_schemas", lambda self: [schema], raising=False)
     monkeypatch.setattr(
         _FakeAgentMemoryProvider, "handle_tool_call",
-        AsyncMock(return_value=json.dumps({"error": error})), raising=False,
+        AsyncMock(return_value=json.dumps({"error": error} if legacy else {"success": False, "error": error})),
+        raising=False,
     )
     registered = {}
 
@@ -827,6 +879,63 @@ async def test_jiuwen_rail_routes_same_named_projects_by_absolute_path(monkeypat
     assert tool_handler.call_args.args[1]["project"] == "testMemory"
 
 
+@pytest.mark.asyncio
+async def test_work_memory_sync_does_not_hold_next_turn_open(monkeypatch, tmp_path):
+    rail_module = pytest.importorskip("openjiuwen.harness.rails.memory.jiuwen_memory_rail")
+    rail_class = getattr(rail_module, "JiuwenMemoryRail", None)
+    if rail_class is None:
+        pytest.skip("Installed Core does not provide JiuwenMemoryRail")
+    monkeypatch.setattr("openjiuwen.harness.rails.JiuwenMemoryRail", rail_class, raising=False)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    writes = []
+
+    async def sync_turn(query, output, *, project, **_identity):
+        writes.append((query, output, project))
+        if query == "first":
+            started.set()
+            await release.wait()
+
+    factory = jrb._work_memory_spec({}, "").rail_factory
+    provider = SimpleNamespace(sync_turn=sync_turn, shutdown=AsyncMock())
+    rail = factory(provider)
+    rail._initialized = True
+    rail._turn_buffer = SimpleNamespace(finish=lambda ctx: (ctx.query, ctx.output))
+    agent = SimpleNamespace(_jiuwenswarm_memory_project_dir=str(tmp_path / "first"))
+    first = SimpleNamespace(agent=agent, query="first", output="one")
+    second = SimpleNamespace(agent=agent, query="second", output="two")
+
+    await rail.after_invoke(first)
+    drain = None
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        agent._jiuwenswarm_memory_project_dir = str(tmp_path / "second")
+        await asyncio.wait_for(rail.after_invoke(second), timeout=1)
+        assert [write[0] for write in writes] == ["first"]
+        agent._jiuwenswarm_memory_project_dir = str(tmp_path / "other")
+        from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+        drain = asyncio.create_task(JiuWenSwarmDeepAdapter._drain_jiuwen_memory_rail(rail))
+        await asyncio.sleep(0)
+        assert not drain.done()
+        provider.shutdown.assert_not_awaited()
+        await rail.after_invoke(SimpleNamespace(agent=agent, query="during-close", output="ignored"))
+        assert len(rail._pending_syncs) == 2
+    finally:
+        release.set()
+        await asyncio.wait_for(rail.drain_pending_syncs(), timeout=1)
+        if drain is not None:
+            await asyncio.wait_for(drain, timeout=1)
+
+    provider.shutdown.assert_awaited_once()
+    await rail.after_invoke(SimpleNamespace(agent=agent, query="after-close", output="ignored"))
+    assert not rail._pending_syncs
+    assert writes == [
+        ("first", "one", jrb.resolve_coding_memory_project_name(str(tmp_path / "first"))),
+        ("second", "two", jrb.resolve_coding_memory_project_name(str(tmp_path / "second"))),
+    ]
+
+
 @pytest.mark.parametrize("scene", ["agent", "code", "team"])
 def test_shared_video_root_admits_future_sessions_from_first_assembly(tmp_path, monkeypatch, scene):
     from jiuwen_memory.api import Scope
@@ -892,3 +1001,89 @@ def test_shared_video_root_does_not_override_explicit_gates(tmp_path, monkeypatc
         monkeypatch.setenv("JIUWEN_MEMORY_VIDEO_ROOTS", "invalid-json")
     assert jrb.build_jiuwen_memory_rail(config, **kwargs)
     assert not sessions.exists()
+
+
+def test_prefetch_dedupe_honors_ttl_and_capacity(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(jrb, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    cache = jrb._PrefetchDedupe(ttl=1.0, max_entries=2)
+    assert cache.lookup(("a",)) == (False, "")
+    cache.store(("a",), "")
+    assert cache.lookup(("a",)) == (True, "")
+    clock[0] += 1.5
+    assert cache.lookup(("a",)) == (False, "")
+    cache.store(("b",), "b")
+    cache.store(("c",), "c")
+    cache.store(("d",), "d")
+    assert cache.lookup(("b",)) == (False, "")
+    assert cache.lookup(("c",)) == (True, "c")
+    assert cache.lookup(("d",)) == (True, "d")
+    cache.clear()
+    assert cache.lookup(("c",)) == (False, "")
+
+
+@pytest.mark.parametrize("mode", ["sdk", "http"])
+@pytest.mark.asyncio
+async def test_repeated_prefetch_reuses_result_until_a_memory_write(monkeypatch, mode):
+    prefetch = AsyncMock(return_value="recalled")
+    sync_turn = AsyncMock()
+    tool = AsyncMock(return_value='{"success":true}')
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "sync_turn", sync_turn, raising=False)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "handle_tool_call", tool, raising=False)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
+
+    assert await provider.prefetch("query") == "recalled"
+    assert await provider.prefetch("query") == "recalled"
+    assert prefetch.await_count == 1
+
+    assert await provider.prefetch("query", project="other") == "recalled"
+    assert prefetch.await_count == 2
+
+    await provider.sync_turn("user", "assistant")
+    assert await provider.prefetch("query") == "recalled"
+    assert prefetch.await_count == 3
+
+    await provider.handle_tool_call("agent_memory_search", {})
+    assert await provider.prefetch("query") == "recalled"
+    assert prefetch.await_count == 4
+
+
+@pytest.mark.parametrize("mode", ["sdk", "http"])
+@pytest.mark.asyncio
+async def test_prefetch_key_separates_recall_parameters(monkeypatch, mode):
+    async def recall(query, **kwargs):
+        return f"background={bool(kwargs.get('background'))};top_k={kwargs.get('top_k')}"
+
+    prefetch = AsyncMock(side_effect=recall)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
+
+    assert await provider.prefetch("query", background=True, top_k=3) == "background=True;top_k=3"
+    assert await provider.prefetch("query", top_k=10) == "background=False;top_k=10"
+    assert await provider.prefetch("query", top_k=10) == "background=False;top_k=10"
+    assert prefetch.await_count == 2
+
+
+@pytest.mark.parametrize("mode", ["sdk", "http"])
+@pytest.mark.asyncio
+async def test_prefetch_in_flight_write_does_not_repopulate_cache(monkeypatch, mode):
+    holder = {}
+    calls = {"count": 0}
+
+    async def recall(query, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            # Simulate a memory write completing while the prefetch is in flight.
+            holder["provider"]._invalidate_prefetch()
+            return "stale"
+        return "fresh"
+
+    prefetch = AsyncMock(side_effect=recall)
+    monkeypatch.setattr(_FakeAgentMemoryProvider, "prefetch", prefetch, raising=False)
+    provider = jrb.build_jiuwen_memory_rail(_cfg({"mode": mode})).provider
+    holder["provider"] = provider
+
+    assert await provider.prefetch("query") == "stale"
+    assert await provider.prefetch("query") == "fresh"
+    assert prefetch.await_count == 2

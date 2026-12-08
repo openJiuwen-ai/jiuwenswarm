@@ -47,9 +47,6 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Literal, Optional
 import logging
 from logging.handlers import BaseRotatingHandler, RotatingFileHandler
-import portalocker
-from ruamel.yaml import YAML
-from ruamel.yaml.error import YAMLError
 
 from e2a.logging_config import (
     LOGGING_LEVEL_FIELDS,
@@ -376,6 +373,8 @@ class _CompositeFilter(logging.Filter):
 
 def _load_logging_config_from_yaml() -> dict[str, Any]:
     """读取 ~/.jiuwenswarm/config/config.yaml 中的 logging 段（无则空）。"""
+    from ruamel.yaml import YAML
+
     try:
         cf = get_config_file()
         if not cf.exists():
@@ -509,6 +508,8 @@ def _resolve_preferred_language(
     config_yaml_dest: Path, explicit: Optional[str]
 ) -> str:
     """确定初始化使用的语言：显式参数优先，否则读已复制的 config，默认 zh。"""
+    from ruamel.yaml import YAML
+
     if explicit is not None:
         lang = str(explicit).strip().lower()
         return lang if lang in ("zh", "en") else "zh"
@@ -527,6 +528,9 @@ def _resolve_preferred_language(
 
 def _uses_jiuwen_memory(config_path: Path) -> bool:
     """Read the builtin memory provider during workspace bootstrap."""
+    from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError
+
     if not config_path.is_file():
         return False
     try:
@@ -645,6 +649,8 @@ def _install_default_builtin_skills(
     cumulative_diff: CopyDiffResult,
 ) -> None:
     """Install the single catalog and migrate unchanged legacy builtin copies."""
+    import portalocker
+
     from jiuwenswarm.common.builtin_skills import BUILTIN_CATALOG_NAME, migrate_builtin_catalog
 
     source = builtin_dir / BUILTIN_CATALOG_NAME
@@ -711,6 +717,8 @@ def ensure_config_migrated_from_template(
     """
     if is_agentos_runtime():
         return False
+
+    import portalocker
 
     from jiuwenswarm.common.config import migrate_config_from_template
     from jiuwenswarm.common.version import get_runtime_version_label
@@ -823,14 +831,20 @@ def cleanup_stale_openjiuwen_descs() -> None:
         )
         return
 
-    try:
-        import openjiuwen
-    except ModuleNotFoundError as exc:
-        if exc.name == "openjiuwen":
-            return
-        raise
+    loaded = sys.modules.get("openjiuwen")
+    package_file = getattr(loaded, "__file__", None)
+    if package_file is None:
+        # Top-level package discovery does not execute the SDK's __init__.
+        # Cleanup must still finish before any SDK description index is built.
+        from importlib.util import find_spec
 
-    package_file = getattr(openjiuwen, "__file__", None)
+        try:
+            spec = find_spec("openjiuwen")
+        except ModuleNotFoundError as exc:
+            if exc.name == "openjiuwen":
+                return
+            raise
+        package_file = spec.origin if spec is not None else None
     if not package_file:
         return
 
@@ -889,12 +903,18 @@ def _read_previous_external_cli_state(config_path: Path) -> dict[str, Any]:
     team = ((data.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     agents = team.get("external_cli_agents")
     histories = team.get("external_cli_path_histories")
+    disabled_modes = team.get("external_cli_disabled_modes")
+    disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
+    # agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图，
+    # 覆盖式重部署必须把它带回新 config，否则重开回退本地 CLI（#6753 检视）。
     if not isinstance(agents, list) or not agents:
-        return {"agents": [], "histories": {}, "transport": team.get("external_transport")}
+        return {"agents": [], "histories": {}, "transport": team.get("external_transport"),
+                "disabled_modes": disabled_state}
     return {
         "agents": agents,
         "histories": histories if isinstance(histories, dict) else {},
         "transport": team.get("external_transport"),
+        "disabled_modes": disabled_state,
     }
 
 
@@ -907,6 +927,8 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
     配置归一化时抛 ValueError 导致保存失败。任一失败仅记录告警并保留模板
     默认值，不阻塞 init。
     """
+    from ruamel.yaml import YAML
+
     try:
         from jiuwenswarm.common.config import _allowed_external_cli_agents
 
@@ -922,7 +944,18 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
             return bool(name) and name in allowed
 
         agents = [item for item in state["agents"] if _allowed_entry(item)]
-        if not agents:
+        # disabled_modes 与 agents 无关（禁用者本就不在 agents 列表里）：
+        # 全部禁用或条目全被过滤时，内置模式意图仍需恢复（#6753 检视）。
+        disabled_modes = state.get("disabled_modes") or {}
+        if isinstance(disabled_modes, dict):
+            disabled_modes = {
+                str(name).strip(): flag
+                for name, flag in disabled_modes.items()
+                if str(name).strip() in allowed and flag
+            }
+        else:
+            disabled_modes = {}
+        if not agents and not disabled_modes:
             logger.info("覆盖前没有仍受支持的三方 agent 配置可保留")
             return
         yaml_rt = YAML()
@@ -932,10 +965,13 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
         modes = data.setdefault("modes", {})
         team = modes.setdefault("team", {})
         jiuwen_team = team.setdefault("jiuwen_team", {})
-        jiuwen_team["external_cli_agents"] = agents
+        if agents:
+            jiuwen_team["external_cli_agents"] = agents
         histories = state.get("histories") or {}
         if histories:
             jiuwen_team["external_cli_path_histories"] = histories
+        if disabled_modes:
+            jiuwen_team["external_cli_disabled_modes"] = disabled_modes
         # 跨进程 transport 不变式随 agents 一起恢复：agents 需要跨进程而
         # transport 节点缺失时，后续配置归一化会直接抛错（!10406 第五轮）。
         transport = state.get("transport")
@@ -993,7 +1029,7 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"读取三方 agent 配置失败，跳过旁路刷新（保留既有旁路）: {exc}")
         return
-    payload = state or {"agents": [], "histories": {}, "transport": None}
+    payload = state or {"agents": [], "histories": {}, "transport": None, "disabled_modes": {}}
     sidecar = external_cli_state_sidecar_path(workspace_dir)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     tmp = sidecar.with_name(f"{sidecar.stem}.{uuid.uuid4().hex}.tmp")
@@ -1010,20 +1046,31 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
 
 
 def _read_external_cli_state_sidecar(workspace_dir: Path) -> Optional[dict[str, Any]]:
-    """读取状态旁路文件；缺失/解析失败/无启用 agent 时返回 None。"""
+    """读取状态旁路文件；缺失/解析失败/确认空态时返回 None。
+
+    agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图
+    （#6753）——此时返回不含 agents 的恢复态，覆盖式重部署只回写该节点；
+    只有 agents 与 disabled_modes 双双为空才是确认空态。
+    """
     try:
         sidecar = external_cli_state_sidecar_path(workspace_dir)
         if not sidecar.exists():
             return None
         payload = json.loads(sidecar.read_text(encoding="utf-8"))
         agents = payload.get("agents") if isinstance(payload, dict) else None
+        disabled_modes = payload.get("disabled_modes") if isinstance(payload, dict) else None
+        disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
         if not isinstance(agents, list) or not agents:
-            return None
+            if not disabled_state:
+                return None
+            return {"agents": [], "histories": {}, "transport": payload.get("transport"),
+                    "disabled_modes": disabled_state}
         histories = payload.get("histories")
         return {
             "agents": agents,
             "histories": histories if isinstance(histories, dict) else {},
             "transport": payload.get("transport"),
+            "disabled_modes": disabled_state,
         }
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"读取三方 agent 状态旁路文件失败: {exc}")
@@ -1031,6 +1078,8 @@ def _read_external_cli_state_sidecar(workspace_dir: Path) -> Optional[dict[str, 
 
 
 def _load_yaml_mapping(path: Path) -> dict[str, Any]:
+    from ruamel.yaml import YAML
+
     if not path.is_file():
         return {}
     data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
@@ -1074,6 +1123,7 @@ _GATEWAY_OWNED_CONFIG_PATHS = (
     ("models", "login_model_settings"),
     ("modes", "team", "jiuwen_team", "swarmflow_budget"),
     ("modes", "team", "jiuwen_team", "external_cli_path_histories"),
+    ("modes", "team", "jiuwen_team", "external_cli_disabled_modes"),
 )
 
 
@@ -1108,9 +1158,13 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
 
 def _include_swarm_gateway_extensions(config: Any) -> bool:
     extensions = config.get("extensions") if isinstance(config, dict) else None
-    if not isinstance(extensions, dict) or extensions.get("extension_dirs") != _STOCK_GATEWAY_EXTENSION_DIRS:
+    extension_dirs = extensions.get("extension_dirs") if isinstance(extensions, dict) else None
+    if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+        extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+    elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+        extensions["extension_dirs"] = f"{extension_dirs};jiuwenswarm/extensions"
+    else:
         return False
-    extensions["extension_dirs"] = f"{_STOCK_GATEWAY_EXTENSION_DIRS};jiuwenswarm/extensions"
     return True
 
 
@@ -1122,6 +1176,8 @@ def _install_gateway_config(
     cumulative_diff: CopyDiffResult,
 ) -> None:
     """Create the personal-edition Gateway config without touching AS config."""
+    from ruamel.yaml import YAML
+
     if is_agentos_runtime():
         return
 
@@ -1331,6 +1387,10 @@ def _filter_restorable_external_cli_state(state: dict[str, Any]) -> Optional[dic
             ],
         )
     if not kept:
+        # 全部条目被丢弃时落回模板默认；全禁的 disabled_modes 仍要透传——
+        # 内置模式意图不随条目校验丢失（#6753 检视）。
+        if isinstance(state, dict) and state.get("disabled_modes"):
+            return {**state, "agents": []}
         return None
     return {**state, "agents": kept}
 
@@ -1798,6 +1858,9 @@ def _ensure_mcp_builtins(
 
 def _migrate_local_gateway_extension_dirs(config_path: Path) -> None:
     """Add Swarm's built-ins to the old stock Gateway search path."""
+    from ruamel.yaml.error import YAMLError
+    import portalocker
+
     from agent_gateway.common.config import config_write_lock, dump_yaml_round_trip, load_yaml_round_trip
 
     try:
@@ -1815,6 +1878,9 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
     gateway_config = get_gateway_config_file(env=env)
     if env.get(key, "").strip():
         env[key] = str(gateway_config.parent)
+        if not is_agentos_runtime():
+            if gateway_config.is_file():
+                _migrate_local_gateway_extension_dirs(gateway_config)
         return
     if is_agentos_runtime():
         return
@@ -2073,7 +2139,106 @@ def _is_directory_link(path: Path) -> bool:
     return bool(file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _library_skill_names(library: Path) -> set[str]:
+def _is_link_stat(info: os.stat_result) -> bool:
+    """Recognize links without following them, including Windows junctions."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
+
+
+class TeamMigrationError(ValueError):
+    """Team migration failure carrying a frontend i18n key.
+
+    The message stays in English for logs, tests and non-Web consumers. The
+    user-facing boundary forwards ``detail_key`` / ``detail_params`` so the Web
+    UI can localize the failure without depending on the internal wording.
+    """
+
+    def __init__(self, detail_key: str, *, path: Path, message: str) -> None:
+        self.detail_key = detail_key
+        self.detail_params = {"path": str(path)}
+        super().__init__(message)
+
+
+def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
+    """Allow Team links only while every component stays inside the resolved home."""
+    try:
+        # SDK metadata paths retain the configured spelling, including home aliases.
+        root = teams_home.absolute()
+        try:
+            relative = path.absolute().relative_to(root)
+        except ValueError:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            ) from None
+        if ".." in relative.parts:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
+        resolved_root = root.resolve()
+        current = root
+        for part in (None, *relative.parts):
+            if part is not None:
+                current /= part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                # A missing tail is safe to create; no descendant can exist yet.
+                return True
+            if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationLinkedPathUnsupported",
+                    path=current,
+                    message=f"linked Team migration path is not supported: {current}",
+                )
+        if not path.resolve().is_relative_to(resolved_root):
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
+        return True
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise
+        logger.warning("[SkillViewMigration] kept unsafe path %s: %s", path, exc)
+        return False
+
+
+def _skill_tree_snapshot(root: Path) -> dict[str, tuple[str, str]] | None:
+    """Fingerprint a complete ordinary tree, refusing links and special files."""
+    info = root.lstat()
+    if _is_link_stat(info) or not stat.S_ISDIR(info.st_mode):
+        return None
+    result: dict[str, tuple[str, str]] = {}
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        for child in directory.iterdir():
+            child_info = child.lstat()
+            if _is_link_stat(child_info):
+                return None
+            relative = child.relative_to(root).as_posix()
+            if stat.S_ISDIR(child_info.st_mode):
+                result[relative] = ("directory", "")
+                pending.append(child)
+            elif stat.S_ISREG(child_info.st_mode):
+                digest = hashlib.sha256()
+                with child.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                result[relative] = ("file", digest.hexdigest())
+            else:
+                return None
+    return result
+
+
+def _library_skill_names(library: Path, *, strict: bool = False) -> set[str]:
     """Return the names of every valid Skill directory in the shared library.
 
     Args:
@@ -2085,7 +2250,11 @@ def _library_skill_names(library: Path) -> set[str]:
     names: set[str] = set()
     try:
         entries = list(library.iterdir())
+    except FileNotFoundError:
+        return names
     except OSError:
+        if strict:
+            raise
         return names
     for entry in entries:
         if entry.is_dir() and (entry / "SKILL.md").is_file():
@@ -2093,7 +2262,7 @@ def _library_skill_names(library: Path) -> set[str]:
     return names
 
 
-def _is_library_replica(entry: Path, library: Path) -> bool:
+def _is_library_replica(entry: Path, library: Path, *, strict: bool = False) -> bool:
     """Return whether a real directory is an untouched copy of a library Skill.
 
     Sandboxed runtimes (e.g. the HarmonyOS app sandbox) forbid ``symlink(2)``
@@ -2107,21 +2276,24 @@ def _is_library_replica(entry: Path, library: Path) -> bool:
         library: The single Skill library directory.
 
     Returns:
-        True when the library holds a Skill of the same name and the same
-        ``SKILL.md`` bytes, meaning nothing would be lost by removing the copy.
+        True only when every file and directory matches the library copy.
+        Links and special files are retained without traversing their targets.
     """
     source = library / entry.name
-    entry_md = entry / "SKILL.md"
-    source_md = source / "SKILL.md"
-    if not entry_md.is_file() or not source_md.is_file():
-        return False
     try:
-        return entry_md.read_bytes() == source_md.read_bytes()
+        source_tree = _skill_tree_snapshot(source)
+        if source_tree is None or source_tree.get("SKILL.md", (None,))[0] != "file":
+            return False
+        return _skill_tree_snapshot(entry) == source_tree
+    except FileNotFoundError:
+        return False
     except OSError:
+        if strict:
+            raise
         return False
 
 
-def _read_skill_view_names(view_dir: Path) -> set[str]:
+def _read_skill_view_names(view_dir: Path, *, strict: bool = False) -> set[str]:
     """Return the Skill names a legacy view directory exposed.
 
     The scan reports every directory-shaped entry, including one a user dropped
@@ -2140,6 +2312,8 @@ def _read_skill_view_names(view_dir: Path) -> set[str]:
     try:
         entries = list(view_dir.iterdir())
     except OSError:
+        if strict:
+            raise
         return names
     for entry in entries:
         if entry.name.startswith(".") or entry.name.startswith("_"):
@@ -2149,7 +2323,7 @@ def _read_skill_view_names(view_dir: Path) -> set[str]:
     return names
 
 
-def _remove_skill_view_entry(entry: Path, library: Path) -> bool:
+def _remove_skill_view_entry(entry: Path, library: Path, *, strict: bool = False) -> bool:
     """Remove one legacy view entry, never a real directory the user owns.
 
     Only three shapes are removable: a POSIX symlink (``unlink``), a Windows
@@ -2167,22 +2341,26 @@ def _remove_skill_view_entry(entry: Path, library: Path) -> bool:
     """
     try:
         if entry.is_symlink():
-            entry.unlink()
-            return True
+            if entry.is_dir():
+                entry.unlink()
+                return True
+            return False
         if _is_directory_link(entry):
             # Junction: rmdir detaches the link and leaves the target intact.
             os.rmdir(entry)
             return True
-        if entry.is_file():
+        if entry.is_file() and entry.name == ".workspace" and entry.stat().st_size == 0:
             entry.unlink()
             return True
-        if entry.is_dir() and _is_library_replica(entry, library):
+        if entry.is_dir() and _is_library_replica(entry, library, strict=strict):
             shutil.rmtree(entry)
             return True
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to remove legacy view entry %s: %s", entry, exc)
         return False
-    logger.info("[SkillViewMigration] kept user-owned directory: %s", entry)
+    logger.info("[SkillViewMigration] kept user-owned entry: %s", entry)
     return False
 
 
@@ -2192,7 +2370,9 @@ def _seed_visibility_from_view(
     entity_id: str,
     view_names: set[str],
     library_names: set[str],
-) -> None:
+    *,
+    strict: bool = False,
+) -> bool:
     """Seed a workspace visibility document from its legacy view directory.
 
     The seed is written at ``AUTHORITY_MIGRATION``, which ranks above the
@@ -2222,6 +2402,9 @@ def _seed_visibility_from_view(
         entity_id: Member name or team name.
         view_names: Skill names the legacy view exposed.
         library_names: Skill names currently in the shared library.
+
+    Returns:
+        Whether the visibility seed completed safely; failed seeds retain views.
     """
     from openjiuwen.agent_teams.skill.visibility import AUTHORITY_MIGRATION, bootstrap_skill_visibility
 
@@ -2229,6 +2412,20 @@ def _seed_visibility_from_view(
     unrestricted = not granted or granted >= library_names
     allow: list[str] = [] if unrestricted else sorted(granted)
     try:
+        # SDK reads intentionally degrade unreadable/corrupt declarations to an
+        # unrestricted document. Migration must not turn that fallback into a
+        # successful authorization rewrite and delete its only legacy evidence.
+        try:
+            text = metadata_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            pass
+        else:
+            if not isinstance(json.loads(text), dict):
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationVisibilityNotObject",
+                    path=metadata_path,
+                    message=f"visibility declaration is not a JSON object: {metadata_path}",
+                )
         bootstrap_skill_visibility(
             metadata_path,
             scope=scope,
@@ -2237,11 +2434,15 @@ def _seed_visibility_from_view(
             bootstrapped_from="migration:symlinks",
             authority=AUTHORITY_MIGRATION,
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to seed %s: %s", metadata_path, exc)
+        return False
+    return True
 
 
-def _remove_empty_skill_view(view_dir: Path, library: Path) -> None:
+def _remove_empty_skill_view(view_dir: Path, library: Path, *, strict: bool = False) -> None:
     """Drop a ``skills/`` directory that exposes no Skill.
 
     Older workspace schemas materialized an empty ``skills/`` directory in every
@@ -2258,14 +2459,21 @@ def _remove_empty_skill_view(view_dir: Path, library: Path) -> None:
     try:
         entries = list(view_dir.iterdir())
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to scan %s: %s", view_dir, exc)
         return
     for entry in entries:
-        if not _remove_skill_view_entry(entry, library):
+        if not _remove_skill_view_entry(entry, library, strict=strict):
             return
     try:
-        view_dir.rmdir()
+        if view_dir.is_symlink():
+            view_dir.unlink()
+        else:
+            view_dir.rmdir()
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to remove empty view dir %s: %s", view_dir, exc)
 
 
@@ -2277,6 +2485,8 @@ def _migrate_one_skill_view(
     entity_id: str,
     library: Path,
     library_names: set[str],
+    teams_home: Path,
+    strict: bool = False,
 ) -> int:
     """Migrate one legacy view directory into visibility metadata and drop it.
 
@@ -2301,29 +2511,43 @@ def _migrate_one_skill_view(
     Returns:
         1 when the workspace still carried a legacy view directory, 0 otherwise.
     """
+    if not _safe_team_migration_path(view_dir, teams_home, strict=strict):
+        return 0
+    if not _safe_team_migration_path(metadata_path, teams_home, strict=strict):
+        return 0
     if not view_dir.is_dir():
         return 0
 
-    view_names = _read_skill_view_names(view_dir)
+    view_names = _read_skill_view_names(view_dir, strict=strict)
     if not view_names:
-        _remove_empty_skill_view(view_dir, library)
+        _remove_empty_skill_view(view_dir, library, strict=strict)
         return 0
 
-    _seed_visibility_from_view(metadata_path, scope, entity_id, view_names, library_names)
+    if not _seed_visibility_from_view(
+        metadata_path, scope, entity_id, view_names, library_names, strict=strict,
+    ):
+        return 0
 
     kept = 0
     try:
         entries = list(view_dir.iterdir())
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to scan %s: %s", view_dir, exc)
         return 1
     for entry in entries:
-        if not _remove_skill_view_entry(entry, library):
+        if not _remove_skill_view_entry(entry, library, strict=strict):
             kept += 1
     if kept == 0:
         try:
-            view_dir.rmdir()
+            if view_dir.is_symlink():
+                view_dir.unlink()
+            else:
+                view_dir.rmdir()
         except OSError as exc:
+            if strict:
+                raise
             logger.warning("[SkillViewMigration] failed to remove empty view dir %s: %s", view_dir, exc)
     logger.info(
         "[SkillViewMigration] migrated %s view: names=%d kept=%d -> %s",
@@ -2335,7 +2559,7 @@ def _migrate_one_skill_view(
     return 1
 
 
-def migrate_team_skill_views(library_dir: Path | None = None) -> int:
+def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = False) -> int:
     """Convert legacy per-workspace Skill view directories into visibility metadata.
 
     Teams used to materialize a ``skills/`` directory inside every team and
@@ -2345,6 +2569,10 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
     so each view directory is read once, turned into the workspace's initial
     allow list, and then removed. Single-agent workspaces are never scanned:
     only ``agent_teams`` homes ever carried these view directories.
+
+    The configured Team home may itself be a compatibility link. Workspace
+    links are supported when every linked component resolves inside that home;
+    a link outside it is rejected before its view or visibility is touched.
 
     Idempotent: a second run writes no metadata, because the documents it wrote
     already carry ``AUTHORITY_MIGRATION`` and a seed never overwrites its own
@@ -2359,6 +2587,8 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
     Args:
         library_dir: The single Skill library. Defaults to
             :func:`get_agent_skills_dir`.
+        strict: Propagate migration failures to a caller that caches success.
+            A failed visibility write never proceeds to delete its legacy view.
 
     Returns:
         Number of workspaces that still carried a legacy view directory.
@@ -2372,18 +2602,27 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
         )
         from openjiuwen.agent_teams.skill.visibility import SCOPE_MEMBER, SCOPE_TEAM
     except ImportError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] openjiuwen skill visibility unavailable: %s", exc)
         return 0
 
     teams_home = get_agent_teams_home()
+    if not _safe_team_migration_path(teams_home, teams_home, strict=strict):
+        return 0
     if not teams_home.is_dir():
         return 0
 
-    library_names = _library_skill_names(library)
+    library_names = _library_skill_names(library, strict=strict)
     migrated = 0
     try:
-        team_dirs = sorted(entry for entry in teams_home.iterdir() if entry.is_dir())
+        team_dirs = sorted(
+            entry for entry in teams_home.iterdir()
+            if _safe_team_migration_path(entry, teams_home, strict=strict) and entry.is_dir()
+        )
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("[SkillViewMigration] failed to scan %s: %s", teams_home, exc)
         return 0
 
@@ -2396,13 +2635,22 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
             entity_id=team_name,
             library=library,
             library_names=library_names,
+            teams_home=teams_home,
+            strict=strict,
         )
         workspaces_root = team_dir / "workspaces"
+        if not _safe_team_migration_path(workspaces_root, teams_home, strict=strict):
+            continue
         if not workspaces_root.is_dir():
             continue
         try:
-            member_dirs = sorted(entry for entry in workspaces_root.iterdir() if entry.is_dir())
+            member_dirs = sorted(
+                entry for entry in workspaces_root.iterdir()
+                if _safe_team_migration_path(entry, teams_home, strict=strict) and entry.is_dir()
+            )
         except OSError as exc:
+            if strict:
+                raise
             logger.warning("[SkillViewMigration] failed to scan %s: %s", workspaces_root, exc)
             continue
         for member_ws in member_dirs:
@@ -2418,6 +2666,8 @@ def migrate_team_skill_views(library_dir: Path | None = None) -> int:
                 entity_id=member_name,
                 library=library,
                 library_names=library_names,
+                teams_home=teams_home,
+                strict=strict,
             )
     if migrated:
         logger.info("[SkillViewMigration] migrated %d legacy skill views", migrated)
@@ -2552,6 +2802,8 @@ def append_jsonl_log(
     under the file lock so other processes cannot retain a rotated file handle.
     A single oversized record is kept intact and rotated on the next append.
     """
+    import portalocker
+
     line = json.dumps(record, ensure_ascii=False, default=str, separators=(",", ":")) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     with _JSONL_LOG_LOCK, portalocker.Lock(str(path) + ".lock", mode="a", timeout=1):
@@ -3487,5 +3739,13 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
 # a Windows junction that the installer process is not permitted to traverse.
 if not is_windows_installer_restore():
     # Migrate the legacy layout before logging creates any new directories.
-    migrate_profile_data_root_layout()
+    #
+    # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置
+    # JIUWENSWARM_RUNTIME_WORKSPACE_READY=1；子进程不得重复迁移——并发
+    # 重跑会撞上兄弟/父进程自身持有的日志等文件句柄（Windows WinError 32）。
+    # 迁移失败由 migrate_profile_data_root_layout 内部记录 CRITICAL 日志并
+    # 抛出 WorkspaceMigrationError：本次导入失败，入口进程以非零退出终止
+    # （数据零丢失：迁移不成功绝不带病启动）。
+    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
+        migrate_profile_data_root_layout()
     setup_logger()

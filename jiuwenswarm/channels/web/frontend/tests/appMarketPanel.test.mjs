@@ -55,6 +55,8 @@ const app = {
   version: '1.2.3',
   description: 'Play five in a row',
   icon_url: '/gomoku.png',
+  entry_path: '/workspace/apps/gomoku/index.html',
+  source: 'local',
 };
 const running = {
   instance_id: 'active',
@@ -65,10 +67,18 @@ const running = {
   created_at: '2026-10-23',
   url: 'http://127.0.0.1:8080/gomoku.html',
 };
-const secondApp = { ...app, app_id: 'second', name: 'Second' };
+const secondApp = {
+  ...app,
+  app_id: 'second',
+  name: 'Second',
+  entry_path: '/workspace/apps/second/index.html',
+};
 const secondInstance = { ...running, app_id: 'second', instance_id: 'second-active', port: 8081,
   url: 'http://127.0.0.1:8081/index.html', web_url: 'http://workswarm-app-second.localhost:8081/index.html' };
 const card = id => document.querySelector(`[data-testid="app-market-card"][data-variant="${id}"]`);
+// Visible tag row only: the hidden measurement copy also renders .entity-header__tag.
+const cardTagTexts = (id) =>
+  [...card(id).querySelectorAll('.entity-header__tags > .entity-header__tag')].map(tag => tag.textContent);
 const find = (id) => document.querySelector(`[data-testid="${id}"]`);
 const actionNotice = () => document.querySelector('[data-testid="app-market-action-notice"]:not(.ui-toast--closing)');
 const click = async (element) => act(async () => element.click());
@@ -106,6 +116,12 @@ const menuText = async (testId, id = 'gomoku') => {
   return text;
 };
 
+const openMyApps = async () => {
+  const tab = find('app-market-tab-my-apps');
+  assert.ok(tab, 'My Apps tab is rendered');
+  await click(tab);
+};
+
 const deferred = () => {
   let resolve;
   let reject;
@@ -116,7 +132,9 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-async function mount(handler, props = {}) {
+// The panel opens on the plaza, so tests that exercise My Apps explicitly switch
+// to it after mount; the default-tab test opts out with `{ myApps: false }`.
+async function mount(handler, props = {}, { myApps = true } = {}) {
   const calls = [];
   const opened = [];
   const previous = webClient.request;
@@ -139,6 +157,7 @@ async function mount(handler, props = {}) {
   await act(async () => root.render(
     React.createElement(React.Fragment, null, React.createElement(AppMarketPanel, props), React.createElement(ToastStack))
   ));
+  if (myApps) await openMyApps();
   let mounted = true;
   const unmount = async () => {
     if (mounted) await act(async () => root.unmount());
@@ -466,7 +485,9 @@ test('market detail returns to the plaza when a pending refresh removes its app'
   let marketRequests = 0;
   const ctx = await mount(method => {
     if (method === 'app_market.market_list') {
-      return marketRequests++ === 0 ? { total: 1, items: [item] } : refreshed.promise;
+      // The first fetch fills the plaza on mount, the second refills it when the
+      // tab is reselected, and the refresh after that is the pending one.
+      return marketRequests++ < 2 ? { total: 1, items: [item] } : refreshed.promise;
     }
     if (method === 'app_market.market_detail') return { version: item.public_latest_version };
     return response(method);
@@ -512,7 +533,74 @@ test('install directory prompt remains usable after opening a market detail', as
   }
 });
 
+test('install confirm prompt separates the version from a human-readable package size', async () => {
+  const prompts = [];
+  let sourceSize = 4096;
+  const ctx = await mount((method, params) => {
+    if (method === 'app_market.market_list') {
+      return {
+        total: 1,
+        items: [{
+          asset_id: 'tiny-app', display_name: 'Tiny App', public_latest_version: '1.2.3', tags: [],
+          installed: false, installed_version: '', installed_app_id: '',
+        }],
+      };
+    }
+    if (method === 'app_market.market_detail') {
+      return { asset_id: params.asset_id, display_name: 'Tiny App', version: '1.2.3', source_size: sourceSize };
+    }
+    return response(method);
+  });
+  try {
+    window.confirm = (message) => {
+      prompts.push(message);
+      return false;
+    };
+    await click(document.querySelector('button[data-variant="market"]'));
+    await click(find('app-market-install'));
+    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 4\.0 KB\?/);
+    // Some Hub assets report no source size: the prompt must not keep a dangling separator.
+    sourceSize = 0;
+    await click(find('app-market-install'));
+    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3\?/);
+    // A size just below 1 MiB renders as 1.0 MB, never as the boundary "1024.0 KB".
+    sourceSize = 1048575;
+    await click(find('app-market-install'));
+    assert.match(prompts[prompts.length - 1], /^Install Tiny App v1\.2\.3 1\.0 MB\?/);
+  } finally {
+    await ctx.close();
+  }
+});
+
 const response = (method, instances = []) => (method === 'app_market.list' ? { apps: [app] } : { instances });
+
+test('shows an app installed by another page after project binding finishes', async () => {
+  let installing = true;
+  const originalTimeout = window.setTimeout;
+  let poll;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (delay === 1000) {
+      poll = callback;
+      return 987654;
+    }
+    return originalTimeout.call(window, callback, delay, ...args);
+  };
+  let ctx;
+  try {
+    ctx = await mount(method => method === 'app_market.list'
+      ? { apps: [app, { ...secondApp, source: 'hub', installing }] }
+      : response(method));
+    assert.ok(card(app.app_id));
+    assert.equal(card(secondApp.app_id), null);
+    assert.equal(typeof poll, 'function');
+    installing = false;
+    await act(async () => poll());
+    assert.ok(card(secondApp.app_id));
+  } finally {
+    window.setTimeout = originalTimeout;
+    await ctx?.close();
+  }
+});
 
 test('installed app details load AI role cards and show the session policy', async () => {
   const ctx = await mount((method) => {
@@ -591,30 +679,83 @@ test('independent AI roles share a grid with notes in their cards while team rol
   }
 });
 
-test('uninstall leaves app details and reports incomplete local cleanup', async () => {
+for (const cleanupCode of ['filesystem_error', 'filesystem_busy']) {
+  test(`uninstall removes the card and reports ${cleanupCode}`, async () => {
+    const directory = '/workspace/apps/gomoku';
+    const error = 'Could not remove application directory';
+    const archive = cleanupCode === 'filesystem_busy' ? '/workspace/apps/.app-archive/gomoku-abc123' : '';
+    const ctx = await mount(method => {
+      if (method === 'app_market.list') return { apps: [{ ...app, source: 'hub' }] };
+      if (method === 'app_market.uninstall') {
+        return { cleanup_code: cleanupCode, cleanup_warning: error, work_dir: directory, preserved_dir: archive };
+      }
+      return response(method);
+    });
+    try {
+      await click(card('gomoku'));
+      await click(find('app-market-more'));
+      await click(find('app-market-delete'));
+      assert.equal(find('app-market-detail-page'), null);
+      assert.ok(find('app-market-tabs'));
+      assert.equal(card('gomoku'), null);
+      assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.uninstall')?.params, {
+        app_id: 'gomoku', remove_files: true,
+      });
+      const expectedNotice = archive
+        ? i18next.t('appMarket.cleanupWithArchive', {
+            message: i18next.t('appMarket.cleanupFilesystemBusy', { directory }), directory: archive,
+          })
+        : i18next.t('appMarket.cleanupFailed', { directory, error });
+      assert.equal(actionNotice().textContent, expectedNotice);
+      assert.equal(actionNotice().dataset.variant, 'error');
+      assert.equal(actionNotice().parentElement, find('ui-toast-stack-right'));
+    } finally {
+      await ctx.close();
+    }
+  });
+}
+
+test('cleaning local files names the directory and reports the archive', async () => {
+  const archived = '/workspace/apps/.app-archive/gomoku-abc123';
+  const ctx = await mount((method) => {
+    if (method === 'app_market.delete') return { deleted: true, preserved_dir: archived };
+    return response(method);
+  });
+  try {
+    await menuClick('app-market-delete');
+    assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.delete')?.params, {
+      app_id: 'gomoku', remove_files: true, confirm_work_dir: '/workspace/apps/gomoku',
+    });
+    assert.equal(
+      actionNotice().textContent,
+      i18next.t('appMarket.deleteCleanArchived', { directory: archived }),
+    );
+    assert.equal(actionNotice().dataset.variant, 'success');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('known cleanup refusals use localized explanations', async () => {
   const directory = '/workspace/apps/gomoku';
-  const ctx = await mount(method => {
+  const ctx = await mount((method) => {
     if (method === 'app_market.list') return { apps: [{ ...app, source: 'hub' }] };
     if (method === 'app_market.uninstall') {
-      return { cleanup_warning: 'Application files are locked', work_dir: directory };
+      return {
+        cleanup_warning: 'The application directory is still used by another application',
+        cleanup_code: 'directory_in_use',
+        work_dir: directory,
+      };
     }
     return response(method);
   });
   try {
-    await click(card('gomoku'));
-    await click(find('app-market-more'));
-    await click(find('app-market-delete'));
-    assert.equal(find('app-market-detail-page'), null);
-    assert.ok(find('app-market-tabs'));
-    assert.equal(card('gomoku'), null);
-    assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.uninstall')?.params, {
-      app_id: 'gomoku', remove_files: true,
-    });
+    await menuClick('app-market-delete');
     assert.equal(
       actionNotice().textContent,
-      i18next.t('appMarket.uninstallCleanupWarning', { directory }),
+      i18next.t('appMarket.cleanupKeptInUse', { directory }),
     );
-    assert.equal(actionNotice().dataset.variant, 'warning');
+    assert.equal(actionNotice().dataset.variant, 'error');
   } finally {
     await ctx.close();
   }
@@ -689,6 +830,7 @@ test('app market page places refresh in the header and search next to the tabs',
   const root = createRoot(document.getElementById('root'));
   try {
     await act(async () => root.render(React.createElement(AppMarketPage)));
+    await openMyApps();
     const title = find('app-market-page-title');
     assert.ok(title, 'page title is rendered');
     assert.equal(title.textContent, i18next.t('appMarket.title'));
@@ -716,6 +858,7 @@ test('opening app details hides page chrome and keeps run and more actions', asy
   const root = createRoot(document.getElementById('root'));
   try {
     await act(async () => root.render(React.createElement(AppMarketPage)));
+    await openMyApps();
     await tick();
     assert.ok(find('app-market-page-title'));
     assert.ok(find('app-market-tabs'));
@@ -751,6 +894,7 @@ test('opening the running app page hides the page title until My Apps is selecte
     await tick();
     await tick();
     assert.ok(find('app-market-page-title'));
+    await openMyApps();
     await click(card('gomoku'));
     await tick();
     assert.ok(find('app-market-browser-pane'));
@@ -903,7 +1047,9 @@ for (const action of ['stop', 'delete']) {
       const requests = ctx.calls.filter(({ method }) => ['app_market.stop', 'app_market.delete'].includes(method));
       assert.deepEqual(requests, [{
         method: `app_market.${action}`,
-        params: action === 'stop' ? { instance_id: 'second-active' } : { app_id: 'second', remove_files: true },
+        params: action === 'stop' ? { instance_id: 'second-active' } : {
+          app_id: 'second', remove_files: true, confirm_work_dir: '/workspace/apps/second',
+        },
       }]);
       assert.equal(instances.some(item => item.instance_id === running.instance_id), true);
     } finally {
@@ -932,14 +1078,22 @@ test('application cards reuse market layout and display metadata with an accessi
   }
 });
 
-test('App Plaza appears before My Apps, which opens by default', async () => {
-  const ctx = await mount((method) => response(method));
+test('App Plaza appears before My Apps and opens by default', async () => {
+  const plazaApp = { asset_id: 'plaza-app', display_name: 'Plaza App', public_latest_version: '1.0.0', tags: [] };
+  const ctx = await mount((method) => (method === 'app_market.market_list'
+    ? { total: 1, items: [plazaApp] }
+    : response(method)), {}, { myApps: false });
   try {
     const tabs = [...document.querySelectorAll('button[data-testid^="app-market-tab-"]')]
       .map(button => [button.dataset.testid, button.textContent.trim()]);
     assert.deepEqual(tabs, [['app-market-tab-plaza', 'App Plaza'], ['app-market-tab-my-apps', 'My Apps']]);
+    assert.equal(find('app-market-tab-plaza').getAttribute('aria-selected'), 'true');
+    assert.ok(ctx.calls.some(({ method }) => method === 'app_market.market_list'));
+    await tick();
+    assert.match(find('app-market-market-card').textContent, /Plaza App/);
+    assert.equal(card('gomoku'), null);
+    await openMyApps();
     assert.ok(card('gomoku'));
-    assert.equal(ctx.calls.some(({ method }) => method === 'app_market.market_list'), false);
   } finally {
     await ctx.close();
   }
@@ -969,6 +1123,7 @@ test('My Apps shows both sources and searches both by name and description', asy
     assert.ok(card('gomoku'));
     assert.ok(card('second'));
     assert.equal(find('app-market-source-filter'), null);
+    const marketCalls = ctx.calls.filter(({ method }) => method === 'app_market.market_list').length;
     await typeSearch('five in a row');
     assert.ok(card('gomoku'));
     assert.equal(card('second'), null);
@@ -980,7 +1135,7 @@ test('My Apps shows both sources and searches both by name and description', asy
     await click(find('app-market-search-clear'));
     assert.ok(card('gomoku'));
     assert.ok(card('second'));
-    assert.equal(ctx.calls.some(({ method }) => method === 'app_market.market_list'), false,
+    assert.equal(ctx.calls.filter(({ method }) => method === 'app_market.market_list').length, marketCalls,
       'local filtering never queries the plaza');
   } finally {
     await ctx.close();
@@ -1049,7 +1204,8 @@ test('app cards open a detail page with the app directory and return to My Apps'
     assert.ok(page);
     assert.match(page.textContent, /Local/);
     assert.match(page.textContent, /C:\\workspace\\gomoku/);
-    assert.doesNotMatch(page.textContent, /App ID|Entry|artifact digest|Package digest/i);
+    assert.match(page.textContent, /App ID\s*gomoku/);
+    assert.doesNotMatch(page.textContent, /Entry|artifact digest|Package digest/i);
     assert.equal(card('gomoku'), null);
     assert.equal(find('app-market-detail-back').textContent.trim(), 'Back to My Apps');
     await click(find('app-market-detail-back'));
@@ -1532,7 +1688,7 @@ test('delete keeps app details on cancellation and returns to the list on succes
     assert.ok(find('app-market-tabs'));
     assert.equal(find('app-market-card'), null);
     assert.deepEqual(ctx.calls.find(call => call.method === 'app_market.delete')?.params, {
-      app_id: 'gomoku', remove_files: true,
+      app_id: 'gomoku', remove_files: true, confirm_work_dir: '/workspace/apps/gomoku',
     });
     const notice = actionNotice();
     assert.equal(notice.textContent, i18next.t('appMarket.deleteCleanSuccess'));
@@ -1848,6 +2004,12 @@ for (const desktop of [false, true]) {
         request: () => pending.promise,
         useSessionStore: { getState: () => store },
         useChatStore: { getState: () => ({ setInputValue: (_, value) => { draft.value = value; } }) },
+        useWorkspaceStore: { getState: () => ({
+          projects: [{ project_id: '2048' }],
+          expandedProjectIds: {},
+          toggleProjectExpanded() {},
+        }) },
+        setAppEditSessionToReveal() {},
         t: key => key,
         closeSidebarPeek: () => changes.push('closePeek'),
         handleRestoreSession: async (id, mode, session, seedUserMessage, options) => {
@@ -1858,7 +2020,7 @@ for (const desktop of [false, true]) {
         setHeartbeatPanelOpen: () => changes.push('heartbeat'),
         setToolPanelHidden: () => changes.push('toolPanel'),
         setSingleAgentPanelActiveTab: () => changes.push('appTab'),
-        setSingleAgentPanelExpanded: () => changes.push('expanded'),
+        setConversationPanelExpanded: (id, expanded) => changes.push(['expanded', id, expanded]),
       });
       const ctx = await mount(method => method === 'app_market.list' ? { apps: [{ ...app, entry_path: '/apps/game/index.html' }] } : response(method, [running]), { onEdit: handler });
       try {
@@ -1870,6 +2032,8 @@ for (const desktop of [false, true]) {
         assert.deepEqual(restored, canceled ? [] : [session]);
         assert.equal(draft.value, 'existing editor draft');
         assert.equal(changes.length > 0, !canceled);
+        if (!canceled) assert.ok(changes.some((change) =>
+          Array.isArray(change) && change[0] === 'expanded' && change[1] === session.session_id && change[2] === true));
       } finally { await ctx.close(); delete window.jiuwenDesktop; }
     });
   }
@@ -1905,14 +2069,16 @@ for (const desktop of [false, true]) {
       };
       try {
         await render();
-        assert.match(find('app-market-editor-actions').textContent, /CPU 12.0% · RAM 34.0%/);
-        assert.match(find('app-market-resources').textContent, /This computer \(total\)/);
+        // The editor header is a crowded chat header, so it must not mount the
+        // server resource monitor that the market page uses.
+        assert.equal(find('app-market-resources'), null);
+        assert.match(find('app-market-editor-actions').textContent, /Open app preview/);
         await click(find('app-market-editor-open-preview'));
         assert.deepEqual(previews[0], { appId: app.app_id, name: app.name, instanceId: running.instance_id });
         await act(async () => root.unmount());
         await render();
-        assert.match(find('app-market-editor-actions').textContent, /CPU 12.0% · RAM 34.0%/);
-        assert.match(find('app-market-resources').textContent, /This computer \(total\)/);
+        assert.equal(find('app-market-resources'), null);
+        assert.match(find('app-market-editor-actions').textContent, /Open app preview/);
         await click(find('app-market-editor-open-preview'));
         assert.equal(previews.length, 2);
         assert.equal(starts, stopped ? 1 : 0);
@@ -1990,7 +2156,7 @@ function firstEditHarness(request, language = 'en') {
       useChatStore.getState().ensureRuntime(id);
     },
     setHeartbeatPanelOpen: () => {}, setToolPanelHidden: () => {},
-    setSingleAgentPanelActiveTab: () => {}, setSingleAgentPanelExpanded: () => {},
+    setSingleAgentPanelActiveTab: () => {}, setConversationPanelExpanded: () => {},
   });
   return { handler, restores, requests, reveals, workspace, modeChanges, projectLoads };
 }
@@ -2096,7 +2262,7 @@ test('a failed coalesced edit releases its request so retry can succeed', async 
 });
 
 
-test('Web market shows machine totals and running cards show only app memory', async () => {
+test('Web market shows machine totals and running cards show source plus app memory', async () => {
   delete window.jiuwenDesktop;
   const ctx = await mount(method => method === 'app_market.resources' ? {
     apps: [{ appId: app.app_id, cpuPercent: 2.5, memoryBytes: 10485760 }],
@@ -2104,8 +2270,8 @@ test('Web market shows machine totals and running cards show only app memory', a
   } : response(method, [running]));
   try {
     assert.match(find('app-market-resources').textContent, /This computer \(total\) CPU 65.0% \u00b7 RAM 70.0%/);
-    const tags = card('gomoku').querySelectorAll('[data-testid="entity-header-tag"]');
-    assert.deepEqual([...tags].map(tag => tag.textContent), ['v1.2.3', 'RAM 10 MiB']);
+    assert.deepEqual(cardTagTexts('gomoku'), ['v1.2.3', 'Local', 'RAM 10 MiB']);
+    assert.equal(card('gomoku').querySelector('[data-testid="app-market-card-source"]').textContent, 'Local');
     await menuClick('app-market-open');
     const metrics = document.querySelectorAll('[data-testid="app-market-resources"]');
     assert.equal(metrics.length, 1);
@@ -2126,12 +2292,60 @@ test('desktop cards show service memory before a renderer exists and totals stay
   } : response(method, [running]));
   try {
     assert.match(find('app-market-resources').textContent, /This computer \(total\) CPU 40.0% \u00b7 RAM 50.0%/);
-    const tags = card('gomoku').querySelectorAll('[data-testid="entity-header-tag"]');
-    assert.deepEqual([...tags].map(tag => tag.textContent), ['v1.2.3', 'RAM 24 MiB']);
+    assert.deepEqual(cardTagTexts('gomoku'), ['v1.2.3', 'Local', 'RAM 24 MiB']);
     assert.equal(find('app-market-resources-note'), null);
     assert.equal(reads, 1);
     assert.equal(ctx.calls.filter(call => call.method === 'app_market.resources').length, 1);
   } finally { await ctx.close(); delete window.jiuwenDesktop; }
+});
+
+test('cards tag the app source so Hub and local apps are distinguishable', async () => {
+  const hubApp = {
+    ...app, app_id: 'hub-app', name: 'Hub App', source: 'hub', hub_asset_id: 'asset-1',
+    entry_path: '/workspace/apps/hub-app/index.html',
+  };
+  const localApp = {
+    ...app, app_id: 'local-app', name: 'Local App', source: 'local',
+    entry_path: '/workspace/apps/local-app/index.html',
+  };
+  const ctx = await mount(method => {
+    if (method === 'app_market.list') return { apps: [hubApp, localApp] };
+    if (method === 'app_market.ai_roles') return { session_groups: [] };
+    return { instances: [] };
+  });
+  const detailRows = () => [...document.querySelectorAll('.app-market-detail__row')]
+    .map(row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]);
+  try {
+    const hubTag = card('hub-app').querySelector('[data-testid="app-market-card-source"]');
+    const localTag = card('local-app').querySelector('[data-testid="app-market-card-source"]');
+    assert.equal(hubTag.textContent, 'Hub');
+    assert.equal(hubTag.getAttribute('data-variant'), 'source-hub');
+    assert.equal(hubTag.getAttribute('data-tooltip'), i18next.t('appMarket.sourceHubHint'));
+    assert.equal(localTag.textContent, 'Local');
+    assert.equal(localTag.getAttribute('data-variant'), 'source-local');
+    assert.equal(localTag.getAttribute('data-tooltip'), i18next.t('appMarket.sourceLocalHint'));
+    // The tag trails the version so the card reads "v<version> <source>".
+    assert.deepEqual(cardTagTexts('hub-app'), ['v1.2.3', 'Hub']);
+
+    await click(card('local-app'));
+    assert.equal(find('app-market-detail-source').textContent, 'Local');
+    assert.deepEqual(detailRows(), [
+      ['Source', 'Local'],
+      ['App ID', 'local-app'],
+      ['Status', 'Not started'],
+      ['App directory', '/workspace/apps/local-app'],
+    ]);
+    await click(find('app-market-detail-back'));
+
+    await click(card('hub-app'));
+    assert.equal(find('app-market-detail-source').textContent, 'Hub');
+    assert.deepEqual(detailRows(), [
+      ['Source', 'Hub'],
+      ['App ID', 'hub-app'],
+      ['Status', 'Not started'],
+      ['App directory', '/workspace/apps/hub-app'],
+    ]);
+  } finally { await ctx.close(); }
 });
 
 test('failed resource reads display unknown rather than misleading zeros', async () => {

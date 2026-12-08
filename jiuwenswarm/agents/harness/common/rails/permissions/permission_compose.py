@@ -239,6 +239,21 @@ def _fail_closed(reason: str, enabled: bool) -> dict[str, Any]:
     }
 
 
+def compose_installed_permissions(global_permissions: dict[str, Any], *, session_id: str | None,
+                                  auto_mode: bool) -> dict[str, Any]:
+    """Compose the installed global policy with current user and session rules."""
+    from jiuwenswarm.agents.harness.common.rails.permissions.permissions_layers import (
+        permission_storage_lock, read_permission_layers_locked,
+    )
+
+    with permission_storage_lock(session_id):
+        _, user, session = read_permission_layers_locked(session_id, global_permissions=global_permissions)
+        return compose_host_effective_permissions(
+            global_permissions=global_permissions, user_permissions=user,
+            session_permissions=session, session_id=session_id, auto_mode=auto_mode,
+        )
+
+
 def compose_host_effective_permissions(
     *,
     global_permissions: dict[str, Any] | None = None,

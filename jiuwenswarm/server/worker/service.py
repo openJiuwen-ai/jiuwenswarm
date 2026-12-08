@@ -19,6 +19,7 @@ from jiuwenswarm.server.ipc.protocol import IpcError, KIND_HELLO, KIND_SHUTDOWN_
 from jiuwenswarm.server.ipc.server import IpcServer
 from jiuwenswarm.server.ipc.session import IpcSessionSource
 from jiuwenswarm.server.ipc.stream import IpcConnection
+from jiuwenswarm.server.ipc.flow_control import FLOW_CAPABILITY
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
 from jiuwenswarm.server.worker.diagnostics import (
     LoopBeat,
@@ -41,29 +42,76 @@ class WorkerForceExit(RuntimeError):
     """Dispatch ignored cancellation, so Runtime shutdown must not run."""
 
 
+def _trace_enabled(trace_state: dict[str, Any] | None) -> bool:
+    settings = (trace_state or {}).get("settings")
+    return bool(settings is not None and getattr(settings, "enabled", False))
+
+
+def _trace_recorder(trace_state: dict[str, Any] | None) -> Any:
+    """Return the recorder without importing lifecycle while disabled."""
+    if not _trace_enabled(trace_state):
+        return None
+    try:
+        from jiuwenswarm.runtime_trace.lifecycle import current_recorder
+
+        return current_recorder()
+    except Exception:  # noqa: BLE001 - tracing must not affect worker flow
+        return None
+
+
+def _trace_lifecycle(trace_state: dict[str, Any] | None) -> Any:
+    if not _trace_enabled(trace_state):
+        return None
+    try:
+        from jiuwenswarm.runtime_trace import lifecycle
+
+        return lifecycle
+    except Exception:  # noqa: BLE001
+        logger.warning("[Worker] runtime trace lifecycle unavailable", exc_info=True)
+        return None
+
+
 async def serve_worker(socket_path: str, *, host: str, port: int,
                        code_identity_value: str | None = None,
-                       session_source: IpcSessionSource | None = None) -> None:
+                       session_source: IpcSessionSource | None = None,
+                       trace_state: dict[str, Any] | None = None) -> None:
+    from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
+
+    install_stdio_ownership_tracking()
     holder = ConnHolder()
     bridge = WorkerGatewayBridge(holder)
     beat = LoopBeat()
     dispatcher = WorkerDispatcher(bridge, beat=beat)
     signals = RuntimeSignalSink(holder, on_ready=dispatcher.mark_ready)
-    server = session_source if session_source is not None else IpcServer(socket_path)
+    server = session_source
+    resident_server = None
+    if server is None:
+        resident_server = IpcServer(socket_path)
+        server = resident_server
     await server.start()
     beat.enable_tracking()
     signals.ipc_ready()
     logger.info("[Worker] ipc ready: %s", socket_path if session_source is None else "front_loopback")
+    if trace_state is not None:
+        clock = trace_state.get("clock")
+        if clock is not None:
+            clock.mark("ipc_listening")
     loaded: dict[str, Any] = {"runtime": None}
     runtime_task: asyncio.Task | None = None
     beat_task = asyncio.create_task(_beat_loop(beat), name="worker-loop-beat")
     instance = bridge.events.instance
+    if trace_state is not None:
+        trace_state["instance"] = instance
+    recorder = _trace_recorder(trace_state)
+    if recorder is not None:
+        recorder.set_worker_instance(instance)
     conn: IpcConnection | None = None
     shutdown_conn: IpcConnection | None = None
     # WorkerForceExit means the process must die hard (main logs + os._exit).
     # Capture it so finally does not run graceful `_close_worker` and replace it
     # with CancelledError from ipc server teardown.
     fatal: WorkerForceExit | None = None
+    cancelled = False
     try:
         # This is the identity of this process's loaded code, not the source
         # currently on disk at the next Front reconnect. A new Front must
@@ -76,18 +124,31 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
         while True:
             conn = await server.accept()
             _install_heartbeat_fast_path(conn, beat)
-            generation = holder.open_session(
-                conn, generation=session_source.generation if session_source is not None else None,
+            generation = holder.begin_session(
+                generation=session_source.generation if session_source is not None else None,
             )
+            if trace_state is not None:
+                trace_state["generation"] = generation
+            recorder = _trace_recorder(trace_state)
+            if recorder is not None:
+                recorder.set_worker_generation(generation)
             try:
-                await _send_hello(
+                hello = await _send_hello(
                     conn,
                     runtime_loaded=loaded["runtime"] is not None,
                     generation=generation,
                     instance=instance,
                     code_identity_value=worker_code_identity,
                 )
-            except (OSError, RuntimeError) as exc:
+                from jiuwenswarm.server.ipc.startup import await_startup_acceptance
+
+                await await_startup_acceptance(conn, hello)
+                if os.name == "nt" and resident_server is not None:
+                    resident_server.confirm_connection()
+                holder.activate_session(conn, generation)
+            except (OSError, RuntimeError, asyncio.IncompleteReadError) as exc:
+                if os.name == "nt" and resident_server is not None:
+                    resident_server.confirm_connection()
                 from jiuwenswarm.server.worker.diagnostics import write_worker_failure
 
                 write_worker_failure(exc, stage="HELLO")
@@ -100,7 +161,7 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if runtime_task is None:
                 with beat.activity({"operation": "runtime_load"}):
                     runtime_task = asyncio.create_task(
-                        _load_runtime(host, port, signals, dispatcher, loaded),
+                        _load_runtime(host, port, signals, dispatcher, loaded, trace_state),
                         name="runtime-load",
                     )
             if holder.last_readiness is not None:
@@ -127,14 +188,31 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if session_source is not None and not session_source.reconnectable:
                 break
     except asyncio.CancelledError:
+        cancelled = True
         logger.info("[Worker] stop requested")
     finally:
+        # The business shutdown budget starts here; tracing shares it and is
+        # capped at the short drain limit.
+        shutdown_started = time.monotonic()
+        business_deadline = shutdown_started + 20.0
         beat_task.cancel()
         await asyncio.gather(beat_task, return_exceptions=True)
+        lifecycle = _trace_lifecycle(trace_state)
+        if lifecycle is not None:
+            # A startup root still open means startup never completed; close it
+            # before opening the shutdown root (the two never overlap).
+            lifecycle.close_open_startup_root()
+            lifecycle.start_shutdown_root()
         try:
             try:
                 if fatal is None:
-                    await _close_worker(dispatcher, runtime_task, loaded, server)
+                    await _close_worker(
+                        dispatcher,
+                        runtime_task,
+                        loaded,
+                        server,
+                        trace_state=trace_state,
+                    )
             except Exception as exc:
                 if shutdown_conn is not None:
                     try:
@@ -153,6 +231,25 @@ async def serve_worker(socket_path: str, *, host: str, port: int,
             if conn is not None:
                 await conn.close()
             await server.close()
+            if lifecycle is not None:
+                if fatal is not None:
+                    outcome, reason = "cancelled", "dispatch_stuck"
+                elif cancelled:
+                    outcome, reason = "cancelled", "cancel_requested"
+                else:
+                    outcome, reason = "success", None
+                # Blocking teardown: an await here can be cancelled before the
+                # writer drains, losing the shutdown root on Ctrl+C. The call
+                # itself is bounded by the shared shutdown deadline.
+                lifecycle.shutdown_runtime_trace(
+                    deadline_mono=(
+                        time.monotonic() + 0.5
+                        if fatal is not None
+                        else business_deadline
+                    ),
+                    outcome=outcome,
+                    reason_code=reason,
+                )
     if fatal is not None:
         raise fatal
 
@@ -249,6 +346,7 @@ async def _close_worker(
     loaded: dict[str, Any],
     server: Any,
     *,
+    trace_state: dict[str, Any] | None = None,
     dispatch_timeout: float = _DISPATCH_SHUTDOWN_TIMEOUT,
     load_timeout: float | None = None,
     runtime_timeout: float = _RUNTIME_SHUTDOWN_TIMEOUT,
@@ -265,22 +363,82 @@ async def _close_worker(
     def remaining(stage_limit: float) -> float:
         return max(0.001, min(stage_limit, deadline - time.monotonic()))
 
-    if not await dispatcher.drain(timeout=remaining(dispatch_timeout)):
+    recorder = _trace_recorder(trace_state)
+    dispatch_handle = (
+        recorder.start(
+            "shutdown.step.dispatch_drain",
+            parent=recorder.shutdown_handle,
+            level="normal",
+        )
+        if recorder is not None
+        else None
+    )
+    drained = await dispatcher.drain(timeout=remaining(dispatch_timeout))
+    if recorder is not None:
+        recorder.end(
+            dispatch_handle,
+            "success" if drained else "error",
+            attributes=None
+            if drained
+            else {"runtime.reason_code": "dispatch_stuck"},
+        )
+    if not drained:
         logger.error(
             "[Worker] dispatch still running after shutdown timeout; skipping runtime shutdown"
         )
+        _reap_owned_subprocesses()
         raise WorkerForceExit("dispatch still running")
+    # Dispatch has finished. Stop only subprocesses this Worker registered
+    # (stdio MCP, mailbox and CLI logins) so their wait() calls can return.
+    # Do this on the event-loop thread: a saturated default executor must not
+    # postpone shutdown. Application-market and sandbox processes keep their
+    # own stop paths.
+    _reap_owned_subprocesses()
     # An interrupted cold import can need more than the old per-stage cap.
     # Let it finish within the same total deadline before closing its Runtime.
     load_limit = total_timeout if load_timeout is None else load_timeout
+    runtime_handle = (
+        recorder.start(
+            "shutdown.step.runtime",
+            parent=recorder.shutdown_handle,
+            level="normal",
+        )
+        if recorder is not None
+        else None
+    )
     runtime = await _runtime_for_shutdown(runtime_task, loaded, timeout=remaining(load_limit))
-    if runtime is not None:
-        await _shutdown_runtime(runtime, timeout=remaining(runtime_timeout))
+    runtime_ok = True
+    try:
+        if runtime is not None:
+            await _shutdown_runtime(runtime, timeout=remaining(runtime_timeout))
+    except WorkerForceExit:
+        runtime_ok = False
+        raise
+    finally:
+        if recorder is not None:
+            recorder.end(
+                runtime_handle,
+                "success" if runtime_ok else "error",
+                attributes=None
+                if runtime_ok
+                else {"runtime.reason_code": "shutdown_timeout"},
+            )
     # Python 3.12+ Server.wait_closed waits for accepted transports too.
     # Keep the session open for shutdown.done, then fully close in serve_worker.
+    ipc_handle = (
+        recorder.start(
+            "shutdown.step.ipc",
+            parent=recorder.shutdown_handle,
+            level="normal",
+        )
+        if recorder is not None
+        else None
+    )
     close = getattr(server, "stop_accepting", None) or getattr(server, "close", None)
     if callable(close):
         await close()
+    if recorder is not None:
+        recorder.end(ipc_handle, "success")
 
 
 async def _shutdown_runtime(runtime: Any, *, timeout: float) -> None:
@@ -303,6 +461,12 @@ async def _shutdown_runtime(runtime: Any, *, timeout: float) -> None:
         raise WorkerForceExit("runtime shutdown failed; persistence or resource cleanup incomplete") from None
 
 
+def _reap_owned_subprocesses() -> None:
+    from jiuwenswarm.common.owned_subprocess import stop_owned_subprocesses
+
+    stop_owned_subprocesses()
+
+
 async def _invoke_shutdown(runtime: Any) -> None:
     shutdown = getattr(runtime, "shutdown", None)
     if callable(shutdown):
@@ -319,6 +483,7 @@ async def _load_runtime(
     signals: RuntimeSignalSink,
     dispatcher: WorkerDispatcher,
     loaded: dict[str, Any],
+    trace_state: dict[str, Any] | None = None,
 ) -> Any:
     from jiuwenswarm.server.worker.lifecycle import WorkerRuntime, start_worker_runtime
 
@@ -335,11 +500,30 @@ async def _load_runtime(
             port,
             signals,
             on_constructed=constructed,
+            trace_state=trace_state,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("[Worker] runtime load failed: %s", exc)
         signals.failed(str(exc))
         await dispatcher.mark_failed(str(exc))
+        if _trace_enabled(trace_state):
+            try:
+                from jiuwenswarm.runtime_trace.lifecycle import (
+                    attach_runtime_trace_on_failure,
+                )
+
+                await asyncio.to_thread(
+                    attach_runtime_trace_on_failure,
+                    settings=(trace_state or {}).get("settings"),
+                    clock=(trace_state or {}).get("clock"),
+                    worker_instance=(trace_state or {}).get("instance"),
+                    generation=(trace_state or {}).get("generation"),
+                    reason_code="runtime_load_failed",
+                )
+            except Exception:  # noqa: BLE001 - trace must not mask load failure
+                logger.warning(
+                    "[Worker] runtime trace failure attach skipped", exc_info=True
+                )
         raise
     loaded["runtime"] = runtime
     return runtime
@@ -352,7 +536,7 @@ async def _send_hello(
     generation: int,
     instance: str,
     code_identity_value: str | None = None,
-) -> None:
+) -> dict[str, Any]:
     from jiuwenswarm.server.supervisor.identity import code_identity, data_scope, deployment_scope
     from jiuwenswarm.common.process_identity import process_identity_fields
     import psutil
@@ -363,8 +547,7 @@ async def _send_hello(
         logger.exception("[Worker] HELLO pid=%s process identity failed: %s", os.getpid(), exc)
         raise RuntimeError(f"Worker HELLO pid={os.getpid()} process identity failed: {exc}") from exc
     identity = code_identity_value if code_identity_value is not None else await asyncio.to_thread(code_identity)
-    await conn.send(
-        {
+    hello = {
             "kind": KIND_HELLO,
             "protocol": PROTOCOL_VERSION,
             "pid": os.getpid(),
@@ -376,19 +559,35 @@ async def _send_hello(
             "deployment_scope": deployment_scope(),
             "shutdown_ack": True,
             "heartbeat_probe": True,
+            "ipc_flow_control": FLOW_CAPABILITY,
             **process_fields,
             "code_identity": identity,
         }
-    )
+    await conn.send(hello)
+    return hello
 
 
 async def _read_session(conn: IpcConnection, dispatcher: WorkerDispatcher) -> bool:
-    arm_stall_dump()
-    try:
+    async def receive() -> bool:
         while True:
             message = await conn.recv()
             arm_stall_dump()
             if not await dispatcher.handle(message, conn):
                 return False
+
+    replies = dispatcher.completion_replies(conn)
+    receiver = asyncio.create_task(receive(), name="runtime-ipc-dispatch")
+    clean_shutdown = False
+    arm_stall_dump()
+    try:
+        done, _ = await asyncio.wait({receiver, replies.failure}, return_when=asyncio.FIRST_COMPLETED)
+        if receiver in done:
+            result = receiver.result()
+            clean_shutdown = result is False
+            return result
+        raise replies.failure.result()
     finally:
+        receiver.cancel()
+        await asyncio.gather(receiver, return_exceptions=True)
+        await dispatcher.retire_completion_replies(replies.generation, flush=clean_shutdown)
         cancel_stall_dump()

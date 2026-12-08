@@ -242,7 +242,7 @@ def test_child_perf_lines_are_appended_only_when_enabled(tmp_path):
         if line and not line.startswith("#")
     ]
     assert len(body) == 1
-    _start, elapsed, sandbox_id, step = body[0].split("\t")
+    _start, elapsed, _abs_ms, sandbox_id, step = body[0].split("\t")
     assert elapsed == "12.500"
     assert sandbox_id == "sb"
     assert step == "daemon.load"

@@ -78,9 +78,14 @@ export async function openPane(app: OfficeApp, { documentId: id, displayName, ho
       documentId: id, displayName: await displayName(), host, implemented: runtime.tools,
     }),
     createSession: async () => sessions.create(await sessions.defaultModel()),
+    model: (): string | undefined => controller.state().model,
   });
   const controller = new TaskPaneController(
     { attachment, sessions, documentId: id, connection: gateway, contract: app.contract, snapshots });
+  window.addEventListener('pagehide', () => {
+    controller.leave();
+    gateway.disconnect();
+  }, { once: true });
   mountPane(document.getElementById('app')!, controller, documentCopy[app.surface],
     { cards, waiting, selection });
   let prompt = controller.state().conversation.prompt;

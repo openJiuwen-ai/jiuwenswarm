@@ -8,7 +8,7 @@ import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from string import punctuation
@@ -28,7 +28,7 @@ from websockets.legacy.client import connect as connect_ws
 
 from jiuwenswarm.channels.web.enterprise_catalog import Catalog, User
 
-_CLUSTER_COOKIE = "jiuwenclaw_id"
+_CLUSTER_COOKIE = "cluster_id"
 _CONTEXT = "/api/v1/user-console"
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _HOP_HEADERS = {
@@ -49,32 +49,49 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        # Lightweight single-host deployments point USER_BACKEND_DB_TYPE=sqlite at
+        # the manager's SQLite file (USER_BACKEND_SQLITE_PATH). The shared
+        # user_access_* views are provisioned by the deployment against that
+        # file; no dedicated reader account exists, so the credential checks
+        # below do not apply to this branch.
+        if (os.environ.get("USER_BACKEND_DB_TYPE") or "").strip().lower() == "sqlite":
+            sqlite_path = os.environ["USER_BACKEND_SQLITE_PATH"].strip()
+            if not sqlite_path:
+                raise ValueError("USER_BACKEND_SQLITE_PATH is required for sqlite")
+            return cls(
+                URL.create("sqlite+aiosqlite", database=sqlite_path),
+                None,
+                os.environ["USER_BACKEND_IDENTITY_URL"].rstrip("/"),
+                os.getenv("USER_BACKEND_MANAGER_URL", "").rstrip("/"),
+                os.getenv("USER_BACKEND_DEFAULT_GATEWAY_HTTP", ""),
+                os.getenv("USER_BACKEND_DEFAULT_GATEWAY_WS", ""),
+            )
         driver = {
             "postgresql": "postgresql+asyncpg", "mysql": "mysql+aiomysql",
             "mariadb": "mysql+aiomysql",
-        }[os.environ["USER_BACKEND_DB_TYPE"]]
-        user = os.environ["USER_BACKEND_DB_USER"]
-        password = os.environ["USER_BACKEND_DB_PASSWORD"]
+        }[os.environ["WEB_SERVER_DB_TYPE"]]
+        user = os.environ["WEB_SERVER_DB_USER"]
+        password = os.environ["WEB_SERVER_DB_PASSWORD"]
         if user.lower() in {"root", "postgres"} or not user.strip() or not password:
             raise ValueError("A dedicated user-plane database account is required")
-        schema = os.getenv("USER_BACKEND_PG_SCHEMA") or None
+        schema = os.getenv("WEB_SERVER_PG_SCHEMA") or None
         return cls(
             URL.create(
                 driver, username=user, password=password,
-                host=os.environ["USER_BACKEND_DB_HOST"],
-                port=int(os.environ["USER_BACKEND_DB_PORT"]),
-                database=os.environ["USER_BACKEND_DB_NAME"],
+                host=os.environ["WEB_SERVER_DB_HOST"],
+                port=int(os.environ["WEB_SERVER_DB_PORT"]),
+                database=os.environ["WEB_SERVER_DB_NAME"],
             ),
             schema if driver == "postgresql+asyncpg" else None,
-            os.environ["USER_BACKEND_IDENTITY_URL"].rstrip("/"),
-            os.getenv("USER_BACKEND_MANAGER_URL", "").rstrip("/"),
-            os.getenv("USER_BACKEND_DEFAULT_GATEWAY_HTTP", ""),
-            os.getenv("USER_BACKEND_DEFAULT_GATEWAY_WS", ""),
+            os.environ["WEB_SERVER_IDENTITY_URL"].rstrip("/"),
+            os.getenv("WEB_SERVER_MANAGER_URL", "").rstrip("/"),
+            os.getenv("WEB_SERVER_DEFAULT_GATEWAY_HTTP", ""),
+            os.getenv("WEB_SERVER_DEFAULT_GATEWAY_WS", ""),
         )
 
 
 class ActiveCluster(BaseModel):
-    jiuwenclaw_id: str = Field(min_length=1, max_length=64)
+    cluster_id: str = Field(min_length=1, max_length=64)
 
 
 class _ProxyCookiePolicy(DefaultCookiePolicy):
@@ -151,6 +168,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg.database, pool_size=5, max_overflow=5, pool_timeout=5, pool_pre_ping=True,
     )
     ordinary = httpx.Timeout(15, connect=5)
+    gateway_timeout = httpx.Timeout(3600, connect=5, pool=5)
+    gateway_link = None
+    if (
+        os.getenv("JIUWENSWARM_EDITION", "").strip().lower() == "enterprise"
+        and os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() == "enforce"
+    ):
+        from openjiuwen_runtime.foundation.security.link_profile import load_service_identity
+
+        gateway_link = load_service_identity("web-server")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -159,13 +185,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with (
             httpx.AsyncClient(timeout=ordinary, trust_env=False) as identity,
             httpx.AsyncClient(
-                timeout=httpx.Timeout(3600, connect=5, pool=5),
+                timeout=gateway_timeout,
                 trust_env=False,
                 cookies=CookieJar(policy=_ProxyCookiePolicy()),
             ) as upstream,
+            AsyncExitStack() as stack,
         ):
             app.state.identity = identity
             app.state.upstream = upstream
+            if gateway_link is not None:
+                app.state.gateway = await stack.enter_async_context(httpx.AsyncClient(
+                    timeout=gateway_timeout, trust_env=False,
+                    cookies=CookieJar(policy=_ProxyCookiePolicy()),
+                    **gateway_link.client_kwargs(role="gateway"),
+                ))
             try:
                 yield
             finally:
@@ -251,13 +284,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @console.post("/active-cluster")
     async def active_cluster(body: ActiveCluster, request: Request, response: Response):
         user = await current_user(request)
-        jid = body.jiuwenclaw_id.strip()
+        jid = body.cluster_id.strip()
         if not jid:
             raise HTTPException(422, "instance required")
         await resolve(request, user, jid=jid)
-        response.set_cookie(_CLUSTER_COOKIE, jid, httponly=True, samesite="lax",
-                            max_age=30 * 24 * 60 * 60)
-        return {"code": 200, "message": "success", "data": {"jiuwenclaw_id": jid}}
+        cookie_kwargs = dict(
+            httponly=True, samesite="lax", max_age=30 * 24 * 60 * 60
+        )
+        response.set_cookie(_CLUSTER_COOKIE, jid, **cookie_kwargs)
+        return {"code": 200, "message": "success", "data": {"cluster_id": jid}}
 
     @console.delete("/active-cluster")
     async def clear_cluster(response: Response):
@@ -277,15 +312,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.headers.get("content-length") or request.headers.get("transfer-encoding")
         ):
             content = request.stream()
-        message = app.state.upstream.build_request(
+        client = app.state.upstream
+        if user is not None and gateway_link is not None:
+            from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
+
+            try:
+                origin = gateway_link.endpoint(origin, role="gateway")
+                binding = {name.lower(): value for name, value in gateway_link.headers().items()}
+            except LinkProfileError:
+                raise HTTPException(502, "gateway link binding unavailable") from None
+            headers = [(name, value) for name, value in headers if name.lower() not in binding]
+            headers.extend(binding.items())
+            client = app.state.gateway
+        message = client.build_request(
             request.method, _target(origin, path, request.scope.get("query_string", b"")),
             headers=headers, content=content,
         )
         try:
-            response = await app.state.upstream.send(message, stream=True)
+            response = await client.send(message, stream=True)
         except httpx.TimeoutException:
             raise HTTPException(504, "upstream timed out") from None
-        except httpx.RequestError:
+        except (httpx.RequestError, ValueError, OSError):
             raise HTTPException(502, "upstream unavailable") from None
 
         async def stream() -> AsyncIterator[bytes]:
@@ -357,6 +404,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.websocket("/ws")
     @app.websocket("/ws/{path:path}")
     async def websocket_proxy(websocket: WebSocket, path: str = ""):
+        if gateway_link is not None:
+            await websocket.close(code=1008, reason="Enterprise mTLS requires HTTP/SSE")
+            return
         try:
             user = await current_user(websocket)
             if _scope(websocket, "user_id") not in {"", user.user_id}:
