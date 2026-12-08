@@ -648,15 +648,12 @@ def _parse_stream_chunk(
                 return build_chat_error_event(payload, error_msg)
 
             if chunk_type == "retry_notification":
-                if isinstance(payload, dict):
-                    output = payload.get("output", {})
-                    content = output.get("output", "") if isinstance(output, dict) else str(output)
-                else:
-                    content = str(payload)
+                # 重试通知不能变成正文 delta——delta 会累积进 durable final
+                # 与 history。此处与 utils 入口保持一致。
                 return {
-                    "event_type": "chat.delta",
-                    "content": content,
-                    "source_chunk_type": chunk_type,
+                    "event_type": "chat.processing_status",
+                    "is_processing": True,
+                    "current_task": "llm_retry",
                 }
 
             if chunk_type == "security.alert":

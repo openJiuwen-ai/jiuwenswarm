@@ -836,15 +836,13 @@ def _parse_typed_chunk(
         return build_chat_error_event(payload, error_msg)
 
     if chunk_type == "retry_notification":
-        if isinstance(payload, dict):
-            output = payload.get("output", {})
-            content = output.get("output", "") if isinstance(output, dict) else str(output)
-        else:
-            content = str(payload)
+        # 重试通知不能变成正文 delta——delta 会累积进 durable final、
+        # history 和合并后的 chat.final。改走业务帧：relay 看门狗计为活动，
+        # 前端显示 streaming。不设 is_complete，避免触发关流启发式。
         return {
-            "event_type": "chat.delta",
-            "content": content,
-            "source_chunk_type": chunk_type,
+            "event_type": "chat.processing_status",
+            "is_processing": True,
+            "current_task": "llm_retry",
         }
 
     if chunk_type in ("thinking", "llm_toolcall_progress"):

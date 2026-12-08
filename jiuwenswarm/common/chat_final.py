@@ -9,11 +9,55 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, MutableMapping
 
 FINAL_MODE_PATCH_SEGMENT = "patch_segment"
 FINAL_MODE_REPLACE_TURN = "replace_turn"
 FINAL_MODE_APPEND = "append"
+
+# agent-core 在模型流失败 / 取消时会把占位符作为 assistant 消息写入上下文，
+# 模型可能把它复述进后续回答。所有最终输出 / 落库边界都整行剥离；
+# 仅引用或嵌入 marker 的正常内容不剥离。
+SYNTHETIC_ABORT_MARKERS: tuple[str, ...] = (
+    "[Request failed with unexpected error]",
+    "[Request cancelled by user]",
+    "[Request interrupted by an unexpected error]",
+)
+
+_SYNTHETIC_MARKER_LINE_RE = re.compile(
+    r"^\s*(?:" + "|".join(re.escape(marker) for marker in SYNTHETIC_ABORT_MARKERS) + r")\s*$"
+)
+
+
+def strip_synthetic_markers(text: Any) -> str:
+    """Remove whole-line synthetic abort markers from answer text.
+
+    Stripping is line-exact: a line qualifies only when it equals (ignoring
+    surrounding whitespace) one of :data:`SYNTHETIC_ABORT_MARKERS`. Genuine
+    content that merely mentions a marker stays untouched. Returns the input
+    unchanged (same object semantics: a plain str) when nothing matches.
+    """
+    raw = "" if text is None else str(text)
+    if not raw:
+        return raw
+    lines = raw.split("\n")
+    kept = [line for line in lines if not _SYNTHETIC_MARKER_LINE_RE.match(line)]
+    if len(kept) == len(lines):
+        return raw
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return cleaned
+
+
+def marker_only_final_error_text(lang: str = "zh") -> str:
+    """User-visible message for a final that carried only synthetic markers."""
+    normalized = str(lang or "").strip().lower()
+    if normalized.startswith("en"):
+        return (
+            "The previous turn failed at the model gateway; no valid reply was "
+            "generated for this round. Please try again."
+        )
+    return "上一轮模型调用异常，本轮没有生成有效回复，请重试。"
 
 
 def annotate_chat_final(

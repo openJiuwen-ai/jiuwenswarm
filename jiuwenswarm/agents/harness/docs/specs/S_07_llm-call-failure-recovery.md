@@ -8,7 +8,7 @@
 | 编号 / slug | S_07 / llm-call-failure-recovery |
 | 关联模块（jiuwenswarm 仓） | `jiuwenswarm/agents/harness/common/rails/llm_retry_notify_rail.py`、`context_overflow_recovery_rail.py`；装配点 `jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`（`_build_llm_retry_rail` / `_build_context_overflow_recovery_rail`）、`interface_code.py`（`_FIXED_RAIL_NAMES`）、`jiuwenswarm/server/runtime/skill_turbo/executor.py`（`_build_llm_retry_rail`）、`jiuwenswarm/agents/swarm/config_specs.py` + `providers/builtin_rails.py`（成员 rail 投影） |
 | 关联模块（agent-core 仓，跨仓契约） | `openjiuwen/harness/rails/llm_retry_rail.py`（`LLMRetryRail` 父类：repeat 检测参数、`backoff_delay`、`_is_repeat_exception` / `_is_stream_timeout_exception` / `_is_transient_invoke_exception`）、`openjiuwen.harness.rails.base.DeepAgentRail`、`openjiuwen/core/session/stream.OutputSchema` |
-| 最近一次修订日期 | 2026-11-25 |
+| 最近一次修订日期 | 2026-12-08 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -100,7 +100,7 @@
 
 ### 通知 schema（前端契约）
 
-- 重试中：`OutputSchema(type="retry_notification", index=999, payload={output: {output: 消息, result_type: "text"}, reason, attempt, max_attempts, delay_seconds})`——前端映射为 `chat.delta`
+- 重试中：`OutputSchema(type="retry_notification", index=999, payload={output: {output: 消息, result_type: "text"}, reason, attempt, max_attempts, delay_seconds})`——server 流转换层映射为 `chat.processing_status`（非正文帧；曾映射 `chat.delta` 导致「⚠️ 模型调用异常…」永久污染累计正文 / durable final / history，B_14 后两个入口 `stream_utils.parse_stream_chunk` 与 `deep/stream_parse._parse_stream_chunk` 均不再产生该映射）
 - 耗尽：`type="error"` + `payload.error_type="llm_retry_exhausted"` + `reason`；**`auth_transient` 不发这一条**（N14，终态文案归 relay-claw OA.05002008）
 - 溢出熔断：`OutputSchema(type="error", index=999)` + `payload.error_type="context_overflow_circuit_break"` + `message`（建议文案）+ `consecutive_errors`
 
@@ -187,7 +187,7 @@
 
 - 改退避常量（5.0 / 60.0 / 2.0 / jitter 范围）→ `test_llm_retry_notify_rail_ctx.py` 生成序列 / 封顶 / jitter 三组用例同步
 - 改 `_RETRY_COUNTS_KEY` 或计数结构 → 并发预算两用例同步；grep 全仓无其它消费者方可改
-- 改通知 payload / type / index → 前端 `retry_notification` → `chat.delta` 映射方同步（server / 前端两侧）
+- 改通知 payload / type / index → server `retry_notification` → `chat.processing_status` 映射（`stream_utils.py` / `deep/stream_parse.py` 两处入口）与前端消费方同步（B_14）
 - 改 `_TRANSIENT_MESSAGE_MARKERS` / `_MEMBER_NETWORK_404_MARKERS` → 与 agent-core `OpenAIModelClient.stream` 实际异常文本核对（404 规则尤其脆弱）
 - 改 `RECOVERY_THRESHOLD_RATIO` → 压缩后窗口占比语义（留多少给输出）联动评估；无单测护栏，人工验证
 - 改溢出关键词 / 三家正则 → 无既有测试，必须人工过 Anthropic / 华为 / OpenAI 各至少一条真实错误样例
@@ -203,4 +203,4 @@
 - agent-core `LLMRetryRail`：父类契约（repeat 检测算法、`backoff_delay`、异常判定方法族）——agent-core 仓无 AGENTS.md 覆盖该文件，本 spec 登记其构造参数契约；跨仓改动同样受本 spec 约束
 - `jiuwenswarm/server/runtime/skill_turbo/AGENTS.md`：executor 的 retry rail 装配是 skill_turbo 降级体系的组成件，装配职责归其管辖
 - `jiuwenswarm/agents/swarm/`：成员 rail 投影（`config_specs._llm_retry_params` / `builtin_rails.py` builder）的注册机制归 swarm 装配体系
-- 前端契约：`retry_notification` → `chat.delta`、`error` → `chat.error` 的映射在 server 流转换层消费——改 payload 结构需两侧同步
+- 前端契约：`retry_notification` → `chat.processing_status`（B_14 前为 `chat.delta`）、`error` → `chat.error` 的映射在 server 流转换层消费——改 payload 结构需两侧同步

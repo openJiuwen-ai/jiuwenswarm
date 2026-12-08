@@ -65,7 +65,10 @@ from jiuwenswarm.common.schema.ask_user import normalize_ask_user_response
 from jiuwenswarm.common.chat_final import (
     ensure_final_mode_inplace,
     fill_reasoning_only_empty_final_content,
+    marker_only_final_error_text,
+    strip_synthetic_markers,
 )
+from jiuwenswarm.server.utils.stream_utils import build_chat_error_event
 from jiuwenswarm.extensions.hook_event import AgentServerHookEvents
 from jiuwenswarm.extensions.hooks_context import MemoryHookContext
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
@@ -3800,6 +3803,9 @@ class JiuWenSwarm:
         final_answer_content = ""
         final_answer_chunks: list[str] = []
         facade_emitted_terminal_chunk = False
+        # 本轮输出是否出现过 marker 复述；驱动 marker-only final →
+        # chat.error 兜底。
+        marker_echo_seen = False
         durable_pending_final_chunks: list[str] = []
         durable_pending_reasoning_chunks: list[str] = []
         durable_final_content = ""
@@ -3819,8 +3825,13 @@ class JiuWenSwarm:
             return merged
 
         def _persist_pending_final_text() -> None:
-            nonlocal durable_pending_final_chunks, durable_final_content
-            pending_text = "".join(durable_pending_final_chunks)
+            nonlocal durable_pending_final_chunks, durable_final_content, marker_echo_seen
+            # 先拼接再剥离：marker 可能被切分在多个 delta chunk 里。
+            # marker-only 段落不落库。
+            raw_pending_text = "".join(durable_pending_final_chunks)
+            pending_text = strip_synthetic_markers(raw_pending_text)
+            if pending_text != raw_pending_text:
+                marker_echo_seen = True
             durable_pending_final_chunks = []
             if not pending_text or pending_text == durable_final_content:
                 return
@@ -4144,9 +4155,23 @@ class JiuWenSwarm:
                                     # （维持 withhold 不变），但不得改写父轮被扣的终稿
                                     # 与 durable 缓冲——bookkeeping 只认主链帧。
                                     if not frame_is_foreign:
+                                        # withhold 前剥离（整帧文本已在手）。
+                                        cleaned = strip_synthetic_markers(payload_content)
+                                        if cleaned != payload_content:
+                                            data.payload["content"] = cleaned
+                                            payload_content = cleaned
+                                            marker_echo_seen = True
                                         final_answer_content = payload_content
                                         durable_pending_final_chunks = []
                                     continue
+                                # 整帧剥离：此处已完成拼接，跨 chunk 的 marker
+                                # 可安全移除。
+                                if not frame_is_foreign and isinstance(data.payload, dict) and payload_content:
+                                    cleaned = strip_synthetic_markers(payload_content)
+                                    if cleaned != payload_content:
+                                        data.payload["content"] = cleaned
+                                        payload_content = cleaned
+                                        marker_echo_seen = True
                                 # Facade-level rescue: reasoning-only models may emit an
                                 # empty chat.final after chat.reasoning. Fill a short
                                 # visible reply before history/wire so non-team hosts
@@ -4167,17 +4192,19 @@ class JiuWenSwarm:
                                         and durable_pending_final_chunks
                                         and isinstance(data.payload, dict)
                                     ):
-                                        merged = "".join(durable_pending_final_chunks)
+                                        merged = strip_synthetic_markers("".join(durable_pending_final_chunks))
+                                        if merged != "".join(durable_pending_final_chunks):
+                                            marker_echo_seen = True
                                         if merged.strip():
                                             data.payload["content"] = merged
                                             payload_content = merged
                                             merged_from_deltas = True
-                                # Segment-local visibility only: durable_final_content
-                                # is prior-tool text and must not suppress post-tool
-                                # reasoning-only rescue.
+                                # 可见性只按本段剥离后的文本判定：durable_final_content
+                                # 是工具前文本，不能压掉工具后的 reasoning-only 兜底；
+                                # marker 不算可见正文。
                                 has_visible_streamed_text = bool(
-                                    "".join(final_answer_chunks).strip()
-                                    or "".join(durable_pending_final_chunks).strip()
+                                    strip_synthetic_markers("".join(final_answer_chunks)).strip()
+                                    or strip_synthetic_markers("".join(durable_pending_final_chunks)).strip()
                                     or str(payload_content or "").strip()
                                 )
                                 has_reasoning = bool(
@@ -4186,6 +4213,31 @@ class JiuWenSwarm:
                                         (data.payload or {}).get("reasoning_content") or ""
                                     ).strip()
                                 )
+                                # 整轮只剩 marker（剥离后无可见正文）→
+                                # 转 coded chat.error，而非假成功。
+                                if (
+                                    not frame_is_foreign
+                                    and marker_echo_seen
+                                    and not str(payload_content or "").strip()
+                                    and not has_visible_streamed_text
+                                ):
+                                    logger.info(
+                                        "[JiuWenSwarm] synthetic-marker-only chat.final "
+                                        "converted to chat.error: request_id=%s",
+                                        rid,
+                                    )
+                                    _err_evt = build_chat_error_event(
+                                        data.payload if isinstance(data.payload, dict) else {},
+                                        marker_only_final_error_text(
+                                            str(get_config().get("preferred_language", "zh"))
+                                        ),
+                                    )
+                                    if isinstance(data.payload, dict):
+                                        data.payload.clear()
+                                        data.payload.update(_err_evt)
+                                    payload_content = str(_err_evt.get("error") or "")
+                                    et = "chat.error"
+                                    durable_pending_final_chunks = []
                                 if not frame_is_foreign:
                                     if isinstance(data.payload, dict):
                                         filled = fill_reasoning_only_empty_final_content(
@@ -4378,12 +4430,26 @@ class JiuWenSwarm:
                                 # CR#1：foreign final 维持 withhold，但不得改写父轮
                                 # 被扣终稿与 durable 缓冲（与 chunk 路同款守卫）
                                 if not frame_is_foreign:
+                                    # withhold 前剥离（与 chunk 路一致）。
+                                    cleaned = strip_synthetic_markers(payload_content)
+                                    if cleaned != payload_content:
+                                        data["content"] = cleaned
+                                        payload_content = cleaned
+                                        marker_echo_seen = True
                                     final_answer_content = payload_content
                                     durable_pending_final_chunks = []
                                 continue
+                            # 整帧剥离（与 chunk 路一致）。
+                            if not frame_is_foreign and payload_content:
+                                cleaned = strip_synthetic_markers(payload_content)
+                                if cleaned != payload_content:
+                                    data["content"] = cleaned
+                                    payload_content = cleaned
+                                    marker_echo_seen = True
+                            # 可见性按剥 marker 后文本判定（与 chunk 路同款）。
                             has_visible_streamed_text = bool(
-                                "".join(final_answer_chunks).strip()
-                                or "".join(durable_pending_final_chunks).strip()
+                                strip_synthetic_markers("".join(final_answer_chunks)).strip()
+                                or strip_synthetic_markers("".join(durable_pending_final_chunks)).strip()
                                 or str(payload_content or "").strip()
                             )
                             has_reasoning = bool(
@@ -4397,12 +4463,38 @@ class JiuWenSwarm:
                                 and not str(payload_content or "").strip()
                                 and durable_pending_final_chunks
                             ):
-                                merged = "".join(durable_pending_final_chunks)
+                                merged = strip_synthetic_markers("".join(durable_pending_final_chunks))
+                                if merged != "".join(durable_pending_final_chunks):
+                                    marker_echo_seen = True
                                 if merged.strip():
                                     data["content"] = merged
                                     payload_content = merged
                                     has_visible_streamed_text = True
                                     merged_from_deltas = True
+                            # marker-only final 转 coded chat.error
+                            # （与 chunk 路一致）。
+                            if (
+                                not frame_is_foreign
+                                and marker_echo_seen
+                                and not str(payload_content or "").strip()
+                                and not has_visible_streamed_text
+                            ):
+                                logger.info(
+                                    "[JiuWenSwarm] synthetic-marker-only chat.final "
+                                    "converted to chat.error: request_id=%s",
+                                    rid,
+                                )
+                                _err_evt = build_chat_error_event(
+                                    data,
+                                    marker_only_final_error_text(
+                                        str(get_config().get("preferred_language", "zh"))
+                                    ),
+                                )
+                                data.clear()
+                                data.update(_err_evt)
+                                payload_content = str(_err_evt.get("error") or "")
+                                et = "chat.error"
+                                durable_pending_final_chunks = []
                             filled = fill_reasoning_only_empty_final_content(
                                 content=payload_content,
                                 has_visible_streamed_text=has_visible_streamed_text,
@@ -4503,7 +4595,10 @@ class JiuWenSwarm:
             if permission_reservation is not None:
                 permission_reservation.release_if_unstarted()
 
-        assistant_message = final_answer_content or "".join(final_answer_chunks)
+        # 结算兜底：拼接后的 final 仍可能残留跨 chunk 的 marker，再整段剥一次。
+        assistant_message = strip_synthetic_markers(final_answer_content) or strip_synthetic_markers(
+            "".join(final_answer_chunks)
+        )
         turn_adapter = await self._resolve_turn_adapter_for_finalize(adapter, request, session_id)
         repair_call = getattr(turn_adapter, "repair_model_response", None)
         retry_without_a2ui_call = self._make_retry_without_a2ui_call(
@@ -4559,7 +4654,9 @@ class JiuWenSwarm:
 
         # cloud memory: after chat hook
         if memory_mode == "cloud":
-            assistant_message = final_answer_content or "".join(final_answer_chunks)
+            assistant_message = strip_synthetic_markers(final_answer_content) or strip_synthetic_markers(
+                "".join(final_answer_chunks)
+            )
             after_ctx = MemoryHookContext(
                 session_id=request.session_id or "default",
                 request_id=request.request_id or "",
