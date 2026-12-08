@@ -52,6 +52,8 @@ def test_collect_excludes_redundant_dirs_and_sensitive_files(source):
     }
     assert EXCLUDED_FILES == {
         "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
         "id_ed25519",
         "credentials.json",
         "token.json",
@@ -60,6 +62,8 @@ def test_collect_excludes_redundant_dirs_and_sensitive_files(source):
     }
     sensitive_files = (
         "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
         "id_ed25519",
         "credentials.json",
         "token.json",
@@ -249,6 +253,18 @@ def test_pack_filters_secrets_and_reports_excluded(source, tmp_path):
     assert packed.excluded == (".env", "id_rsa")
     with zipfile.ZipFile(tmp_path / "a.zip") as archive:
         assert archive.namelist() == ["source/SKILL.md"]
+
+
+def test_pack_filters_sensitive_names_case_insensitively(source, tmp_path):
+    (source / "ID_RSA").write_text("synthetic")
+    (source / "ID_ECDSA").write_text("synthetic")
+    (source / ".ENV").write_text("TOKEN=synthetic")
+    (source / "server.KEY").write_text("synthetic")
+
+    packed = pack_directory_single_root(source, tmp_path / "a.zip")
+
+    assert packed.files == ("source/SKILL.md",)
+    assert packed.excluded == (".ENV", "ID_ECDSA", "ID_RSA", "server.KEY")
 
 
 def test_pack_rejects_empty_source(tmp_path):

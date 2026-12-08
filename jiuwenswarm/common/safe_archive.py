@@ -71,12 +71,15 @@ EXCLUDED_DIRS = {
 }
 EXCLUDED_FILES = {
     "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
     "id_ed25519",
     "credentials.json",
     "token.json",
     "tokens.json",
     ".DS_Store",
 }
+_EXCLUDED_FILES_CASEFOLDED = {name.casefold() for name in EXCLUDED_FILES}
 # 仅允许随包携带的环境模板文件（内容仍需过凭证扫描）。
 ALLOWED_ENV_TEMPLATES = {".env.example", ".env.template"}
 
@@ -114,7 +117,7 @@ def _app_private_path(path: Path) -> bool:
 
 def _should_exclude_rel_path(name: str, path: Path, excluded_absolute: set[Path]) -> bool:
     """冗余/敏感文件与被显式排除路径的判定。"""
-    if path.absolute() in excluded_absolute or name in EXCLUDED_FILES:
+    if path.absolute() in excluded_absolute or name in _EXCLUDED_FILES_CASEFOLDED:
         return True
     if name.endswith((".key", ".p12", ".pfx")):
         return True
@@ -176,7 +179,9 @@ def collect_archive_files(
         for name in names:
             path = Path(directory) / name
             rel = path.relative_to(root)
-            lookup_name = name.casefold() if app_payload else name
+            # 敏感名单与后缀统一大小写折叠：导出目标可能是 Windows/macOS
+            # 大小写不敏感文件系统，``.ENV`` / ``server.KEY`` 不能漏网。
+            lookup_name = name.casefold()
             if _should_exclude_rel_path(lookup_name, path, excluded_absolute):
                 excluded.append(rel.as_posix())
                 continue
