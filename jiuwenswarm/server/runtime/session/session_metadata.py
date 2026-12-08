@@ -837,6 +837,14 @@ def _write_metadata_sync(
                 current = json.loads(fpath.read_text(encoding="utf-8") or "{}")
                 if isinstance(current, dict):
                     to_write = _merge_pin_fields(current, metadata) if preserve_pin_fields else dict(metadata)
+                    # A queued update captured before a legacy team owner was
+                    # filled must not erase that owner when it reaches disk.
+                    if (
+                        current.get("team_name")
+                        and not _is_first_lock_available(current, "user_id")
+                        and _is_first_lock_available(to_write, "user_id")
+                    ):
+                        to_write["user_id"] = current["user_id"]
                     # Async metadata updates cannot reset a consumed Todo origin.
                     if _TODO_INITIALIZED_KEY in current:
                         to_write[_TODO_INITIALIZED_KEY] = current[_TODO_INITIALIZED_KEY]
@@ -846,19 +854,49 @@ def _write_metadata_sync(
                 # An unreadable old record cannot prove a new Todo object.
                 to_write = {k: v for k, v in metadata.items() if k != _TODO_INITIALIZED_KEY}
                 logger.warning("读取 metadata.json 置顶字段失败: %s", exc)
-        tmp_path = fpath.with_name(
-            f"{fpath.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        )
-        try:
-            tmp_path.write_text(
-                json.dumps(to_write, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            tmp_path.replace(fpath)
-        except OSError:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        _replace_metadata_file(fpath, to_write)
     return to_write
+
+
+def _replace_metadata_file(path: Path, metadata: dict[str, Any]) -> None:
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        tmp_path.replace(path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def backfill_team_session_user_id(
+    session_id: str, *, team_name: str, user_id: str, sessions_root: str | Path,
+) -> None:
+    """Assign a missing owner to an existing session while preserving its metadata."""
+    session_dir = resolve_session_subdir(session_id, sessions_root=sessions_root)
+    if session_dir is None:
+        return
+    path = session_dir / "metadata.json"
+    if not path.is_file():
+        return
+    try:
+        with _FILE_LOCK, portalocker.Lock(str(path) + ".lock", timeout=30):
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("team_name") != team_name
+                or not _is_first_lock_available(metadata, "user_id")
+            ):
+                return
+            metadata["user_id"] = user_id
+            _replace_metadata_file(path, metadata)
+    except FileNotFoundError:
+        return
+    except portalocker.exceptions.LockException as exc:
+        raise OSError("Could not lock existing team session metadata.") from exc
+    remove_session_metadata_cache(session_id, sessions_root=sessions_root)
 
 
 def check_todo_initialization(

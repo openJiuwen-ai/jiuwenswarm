@@ -37,6 +37,7 @@ from jiuwenswarm.agents.harness.team.swarmflow_btc import (
     stop_background_tasks,
 )
 from jiuwenswarm.agents.harness.team.team_session_scope import TeamBootstrapParams
+from jiuwenswarm.agents.harness.team.team_memory_scope import apply_shared_team_memory_dir
 from jiuwenswarm.common.local_env_config import EnvNsKey, resolve_env_ns
 from jiuwenswarm.common.log_preview import preview_text
 from jiuwenswarm.common.utils import get_user_workspace_dir
@@ -1166,7 +1167,16 @@ class TeamManager:
             load_kwargs["config_base"] = config_base
         spec = self._load_team_spec(session_id, **load_kwargs)
         if team_name:
+            # Keep the runtime identity session-scoped (task board / DB /
+            # worktree isolation); only the shared memory directory is promoted
+            # to the logical team.
             spec.team_name = runtime_team_name or team_name
+            apply_shared_team_memory_dir(
+                spec,
+                session_id=session_id,
+                logical_team_name=team_name,
+                runtime_team_name=spec.team_name,
+            )
             return spec, True
         return spec, False
 
@@ -1216,7 +1226,8 @@ class TeamManager:
             session_context["config_base"] = runtime_config
         if sessions_root is not None:
             session_context["sessions_root"] = sessions_root
-        spec, has_binding = self._load_session_team_spec(
+        spec, has_binding = await asyncio.to_thread(
+            self._load_session_team_spec,
             session_id,
             requested_model_name=requested_model_name,
             requested_model_ref=requested_model_ref,
@@ -1686,7 +1697,11 @@ class TeamManager:
         load_kwargs: dict[str, Any] = {}
         if bootstrap.sessions_root is not None:
             load_kwargs["sessions_root"] = bootstrap.sessions_root
-        spec, has_binding = self._load_session_team_spec(session_id, **load_kwargs)
+        spec, has_binding = await asyncio.to_thread(
+            self._load_session_team_spec,
+            session_id,
+            **load_kwargs,
+        )
         if not has_binding:
             self._apply_session_scoped_team_name(
                 spec,
