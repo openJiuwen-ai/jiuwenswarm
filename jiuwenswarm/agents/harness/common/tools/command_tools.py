@@ -1076,6 +1076,19 @@ async def mcp_exec_command(
     except ImportError:
         pass
 
+    # Self-termination guard: this tool runs on the host machine, so a kill aimed
+    # at our own process tree is as fatal here as it is through BashTool. The
+    # bash/powershell safety hook only wraps those two tool classes, so without
+    # this call `taskkill /PID <sidecar> /T /F` submitted via mcp_exec_command
+    # would bypass the guard entirely.
+    from jiuwenswarm.agents.harness.common.tools.self_termination_guard import (
+        detect_self_termination,
+    )
+
+    self_kill_block = detect_self_termination(command)
+    if self_kill_block:
+        return f"[ERROR]: {self_kill_block}"
+
     # Guardrail: rate-limit jiuwenswarm-tui spawn loops. Returns a friendly
     # error (not a safety block) so the LLM can recover and pick an
     # alternative path. Bucket is per-session so unrelated sessions don't
