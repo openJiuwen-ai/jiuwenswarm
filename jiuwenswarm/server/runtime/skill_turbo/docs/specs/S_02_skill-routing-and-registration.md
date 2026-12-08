@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / skill-routing-and-registration |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（environment.py、planner.py、skill_meta.py、turbo_package_loader.py、tools_loader.py、skill_turbo_tools.py） |
-| 最近一次修订日期 | 2026-12-01 |
+| 最近一次修订日期 | 2026-12-08 |
 | 关联 feature | F_03_multi-deliverable-todo-guide.md；F_05_enable-turbo-switch.md |
 
 ## 范围 / 边界
@@ -107,13 +107,14 @@ def find_skill_root_file(skill_dir: Path) -> Path | None
 ### turbo_package_loader 发现面（细节归 [[S_05]]）
 
 ```python
-def discover_external_turbo_skills(skill_roots=None) -> list[ExternalTurboSkill]
+def discover_external_turbo_skills(skill_roots=None, *, include_disabled=False) -> list[ExternalTurboSkill]
 def dynamic_package_prefix(skill_name: str) -> str   # "skill_turbo_codes_{skill}." 唯一来源
 ```
 
 - 约定路径即协议：`{skill_root}/{external_name}/turbo/turbo_codes/{skill_name}/` 下存在入口文件即视为加速面，无技能清单硬编码。
 - `skill_name` 以 `_` / `.` 开头的子目录跳过；同 skill_name 多源按 roots 顺序取第一个。
 - `enable_turbo` 开关：meta 读取自 `{skill_root}/{external_name}/turbo/meta.json`，在发现循环 `load_skill_meta` 之后判定（不变量 18，[[F_05]]）。
+- `include_disabled=True` 仅供 [[S_03]] 审批前读取关闭记录，仍按有序 roots 和内部技能名去重，不注册包、不导入入口、不授权执行。默认值为 False，注册池与描述清单的发现行为不变；权限入口按目标 external_name 使用当前元数据，不按模型 query 推断技能。
 - `dynamic_package_prefix` 是动态包前缀唯一来源，validator 白名单与校验器构造统一经它取值。
 
 ### SkillTurboEnvironment 注册面（environment.py）
