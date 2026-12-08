@@ -142,6 +142,7 @@ from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.symphony.discovery import CAPABILITY_SEARCH_TOOL_NAME
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY  # noqa: E402
 from agent_gateway.common.mode_matrix import (
+    NEW_AGENT_CODE_NORMAL,
     NEW_AGENT_WORK_NORMAL,
     NEW_AGENT_WORK_PLAN,
     deprecate_mode,
@@ -19348,6 +19349,7 @@ class JiuWenSwarmDeepAdapter:
             return
         else:
             self._session_input_guard = None
+            await guard.clear_delivery_attachment()
             await instance.unregister_rail(guard)
             await instance.unregister_rail(guard.boundary_guard)
         await instance.ensure_initialized()
@@ -24189,6 +24191,16 @@ class JiuWenSwarmDeepAdapter:
 
         active_config = getattr(self, "_active_code_config", None)
         config = active_config() if callable(active_config) else self._config_base_cache or get_config()
+        builder = getattr(self._instance, "system_prompt_builder", None)
+        unified_memory_prompt = (
+            deprecate_mode(getattr(self, "_session_instance_mode", None))
+            in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_CODE_NORMAL)
+            and getattr(self, "_session_instance_agent_definition", None) is None
+            and not getattr(self, "_custom_code_spec_active", False)
+            and self._client_app_package(self._parent_session_id) is None
+            and builder is not None
+            and builder.has_section("agent_role")
+        )
         return PluginRuntimeHost(
             instance=self._instance,
             loaded_plugins=self._loaded_plugins,
@@ -24203,6 +24215,7 @@ class JiuWenSwarmDeepAdapter:
                 agent_name=getattr(self, "_agent_name", None),
                 project_dir=getattr(self, "_memory_project_dir", None) or getattr(self, "_project_dir", None),
                 sdk_media_globals=self._jiuwen_memory_media_globals,
+                unified_memory_prompt=unified_memory_prompt,
             ),
         )
 

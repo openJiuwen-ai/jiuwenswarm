@@ -23,7 +23,12 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from agent_gateway.common.mode_matrix import supports_single_agent_permission_profile
+from agent_gateway.common.mode_matrix import (
+    NEW_AGENT_CODE_NORMAL,
+    NEW_AGENT_CODE_PLAN,
+    deprecate_mode,
+    supports_single_agent_permission_profile,
+)
 from openjiuwen.core.foundation.llm import Model
 from openjiuwen.core.foundation.store.base_embedding import EmbeddingConfig
 from openjiuwen.core.single_agent import AgentCard
@@ -1931,6 +1936,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._root_context_rail = None
             self._root_permission_completion_rail = None
         # Fixed Code rails retain their existing ownership and order.
+        compact_prompt = (
+            deprecate_mode(mode) in (NEW_AGENT_CODE_NORMAL, NEW_AGENT_CODE_PLAN)
+            and not getattr(self, "_code_team_member", False)
+            and not getattr(self, "_custom_code_spec_active", False)
+            and getattr(self, "_session_instance_agent_definition", None) is None
+        )
         rail_infos = [
             _RailBuildInfo("_runtime_prompt_rail", self._build_runtime_prompt_rail),
             _RailBuildInfo("_web_research_budget_rail", self._build_web_research_budget_rail),
@@ -1953,7 +1964,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._build_session_messaging_route_rail,
             ),
             _RailBuildInfo("_lsp_rail", self._build_lsp_rail_via_config),
-            _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail),
+            _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail, {
+                "compact": compact_prompt,
+            }),
             *([_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
               if group is not None else self._permission_interrupt_rail_infos(config_base)),
             _RailBuildInfo("_code_filesystem_rail", self._build_filesystem_rail),
@@ -2443,7 +2456,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     rails.append(candidate)
                 spec.rails = rails
 
-    def _build_project_memory_rail(self) -> ProjectMemoryRail | None:
+    def _build_project_memory_rail(self, *, compact: bool = False) -> ProjectMemoryRail | None:
         """Build ProjectMemoryRail to auto-load JIUWENSWARM.md / CLAUDE.md etc.
 
         Code 模式专属 — 受 modes.code.memory.enabled 开关控制。
@@ -2485,10 +2498,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             else:
                 additional_dirs = []
 
+            uses_direct_prompt = getattr(self, "_uses_direct_code_base_prompt", None)
             rail = ProjectMemoryRail(
                 workspace=workspace,
                 language=language,
                 additional_directories=tuple(additional_dirs),
+                compact=compact and callable(uses_direct_prompt) and uses_direct_prompt(),
             )
             logger.info(
                 "[JiuwenSwarmCodeAdapter] ProjectMemoryRail create success "
@@ -2901,7 +2916,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 await self._instance.unregister_rail(self._project_memory_rail)
                 self._project_memory_rail = None
         elif self._project_memory_rail is None:
-            self._project_memory_rail = self._build_project_memory_rail()
+            self._project_memory_rail = self._build_project_memory_rail(compact=(
+                getattr(self, "_session_instance_agent_definition", None) is None
+            ))
             if self._project_memory_rail is not None:
                 await self._instance.register_rail(self._project_memory_rail)
         await self._reconcile_coding_memory()

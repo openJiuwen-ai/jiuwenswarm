@@ -15,7 +15,7 @@ from typing import Any
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
-from openjiuwen.harness.prompts import PromptSection
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentKind
 from openjiuwen.harness.rails.base import DeepAgentRail
 from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 
@@ -194,10 +194,12 @@ class SessionMessagingRouteRail(DeepAgentRail):
 
     def __init__(self) -> None:
         super().__init__()
+        self._agent = None
         self._service = None
         self._prompt_builder = None
 
     def init(self, agent) -> None:
+        self._agent = agent
         self._prompt_builder = getattr(agent, "system_prompt_builder", None)
 
     def uninit(self, agent) -> None:
@@ -205,6 +207,7 @@ class SessionMessagingRouteRail(DeepAgentRail):
             self._prompt_builder.remove_section("session_tools")
         self._prompt_builder = None
         self._service = None
+        self._agent = None
 
     def set_service(self, service) -> None:
         self._service = service
@@ -213,8 +216,11 @@ class SessionMessagingRouteRail(DeepAgentRail):
         if self._prompt_builder is None:
             return
         self._prompt_builder.remove_section("session_tools")
+        writer = self._queue_writer(ctx)
         route = self._route(ctx)
         if self._service is None or route is None:
+            if writer is not None:
+                await writer.clear_section("session.queue")
             return
         try:
             state = await self._service.pending_context(route.source_for_list())
@@ -230,6 +236,8 @@ class SessionMessagingRouteRail(DeepAgentRail):
                     exc,
                     exc.code,
                 )
+                if writer is not None:
+                    await writer.clear_section("session.queue")
                 return
             # 未预期错误码：保留 WARNING + traceback 与降级快照，不静默吞掉。
             logger.warning(
@@ -239,28 +247,29 @@ class SessionMessagingRouteRail(DeepAgentRail):
         except (OSError, sqlite3.Error):
             logger.warning("Could not refresh cross-Session queue context", exc_info=True)
             state = {"state_unavailable": True}
-        content = (
-            "Cross-session tasks: use session_list to find the user's previous sessions; "
-            "session_read reads a target's persisted history/results without executing it. "
-            "session_message_list(target_session_id) reads its mailbox and queue state. "
-            "When the user asks to continue pending cross-session work, identify the intended "
-            "target from the conversation and current queue state, then call "
-            "session_continue_queued(target_session_id). If the target is ambiguous, ask. "
-            "Never resend queued messages or infer that an unknown task succeeded. "
-            "A restart or a query alone does not authorize resuming work. "
-            "Continuation acceptance is not completion; query status and history afterwards. "
-            "If continuation returns finish_current_turn=true, acknowledge and finish this "
-            "turn so ordinary queued tasks can start; never poll or wait on your own session. "
-            "The following host snapshot covers outstanding messages sent or received by "
-            "this session; has_more requires further discovery with session_list. "
-            "It is refreshed before each model call.\n"
-            + json.dumps(state, ensure_ascii=False)
-        )
-        self._prompt_builder.add_section(PromptSection(
-            name="session_tools",
-            content={"cn": content, "en": content},
-            priority=SystemPromptPriority.SESSION_TOOLS,
-        ))
+        if writer is not None:
+            if state.get("queues") or state.get("has_more") or state.get("state_unavailable"):
+                await writer.add_section(
+                    "session.queue",
+                    "# Cross-session queue\n" + json.dumps(state, ensure_ascii=False),
+                    PromptAttachmentKind.RUNTIME,
+                    "jiuwenswarm.session_messaging",
+                    priority=SystemPromptPriority.SESSION_TOOLS,
+                )
+            else:
+                await writer.clear_section("session.queue")
+            return
+
+    async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        writer = self._queue_writer(ctx)
+        if writer is not None:
+            await writer.clear_section("session.queue")
+
+    def _queue_writer(self, ctx: AgentCallbackContext):
+        if getattr(ctx, "session", None) is None:
+            return None
+        manager = getattr(self._agent, "prompt_attachment_manager", None)
+        return manager.bind_context(ctx) if manager is not None else None
 
     @staticmethod
     def _tool_name(inputs: ToolCallInputs) -> str:
