@@ -3080,8 +3080,8 @@ async def test_bridge_rejects_cancelled_phase_state():
     assert session.state.get(DEEPRESEARCH_EXECUTION_ALIAS_KEY, {}) == {}
 
 
-def test_resume_input_falls_back_to_only_entry_on_key_mismatch():
-    """作答键与恢复键不一致但作答唯一 → 兜底取之；多条目时仍按键取。"""
+def test_resume_input_requires_matching_id_even_with_only_entry():
+    """没有归属证据的唯一答复不得用于恢复，精确键匹配仍可读取。"""
     from openjiuwen.core.single_agent.interrupt.state import RESUME_USER_INPUT_KEY
     from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 
@@ -3090,9 +3090,9 @@ def test_resume_input_falls_back_to_only_entry_on_key_mismatch():
     interactive_input.update("call_a02da078", answer)
     ctx = SimpleNamespace(extra={RESUME_USER_INPUT_KEY: interactive_input})
 
-    # 键断裂（作答挂在历史卡片 id 下）：唯一条目兜底取值。
+    # 旧卡没有已登记的归属：不能凭唯一输入猜测是本卡。
     assert (
-        dr._resume_input(ctx, "call_6f57dea2_interaction_1") == answer
+        dr._resume_input(ctx, "call_6f57dea2_interaction_1") is None
     )
     # 键匹配：正常取值。
     assert dr._resume_input(ctx, "call_a02da078") == answer
@@ -3103,8 +3103,8 @@ def test_resume_input_falls_back_to_only_entry_on_key_mismatch():
 
 
 @pytest.mark.asyncio
-async def test_rail_resumes_outline_with_answer_keyed_by_stale_card_id():
-    """作答挂在历史卡片 id 下（键断裂）→ rail 兜底取唯一作答续跑大纲确认。"""
+async def test_rail_reasks_unbound_stale_card_then_resumes_outline():
+    """旧卡无映射时重挂当前卡，再答复后仍从原大纲 checkpoint 续跑。"""
     outline_confirmed = {
         "status": "answered",
         "answers": [
@@ -3141,22 +3141,33 @@ async def test_rail_resumes_outline_with_answer_keyed_by_stale_card_id():
         tool_call_id="call-1",
     )
     await rail.before_tool_call(ctx)
-    with patch.object(
-        de,
-        "_call_deepresearch_stream_impl",
-        new=AsyncMock(return_value=json.dumps(completed, ensure_ascii=False)),
-    ) as stream:
+    with (
+        patch.object(de, "_probe_resumable_checkpoint", return_value={
+            "node": "outline_interaction", "outline_json": {
+                "title": "智能家电研究", "sections": [{"title": "市场规模"}]}}),
+        patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock(
+            return_value=json.dumps(completed, ensure_ascii=False))) as stream,
+    ):
         ctx.inputs.tool_result = await de.deepresearch_execute._func(
-            query="研究智能家电竞争格局",
-            file_name="智能家电报告",
-        )
-    await rail.after_tool_call(ctx)
-
-    # 兜底取到作答 → 大纲确认通过，resume outline_interaction 并完成。
+            query="研究智能家电竞争格局", file_name="智能家电报告")
+        assert ctx.inputs.tool_result["kind"] == "interaction"
+        assert ctx.inputs.tool_result["state"]["revision"] == 1
+        stream.assert_not_awaited()
+        await rail.after_tool_call(ctx)
+        assert isinstance(ctx.inputs.tool_result, ToolInterruptException)
+        current_id = ctx.inputs.tool_result.tool_call.id
+        assert current_id == "call-1_interaction_1"
+        resumed = _rail_ctx(result=None, session=session, resume_input=outline_confirmed,
+                            tool_call_id=current_id)
+        await rail.before_tool_call(resumed)
+        resumed.inputs.tool_result = await de.deepresearch_execute._func(
+            query="研究智能家电竞争格局", file_name="智能家电报告")
+        await rail.after_tool_call(resumed)
     stream.assert_awaited_once()
     assert stream.await_args.kwargs["action"] == "resume"
     assert stream.await_args.kwargs["node"] == "outline_interaction"
-    assert ctx.force_finish_requests[0]["result_type"] == "answer"
+    assert stream.await_args.kwargs["conversation_id"] == "conversation-1"
+    assert resumed.force_finish_requests[0]["result_type"] == "answer"
 
 
 @pytest.mark.asyncio
@@ -4359,3 +4370,212 @@ async def test_main_agent_salvage_hands_prepared_report_back(phase):
     assert result["continuation"] == "main_agent"
     assert result["report_files"] == saved[-1]["report_files"] == files
     assert result["report_delivered"] is False
+
+
+# BUG20261204431325：同一批次的权限答复不得被研究交互消费。
+def _pending_research_session(phase="wait_outline", revision=3):
+    session = _Session()
+    interaction = (
+        de._outline_review_interaction("# 已生成的大纲\n## 市场规模")
+        if phase == "wait_outline"
+        else {"query": "请回答研究方向", "return_json": True, "questions": [
+            {"question": "研究哪些品类？", "options": [{"label": "空调"}]}]}
+    )
+    state = {
+        "schema_version": 1, "phase": phase, "revision": revision,
+        "query": "研究智能家电竞争格局", "file_name": "智能家电报告",
+        "conversation_id": "conversation-1", "requested_report_type": "professional",
+        "task_mode": "main_agent", "outline_presented": phase == "wait_outline",
+        "questions": ["研究哪些品类？"], "pending_interaction": interaction,
+    }
+    session.state[DEEPRESEARCH_EXECUTION_STATE_KEY] = {"call-1": state}
+    session.state[DEEPRESEARCH_EXECUTION_ALIAS_KEY] = {
+        f"call-1_interaction_{revision}": "call-1", "call-1_interaction_1": "call-1",
+    }
+    return session, state
+
+
+async def _replay_research_answer(session, source_id, answer, *, call_id="call-1_interaction_3"):
+    rail = DeepResearchExecutionRail(model_provider=lambda: None)
+    ctx = _rail_ctx(result=None, session=session, resume_input=answer,
+                    resume_key=source_id, tool_call_id=call_id)
+    await rail.before_tool_call(ctx)
+    ctx.inputs.tool_result = await de.deepresearch_execute._func(
+        query="研究智能家电竞争格局", file_name="智能家电报告")
+    result = ctx.inputs.tool_result
+    await rail.after_tool_call(ctx)
+    return result, ctx
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["wait_outline", "wait_feedback"])
+@pytest.mark.parametrize("source_id,answer", [
+    ("todo-permission", [{"selected_options": ["本次允许"]}]),
+    ("todo-permission", {"selected_options": ["本次允许"]}),
+    ("other-ask-user", {"status": "answered", "answers": [
+        {"selected_options": ["确认大纲，继续研究"]}]}),
+    ("other-ask-user", {"status": "cancelled"}),
+    ("call-1_interaction_1", {"status": "answered", "answers": [
+        {"selected_options": ["确认大纲，继续研究"]}]}),
+])
+async def test_unrelated_resume_keeps_current_research_card(phase, source_id, answer):
+    session, state = _pending_research_session(phase)
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock()) as stream:
+        result, ctx = await _replay_research_answer(session, source_id, answer)
+    assert result["kind"] == "interaction"
+    assert result["state"]["phase"] == phase
+    assert result["state"]["revision"] == state["revision"]
+    assert result["state"]["conversation_id"] == state["conversation_id"]
+    assert result["interaction"] == state["pending_interaction"]
+    assert isinstance(ctx.inputs.tool_result, ToolInterruptException)
+    assert ctx.inputs.tool_result.tool_call.id == "call-1_interaction_3"
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["wait_outline", "wait_feedback"])
+async def test_missing_research_answer_keeps_waiting(phase):
+    _, state = _pending_research_session(phase)
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock()) as stream:
+        result, saved = await _invoke(state=state, user_input=None)
+    assert result["kind"] == "interaction"
+    assert result["state"]["phase"] == phase
+    assert result["state"]["revision"] == state["revision"]
+    assert result["interaction"] == state["pending_interaction"]
+    assert saved == []
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["wait_outline", "wait_feedback"])
+@pytest.mark.parametrize("answer", [
+    [], {"selected_options": ["本次允许"]},
+    {"status": "answered", "answers": "bad"},
+    {"status": "skipped", "answers": [{"selected_options": ["确认大纲"]}]},
+])
+async def test_malformed_current_card_answer_preserves_explicit_failure(phase, answer):
+    # Relay has already resolved this card before resume. Reusing its ID would
+    # be deduplicated there, so retain the established invalid-answer failure.
+    session, state = _pending_research_session(phase)
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock()) as stream:
+        result, ctx = await _replay_research_answer(session, "call-1_interaction_3", answer)
+    assert result["kind"] == "error"
+    assert result["error_code"] == "interaction_invalid"
+    assert result["state"]["phase"] == "error"
+    assert result["state"]["conversation_id"] == state["conversation_id"]
+    assert "pending_interaction" not in result["state"]
+    assert not isinstance(ctx.inputs.tool_result, ToolInterruptException)
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_current_interaction_answer_survives_restored_workflow_call_id():
+    session, _ = _pending_research_session()
+    answer = {"status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]}
+    completed = {"status": "completed", "conversation_id": "conversation-1", "report_delivered": True}
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock(
+        return_value=json.dumps(completed))) as stream:
+        result, _ = await _replay_research_answer(session, "call-1_interaction_3", answer, call_id="call-1")
+    assert result["kind"] == "completed"
+    stream.assert_awaited_once()
+    assert stream.await_args.kwargs["node"] == "outline_interaction"
+
+
+@pytest.mark.asyncio
+async def test_unbound_legacy_card_reasks_then_resumes_original_checkpoint():
+    session, state = _pending_research_session()
+    answer = {"status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]}
+    completed = {"status": "completed", "conversation_id": "conversation-1", "report_delivered": True}
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock(
+        return_value=json.dumps(completed))) as stream:
+        waiting, _ = await _replay_research_answer(session, "call_a02da078", answer, call_id="call-1")
+        assert waiting["kind"] == "interaction"
+        assert waiting["state"]["revision"] == state["revision"]
+        stream.assert_not_awaited()
+        completed_result, _ = await _replay_research_answer(session, "call-1_interaction_3", answer)
+    assert completed_result["kind"] == "completed"
+    stream.assert_awaited_once()
+    assert stream.await_args.kwargs["action"] == "resume"
+    assert stream.await_args.kwargs["conversation_id"] == "conversation-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission_first", [True, False])
+async def test_permission_and_outline_answers_do_not_consume_each_other(permission_first):
+    session, _ = _pending_research_session()
+    answer = {"status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]}
+    permission = {"selected_options": ["本次允许"]}
+    completed = {"status": "completed", "conversation_id": "conversation-1", "report_delivered": True}
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock(
+        return_value=json.dumps(completed))) as stream:
+        if permission_first:
+            waiting, _ = await _replay_research_answer(session, "todo-permission", permission)
+            assert waiting["kind"] == "interaction"
+            stream.assert_not_awaited()
+        result, _ = await _replay_research_answer(session, "call-1_interaction_3", answer)
+        assert result["kind"] == "completed"
+        assert "pending_interaction" not in result["state"]
+        if not permission_first:
+            # 研究已经完成后另一个权限答复到来，不能再次启动研究。
+            duplicate, _ = await _replay_research_answer(
+                session, "todo-permission", permission, call_id="call-1")
+            assert duplicate["kind"] == "completed"
+    stream.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["cancelled", "error"])
+async def test_only_current_card_can_end_waiting_research(status):
+    session, _ = _pending_research_session()
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock()) as stream:
+        result, _ = await _replay_research_answer(
+            session, "call-1_interaction_3", {"status": status, "answers": []})
+    assert result["kind"] == status
+    assert result["state"]["phase"] == status
+    assert "pending_interaction" not in result["state"]
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_replayed_old_tool_id_cannot_accept_its_old_revision_answer():
+    session, state = _pending_research_session()
+    answer = {"status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]}
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock()) as stream:
+        result, ctx = await _replay_research_answer(
+            session, "call-1_interaction_1", answer, call_id="call-1_interaction_1")
+    assert result["kind"] == "interaction"
+    assert result["state"]["revision"] == state["revision"]
+    assert ctx.inputs.tool_result.tool_call.id == "call-1_interaction_3"
+    stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_repeated_current_answer_does_not_repeat_sdk_after_completion():
+    session, _ = _pending_research_session()
+    answer = {"status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]}
+    completed = {"status": "completed", "conversation_id": "conversation-1", "report_delivered": True}
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock(
+        return_value=json.dumps(completed))) as stream:
+        first, _ = await _replay_research_answer(session, "call-1_interaction_3", answer)
+        second, _ = await _invoke(state=first["state"], user_input=answer)
+    assert first["kind"] == second["kind"] == "completed"
+    stream.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_feedback_snapshot_survives_foreign_answer_before_next_outline():
+    interrupted = {"status": "interrupted", "conversation_id": "conversation-1",
+                   "node_id": "feedback_handler", "marker": {"questions": "研究哪些品类？"}}
+    model = _Model(_option_payload("研究哪些品类？"))
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock(
+        return_value=json.dumps(interrupted))):
+        initial, _ = await _invoke(model=model)
+    snapshot = initial["state"]["pending_interaction"]
+    assert snapshot == initial["interaction"]
+    with patch.object(de, "_call_deepresearch_stream_impl", new=AsyncMock()) as stream:
+        waiting, saved = await _invoke(state=initial["state"], user_input=None)
+    assert waiting["interaction"] == snapshot
+    assert waiting["state"]["revision"] == initial["state"]["revision"]
+    assert saved == []
+    assert model.invoke.await_count == 1
+    stream.assert_not_awaited()

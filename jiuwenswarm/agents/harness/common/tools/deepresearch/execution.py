@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import weakref
 import json
 import inspect
@@ -152,6 +153,8 @@ def _persist(
     next_state.update(updates)
     next_state["schema_version"] = _STATE_SCHEMA_VERSION
     next_state["phase"] = phase
+    if phase not in {"wait_feedback", "wait_outline"}:
+        next_state.pop("pending_interaction", None)
     next_state["revision"] = int(next_state.get("revision") or 0) + 1
     context.save_state(next_state)
     logger.info(
@@ -190,6 +193,10 @@ def _persist_delivered_state(
 
 
 def _result(kind: str, state: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    interaction = fields.get("interaction")
+    if kind == "interaction" and isinstance(interaction, Mapping):
+        # 保存已展示的原卡片，未答本卡时重挂同一代际，不再生成问题或大纲。
+        state = {**state, "pending_interaction": copy.deepcopy(dict(interaction))}
     result = {
         "schema_version": EXECUTION_SCHEMA,
         "kind": kind,
@@ -903,6 +910,35 @@ def _completion_content(
             ]
         )
     return "\n".join(lines)
+
+
+def _waiting_interaction_result(state: dict[str, Any]) -> dict[str, Any]:
+    """无本卡答复时保持等待；不改 revision 或 SDK checkpoint。"""
+    interaction = state.get("pending_interaction")
+    if not isinstance(interaction, Mapping):
+        # 兼容旧 checkpoint：没有卡片快照时重建当前卡，让用户重新作答。
+        # 旧答案的来源无法确认，不能直接用于恢复研究。
+        if state.get("phase") == "wait_feedback":
+            questions = _split_questions(state.get("questions"))
+            interaction = {
+                "query": "请补充研究方向反馈", "return_json": True,
+                "questions": [
+                    {"header": "研究方向反馈", "question": question,
+                     "multi_select": False, "options": []}
+                    for question in questions or ["请补充研究方向反馈"]
+                ],
+            }
+        else:
+            conversation_id = str(state.get("conversation_id") or "")
+            probe = _probe_resumable_checkpoint(conversation_id) if conversation_id else None
+            outline = probe.get("outline_json") if isinstance(probe, Mapping) else None
+            if not isinstance(outline, dict):
+                outline = _get_cached_outline_json(_get_route(), conversation_id)
+            outline_text = _format_outline_card_markdown(outline) if isinstance(outline, dict) else ""
+            interaction = _outline_review_interaction(
+                outline_text or "研究进度已保留，请确认此前展示的大纲或填写修改意见。"
+            )
+    return _result("interaction", state, interaction=copy.deepcopy(dict(interaction)))
 
 
 def _outline_feedback(user_input: Any) -> tuple[str, str]:
@@ -2069,6 +2105,8 @@ async def _execute_workflow(
             ),
         )
     if phase == "wait_feedback":
+        if context.user_input is None:
+            return _waiting_interaction_result(state)
         terminal_status = _terminal_interaction_status(context.user_input)
         if terminal_status:
             state = _persist(context, state, terminal_status)
@@ -2108,6 +2146,8 @@ async def _execute_workflow(
             ),
         )
     if phase == "wait_outline":
+        if context.user_input is None:
+            return _waiting_interaction_result(state)
         terminal_status = _terminal_interaction_status(context.user_input)
         if terminal_status:
             state = _persist(context, state, terminal_status)
