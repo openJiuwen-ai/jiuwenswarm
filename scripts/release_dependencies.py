@@ -1,4 +1,4 @@
-"""Pin release dependencies to exact PyPI versions or official Git commits."""
+"""Pin release dependencies to official Git commits, exact PyPI versions, or content-pinned Core wheels."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from urllib.parse import parse_qs, urlsplit
 import tomllib
 
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
-from packaging.version import Version
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+from packaging.version import InvalidVersion, Version
 
 
 _GATEWAY_REPOSITORIES = frozenset({
@@ -26,6 +26,33 @@ _OFFICIAL_REPOSITORIES = {
 }
 _PYPI_PACKAGES = {"openjiuwen", "openjiuwen-agent-gateway"}
 _PYPI_REGISTRY = "https://pypi.org/simple"
+
+_HTTPS_CORE_WHEEL = re.compile(
+    r"https://[^/?#@\\\s]+/(?:[^/?#\\\s]+/)*"
+    r"(?P<filename>openjiuwen-[^/?#\\\s]+-py3-none-any\.whl)"
+    r"#sha256=(?P<digest>[0-9a-f]{64})"
+)
+
+
+def _check_core_wheel_lock(package: dict, wheel: re.Match[str]) -> None:
+    url = wheel.string.partition("#")[0]
+    if package.get("source") != {"url": url}:
+        raise ValueError("Release blocked: uv.lock must match the HTTPS Core source URL.")
+    try:
+        _, expected, _, _ = parse_wheel_filename(wheel["filename"])
+        locked_version = package.get("version")
+        locked = Version(locked_version if isinstance(locked_version, str) else "")
+    except (InvalidWheelFilename, InvalidVersion) as exc:
+        raise ValueError("Release blocked: expected a valid HTTPS Core wheel and lock version.") from exc
+    if locked != expected:
+        raise ValueError("Release blocked: uv.lock must match the HTTPS Core wheel version.")
+
+    artifacts = package.get("wheels")
+    if not isinstance(artifacts, list) or len(artifacts) != 1 or not isinstance(artifacts[0], dict):
+        raise ValueError("Release blocked: uv.lock must contain exactly one HTTPS Core wheel record.")
+    artifact = artifacts[0]
+    if artifact.get("url") != url or artifact.get("hash") != "sha256:" + wheel["digest"]:
+        raise ValueError("Release blocked: uv.lock must match the HTTPS Core wheel URL and SHA-256.")
 
 
 def _official_pin(name: str, repository: str, revision: str, location: str) -> tuple[str, str]:
@@ -60,6 +87,8 @@ def validate_release_dependencies(project_root: Path) -> None:
     groups["tool.uv.override-dependencies"] = uv.get("override-dependencies", [])
 
     pins: dict[str, set[tuple[str, str | Version]]] = {}
+    core_wheel = None
+    core_wheel_locked = False
     for location, requirements in groups.items():
         for raw in requirements:
             requirement = Requirement(raw)
@@ -74,6 +103,16 @@ def validate_release_dependencies(project_root: Path) -> None:
                     raise ValueError(f"Release blocked: {name} has no supported PyPI distribution.")
                 pins.setdefault(name, set()).add(_pypi_pin(requirement, location))
                 continue
+            if name == "openjiuwen" and requirement.url.startswith("https://"):
+                wheel = _HTTPS_CORE_WHEEL.fullmatch(requirement.url)
+                if wheel is None:
+                    raise ValueError("Release blocked: expected a versioned HTTPS Core wheel with a SHA-256 pin.")
+                if location == "project.dependencies" and requirement.marker is None:
+                    core_wheel = wheel
+                elif core_wheel is None or wheel.string != core_wheel.string:
+                    raise ValueError("Release blocked: declare the pinned HTTPS Core wheel in project.dependencies.")
+                pins.setdefault(name, set()).add((wheel.string, wheel["digest"]))
+                continue
             direct_reference = urlsplit((requirement.url or "").removeprefix("git+"))
             repository, _, revision = direct_reference._replace(query="", fragment="").geturl().rpartition("@")
             pins.setdefault(name, set()).add(_official_pin(name, repository, revision, location))
@@ -84,6 +123,10 @@ def validate_release_dependencies(project_root: Path) -> None:
             continue
         if not isinstance(sdk_source, dict):
             raise ValueError(f"Release blocked: {name} must have one pinned official uv source.")
+        if name == "openjiuwen" and core_wheel:
+            if sdk_source != {"url": core_wheel.string}:
+                raise ValueError("Release blocked: the HTTPS Core uv source must contain only the pinned URL.")
+            continue
         pins.setdefault(name, set()).add(
             _official_pin(name, sdk_source.get("git", ""), sdk_source.get("rev", ""), "tool.uv.sources")
         )
@@ -99,6 +142,10 @@ def validate_release_dependencies(project_root: Path) -> None:
             if name not in _OFFICIAL_REPOSITORIES:
                 continue
             source_config = package.get("source", {})
+            if name == "openjiuwen" and core_wheel:
+                _check_core_wheel_lock(package, core_wheel)
+                core_wheel_locked = True
+                continue
             if "registry" in source_config:
                 if name not in _PYPI_PACKAGES or source_config["registry"].rstrip("/") != _PYPI_REGISTRY:
                     raise ValueError(f"Release blocked: {name} must use a supported distribution from official PyPI.")
@@ -113,6 +160,8 @@ def validate_release_dependencies(project_root: Path) -> None:
                 raise ValueError(f"Release blocked: {name} lock commit does not match its pinned revision.")
             pins.setdefault(name, set()).add(pin)
 
+    if core_wheel and not core_wheel_locked:
+        raise ValueError("Release blocked: the pinned HTTPS Core wheel must be present in uv.lock.")
     if pypi_pins - pypi_locked:
         raise ValueError("Release blocked: exact PyPI pins must also be present in uv.lock.")
     if "openjiuwen" not in pins or any(len(revisions) != 1 for revisions in pins.values()):
