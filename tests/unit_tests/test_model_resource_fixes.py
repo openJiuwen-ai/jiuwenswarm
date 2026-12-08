@@ -927,7 +927,7 @@ async def test_legacy_model_migration_is_skipped_on_agentos(monkeypatch):
 
     monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
     assert model_migration.migrate_legacy_model_selections() == {
-        "sessions": 0, "cron": 0, "ambiguous": 0,
+        "sessions": 0, "cron": 0, "ambiguous": 0, "invalid": 0,
     }
     store = SimpleNamespace(list_jobs=AsyncMock(), update_job=AsyncMock())
     assert await model_migration.migrate_legacy_cron_selections(store) == 0
