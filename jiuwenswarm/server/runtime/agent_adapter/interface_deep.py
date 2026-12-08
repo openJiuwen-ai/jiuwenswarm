@@ -516,6 +516,7 @@ from jiuwenswarm.common.config import (
     get_ttse_embedding_config,
     get_ttse_enabled,
     resolve_env_vars,
+    selects_login_model,
 )
 from jiuwenswarm.common.mcp_config import (
     build_mcp_credential_resolver,
@@ -8711,6 +8712,11 @@ class JiuWenSwarmDeepAdapter:
             # ``#login`` can only mean the login model. A stored selection must not
             # replace it, or the turn runs on the user's own same-named model.
             return explicit_legacy
+        if is_team_mode(getattr(self, "_session_instance_mode", "agent")) and selects_login_model(
+            explicit_legacy, has_login_auth=self._scoped_login_auth(request) is not None,
+        ):
+            # Check the model the Team will run on, not the selection it is leaving.
+            return explicit_legacy
         single_agent = (
             not is_team_mode(getattr(self, "_session_instance_mode", "agent"))
             and not self._is_cron_execution_session(session_id)
@@ -8752,6 +8758,9 @@ class JiuWenSwarmDeepAdapter:
         raw_spec_selection = definition.get("model_selection", instance_config.get("model_selection"))
         spec_selection = ModelSelection.model_validate(raw_spec_selection) if raw_spec_selection is not None else None
         requested = explicit_legacy or self._session_stored_model_name(getattr(request, "session_id", None))
+        if is_qualified_login_model_name(requested):
+            # The session chose the login model; a default group must not take over.
+            return requested
         context = ModelExecutionContext(spec_selection=spec_selection, legacy_model_name=requested)
         has_default_group = any(g.get("is_default") and g.get("enabled", True) for g in catalog.snapshot["groups"])
         matches = []

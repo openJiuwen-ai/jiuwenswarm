@@ -2800,6 +2800,27 @@ def configured_selection_names(entries: list[dict[str, Any]]) -> set[str]:
     return names - {""}
 
 
+def selects_login_model(
+    model_name: str | None, *, has_login_auth: bool, config: dict[str, Any] | None = None
+) -> bool:
+    """Whether a requested name picks a login model instead of a configured one.
+
+    The Gateway attaches login credentials by name, so a configured model that shares
+    its name with a login model carries them too; the bare name still means that model.
+    """
+    from jiuwenswarm.common.auth.login_credentials import bare_model_name
+    from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
+
+    if is_qualified_login_model_name(model_name):
+        return True
+    bare_name = bare_model_name(model_name)
+    if not has_login_auth or not bare_name:
+        return False
+    # ``name#index`` picks a configured entry, and a configured name may itself contain ``#``.
+    requested_names = {str(model_name).strip(), bare_name}
+    return requested_names.isdisjoint(configured_selection_names(get_default_models(config)))
+
+
 def _qualified_login_entry(entry: dict[str, Any]) -> dict[str, Any]:
     """Copy a login entry under its ``#login`` selection name, keeping the display name."""
     from jiuwenswarm.common.login_model_name import qualify_login_model_name

@@ -65,9 +65,8 @@ from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
 from jiuwenswarm.agents.harness.code.prompt.plan_approval import PLAN_MODE_EXITED_EVENT_TYPE
 from jiuwenswarm.agents.harness.code.rails.code_agent_mode_rail import exit_plan_result_succeeded
 from jiuwenswarm.common.log_preview import DEFAULT_PREVIEW_MAX_CHARS, preview_text
-from jiuwenswarm.common.login_model_name import is_qualified_login_model_name
 from jiuwenswarm.common.utils import get_agent_skills_dir, mask_sensitive
-from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled
+from jiuwenswarm.common.config import get_config, get_skill_evolution_enabled, selects_login_model
 from jiuwenswarm.common.chat_final import FINAL_MODE_PATCH_SEGMENT
 from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 from jiuwenswarm.agents.harness.team.handlers.base_monitor_handler import (
@@ -5711,6 +5710,9 @@ async def _process_team_message_stream(
             params_obj if isinstance(params_obj, dict) else None,
             requested_model_name or "",
         )
+        login_model_selected = selects_login_model(
+            requested_model_name, has_login_auth=login_model_entry is not None,
+        )
         # Remember whether the caller explicitly selected a model.  Only an
         # explicit choice updates the long-lived Team binding; inherited
         # session metadata remains a compatibility fallback and is not
@@ -5721,7 +5723,7 @@ async def _process_team_message_stream(
         model_selection = _resolve_team_model_selection(
             params_obj if isinstance(params_obj, dict) else None,
             session_id=session_id,
-            restore_stored=not is_qualified_login_model_name(requested_model_name),
+            restore_stored=not login_model_selected,
         )
         runtime_model_selection = model_selection
         # Provider-based assembly: build members from the shared config source,
@@ -5906,6 +5908,19 @@ async def _process_team_message_stream(
                             team_name=team_name,
                             selection=model_selection,
                         )
+        elif login_model_entry is not None and login_model_selected:
+            # The login model has no stable ID to save. Drop the previous choice, or a
+            # refresh or a follow-up would put the Team back on the configured model.
+            saved_metadata = get_session_metadata(session_id, cache_bust=True)
+            if saved_metadata.get("model_selection") is not None:
+                from jiuwenswarm.server.runtime.session.session_metadata import switch_session_to_legacy_model
+
+                switch_session_to_legacy_model(session_id, requested_model_name)
+            team_name = str(saved_metadata.get("team_name") or "").strip()
+            if team_name:
+                from jiuwenswarm.server.runtime.team_binding_store import get_team_binding_store
+
+                get_team_binding_store().clear_team_selection(team_name)
         # 请求携带了会话级配置时持久化（刷新恢复用）。dict 里的
         # swarmflow_worktree 是本次按 project_dir 推导的值，落盘仅为快照，
         # 恢复时不读它（每条消息重新按 project_dir 推导）。
