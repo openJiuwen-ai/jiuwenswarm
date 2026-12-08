@@ -1,0 +1,13 @@
+{
+  "package_type": "extension",
+  "schemaVersion": 1,
+  "package": {"id": "example.session-tags", "domain": "agentserver", "version": "1.0.0"},
+  "display": {
+    "name": {"zh": "会话标签示例", "en": "Session tags example"},
+    "description": {
+      "zh": "通过 /session_tag 读取、添加和删除当前会话标签。",
+      "en": "Read, add and remove current-session labels with /session_tag."
+    }
+  },
+  "extensions": [{"id": "main", "runtime": "backend", "module": "extension.py"}]
+}

@@ -228,6 +228,7 @@ def register_session_ops(
     file_service: SessionFileService | None = None,
     compact_service=None,
     authorization_service=None,
+    tag_service=None,
 ) -> None:
     """Register session capabilities before Registry initializes Ops once."""
 
@@ -262,6 +263,8 @@ def register_session_ops(
         builder.add_method("session", "read_file", read_file)
         from jiuwenswarm.extensions_v2.handler_ops.session_authorize import add_session_authorize_method
         add_session_authorize_method(builder, authorization_service)
+        from jiuwenswarm.extensions_v2.handler_ops.session_tags import add_session_tag_methods
+        add_session_tag_methods(builder, tag_service)
 
         async def compact(ops, *, instructions=None):
             if compact_service is None:
