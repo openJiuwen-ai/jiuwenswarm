@@ -180,8 +180,10 @@ def _patch_openai_tool_call_fragments(client_class: type, client_module: Any) ->
     def _parse_stream_chunk(self, chunk):
         return _coalesce_tool_call_fragments(original_parse_chunk(self, chunk))
 
-    def _parse_gateway_stream_line(line):
-        return _coalesce_tool_call_fragments(original_parse_line(line))
+    def _parse_gateway_stream_line(line, *args, **kwargs):
+        # Forward extra arguments (e.g. model_name keyword introduced upstream)
+        # so the wrapper stays compatible with newer openjiuwen signatures.
+        return _coalesce_tool_call_fragments(original_parse_line(line, *args, **kwargs))
 
     def _build_request_params(self, *args, **kwargs):
         params = original_build(self, *args, **kwargs)
