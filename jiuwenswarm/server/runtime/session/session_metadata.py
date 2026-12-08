@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 import copy
+from collections.abc import Callable
 import contextvars
 from concurrent.futures import Future
 from dataclasses import dataclass, field as dataclass_field, replace as dataclass_replace
@@ -28,6 +29,7 @@ from agent_gateway.common.mode_matrix import (
     deprecate_mode,
     is_new_canonical_mode,
     is_team_mode,
+    is_team_plan_mode,
 )
 
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
@@ -369,6 +371,7 @@ def compare_and_set_session_mode(
     *,
     channel_id: str,
     user_id: str,
+    recheck_team_plan: Callable[[], None] | None = None,
 ) -> tuple[str | None, dict[str, Any], bool]:
     """Commit a mode change while keeping the Session's project index fixed."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -412,6 +415,10 @@ def compare_and_set_session_mode(
                     raise SessionModeConflictError(
                         f"session mode changed from {expected_mode!r} to {previous_mode!r}"
                     )
+            if is_team_plan_mode(target_mode):
+                if recheck_team_plan is None:
+                    raise SessionModeConflictError("Team Plan admission must be verified. Retry the request.")
+                recheck_team_plan()
             revision = _mode_revision(current.get("mode_revision")) + 1
             options = _MetadataWriteOptions(
                 merge_fields=frozenset({"mode", "mode_revision"}),
