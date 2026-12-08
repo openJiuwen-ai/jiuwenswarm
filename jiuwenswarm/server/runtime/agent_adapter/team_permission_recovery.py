@@ -248,7 +248,7 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def _checkpoint_reader(*, allow_memory: bool = False):
+def _checkpoint_reader(*, allow_memory: bool = False, readonly: bool = False):
     """Read the effective store with fresh native storage/step readers."""
     from jiuwenswarm.runtime.context_checkpointer import ContextCheckpointer
 
@@ -259,6 +259,12 @@ def _checkpoint_reader(*, allow_memory: bool = False):
         # fresh SQL sessions against the exact effective backend, not a guessed
         # path. Reusing the store avoids new engines, registration and DDL.
         store = delegate._kv_store  # pylint: disable=protected-access
+        if readonly:
+            # SDK step recovery may truncate malformed records. Give preflight
+            # only the read operations so it cannot repair or delete state.
+            store = SimpleNamespace(
+                pipeline=store.pipeline, get_by_prefix=store.get_by_prefix, mget=store.mget,
+            )
         return PersistenceCheckpointer(store)
     if allow_memory and isinstance(delegate, InMemoryCheckpointer):
         # Ordinary startup may prove absence in its actual in-memory Team
@@ -267,13 +273,23 @@ def _checkpoint_reader(*, allow_memory: bool = False):
     raise ValueError("team_permission_recovery_persistent_reader_required")
 
 
-async def _read_member_state(session_id: str, agent_id: str, *, allow_memory: bool = False) -> dict[str, Any]:
+async def _read_member_state(
+    session_id: str, agent_id: str, *, allow_memory: bool = False, readonly: bool = False,
+) -> dict[str, Any]:
     from openjiuwen.core.session import Config
     from openjiuwen.core.session.internal.agent import AgentSession
 
-    reader = _checkpoint_reader(allow_memory=allow_memory)
+    reader = _checkpoint_reader(allow_memory=allow_memory, readonly=readonly)
     native = AgentSession(session_id=session_id, config=Config(), checkpointer=reader,
                           card=AgentCard(id=agent_id, name=agent_id))
+    if readonly and isinstance(reader, PersistenceCheckpointer):
+        storage = reader._agent_storage  # pylint: disable=protected-access
+        keys = storage._build_state_keys(session_id, agent_id)  # pylint: disable=protected-access
+        dump_type, blob = await reader._kv_store.mget(list(keys))  # pylint: disable=protected-access
+        if (dump_type is not None or blob is not None) and not isinstance(
+            storage._deserialize_state(dump_type, blob), Mapping,  # pylint: disable=protected-access
+        ):
+            raise ValueError("team_permission_recovery_member_checkpoint_invalid")
     await reader.pre_agent_execute(native, None)
     return deepcopy(native.state().get_global(None))
 
@@ -325,6 +341,10 @@ async def _read_team_namespace(session_id: str, team_name: str) -> dict[str, Any
 async def read_team_permission_cutover(session_id: str, team_name: str) -> dict[str, Any] | None:
     """Return a durable capsule for startup gating; never release quarantine."""
     capsule = (await _read_team_state(session_id)).get(CUTOVER_KEY)
+    return _validate_cutover_capsule(capsule, session_id, team_name)
+
+
+def _validate_cutover_capsule(capsule: Any, session_id: str, team_name: str) -> dict[str, Any] | None:
     if capsule is None:
         return None
     if (not isinstance(capsule, dict) or capsule.get("version") != 1
@@ -704,38 +724,45 @@ async def assert_no_smart_interruption_for_ordinary_start(session_id: str, team_
     try:
         db = get_shared_db(team_spec.resolve_db_config())
         await db.initialize()
-        team = await db.team.get_team(team_name)
-        if team is None:
-            _, leader_card = _pending_create_leader(namespace, team_name)
-            cards = [leader_card]
-        else:
-            roster_cards = await _read_roster_cards(db, team_name, team, require_all=True)
-            if len({card.id for _, card in roster_cards}) != len(roster_cards):
-                raise ValueError("team_permission_recovery_checkpoint_identity_missing")
-            leaders = [card for member, card in roster_cards if member.member_name == team.leader_member_name]
-            leader_card = leader_spec.get("card")
-            expected_leader_id = (AgentCard.model_validate(leader_card).id if leader_card
-                                  else f"{team_name}_{team.leader_member_name}")
-            if len(leaders) != 1 or leaders[0].id != expected_leader_id:
-                raise ValueError("team_permission_recovery_checkpoint_identity_missing")
-            cards = [card for _, card in roster_cards]
-        for card in cards:
-            state = await _read_member_state(session_id, card.id, allow_memory=True)
-            interruption = state.get(INTERRUPTION_KEY)
-            if interruption is None:
-                continue
-            entries = getattr(interruption, "interrupted_tools", None)
-            if not isinstance(entries, Mapping):
+        await _assert_ordinary_roster_clear(db, session_id, team_name, namespace, leader_spec)
+    finally:
+        reset_session_id(token)
+
+
+async def _assert_ordinary_roster_clear(
+    db, session_id: str, team_name: str, namespace, leader_spec, *, readonly: bool = False,
+) -> None:
+    """Verify the original roster and current member interruptions without retiring anything."""
+    team = await db.team.get_team(team_name) if db is not None else None
+    if team is None:
+        _, leader_card = _pending_create_leader(namespace, team_name)
+        cards = [leader_card]
+    else:
+        roster_cards = await _read_roster_cards(db, team_name, team, require_all=True)
+        if len({card.id for _, card in roster_cards}) != len(roster_cards):
+            raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+        leaders = [card for member, card in roster_cards if member.member_name == team.leader_member_name]
+        leader_card = leader_spec.get("card")
+        expected_leader_id = (AgentCard.model_validate(leader_card).id if leader_card
+                              else f"{team_name}_{team.leader_member_name}")
+        if len(leaders) != 1 or leaders[0].id != expected_leader_id:
+            raise ValueError("team_permission_recovery_checkpoint_identity_missing")
+        cards = [card for _, card in roster_cards]
+    for card in cards:
+        state = await _read_member_state(session_id, card.id, allow_memory=True, readonly=readonly)
+        interruption = state.get(INTERRUPTION_KEY)
+        if interruption is None:
+            continue
+        entries = getattr(interruption, "interrupted_tools", None)
+        if not isinstance(entries, Mapping):
+            raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
+                "team_permission_recovery_checkpoint_identity_missing",
+            )
+        for entry in entries.values():
+            requests = getattr(entry, "interrupt_requests", None)
+            if not isinstance(requests, Mapping):
                 raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
                     "team_permission_recovery_checkpoint_identity_missing",
                 )
-            for entry in entries.values():
-                requests = getattr(entry, "interrupt_requests", None)
-                if not isinstance(requests, Mapping):
-                    raise ValueError(  # noqa: TRY004 - Invalid persisted checkpoint.
-                        "team_permission_recovery_checkpoint_identity_missing",
-                    )
-                if any(getattr(request, "interrupt_owner", None) == _OWNER for request in requests.values()):
-                    raise ValueError("team_permission_recovery_uncleared_smart_interruption")
-    finally:
-        reset_session_id(token)
+            if any(getattr(request, "interrupt_owner", None) == _OWNER for request in requests.values()):
+                raise ValueError("team_permission_recovery_uncleared_smart_interruption")
