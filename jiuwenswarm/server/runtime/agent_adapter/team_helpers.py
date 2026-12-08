@@ -612,8 +612,40 @@ class _FollowupInteractBoundaryResult:
     first_request_ready: bool
 
 
-def _team_input_run_context(request: Any) -> dict[str, Any]:
+def _team_trace_agent_name(request: Any) -> str | None:
+    from jiuwenswarm.common.request_ext import METADATA_KEY, TRACE_AGENT_NAME_KEY
+    from jiuwenswarm.common.request_identity import web_routing_identity
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    if getattr(request, "channel_id", None) != "web" or not is_enterprise():
+        return None
+    metadata = getattr(request, "metadata", None)
+    ext = metadata.get(METADATA_KEY) if isinstance(metadata, dict) else None
+    identity = ext.get(TRACE_AGENT_NAME_KEY) if isinstance(ext, dict) else None
+    if not isinstance(identity, dict):
+        return None
+    bot_id = web_routing_identity(metadata).get("bot_id")
+    if not bot_id or identity.get("bot_id") != bot_id:
+        return None
+    name = identity.get("name")
+    if not isinstance(name, str) or len(name) > 128:
+        return None
+    return name.strip() or None
+
+
+def _team_input_run_context(request: Any, *, include_messaging_route: bool = True) -> dict[str, Any] | None:
     """Build the invocation-scoped context consumed by Team leader rails."""
+    from jiuwenswarm.common.request_ext import TRACE_AGENT_NAME_KEY
+
+    context = _team_messaging_context(request) if include_messaging_route else None
+    name = _team_trace_agent_name(request)
+    if name:
+        context = dict(context or {})
+        context["extra"] = {**context.get("extra", {}), TRACE_AGENT_NAME_KEY: name}
+    return context
+
+
+def _team_messaging_context(request: Any) -> dict[str, Any]:
     inherited = session_messaging_route_context(request) or {}
     try:
         hop_count = max(0, int(inherited.get("hop_count") or 0))
@@ -4619,7 +4651,7 @@ async def _process_team_message_stream(
         else TeamWaiterKind.NONE
     )
     has_execution_context = isinstance(execution_context, TeamExecutionContext)
-    run_context = _team_input_run_context(request) if has_execution_context else None
+    run_context = _team_input_run_context(request, include_messaging_route=has_execution_context)
     from jiuwenswarm.agents.harness.common.rails.permissions.root_context import extract_permission_user_content
     from jiuwenswarm.common.team_memory_binding import team_memory_user_context
 

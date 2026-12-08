@@ -21,6 +21,7 @@ from typing import Any, Mapping
 ENV_FORWARD_HEADERS = "JIUWENSWARM_REQUEST_EXT_FORWARD_HEADERS"
 ENV_FORWARD_HEADERS_LEGACY = "JIUWENCLAW_REQUEST_EXT_FORWARD_HEADERS"
 METADATA_KEY = "ext"
+TRACE_AGENT_NAME_KEY = "_jiuwen_trace_agent_name"
 
 # Gateway -> AgentServer 的内部 REST 载体。浏览器侧仍使用配置白名单中的原始
 # header/query，不能直接把本头当作公开入口或鉴权凭据。
