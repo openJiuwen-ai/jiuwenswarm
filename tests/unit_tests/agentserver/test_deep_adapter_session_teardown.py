@@ -204,7 +204,15 @@ def test_is_session_live_when_deep_agent_stream_task_running() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cleanup_session_adapter_removes_idle_child_adapter() -> None:
+async def test_cleanup_session_adapter_removes_idle_child_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forgotten: list[str] = []
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_forget_session_step_tracks",
+        staticmethod(forgotten.append),
+    )
     child = _IdleChildAdapter()
     parent = _make_adapter(
         _is_session_scoped_adapter=False,
@@ -219,6 +227,7 @@ async def test_cleanup_session_adapter_removes_idle_child_adapter() -> None:
 
     assert removed is True
     assert child.cleaned is True
+    assert forgotten == ["sess_exit"]
     assert getattr(parent, "_session_adapters") == {}
     assert getattr(parent, "_session_adapter_locks") == {}
     assert getattr(parent, "_session_adapter_last_used") == {}
@@ -227,7 +236,15 @@ async def test_cleanup_session_adapter_removes_idle_child_adapter() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cleanup_session_adapter_keeps_pending_permission_owner() -> None:
+async def test_cleanup_session_adapter_keeps_pending_permission_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forgotten: list[str] = []
+    monkeypatch.setattr(
+        JiuWenSwarmDeepAdapter,
+        "_forget_session_step_tracks",
+        staticmethod(forgotten.append),
+    )
     child = _IdleChildAdapter()
     card = child._root_permission_queue.begin(
         root_session_id="sess-pending",
@@ -258,6 +275,7 @@ async def test_cleanup_session_adapter_keeps_pending_permission_owner() -> None:
 
     assert removed is False
     assert child.cleaned is False
+    assert forgotten == []
     assert parent._session_adapters == {"sess-pending": child}
 
 

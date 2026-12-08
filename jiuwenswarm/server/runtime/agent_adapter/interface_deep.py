@@ -4509,8 +4509,44 @@ class JiuWenSwarmDeepAdapter:
         control = controls.get(sid)
         return bool(control is not None and control.list_live())
 
+    @staticmethod
+    def _forget_session_step_tracks(session_id: str) -> None:
+        """Drop in-memory agent-step baselines after idle adapter eviction.
+
+        Durable step KV records are kept so the next turn can ``recover()``.
+        Failures are logged and swallowed: adapter cleanup already succeeded.
+        """
+        if not session_id:
+            return
+        try:
+            from openjiuwen.core.session.checkpointer import CheckpointerFactory
+
+            checkpointer = CheckpointerFactory.get_checkpointer()
+        except Exception as exc:  # noqa: BLE001 - best-effort RSS release
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] skip step-track forget: session_id=%s error=%s",
+                session_id,
+                exc,
+            )
+            return
+        forget = getattr(checkpointer, "forget_agent_steps", None)
+        if not callable(forget):
+            return
+        try:
+            forget(session_id)
+        except Exception as exc:  # noqa: BLE001 - best-effort RSS release
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] step-track forget failed: session_id=%s error=%s",
+                session_id,
+                exc,
+            )
+
     async def cleanup_session_adapter(self, session_id: str | None) -> bool:
-        """Release an idle session-scoped adapter without deleting session history."""
+        """Release an idle session-scoped adapter without deleting session history.
+
+        On success also drops in-memory agent-step tracks for the session so
+        idle eviction frees RSS; disk checkpoints remain for later recover.
+        """
         sid = self._session_adapter_key(session_id)
         retain_session = getattr(
             getattr(self, "_heartbeat_service", None),
@@ -4533,6 +4569,7 @@ class JiuWenSwarmDeepAdapter:
             ):
                 return False
             await self.cleanup()
+            self._forget_session_step_tracks(sid)
             return True
 
         lock = self._session_adapter_locks.get(sid)
@@ -4611,6 +4648,7 @@ class JiuWenSwarmDeepAdapter:
         if remove_lock_after_release and self._is_session_lock_idle(sid, lock):
             self._session_adapter_locks.pop(sid, None)
         if cleaned:
+            self._forget_session_step_tracks(sid)
             logger.info("[JiuWenSwarmDeepAdapter] session scoped DeepAgent removed: session_id=%s", sid)
         return cleaned
 

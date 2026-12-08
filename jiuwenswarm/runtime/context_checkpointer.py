@@ -188,5 +188,10 @@ class ContextCheckpointer(Checkpointer):
     async def release(self, session_id: str) -> Any:
         return await self.delegate.release(session_id)
 
+    def forget_agent_steps(self, session_id: str) -> None:
+        forget = getattr(self.delegate, "forget_agent_steps", None)
+        if callable(forget):
+            forget(session_id)
+
     def graph_store(self) -> Any:
         return self.delegate.graph_store()
