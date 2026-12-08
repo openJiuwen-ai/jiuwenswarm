@@ -76,6 +76,9 @@ def _make_channel(captured: list, sent: list) -> XiaoyiChannel:
     # AskUser 结构化选项卡出站/应答路径开启；版本开关相关用例显式覆盖本表
     # （未达门限 / 未上报 → 文本回退，见 test_ask_user_prompt_falls_back_*）。
     ch._session_app_vers = {"conv-1": "11.7.10.900"}
+    # 默认按手机端跑（device_type 缺失/phone 均按手机端门限）；手表端用例
+    # 显式覆盖本表（见 test_ask_user_watch_device_version_gate）。
+    ch._session_device_types = {}
     ch._session_model_names = {}
     ch._ws_connections = {"k": _FakeWs(sent)}
     ch._accumulated_texts = {}
@@ -115,14 +118,18 @@ def _make_channel(captured: list, sent: list) -> XiaoyiChannel:
     return ch
 
 
-def _build_stream_msg(text, client_vars=None, conv="conv-1", top="top-1", task="task-1", files=None, app_ver="11.7.10.900"):
+def _build_stream_msg(text, client_vars=None, conv="conv-1", top="top-1", task="task-1", files=None, app_ver="11.7.10.900", device_type="phone"):
     parts = []
     if client_vars is not None:
         parts.append({
             "kind": "data",
             "data": {"variables": {
                 "clientVariables": client_vars,
-                "systemVariables": {"push_id": "p1", "app_ver": app_ver},
+                "systemVariables": {
+                    "push_id": "p1",
+                    "app_ver": app_ver,
+                    "device_type": device_type,
+                },
             }},
         })
     if text:
@@ -790,6 +797,65 @@ async def test_ask_user_app_ver_extracted_from_system_variables(cfg_file):
         m = captured[-1]
         assert m.metadata["xiaoyi_app_ver"] == "11.7.10.900"
         assert ch._ask_user_tabs_enabled("conv-1") is True
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_ask_user_watch_device_version_gate(cfg_file):
+    """手表端（systemVariables.device_type=smartWatch）走独立版本线门限。
+
+    13.26.11.302（含等号）起开启选项卡；更早版本 fail-closed（出站文本
+    回退）。device_type 按逻辑会话记录并随 metadata.xiaoyi_device_type
+    透传给 AgentServer，保持与 gateway 出站分流同口径。
+    """
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        await ch._handle_message_stream(_build_stream_msg(
+            "你好",
+            client_vars={"workspace": None},
+            task="task-w1",
+            app_ver="13.26.11.301",
+            device_type="smartWatch",
+        ))
+        assert ch._session_app_vers["conv-1"] == "13.26.11.301"
+        assert ch._session_device_types["conv-1"] == "smartWatch"
+        assert captured[-1].metadata["xiaoyi_device_type"] == "smartWatch"
+        # 低于手表门限：即使版本号远高于手机门限也不得开启
+        assert ch._ask_user_tabs_enabled("conv-1") is False
+
+        # 升级到门限：同一手表端开启选项卡
+        ch._session_app_vers["conv-1"] = "13.26.11.302"
+        assert ch._ask_user_tabs_enabled("conv-1") is True
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_ask_user_pad_device_uses_phone_version_gate(cfg_file):
+    """device_type=pad 与 phone 同门限（>= 11.7.10.208 含等号）。
+
+    平板端不做独立版本线，复用手机端门限：门限等号开启、门限下方
+    fail-closed；device_type 同样按逻辑会话记录并透传 metadata。
+    """
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        await ch._handle_message_stream(_build_stream_msg(
+            "你好",
+            client_vars={"workspace": None},
+            task="task-pad",
+            app_ver="11.7.10.208",
+            device_type="pad",
+        ))
+        assert ch._session_device_types["conv-1"] == "pad"
+        assert captured[-1].metadata["xiaoyi_device_type"] == "pad"
+        assert ch._ask_user_tabs_enabled("conv-1") is True
+
+        # 门限下方（边界-1）：pad 同样关闭，走文本回退
+        ch._session_app_vers["conv-1"] = "11.7.10.207"
+        assert ch._ask_user_tabs_enabled("conv-1") is False
     finally:
         _cleanup_tasks(ch)
 

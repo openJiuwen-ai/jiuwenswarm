@@ -1347,10 +1347,14 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         self._ask_user_rail: StructuredAskUserRail | None = None
         self._tool_visibility_rail: XiaoyiDefaultToolVisibilityRail | None = None
         self._permission_rail: Any = None
-        # xiaoyi 手机端版本（gateway 随 metadata.xiaoyi_app_ver 透传，会话内
-        # 稳定）：AskUser 结构化选项卡/交互能力的按请求开关依据，达到门限
-        # （ASK_USER_TABS_MIN_APP_VER）才开启（见 _xiaoyi_interaction_supported）。
+        # xiaoyi 端侧版本/设备类型（gateway 随 metadata.xiaoyi_app_ver /
+        # xiaoyi_device_type 透传，会话内稳定）：AskUser 结构化选项卡/交互
+        # 能力的按请求开关依据，达到门限（手机端
+        # ASK_USER_TABS_MIN_APP_VER / 手表端 smartWatch 独立版本线
+        # ASK_USER_TABS_MIN_WATCH_APP_VER）才开启（见
+        # _xiaoyi_interaction_supported）。
         self._client_app_ver: str = ""
+        self._client_device_type: str = ""
         self._avatar_rail: Any = None
         self._memory_forbidden_rail: Any = None
         self._tool_cards = None
@@ -2562,12 +2566,13 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
     def _mark_xiaoyi_client_app_ver(
         self, request_metadata: dict[str, Any] | None
     ) -> None:
-        """从请求 metadata 记录 xiaoyi 手机端 app_ver（会话内稳定事实）。
+        """从请求 metadata 记录 xiaoyi 端侧版本/设备类型（会话内稳定事实）。
 
-        gateway 在每条 chat.send/resume 消息的 metadata.xiaoyi_app_ver 透传
-        （源自入站 systemVariables.app_ver）。装配期（会话 adapter 创建时）
-        尚不可知，故由每请求的 _update_runtime_config 首跑补记；只记非空值，
-        与 gateway 侧"最后非空覆盖"口径一致。
+        gateway 在每条 chat.send/resume 消息的 metadata.xiaoyi_app_ver /
+        metadata.xiaoyi_device_type 透传（源自入站 systemVariables.app_ver /
+        device_type）。装配期（会话 adapter 创建时）尚不可知，故由每请求的
+        _update_runtime_config 首跑补记；只记非空值，与 gateway 侧"最后非空
+        覆盖"口径一致。
 
         Args:
             request_metadata: 请求 metadata 字典；非 xiaoyi 渠道忽略。
@@ -2577,27 +2582,42 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         if not isinstance(request_metadata, dict):
             return
         app_ver = str(request_metadata.get("xiaoyi_app_ver") or "").strip()
-        if not app_ver or app_ver == self._client_app_ver:
+        device_type = str(
+            request_metadata.get("xiaoyi_device_type") or ""
+        ).strip()
+        if app_ver == self._client_app_ver and (
+            device_type == self._client_device_type
+        ):
             return
-        self._client_app_ver = app_ver
+        if app_ver:
+            self._client_app_ver = app_ver
+        if device_type:
+            self._client_device_type = device_type
         logger.info(
             "[JiuWenSwarmDeepAdapter] xiaoyi client app_ver=%s "
-            "(ask_user tabs supported=%s)",
-            app_ver,
-            xiaoyi_ask_user_tabs_supported(app_ver),
+            "device_type=%s (ask_user tabs supported=%s)",
+            self._client_app_ver or "-",
+            self._client_device_type or "-",
+            xiaoyi_ask_user_tabs_supported(
+                self._client_app_ver, self._client_device_type
+            ),
         )
 
     def _xiaoyi_interaction_supported(self) -> bool:
-        """xiaoyi 手机端是否支持 AskUser 交互（选项卡出站/结构化应答）。
+        """xiaoyi 端侧是否支持 AskUser 交互（选项卡出站/结构化应答）。
 
-        非 xiaoyi 渠道不受此开关约束（恒 True）。xiaoyi 渠道按 app_ver 判定：
-        达到门限（ASK_USER_TABS_MIN_APP_VER）才开启（app_ver 未上报/缺失按
-        不支持处理，fail-closed——旧端侧不识别选项卡契约字段）。与 gateway
-        出站分流（xiaoyi_connect _ask_user_tabs_enabled）共用同一判定实现。
+        非 xiaoyi 渠道不受此开关约束（恒 True）。xiaoyi 渠道按 app_ver /
+        device_type 判定：达到对应门限（手机端 ASK_USER_TABS_MIN_APP_VER，
+        手表端 smartWatch 走独立版本线 ASK_USER_TABS_MIN_WATCH_APP_VER）
+        才开启；版本未上报/缺失按不支持处理（fail-closed——旧端侧不识别
+        选项卡契约字段）。与 gateway 出站分流（xiaoyi_connect
+        _ask_user_tabs_enabled）共用同一判定实现。
         """
         if not self._is_xiaoyi_channel():
             return True
-        return xiaoyi_ask_user_tabs_supported(self._client_app_ver)
+        return xiaoyi_ask_user_tabs_supported(
+            self._client_app_ver, self._client_device_type
+        )
 
     def _filesystem_rail_enabled_for_profile(self) -> bool:
         raw = self._instance_overrides.get("enable_filesystem_rail", True)
@@ -5980,8 +6000,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                 "(context_engine_config.enabled=false)"
             )
 
-        # xiaoyi 渠道按手机端版本分流（_xiaoyi_interaction_supported，app_ver
-        # 达到门限才参与 AskUser 交互）：装配期会话 adapter 尚未收到首条请求、
+        # xiaoyi 渠道按端侧版本/设备类型分流（_xiaoyi_interaction_supported，
+        # app_ver 达到对应门限才参与 AskUser 交互）：装配期会话 adapter 尚未收到首条请求、
         # 版本未上报，保守摘除 permission_rail；支持选项卡的会话由每请求的
         # _set_permission_rail_enabled（_update_runtime_config）按版本补挂。
         if self._is_xiaoyi_channel() and not self._xiaoyi_interaction_supported():
@@ -7202,8 +7222,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
     async def _set_user_interaction_enabled(self, enabled: bool) -> None:
         """Expose ``ask_user`` only when the requesting client can answer it.
 
-        xiaoyi 渠道按手机端版本分流（_xiaoyi_interaction_supported）：app_ver
-        达到门限（元组比较）时选项卡可渲染可回答（gateway 侧
+        xiaoyi 渠道按端侧版本/设备类型分流（_xiaoyi_interaction_supported）：
+        app_ver 达到对应门限（元组比较）时选项卡可渲染可回答（gateway 侧
         文本/PermissionReply 兜底），不再强制关闭；低于门限（或未上报）
         维持强制关闭，与已发旧端侧行为一致。
         """
@@ -7284,7 +7304,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             if self._todo_progress_rail is not None:
                 await self._instance.register_rail(self._todo_progress_rail)
                 logger.info("[JiuWenSwarmDeepAdapter] TodoProgressRail registered for agent mode")
-        # xiaoyi 渠道 app_ver 未达门限的会话不注册（_set_user_interaction_enabled
+        # xiaoyi 渠道版本未达门限的会话不注册（_set_user_interaction_enabled
         # 同步摘除兜底），避免每请求"注册→摘除"震荡；其余渠道不受影响。
         if self._ask_user_rail is None and self._xiaoyi_interaction_supported():
             self._ask_user_rail = self._build_structured_ask_user_rail()
@@ -7935,9 +7955,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             circuit_breaker_rail.set_language(self._resolve_output_language())
         stage_timer.mark("rail_setters")
 
-        # xiaoyi 手机端版本首跑补记（会话 adapter 装配期尚不可知），必须在
-        # rails 装配/交互开关之前——_update_agent_rails 与 _set_user_interaction_enabled
-        # 都按它分流（app_ver 未达门限的会话不参与 AskUser 交互）。
+        # xiaoyi 端侧版本/设备类型首跑补记（会话 adapter 装配期尚不可知），
+        # 必须在 rails 装配/交互开关之前——_update_agent_rails 与
+        # _set_user_interaction_enabled 都按它分流（版本未达门限的会话不参与
+        # AskUser 交互）。
         self._mark_xiaoyi_client_app_ver(runtime_config.request_metadata)
 
         self._schedule_runtime_state_write(
@@ -7958,8 +7979,8 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         await self._set_user_interaction_enabled(runtime_config.supports_user_interaction)
         stage_timer.mark("user_interaction")
 
-        # xiaoyi 渠道同步挂/摘 PermissionInterruptRail：app_ver 未达门限的
-        # 旧版手机端不参与审批交互（出站文本回退由 gateway 负责），rail 摘除
+        # xiaoyi 渠道同步挂/摘 PermissionInterruptRail：版本未达门限的
+        # 旧版端侧不参与审批交互（出站文本回退由 gateway 负责），rail 摘除
         # 与装配期剥离语义一致；支持时保持挂载（装配已注册则 no-op）。
         if self._is_xiaoyi_channel():
             await self._set_permission_rail_enabled(

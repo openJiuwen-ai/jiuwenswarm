@@ -1,9 +1,11 @@
-"""端侧 app_ver 版本判定（xiaoyi 手机端）。
+"""端侧 app_ver / device_type 版本判定（xiaoyi 手机/手表端）。
 
 AskUser 结构化选项卡（status-update input-required 出站 + ToolExecute/
-InvokeRsp 应答回传 + ask_user_id 契约字段）仅对 app_ver 达到门限
-ASK_USER_TABS_MIN_APP_VER（完整元组逐段比较 >=）的手机端开启。
-app_ver 由手机端随消息 data part 的
+InvokeRsp 应答回传 + ask_user_id 契约字段）仅对 app_ver 达到门限的端侧
+开启：手机端用 ASK_USER_TABS_MIN_APP_VER；手表端
+（variables.systemVariables.device_type=smartWatch，独立版本线）用
+ASK_USER_TABS_MIN_WATCH_APP_VER（均为完整元组逐段比较 >=）。
+app_ver 与 device_type 由端侧随消息 data part 的
 variables.systemVariables 携带（与 push_id 同层，既有字段，四段如
 "11.7.10.900"）；缺失/非法版本一律按不支持处理（fail-closed）——旧
 端侧对契约外字段做严格 schema 校验，宁可不发卡也不能破坏旧版本。
@@ -12,11 +14,20 @@ gateway（xiaoyi_connect）与 server（agent_adapter）共用同一实现，
 避免两份拷贝语义漂移。
 """
 
-# 选项卡契约最低端侧版本门限（元组逐段比较，>=）。11.7.10 线第 208 构建
+# 手机端选项卡契约最低端侧版本门限（元组逐段比较，>=）。11.7.10 线第 208 构建
 # 起端侧支持选项卡契约：11.7.10.208（含等号）与 11.7.10.209+ / 11.7.11+ 开启；
 # 11.7.10.207 及更早（含裸三段 "11.7.10"/"11.7.9"，元组前缀比较小于四段
 # 门限）与未上报/非法版本 fail-closed 走文本回退。
 ASK_USER_TABS_MIN_APP_VER = (11, 7, 10, 208)
+
+# 手表端选项卡契约最低端侧版本门限（元组逐段比较，>=）。手表走独立版本线
+# 13.26.x：13.26.11.302（含等号）及更新构建开启，更早（含裸三段
+# "13.26.11"/"13.26.10"）/ 未上报/非法版本 fail-closed 走文本回退。
+ASK_USER_TABS_MIN_WATCH_APP_VER = (13, 26, 11, 302)
+
+# systemVariables.device_type 表示手表端的取值（归一后比较，见
+# is_watch_device_type）。
+WATCH_DEVICE_TYPE = "smartwatch"
 
 
 def parse_version_tuple(app_ver: str) -> tuple[int, ...] | None:
@@ -49,18 +60,46 @@ def parse_version_tuple(app_ver: str) -> tuple[int, ...] | None:
     return tuple(segments)
 
 
-def xiaoyi_ask_user_tabs_supported(app_ver: str) -> bool:
-    """手机端 app_ver 是否支持 AskUser 结构化选项卡（达到门限）。
+def is_watch_device_type(device_type: str) -> bool:
+    """端侧 device_type 是否表示手表端（systemVariables.device_type）。
 
-    完整元组逐段比较：>= ASK_USER_TABS_MIN_APP_VER（含等号）支持；
-    低于门限（11.7.10.207 及更早，含裸三段 "11.7.10"/"11.7.9"）不支持；缺失/非法
-    解析为 None，按不支持处理（fail-closed）。
+    手表端取值为 ``smartWatch``（大小写固定）；这里按大小写不敏感、
+    忽略 ``_``/``-``/空格等分隔符归一后比较，兼容 ``smart_watch`` 等
+    上报变体。
+
+    Args:
+        device_type: 端侧上报的设备类型字符串，如 "smartWatch"。
+
+    Returns:
+        归一后为手表类型时 True，否则 False。
+    """
+    normalized = "".join(
+        ch for ch in str(device_type or "").strip().lower() if ch.isalnum()
+    )
+    return normalized == WATCH_DEVICE_TYPE
+
+
+def xiaoyi_ask_user_tabs_supported(
+    app_ver: str, device_type: str = ""
+) -> bool:
+    """端侧是否支持 AskUser 结构化选项卡（按设备类型选版本门限）。
+
+    手表端（device_type 归一后为 smartWatch）用独立版本线门限
+    ASK_USER_TABS_MIN_WATCH_APP_VER；其余设备（phone/pad/未上报）用
+    ASK_USER_TABS_MIN_APP_VER。均为完整元组逐段比较（>= 含等号），
+    缺失/非法版本解析为 None，按不支持处理（fail-closed）。
 
     Args:
         app_ver: 端侧上报的版本字符串；缺失按不支持处理。
+        device_type: 端侧上报的设备类型（systemVariables.device_type）；
+            缺失或非手表值按手机端门限判定。
 
     Returns:
-        版本达到门限 ASK_USER_TABS_MIN_APP_VER 时为 True，否则 False。
+        版本达到对应门限时为 True，否则 False。
     """
     parsed = parse_version_tuple(app_ver)
-    return parsed is not None and parsed >= ASK_USER_TABS_MIN_APP_VER
+    if parsed is None:
+        return False
+    if is_watch_device_type(device_type):
+        return parsed >= ASK_USER_TABS_MIN_WATCH_APP_VER
+    return parsed >= ASK_USER_TABS_MIN_APP_VER

@@ -322,24 +322,33 @@ def test_build_inputs_gates_xiaoyi_user_interaction_by_app_ver(monkeypatch):
     """xiaoyi 交互能力按手机端 app_ver 判定（gateway 随 metadata.xiaoyi_app_ver
     透传，源自 systemVariables.app_ver）：
 
-    - >= 门限 ASK_USER_TABS_MIN_APP_VER（11.7.10.208 含等号，如 11.7.10.208、
-      11.7.10.900、11.7.11.100）→ 交互开启（选项卡可渲染可回答）；
-    - 低于门限（11.7.10.207 及更早，含裸三段 "11.7.10"/"11.7.9"）/ 未上报 →
-      fail-closed 关闭（旧端侧不识别选项卡契约字段）。
+    - 手机端：>= 门限 ASK_USER_TABS_MIN_APP_VER（11.7.10.208 含等号，如
+      11.7.10.208、11.7.10.900、11.7.11.100）→ 交互开启（选项卡可渲染可
+      回答）；低于门限（11.7.10.207 及更早，含裸三段 "11.7.10"/"11.7.9"）/
+      未上报 → fail-closed 关闭（旧端侧不识别选项卡契约字段）。
+    - 手表端（metadata.xiaoyi_device_type=smartWatch）：走独立版本线门限
+      ASK_USER_TABS_MIN_WATCH_APP_VER（13.26.11.302 含等号），手机版本线
+      版本号不适用。
+    - 平板端（metadata.xiaoyi_device_type=pad）：与 phone 同门限
+      ASK_USER_TABS_MIN_APP_VER（11.7.10.208 含等号）。
     """
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
     monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
     monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
 
-    def _build(app_ver):
-        metadata = {"xiaoyi_app_ver": app_ver} if app_ver else None
+    def _build(app_ver, device_type=""):
+        metadata = {}
+        if app_ver:
+            metadata["xiaoyi_app_ver"] = app_ver
+        if device_type:
+            metadata["xiaoyi_device_type"] = device_type
         return AgentRequest(
             request_id=f"req-xiaoyi-{app_ver or 'nover'}",
             channel_id="xiaoyi",
             session_id="xiaoyi_session",
             params={"query": "hello"},
-            metadata=metadata,
+            metadata=metadata or None,
         )
 
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(_build("11.7.10.208"))
@@ -365,6 +374,39 @@ def test_build_inputs_gates_xiaoyi_user_interaction_by_app_ver(monkeypatch):
     assert inputs["supports_user_interaction"] is False
 
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(_build("11.7.10"))
+    assert inputs["supports_user_interaction"] is False
+
+    # 手表端（smartWatch）走独立版本线门限 13.26.11.302（含等号）
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("13.26.11.302", "smartWatch")
+    )
+    assert inputs["supports_user_interaction"] is True
+
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("13.26.11.302.beta1", "smartWatch")
+    )
+    assert inputs["supports_user_interaction"] is True
+
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("13.26.11.301", "smartWatch")
+    )
+    assert inputs["supports_user_interaction"] is False
+
+    # 手机端版本线达不到手表门限（即使远高于手机门限）
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("11.7.10.900", "smartWatch")
+    )
+    assert inputs["supports_user_interaction"] is False
+
+    # 平板端（pad）与手机端同门限 11.7.10.208（含等号）
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("11.7.10.208", "pad")
+    )
+    assert inputs["supports_user_interaction"] is True
+
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("11.7.10.207", "pad")
+    )
     assert inputs["supports_user_interaction"] is False
 
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(_build("11.7.9.301"))
