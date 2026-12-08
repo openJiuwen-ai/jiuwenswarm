@@ -100,6 +100,74 @@ def test_release_validates_pypi_pins(tmp_path, name, specifier, locked_version, 
             validate_release_dependencies(tmp_path)
 
 
+OBS_CORE_URL = (
+    "https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/"
+    "0.1.22/dist/openjiuwen-0.1.22-py3-none-any.whl"
+)
+OBS_DIGEST = "1" * 64
+
+
+def _obs_project(root):
+    _project(root)
+    pinned = f"{OBS_CORE_URL}#sha256={OBS_DIGEST}"
+    manifest = root / "pyproject.toml"
+    manifest.write_text(manifest.read_text().replace(f"git+{OFFICIAL}@{REVISION}", pinned))
+    (root / "uv.lock").write_text(
+        '[[package]]\nname = "openjiuwen"\nversion = "0.1.22"\n'
+        f'source = {{ url = "{OBS_CORE_URL}" }}\n'
+        f'wheels = [{{ url = "{OBS_CORE_URL}", hash = "sha256:{OBS_DIGEST}" }}]\n'
+    )
+    return pinned
+
+
+def test_obs_core_hash_reaches_wheel_metadata(tmp_path):
+    pinned = _obs_project(tmp_path)
+    subprocess.run(
+        [sys.executable, "-c", "import setuptools.build_meta as b; b.build_wheel('dist')"],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    )
+    with ZipFile(next((tmp_path / "dist").glob("*.whl"))) as wheel:
+        metadata = next(name for name in wheel.namelist() if name.endswith(".dist-info/METADATA"))
+        requirements = Parser().parsestr(wheel.read(metadata).decode()).get_all("Requires-Dist")
+    assert any(Requirement(raw).url == pinned for raw in requirements)
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_obs_core_requires_consistent_uv_override(tmp_path, matching):
+    pinned = _obs_project(tmp_path)
+    override = pinned if matching else pinned.replace(OBS_DIGEST, "2" * 64)
+    with (tmp_path / "pyproject.toml").open("a", encoding="utf-8") as config:
+        config.write(f'[tool.uv]\noverride-dependencies = ["openjiuwen[cua] @ {override}"]\n')
+        config.write(f'[tool.uv.sources]\nopenjiuwen = {{ url = "{pinned}" }}\n')
+    if matching:
+        validate_release_dependencies(tmp_path)
+    else:
+        with pytest.raises(ValueError, match="Release blocked"):
+            validate_release_dependencies(tmp_path)
+
+
+@pytest.mark.parametrize(("file", "before", "after"), [
+    ("pyproject.toml", "openjiuwen-ci.obs.", "other.obs."),
+    ("pyproject.toml", "/dist/", "/other/"),
+    ("pyproject.toml", "#sha256=" + OBS_DIGEST, ""),
+    ("pyproject.toml", "#sha256=" + OBS_DIGEST, "#sha256=1234"),
+    ("pyproject.toml", "openjiuwen @", "agent-gateway @"),
+    ("uv.lock", OBS_DIGEST, "2" * 64),
+    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"'),
+    ("uv.lock", 'source = { url = "https://openjiuwen-ci', 'source = { url = "https://other'),
+    ("uv.lock", 'wheels = [{ url = "https://openjiuwen-ci', 'wheels = [{ url = "https://other'),
+    ("uv.lock", 'name = "openjiuwen"', 'name = "another"'),
+])
+def test_obs_core_rejects_invalid_pins(tmp_path, file, before, after):
+    _obs_project(tmp_path)
+    path = tmp_path / file
+    contents = path.read_text()
+    assert before in contents
+    path.write_text(contents.replace(before, after))
+    with pytest.raises(ValueError, match="Release blocked"):
+        validate_release_dependencies(tmp_path)
+
+
 @pytest.mark.parametrize("constraint", ["", ">=0.1.20", "==0.1.22"])
 def test_release_uses_official_uv_source_for_git_requirements(tmp_path, constraint):
     (tmp_path / "pyproject.toml").write_text(
