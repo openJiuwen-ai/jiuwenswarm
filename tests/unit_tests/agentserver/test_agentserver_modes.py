@@ -331,13 +331,14 @@ def test_build_inputs_gates_xiaoyi_user_interaction_by_app_ver(monkeypatch):
       版本号不适用。
     - 平板端（metadata.xiaoyi_device_type=pad）：与 phone 同门限
       ASK_USER_TABS_MIN_APP_VER（11.7.10.208 含等号）。
+    - device_type 缺失（未上报）：无法判断版本线，fail-closed 关闭。
     """
     from jiuwenswarm.server.runtime.agent_adapter import interface as interface_module
 
     monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
     monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
 
-    def _build(app_ver, device_type=""):
+    def _build(app_ver, device_type="phone"):
         metadata = {}
         if app_ver:
             metadata["xiaoyi_app_ver"] = app_ver
@@ -420,6 +421,62 @@ def test_build_inputs_gates_xiaoyi_user_interaction_by_app_ver(monkeypatch):
 
     inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(_build(""))
     assert inputs["supports_user_interaction"] is False
+
+    # device_type 缺失：无法判断版本线，fail-closed 关闭（手机版本线同样关闭）
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("11.7.10.900", "")
+    )
+    assert inputs["supports_user_interaction"] is False
+
+    inputs, _, _ = interface_module.JiuWenSwarm().build_inputs(
+        _build("13.26.11.302", "")
+    )
+    assert inputs["supports_user_interaction"] is False
+
+
+def test_deep_adapter_records_client_info_as_frame_pair():
+    """adapter 侧 app_ver / device_type 同帧成对记录并按双门限判定。
+
+    app_ver 非空的帧为权威帧整对覆盖（device_type 缺失记空），与 gateway
+    口径一致；手表版本线走手表门限，手机端走手机门限，device_type 缺失
+    无法判断版本线时 fail-closed。
+    """
+    adapter = interface_deep_module.JiuWenSwarmDeepAdapter()
+    adapter._instance_overrides = {"channel_id": "xiaoyi"}
+
+    # 装配期未上报：fail-closed
+    assert adapter._xiaoyi_interaction_supported() is False
+
+    # 手表端：低于手表门限关闭、达到门限开启
+    adapter._mark_xiaoyi_client_app_ver(
+        {"xiaoyi_app_ver": "13.26.11.301", "xiaoyi_device_type": "smartWatch"}
+    )
+    assert adapter._client_app_ver == "13.26.11.301"
+    assert adapter._client_device_type == "smartWatch"
+    assert adapter._xiaoyi_interaction_supported() is False
+
+    adapter._mark_xiaoyi_client_app_ver(
+        {"xiaoyi_app_ver": "13.26.11.302", "xiaoyi_device_type": "smartWatch"}
+    )
+    assert adapter._xiaoyi_interaction_supported() is True
+
+    # 手机端帧未带 device_type：整对覆盖，不沿用残留 smartWatch；
+    # device_type 缺失无法判断版本线 → fail-closed
+    adapter._mark_xiaoyi_client_app_ver({"xiaoyi_app_ver": "11.7.10.900"})
+    assert adapter._client_device_type == ""
+    assert adapter._xiaoyi_interaction_supported() is False
+
+    # 手机端上报 device_type=phone：按手机门限放行
+    adapter._mark_xiaoyi_client_app_ver(
+        {"xiaoyi_app_ver": "11.7.10.900", "xiaoyi_device_type": "phone"}
+    )
+    assert adapter._xiaoyi_interaction_supported() is True
+
+    # 手机端版本低于门限：fail-closed
+    adapter._mark_xiaoyi_client_app_ver(
+        {"xiaoyi_app_ver": "11.7.10.207", "xiaoyi_device_type": "phone"}
+    )
+    assert adapter._xiaoyi_interaction_supported() is False
 
 
 def test_build_inputs_disables_user_interaction_when_xiaoyi_explicitly_opts_out(monkeypatch):

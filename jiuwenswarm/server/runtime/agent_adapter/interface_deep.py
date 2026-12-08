@@ -2571,8 +2571,9 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         gateway 在每条 chat.send/resume 消息的 metadata.xiaoyi_app_ver /
         metadata.xiaoyi_device_type 透传（源自入站 systemVariables.app_ver /
         device_type）。装配期（会话 adapter 创建时）尚不可知，故由每请求的
-        _update_runtime_config 首跑补记；只记非空值，与 gateway 侧"最后非空
-        覆盖"口径一致。
+        _update_runtime_config 首跑补记。app_ver 与 device_type 视为同帧
+        同源的事实成对覆盖：app_ver 为空的帧不更新，app_ver 非空时整对
+        替换（device_type 缺失记空），与 gateway 侧口径一致。
 
         Args:
             request_metadata: 请求 metadata 字典；非 xiaoyi 渠道忽略。
@@ -2585,14 +2586,17 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         device_type = str(
             request_metadata.get("xiaoyi_device_type") or ""
         ).strip()
+        # 无版本的帧不是权威帧：保持已记录的成对事实，避免空值回退。
+        if not app_ver:
+            return
         if app_ver == self._client_app_ver and (
             device_type == self._client_device_type
         ):
             return
-        if app_ver:
-            self._client_app_ver = app_ver
-        if device_type:
-            self._client_device_type = device_type
+        # 同帧成对覆盖（与 gateway 口径一致）：device_type 缺失记空，不沿用
+        # 上一帧/上一台设备的值，避免拼出跨设备混合对。
+        self._client_app_ver = app_ver
+        self._client_device_type = device_type
         logger.info(
             "[JiuWenSwarmDeepAdapter] xiaoyi client app_ver=%s "
             "device_type=%s (ask_user tabs supported=%s)",
@@ -2609,9 +2613,9 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         非 xiaoyi 渠道不受此开关约束（恒 True）。xiaoyi 渠道按 app_ver /
         device_type 判定：达到对应门限（手机端 ASK_USER_TABS_MIN_APP_VER，
         手表端 smartWatch 走独立版本线 ASK_USER_TABS_MIN_WATCH_APP_VER）
-        才开启；版本未上报/缺失按不支持处理（fail-closed——旧端侧不识别
-        选项卡契约字段）。与 gateway 出站分流（xiaoyi_connect
-        _ask_user_tabs_enabled）共用同一判定实现。
+        才开启；版本或 device_type 未上报/缺失按不支持处理（fail-closed——
+        无法判断版本线，旧端侧不识别选项卡契约字段）。与 gateway 出站
+        分流（xiaoyi_connect _ask_user_tabs_enabled）共用同一判定实现。
         """
         if not self._is_xiaoyi_channel():
             return True

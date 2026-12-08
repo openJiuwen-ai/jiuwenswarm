@@ -75,10 +75,11 @@ def _make_channel(captured: list, sent: list) -> XiaoyiChannel:
     # 门限见 ASK_USER_TABS_MIN_APP_VER=11.7.10.208 含等号）：
     # AskUser 结构化选项卡出站/应答路径开启；版本开关相关用例显式覆盖本表
     # （未达门限 / 未上报 → 文本回退，见 test_ask_user_prompt_falls_back_*）。
-    ch._session_app_vers = {"conv-1": "11.7.10.900"}
-    # 默认按手机端跑（device_type 缺失/phone 均按手机端门限）；手表端用例
-    # 显式覆盖本表（见 test_ask_user_watch_device_version_gate）。
-    ch._session_device_types = {}
+    # 端侧版本/设备类型同帧成对记录（默认手机端 phone；device_type 缺失
+    # 按 fail-closed 关闭，未上报用例显式覆盖本表）。
+    ch._session_client_infos = {
+        "conv-1": {"app_ver": "11.7.10.900", "device_type": "phone"}
+    }
     ch._session_model_names = {}
     ch._ws_connections = {"k": _FakeWs(sent)}
     ch._accumulated_texts = {}
@@ -705,7 +706,10 @@ async def test_ask_user_prompt_falls_back_to_text_for_old_client(cfg_file):
     captured, sent = [], []
     ch = _make_channel(captured, sent)
     try:
-        ch._session_app_vers["conv-1"] = "11.7.9.200"
+        ch._session_client_infos["conv-1"] = {
+            "app_ver": "11.7.9.200",
+            "device_type": "phone",
+        }
         ask = _make_ask_user_event("req-778")
         await ch._send_legacy(ask)
 
@@ -767,7 +771,7 @@ async def test_ask_user_prompt_fails_closed_without_app_ver(cfg_file):
     captured, sent = [], []
     ch = _make_channel(captured, sent)
     try:
-        ch._session_app_vers.pop("conv-1", None)
+        ch._session_client_infos.pop("conv-1", None)
         await ch._send_legacy(_make_ask_user_event("req-779"))
 
         assert ch._pending_approvals["conv-1"]["request_id"] == "req-779"
@@ -786,14 +790,17 @@ async def test_ask_user_app_ver_extracted_from_system_variables(cfg_file):
     captured, sent = [], []
     ch = _make_channel(captured, sent)
     try:
-        ch._session_app_vers.pop("conv-1", None)
+        ch._session_client_infos.pop("conv-1", None)
         await ch._handle_message_stream(_build_stream_msg(
             "你好",
             client_vars={"workspace": None},
             task="task-11",
             app_ver="11.7.10.900",
         ))
-        assert ch._session_app_vers["conv-1"] == "11.7.10.900"
+        assert ch._session_client_infos["conv-1"] == {
+            "app_ver": "11.7.10.900",
+            "device_type": "phone",
+        }
         m = captured[-1]
         assert m.metadata["xiaoyi_app_ver"] == "11.7.10.900"
         assert ch._ask_user_tabs_enabled("conv-1") is True
@@ -819,14 +826,19 @@ async def test_ask_user_watch_device_version_gate(cfg_file):
             app_ver="13.26.11.301",
             device_type="smartWatch",
         ))
-        assert ch._session_app_vers["conv-1"] == "13.26.11.301"
-        assert ch._session_device_types["conv-1"] == "smartWatch"
+        assert ch._session_client_infos["conv-1"] == {
+            "app_ver": "13.26.11.301",
+            "device_type": "smartWatch",
+        }
         assert captured[-1].metadata["xiaoyi_device_type"] == "smartWatch"
         # 低于手表门限：即使版本号远高于手机门限也不得开启
         assert ch._ask_user_tabs_enabled("conv-1") is False
 
         # 升级到门限：同一手表端开启选项卡
-        ch._session_app_vers["conv-1"] = "13.26.11.302"
+        ch._session_client_infos["conv-1"] = {
+            "app_ver": "13.26.11.302",
+            "device_type": "smartWatch",
+        }
         assert ch._ask_user_tabs_enabled("conv-1") is True
     finally:
         _cleanup_tasks(ch)
@@ -849,12 +861,75 @@ async def test_ask_user_pad_device_uses_phone_version_gate(cfg_file):
             app_ver="11.7.10.208",
             device_type="pad",
         ))
-        assert ch._session_device_types["conv-1"] == "pad"
+        assert ch._session_client_infos["conv-1"] == {
+            "app_ver": "11.7.10.208",
+            "device_type": "pad",
+        }
         assert captured[-1].metadata["xiaoyi_device_type"] == "pad"
         assert ch._ask_user_tabs_enabled("conv-1") is True
 
         # 门限下方（边界-1）：pad 同样关闭，走文本回退
-        ch._session_app_vers["conv-1"] = "11.7.10.207"
+        ch._session_client_infos["conv-1"] = {
+            "app_ver": "11.7.10.207",
+            "device_type": "pad",
+        }
+        assert ch._ask_user_tabs_enabled("conv-1") is False
+    finally:
+        _cleanup_tasks(ch)
+
+
+@pytest.mark.asyncio
+async def test_ask_user_client_info_pair_overwritten_atomically(cfg_file):
+    """app_ver / device_type 同帧成对覆盖，不拼接跨设备混合对。
+
+    同一 logical_session 多端共用时，两字段必须来自同一帧：a) 只带
+    device_type、不带 app_ver 的帧不更新成对事实（否则手表版本会拼上手机
+    device_type 而走手机门限）；b) app_ver 帧缺 device_type 时整对覆盖为
+    (app_ver, "")，不沿用上一台设备的 device_type，并按 fail-closed 关闭。
+    """
+    captured, sent = [], []
+    ch = _make_channel(captured, sent)
+    try:
+        # 手表端先写入成对事实（低于手表门限 → 文本回退）
+        await ch._handle_message_stream(_build_stream_msg(
+            "你好",
+            client_vars={"workspace": None},
+            task="task-pair-1",
+            app_ver="13.26.11.301",
+            device_type="smartWatch",
+        ))
+        assert ch._ask_user_tabs_enabled("conv-1") is False
+
+        # 只带 device_type、不带 app_ver 的帧：不更新成对事实
+        await ch._handle_message_stream(_build_stream_msg(
+            "你好",
+            client_vars={"workspace": None},
+            task="task-pair-2",
+            app_ver="",
+            device_type="phone",
+        ))
+        assert ch._session_client_infos["conv-1"] == {
+            "app_ver": "13.26.11.301",
+            "device_type": "smartWatch",
+        }
+        # 若按字段分别覆盖会拼成 (13.26.11.301, phone) 走手机门限误放行
+        assert ch._ask_user_tabs_enabled("conv-1") is False
+
+        # app_ver 帧缺 device_type：整对覆盖，不沿用残留 smartWatch
+        await ch._handle_message_stream(_build_stream_msg(
+            "你好",
+            client_vars={"workspace": None},
+            task="task-pair-3",
+            app_ver="11.7.10.900",
+            device_type="",
+        ))
+        assert ch._session_client_infos["conv-1"] == {
+            "app_ver": "11.7.10.900",
+            "device_type": "",
+        }
+        assert captured[-1].metadata["xiaoyi_app_ver"] == "11.7.10.900"
+        assert captured[-1].metadata["xiaoyi_device_type"] == ""
+        # device_type 缺失无法判断版本线：fail-closed 不弹卡
         assert ch._ask_user_tabs_enabled("conv-1") is False
     finally:
         _cleanup_tasks(ch)

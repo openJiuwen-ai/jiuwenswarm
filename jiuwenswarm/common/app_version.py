@@ -7,8 +7,13 @@ InvokeRsp 应答回传 + ask_user_id 契约字段）仅对 app_ver 达到门限�
 ASK_USER_TABS_MIN_WATCH_APP_VER（均为完整元组逐段比较 >=）。
 app_ver 与 device_type 由端侧随消息 data part 的
 variables.systemVariables 携带（与 push_id 同层，既有字段，四段如
-"11.7.10.900"）；缺失/非法版本一律按不支持处理（fail-closed）——旧
-端侧对契约外字段做严格 schema 校验，宁可不发卡也不能破坏旧版本。
+"11.7.10.900"），两者同帧同源；缺失/非法版本一律按不支持处理
+（fail-closed）——旧端侧对契约外字段做严格 schema 校验，宁可不发卡也
+不能破坏旧版本。
+
+判定前提：端侧均上报 device_type——手表端为 smartWatch，手机/平板端为
+phone/pad。device_type 缺失（未上报/空值）时无法判断端侧属于哪条版本线
+（手机线与手表线版本号不可比），一律按不支持处理（fail-closed，不弹卡）。
 
 gateway（xiaoyi_connect）与 server（agent_adapter）共用同一实现，
 避免两份拷贝语义漂移。
@@ -26,8 +31,8 @@ ASK_USER_TABS_MIN_APP_VER = (11, 7, 10, 208)
 ASK_USER_TABS_MIN_WATCH_APP_VER = (13, 26, 11, 302)
 
 # systemVariables.device_type 表示手表端的取值（归一后比较，见
-# is_watch_device_type）。
-WATCH_DEVICE_TYPE = "smartwatch"
+# is_watch_device_type；注意是归一值而非端侧原始值 "smartWatch"）。
+WATCH_DEVICE_TYPE_NORMALIZED = "smartwatch"
 
 
 def parse_version_tuple(app_ver: str) -> tuple[int, ...] | None:
@@ -63,9 +68,8 @@ def parse_version_tuple(app_ver: str) -> tuple[int, ...] | None:
 def is_watch_device_type(device_type: str) -> bool:
     """端侧 device_type 是否表示手表端（systemVariables.device_type）。
 
-    手表端取值为 ``smartWatch``（大小写固定）；这里按大小写不敏感、
-    忽略 ``_``/``-``/空格等分隔符归一后比较，兼容 ``smart_watch`` 等
-    上报变体。
+    手表端上报值为 ``smartWatch``；这里按大小写不敏感、忽略
+    ``_``/``-``/空格等分隔符归一后比较，兼容 ``smart_watch`` 等上报变体。
 
     Args:
         device_type: 端侧上报的设备类型字符串，如 "smartWatch"。
@@ -76,7 +80,7 @@ def is_watch_device_type(device_type: str) -> bool:
     normalized = "".join(
         ch for ch in str(device_type or "").strip().lower() if ch.isalnum()
     )
-    return normalized == WATCH_DEVICE_TYPE
+    return normalized == WATCH_DEVICE_TYPE_NORMALIZED
 
 
 def xiaoyi_ask_user_tabs_supported(
@@ -85,20 +89,26 @@ def xiaoyi_ask_user_tabs_supported(
     """端侧是否支持 AskUser 结构化选项卡（按设备类型选版本门限）。
 
     手表端（device_type 归一后为 smartWatch）用独立版本线门限
-    ASK_USER_TABS_MIN_WATCH_APP_VER；其余设备（phone/pad/未上报）用
-    ASK_USER_TABS_MIN_APP_VER。均为完整元组逐段比较（>= 含等号），
-    缺失/非法版本解析为 None，按不支持处理（fail-closed）。
+    ASK_USER_TABS_MIN_WATCH_APP_VER；其余已上报设备（phone/pad 等）用
+    ASK_USER_TABS_MIN_APP_VER。均为完整元组逐段比较（>= 含等号），版本
+    缺失/非法解析为 None，或 device_type 缺失无法判断版本线时，均按不支持
+    处理（fail-closed）。
+
+    device_type 缺失（未上报/空值）时无法判断端侧属于哪条版本线——
+    手机线与手表线版本号不可比，故不弹卡。
 
     Args:
         app_ver: 端侧上报的版本字符串；缺失按不支持处理。
         device_type: 端侧上报的设备类型（systemVariables.device_type）；
-            缺失或非手表值按手机端门限判定。
+            缺失/空值按不支持处理；smartWatch 走手表门限，其余按手机门限。
 
     Returns:
         版本达到对应门限时为 True，否则 False。
     """
     parsed = parse_version_tuple(app_ver)
     if parsed is None:
+        return False
+    if not str(device_type or "").strip():
         return False
     if is_watch_device_type(device_type):
         return parsed >= ASK_USER_TABS_MIN_WATCH_APP_VER

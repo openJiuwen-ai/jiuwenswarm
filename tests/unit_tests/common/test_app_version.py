@@ -53,7 +53,7 @@ from jiuwenswarm.common.app_version import (
     ],
 )
 def test_xiaoyi_ask_user_tabs_supported(app_ver, expected):
-    assert xiaoyi_ask_user_tabs_supported(app_ver) is expected
+    assert xiaoyi_ask_user_tabs_supported(app_ver, "phone") is expected
 
 
 @pytest.mark.parametrize(
@@ -82,15 +82,15 @@ def test_min_app_ver_constant():
     "11.7.10"/"11.7.9"）与未上报/非法格式 fail-closed。
     """
     assert ASK_USER_TABS_MIN_APP_VER == (11, 7, 10, 208)
-    assert xiaoyi_ask_user_tabs_supported("11.7.10.208")
-    assert xiaoyi_ask_user_tabs_supported("11.7.10.208.beta1")
-    assert xiaoyi_ask_user_tabs_supported("11.7.10.900")
-    assert xiaoyi_ask_user_tabs_supported("12.0.0.300")
-    assert not xiaoyi_ask_user_tabs_supported("11.7.10.207")
-    assert not xiaoyi_ask_user_tabs_supported("11.7.10.200")
-    assert not xiaoyi_ask_user_tabs_supported("11.7.9.301")
-    assert not xiaoyi_ask_user_tabs_supported("11.7.10")
-    assert not xiaoyi_ask_user_tabs_supported("")
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.208", "phone")
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.208.beta1", "phone")
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "phone")
+    assert xiaoyi_ask_user_tabs_supported("12.0.0.300", "phone")
+    assert not xiaoyi_ask_user_tabs_supported("11.7.10.207", "phone")
+    assert not xiaoyi_ask_user_tabs_supported("11.7.10.200", "phone")
+    assert not xiaoyi_ask_user_tabs_supported("11.7.9.301", "phone")
+    assert not xiaoyi_ask_user_tabs_supported("11.7.10", "phone")
+    assert not xiaoyi_ask_user_tabs_supported("", "phone")
 
 
 @pytest.mark.parametrize(
@@ -137,18 +137,29 @@ def test_xiaoyi_ask_user_tabs_supported_watch(app_ver, expected):
 
 
 def test_device_type_selects_threshold():
-    """仅手表端走手表门限；手机/平板/未上报设备类型仍按手机端门限。"""
+    """仅手表端走手表门限；手机/平板按手机门限；device_type 缺失即关闭。"""
     # 手机/平板版本线：手机门限放行，手表门限不适用
     assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "phone") is True
     assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "pad") is True
-    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "") is True
-    assert xiaoyi_ask_user_tabs_supported("11.7.10.900") is True
     # 平板与手机同门限：门限等号放行、门限下方关闭
     assert xiaoyi_ask_user_tabs_supported("11.7.10.208", "pad") is True
     assert xiaoyi_ask_user_tabs_supported("11.7.10.207", "pad") is False
     # 手表版本线：非手表设备类型按手机门限（13.26.x 远高于手机门限）
     assert xiaoyi_ask_user_tabs_supported("13.26.11.301", "phone") is True
     assert xiaoyi_ask_user_tabs_supported("13.26.11.301", "smartWatch") is False
+
+
+def test_missing_device_type_fails_closed():
+    """device_type 缺失/空值按不支持处理（fail-closed，不弹卡）。
+
+    端侧均上报 device_type（内置既有字段）；缺失时无法判断属于手机线还是
+    手表线（两条版本线不可比），保守不弹卡。此处显式固化该语义。
+    """
+    assert xiaoyi_ask_user_tabs_supported("13.26.11.301", "") is False
+    assert xiaoyi_ask_user_tabs_supported("13.26.11.302", "") is False
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "") is False
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900", "  ") is False
+    assert xiaoyi_ask_user_tabs_supported("11.7.10.900") is False
 
 
 def test_min_watch_app_ver_constant():

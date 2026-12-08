@@ -874,14 +874,13 @@ class XiaoyiChannel(BaseChannel):
         self._scheduled_device_command_lock = asyncio.Lock()
         # clientVariables 审批桥接：待答复审批（logical_session → 审批上下文）
         self._pending_approvals: dict[str, dict[str, Any]] = {}
-        # 手机端版本（logical_session → systemVariables.app_ver，最后非空覆盖），
-        # AskUser 结构化选项卡开关依据（达到门限 ASK_USER_TABS_MIN_APP_VER
-        # 才开启）
-        self._session_app_vers: dict[str, str] = {}
-        # 端侧设备类型（logical_session → systemVariables.device_type，最后
-        # 非空覆盖）：手表端（smartWatch）走独立版本门限
-        # ASK_USER_TABS_MIN_WATCH_APP_VER，见 _ask_user_tabs_enabled
-        self._session_device_types: dict[str, str] = {}
+        # 端侧版本/设备类型（logical_session → {"app_ver", "device_type"}，
+        # 同帧成对覆盖）：AskUser 结构化选项卡开关依据——手机端达门限
+        # ASK_USER_TABS_MIN_APP_VER、手表端（smartWatch）达独立版本线门限
+        # ASK_USER_TABS_MIN_WATCH_APP_VER（见 _ask_user_tabs_enabled）。
+        # 两个字段必须来自同一端侧帧：分别做"最后非空覆盖"会在多端共用
+        # 同一 logical_session 时拼出跨设备的混合对。
+        self._session_client_infos: dict[str, dict[str, str]] = {}
         # 手机端模型选择（logical_session → clientVariables.modelName，最后
         # 非空覆盖）：ask_user 发卡轮快照进 pending 待答登记，resume 请求随
         # params 带回——续跑沿用发卡轮的模型，避免答卡后回落默认模型。
@@ -3255,7 +3254,7 @@ class XiaoyiChannel(BaseChannel):
         # ==================== PROCESS PARTS (TEXT & FILES) ====================
         text = ""
         push_id = ""  # V2: 从 data part 的 systemVariables 提取，webhook 推送寻址 token
-        app_ver = ""  # 手机端版本（systemVariables.app_ver，既有字段），AskUser 选项卡开关依据
+        app_ver = ""  # 端侧版本（systemVariables.app_ver，既有字段），AskUser 选项卡开关依据
         device_type = ""  # 设备类型（systemVariables.device_type），smartWatch=手表端
         client_variables: dict[str, Any] = {}  # data part 的 variables.clientVariables（workspace/permission 等）
         permission_reply: dict[str, Any] | None = None  # AgentEvent/PermissionReply 审批回执事件
@@ -3448,21 +3447,23 @@ class XiaoyiChannel(BaseChannel):
         # 平台身份写入 metadata，供回发时使用（与 session_id 解耦，\new_session 后仍可正确回发）
         user_id = agent_id
         logical_session = conversation_id or session_id
-        # 手机端版本按逻辑会话记录（最后非空覆盖，与 push_id 口径一致），
+        # 端侧版本/设备类型按逻辑会话成对记录（同帧同源，app_ver 非空的帧
+        # 为权威帧整对覆盖；缺失字段记空，不沿用上一帧/上一台设备的值），
         # 并随 metadata 透传给 AgentServer（supports_user_interaction 按版本判定）
         if app_ver:
-            self._session_app_vers[logical_session] = app_ver
-        if device_type:
-            self._session_device_types[logical_session] = device_type
+            self._session_client_infos[logical_session] = {
+                "app_ver": app_ver,
+                "device_type": device_type,
+            }
+        _client_info = self._session_client_info(logical_session)
         metadata = {
             "method": "message/stream",
             "xiaoyi_task_id": task_id,
             "xiaoyi_conversation_id": conversation_id,  # 逻辑会话
             "xiaoyi_push_id": push_id or str(self.config.push_id or ""),  # webhook 推送 token（本消息优先，config 兜底）
             "xiaoyi_device_id": device_id,  # 设备标识（备用）
-            "xiaoyi_app_ver": app_ver or self._session_app_vers.get(logical_session, ""),  # 手机端版本
-            "xiaoyi_device_type": device_type
-            or self._session_device_types.get(logical_session, ""),  # 设备类型
+            "xiaoyi_app_ver": _client_info.get("app_ver", ""),  # 端侧版本
+            "xiaoyi_device_type": _client_info.get("device_type", ""),  # 设备类型
             "im_sender_user_id": user_id,  # MessageHandler whoami 用
             "xiaoyi_session_id": session_id,  # 逻辑会话（物理会话在 xiaoyi_root_session_id）
             "xiaoyi_root_session_id": root_session_id or session_id,
@@ -3508,8 +3509,8 @@ class XiaoyiChannel(BaseChannel):
                 "XiaoYi: 端侧版本不支持选项卡应答，AskUser 结构化应答按普通消息处理 "
                 "session=%s app_ver=%s device_type=%s",
                 logical_session,
-                self._session_app_vers.get(logical_session, "") or "-",
-                self._session_device_types.get(logical_session, "") or "-",
+                self._client_app_ver(logical_session) or "-",
+                self._client_device_type(logical_session) or "-",
             )
             ask_user_answer = None
         if ask_user_answer is not None:
@@ -4158,10 +4159,10 @@ class XiaoyiChannel(BaseChannel):
             "xiaoyi_conversation_id": logical_session,  # 逻辑会话
             "xiaoyi_push_id": push_id,
             "xiaoyi_device_id": device_id,
-            "xiaoyi_app_ver": self._session_app_vers.get(logical_session, ""),  # 手机端版本
-            "xiaoyi_device_type": self._session_device_types.get(
-                logical_session, ""
-            ),  # 设备类型（手表端走独立版本门限）
+            "xiaoyi_app_ver": self._client_app_ver(logical_session),  # 端侧版本
+            "xiaoyi_device_type": self._client_device_type(
+                logical_session
+            ),  # 设备类型
             "im_sender_user_id": agent_id,
         }
         resume_message = Message(
@@ -4225,20 +4226,45 @@ class XiaoyiChannel(BaseChannel):
         delivered.add(call_id)
         return ""
 
+    def _session_client_info(self, logical_session: str) -> dict[str, str]:
+        """本会话已记录的端侧版本/设备类型（同帧成对）。
+
+        Args:
+            logical_session: 逻辑会话标识。
+
+        Returns:
+            含 ``app_ver`` / ``device_type`` 的字典；未记录时返回空字典。
+        """
+        info = self._session_client_infos.get(logical_session)
+        return info if isinstance(info, dict) else {}
+
+    def _client_app_ver(self, logical_session: str) -> str:
+        """本会话端侧版本（未记录时为空串）。"""
+        return str(
+            self._session_client_info(logical_session).get("app_ver") or ""
+        )
+
+    def _client_device_type(self, logical_session: str) -> str:
+        """本会话端侧设备类型（未记录时为空串）。"""
+        return str(
+            self._session_client_info(logical_session).get("device_type") or ""
+        )
+
     def _ask_user_tabs_enabled(self, logical_session: str) -> bool:
         """本会话端侧是否支持 AskUser 结构化选项卡（版本达到门限）。
 
         app_ver / device_type 从入站消息 data part 的
         variables.systemVariables 提取（与 push_id 同层的既有字段），按
-        逻辑会话记录。手表端（device_type=smartWatch）按独立版本线门限
-        ASK_USER_TABS_MIN_WATCH_APP_VER 判定，其余端侧按手机端门限
-        ASK_USER_TABS_MIN_APP_VER。缺失/未上报/非法一律按不支持处理
-        （fail-closed）：低于门限的已发端侧不识别选项卡契约字段
-        （严格 schema 校验会剔字段甚至报错），宁可不发卡。
+        逻辑会话同帧成对记录。手表端（device_type=smartWatch）按独立版本线
+        门限 ASK_USER_TABS_MIN_WATCH_APP_VER 判定，手机/平板端按手机端门限
+        ASK_USER_TABS_MIN_APP_VER。app_ver 缺失/非法或 device_type 缺失
+        （无法判断版本线）一律按不支持处理（fail-closed，不弹卡）：低于
+        门限的已发端侧不识别选项卡契约字段（严格 schema 校验会剔字段甚至
+        报错），宁可不发卡。
         """
         return xiaoyi_ask_user_tabs_supported(
-            self._session_app_vers.get(logical_session, ""),
-            self._session_device_types.get(logical_session, ""),
+            self._client_app_ver(logical_session),
+            self._client_device_type(logical_session),
         )
 
     def register_mirrored_ask_user(
