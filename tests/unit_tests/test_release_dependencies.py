@@ -119,29 +119,41 @@ def test_obs_core_requires_consistent_uv_override(tmp_path, matching):
     if matching:
         validate_release_dependencies(tmp_path)
     else:
-        with pytest.raises(ValueError, match="Release blocked"):
+        with pytest.raises(ValueError, match="declare the pinned OBS Core wheel"):
             validate_release_dependencies(tmp_path)
 
 
-@pytest.mark.parametrize(("file", "before", "after"), [
-    ("pyproject.toml", "openjiuwen-ci.obs.", "other.obs."),
-    ("pyproject.toml", "/dist/", "/other/"),
-    ("pyproject.toml", "#sha256=" + OBS_DIGEST, ""),
-    ("pyproject.toml", "#sha256=" + OBS_DIGEST, "#sha256=1234"),
-    ("pyproject.toml", "openjiuwen @", "agent-gateway @"),
-    ("uv.lock", OBS_DIGEST, "2" * 64),
-    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"'),
-    ("uv.lock", 'source = { url = "https://openjiuwen-ci', 'source = { url = "https://other'),
-    ("uv.lock", 'wheels = [{ url = "https://openjiuwen-ci', 'wheels = [{ url = "https://other'),
-    ("uv.lock", 'name = "openjiuwen"', 'name = "another"'),
+@pytest.mark.parametrize(("file", "before", "after", "message"), [
+    ("pyproject.toml", "openjiuwen-ci.obs.", "other.obs.", "official repository"),
+    ("pyproject.toml", "/dist/", "/other/", "versioned OBS Core wheel"),
+    ("pyproject.toml", "#sha256=" + OBS_DIGEST, "", "versioned OBS Core wheel"),
+    ("pyproject.toml", "#sha256=" + OBS_DIGEST, "#sha256=1234", "versioned OBS Core wheel"),
+    ("pyproject.toml", "openjiuwen @", "agent-gateway @", "official repository"),
+    ("pyproject.toml", OBS_DIGEST, OBS_DIGEST + " ; python_version < '3.14'", "declare the pinned OBS"),
+    ("pyproject.toml", "0.1.22", "0.1_22", "versioned OBS Core wheel"),
+    ("uv.lock", OBS_DIGEST, "2" * 64, "wheel URL and SHA-256"),
+    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"', "canonical OBS Core wheel version"),
+    ("uv.lock", 'version = "0.1.22"', "", "valid OBS Core wheel and lock version"),
+    ("uv.lock", 'source = { url = "https://openjiuwen-ci', 'source = { url = "https://other', "source URL"),
+    ("uv.lock", 'wheels = [{ url = "https://openjiuwen-ci', 'wheels = [{ url = "https://other', "wheel URL and SHA-256"),
+    ("uv.lock", 'wheels = [', 'wheels = ["bad"]\nignored = [', "exactly one OBS Core wheel record"),
+    ("uv.lock", 'name = "openjiuwen"', 'name = "another"', "must be present in uv.lock"),
 ])
-def test_obs_core_rejects_invalid_pins(tmp_path, file, before, after):
+def test_obs_core_rejects_invalid_pins(tmp_path, file, before, after, message):
     _obs_project(tmp_path)
     path = tmp_path / file
     contents = path.read_text()
     assert before in contents
     path.write_text(contents.replace(before, after))
-    with pytest.raises(ValueError, match="Release blocked"):
+    with pytest.raises(ValueError, match=message):
+        validate_release_dependencies(tmp_path)
+
+
+def test_obs_core_rejects_extra_uv_source_keys(tmp_path):
+    pinned = _obs_project(tmp_path)
+    with (tmp_path / "pyproject.toml").open("a", encoding="utf-8") as config:
+        config.write(f'[tool.uv.sources]\nopenjiuwen = {{ url = "{pinned}", extra = "cua" }}\n')
+    with pytest.raises(ValueError, match="must contain only the pinned URL"):
         validate_release_dependencies(tmp_path)
 
 
