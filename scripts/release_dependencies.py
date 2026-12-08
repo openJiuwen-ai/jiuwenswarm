@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 import tomllib
 
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 
@@ -29,7 +29,7 @@ _PYPI_REGISTRY = "https://pypi.org/simple"
 
 _HTTPS_CORE_WHEEL = re.compile(
     r"https://[^/?#@\\\s]+/(?:[^/?#\\\s]+/)*"
-    r"openjiuwen-(?P<version>[0-9][a-z0-9.+!]*)-py3-none-any\.whl"
+    r"(?P<filename>openjiuwen-[^/?#\\\s]+-py3-none-any\.whl)"
     r"#sha256=(?P<digest>[0-9a-f]{64})"
 )
 
@@ -39,13 +39,13 @@ def _check_core_wheel_lock(package: dict, wheel: re.Match[str]) -> None:
     if package.get("source") != {"url": url}:
         raise ValueError("Release blocked: uv.lock must match the HTTPS Core source URL.")
     try:
-        expected = Version(wheel["version"])
+        _, expected, _, _ = parse_wheel_filename(wheel["filename"])
         locked_version = package.get("version")
         locked = Version(locked_version if isinstance(locked_version, str) else "")
-    except InvalidVersion as exc:
+    except (InvalidWheelFilename, InvalidVersion) as exc:
         raise ValueError("Release blocked: expected a valid HTTPS Core wheel and lock version.") from exc
-    if str(expected) != wheel["version"] or locked != expected:
-        raise ValueError("Release blocked: uv.lock must match the canonical HTTPS Core wheel version.")
+    if locked != expected:
+        raise ValueError("Release blocked: uv.lock must match the HTTPS Core wheel version.")
 
     artifacts = package.get("wheels")
     if not isinstance(artifacts, list) or len(artifacts) != 1 or not isinstance(artifacts[0], dict):
