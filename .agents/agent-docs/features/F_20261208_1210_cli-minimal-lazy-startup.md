@@ -54,3 +54,11 @@ design_note: 用户明确要求回退启动依赖优化，仅保留 CLI 极简�
 旧五阶段原始记录：cli-five-stage-current-20261208-1538。进一步优化实验：cli-minimal-next-final-20261208-1820；新 develop 合并后复验：cli-minimal-develop-sync-20261208-final。回退后的单独验证与安装包证据：cli-minimal-cli-only-rollback-20261208。
 
 耗时记录来自 Windows 11/Python 3.11.15、新 OS 进程、隔离 home/config/data 和 legacy 布局，使用本地固定 HTTP/SSE 模型隔离外网与文本生成波动。五阶段之和到模型派发，Agent 首段正文和父进程收到回复另计；不是远端大模型性能或稳定 P95。回退后的测试和实际安装包检查在完成后追加，不把优化版本的通过数当作回退后结果。
+
+## 回退后的实际验收
+
+- 两分支净差异均为 12 个文件：四个 CLI 产品文件、三份 CLI 回归、中英文文档、当前 F 和两份索引。全部后端及 Harness 文件与固定目标一致。
+- 回退后相关回归：0.2.10 **1269 passed，2 skipped in 219.58s**；develop **1271 passed，2 skipped in 202.48s**。
+- 从干净工作树构建并全新安装 WHL：release 1826 个、develop 1950 个 Python 文件与构建源码和安装位置逐字节一致；RECORD 有效，同分支依赖和 Core pin 与固定目标对照一致。三个撤回模块在源码、包内和安装位置均不存在。
+- 两版本共 8 次实际安装包 CLI 检查全部退出 0 并收到实际 Agent 回复：各自 minimal/code.normal，分别打点及无探针。Minimal 均为真实 MinimalAdapter 和三个原工具；打点样本的五阶段闭合、Agent 首段及 CLI 输出时间已核对。
+- 每种组合仅一次冒烟，包含全新 Python 环境首次准备，原始时间单列，不混入历史预热后的正式均值，不作为回退后稳定性能的对照。
