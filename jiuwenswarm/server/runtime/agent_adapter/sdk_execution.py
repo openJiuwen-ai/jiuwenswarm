@@ -327,7 +327,7 @@ class SDKExecutionDriver:
             )
 
             gate = getattr(owner, "_skill_authorization_rail", None)
-            revoke_skill_authorization(
+            await revoke_skill_authorization(
                 request.session_id, reason=f"interrupt_{intent}", sessions_root=getattr(gate, "sessions_root", None),
             )
 

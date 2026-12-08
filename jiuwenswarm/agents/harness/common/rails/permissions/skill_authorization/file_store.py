@@ -37,6 +37,8 @@ _LOCK_TIMEOUT = 0.3
 _MAX_BYTES = 256 * 1024
 _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_IO_LOCKS: WeakValueDictionary = WeakValueDictionary()
+_REVOCATION_LOCK = threading.Lock()
+_PENDING_REVOCATIONS: dict[Path, object] = {}
 # Request identity only, never authorization data. Supervisor tasks do not
 # automatically inherit the HTTP request's tenant path bindings.
 _session_file_context: ContextVar[tuple[str, Path] | None] = ContextVar(
@@ -344,6 +346,54 @@ class FileSkillGrantStore(SkillGrantStore):
     def retired_session_memory_bytes(self) -> int:
         return 0
 
+    def _revocation_key(self, session_id: str) -> Path:
+        return Path(os.path.abspath(self.sessions_root() / session_id / _PRIVATE_DIR))
+
+    def stage_revocation(self, session_id: str) -> None:
+        """Block local authorization until the revocation is visible in shared storage."""
+        with _REVOCATION_LOCK:
+            _PENDING_REVOCATIONS[self._revocation_key(session_id)] = object()
+
+    @staticmethod
+    def _publish_revocation(fd: int | Path, key: Path) -> None:
+        with _REVOCATION_LOCK:
+            pending = _PENDING_REVOCATIONS.get(key)
+        if pending is None:
+            return
+        # Every write has a new token even after an ambiguous I/O error.
+        # A retry can never restore the generation of an earlier approval.
+        _atomic_json(fd, "revocation.json", {"token": secrets.token_hex(16)})
+        with _REVOCATION_LOCK:
+            if _PENDING_REVOCATIONS.get(key) is pending:
+                del _PENDING_REVOCATIONS[key]
+
+    def publish_revocation(self, session_id: str) -> None:
+        """Publish without waiting for the grant-state transaction lock."""
+        key = self._revocation_key(session_id)
+        with _REVOCATION_LOCK:
+            pending = _PENDING_REVOCATIONS.get(key)
+        directory = self.session_directory(session_id) / _PRIVATE_DIR
+        try:
+            with _open_directory(directory) as fd:
+                self._publish_revocation(fd, key)
+        except FileNotFoundError:
+            # A session without an authorization directory has no issued approval.
+            # A concurrent operation that already opened the directory is fenced
+            # by the pending marker until it can publish the revocation itself.
+            if directory.exists():
+                raise
+            with _REVOCATION_LOCK:
+                if pending is not None and _PENDING_REVOCATIONS.get(key) is pending:
+                    del _PENDING_REVOCATIONS[key]
+
+    def _read_revocation(self, fd: int | Path, key: Path) -> str | None:
+        self._publish_revocation(fd, key)
+        marker, _ = _read_json(fd, "revocation.json")
+        token = marker.get("token")
+        if marker and not isinstance(token, str):
+            raise ValueError("Invalid Skill authorization revocation marker")
+        return token
+
     def operate(self, session_id: str, action: Callable, *, write: bool = True) -> Any:
         """Read under lock, execute SDK transitions, persist only changed state."""
         sid = str(session_id or "").strip()
@@ -359,6 +409,8 @@ class FileSkillGrantStore(SkillGrantStore):
         if not directory.exists() and not write:
             return action(_TransactionStore(sid, {}, epoch << 64), {})
         with _locked_directory(directory, create=True) as fd:
+            key = self._revocation_key(sid)
+            revocation = self._read_revocation(fd, key)
             doc, raw = _read_json(fd, "state.json")
             if doc and (doc.get("schema") != _SCHEMA or doc.get("session_id") != sid):
                 raise ValueError("Invalid Skill authorization state schema or session")
@@ -371,20 +423,33 @@ class FileSkillGrantStore(SkillGrantStore):
                     "epoch": epoch,
                     "nonce": secrets.randbits(63),
                 }
+            revoked = doc.get("revocation") != revocation
+            if revoked:
+                doc["revocation"] = revocation
+                doc["nonce"] = secrets.randbits(63)
             generation = (epoch << 64) | int(doc["nonce"])
             store = _TransactionStore(sid, doc, generation)
+            if revoked:
+                child_scopes = set(doc.get("grants", {})) | set(doc.get("executions", {}))
+                for scope in child_scopes - {"main"}:
+                    store.clear_scope(sid, scope)
+                store.revoke_grants(sid, "main", reason="session_interrupted")
+                store.exit_skill_execution(sid, "main")
+                doc.pop("active_skill", None)
             result = action(store, doc)
             state = store.snapshot(sid)
             doc.update(state)
             if "main" in state["invalidated"]:
                 doc.pop("active_skill", None)
-            if self.read_epoch() != epoch:
+            if self.read_epoch() != epoch or self._read_revocation(fd, key) != revocation:
                 raise RuntimeError("Skill authorization changed during the operation")
             if (
                 write
                 and json.dumps(doc, ensure_ascii=False, separators=(",", ":")) != raw
             ):
                 _atomic_json(fd, "state.json", doc)
+                if self._read_revocation(fd, key) != revocation:
+                    raise RuntimeError("Skill authorization changed while writing state")
             return result
 
     create_pending_grant = _file_operation(SkillGrantStore.create_pending_grant)

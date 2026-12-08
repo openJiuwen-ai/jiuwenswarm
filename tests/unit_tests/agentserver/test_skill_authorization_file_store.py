@@ -8,6 +8,8 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from openjiuwen.harness.security.skill_authorization import (
@@ -149,7 +151,8 @@ def test_session_approval_survives_completion_as_inactive(stores, manifest):
 
 
 @pytest.mark.parametrize("operation", ["cancel", "delete"])
-def test_cleanup_uses_explicit_tenant_root_without_request_context(
+@pytest.mark.asyncio
+async def test_cleanup_uses_explicit_tenant_root_without_request_context(
     stores, manifest, tmp_path, monkeypatch, operation
 ):
     from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import (
@@ -167,7 +170,7 @@ def test_cleanup_uses_explicit_tenant_root_without_request_context(
     )
     set_skill_grant_store(singleton)
     if operation == "cancel":
-        adapter.revoke_skill_authorization(
+        await adapter.revoke_skill_authorization(
             "session", reason="cancel", sessions_root=a.sessions_root(),
         )
     else:
@@ -175,6 +178,106 @@ def test_cleanup_uses_explicit_tenant_root_without_request_context(
     assert a.get_active("session", "main") is None
     assert a.get_active_skill_state("session") is None
     assert not (tmp_path / "wrong-tenant").exists()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_fences_main_and_child_while_state_is_locked(stores, manifest):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
+        revoke_skill_authorization,
+    )
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.file_store import (
+        _locked_directory,
+    )
+
+    writer, reader = stores
+    activate(writer, manifest, decision=GrantDecision.SESSION)
+    activate(writer, manifest, scope="child")
+    generation = writer.get_authorization_generation("session")
+    directory = writer.session_directory("session") / ".skill_authorization"
+    with _locked_directory(directory):
+        await revoke_skill_authorization("session", reason="cancel", sessions_root=writer.sessions_root())
+        assert (directory / "revocation.json").is_file()
+
+    assert reader.get_active("session", "main") is None
+    assert reader.get_grant("session", "main", manifest.skill_name).status == GrantStatus.APPROVED_INACTIVE
+    assert reader.get_active_skill_execution("session", "child") is None
+    assert reader.get_grant("session", "child", manifest.skill_name) is None
+    with pytest.raises(RuntimeError, match="authorization changed"):
+        reader.create_pending_grant("session", "child", manifest, decision=GrantDecision.LOCAL,
+                                    authorization_generation=generation)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intent", ["cancel", "supplement", "disconnect"])
+async def test_stop_continues_when_revocation_write_fails(stores, manifest, monkeypatch, intent):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import file_store
+    from jiuwenswarm.common.schema.agent import AgentRequest
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+    from jiuwenswarm.server.runtime.agent_adapter.sdk_execution import SDKExecutionDriver
+
+    writer, reader = stores
+    activate(writer, manifest)
+    directory = writer.session_directory("session") / ".skill_authorization"
+    original_write = file_store._atomic_json
+
+    def fail_marker(fd, name, data):
+        if name == "revocation.json":
+            raise OSError("authorization storage is read-only")
+        original_write(fd, name, data)
+
+    monkeypatch.setattr(file_store, "_atomic_json", fail_marker)
+    cancel = AsyncMock()
+    abort = AsyncMock()
+    owner = SimpleNamespace(
+        _is_session_scoped_adapter=True,
+        _parent_session_id="session",
+        _session_adapter_key=lambda sid: sid,
+        _instance=SimpleNamespace(abort=abort),
+        _instance_interaction_started=lambda: True,
+        _process_interaction_interrupt=cancel,
+        _skill_authorization_rail=SimpleNamespace(sessions_root=writer.sessions_root()),
+        _stream_event_rail=None,
+        _cancel_scheduler_running_tasks=Mock(),
+    )
+    if intent == "disconnect":
+        await JiuWenSwarmDeepAdapter.abort_on_gateway_disconnect(owner)
+        abort.assert_awaited_once()
+    else:
+        request = AgentRequest(request_id="interrupt", session_id="session",
+                               channel_id="web", params={"intent": intent})
+        await SDKExecutionDriver(owner, create_session=Mock()).interrupt(request)
+        cancel.assert_awaited_once()
+
+    assert not (directory / "revocation.json").exists()
+    assert reader.get_active("session", "main") is None
+    monkeypatch.setattr(file_store, "_atomic_json", original_write)
+    assert reader.get_active("session", "main") is None
+    assert (directory / "revocation.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_stalled_revocation_does_not_hold_up_stopping_work(stores, manifest, monkeypatch):
+    from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization import adapter
+
+    writer, reader = stores
+    activate(writer, manifest)
+    started = threading.Event()
+    release = threading.Event()
+    original_publish = FileSkillGrantStore.publish_revocation
+
+    def stalled(store, session_id):
+        started.set()
+        assert release.wait(2)
+        original_publish(store, session_id)
+
+    monkeypatch.setattr(FileSkillGrantStore, "publish_revocation", stalled)
+    monkeypatch.setattr(adapter, "_REVOCATION_TIMEOUT_SECONDS", 0.1)
+    try:
+        await adapter.revoke_skill_authorization("session", reason="cancel", sessions_root=writer.sessions_root())
+        assert started.is_set() and not release.is_set()
+        assert reader.get_active("session", "main") is None
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("remove_directory", [False, True])

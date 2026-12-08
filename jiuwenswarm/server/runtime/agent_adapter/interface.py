@@ -2630,14 +2630,14 @@ class JiuWenSwarm:
 
         interactive_input = InteractiveInput()
 
-        skill_answer = answers[0] if answers and isinstance(answers[0], dict) else {}
-        skill_action = skill_answer.get("action")
-        if source == "permission_interrupt" and skill_action in {
-            "approve_once", "approve_session", "continue_without_overlay",
-        }:
-            # The Skill gate's callback is located by the original tool call.
-            interactive_input.update(request_id, {"action": skill_action})
-            return interactive_input
+        if source == "permission_interrupt" and answers and isinstance(answers[0], dict):
+            from jiuwenswarm.runtime.interaction import read_skill_approval_action
+
+            skill_action = read_skill_approval_action(answers[0])
+            if skill_action is not None:
+                # The Skill gate's callback is located by the original tool call.
+                interactive_input.update(request_id, {"action": skill_action})
+                return interactive_input
 
         def address(value: Any) -> None:
             if interrupt_id:

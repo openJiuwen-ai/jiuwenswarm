@@ -105,13 +105,14 @@ def test_run_constraints_survive_skill_overlay(stores, manifest, baseline, level
         RUN_PERMISSIONS.reset(token)
 
 
-def test_cancellation_retires_only_owned_session(stores, manifest, tmp_path, enterprise_edition):
+@pytest.mark.asyncio
+async def test_cancellation_retires_only_owned_session(stores, manifest, tmp_path, enterprise_edition):
     from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import revoke_skill_authorization
 
     activate(stores[0], manifest)
     (tmp_path / "sessions" / "other-session").mkdir()
     activate(stores[0], manifest, session="other-session")
-    revoke_skill_authorization("session", reason="cancel", sessions_root=tmp_path / "sessions")
+    await revoke_skill_authorization("session", reason="cancel", sessions_root=tmp_path / "sessions")
     assert stores[1].get_active("session", "main") is None
     assert stores[1].get_active("other-session", "main") is not None
 
@@ -129,7 +130,8 @@ def test_disabled_reload_retires_grants_before_gate_is_removed(stores, manifest,
 
 
 @pytest.mark.parametrize("edition", ["personal", ""])
-def test_personal_never_installs_enterprise_skill_authorization(monkeypatch, edition):
+@pytest.mark.asyncio
+async def test_personal_never_installs_enterprise_skill_authorization(monkeypatch, edition):
     from jiuwenswarm.agents.harness.common.rails.permissions.skill_authorization.adapter import (
         revoke_skill_authorization, clear_deleted_skill_authorization,
     )
@@ -147,7 +149,7 @@ def test_personal_never_installs_enterprise_skill_authorization(monkeypatch, edi
     }}) is None
     install_subagent_authorization(object(), lambda: pytest.fail("personal gate lookup"))
     assert _authorization_state_paths() == ()
-    revoke_skill_authorization("invalid/session", reason="cancel")
+    await revoke_skill_authorization("invalid/session", reason="cancel")
     clear_deleted_skill_authorization("invalid/session", sessions_root=None)
 
 

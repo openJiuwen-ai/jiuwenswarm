@@ -17540,7 +17540,7 @@ class JiuWenSwarmDeepAdapter:
                 revoke_skill_authorization,
             )
 
-            revoke_skill_authorization(
+            await revoke_skill_authorization(
                 self._parent_session_id,
                 reason="gateway_disconnect",
                 sessions_root=getattr(self._skill_authorization_rail, "sessions_root", None),

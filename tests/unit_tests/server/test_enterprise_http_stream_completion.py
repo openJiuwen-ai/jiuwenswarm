@@ -1,13 +1,38 @@
 """Enterprise HTTP EOF must follow Runtime cleanup, not a complete chunk."""
 
 import asyncio
+import json
 from contextlib import aclosing
 from types import SimpleNamespace
 
 import pytest
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server import agent_http_routes as routes
+from jiuwenswarm.server.handlers import _default
+from jiuwenswarm.server.transports.http_sink import UnaryHTTPSink
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_invalid_skill_approval_is_reported_as_bad_request(streaming):
+    sink = routes._chat_sink() if streaming else UnaryHTTPSink()
+    request = AgentRequest(
+        request_id="answer", channel_id="web", req_method=ReqMethod.CHAT_SEND,
+        params={"source": "permission_interrupt", "answers": [{"action": []}]},
+    )
+    ctx = SimpleNamespace(request=request, sink=sink, services=SimpleNamespace())
+    if streaming:
+        response = routes._stream_response(ctx, _default.handle_stream)
+        frames = [frame async for frame in response.body_iterator]
+        assert len(frames) == 1
+        message = json.loads(frames[0].removeprefix("data: "))
+    else:
+        await _default.handle_unary(ctx)
+        message = sink.body
+    assert message["ok"] is False
+    assert message["payload"]["code"] == "INTERACTION_BAD_REQUEST"
 
 
 @pytest.mark.asyncio

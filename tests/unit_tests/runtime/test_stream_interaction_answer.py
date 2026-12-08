@@ -1326,7 +1326,10 @@ async def test_permission_ack_callback_failure_closes_stream_and_releases_contro
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("invalid", ["empty", "missing", "null", "object", "tuple", "member"])
+@pytest.mark.parametrize(
+    "invalid", ["empty", "missing", "null", "object", "tuple", "member",
+                "action_list", "action_object", "action_null", "action_unknown"],
+)
 async def test_malformed_permission_answer_keeps_original_execution(harness, streaming, invalid):
     from jiuwenswarm.runtime.interaction import InteractionAnswerError
 
@@ -1337,6 +1340,8 @@ async def test_malformed_permission_answer_keeps_original_execution(harness, str
     harness.agent.deliver_control_input = delivered
     request = _answer(source="permission_interrupt").to_agent_request()
     values = {"empty": [], "null": None, "object": {}, "tuple": ({},), "member": [None]}
+    for kind, action in {"list": [], "object": {}, "null": None, "unknown": "invalid"}.items():
+        values[f"action_{kind}"] = [{"action": action, "selected_options": ["本次允许"]}]
     if invalid == "missing":
         request.params.pop("answers")
     else:
