@@ -81,14 +81,16 @@ CORE_WHEEL_HOST = "https://packages.example.com"
 CORE_WHEEL_DIGEST = "1" * 64
 
 
-def _https_core_project(root, base_url=CORE_WHEEL_HOST):
+def _https_core_project(root, base_url=CORE_WHEEL_HOST, *, wheel_version="0.1.22", lock_version=None):
     _project(root)
-    url = f"{base_url}/openjiuwen-0.1.22-py3-none-any.whl"
+    url = f"{base_url}/openjiuwen-{wheel_version}-py3-none-any.whl"
+    if lock_version is None:
+        lock_version = wheel_version
     pinned = f"{url}#sha256={CORE_WHEEL_DIGEST}"
     manifest = root / "pyproject.toml"
     manifest.write_text(manifest.read_text().replace(f"git+{OFFICIAL}@{REVISION}", pinned))
     (root / "uv.lock").write_text(
-        '[[package]]\nname = "openjiuwen"\nversion = "0.1.22"\n'
+        f'[[package]]\nname = "openjiuwen"\nversion = "{lock_version}"\n'
         f'source = {{ url = "{url}" }}\n'
         f'wheels = [{{ url = "{url}", hash = "sha256:{CORE_WHEEL_DIGEST}" }}]\n'
     )
@@ -130,6 +132,22 @@ def test_https_core_accepts_different_hosts_and_paths(tmp_path, base_url):
     validate_release_dependencies(tmp_path)
 
 
+@pytest.mark.parametrize(("wheel_version", "lock_version"), [
+    ("v0.2.0RC1", "0.2.0rc1"),
+    ("2.4.0+CI.17", "2.4.0+ci.17"),
+    ("0.3.0_post_2", "0.3.0.post2"),
+])
+def test_https_core_accepts_equivalent_versions(tmp_path, wheel_version, lock_version):
+    _https_core_project(tmp_path, wheel_version=wheel_version, lock_version=lock_version)
+    validate_release_dependencies(tmp_path)
+
+
+def test_https_core_rejects_invalid_wheel_version(tmp_path):
+    _https_core_project(tmp_path, wheel_version="invalid", lock_version="0.1.22")
+    with pytest.raises(ValueError, match="valid HTTPS Core wheel and lock version"):
+        validate_release_dependencies(tmp_path)
+
+
 @pytest.mark.parametrize(("file", "before", "after", "message"), [
     ("pyproject.toml", "https://", "http://", "official repository"),
     ("pyproject.toml", "https://", "https://user@", "versioned HTTPS Core wheel"),
@@ -143,9 +161,8 @@ def test_https_core_accepts_different_hosts_and_paths(tmp_path, base_url):
         CORE_WHEEL_DIGEST + " ; python_version < '3.14'",
         "declare the pinned HTTPS Core wheel",
     ),
-    ("pyproject.toml", "0.1.22", "0.1_22", "versioned HTTPS Core wheel"),
     ("uv.lock", CORE_WHEEL_DIGEST, "2" * 64, "wheel URL and SHA-256"),
-    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"', "canonical HTTPS Core wheel version"),
+    ("uv.lock", 'version = "0.1.22"', 'version = "0.1.21"', "HTTPS Core wheel version"),
     ("uv.lock", 'version = "0.1.22"', "", "valid HTTPS Core wheel and lock version"),
     ("uv.lock", 'source = { url = "https://packages.example.com', 'source = { url = "https://other', "source URL"),
     ("uv.lock", 'wheels = [{ url = "https://packages.example.com', 'wheels = [{ url = "https://other', "wheel URL and SHA-256"),
