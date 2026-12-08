@@ -189,6 +189,18 @@ def register_video_live_handler(
             adapter = get_provider(provider)
             config = adapter.connection_settings()
             url, model, voice = adapter.PROXY_PATH, config["model"], config["voice"]
+            if hasattr(adapter, "issue_url"):
+                scope = str((params or {}).get("search_session_id") or "").strip()
+                language = settings.reply_language()
+                instruction = {
+                    "en": "Reply in English.", "zh-CN": "Reply in Simplified Chinese.",
+                    "match": "Reply in the user’s language.",
+                }[language]
+                instructions = "\n".join(filter(None, (
+                    "When the user asks for background work, call jiuwen_delegate. Report its actual result.",
+                    instruction, (restored or {}).get("instructions"),
+                )))
+                url = await adapter.issue_url(search_manager, ws, scope, instructions)
         except (ValueError, KeyError, MultimodalError) as exc:
             await channel.send_response(
                 ws,
@@ -198,7 +210,7 @@ def register_video_live_handler(
                 code="VIDEO_CONFIG_ERROR",
             )
             return
-        tools = qwen_omni_tools(queue_manager=True)
+        tools = [] if hasattr(adapter, "issue_url") else qwen_omni_tools(queue_manager=True)
         await channel.send_response(
             ws,
             req_id,

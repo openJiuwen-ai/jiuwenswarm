@@ -15,6 +15,9 @@ from jiuwenswarm.dotenv_early import get_parsed_dotenv
 
 
 SETTING_ENV_KEYS = {
+    "vllm_omni_realtime_url": "VLLM_OMNI_REALTIME_URL",
+    "vllm_omni_model": "VLLM_OMNI_MODEL_NAME",
+    "vllm_omni_api_key": "VLLM_OMNI_API_KEY",
     "realtime_model_id": "VIDEO_REALTIME_MODEL_ID",
     "qwen_omni_realtime_url": "QWEN_OMNI_REALTIME_URL",
     "qwen_omni_api_key": "QWEN_OMNI_API_KEY",
@@ -27,9 +30,12 @@ SETTING_ENV_KEYS = {
     "reply_language": "VIDEO_DUPLEX_REPLY_LANGUAGE",
 }
 
-SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key"}
+SECRET_SETTINGS = {"qwen_omni_api_key", "doubao_api_key", "vllm_omni_api_key"}
 ALLOWED_REPLY_LANGUAGES = frozenset({"match", "zh-CN", "en"})
 DEFAULTS = {
+    "vllm_omni_realtime_url": "",
+    "vllm_omni_model": "",
+    "vllm_omni_api_key": "",
     "realtime_model_id": "",
     "qwen_omni_realtime_url": "",
     "qwen_omni_api_key": "",
@@ -80,7 +86,7 @@ def _persist_env_updates(updates: Mapping[str, str]) -> None:
 def realtime_provider() -> str:
     _apply_selected_model()
     selected = (os.getenv("VIDEO_REALTIME_PROVIDER") or "").strip().casefold()
-    return "doubao" if selected == "doubao" else "qwen_omni"
+    return selected if selected in {"doubao", "vllm_omni_ws"} else "qwen_omni"
 
 
 def _provider() -> str:
@@ -129,8 +135,8 @@ def _validated_values(values: Mapping[str, Any]) -> dict[str, str]:
         normalized[key] = value.strip()
 
     provider = normalized.get("video_live_provider", os.getenv("VIDEO_REALTIME_PROVIDER", "qwen_omni"))
-    if provider not in {"qwen_omni", "doubao"}:
-        raise ValueError("video_live_provider must be qwen_omni or doubao")
+    if provider not in {"qwen_omni", "doubao", "vllm_omni_ws"}:
+        raise ValueError("video_live_provider must be qwen_omni, doubao or vllm_omni_ws")
     if "reply_language" in normalized:
         if not normalized["reply_language"]:
             normalized["reply_language"] = DEFAULTS["reply_language"]
@@ -174,6 +180,14 @@ def _apply_selected_model() -> None:
         return
     connection = _selected_model(model_id)["connection"]
     provider = connection["provider"]
+    if provider == "vllm_omni_ws":
+        os.environ.update({
+            "VIDEO_REALTIME_PROVIDER": provider,
+            "VLLM_OMNI_REALTIME_URL": connection["api_base"],
+            "VLLM_OMNI_MODEL_NAME": connection["model_name"],
+            "VLLM_OMNI_API_KEY": connection.get("api_key", ""),
+        })
+        return
     prefix = "DOUBAO_REALTIME" if provider == "doubao" else "QWEN_OMNI"
     os.environ.update({
         "VIDEO_REALTIME_PROVIDER": provider,
