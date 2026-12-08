@@ -47,6 +47,14 @@ def test_load_download_secret_replaces_invalid_key(secret_file: Path, contents: 
     assert file_download_token.WebFileDownloadManager().validate_token(token)
 
 
+def test_no_expiration_token_without_session_is_valid(secret_file: Path):
+    manager = file_download_token.WebFileDownloadManager()
+
+    token = manager.generate_token("/test.txt")
+
+    assert manager.validate_token(token) == {"path": "/test.txt", "sid": ""}
+
+
 def test_load_download_secret_bounds_read(
     secret_file: Path,
     monkeypatch: pytest.MonkeyPatch,
