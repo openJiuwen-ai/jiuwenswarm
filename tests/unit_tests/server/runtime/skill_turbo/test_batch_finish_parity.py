@@ -22,6 +22,87 @@ from jiuwenswarm.server.runtime.skill_turbo import skill_turbo_tools as tools
 from jiuwenswarm.server.runtime.skill_turbo.environment import SkillTurboEnvironment
 
 
+@pytest.mark.parametrize('entry', ['explicit', 'auto'])
+@pytest.mark.parametrize('status,error', [
+    ('failed', 'Expecting value: line 1 column 1 (char 0)'),
+    ('failed', 'completed_artifacts_invalid_repair_or_force'),
+])
+async def test_failed_batch_queue_keeps_error_and_continuation_in_model_message(
+        batch_fixture, queued_flash, monkeypatch, entry, status, error):
+    callbacks = queued_flash.host._agent_callback_manager
+    await callbacks.register_rail(ToolResultNormalizeRail(normalize_enabled=True, llm_render_enabled=True), queued_flash.host)
+    await callbacks.register_rail(FlashDeliverySummaryRail(), queued_flash.host)
+
+    class Model:
+        async def stream(self, *args, **kwargs):
+            yield SimpleNamespace(content=json.dumps({'goal': 'Deliver file', 'delivery_required': True,
+                'extensions': ['.bin'], 'steps': [{'id': name, 'mode': 'turbo'}
+                    for name in ('prep', 'outline', 'generate')]}))
+
+    monkeypatch.setattr(SkillTurboEnvironment, 'model_client', property(lambda self: Model()))
+    await queued_flash.request('Create and deliver final file with all stages accelerated.')
+    batch_fixture.control['prep'] = {'result': {'facts': {'prep_fact': 'INTERNAL_FACT_' * 1000}}}
+    batch_fixture.control['outline'] = {'status': status, 'result': {'error': error}}
+    arguments = {'query': 'Make final file', 'skill': 'demo-craft'}
+    if entry == 'auto':
+        for index, spec in enumerate(batch_fixture.specs[:-1]):
+            spec['batch'] = {'auto_next': batch_fixture.specs[index + 1]['id']}
+        arguments.update(accelerator='prep', auto_batch=True)
+    else:
+        arguments['accelerators'] = [{'id': name} for name in ('prep', 'outline', 'generate')]
+    batch_fixture.save()
+    result, message = await queued_flash.invoke('skill_acceleration_exec', arguments)
+    assert result['status'] == 'error' and result['biz_status'] == status
+    assert result['error'] == error and result['error_message'] == error
+    assert result['stopped_result']['error'] == error
+    assert message.content == result['display']
+    visible = json.loads(message.content)
+    assert visible['error'] == error and visible['status'] == status
+    assert visible['stopped_at'] == 'outline'
+    assert visible['results'][0] == {'accelerator': 'prep', 'status': 'ok'}
+    assert visible['skipped'] == [{'accelerator': 'generate', 'reason': 'batch_stopped'}]
+    assert visible['next_action'] == result['next_action'] == {'id': 'outline', 'mode': 'turbo'}
+    assert visible['task_progress'] == result['task_progress']
+    assert visible['task_progress']['task_complete'] is False
+    assert visible['delivery_confirmed'] is False and visible['next_steps']
+    assert 'tool failed without details' not in message.content
+    assert 'INTERNAL_FACT_' not in message.content and len(message.content) < 3000
+    assert result['facts']['prep_fact'] == 'INTERNAL_FACT_' * 1000
+    assert batch_fixture.calls['prep'] == 1 and batch_fixture.calls['outline'] == 1
+    assert not batch_fixture.calls['generate']
+    assert tools.take_pending_ppt_delivery_summary() == ''
+
+
+def test_failed_batch_keeps_existing_display_and_original_result():
+    original = {'mode': 'batch', 'status': 'failed', 'success': False,
+        'error': 'execution_scope_violation', 'display': 'Existing scope and continuation guidance',
+        'task_progress': {'task_complete': False}, 'next_action': {'id': 'outline', 'mode': 'standard'}}
+    before = copy.deepcopy(original)
+    wrapped = tools._wrap_segment_result(original, {})
+    assert wrapped['display'] == before['display']
+    assert original == before
+    assert wrapped['next_action'] == before['next_action']
+    assert tools.take_pending_ppt_delivery_summary() == ''
+
+
+def test_blocked_batch_exposes_reason_without_mutating_original_result():
+    from jiuwenswarm.agents.harness.common.tool_result_schema import render_tool_result_for_llm
+
+    original = {'mode': 'batch', 'status': 'blocked', 'success': False,
+        'error': 'completed_artifacts_invalid_repair_or_force', 'stopped_at': 'prep',
+        'results': [], 'skipped': [{'accelerator': 'outline', 'reason': 'batch_stopped'}],
+        'task_progress': {'task_complete': False}, 'next_action': {'id': 'export', 'mode': 'turbo'},
+        'delivery_confirmed': False, 'next_steps': ['Repair prep before continuing']}
+    before = copy.deepcopy(original)
+    wrapped = tools._wrap_segment_result(original, {})
+    visible = json.loads(render_tool_result_for_llm(normalize_tool_result(wrapped)))
+    assert visible['error'] == original['error']
+    assert visible['status'] == 'blocked' and visible['stopped_at'] == 'prep'
+    assert visible['next_action'] == {'id': 'export', 'mode': 'turbo'}
+    assert visible['delivery_confirmed'] is False
+    assert original == before
+
+
 @pytest.mark.parametrize('status', ['ok', 'partial', 'failed'])
 @pytest.mark.parametrize('normalized', [False, True])
 def test_summary_confirmation_uses_business_status_without_accepting_failure(status, normalized):

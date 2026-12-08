@@ -1166,6 +1166,22 @@ def _wrap_segment_result(result, holder):
         or bool(get_skill_turbo_outer_todo_active())
         or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
     )
+    if (result.get('mode') == 'batch' and result.get('success') is False
+            and result.get('error') and not result.get('display')):
+        display = {key: result[key] for key in (
+            'mode', 'skill', 'status', 'error', 'error_code', 'stopped_at', 'stop_reason',
+            'delivery_confirmed', 'remaining_steps', 'resume_remaining', 'next_steps',
+            'task_progress', 'next_action',
+        ) if key in result}
+        display['results'] = [
+            {key: step[key] for key in ('accelerator', 'status') if key in step}
+            for step in result.get('results', [])
+        ]
+        display['skipped'] = [
+            {key: step[key] for key in ('accelerator', 'status', 'reason') if key in step}
+            for step in result.get('skipped', [])
+        ]
+        result['display'] = json.dumps(display, ensure_ascii=False)
     if result.get('task_progress', {}).get('task_complete') is False:
         return result
     delivery_complete = (
