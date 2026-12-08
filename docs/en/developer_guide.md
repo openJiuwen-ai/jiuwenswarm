@@ -311,8 +311,6 @@ The script will execute the following steps in order:
 Artifacts are output to the following directory:
 - `./dist/workswarm-<version>-py3-none-any.whl` (main package)
 
-For releases using the CI OBS Core wheel, pin `openjiuwen` in `project.dependencies` to `openjiuwen @ https://openjiuwen-ci.obs.cn-north-4.myhuaweicloud.com/agent-os/dependencies/agent-core/<version>/dist/openjiuwen-<version>-py3-none-any.whl#sha256=<digest>`. Use the canonical PEP 440 version spelling. Use the 64 lowercase hexadecimal digits of the verified wheel’s SHA-256. Regenerate `uv.lock` and keep any Core URL overrides consistent. The release check compares the locked URL, version and digest. The direct dependency carries the digest into the published wheel.
-
 #### 6.1.2 Build the jiuwenbox Package Alone
 
 `jiuwenbox` is a standalone sandbox system package (config file: `jiuwenbox/pyproject.toml`). You can skip the main package and TUI sidecar via `scripts/build_python_packages.py` to build only the jiuwenbox wheel:
