@@ -101,6 +101,7 @@ async def test_team_leader_expert_compose_recommends_swarm_skill(monkeypatch, la
     assert result["reason"] == "team_expert_planning_unsupported"
     assert result["retryable"] is False
     assert guidance in result["detail"]
+    assert guidance in team_compose.render_for_llm(result)
     assert "planned_graph" not in result
     assert planned_types == []
 

@@ -313,36 +313,6 @@ async def test_cancelled_compose_releases_beam_progress():
 
 
 @pytest.mark.asyncio
-async def test_team_expert_guidance_reaches_leader_without_publishing_text(monkeypatch):
-    from jiuwenswarm.agents.swarm.providers.tools import build_symphony_toolkit
-
-    monkeypatch.setattr(
-        "jiuwenswarm.agents.harness.common.tools.symphony_toolkits.resolve_preferred_language",
-        lambda: "en",
-    )
-    context = SimpleNamespace(role="leader", config={"symphony": {"orchestration": {"enabled": True}}})
-    compose = next(tool for tool in build_symphony_toolkit({}, context)
-                   if tool.card.name == "symphony_compose_graph")
-    result = await compose.invoke({"query": "Divide the work", "type": "expert"})
-    session = _StreamSession()
-    ctx = _ctx(session, compose.card.name, tool_result=result)
-    ctx.inputs.tool_msg = ToolMessage(content=compose.render_for_llm(result), tool_call_id="call-1")
-
-    await JiuSwarmStreamEventRail(role="leader").after_tool_call(ctx)
-
-    assert "swarm skill" in ctx.inputs.tool_msg.content
-    assert ctx.inputs.tool_result == result
-    assert ctx.force_finish_requests == []
-    event, = session.chunks
-    assert event.type == "tool_result"
-    assert event.payload["tool_result"] == {
-        "tool_name": compose.card.name,
-        "tool_call_id": "call-1",
-        "result": "",
-    }
-
-
-@pytest.mark.asyncio
 async def test_stream_event_rail_does_not_force_finish_normal_compose_result():
     rail = JiuSwarmStreamEventRail()
     session = _StreamSession()

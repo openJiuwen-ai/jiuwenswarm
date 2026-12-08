@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_SERVICE_TIMEOUT_S = 1800.0
 _COMPOSE_SERVICE_TIMEOUT_S = 3300.0
 _COMPOSE_CALLBACK_CONTEXT: ContextVar[Any] = ContextVar("symphony_compose_callback", default=None)
-TEAM_EXPERT_PLANNING_UNSUPPORTED = "team_expert_planning_unsupported"
 
 
 def get_swarm_symphony_service() -> SwarmSymphonyService:
@@ -71,7 +70,7 @@ class _ComposeGraphLocalFunction(LocalFunction):
         if self._team_mode and isinstance(inputs, dict) and inputs.get("type") == "expert":
             return {
                 "success": False,
-                "reason": TEAM_EXPERT_PLANNING_UNSUPPORTED,
+                "reason": "team_expert_planning_unsupported",
                 "retryable": False,
                 "detail": t("tools.symphony.team_expert_planning_unsupported", language=resolve_preferred_language()),
             }

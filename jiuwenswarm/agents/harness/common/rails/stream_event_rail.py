@@ -1483,11 +1483,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """
         try:
             raw_output = _structured_tool_result_payload(result)
-            if self._symphony_stream_handler.is_model_only_result(tool_call, raw_output):
-                # Keep the terminal event for the tool card. The Leader's ToolMessage is independent.
-                result = None
-                rendered_result = None
-                raw_output = None
             if beam_search is not None and isinstance(raw_output, dict):
                 planned_graph = raw_output.get("planned_graph")
                 if raw_output.get("success") is True and isinstance(planned_graph, dict):
