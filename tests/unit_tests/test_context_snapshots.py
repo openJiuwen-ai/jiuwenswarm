@@ -115,6 +115,75 @@ async def save(stored, messages):
     return engine
 
 
+@pytest.mark.asyncio
+async def test_snapshot_reuses_file_only_with_same_payload_and_recovery_boundary(stored):
+    stored.write([user("old")])
+    engine = await save(stored, [UserMessage(content="question")])
+    first = stored.session.disk[snapshots.SNAPSHOT_KEY]
+    await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    assert stored.session.disk[snapshots.SNAPSHOT_KEY] == first
+    assert len(list(snapshots.snapshot_directory(stored.sid).glob("*.json"))) == 2  # snapshot and hint
+
+    with stored.path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(final("old")) + "\n")
+    await snapshots.save_context_snapshot(context_engine=engine, session=stored.session)
+    second = stored.session.disk[snapshots.SNAPSHOT_KEY]
+    assert second["file"] != first["file"]
+    restored = snapshots.load_checkpoint_snapshot(stored.sid, second)
+    assert restored.cursor.offset == stored.path.stat().st_size
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_pruning_does_not_block_another_session(stored, monkeypatch):
+    other_sid = "other-snapshot-test"
+    lc.claim_runtime(other_sid)
+    other = SimpleNamespace(sid=other_sid, session=Session(other_sid))
+    engine = await save(stored, [UserMessage(content="first")])
+    other_engine = await save(other, [UserMessage(content="second")])
+    entered, release = threading.Event(), threading.Event()
+    prune = snapshots._prune_snapshots
+
+    def slow_prune(session_id, current, previous):
+        if session_id == stored.sid:
+            entered.set()
+            assert release.wait(5)
+        prune(session_id, current, previous)
+
+    monkeypatch.setattr(snapshots, "_prune_snapshots", slow_prune)
+    first = asyncio.create_task(snapshots.save_context_snapshot(context_engine=engine, session=stored.session))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert await asyncio.wait_for(snapshots.save_context_snapshot(
+            context_engine=other_engine, session=other.session,
+        ), timeout=2)
+    finally:
+        release.set()
+        await first
+
+
+@pytest.mark.asyncio
+async def test_cancelled_checkpoint_waiter_passes_its_slot_to_next_session():
+    from jiuwenswarm.runtime.checkpoint_budget import admit_context_checkpoint
+
+    admitted = []
+
+    async def reserve(session_id):
+        async with admit_context_checkpoint(session_id):
+            admitted.append(session_id)
+
+    async with admit_context_checkpoint("owner"):
+        cancelled = asyncio.create_task(reserve("cancelled"))
+        following = asyncio.create_task(reserve("following"))
+        await asyncio.sleep(0)
+        assert admitted == []
+    # Cancel after the slot was assigned, but before that Task can enter.
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    await asyncio.wait_for(following, timeout=1)
+    assert admitted == ["following"]
+
+
 @pytest.fixture
 def pause_snapshot(monkeypatch):
     """Pause a real snapshot writer, leaving other history I/O untouched."""

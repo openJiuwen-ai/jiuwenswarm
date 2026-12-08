@@ -1403,6 +1403,8 @@ class AgentWebSocketServer:
         # checkpointer 后台预热任务 (start() 里 fire-and-forget, stop() 时 cancel)
         self._checkpointer_warmup_task: Optional[asyncio.Task] = None
         self._memory_start_cancelled = ThreadEvent()
+        # 首次 /v1/search 的索引冷启动一次, 放在启动后台而不是首条用户消息里
+        self._memory_warmup_task: Optional[asyncio.Task] = None
         self._team_session_reconcile_task: Optional[asyncio.Task] = None
         # MCP 连接缓存预热任务 (同上, 建 Runner.resource_mgr 供首轮对话命中)
         self._mcp_prewarm_task: Optional[asyncio.Task] = None
@@ -1847,6 +1849,25 @@ class AgentWebSocketServer:
                 # the required Runtime/Heartbeat initialization succeeded.
                 preparation.mark_minimum_ready()
 
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    warm_bundled_memory_http,
+                )
+
+                async def _warm_memory_after_start() -> None:
+                    # The 5s startup budget is not a readiness guarantee; wait
+                    # for the listener so a slow start still warms the index.
+                    try:
+                        await asyncio.shield(memory_start)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - memory startup is optional
+                        return
+                    await warm_bundled_memory_http()
+
+                self._memory_warmup_task = asyncio.create_task(
+                    _warm_memory_after_start(), name="memory-http-warmup",
+                )
+
                 from jiuwenswarm.enterprise.team.session_cleanup import (
                     bind_startup_sweep,
                     run_startup_sweep,
@@ -2275,6 +2296,17 @@ class AgentWebSocketServer:
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
+        memory_warmup = getattr(self, "_memory_warmup_task", None)
+        self._memory_warmup_task = None
+        if memory_warmup is not None:
+            if not memory_warmup.done():
+                memory_warmup.cancel()
+            try:
+                await memory_warmup
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
         close_client_attachments()
         await self._stop_recommendation_host()
         from jiuwenswarm.server.runtime.memory_portal import close_memory_portal_services

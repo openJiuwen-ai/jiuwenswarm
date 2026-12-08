@@ -40,15 +40,15 @@ RUN sed -E -i \
     -e '/^[[:space:]]*"openjiuwen-e2a(\[|"| @ |[>=<!~;])/d' \
     -e '/^[[:space:]]*"openjiuwen-runtime-foundation(\[|"| @ |[>=<!~;])/d' \
     -e '/^[[:space:]]*"openjiuwen-runtime-management(\[|"| @ |[>=<!~;])/d' \
-    -e '/^[[:space:]]*"agent-gateway(\[|"| @ |[>=<!~;])/d' \
+    -e '/^[[:space:]]*"(openjiuwen-)?agent-gateway(\[|"| @ |[>=<!~;])/d' \
     -e '/^[[:space:]]*openjiuwen[[:space:]]*=/d' \
     -e '/^[[:space:]]*e2a[[:space:]]*=/d' \
     -e '/^[[:space:]]*openjiuwen-e2a[[:space:]]*=/d' \
     -e '/^[[:space:]]*openjiuwen-runtime-foundation[[:space:]]*=/d' \
     -e '/^[[:space:]]*openjiuwen-runtime-management[[:space:]]*=/d' \
-    -e '/^[[:space:]]*agent-gateway[[:space:]]*=/d' \
+    -e '/^[[:space:]]*(openjiuwen-)?agent-gateway[[:space:]]*=/d' \
     pyproject.toml \
- && if grep -Eq '^[[:space:]]*("(openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen|e2a|agent-gateway)(\[|"| @ |[>=<!~;])|(openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen|e2a|agent-gateway)[[:space:]]*=)' pyproject.toml; then \
+ && if grep -Eq '^[[:space:]]*("(openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen|e2a|(openjiuwen-)?agent-gateway)(\[|"| @ |[>=<!~;])|(openjiuwen-runtime-foundation|openjiuwen-runtime-management|openjiuwen-e2a|openjiuwen|e2a|(openjiuwen-)?agent-gateway)[[:space:]]*=)' pyproject.toml; then \
       echo "[docker] pyproject 仍钉着 CLI 注入包（openjiuwen/e2a|openjiuwen-e2a/runtime-*/agent-gateway），构建参数会被 uv 丢掉" >&2; \
       grep -nE 'openjiuwen|e2a|agent-gateway' pyproject.toml >&2 || true; \
       exit 1; \

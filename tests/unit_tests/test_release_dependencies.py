@@ -6,6 +6,7 @@ import builtins
 import json
 import os
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,85 @@ def isolate_build_backend_import_path(monkeypatch):
 
 def test_repository_dependencies_pass_the_release_gate():
     validate_release_dependencies(ROOT)
+
+
+@pytest.mark.parametrize("gateway_name", ["agent-gateway", "openjiuwen-agent-gateway"])
+def test_openshift_installs_only_the_gateway_selected_by_its_build_arguments(gateway_name):
+    sed = shutil.which("sed")
+    grep = shutil.which("grep")
+    if not sed or not grep:
+        pytest.skip("OpenShift dependency filtering uses sed and grep")
+    dockerfile = (ROOT / "docker/openshift/Dockerfile.claw").read_text(encoding="utf-8")
+    cleanup, _, guard = dockerfile.partition("RUN sed -E -i ")[2].partition("    pyproject.toml")
+    sed_args = shlex.split(cleanup.replace("\\\n", " "))
+    guard_pattern = shlex.split(guard.split("grep -Eq ", 1)[1])[0]
+    manifest = (
+        f'"{gateway_name}==0.1.1",\n'
+        f'{gateway_name} = {{ git = "{GATEWAY}" }}\n'
+        '"openjiuwen-computeruse==0.1.0b1",\n'
+    )
+
+    cleaned = subprocess.check_output([sed, "-E", *sed_args], input=manifest, text=True)
+    assert cleaned == '"openjiuwen-computeruse==0.1.0b1",\n'
+    assert subprocess.run([grep, "-Eq", guard_pattern], input=manifest, text=True, check=False).returncode == 0
+    assert subprocess.run([grep, "-Eq", guard_pattern], input=cleaned, text=True, check=False).returncode == 1
+
+
+@pytest.mark.parametrize("name", ["openjiuwen", "openjiuwen-agent-gateway"])
+@pytest.mark.parametrize(
+    ("specifier", "locked_version", "registry", "error"),
+    [
+        ("==0.1.22", "0.1.22", "https://pypi.org/simple", None),
+        ("==0.1.22.0", "0.1.22", "https://pypi.org/simple", None),
+        (">=0.1.22", "0.1.22", "https://pypi.org/simple", "one exact PyPI version"),
+        ("==0.1.*", "0.1.22", "https://pypi.org/simple", "one exact PyPI version"),
+        ("==0.1.22", "0.1.21", "https://pypi.org/simple", "one consistent PyPI version"),
+        ("==0.1.22", "0.1.22", "https://example.com/simple", "official PyPI"),
+        ("==0.1.22", None, "https://pypi.org/simple", "present in uv.lock"),
+    ],
+)
+def test_release_validates_pypi_pins(tmp_path, name, specifier, locked_version, registry, error):
+    requirements = [f"{name}{specifier}"]
+    if name != "openjiuwen":
+        requirements.append(f"openjiuwen @ git+{OFFICIAL}@{REVISION}")
+    (tmp_path / "pyproject.toml").write_text(
+        f"[project]\ndependencies = {json.dumps(requirements)}\n",
+        encoding="utf-8",
+    )
+    if locked_version is not None:
+        (tmp_path / "uv.lock").write_text(
+            f'[[package]]\nname = "{name}"\nversion = "{locked_version}"\n'
+            f'source = {{ registry = "{registry}" }}\n',
+            encoding="utf-8",
+        )
+    if error is None:
+        validate_release_dependencies(tmp_path)
+    else:
+        with pytest.raises(ValueError, match=error):
+            validate_release_dependencies(tmp_path)
+
+
+@pytest.mark.parametrize("constraint", ["", ">=0.1.20", "==0.1.22"])
+def test_release_uses_official_uv_source_for_git_requirements(tmp_path, constraint):
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\ndependencies = ["openjiuwen{constraint}"]\n'
+        f'[tool.uv]\noverride-dependencies = ["openjiuwen{constraint}"]\n'
+        f'[tool.uv.sources]\nopenjiuwen = {{ git = "{OFFICIAL}", rev = "{REVISION}" }}\n',
+        encoding="utf-8",
+    )
+
+    validate_release_dependencies(tmp_path)
+
+
+@pytest.mark.parametrize("constraint", [">=0.1.20", "==0.1.22"])
+def test_release_preserves_non_url_overrides_for_direct_git_pins(tmp_path, constraint):
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\ndependencies = ["openjiuwen @ git+{OFFICIAL}@{REVISION}"]\n'
+        f'[tool.uv]\noverride-dependencies = ["openjiuwen{constraint}"]\n',
+        encoding="utf-8",
+    )
+
+    validate_release_dependencies(tmp_path)
 
 
 def _project(root: Path, repository: str = OFFICIAL) -> None:
@@ -257,7 +337,7 @@ def test_url_fragments_cannot_bypass_the_official_sha_gate(tmp_path, repository,
         validate_release_dependencies(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["agent-gateway", "agent_gateway"])
+@pytest.mark.parametrize("name", ["agent-gateway", "agent_gateway", "openjiuwen-agent-gateway"])
 def test_release_rejects_candidate_gateway_even_with_an_official_sdk(tmp_path, name):
     _project(tmp_path)
     config = tmp_path / "pyproject.toml"
@@ -268,7 +348,7 @@ def test_release_rejects_candidate_gateway_even_with_an_official_sdk(tmp_path, n
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="must pin agent-gateway"):
+    with pytest.raises(ValueError, match=f"must pin {name.replace('_', '-')}"):
         validate_release_dependencies(tmp_path)
 
 
@@ -378,15 +458,14 @@ def test_repository_editable_metadata_uses_actual_configuration(tmp_path):
     assert "Name: workswarm" in metadata[0].read_text(encoding="utf-8")
     parsed = Parser().parsestr(metadata[0].read_text(encoding="utf-8"))
     requirements = [Requirement(raw) for raw in parsed.get_all("Requires-Dist", [])]
-    sdk_requirements = [item for item in requirements if item.name == "openjiuwen"]
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    source = config["tool"]["uv"]["sources"]["openjiuwen"]
-    direct = [item for item in sdk_requirements if item.marker is None]
-    assert len(direct) == 1
-    assert direct[0].url == f"git+{source['git']}@{source['rev']}"
-    optional = [item for item in sdk_requirements if item.marker is not None]
+    protected = {"openjiuwen", "agent-gateway", "openjiuwen-agent-gateway", "openjiuwen-e2a"}
+    configured = [Requirement(raw) for raw in config["project"]["dependencies"]]
+    expected = {item for item in configured if item.name in protected}
+    direct = {item for item in requirements if item.name in protected and item.marker is None}
+    assert direct == expected
+    optional = [item for item in requirements if item.name == "openjiuwen" and item.marker is not None]
     assert optional and all(item.url is None for item in optional)
-    assert any(item.name == "agent-gateway" and item.url for item in requirements)
 
 
 @pytest.mark.parametrize("hook", ["build_wheel", "build_sdist", "build_editable"])
@@ -423,22 +502,35 @@ def test_official_sdk_pin_preserves_opt_in_extras():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     sdk = next(package for package in lock["package"] if package["name"] == "openjiuwen")
-    gateway = next(package for package in lock["package"] if package["name"] == "agent-gateway")
     swarm = next(package for package in lock["package"] if package["name"] == "workswarm")
-    overrides = [Requirement(raw) for raw in config["tool"]["uv"]["override-dependencies"]]
-    requirements = [Requirement(raw) for raw in config["project"]["dependencies"]]
-    for name, package in (("openjiuwen", sdk), ("agent-gateway", gateway)):
-        source = config["tool"]["uv"]["sources"][name]
-        expected_url = f"git+{source['git']}@{source['rev']}"
-        assert next(item.url for item in requirements if item.name == name) == expected_url
-        expected_lock_url = f"{source['git']}?rev={source['rev']}"
-        assert package["source"]["git"] == f"{expected_lock_url}#{source['rev']}"
-    source = config["tool"]["uv"]["sources"]["openjiuwen"]
-    expected_url = f"git+{source['git']}@{source['rev']}"
+    requirements = {
+        item.name: item for item in map(Requirement, config["project"]["dependencies"])
+    }
+    gateway_name = next(name for name in ("openjiuwen-agent-gateway", "agent-gateway") if name in requirements)
+    gateway = next(package for package in lock["package"] if package["name"] == gateway_name)
+    sdk_requirement = requirements["openjiuwen"]
+    uv = config["tool"]["uv"]
+    overrides = [Requirement(raw) for raw in uv.get("override-dependencies", [])]
     sdk_overrides = [item for item in overrides if item.name == "openjiuwen"]
-    assert {item.url for item in sdk_overrides} == {expected_url}
     lock_overrides = [item for item in lock["manifest"]["overrides"] if item["name"] == "openjiuwen"]
-    assert {item["git"] for item in lock_overrides} == {f"{source['git']}?rev={source['rev']}"}
+    if sdk_requirement.url:
+        for package in (sdk, gateway):
+            name = package["name"]
+            source = uv["sources"][name]
+            assert requirements[name].url == f"git+{source['git']}@{source['rev']}"
+            assert package["source"]["git"] == f"{source['git']}?rev={source['rev']}#{source['rev']}"
+        source = uv["sources"]["openjiuwen"]
+        assert {item.url for item in sdk_overrides} == {sdk_requirement.url}
+        assert {item["git"] for item in lock_overrides} == {f"{source['git']}?rev={source['rev']}"}
+    else:
+        assert not sdk_overrides and not lock_overrides
+        e2a = next(package for package in lock["package"] if package["name"] == "openjiuwen-e2a")
+        for package in (sdk, gateway, e2a):
+            name = package["name"]
+            assert name not in uv["sources"]
+            assert requirements[name].url is None
+            assert str(requirements[name].specifier) == f"=={package['version']}"
+            assert package["source"] == {"registry": "https://pypi.org/simple"}
     assert any(item["name"] == "openjiuwen" for item in swarm["dependencies"])
     assert any(item["name"] == "openjiuwen" for item in gateway["dependencies"])
     for extra, expected in {
@@ -447,8 +539,11 @@ def test_official_sdk_pin_preserves_opt_in_extras():
         requirement = Requirement(config["project"]["optional-dependencies"][extra][0])
         assert requirement.name == "openjiuwen" and requirement.url is None
         assert requirement.extras == expected
-        active = [item for item in sdk_overrides if item.marker is None or item.marker.evaluate({"extra": extra})]
-        assert set().union(*(item.extras for item in active)) == expected
+        if sdk_requirement.url:
+            active = [item for item in sdk_overrides if item.marker is None or item.marker.evaluate({"extra": extra})]
+            assert set().union(*(item.extras for item in active)) == expected
+        else:
+            assert requirement.specifier == sdk_requirement.specifier
         dependency = next(item for item in swarm["optional-dependencies"][extra] if item["name"] == "openjiuwen")
         assert set(dependency["extra"]) == expected
         assert expected <= sdk["optional-dependencies"].keys()
@@ -456,9 +551,10 @@ def test_official_sdk_pin_preserves_opt_in_extras():
 
 def test_installed_gateway_does_not_require_a_conflicting_sdk_revision():
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    source = config["tool"]["uv"]["sources"]["openjiuwen"]
-    expected_url = f"git+{source['git']}@{source['rev']}"
-    requirements = [Requirement(raw) for raw in distribution("agent-gateway").requires or []]
+    direct = {item.name: item for item in map(Requirement, config["project"]["dependencies"])}
+    expected_url = direct["openjiuwen"].url
+    gateway_name = "openjiuwen-agent-gateway" if "openjiuwen-agent-gateway" in direct else "agent-gateway"
+    requirements = [Requirement(raw) for raw in distribution(gateway_name).requires or []]
     sdk_requirements = [item for item in requirements if item.name == "openjiuwen"]
     assert sdk_requirements
     for requirement in sdk_requirements:

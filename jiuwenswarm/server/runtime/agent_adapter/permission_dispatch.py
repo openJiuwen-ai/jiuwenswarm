@@ -43,6 +43,7 @@ class RootPermissionDispatchHandoff:
     accepted: bool = False
     closed: bool = False
     superseded_answer: RootPermissionAnswer | None = None
+    delivery_task: asyncio.Task[bool] | None = None
 
 
 class RootPermissionDispatch:

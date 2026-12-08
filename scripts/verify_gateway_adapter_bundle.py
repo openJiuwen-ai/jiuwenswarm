@@ -7,7 +7,7 @@ import os
 import sys
 import subprocess
 from importlib import import_module
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,11 +17,22 @@ _EXTENSION_FILES = ("extension.yaml", "extension.py")
 _LEGACY_ADX_REQUIRED_ENV = "JIUWENSWARM_VERIFY_LEGACY_ADX"
 
 
+def gateway_distribution_name() -> str:
+    """Find the installed distribution for the agent_gateway import package."""
+    name = "openjiuwen-agent-gateway"
+    try:
+        version(name)
+    except PackageNotFoundError:
+        name = "agent-gateway"
+        version(name)
+    return name
+
+
 def verify_gateway_extensions() -> None:
     """Exercise the package's file-based loader without starting extensions."""
     package = import_module("agent_gateway")
     import_module("agent_gateway.app_gateway")
-    version("agent-gateway")
+    gateway_distribution_name()
     extension_loader = import_module("agent_gateway.extensions.loader").ExtensionLoader
 
     class VerificationLoader(extension_loader):
