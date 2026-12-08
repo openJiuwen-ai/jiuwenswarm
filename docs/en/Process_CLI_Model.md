@@ -43,19 +43,8 @@ jiuwenswarm-process "Reply with CLI_OK only" --mode minimal --timeout 120
 
 In the interactive CLI, use `/mode minimal`; argument completion includes it.
 Minimal always uses the `code` work profile and does not support `/plan`.
-Minimal builds context and KV affinity settings through a shared configuration
-module, avoiding full Work/Code adapter imports for configuration. Plan approval
-and CUA display helpers load when needed. Permission checks and context compression
-remain active; Core registration, Runner, and required shared dependencies still load.
-
-If Work's plan approval rail or the CUA approval rail shared by Work/Code fails to import
-or initialize during assembly, Agent construction stops and reports the error.
-Cron retains its existing CUA approval skip.
-
-Ordinary Minimal conversations defer the SkillManager and do not prepare Team Skill storage.
-Selected Skills load before the model request; the first `skill_tool` call prepares the
-catalogue before executing the original SDK tool, with enabled-state checks preserved.
-Preparation runs in a worker thread. Failures are reported and may be retried.
+This change only adds CLI mode selection and documentation; backend imports,
+initialization, and execution continue to use their existing implementation.
 
 ## 2. Windows CMD examples
 

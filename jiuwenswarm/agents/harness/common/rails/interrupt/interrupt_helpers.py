@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-from importlib import import_module as _import_module
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -21,18 +20,21 @@ from copy import deepcopy
 from openjiuwen.core.single_agent.interrupt.response import InterruptKind
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, pending_interrupts
 
-from agent_gateway.common.interrupt_resume import answers_paused_calls as answers_paused_calls
+from agent_gateway.common.interrupt_resume import answers_paused_calls
 
-from jiuwenswarm.agents.harness.common.rails.interrupt.resume_protocol import (
-    EVOLUTION_INTERRUPT_METADATA_SOURCES as EVOLUTION_INTERRUPT_METADATA_SOURCES,
-    EVOLUTION_INTERRUPT_SOURCE as EVOLUTION_INTERRUPT_SOURCE,
-    LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE as LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE,
-    SKILL_EVOLUTION_APPROVAL_SCHEMA as SKILL_EVOLUTION_APPROVAL_SCHEMA,
-    SKILL_EVOLUTION_APPROVAL_TOOL_KINDS as SKILL_EVOLUTION_APPROVAL_TOOL_KINDS,
-    has_interrupt_resume_payload as has_interrupt_resume_payload,
-    is_interrupt_resume_payload as is_interrupt_resume_payload,
+from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
+    build_plan_approval_actions,
 )
-
+from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail import (
+    build_plan_approval_options_from_message,
+    extract_plan_approval_content,
+    is_plan_approval_message,
+    strip_inline_plan_approval_choices,
+)
+from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
+    CUA_SUBAGENT_TYPE,
+    is_cua_delegation_approval_message,
+)
 from jiuwenswarm.agents.harness.common.rails.interrupt.permission_options import (
     ALLOW_ONCE,
     ALWAYS_ALLOW,
@@ -40,6 +42,7 @@ from jiuwenswarm.agents.harness.common.rails.interrupt.permission_options import
     SESSION_ALLOW,
     resolve_permission_action,
 )
+from jiuwenswarm.enterprise import is_enterprise
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (
     ToolInvocationKeyV1,
 )
@@ -54,98 +57,19 @@ from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_redaction impo
 from jiuwenswarm.common.utils import logger
 from jiuwenswarm.enterprise import is_enterprise
 
-
-# Preserve the historical wildcard surface, including re-exported names.
-__all__ = [
-    "ALLOW_ONCE",
-    "ALWAYS_ALLOW",
-    "Any",
-    "CUA_SUBAGENT_TYPE",
-    "Callable",
-    "EVOLUTION_INTERRUPT_METADATA_SOURCES",
-    "EVOLUTION_INTERRUPT_SOURCE",
-    "INTERRUPTION_KEY",
-    "InterruptKind",
-    "LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE",
-    "Mapping",
-    "Path",
-    "REJECT",
-    "RootPermissionCard",
-    "RootPermissionQueue",
-    "SESSION_ALLOW",
-    "SKILL_EVOLUTION_APPROVAL_SCHEMA",
-    "SKILL_EVOLUTION_APPROVAL_TOOL_KINDS",
-    "ToolInvocationKeyV1",
-    "annotations",
-    "answers_paused_calls",
-    "apply_permission_trusted_dirs",
-    "build_permission_rail",
-    "build_plan_approval_actions",
-    "build_plan_approval_options_from_message",
-    "build_verified_permission_ask_user_question",
-    "convert_interactions_to_ask_user_question",
-    "copy",
-    "deepcopy",
-    "extract_plan_approval_content",
-    "extract_question_from_interaction",
-    "has_interrupt_resume_payload",
-    "has_pending_skill_evolution_approval",
-    "is_cua_delegation_approval_message",
-    "is_enterprise",
-    "is_interrupt_resume_payload",
-    "is_plan_approval_message",
-    "json",
-    "logger",
-    "merge_permission_trusted_dirs",
-    "pending_interrupts",
-    "question_interactions",
-    "re",
-    "redact_secret_values",
-    "resolve_permission_action",
-    "resolve_permission_workspace_dir",
-    "sanitize_permission_ui_payload",
-    "single_use_permission_options",
-    "strip_inline_plan_approval_choices",
-]
-
-
-_PLAN_APPROVAL_MODULE = (
-    "jiuwenswarm.agents.harness.code.rails."
-    "code_plan_approval_interrupt_rail"
+SKILL_EVOLUTION_APPROVAL_SCHEMA = "openjiuwen.skill_evolution_approval.v1"
+EVOLUTION_INTERRUPT_SOURCE = "evolution_interrupt"
+LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE = "skill_evolution_approval"
+EVOLUTION_INTERRUPT_METADATA_SOURCES = frozenset(
+    {
+        EVOLUTION_INTERRUPT_SOURCE,
+        LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE,
+    }
 )
-_CUA_APPROVAL_MODULE = "jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail"
-
-_LAZY_HELPERS = {
-    "build_plan_approval_actions": "jiuwenswarm.agents.harness.code.prompt.plan_approval",
-    "build_plan_approval_options_from_message": _PLAN_APPROVAL_MODULE,
-    "extract_plan_approval_content": _PLAN_APPROVAL_MODULE,
-    "is_plan_approval_message": _PLAN_APPROVAL_MODULE,
-    "strip_inline_plan_approval_choices": _PLAN_APPROVAL_MODULE,
-    "CUA_SUBAGENT_TYPE": _CUA_APPROVAL_MODULE,
-    "is_cua_delegation_approval_message": _CUA_APPROVAL_MODULE,
+SKILL_EVOLUTION_APPROVAL_TOOL_KINDS = {
+    "evolve_skill_experiences": "evolve",
+    "simplify_skill_experiences": "simplify",
 }
-
-
-def _lazy_interrupt_helper(name: str) -> Any:
-    """Resolve and cache an optional helper while honoring existing overrides."""
-    if name in globals():
-        return globals()[name]
-    value = getattr(_import_module(_LAZY_HELPERS[name]), name)
-    globals()[name] = value
-    return value
-
-
-def __getattr__(name: str) -> Any:
-    """Preserve direct imports of the original helper functions and constants."""
-    if name not in _LAZY_HELPERS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return _lazy_interrupt_helper(name)
-
-
-def __dir__() -> list[str]:
-    """Keep optional exports discoverable without importing their modules."""
-    return sorted(set(globals()) | set(_LAZY_HELPERS))
-
 
 _AUTO_REVIEWER_UI_METADATA_KEYS = (
     "action_summary",
@@ -240,6 +164,29 @@ def apply_permission_trusted_dirs(
     if not callable(setter):
         return
     setter(merge_permission_trusted_dirs(trusted_dirs, project_dir))
+
+
+def has_interrupt_resume_payload(params: Any) -> bool:
+    if not isinstance(params, dict):
+        return False
+    if not str(params.get("request_id") or "").strip():
+        return False
+    answers = params.get("answers")
+    return isinstance(answers, list) and bool(answers)
+
+
+def is_interrupt_resume_payload(params: Any) -> bool:
+    if answers_paused_calls(params):
+        return True
+    if not has_interrupt_resume_payload(params):
+        return False
+    if str(params.get("source") or "").strip() != LEGACY_SKILL_EVOLUTION_APPROVAL_SOURCE:
+        return False
+    evolution_meta = params.get("evolution_meta")
+    return (
+        isinstance(evolution_meta, dict)
+        and evolution_meta.get("approval_transport") == "interrupt"
+    )
 
 
 def build_permission_rail(
@@ -1274,7 +1221,7 @@ def _is_permission_interrupt_message(message: str, tool_name: str) -> bool:
         return True
     if normalized.startswith("**工具 `") or normalized.startswith("**Tool `"):
         return True
-    if _lazy_interrupt_helper('is_cua_delegation_approval_message')(message):
+    if is_cua_delegation_approval_message(message):
         return False
     if tool_name and tool_name not in _CONFIRM_INTERRUPT_TOOLS:
         return True
@@ -1475,16 +1422,16 @@ def convert_interactions_to_ask_user_question(
         if (
             source == "confirm_interrupt"
             and tool_name == "exit_plan_mode"
-            and _lazy_interrupt_helper('is_plan_approval_message')(message)
+            and is_plan_approval_message(message)
         ):
-            plan_content, plan_language = _lazy_interrupt_helper('extract_plan_approval_content')(message)
+            plan_content, plan_language = extract_plan_approval_content(message)
             resolved_plan_language = "en" if plan_language == "en" else "cn"
             payload["plan_content"] = plan_content
             payload["plan_language"] = resolved_plan_language
             payload["plan_approval_kind"] = "plan_approval"
             # Web 用的动作说明。TUI 忽略该字段，继续使用 questions[].options 的
             # approve / reject，因此两端行为互不影响。
-            payload["plan_actions"] = _lazy_interrupt_helper('build_plan_approval_actions')(
+            payload["plan_actions"] = build_plan_approval_actions(
                 resolved_plan_language
             )
         plan_path = str(question_data.get("plan_path") or "").strip()
@@ -1864,10 +1811,10 @@ def _plan_approval_interrupt_options(
     if not (
         source == "confirm_interrupt"
         and tool_name == "exit_plan_mode"
-        and _lazy_interrupt_helper('is_plan_approval_message')(message)
+        and is_plan_approval_message(message)
     ):
         return None
-    return _lazy_interrupt_helper('build_plan_approval_options_from_message')(message)
+    return build_plan_approval_options_from_message(message)
 
 
 def _fallback_interrupt_options(
@@ -2009,10 +1956,10 @@ def _format_question_from_interaction(
     plan_approval_options = _plan_approval_interrupt_options(source, tool_name, message)
     if plan_approval_options:
         header = "Exit Plan and Execute"
-        question = _lazy_interrupt_helper('strip_inline_plan_approval_choices')(message)
-    elif source == "confirm_interrupt" and _lazy_interrupt_helper('is_cua_delegation_approval_message')(message):
+        question = strip_inline_plan_approval_choices(message)
+    elif source == "confirm_interrupt" and is_cua_delegation_approval_message(message):
         # Name the agent that will act, not the internal task_tool it rides on.
-        header = f"操作确认: {_lazy_interrupt_helper('CUA_SUBAGENT_TYPE')}"
+        header = f"操作确认: {CUA_SUBAGENT_TYPE}"
         question = message
     elif source == "confirm_interrupt":
         header = f"操作确认: {tool_name}" if tool_name else "操作确认"
