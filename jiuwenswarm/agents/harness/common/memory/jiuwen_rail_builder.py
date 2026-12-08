@@ -72,6 +72,11 @@ from jiuwenswarm.agents.harness.common.tools.multimodal_config import (
 from jiuwenswarm.common import memory_config
 from jiuwenswarm.common.coding_memory_paths import resolve_coding_memory_project_name
 
+from .channel_access import (
+    guard_document_memory_rail,
+    memory_access_allowed,
+    memory_tool_allowed,
+)
 from .config import _load_config, get_embed_config
 
 logger = logging.getLogger(__name__)
@@ -554,6 +559,8 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
                 logger.warning("[JiuwenRailBuilder] memory sync backlog full; skipping turn extraction")
                 return
 
+            if not memory_access_allowed(write=True):
+                return
             query, output = completed
             # Capture the project now. The next invocation may change it
             # while this turn waits for its background write.
@@ -631,7 +638,7 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
             return self._resolve_project_from_agent(getattr(ctx, "agent", None))
 
     return MemoryRailSpec(
-        SwarmJiuwenMemoryRail,
+        guard_document_memory_rail(SwarmJiuwenMemoryRail),
         provider_options={"project": project, "collective_coordinates": {"project": project}},
         rail_options={"session_end_extract": bool(settings.get("session_end_extract", False))},
     )
@@ -641,7 +648,7 @@ def _coding_memory_spec(_settings: Mapping[str, Any], project: str) -> MemoryRai
     from openjiuwen.harness.rails import JiuwenMemoryCodingRail
 
     return MemoryRailSpec(
-        JiuwenMemoryCodingRail,
+        guard_document_memory_rail(JiuwenMemoryCodingRail),
         provider_options={"scene": "code", "project": project, "collective_coordinates": {"project": project}},
     )
 
@@ -659,7 +666,7 @@ def _team_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
     if binding.get("group"):
         coordinates["group"] = binding["group"]
     return MemoryRailSpec(
-        JiuwenTeamMemoryRail,
+        guard_document_memory_rail(JiuwenTeamMemoryRail),
         provider_options={
             "scene": "team", "project": project, "collective_coordinates": coordinates,
             "member": binding.get("member", ""), "sidebar": binding.get("sidebar", ""),
@@ -946,6 +953,8 @@ def _instantiate_memory_provider(
                 cache.clear()
 
         async def prefetch(self, query: str, **kwargs: Any) -> str:
+            if not memory_access_allowed():
+                return ""
             if options.get("connection") == "local":
                 self._local_turn_kwargs(kwargs)
             kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
@@ -971,6 +980,8 @@ def _instantiate_memory_provider(
             return result
 
         async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> dict | None:
+            if not memory_access_allowed(write=True):
+                return None
             try:
                 if options.get("connection") == "local":
                     self._local_turn_kwargs(kwargs)
@@ -1019,12 +1030,19 @@ def _instantiate_memory_provider(
             finally:
                 self._invalidate_prefetch()
 
+        async def on_session_end(self, messages: list[dict[str, Any]] | None = None) -> None:
+            if memory_access_allowed(write=True):
+                await super().on_session_end(messages)
+
         async def open_portal(self) -> str | None:
             if not memory_config.is_memory_portal_enabled():
                 return None
             return await super().open_portal()
 
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
+            if not memory_tool_allowed(tool_name):
+                from jiuwenswarm.common.i18n import t
+                return json.dumps({"success": False, "error": t("tools.memory.channel_access_denied")})
             try:
                 if tool_name in {"team_memory_write", "team_memory_edit"}:
                     from .forbidden import contains_forbidden_memory_content
