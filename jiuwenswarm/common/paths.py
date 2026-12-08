@@ -183,6 +183,7 @@ config/runtime_state 由 ensure_config_runtime_state_compat_link 单独
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import logging
 import os
 import re
@@ -752,7 +753,13 @@ def get_runtime_state_path(session_id: str | None = None) -> Path:
     - 会话态跟会话走（Pod 重建/重路由后可恢复）
     """
 
-    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", (session_id or "").strip())[:128] or "default"
+    raw_sid = (session_id or "").strip()
+    sid = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_sid)[:128] or "default"
+    if raw_sid and sid != raw_sid:
+        # 清洗是有损映射（``a/b`` 与 ``a:b`` 都会变成 ``a_b``），追加短哈希
+        # 保证不同 session 独占一份，避免运行态互相覆盖。
+        digest = hashlib.sha1(raw_sid.encode("utf-8")).hexdigest()[:8]
+        sid = f"{sid[:119]}-{digest}"
     return get_runtime_state_dir() / f"{sid}.yaml"
 
 
@@ -825,6 +832,10 @@ def get_default_project_session_workspace_dir(session_id: str | None = None) -> 
     if not safe_session:
         base.mkdir(parents=True, exist_ok=True)
         return base
+    if safe_session != raw_session:
+        # 同 runtime_state：清洗后可能与另一个 session 重名，追加短哈希避免共用工作区。
+        digest = hashlib.sha1(raw_session.encode("utf-8")).hexdigest()[:8]
+        safe_session = f"{safe_session}-{digest}"
     workspace = base / safe_session
     workspace.mkdir(parents=True, exist_ok=True)
     return workspace
