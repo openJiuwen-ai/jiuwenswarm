@@ -1347,6 +1347,9 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         self._ask_user_rail: StructuredAskUserRail | None = None
         self._tool_visibility_rail: XiaoyiDefaultToolVisibilityRail | None = None
         self._permission_rail: Any = None
+        # 定时任务无人值守：不挂权限审批 rail，也不依赖可能被并行会话改写的
+        # 全局 permissions 配置（对齐 develop 的 _skip_cron_permission_rail）。
+        self._cron_session: bool = False
         # xiaoyi 手机端版本（gateway 随 metadata.xiaoyi_app_ver 透传，会话内
         # 稳定）：AskUser 结构化选项卡/交互能力的按请求开关依据，达到门限
         # （ASK_USER_TABS_MIN_APP_VER）才开启（见 _xiaoyi_interaction_supported）。
@@ -5980,11 +5983,18 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                 "(context_engine_config.enabled=false)"
             )
 
+        # 定时任务无人值守：装配期就不挂 permission_rail（对齐 develop 的
+        # _permission_interrupt_rail_infos cron 分支），避免并行会话 reload
+        # 时被重新建回来。
         # xiaoyi 渠道按手机端版本分流（_xiaoyi_interaction_supported，app_ver
         # 达到门限才参与 AskUser 交互）：装配期会话 adapter 尚未收到首条请求、
         # 版本未上报，保守摘除 permission_rail；支持选项卡的会话由每请求的
         # _set_permission_rail_enabled（_update_runtime_config）按版本补挂。
-        if self._is_xiaoyi_channel() and not self._xiaoyi_interaction_supported():
+        if self._cron_session:
+            rail_infos = [
+                info for info in rail_infos if info.attr_name != "_permission_rail"
+            ]
+        elif self._is_xiaoyi_channel() and not self._xiaoyi_interaction_supported():
             rail_infos = [
                 info for info in rail_infos if info.attr_name != "_permission_rail"
             ]
@@ -6151,6 +6161,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
 
     def _update_permission_rail(self, config_base: dict[str, Any] | None) -> None:
         """原地更新已有 PermissionRail 配置，或在首次启用时新建。"""
+        if getattr(self, "_cron_session", False):
+            # 定时任务无人值守：不创建/不重建权限审批 rail（全局权限配置可能被
+            # 并行会话改写，不能作为 cron 是否需要审批的依据）。
+            return
         from jiuwenswarm.common.behavior_security import desktop_security_active, runtime_permission_config
 
         config_base = config_base or {}
@@ -6661,6 +6675,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
 
         self._dreaming_mode = mode if mode and mode.startswith("agent") else "agent"
         self._instance_overrides = dict(config or {}) if isinstance(config, dict) else {}
+        self._cron_session = (
+            str(self._instance_overrides.get("channel_id") or "").strip().lower()
+            == "__cron__"
+        )
         load_dotenv_runtime(dotenv_path=get_env_file(), override=True)
         config_base = get_config()
         self._config_base_cache = config_base.copy()
@@ -7750,6 +7768,7 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         workspace: str | None = None
         project_dir: str | None = None
         supports_user_interaction: bool = True
+        cron: bool = False
         user_message_context: dict[str, Any] | None = None
 
     async def configure_session_runtime(
@@ -7836,6 +7855,18 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
             runtime_config: Per-request runtime parameters for this turn.
             stage_timer: Timer marked at each stage boundary.
         """
+        cron_session_id = str(runtime_config.session_id or "").strip()
+        is_cron_request = (
+            bool(runtime_config.cron)
+            or str(runtime_config.channel_id or "").strip().lower() == "__cron__"
+            or bool((runtime_config.request_metadata or {}).get("cron"))
+            or (
+                cron_session_id.startswith(("__cron__", "cron"))
+                and not cron_session_id.startswith(("heartbeat", "health_check"))
+            )
+        )
+        if is_cron_request:
+            self._cron_session = True
         task_workspace = (
             runtime_config.workspace
             or runtime_config.project_dir
@@ -7961,7 +7992,11 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
         # xiaoyi 渠道同步挂/摘 PermissionInterruptRail：app_ver 未达门限的
         # 旧版手机端不参与审批交互（出站文本回退由 gateway 负责），rail 摘除
         # 与装配期剥离语义一致；支持时保持挂载（装配已注册则 no-op）。
-        if self._is_xiaoyi_channel():
+        if self._cron_session:
+            # 定时任务无人值守：摘除已注册的权限审批 rail（装配期/并行会话
+            # reload 可能已建），本轮不参与审批中断。
+            await self._set_permission_rail_enabled(False)
+        elif self._is_xiaoyi_channel():
             await self._set_permission_rail_enabled(
                 self._xiaoyi_interaction_supported()
             )
@@ -10830,6 +10865,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
+                    cron=(
+                        isinstance(inputs.get("run"), dict)
+                        and inputs["run"].get("kind") == "cron"
+                    ),
                     user_message_context=inputs.get("user_message_context"),
                 )
             )
@@ -11252,6 +11291,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
                     ),
+                    cron=(
+                        isinstance(inputs.get("run"), dict)
+                        and inputs["run"].get("kind") == "cron"
+                    ),
                     user_message_context=inputs.get("user_message_context"),
                 )
             )
@@ -11509,6 +11552,10 @@ class JiuWenSwarmDeepAdapter(ExpertCapabilityMixin):
                     project_dir=inputs.get("project_dir"),
                     supports_user_interaction=inputs.get(
                         "supports_user_interaction", True
+                    ),
+                    cron=(
+                        isinstance(inputs.get("run"), dict)
+                        and inputs["run"].get("kind") == "cron"
                     ),
                     user_message_context=inputs.get("user_message_context"),
                 )
