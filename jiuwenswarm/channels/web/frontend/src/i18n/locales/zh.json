@@ -4118,6 +4118,7 @@
       "dateRangePlaceholder": "请选择日期范围",
       "dateRangeRequired": "请选择自定义时间范围",
       "dateRangeInvalid": "日期格式不正确，请使用 YYYY-MM-DD（如 2026-12-08）",
+      "dateRangeReversed": "结束日期不得早于开始日期",
       "addUrl": "+ 添加",
       "frequencyLabel": "自动采集频率",
       "frequencyHour": "每 {{n}} 小时",

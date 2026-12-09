@@ -4121,6 +4121,7 @@
       "dateRangePlaceholder": "Select a date range",
       "dateRangeRequired": "Select a custom date range",
       "dateRangeInvalid": "Invalid date format. Use YYYY-MM-DD (e.g. 2026-12-08)",
+      "dateRangeReversed": "End date must be on or after the start date",
       "addUrl": "+ Add",
       "frequencyLabel": "Auto fetch frequency",
       "frequencyHour": "Every {{n}} hour(s)",

@@ -296,6 +296,8 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
   // 提交门禁（严格口径）：按钮禁用与 handleSubmit 提前 return 共用同一判定，避免两处漂移。
   // 不能复用 frequencyErrorKey / sourceErrorKey 等字段级错误——它们带 submitAttempted
   // 过程态豁免（必填为空先不红），按钮禁用必须按「是否真的能提交」判定。
+  const customRangeMissing = !customStart || !customEnd;
+  const customRangeInvalid = getDateRangeError(customStart, customEnd);
   const submitBlocked =
     !isConfigured ||
     (!isEdit && requiresAuth && !authorized) ||
@@ -306,7 +308,7 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
     freqValue > maxFreqValue(freqUnit) ||
     maxItemsBadInput ||
     (maxItems !== null && (maxItems < MAX_ITEMS_MIN || maxItems > MAX_ITEMS_MAX)) ||
-    (timeRange === 'custom' && (!customStart || !customEnd || !isValidDateInput(customStart) || !isValidDateInput(customEnd))) ||
+    (timeRange === 'custom' && (customRangeMissing || !!customRangeInvalid)) ||
     (provider === 'local_files' && !rootDir.trim()) ||
     (provider === 'zhihu_reader' && !!validateZhihuColumnUrl(columnUrl)) ||
     (provider === 'toutiao_reader' && !!validateToutiaoProfileUrl(profileUrl)) ||
@@ -315,12 +317,8 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
     (provider === 'feishu' &&
       (feishuMode === 'wiki_space' ? !feishuWikiSpaceId.trim() : feishuResources.length === 0));
 
-  // 自定义日期的两种问题形态分开报：空（dateRangeRequired）与填了但不是合法「YYYY-MM-DD」
-  // （dateRangeInvalid）。isValidDateInput 与 submitBlocked 共用，保证按钮禁用与提示一致。
-  const customRangeMissing = !customStart || !customEnd;
-  const customRangeInvalid =
-    (!!customStart && !isValidDateInput(customStart)) || (!!customEnd && !isValidDateInput(customEnd));
-  const customRangeErrorVisible = submitAttempted && (customRangeMissing || customRangeInvalid);
+  const customRangeError = customRangeInvalid ??
+    (submitAttempted && customRangeMissing ? 'personalContext.addContent.dateRangeRequired' : null);
 
   const handleSubmit = async () => {
     setSubmitAttempted(true);
@@ -575,11 +573,11 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
                 {timeRange === 'custom' && (
                   <button
                     type="button"
-                    className={`ui-select${customRangeErrorVisible ? ' ui-select--invalid' : ''}`}
+                    className={`ui-select${customRangeError ? ' ui-select--invalid' : ''}`}
                     data-testid="personal-context-date-range"
-                    aria-invalid={customRangeErrorVisible}
+                    aria-invalid={!!customRangeError}
                     aria-describedby={
-                      customRangeErrorVisible ? 'personal-context-date-range-error' : undefined
+                      customRangeError ? 'personal-context-date-range-error' : undefined
                     }
                     style={{ width: '100%' }}
                     onClick={() => setCalendarOpen(true)}
@@ -587,15 +585,13 @@ export function AddContentDrawer({ initialProvider, editService, onClose, onCrea
                     {customStart && customEnd ? `${customStart} - ${customEnd}` : t('personalContext.addContent.dateRangePlaceholder')}
                   </button>
                 )}
-                {timeRange === 'custom' && customRangeErrorVisible && (
+                {timeRange === 'custom' && customRangeError && (
                   <div
                     id="personal-context-date-range-error"
                     className="pc-drawer__field-error"
                     data-testid="personal-context-date-range-error"
                   >
-                    {customRangeInvalid
-                      ? t('personalContext.addContent.dateRangeInvalid')
-                      : t('personalContext.addContent.dateRangeRequired')}
+                    {t(customRangeError)}
                   </div>
                 )}
               </div>
@@ -869,6 +865,14 @@ interface CalendarRangeModalProps {
   setEnd: (v: string) => void;
 }
 
+function getDateRangeError(start: string, end: string): string | null {
+  if ((start && !isValidDateInput(start)) || (end && !isValidDateInput(end))) {
+    return 'personalContext.addContent.dateRangeInvalid';
+  }
+  if (start && end && start > end) return 'personalContext.addContent.dateRangeReversed';
+  return null;
+}
+
 function CalendarRangeModal({ open, onClose, start, end, setStart, setEnd }: CalendarRangeModalProps) {
   const { t } = useTranslation();
   const [leftMonth, setLeftMonth] = useState(() => {
@@ -879,18 +883,20 @@ function CalendarRangeModal({ open, onClose, start, end, setStart, setEnd }: Cal
 
   const startDate = parseISO(start);
   const endDate = parseISO(end);
+  const rangeError = getDateRangeError(start, end);
+  const rangeErrorId = rangeError ? 'personal-context-calendar-range-error' : undefined;
 
   const pick = (iso: string) => {
     const picked = parseISO(iso);
     if (!picked) return;
-    if (!start || (start && end)) {
+    if (!startDate || endDate) {
       // 开始新一轮选择：设起点，清空终点
       setStart(iso);
       setEnd('');
       return;
     }
     // 已有起点、无终点
-    if (picked < startDate!) {
+    if (picked < startDate) {
       setStart(iso);
       setEnd('');
       return;
@@ -952,18 +958,27 @@ function CalendarRangeModal({ open, onClose, start, end, setStart, setEnd }: Cal
             <Input
               value={start}
               data-testid="personal-context-calendar-start-input"
+              aria-invalid={!!start && !isValidDateInput(start)}
+              aria-describedby={rangeErrorId}
               onChange={setStart}
               placeholder="YYYY-MM-DD"
             />
             <Input
               value={end}
               data-testid="personal-context-calendar-end-input"
+              aria-invalid={(!!end && !isValidDateInput(end)) || rangeError === 'personalContext.addContent.dateRangeReversed'}
+              aria-describedby={rangeErrorId}
               onChange={setEnd}
               placeholder="YYYY-MM-DD"
             />
           </div>
           <span className="pc-cal__nav-spacer" />
         </div>
+        {rangeError && (
+          <div id={rangeErrorId} data-testid="personal-context-calendar-range-error" className="pc-drawer__field-error">
+            {t(rangeError)}
+          </div>
+        )}
         <div className="pc-cal__nav">
           <button type="button" className="pc-cal__nav-btn" onClick={() => setLeftMonth(addMonths(leftMonth, -1))}>{'<'}</button>
           <div className="pc-cal__months">

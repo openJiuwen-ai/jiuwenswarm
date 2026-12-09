@@ -1,55 +1,43 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
-// B-M12 + B-L10 残余守护：swarmflow 图视图点击 waiting_for_human 节点必须懒拉
-// agent 完整体再取 human_prompt（与树视图 handleAgentClick 同款），兜底文案走
-// i18n；两处视图都不得再出现英文硬编码兜底串。
-
-const frontend = fileURLToPath(new URL('../', import.meta.url));
-const graphView = 'src/components/teamArea/SwarmflowGraphView.tsx';
-const treeView = 'src/components/teamArea/SwarmflowTreeView.tsx';
-
-test('graph view lazily loads the agent detail before building the ask-user payload', async () => {
-  const source = await readFile(new URL(`../${graphView}`, import.meta.url), 'utf8');
-  assert.ok(
-    /loadAgentDetail\(sessionId, runId, lookup\.phase\.id, agent\.id\)/.test(source),
-    'graph view must call loadAgentDetail for skeleton agents',
-  );
-  assert.ok(
-    /agent\.detail_pending === true/.test(source),
-    'lazy load must be gated on detail_pending',
-  );
-  assert.ok(
-    /question \|\| t\('swarmflow\.waitingForHumanFallback'\)/.test(source),
-    'fallback prompt must come from i18n',
-  );
-  assert.ok(
-    !source.includes('(SwarmFlow is waiting for your input)'),
-    'hardcoded english fallback must be gone',
-  );
+await build({
+  entryPoints: ['src/components/teamArea/workflowTypes.ts'],
+  outfile: 'node_modules/.cache/swarmflow-waiting-prompt/workflowTypes.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
 });
+const { findWorkflowAgent, resolveWaitingAgentQuestion } =
+  await import('../node_modules/.cache/swarmflow-waiting-prompt/workflowTypes.mjs');
 
-test('tree view fallback prompt also comes from i18n', async () => {
-  const source = await readFile(new URL(`../${treeView}`, import.meta.url), 'utf8');
-  assert.ok(
-    /question \|\| t\('swarmflow\.waitingForHumanFallback'\)/.test(source),
-    'tree view fallback must use i18n',
-  );
-  assert.ok(
-    !source.includes('(SwarmFlow is waiting for your input)'),
-    'hardcoded english fallback must be gone',
-  );
-});
+const agent = { id: 'agent-1', detail_pending: true };
 
-for (const locale of ['zh', 'en']) {
-  test(`waitingForHumanFallback key exists in ${locale}.json`, async () => {
-    const locales = JSON.parse(
-      await readFile(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'),
-    );
-    const fallback = locales?.swarmflow?.waitingForHumanFallback;
-    assert.equal(typeof fallback, 'string');
-    assert.ok(fallback.length > 0);
-  });
+function makeLookup(currentAgent) {
+  const phase = { id: 'phase-1', agents: [currentAgent] };
+  const runs = [{ id: 'run-1', phases: [phase] }];
+  const find = () => findWorkflowAgent(runs, 'run-1', 'agent-1');
+  return { find, phase };
 }
+
+test('a stale graph node reuses the live prompt without a duplicate detail fetch', async () => {
+  const { find } = makeLookup({ ...agent, detail_pending: false, human_prompt: ' Current prompt ' });
+  const load = () => assert.fail('The live agent already has a prompt');
+  assert.equal(await resolveWaitingAgentQuestion(agent, find, load), 'Current prompt');
+});
+
+test('a pending agent is loaded from its live phase and read back from the store', async () => {
+  const { find, phase } = makeLookup(agent);
+  const load = async id => {
+    assert.equal(id, 'phase-1');
+    phase.agents = [{ ...agent, detail_pending: false, human_prompt: 'Fetched prompt' }];
+  };
+  assert.equal(await resolveWaitingAgentQuestion(agent, find, load), 'Fetched prompt');
+});
+
+test('a failed detail fetch leaves the caller free to show its localized fallback', async () => {
+  const { find } = makeLookup(agent);
+  const load = async () => { throw new Error('unavailable'); };
+  assert.equal(await resolveWaitingAgentQuestion(agent, find, load), undefined);
+});

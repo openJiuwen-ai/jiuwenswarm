@@ -165,6 +165,73 @@ test('expert catalog renders inside the standard page shell and toolbar', async 
   assert.match(markup, /data-testid="agent-management-search"[^>]*class="relative flex-shrink-0"/);
 });
 
+test('expert editor confirms only changed drafts and preserves edits when the switch is declined', async () => {
+  const { AgentManagementPanel, webClient } =
+    await import('../node_modules/.cache/agent-management-layout/AgentManagementPanel.mjs');
+  const { createRoot } = await import('react-dom/client');
+  const { Simulate } = await import('react-dom/test-utils');
+  const { act } = React;
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const originalRequest = webClient.request;
+  const originalConfirm = window.confirm;
+  const originalActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const expert = {
+    id: 'local-reviewer', displayName: 'Existing reviewer', displayDescription: 'Already saved',
+    source: 'local', installed: true, capabilities: { canEdit: true },
+  };
+  webClient.request = async method => {
+    if (method === 'agent_templates.list') return { templates: [expert] };
+    if (method === 'agent_templates.show') return { template: expert };
+    return {};
+  };
+  let confirms = 0;
+  let allowSwitch = false;
+  window.confirm = () => { confirms += 1; return allowSwitch; };
+  const find = id => container.querySelector(`[data-testid="${id}"]`);
+  const click = async id => {
+    const target = find(id);
+    assert.ok(target, id);
+    await act(async () => target.click());
+  };
+  const openEditor = async () => {
+    await click('agent-card');
+    await click('agent-management-detail-edit-btn');
+  };
+  try {
+    const navigationRequest = { requestId: 1, target: 'agent' };
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'clean', navigationRequest })));
+    await openEditor();
+    assert.equal(find('agent-editor-name').value, 'Existing reviewer');
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 0);
+    assert.ok(find('agent-group-editor-form'));
+
+    await act(async () => root.render(React.createElement(AgentManagementPanel, { key: 'dirty', navigationRequest })));
+    await openEditor();
+    const name = find('agent-editor-name');
+    await act(async () => Simulate.change(name, { target: { value: 'Unsaved reviewer' } }));
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 1);
+    assert.equal(find('agent-editor-name').value, 'Unsaved reviewer');
+    allowSwitch = true;
+    await click('agent-editor-group-tab');
+    assert.equal(confirms, 2);
+    assert.ok(find('agent-group-editor-form'));
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    webClient.request = originalRequest;
+    window.confirm = originalConfirm;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = originalActEnvironment;
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
+});
+
 for (const detailStatus of ['loading', 'error']) {
   test(`expert ${detailStatus} keeps the back bar outside the centered content`, async () => {
     const { DefinitionDetailPage } =
