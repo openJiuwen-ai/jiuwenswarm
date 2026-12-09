@@ -112,7 +112,10 @@ interface RunHistoryListProps {
   /** 从任务列表行菜单进入时预选的任务 id。 */
   focusJobId?: string | null;
   /** 跳转"触发的会话"（传 session_id 字符串，复用 CronPanel 的会话导航）。 */
-  onSelectSession: (session: string) => void;
+  onSelectSession: (
+    session: string,
+    options?: { historyView?: boolean; job_id?: string; job_name?: string },
+  ) => void;
 }
 
 export default function RunHistoryList({ jobs, focusJobId, onSelectSession }: RunHistoryListProps) {
@@ -311,7 +314,14 @@ export default function RunHistoryList({ jobs, focusJobId, onSelectSession }: Ru
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              onSelectSession(run.exec_session_id || '');
+                              // 跳历史会话：终态运行走历史恢复（否则会走进
+                              // 立即执行的 keep-live 逻辑，页面停在「执行中」）；
+                              // running 的运行仍走直播。
+                              onSelectSession(run.exec_session_id || '', {
+                                historyView: run.status !== 'running',
+                                job_id: run.job_id || '',
+                                job_name: jobs.find((job) => job.id === run.job_id)?.name,
+                              });
                             }}
                             className="text-sm text-cron-action-link hover:opacity-80"
                             title={run.exec_session_id}
