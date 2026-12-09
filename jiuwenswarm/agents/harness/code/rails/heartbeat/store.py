@@ -1026,9 +1026,8 @@ class HeartbeatJobStore:
             next_run_at = patch.get("next_run_at")
             target_enabled = patch.get("enabled", existing.enabled)
             reactivating = "enabled" in patch and existing.status in HEARTBEAT_TERMINAL_STATUSES
-            if compute_next_run is not None and target_enabled and (
-                "schedule" in patch or "timezone" in patch or reactivating
-            ):
+            needs_next_run = "schedule" in patch or "timezone" in patch or reactivating
+            if compute_next_run is not None and target_enabled and needs_next_run:
                 next_run_at = compute_next_run(updated, time.time())
                 if next_run_at is None:
                     raise ValueError("schedule has no future run; update run_at before enabling")
