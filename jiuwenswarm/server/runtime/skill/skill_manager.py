@@ -77,10 +77,10 @@ logger = logging.getLogger(__name__)
 # Cold-start / tip skills allowlist: pass raw comma-separated string to SkillUseRail.
 ENABLED_SKILLS_ENV = "ENABLED_SKILLS"
 
-# 用 setdefault 写入：环境变量已设置时以环境变量为准；设为 0 恢复每次都检查。
+# 用 setdefault 写入：环境变量已设置时以环境变量为准；设为 0 恢复每次请求都全量刷新。
+# 窗口内新装的技能不受影响：agent-core 每次调模型前仍检查技能目录有没有变化。
 _SKILL_REFRESH_ENV_DEFAULTS = {
     "SKILL_REFRESH_TTL_SECONDS": "30",
-    "SKILL_SIGNATURE_CHECK_INTERVAL_SECONDS": "5",
 }
 
 

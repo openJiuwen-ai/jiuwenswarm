@@ -292,108 +292,6 @@ BASELINE_SNAPSHOT_TIMEOUT_S = 2.0
 # sha256 懒计算，仅 diff 发现 mtime/size 变化时才读取文件计算
 WorkspaceSnapshot = dict[str, tuple[str, int, int, str | None]]
 
-# ---------------------------------------------------------------------------
-# bash 类命令判定：只读命令跳过产物检测；前台命令跳过静默期等待
-# ---------------------------------------------------------------------------
-# 只读命令白名单。判定宁严勿宽：误判只读会漏报产物，漏判只读只是照常检测。
-# 因此 sed/awk/sort/tee/uniq/python 等能写文件的命令一律不入表；
-# sleep 也不入表（"sleep N; ls" 通常是在等后台进程产出，需要照常检测）。
-_READONLY_EXEC_COMMANDS = frozenset({
-    "ls", "dir", "ll", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg",
-    "find", "wc", "pwd", "echo", "which", "where", "whereis", "type", "stat",
-    "file", "du", "df", "tree", "whoami", "date", "printenv", "uname",
-    "hostname", "cd", "realpath", "dirname", "basename", "test", "true",
-    "md5sum", "sha1sum", "sha256sum",
-    "get-childitem", "gci", "get-content", "gc", "select-string", "sls",
-    "get-location", "gl", "test-path", "get-item", "gi", "resolve-path",
-    "write-output", "write-host", "measure-object", "get-filehash",
-})
-# git 只读子命令（git diff --output 等写文件参数另由 _READONLY_FORBIDDEN_ARGS 拦截）
-_READONLY_GIT_SUBCOMMANDS = frozenset({
-    "status", "log", "diff", "show", "rev-parse", "ls-files", "blame",
-})
-# 白名单命令中能写文件或执行任意命令的参数
-_READONLY_FORBIDDEN_ARGS = {
-    "find": frozenset({
-        "-delete", "-exec", "-execdir", "-ok", "-okdir",
-        "-fprint", "-fprint0", "-fprintf", "-fls",
-    }),
-    "git": frozenset({"--output"}),
-}
-# 写文件的短选项：值可直连（-oout.txt），tree 还可与其他短选项合写（-ao）
-_READONLY_FORBIDDEN_SHORT_OPTION_RE = {
-    "tree": re.compile(r"-[^-]*o"),
-    "git": re.compile(r"-o"),
-}
-# 不写文件的重定向：先剔除，剩余的 > 一律视为写文件。
-# 目标后必须是空白、分隔符或结尾，否则 nul.txt、/dev/null.log、>&1x 会被误删
-_HARMLESS_REDIRECT_RE = re.compile(
-    r"(?:\d?>&\d|&>\s*/dev/null|\d?>\s*(?:/dev/null|\$null|nul))(?=$|[\s;&|)])",
-    re.IGNORECASE,
-)
-_EXEC_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
-# 后台运行标记：单个 &（排除 &&、2>&1、&>）、nohup/setsid/disown、
-# Windows start / Start-Process / Start-Job。命中即保留静默期等待。
-_BACKGROUND_EXEC_RE = re.compile(
-    r"(?<![&>|])&(?![&>])|\bnohup\b|\bsetsid\b|\bdisown\b"
-    r"|\bstart-process\b|\bstart-job\b|(?:^|[\s;&|(])start\s",
-    re.IGNORECASE,
-)
-
-
-def _exec_command_text(tool_args: Any) -> str:
-    payload = _parse_tool_args_payload(tool_args)
-    for key in ("command", "cmd", "script"):
-        value = payload.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return ""
-
-
-def _segment_head(segment: str) -> tuple[str, list[str]]:
-    tokens = segment.strip().lstrip("({!").split()
-    if not tokens:
-        return "", []
-    head = tokens[0].strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return head.removesuffix(".exe"), [t.strip("\"'").lower() for t in tokens[1:]]
-
-
-def is_readonly_exec_command(tool_args: Any) -> bool:
-    command = _exec_command_text(tool_args)
-    if not command:
-        return False
-    if "`" in command or "$(" in command or "<(" in command or ">(" in command:
-        return False
-    cleaned = _HARMLESS_REDIRECT_RE.sub(" ", command)
-    if ">" in cleaned:
-        return False
-    segments = [s for s in _EXEC_SEGMENT_SPLIT_RE.split(cleaned) if s.strip()]
-    if not segments:
-        return False
-    for segment in segments:
-        head, args = _segment_head(segment)
-        if head == "git":
-            if not args or args[0] not in _READONLY_GIT_SUBCOMMANDS:
-                return False
-        elif head not in _READONLY_EXEC_COMMANDS:
-            return False
-        forbidden = _READONLY_FORBIDDEN_ARGS.get(head)
-        if forbidden and any(
-            arg in forbidden or arg.split("=", 1)[0] in forbidden for arg in args
-        ):
-            return False
-        short_option = _READONLY_FORBIDDEN_SHORT_OPTION_RE.get(head)
-        if short_option and any(short_option.match(arg) for arg in args):
-            return False
-    return True
-
-
-def exec_command_may_leave_background_writer(tool_args: Any) -> bool:
-    command = _exec_command_text(tool_args)
-    if not command:
-        return True
-    return bool(_BACKGROUND_EXEC_RE.search(command))
-
 
 def _clean_path_candidate(path_str: str) -> str:
     """清理正则提取到的路径候选首尾非法字符。"""
@@ -844,8 +742,6 @@ def _diff_snapshot(
 def _finalize_candidates(
     paths: list[str],
     cancel_event: threading.Event | None = None,
-    *,
-    settle_wait: bool = True,
 ) -> list[str]:
     """静默期 finalize（批量轮询）：所有候选共享窗口等待大小稳定。
 
@@ -853,10 +749,10 @@ def _finalize_candidates(
     解耦，上限 FINALIZE_TIMEOUT_S），超时仍未稳定的文件也保留
     （对齐原"超时取最后一次"的宽松语义，宁多勿漏）。
 
-    settle_wait=False（前台命令，写入已随进程结束完成）：只剔除已消失的
-    文件，不等待。settle_wait=True 时，最近 STABLE_INTERVAL_S 内没有被
-    修改过的文件直接视为稳定，只轮询刚被修改过的文件，且首轮只等到
-    最新那个文件满静默期为止。
+    判定口径是"文件已连续 STABLE_INTERVAL_S 没有变化"：最近一次修改距今
+    已满 STABLE_INTERVAL_S 的文件直接视为稳定；刚被修改过的文件照常轮询
+    大小，首轮只等到最新那个文件满静默期为止。不按当前命令文本跳过等待，
+    写入者可能是之前命令留下的后台进程。
     """
     pending: dict[str, int] = {}
     stable: set[str] = set()
@@ -868,7 +764,7 @@ def _finalize_candidates(
         except OSError:
             continue  # 已消失，剔除
         age = now - st.st_mtime
-        if not settle_wait or age >= STABLE_INTERVAL_S:
+        if age >= STABLE_INTERVAL_S:
             stable.add(path)
             continue
         pending[path] = st.st_size
@@ -944,8 +840,6 @@ def _detect_via_baseline(
     baseline: WorkspaceSnapshot,
     workspace_base: Path,
     cancel_event: threading.Event | None = None,
-    *,
-    settle_wait: bool = True,
 ) -> tuple[list[str], WorkspaceSnapshot | None]:
     """基线 diff 检测：返回 (候选路径, 本次扫描快照)。
 
@@ -955,9 +849,7 @@ def _detect_via_baseline(
     if snapshot is None:
         return [], None
     candidates = _diff_snapshot(baseline, snapshot, cancel_event)
-    candidates = _finalize_candidates(
-        candidates, cancel_event, settle_wait=settle_wait,
-    )
+    candidates = _finalize_candidates(candidates, cancel_event)
     candidates = _validate_artifact_candidates(
         candidates,
         tool_start_time=None,  # 基线 diff 已保证变化，无需 mtime 校验
@@ -1089,16 +981,11 @@ def detect_artifact_paths(
             paths.extend(str(p).strip() for p in raw_list if str(p).strip())
         paths = list(dict.fromkeys(paths))
     else:
-        # 只读命令（ls/cat/grep 等）不产文件：跳过基线快照和正文扫描，
-        # 基线保持不变，下一条非只读命令照常 diff
-        if tool_name in CODE_EXEC_TOOL_NAMES and is_readonly_exec_command(tool_args):
-            return ArtifactDetection(tool_name, [])
         # bash / mcp_exec_command：优先基线 diff（不依赖工具输出文本），
         # 基线缺失/快照失败时降级文本提取
         if baseline is not None and workspace_base is not None:
             paths, baseline_snapshot = _detect_via_baseline(
                 baseline, workspace_base, cancel_event,
-                settle_wait=exec_command_may_leave_background_writer(tool_args),
             )
             # 快照失败/超限：调用方据此禁用本会话基线路径，
             # 避免后续工具反复无效扫描（超限工作区）
@@ -1295,12 +1182,6 @@ class WorkspaceBaselineState:
                 effective_name = inner_name
         if effective_name not in CODE_EXEC_TOOL_NAMES:
             return
-        # 只读命令不需要基线：基线留给第一条可能写文件的命令再建
-        effective_args = tool_args
-        if tool_name in INVOKE_TOOL_NAMES:
-            effective_args = _parse_tool_args_payload(tool_args).get("arguments")
-        if is_readonly_exec_command(effective_args):
-            return
         base = workspace_base if workspace_base is not None else resolve_workspace_base()
         if base is None:
             return
@@ -1392,10 +1273,15 @@ _ARTIFACT_NOTIFY_TASKS: set[asyncio.Task] = set()
 
 
 def _has_hook_handlers(registry: Any, event_name: str) -> bool:
-    callbacks = getattr(getattr(registry, "callback_framework", None), "callbacks", None)
-    if not isinstance(callbacks, dict):
-        return True  # 无法判断时照常触发
-    return bool(callbacks.get(event_name))
+    """事件是否有订阅者；无法判断时返回 True，照常触发。"""
+    framework = getattr(registry, "callback_framework", None)
+    checker = getattr(framework, "has_subscribers", None)
+    if not callable(checker):
+        return True
+    try:
+        return bool(checker(event_name))
+    except Exception:  # noqa: BLE001 - 判断失败不能漏发通知
+        return True
 
 
 def _schedule_artifact_notify(

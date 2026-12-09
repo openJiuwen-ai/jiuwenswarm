@@ -43,11 +43,19 @@ async def test_skill_index_warmup_failure_is_only_logged(monkeypatch):
 
 def test_skill_refresh_defaults_do_not_override_explicit_env(monkeypatch):
     monkeypatch.setenv("SKILL_REFRESH_TTL_SECONDS", "0")
-    monkeypatch.delenv("SKILL_SIGNATURE_CHECK_INTERVAL_SECONDS", raising=False)
 
     skill_manager.apply_skill_refresh_env_defaults()
 
     import os
 
     assert os.environ["SKILL_REFRESH_TTL_SECONDS"] == "0"
-    assert os.environ["SKILL_SIGNATURE_CHECK_INTERVAL_SECONDS"] == "5"
+
+
+def test_skill_refresh_defaults_fill_missing_env(monkeypatch):
+    monkeypatch.delenv("SKILL_REFRESH_TTL_SECONDS", raising=False)
+
+    skill_manager.apply_skill_refresh_env_defaults()
+
+    import os
+
+    assert os.environ["SKILL_REFRESH_TTL_SECONDS"] == "30"

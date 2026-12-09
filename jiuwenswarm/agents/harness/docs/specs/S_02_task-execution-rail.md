@@ -4,7 +4,7 @@
 |---|---|
 | Spec ID | S_02 |
 | 状态 | 当前实现的真实描述 |
-| 修订日期 | 2026-12-03 |
+| 修订日期 | 2026-12-09 |
 | 关联模块 | `jiuwenswarm/agents/harness/common/rails/task_execution_rail.py`（3,113 行，主体）<br>`jiuwenswarm/agents/harness/common/rails/artifact_state_sync.py`（产物后处理读登记再观测，N15）<br>`jiuwenswarm/agents/harness/code/rails/code_task_planning_rail.py`（304 行）<br>`jiuwenswarm/common/todo_snapshot.py`（串行 overlay + 前端快照，纯函数）<br>`jiuwenswarm/common/todo_generation.py`（代际过滤纯函数；token 语义见 S_01 N5）<br>上游依赖（agent-core，无本仓 AGENTS.md 覆盖）：`openjiuwen/harness/rails/base.py`（DeepAgentRail）、`openjiuwen/harness/rails/task_planning_rail.py`（CodeTaskPlanningRail 的父类） |
 | 装配点 | deep 侧：`server/runtime/agent_adapter/interface_deep.py` `_build_task_execution_rail` + `_RailBuildInfo("_task_execution_rail", ...)`，config 门控 `enable_task_execution_rail`（默认 **False**），切换需重启实例（by design）；每轮 `bind_request` 经 `set_skill_turbo_request_metadata(meta)` 注入请求 metadata 副本。code 侧：`interface_code.py` 与 `swarm/providers/code_rails.py` 各返回一个 `CodeTaskPlanningRail()` |
 
@@ -59,9 +59,8 @@
 **N9 产物检测永不阻塞 event loop**
 同步 stat/正则全部移入线程（`asyncio.to_thread`）+ `ARTIFACT_DETECT_TIMEOUT_S = 2.0` 超时 + `cancel_event` 协作取消；超时/异常返回 None 跳过本次检测（fail-open，不阻断 rail 回调链）。超大正文（>64K）直接跳过正则扫描；只读内部工具（`READONLY_INNER_TOOLS`，12 个：evaluate_script/list_pages/snapshot/screenshot 等）短路返回空（防 633s stat 风暴）。`CodingArtifactPostProcessRail`（code / flash 侧）同样走 `detect_artifact_paths_safe`，署名头写入也放线程。
 
-**N9a 只读命令不检测、前台命令不等静默期**
-bash 类命令经 `is_readonly_exec_command` 判定为只读（每段命令都在 `_READONLY_EXEC_COMMANDS` 白名单内、git 仅只读子命令、无写重定向 / 命令替换 / 环境变量前缀 / 白名单命令的写参数如 `find -delete`）时，`detect_artifact_paths` 直接返回空，`WorkspaceBaselineState.ensure` 也不建基线；基线保持不变，后续非只读命令照常 diff。判定宁严勿宽：sed/awk/sort/tee/python/sleep 等一律不入表。代价：后台进程在只读命令期间写出的文件，要到下一条非只读命令才被检测到。
-`_finalize_candidates` 的静默期等待按需执行：命令不含后台标记（`exec_command_may_leave_background_writer`：单个 `&`、nohup/setsid/disown、Windows start/Start-Process/Start-Job）时 `settle_wait=False`，只剔除已消失的文件；含后台标记时，`STABLE_INTERVAL_S` 内未被修改的文件直接视为稳定，只轮询刚修改的文件，首轮只等到最新文件满静默期。
+**N9a 静默期只轮询刚改过的文件**
+`_finalize_candidates` 判定"文件已连续 `STABLE_INTERVAL_S` 没有变化"：最近一次修改距今已满 `STABLE_INTERVAL_S` 的候选直接视为稳定；刚被修改过的候选照常轮询大小，首轮只等到最新那个文件满静默期。所有 bash 类命令（含 ls / cat / git status 这类看起来只读的命令）都照常建基线、做 diff、走静默期，不按当前命令文本跳过——写入者可能是之前命令留下的后台进程，最后一条工具调用是 ls 时也要检测到它写完的文件。
 
 **N10 基线 diff 懒建 + 会话级禁用 + 工作区切换重置**
 `WorkspaceBaselineState`：首个 bash 类工具执行前经双检锁 `ensure()` 建工作区快照（`MAX_SCAN_FILES = 2000` 超限放弃）；快照超时（`BASELINE_SNAPSHOT_TIMEOUT_S = 2.0`）或失败**一次即 disabled**（本会话降级文本提取，不重试）；状态本质 per-workspace，`ensure()` 发现 base 切换（ACP 请求级 workspace_dir 可变）时重置 snapshot/disabled 重建。hash 受 `_HASH_BUDGET_S = 0.3` 累计预算约束，耗尽保守判变更。
@@ -110,7 +109,6 @@ bash 类命令经 `is_readonly_exec_command` 判定为只读（每段命令都�
 | `WorkspaceBaselineState.ensure(tool_name, tool_args, *, log_prefix, workspace_base)` | 基线懒建（N10） |
 | `update_baseline_after_hook(snapshot, fired, paths, workspace_base)` | hook 原地改写后局部刷新基线条目 |
 | `filter_unhooked` / `mark_hooked` / `fire_artifact_hook` | 去重身份维护 / 改写类双事件同步触发（`IMAGE_ARTIFACT_POST_PROCESS` + `ARTIFACT_POST_PROCESS`）→ 读登记再观测（N15）→ 通知类 `ARTIFACT_NOTIFY` 后台触发（N11a） |
-| `is_readonly_exec_command(tool_args)` / `exec_command_may_leave_background_writer(tool_args)` | bash 类命令只读判定 / 后台写入判定（N9a） |
 | `resync_artifact_read_state(paths, only_paths=None)` / `collect_synced_paths(paths)` | 产物后处理后再观测（N15）：进入 hook 前快照登记与磁盘一致的路径，只刷新白名单内被 hook 改写且已完整登记的本地文本文件 |
 | `resolve_workspace_base()` / `extract_effective_project_dir(metadata)` / `pop_tool_start_times` | 工作区解析（ContextVar 回退） |
 | `is_todo_close_nudge(tool_call)` / `get_current_task_id()` | **S_03** 使用 |
@@ -153,7 +151,7 @@ bash 类命令经 `is_readonly_exec_command` 判定为只读（每段命令都�
 
 **P5 串行补发**：flush 在每次非 create 的 todo sync 尾部触发；跨请求经 rebuild 恢复（N4）；UI 一致性由 overlay 保证（N3）。
 
-**P6 产物检测**：before 阶段记 start_time + `baseline.ensure`（N10，只读命令跳过，N9a）→ after 阶段 `detect_artifact_paths_safe`（N9；只读命令短路、前台命令不等静默期，N9a）→ `filter_unhooked`（N11）→ `fire_artifact_hook`（改写类同步 → N15 再观测 → 通知类后台，N11a）→ `mark_hooked` + 基线更新（`update_baseline_after_hook` 放线程）。
+**P6 产物检测**：before 阶段记 start_time + `baseline.ensure`（N10）→ after 阶段 `detect_artifact_paths_safe`（N9；静默期只轮询刚改过的文件，N9a）→ `filter_unhooked`（N11）→ `fire_artifact_hook`（改写类同步 → N15 再观测 → 通知类后台，N11a）→ `mark_hooked` + 基线更新（`update_baseline_after_hook` 放线程）。
 
 **P7 ContextVar 绑定链路**：`before_invoke` / `before_model_call` / `before_tool_call`（工作工具）三处 rebind；`_emit_task_start_event` / `_emit_task_complete_event` 内部也 set/clear。`get_current_task_id()`（模块级）供 stream 侧归因。
 
@@ -193,7 +191,7 @@ bash 类命令经 `is_readonly_exec_command` 判定为只读（每段命令都�
 | inherit 标志 | False | `test_inherit_to_subagents_is_false` |
 | 基线：新增/未变/touch/变更/临时文件排除/metadata 解析/hook 刷新/None 透传/无 base | 各自语义 | `test_task_execution_baseline.py` 18 个（`test_detect_via_baseline_*` / `test_diff_snapshot_touch_*` / `test_update_baseline_after_hook_*` 等） |
 | 产物：write 优先 args / py 回退 / 非_py 忽略 / 图像白名单 / 弱键回退正文 / 结构化短路 / 只读内部工具短路 / 超大文本跳过 / 正常 stdout 命中 | 各自语义 | `test_task_execution_artifact_paths.py` 9 个 |
-| 只读命令判定（含 `2>&1`、git 只读子命令、写重定向 / 命令替换 / find -delete / sleep 等反例）/ 后台标记判定 / 只读跳过基线 / 静默期按需等待 / 改写类同步 + 通知类后台 | 各自语义 | `test_artifact_post_process_overhead.py` |
+| ls / cat 收尾仍检测后台写完的文件 / 只读样式命令照常建基线 / 静默期跳过已静止文件、只等剩余时间、文件仍在变大时继续轮询 / 改写类同步 + 通知类后台 / 订阅者判断走 `has_subscribers` | 各自语义 | `test_artifact_post_process_overhead.py` |
 | 水印/unicode 后处理改写后 edit/write | 不再误判外部修改；部分读 edit 通过而 write 仍拒绝；pre-hook 已失配不刷新；再观测后的真实外部修改仍拒绝 | `test_artifact_state_sync.py` 17 个（含多段读覆盖、部分读 stat-only、Office/沙箱/二进制跳过、bash 通道不刷新、pre-hook 失配、write_file 回归、安全边界负向） |
 | code rail：progress_repeat 强制关 / 阈值前不注入 / 阈值后注入 / todo 工具清零 / 模型选择保留 / fresh todos / 非正值钳 1 / 状态上限 / 父类清理失败仍清 | 各自语义 | `test_code_task_planning_rail.py` 10 个 |
 
@@ -205,7 +203,6 @@ bash 类命令经 `is_readonly_exec_command` 判定为只读（每段命令都�
 4. 改打分/绑定规则 → 跑 `test_task_execution_parallel_todo_start.py`；注意"匹配不开新行"约束
 5. 改产物检测工具白名单/黑名单 → `SkillTurboArtifactRail`（skill_turbo 域）共享同名常量，两边同步
 6. 改基线机制 → 超时禁用、工作区切换重置、hash 预算三者的语义别丢（见 N10）
-6a. 改只读命令白名单 → 只能加确定不写文件的命令；带写参数的命令同步登记 `_READONLY_FORBIDDEN_ARGS`（N9a）
 6b. 新增产物扩展 → 会改写文件的注册 `ARTIFACT_POST_PROCESS`，只通知的注册 `ARTIFACT_NOTIFY`；改写类之后的读登记再观测不能去掉（N11a / N15）
 7. 改 CodeTodo* 注册 → 保持 isinstance 复用幂等；确认 teardown 回收路径
 8. 改 reminder 阈值 → 双阈值是 AND 语义（since_management 与 between_reminders 各自计数）
