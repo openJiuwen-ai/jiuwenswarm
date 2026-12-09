@@ -24,6 +24,7 @@ import { useChatStore } from '../stores/chatStore';
 import { browserClientCapabilities } from '../features/webui/client/browserClient.ts';
 import { shouldReportWorkerInterruption } from '../features/interruptSettleGuard';
 import { connectionRetryDelay } from './connectionRetry';
+import { createRequestIdGenerator } from './requestId';
 
 type RuntimeResumeQuery = ReturnType<RuntimeResume['queries']>[number];
 type RuntimeRecoveryMetadata = Pick<Session, 'status' | 'is_processing'> & { runtime?: Record<string, unknown> };
@@ -170,7 +171,7 @@ class WebClient {
   private manualClose = false;
   private connectPromise: Promise<void> | null = null;
   private lastConnectOptions: WebConnectOptions = {};
-  private requestSeq = 0;
+  private readonly nextRequestId = createRequestIdGenerator();
   private readonly sessionEventGate = createSessionEventGate((event) => {
     this.dispatchEventNow(event);
   });
@@ -1053,9 +1054,7 @@ class WebClient {
   }
 
   private generateRequestId(): string {
-    this.requestSeq += 1;
-    const stamp = Date.now().toString(36);
-    return `req_${stamp}_${this.requestSeq}`;
+    return this.nextRequestId();
   }
 
   private createWebError(
