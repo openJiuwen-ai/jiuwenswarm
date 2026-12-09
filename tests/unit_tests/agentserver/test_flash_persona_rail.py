@@ -19,11 +19,11 @@ from _flash_test_utils import FakeAgent as _FakeAgent
 from _flash_test_utils import FakeCtx as _FakeCtx
 
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    _ARTIFACT_DISPLAY_CN,
     _DIRECTORY_MODEL_CN,
     _EXEC_PRINCIPLES_CN,
     _EXEC_PRINCIPLES_EN,
     _EXEC_PRIORITY_CN,
-    _FILE_DELIVERY_CN,
     _IDENTITY_BLOCKS_CN,
     _PATH_PERMISSION_CN,
     _WRITE_LOCATION_CN,
@@ -57,17 +57,18 @@ class TestSplitIdentity:
         assert split is not None
         assert [n for n, _, _ in split] == [
             "identity", "workspace_model", "runtime_environment",
-            "execution_principles", "output_placement", "artifact_format", "file_delivery",
+            "execution_principles", "output_placement", "artifact_display",
         ]
-        assert [p for _, p, _ in split] == [0, 200, 1001, 400, 220, 420, 460]
+        assert [p for _, p, _ in split] == [0, 200, 1001, 400, 220, 530]
 
     def test_zero_content_loss(self) -> None:
         split = _split_identity(_IDENTITY_CN, _IDENTITY_BLOCKS_CN)
         assert split is not None
         # 标题层级归一化只把独立段段顶 ## 提升为 #（200 段内的「目录理解规则」/
-        # 「启动配置」是子标题，不动）。把提升过的段顶还原回 ## 后应逐字还原原内容。
+        # 「启动配置」是子标题，不动）。420/460 合并为 artifact_display 后只有块首
+        # 「产物格式偏好」被提升，「## 文件发送」作为块内子标题保留。
         standalone = ("## 运行环境", "## 任务执行准则", "## 输出文件放置规范",
-                      "## 产物格式偏好", "## 文件发送")
+                      "## 产物格式偏好")
         expected = _IDENTITY_CN
         for h in standalone:
             expected = expected.replace(h, _h1(h))
@@ -78,8 +79,8 @@ class TestSplitIdentity:
         byname = {n: t for n, _, t in split}
         # 独立段段顶提升为 H1。
         assert byname["runtime_environment"].startswith("# 运行环境")
-        assert byname["artifact_format"].startswith("# 产物格式偏好")
-        assert byname["file_delivery"].startswith("# 文件发送")
+        assert byname["artifact_display"].startswith("# 产物格式偏好")
+        assert "## 文件发送" in byname["artifact_display"]
         # 200 目录模型顶层本就 H1，其段内 ## 子标题保留不动。
         assert byname["workspace_model"].startswith("# JiuwenSwarm 内部数据")
         assert "## 目录理解规则" in byname["workspace_model"]
@@ -136,14 +137,14 @@ class TestMaybeSplitIdentity:
         assert b.get_section("workspace_model").content["cn"] == _DIRECTORY_MODEL_CN
         assert b.get_section("output_placement").priority == 220
         assert b.get_section("output_placement").content["cn"] == _WRITE_LOCATION_CN
-        # 210 新增路径与权限规则段；420 原样保留（仅段顶归一化 H1）；460 瘦身改写；
+        # 210 新增路径与权限规则段；420/460 合并为 530 产物展示（registry 整段替换）；
         # runtime_environment 由 FlashSectionOrderRail 收口到 1001（persona 不剥）。
         assert b.get_section("path_permission").priority == 210
         assert b.get_section("path_permission").content["cn"] == _PATH_PERMISSION_CN
         assert b.get_section("runtime_environment").content["cn"] == _h1(_B3)
         assert b.get_section("execution_principles").content["cn"] == _EXEC_PRINCIPLES_CN
-        assert b.get_section("artifact_format").content["cn"] == _h1(_B6)
-        assert b.get_section("file_delivery").content["cn"] == _FILE_DELIVERY_CN
+        assert b.get_section("artifact_display").priority == 530
+        assert b.get_section("artifact_display").content["cn"] == _ARTIFACT_DISPLAY_CN
 
     def test_idempotent_second_call(self) -> None:
         agent, rail = self._run("cn")

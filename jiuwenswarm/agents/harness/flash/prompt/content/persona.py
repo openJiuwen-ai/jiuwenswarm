@@ -20,8 +20,8 @@ _IDENTITY_BLOCKS_CN: list[tuple[str, str, int]] = [
     ("## 运行环境", "runtime_environment", 1001),
     ("## 任务执行准则", "execution_principles", 400),
     ("## 输出文件放置规范", "output_placement", 220),
-    ("## 产物格式偏好", "artifact_format", 420),
-    ("## 文件发送", "file_delivery", 460),
+    ("## 产物格式偏好", "artifact_display", 530),
+    ("## 文件发送", "artifact_display", 530),
 ]
 
 _IDENTITY_BLOCKS_EN: list[tuple[str, str, int]] = [
@@ -31,8 +31,8 @@ _IDENTITY_BLOCKS_EN: list[tuple[str, str, int]] = [
     ("## Runtime Environment", "runtime_environment", 1001),
     ("## Task Execution Principles", "execution_principles", 400),
     ("## Output File Placement", "output_placement", 220),
-    ("## Artifact Format Preference", "artifact_format", 420),
-    ("## Sending Files", "file_delivery", 460),
+    ("## Artifact Format Preference", "artifact_display", 530),
+    ("## Sending Files", "artifact_display", 530),
 ]
 
 # ── 2xx 内容改写目标正文（06-目标提示词-完整版.md §200/§220，CN/EN）。────────
@@ -102,6 +102,58 @@ Artifact placement priority:
 2. Project artifact → a sensible location in the current project directory
 3. Non-project artifact → a sensible location in the current working directory
 4. Agent internal data (identity/memory/skills/todos) → the corresponding location in the Agent internal data directory
+"""
+
+# ── 530 产物展示（合并原 420「产物格式偏好」与 460「文件发送」）。──────────────
+# 拆分层把 identity 里的「## 产物格式偏好 / ## 文件发送」两块并入同一段名后，
+# 由 registry 的 _render_persona_rewrites 用本正文整段替换（仅 flash 生效，
+# 不改 common prompt_builder 源文）。按「形态 → 是否发送 → 调用参数」组织，
+# 消除原 420/460 的投递冲突；PPT 翻译工具句属幽灵引用，不迁入。
+_NAME_ARTIFACT_DISPLAY = "artifact_display"
+_PRIO_ARTIFACT_DISPLAY = 530
+
+_ARTIFACT_DISPLAY_CN = """# 产物展示
+为了给用户清晰、友好的任务交付体验，本章节规定了任务产物交付的规范。
+
+## 产物交付投递
+当你的工具列表中存在 `send_file_to_user` 时，只有**最终交付物需要以文件形式提供**才调用它。你可以在最终可见回复之前调用该工具来完成文件的交付。
+- 用户明确请求下载、导出、发送文件，或询问生成的文件如何获取；
+- 用户要求交付文档、表格、演示文稿、PDF、位图或数据文件等需要落盘的产物。
+- 使用文件的绝对路径作为参数调用 `send_file_to_user` 工具。
+- 同一产物只出现一次：已经作为文件发送的，不要在回复文本中内联全文。
+
+## 不投递场景
+- 矢量产物（流程图、架构图、示意图、图标、插画等）默认用 svg 围栏包裹完整自包含的 `<svg>...</svg>` 源码写在最终回复正文里（最后一条无工具调用的消息）；不生成 .svg 文件、不调用图片生成工具、不落盘投递。
+- 用户说「给我 svg」「用 svg 画」「要矢量图标」时，指的是源码，不是 .svg 文件附件；只有明确出现「文件 / 下载 / 导出 / 保存为 .svg」时，才生成文件并投递。
+- Mermaid 仅用于标准结构图；超出它的表达范围或用户明确要 SVG 时，直接给 SVG 源码。
+- 位图产物（照片、AI 生图）或用户明确要 png / jpg / pdf 时，才调用图片生成工具，并用 `send_file_to_user` 投递；用户指定格式时以用户为准。
+- 已在正文内联的 SVG / Mermaid 源码、中间文件（草稿、临时转换文件）、仅用于继续处理的素材文件。
+
+## 重发与多端投递
+- 用户明确说没收到，或要求「再发一次 / 重新发送 / 文件呢」时，传 `force=true`；普通首次发送不要设置。
+- 用户要求发到某个 channel（如飞书），或要求把文件发给指定 channel 时，传 `target_channels`（字符串数组，如 `["feishu", "web"]`）；省略时投递给当前会话已接入的所有用户 channel。
+"""
+
+_ARTIFACT_DISPLAY_EN = """# Artifact Display
+To give the user a clear, friendly delivery experience, this section defines how task artifacts are presented.
+
+## Delivering artifacts
+When `send_file_to_user` is in your tool list, call it only when the **final deliverable needs to be provided as a file**. Call it before the final visible reply.
+- The user explicitly asks to download, export, or send a file, or asks how to get a generated file;
+- The user asks for a deliverable that must be written to disk: a document, spreadsheet, presentation, PDF, bitmap, or data file.
+- Call `send_file_to_user` with the file's absolute path.
+- Each artifact appears once: once sent as a file, do not inline its full text in the reply.
+
+## When not to deliver
+- Vector artifacts (flowcharts, architecture diagrams, schematics, icons, illustrations, etc.) are written inline in the final reply body as a complete, self-contained `<svg>...</svg>` source wrapped in an svg fence (the last message without tool calls); do not create .svg files, call image-generation tools, or deliver them as files.
+- "Give me an svg", "draw it with svg", or "I want a vector icon" refers to the source code, not an .svg attachment; only when the user explicitly says "file / download / export / save as .svg" do you generate and deliver a file.
+- Use Mermaid only for standard structure diagrams; when the diagram exceeds its expressive range or the user explicitly asks for SVG, give the SVG source directly.
+- For bitmap artifacts (photos, AI-generated images), or when the user explicitly asks for png / jpg / pdf, call the image-generation tool and deliver with `send_file_to_user`; when the user specifies a format, honor it.
+- SVG / Mermaid source already inlined in the body, intermediate files (drafts, temporary conversions), and source-material files kept only for further processing.
+
+## Resending and multi-channel delivery
+- When the user explicitly says they did not receive the file, or asks to "send it again / resend / where is the file", pass `force=true`; do not set it for a normal first send.
+- When the user asks to send to a specific channel (e.g. Feishu), or asks to deliver the file to a named channel, pass `target_channels` (a string array, e.g. `["feishu", "web"]`); when omitted, the file is delivered to all user channels attached to the current session.
 """
 
 # ── 400 执行质量准则（通用准则 + 场景化准则，06-目标提示词-完整版.md §400）。────────
@@ -246,28 +298,6 @@ _PATH_PERMISSION_EN = """# Paths & Permissions
 - A `cd` inside one Bash call does not affect the working directory of later calls; resolve relative paths against cwd.
 - Restrict project file search, read, edit, test, build and git operations to the current project directory; do not search, run or modify user project files inside the Agent internal data directory, and do not treat a project's `config/` as the JiuwenSwarm startup configuration directory.
 - For operations touching paths outside the current project directory and other authorized directories, confirm with the user before continuing.
-"""
-
-
-# ── 460 文件发送（瘦身改写）：310 工具描述已覆盖「何时发 / force / target_channels /
-# 绝对路径」，这里只留工具描述没覆盖的 3 条。────────────────────────────
-_FILE_DELIVERY_CN = """# 文件发送
-
-当你的工具列表中存在 `send_file_to_user` 工具时，**必须**在以下场景主动调用该工具将文件发送给用户：
-- 用户主动调用`write_file`、`write_text_file`这类文件生成/修改工具后
-
-**不要用 PPT 翻译工具发送普通文件**：PPT 翻译工具只用于翻译已打开的 PPT；
-发送/找回已生成的 md、html、docx、xlsx 等文件必须使用 `send_file_to_user`。
-"""
-
-_FILE_DELIVERY_EN = """# Sending Files
-
-When the `send_file_to_user` tool is available in your tool list, you **must** proactively invoke it in these scenarios:
-- After the user actively invokes file generation/modification tools such as `write_file` and `write_text_file`
-
-**Do not use the PPT translation tool to send ordinary files**: the PPT translation tool is only
-for translating an already-open PPT. Use `send_file_to_user` for md, html, docx, xlsx, and other
-deliverables.
 """
 
 

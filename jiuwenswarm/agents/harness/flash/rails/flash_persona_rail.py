@@ -37,14 +37,13 @@ _PERSONA_PRODUCED_NAMES: tuple[str, ...] = (
     "workspace_model",       # 200
     "output_placement",      # 220
     "execution_principles",  # 400
-    "artifact_format",       # 420
-    "file_delivery",         # 460
+    "artifact_display",      # 530（原 420 产物格式偏好 + 460 文件发送合并）
     "runtime_environment",   # 1001（Python 库与权限）
 )
 
 
 class FlashPersonaRail(DeepAgentRail):
-    """拆分 identity 巨石段为 000/200/210/220/400/420/460（零内容损失）。"""
+    """拆分 identity 巨石段为 000/200/210/220/400/530（零内容损失；420/460 已并入 530）。"""
 
     # identity 段构造期一次性构建，本 rail 只需在任意一次 before_model_call 拆一次即可；
     # 与 FlashSkillRail（每轮重做 skills 翻牌）不同，identity 不每轮重建，故取任意优先级，

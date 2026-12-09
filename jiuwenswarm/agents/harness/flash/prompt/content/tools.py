@@ -110,7 +110,10 @@ _BASH_CN = """# bash 纪律
   - heredoc（<<EOF）仅在 bash/Git Bash 中使用，cmd/PowerShell 不支持
   - PowerShell cmdlet 走 bash 工具的 shell_type=powershell，不要用 powershell -Command 再包一层
   - Windows 下严禁使用多行引号命令（如多行 python -c），必须改用脚本文件执行（防止被 cmd 静默截断为空返回）
-- 列出/查找文件用 glob 工具（如 `glob(pattern: **/*.xlsx)`）
+- Windows 下使用 Bash 专属语法（内联变量赋值 `VAR=x cmd`、管道、for/if 循环等）时必须显式传 `shell_type="bash"`，避免语法落入默认 cmd 报错；cmd/PowerShell 下列目录用 `dir /b`。检查文件存在用 Python `os.path.exists()`，检查命令可用用 `shutil.which()`
+- officecli 路径：`%LOCALAPPDATA%\\OfficeCLI\\officecli.exe`；路径不存在则直接回退 openpyxl，不花超过 5 步找
+- 单文件自包含：数据读取和文件生成放在一个单文件脚本里，禁止拆 data_a.py/data_b.py 多模块用 import 链；如需复用数据，在同一脚本内定义
+- edit_file 冲突恢复：edit_file 报「has been modified externally since it was last read」或匹配/冲突失败时，先 read_file 重读最新内容，再生成局部修改；禁止盲目整文件重写覆盖
 """
 
 _BASH_EN = """# bash Discipline
@@ -123,7 +126,10 @@ _BASH_EN = """# bash Discipline
   - heredoc (<<EOF) only in bash/Git Bash; cmd/PowerShell do not support it
   - Run PowerShell cmdlets via the bash tool's shell_type=powershell; do not wrap them again in powershell -Command
   - On Windows, never use multi-line quoted commands (e.g. multi-line python -c); use a script file instead (prevents silent truncation to an empty result by cmd)
-- Use the glob tool (e.g. `glob(pattern: **/*.xlsx)`) to list/find files
+- On Windows, when using Bash-specific syntax (inline variable assignment `VAR=x cmd`, pipes, for/if loops, etc.), pass `shell_type="bash"` explicitly to avoid the syntax falling into the default cmd and erroring; list directories with `dir /b` under cmd/PowerShell. Check file existence with Python `os.path.exists()` and command availability with `shutil.which()`
+- officecli path: `%LOCALAPPDATA%\\OfficeCLI\\officecli.exe`; if it does not exist, fall back to openpyxl directly and do not spend more than 5 steps locating it
+- Single self-contained script: keep data reading and file generation in one self-contained script; do not split into data_a.py/data_b.py modules with an import chain; if data must be reused, define it in the same script
+- edit_file conflict recovery: on "has been modified externally since it was last read" or a match/conflict failure, read_file to get the latest content first, then generate a local edit; never blindly rewrite the whole file
 """
 
 _RESULT_BASE_CN = """# 工具结果与专用路由

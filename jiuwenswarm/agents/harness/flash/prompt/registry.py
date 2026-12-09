@@ -38,18 +38,20 @@ from jiuwenswarm.agents.harness.flash.prompt.content.response import (
     _THINKING_EN,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    _ARTIFACT_DISPLAY_CN,
+    _ARTIFACT_DISPLAY_EN,
     _DIRECTORY_MODEL_CN,
     _DIRECTORY_MODEL_EN,
     _EXEC_PRINCIPLES_CN,
     _EXEC_PRINCIPLES_EN,
     _EXEC_PRIORITY_CN,
     _EXEC_PRIORITY_EN,
-    _FILE_DELIVERY_CN,
-    _FILE_DELIVERY_EN,
+    _NAME_ARTIFACT_DISPLAY,
     _NAME_EXEC_PRIORITY,
     _NAME_PATH_PERMISSION,
     _PATH_PERMISSION_CN,
     _PATH_PERMISSION_EN,
+    _PRIO_ARTIFACT_DISPLAY,
     _PRIO_EXEC_PRIORITY,
     _PRIO_PATH_PERMISSION,
     _WRITE_LOCATION_CN,
@@ -78,6 +80,8 @@ from jiuwenswarm.agents.harness.flash.prompt.content.skill import (
     _LOADING_EN,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
+    _REFERENCE_ON_DEMAND_CN,
+    _REFERENCE_ON_DEMAND_EN,
     _strip_todo_rules,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import FLASH_TASK_SECTION
@@ -264,6 +268,9 @@ def _render_skill_protocol(ctx: PromptRenderContext) -> tuple[PromptSection, ...
         if neutralized is not None:
             execution = neutralized
     new_text = loading + "\n\n" + execution
+    # 改动7：参考按需读，追加到 skill_protocol 段末尾（纯提示词，不依赖 skill 文档改动）。
+    ref = _REFERENCE_ON_DEMAND_CN if ctx.is_cn else _REFERENCE_ON_DEMAND_EN
+    new_text = new_text + ref
     return (
         PromptSection(
             name="skill_protocol",
@@ -312,7 +319,8 @@ def _render_persona(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
 
 
 def _render_persona_rewrites(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
-    # 条件段 200/220/400/460：源段（identity 拆分后）存在才 add，reconcile 不产出。
+    # 条件段 200/220/400/530：源段（identity 拆分后）存在才 add，reconcile 不产出。
+    # 530 整段替换 identity 拆出的「产物格式偏好 + 文件发送」合并块（原 420/460）。
     cn = ctx.is_cn
     return (
         PromptSection(
@@ -331,9 +339,9 @@ def _render_persona_rewrites(ctx: PromptRenderContext) -> tuple[PromptSection, .
             priority=400,
         ),
         PromptSection(
-            name="file_delivery",
-            content={ctx.lang: _FILE_DELIVERY_CN if cn else _FILE_DELIVERY_EN},
-            priority=460,
+            name=_NAME_ARTIFACT_DISPLAY,
+            content={ctx.lang: _ARTIFACT_DISPLAY_CN if cn else _ARTIFACT_DISPLAY_EN},
+            priority=_PRIO_ARTIFACT_DISPLAY,
         ),
     )
 

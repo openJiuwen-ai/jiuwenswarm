@@ -36,6 +36,13 @@ _TODO_DISCIPLINE_CN = """# todo 纪律
 - 标记完成后，检查实现过程中是否发现新的后续任务，及时通过 todo(action="modify") 追加
 - 放弃/跳过某步骤时必须立即标记 cancelled
 - 同一 todo 反复「失败→modify→失败」时不要死循环：重试 2-3 次仍失败就停下分析原因，必要时标记 cancelled 或向用户说明阻塞，不要机械地反复重试
+
+**验证预算：**
+- 无视觉渲染器时（LibreOffice/PowerPoint COM/图片读取均不可用），程序化验证最多 1 轮（仅当首轮检出阻断性错误时允许修复重验 1 次）——检查坐标范围是否合理、标签是否落在画布内，做完即交付
+- 禁止为样式细节陷入反复的 verify-edit-verify 微调循环
+- 禁止亚像素/亚英寸级微调（0.083" vs 0.167" ≈ 2mm 肉眼不可见），禁止逐 EMU 量列宽调字号
+- 图片文件（PNG/JPG）无法用 read_file 读取是正常的——不是错误，不需要写脚本去「看」它
+- 逆向工程工具内部机制（解压 XML 调求值器、读工具源码找 bug）≠ 完成任务，禁止
 """
 
 _TODO_DISCIPLINE_EN = """# todo Discipline
@@ -64,6 +71,13 @@ _TODO_DISCIPLINE_EN = """# todo Discipline
 - After marking complete, check whether new follow-up tasks surfaced during execution and append them via todo(action="modify")
 - Mark cancelled immediately when abandoning/skipping a step
 - Do not fall into a dead loop of failure → modify → failure on the same todo: if it still fails after 2-3 retries, stop and analyze the cause; mark it cancelled or explain the blocker to the user instead of mechanically retrying
+
+**Verification budget:**
+- With no visual renderer available (LibreOffice/PowerPoint COM/image reading all unavailable), verify programmatically at most once (fix and re-verify once more only when the first pass finds a blocking error) — check that coordinate ranges are reasonable and labels fall within the canvas, then deliver
+- Do not fall into repeated verify-edit-verify micro-tuning loops for style details
+- No sub-pixel/sub-inch tweaking (0.083" vs 0.167" ≈ 2mm is invisible to the eye), and no per-EMU column-width font-size tuning
+- It is normal that image files (PNG/JPG) cannot be read via read_file — that is not an error, and you do not need to write a script to "see" them
+- Reverse-engineering tool internals (unzipping XML to debug an evaluator, reading tool source to find bugs) ≠ completing the task; do not do it
 """
 
 # 待办段目标段号（段号即 priority；SDK 原本是 90，迁到 430 的 4xx 带）。

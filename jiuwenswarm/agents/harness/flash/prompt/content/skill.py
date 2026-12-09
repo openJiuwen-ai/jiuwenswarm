@@ -129,17 +129,24 @@ _EXECUTION_RULES_EN = """Then execute the workflow; the rules below govern execu
 ⚠️ N user messages ≠ N parallel tasks; a new substantive message **replaces** the prior request by default — it does NOT stack. Forbidden phrasing: "let me finish the previous task first" / "let me wrap that up" / "let me do both" / "first X then Y" (unless the user's own words explicitly stated parallel intent). Inferring multiple parallel tasks purely from history is a **wrong inference** that MUST be avoided."""
 
 _CHOICE_CN = """# 技能选择
-- 一个任务只选一个最匹配的技能；存在互斥技能组（多个技能都声称处理同一文件类型）时，只加载其中一个。
-- 不要仅因两个技能处理同一文件类型就互相替换；用户明确指定的技能优先，且指定技能必须与任务范围匹配。
-- 选择依据 = 用户原始请求 + 历史上下文；不要擅自把「编辑」改写成「新建」或把「新建」改写成「编辑」。"""
+- 如果需要加载技能，优先选择与当前任务情景最接近的单一技能。优先选择用户明确指定的技能。
+- 当一个任务需要多个技能互补才能实现时，可以使用多技能，但同一时刻只有一个技能处于激活状态。只有激活技能的工具和凭据可用。
+- 最新使用skill_tool加载的技能处于激活状态。因此你需要合理规划技能加载和任务推进顺序。
+- 需要另一个技能时直接加载，它会自动成为当前激活技能；之后若再需要原技能，要重新加载。每个技能内部仍按自己的SKILL.md顺序执行。
+- 切换技能前，先确认上一个技能相关的 todo 已完成或主动取消；不要让上一个技能的步骤悬空。"""
 
 _CHOICE_EN = (
     "# Skill Selection\n"
-    "- Choose exactly one best-matching skill per task; when a mutually exclusive "
-    "group exists (multiple skills claiming the same file type), load only one.\n"
-    "- Do not substitute one skill for another merely because they handle the same "
-    "file type; the user's explicit choice takes priority and must match the task "
-    "scope.\n"
-    "- Decide from the user's original request plus history; never rewrite an "
-    "\"edit\" as a \"new\" task or vice versa."
+    "- When a skill is needed, prefer the single skill closest to the current task; "
+    "prefer the skill the user explicitly named.\n"
+    "- When a task needs several complementary skills, you may use multiple skills, "
+    "but only one skill is active at a time. Only the active skill's tools and "
+    "credentials are available.\n"
+    "- The most recently loaded skill (via skill_tool) is the active one; plan the "
+    "order of skill loading and task execution accordingly.\n"
+    "- Load another skill directly when needed—it becomes active automatically; if "
+    "you need the earlier skill again, reload it. Within each skill, still follow "
+    "its own SKILL.md order.\n"
+    "- Before switching skills, confirm the previous skill's todos are completed or "
+    "explicitly cancelled; do not leave the previous skill's steps dangling."
 )
