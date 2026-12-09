@@ -13,6 +13,8 @@ from openjiuwen.core.context_engine import ContextEngine, ContextEngineConfig
 from openjiuwen.core.foundation.llm import UserMessage
 from openjiuwen.core.session.agent import Session
 
+from jiuwenswarm.common.projectless_workspace import get_projectless_task_workspace
+from jiuwenswarm.common.runtime_workspace import resolve_runtime_workspace_paths
 from jiuwenswarm.extensions_v2 import assembly
 from jiuwenswarm.extensions_v2.event_types.server_run_command import (
     ServerCommandError,
@@ -21,6 +23,13 @@ from jiuwenswarm.server.runtime.commands.adapter_commands import (
     append_command_context, command_origin, run_adapter_slash_command,
 )
 from .test_server_run_command import _policy, host
+
+
+@pytest.fixture(autouse=True)
+def _isolate_projectless_tasks(tmp_path, monkeypatch):
+    """Keep eager projectless binding inside the test's temp directory."""
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("JIUWENSWARM_TASK_REGISTRY_DIR", str(tmp_path / "task-registry"))
 
 
 SESSION_PROBE = '''import json
@@ -132,8 +141,19 @@ async def test_first_command_reads_session_build_facts_without_starting_a_turn(h
     workspace = host.tmp / "initial-workspace"
     adapter = _bound_command_adapter("session-a", workspace, "initial-model", applied=False)
     result = await adapter._handle_slash_command("/status", "session-a", "agent", "web")
+    # The command must already share the root the first chat will bind.
+    chat_paths = resolve_runtime_workspace_paths(
+        internal_workspace_dir=str(workspace),
+        project_dir=None,
+        workspace_dir=None,
+        cwd=None,
+        session_id="session-a",
+        task_name=None,
+        bind_request=True,
+    )
     assert json.loads(result["output"]) == {
-        "cwd": str(workspace), "root": None, "model": None, "session_id": "session-a",
+        "cwd": str(chat_paths.cwd),
+        "root": None, "model": None, "session_id": "session-a",
     }
     assert adapter._session_workspace_snapshot is None
     assert adapter._instance.deep_config.cwd is None
@@ -192,9 +212,10 @@ async def test_command_normalizes_session_identity_like_workspace_lookup(host, s
     await _policy(host, SESSION_PROBE)
     adapter = _bound_command_adapter(parent_id, host.tmp / "workspace", "applied-model")
     result = await adapter._handle_slash_command("/status", session_id, "agent", "web")
+    key = adapter._session_adapter_key(session_id)
     assert json.loads(result["output"]) == {
-        "cwd": str(host.tmp / "workspace"), "root": None, "model": "applied-model",
-        "session_id": adapter._session_adapter_key(session_id),
+        "cwd": str(get_projectless_task_workspace(key).work_dir), "root": None,
+        "model": "applied-model", "session_id": key,
     }
 
 
@@ -262,7 +283,8 @@ async def test_concurrent_commands_keep_session_directories_and_models_separate(
     ))
     for sid, output in zip(("session-a", "session-b"), outputs):
         assert json.loads(output["output"]) == {
-            "cwd": str(host.tmp / sid), "root": None, "model": sid + "-model", "session_id": sid,
+            "cwd": str(get_projectless_task_workspace(sid).work_dir), "root": None,
+            "model": sid + "-model", "session_id": sid,
         }
 
 
