@@ -1172,9 +1172,12 @@ export function AgentManagementPanel({
         showActionError(t('agentManagement.states.connectionUnavailable'));
         return;
       }
+      // 请求指针只在 start 被单飞守卫接受后写入（2026-12-09 修指针残留）：被拒绝的点击
+      // 不得残留 reconnectFlowTargetRef/connectorFlowId，否则在途链的收尾回调会把它当成
+      // 这次请求消费（refreshAfterReconnect 刷错专家、finally 的 busy 判定失准卡死 busy）。
+      if (!reconnectFlow.start(detail.pendingConnectors)) return;
       reconnectFlowTargetRef.current = id;
       setConnectorFlowId(id);
-      reconnectFlow.start(detail.pendingConnectors);
     } catch (error) {
       showActionError(formatActionError(error, t('agentManagement.states.actionError')));
     } finally {
