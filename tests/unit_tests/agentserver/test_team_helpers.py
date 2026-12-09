@@ -4321,6 +4321,107 @@ async def test_process_team_message_stream_forwards_team_migration_detail_key(
     assert [chunk.is_complete for chunk in chunks] == [False, False, True]
 
 
+@pytest.mark.parametrize(
+    ("reason", "detail_key", "error_substr"),
+    [
+        (
+            "human_agent_not_enabled",
+            "teams.errors.interact.humanAgentNotEnabled",
+            "Human members are not enabled",
+        ),
+        (
+            "unknown_human_agent",
+            "teams.errors.interact.unknownHumanAgent",
+            "$ only addresses human members",
+        ),
+        (
+            "gate_closed",
+            "teams.errors.interact.gateClosed",
+            "Team is shutting down",
+        ),
+        (
+            "totally_unknown",
+            "teams.errors.interact.sendFailed",
+            "Failed to send message",
+        ),
+    ],
+)
+def test_interact_chat_error_fields_maps_reason_to_detail_key(
+    reason: str,
+    detail_key: str,
+    error_substr: str,
+) -> None:
+    fields = team_helpers._interact_chat_error_fields(reason)
+    assert fields["detail_key"] == detail_key
+    assert fields["reason"] == reason
+    assert error_substr in fields["error"]
+
+
+@pytest.mark.anyio
+async def test_consume_stream_maps_interact_failed_to_chat_error_detail_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lock team.interact.failed -> chat.error with detail_key/reason (#7243/#7569)."""
+    broadcasted: list[dict] = []
+
+    class _FakeManager(_InactiveTeamRuntimeManagerMixin):
+        @staticmethod
+        def clear_pending_runtime(session_id: str) -> None:
+            pass
+
+        @staticmethod
+        def clear_active_runtime(session_id: str) -> None:
+            pass
+
+        @staticmethod
+        def pop_stream_task(session_id: str, *, generation: int | None = None):
+            return None
+
+        @staticmethod
+        def resolve_team_agent(session_id: str):
+            return None
+
+        @staticmethod
+        def get_workflow_handler(session_id: str):
+            return None
+
+    async def _fake_stream(**kwargs):
+        yield SimpleNamespace(kind="interact-failed")
+
+    monkeypatch.setattr(team_helpers.Runner, "run_agent_team_streaming", _fake_stream)
+    monkeypatch.setattr(
+        team_helpers,
+        "parse_stream_chunk",
+        lambda chunk: {
+            "event_type": "team.interact.failed",
+            "reason": "human_agent_not_enabled",
+        },
+    )
+    monkeypatch.setattr(team_helpers, "get_team_manager", lambda channel_id: _FakeManager())
+    monkeypatch.setattr(
+        team_helpers,
+        "_broadcast_event",
+        _broadcast_recorder(broadcasted),
+    )
+
+    await _TeamHelpersTestApi.consume_stream_with_query(
+        "web",
+        "sess-interact-failed",
+        SimpleNamespace(team_name="unit-team"),
+        "$file-writer do something",
+    )
+
+    error_events = [
+        event
+        for event in broadcasted
+        if event.get("event_type") == "chat.error"
+    ]
+    assert error_events, "team.interact.failed must surface as chat.error"
+    assert error_events[0]["detail_key"] == "teams.errors.interact.humanAgentNotEnabled"
+    assert error_events[0]["reason"] == "human_agent_not_enabled"
+    assert "Human members are not enabled" in error_events[0]["error"]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("skills_params", [{}, {"skills": []}], ids=["omitted", "empty"])
 @pytest.mark.parametrize("state", ["first-request", "followup", "cold-recovery"])
@@ -4829,6 +4930,8 @@ async def test_process_team_message_stream_surfaces_gate_closed_after_shutdown_r
     ]
     assert error_events, "gate_closed must surface as chat.error"
     assert error_events[0]["error"] == "Team is shutting down, please try again later"
+    assert error_events[0]["detail_key"] == "teams.errors.interact.gateClosed"
+    assert error_events[0]["reason"] == "gate_closed"
     assert chunks[-1].is_complete is True
 
 

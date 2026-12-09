@@ -157,7 +157,14 @@ export function McpDetailPage({
   const [installing, setInstalling] = useState(false);
   const [tokenTarget, setTokenTarget] = useState<ConnectorConnectResponse | null>(null);
   const [authTarget, setAuthTarget] = useState<ConnectorConnectResponse | null>(null);
-  const [confirmUnbind, setConfirmUnbind] = useState(false);
+  // 确认弹窗的语义（'unbind'=解绑 / 'delete'=彻底删除）在打开那一刻定格，弹窗四项内容只读这个
+  // 快照，不读实时 isDeleteMode——disconnect 一发出 busyMap 就置位，cardState 翻成 'connecting'，
+  // linked 随之为 false，自定义 MCP 的 isDeleteMode 在请求飞行中就会翻转；弹窗若读实时值，解绑
+  // 过程中会变成"彻底删除"文案且按钮 busy 不可点、完成后又自动消失（issue #7472，2026-12-08 修）。
+  // onConfirm 也随快照定格：飞行中若仍挂实时派生，弹窗里的确认动作会在用户不知情下从解绑变成真删除。
+  const [confirmUnbindMode, setConfirmUnbindMode] = useState<'unbind' | 'delete' | null>(null);
+  // 下方弹窗 JSX 的四项内容统一用这个快照判定，避免散写 `confirmUnbindMode === 'delete'`。
+  const isDeleteConfirm = confirmUnbindMode === 'delete';
   const [busy, setBusy] = useState(false);
   const confirmActionRef = useRef(false);
   // One fresh mcp.show per preset open. A previous visit can cache tools: []
@@ -199,6 +206,28 @@ export function McpDetailPage({
   const { installed, linked } = connector
     ? deriveMcpAvailability(connector.installed, cardState)
     : { installed: false, linked: false };
+
+  // 快照与实时状态不一致时自动关窗（PR #11933 检视意见）：弹窗打开期间连接态可能被后台
+  // 刷新/其他端改写（多窗口同开、stdio 进程掉线等），确认动作的前提已不成立——
+  // mode='unbind' 但实时已断开时，点确认会在 handleUnbind 的 !linked 守卫处静默无操作、
+  // 弹窗滞留；customize 的 mode='delete' 前提是"已断联"，实时已重连则前提消失，继续确认
+  // 会删掉一个已连接的连接器。hub 不参与 linked 互斥：hub 恒为卸载语义（isDeleteMode 与
+  // linked 无关，见下方 isDeleteMode 注释），已连接的 hub 连接器走"卸载"是设计内路径，
+  // 且详情页 uninstallPackage 是全目录唯一入口——不限定 customize 会把弹窗在打开瞬间关死，
+  // 整条 hub 卸载路径失效（PR #11933 二次检视意见，High Priority）。
+  // source 判断用 connector?.source 而非下方局部变量 isCustomize：那个 const 声明在
+  // `if (!connector) return null` 之后，而 hooks 必须全部位于 early return 之前。
+  // 飞行中（busy）不介入：disconnect 自己会把 linked 翻成 false，此刻关窗等于把原 bug
+  // 换成"弹窗中途消失"；飞行结束由 handleUnbind/handleDelete 的 finally 正常关窗。
+  // 关窗后页面立即渲染断联/重连 banner，状态变化自解释，无需额外提示。
+  useEffect(() => {
+    if (!confirmUnbindMode || busy) return;
+    if (confirmUnbindMode === 'unbind' && !linked) setConfirmUnbindMode(null);
+    // hub 恒为卸载语义，连接态打开删除弹窗是正常路径，不按 linked 关窗。
+    if (confirmUnbindMode === 'delete' && linked && connector?.source === 'customize') {
+      setConfirmUnbindMode(null);
+    }
+  }, [confirmUnbindMode, busy, linked, connector?.source]);
 
   // 2026-08-19 修根因：之前这个 effect 只依赖 [name, loadDetail]，"连接MCP"成功后
   // connectorStore.connect() 会 invalidateDetail(name) 清掉这份缓存（这一步本身是对的——连接后
@@ -373,7 +402,7 @@ export function McpDetailPage({
     } finally {
       confirmActionRef.current = false;
       setBusy(false);
-      setConfirmUnbind(false);
+      setConfirmUnbindMode(null);
     }
     if (!isCustomize) {
       onBack();
@@ -395,7 +424,7 @@ export function McpDetailPage({
     } finally {
       confirmActionRef.current = false;
       setBusy(false);
-      setConfirmUnbind(false);
+      setConfirmUnbindMode(null);
     }
     if (ok) {
       onBack();
@@ -481,7 +510,7 @@ export function McpDetailPage({
                 <button
                   type="button"
                   className="detail-action"
-                  onClick={() => setConfirmUnbind(true)}
+                  onClick={() => setConfirmUnbindMode(isDeleteMode ? 'delete' : 'unbind')}
                   disabled={busy || installing || cardState === 'connecting' || (!isDeleteMode && !linked)}
                   data-testid="connector-market-mcp-detail-unbind"
                 >
@@ -599,23 +628,27 @@ export function McpDetailPage({
           </div>
         )}
 
-        {confirmUnbind && (
-          // 2026-08-19：isDeleteMode 时这个弹窗要换成"彻底删除"的文案/确认动作（mcp.delete_
-          // custom，走 handleDelete），不能沿用 disconnect 那套"保留定义可重连"的措辞——两个操作
-          // 后端语义完全不同，混着说会误导用户以为删除也能重连。
+        {confirmUnbindMode && (
+          // 2026-08-19：删除语义的弹窗要换成"彻底删除"的文案/确认动作（mcp.delete_custom，走
+          // handleDelete），不能沿用 disconnect 那套"保留定义可重连"的措辞——两个操作后端语义
+          // 完全不同，混着说会误导用户以为删除也能重连。
+          // 2026-12-08：四项全部读打开时刻定格的 confirmUnbindMode（isDeleteConfirm），不再读实时
+          // isDeleteMode——解绑飞行中它翻转时弹窗文案与动作保持不变，理由见 state 声明处注释。
           <ConfirmDialog
             title={
-              isDeleteMode
+              isDeleteConfirm
                 ? t('connectorMarket.confirmDeleteMcp.title', { name: connector.displayName })
                 : t('connectorMarket.confirmUnbind.title', { name: connector.displayName })
             }
             message={
-              isDeleteMode ? t('connectorMarket.confirmDeleteMcp.message') : t('connectorMarket.confirmUnbind.message')
+              isDeleteConfirm
+                ? t('connectorMarket.confirmDeleteMcp.message')
+                : t('connectorMarket.confirmUnbind.message')
             }
-            confirmLabel={isDeleteMode ? t('connectorMarket.card.uninstall') : t('connectorMarket.card.unbind')}
+            confirmLabel={isDeleteConfirm ? t('connectorMarket.card.uninstall') : t('connectorMarket.card.unbind')}
             busy={busy}
-            onCancel={() => setConfirmUnbind(false)}
-            onConfirm={isDeleteMode ? handleDelete : handleUnbind}
+            onCancel={() => setConfirmUnbindMode(null)}
+            onConfirm={isDeleteConfirm ? handleDelete : handleUnbind}
           />
         )}
 

@@ -23,7 +23,12 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from agent_gateway.common.mode_matrix import supports_single_agent_permission_profile
+from agent_gateway.common.mode_matrix import (
+    NEW_AGENT_CODE_NORMAL,
+    NEW_AGENT_CODE_PLAN,
+    deprecate_mode,
+    supports_single_agent_permission_profile,
+)
 from openjiuwen.core.foundation.llm import Model
 from openjiuwen.core.foundation.store.base_embedding import EmbeddingConfig
 from openjiuwen.core.single_agent import AgentCard
@@ -33,7 +38,7 @@ from openjiuwen.harness.prompts import resolve_language
 from openjiuwen.harness.rails import AgentModeRail, LspRail, SysOperationRail
 from openjiuwen.harness.rails import CodingMemoryRail as _BaseCodingMemoryRail
 from openjiuwen.harness.rails.context_engineer.context_assemble_rail import ContextAssembleRail
-from openjiuwen.harness.schema.build_context import BuildContext
+from openjiuwen.harness.schema.build_context import SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY, BuildContext
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.deep_agent_spec import (
     DeepAgentSpec,
@@ -54,6 +59,7 @@ from openjiuwen.harness.tools.worktree import WorktreeConfig, WorktreeRail
 
 from jiuwenswarm.agents.harness.code import spec as code_agent_spec
 from jiuwenswarm.agents.harness.code.prompt.code_prompt_builder import (
+    build_code_normal_sections,
     build_code_system_prompt,
 )
 from jiuwenswarm.agents.harness.code.rails import (
@@ -936,15 +942,14 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             context_engine_config.model_name,
             context_engine_config.model_context_window_tokens,
         )
-        return code_agent_spec.convert_code_config_to_deep_agent_spec(
+        graph_profile = self._code_graph_flags(config_base).root_prompt_profile
+        spec, build_context = code_agent_spec.convert_code_config_to_deep_agent_spec(
             adapter=self,
             config_base=config_base,
             react_config=config,
             model=model,
             card=agent_card,
-            system_prompt=build_code_system_prompt(
-                code_graph_profile=self._code_graph_flags(config_base).root_prompt_profile,
-            ),
+            system_prompt=build_code_system_prompt(code_graph_profile=graph_profile),
             workspace_root=(
                 str(self._permission_workspace_root)
                 if self._auto_permission_enabled_for_config(
@@ -965,6 +970,19 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             session_id=str(self._parent_session_id or ""),
             channel_id=self._channel_id,
             sys_operation_card=self._sys_operation_card,
+        )
+        if self._uses_direct_code_base_prompt():
+            build_context.extras[SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY] = build_code_normal_sections(
+                code_graph_profile=graph_profile,
+            )
+        return spec, build_context
+
+    def _uses_direct_code_base_prompt(self) -> bool:
+        return (
+            deprecate_mode(getattr(self, "_session_instance_mode", None)) == NEW_AGENT_CODE_NORMAL
+            and not getattr(self, "_custom_code_spec_active", False)
+            and not getattr(self, "_code_team_member", False)
+            and self._client_app_package(getattr(self, "_parent_session_id", None)) is None
         )
 
     # ─── 初始化 ──────────────────────────────
@@ -1229,6 +1247,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         # gate as agent mode.
         self._drop_pending_progressive_tool_rail()
         self._register_tool_retrieval_prompt_rail()
+        if self._uses_direct_code_base_prompt():
+            attachment_manager = getattr(self._instance, "prompt_attachment_manager", None)
+            if attachment_manager is not None:
+                attachment_manager.group_after_user_message = True
 
         # 改动3：让 agent 初始化（ensure_initialized）在独立线程 + 独立事件循环里跑，
         # 主事件循环在初始化的十几秒里保持响应，esc 的 cancel 不再堵队列、后端能尽快停。
@@ -1931,6 +1953,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             self._root_context_rail = None
             self._root_permission_completion_rail = None
         # Fixed Code rails retain their existing ownership and order.
+        compact_prompt = (
+            deprecate_mode(mode) in (NEW_AGENT_CODE_NORMAL, NEW_AGENT_CODE_PLAN)
+            and not getattr(self, "_code_team_member", False)
+            and not getattr(self, "_custom_code_spec_active", False)
+            and getattr(self, "_session_instance_agent_definition", None) is None
+        )
         rail_infos = [
             _RailBuildInfo("_runtime_prompt_rail", self._build_runtime_prompt_rail),
             _RailBuildInfo("_web_research_budget_rail", self._build_web_research_budget_rail),
@@ -1939,6 +1967,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             _RailBuildInfo(
                 "_symphony_orchestration_rail",
                 self._build_symphony_orchestration_rail,
+                {"compact": compact_prompt},
             ),
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
             _RailBuildInfo("_security_rail", self._build_security_rail),
@@ -1953,7 +1982,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._build_session_messaging_route_rail,
             ),
             _RailBuildInfo("_lsp_rail", self._build_lsp_rail_via_config),
-            _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail),
+            _RailBuildInfo("_project_memory_rail", self._build_project_memory_rail, {
+                "compact": compact_prompt,
+            }),
             *([_RailBuildInfo("_permission_rail", lambda: group["_permission_rail"])]
               if group is not None else self._permission_interrupt_rail_infos(config_base)),
             _RailBuildInfo("_code_filesystem_rail", self._build_filesystem_rail),
@@ -1964,7 +1995,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             _RailBuildInfo(
                 "_code_agent_mode_rail",
                 self._build_agent_mode_rail,
-                {"config_base": config_base},
+                {
+                    "config_base": config_base,
+                    "compact": compact_prompt and not self._uses_direct_code_base_prompt(),
+                },
             ),
             _RailBuildInfo("_code_plan_pre_permission_rail", self._build_plan_pre_permission_rail),
             _RailBuildInfo("_code_ask_user_rail", self._build_structured_ask_user_rail),
@@ -2031,7 +2065,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 )
                 continue
             attr_name = f"_dynamic_{rail_name}"
-            rail_infos.append(_RailBuildInfo(attr_name, method))
+            options = {"catalog_attachment": compact_prompt} if rail_name == "SkillUseRail" else {}
+            rail_infos.append(_RailBuildInfo(attr_name, method, options))
             logger.info(
                 "[JiuwenSwarmCodeAdapter] Dynamic rail %s queued from config",
                 rail_name,
@@ -2207,6 +2242,8 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     def _build_agent_mode_rail(
         self,
         config_base: dict[str, Any] | None = None,
+        *,
+        compact: bool = False,
     ) -> AgentModeRail | None:
         """构建 CodeAgentModeRail。
 
@@ -2224,12 +2261,18 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 CodeAgentModeRail,
             )
 
-            return CodeAgentModeRail(
+            rail = CodeAgentModeRail(
                 allowed_tools=_CODE_PLAN_ALLOWED_TOOLS,
                 plan_mode_attachment_note=_PLAN_MODE_SYSTEM_NOTE,
                 enter_plan_instructions=_code_enter_plan_instructions(config_base),
                 exit_plan_notification=_EXIT_PLAN_MODE_NOTIFICATION,
             )
+            if compact:
+                graph_profile = self._code_graph_flags(config_base).root_prompt_profile
+                rail.set_normal_prompt_sections(
+                    lambda language: build_code_normal_sections(code_graph_profile=graph_profile),
+                )
+            return rail
         except Exception as exc:
             logger.warning("[JiuwenSwarmCodeAdapter] CodeAgentModeRail create failed: %s", exc)
             return None
@@ -2443,7 +2486,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                     rails.append(candidate)
                 spec.rails = rails
 
-    def _build_project_memory_rail(self) -> ProjectMemoryRail | None:
+    def _build_project_memory_rail(self, *, compact: bool = False) -> ProjectMemoryRail | None:
         """Build ProjectMemoryRail to auto-load JIUWENSWARM.md / CLAUDE.md etc.
 
         Code 模式专属 — 受 modes.code.memory.enabled 开关控制。
@@ -2485,10 +2528,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             else:
                 additional_dirs = []
 
+            uses_direct_prompt = getattr(self, "_uses_direct_code_base_prompt", None)
             rail = ProjectMemoryRail(
                 workspace=workspace,
                 language=language,
                 additional_directories=tuple(additional_dirs),
+                compact=compact and callable(uses_direct_prompt) and uses_direct_prompt(),
             )
             logger.info(
                 "[JiuwenSwarmCodeAdapter] ProjectMemoryRail create success "
@@ -2600,7 +2645,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
 
     # ─── 配置驱动的 Rail/Tool 构建代理 ──────────
 
-    def _build_skill_rail_via_config(self) -> Any:
+    def _build_skill_rail_via_config(self, *, catalog_attachment: bool = False) -> Any:
         """构建 SkillUseRail（从 config 读取参数）.
 
         同步挂到 ``_skill_rail``：父类 ``refresh_skill_rails`` 只认该属性，
@@ -2611,6 +2656,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         rail = self._build_skill_rail(
             self._config_cache,
             include_tools=include_tools,
+            catalog_attachment=catalog_attachment,
         )
         if rail is not None:
             self._skill_rail = rail
@@ -2623,7 +2669,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     def _build_context_processor_rail(self) -> Any:
         """构建 ContextProcessorRail — 复用父类逻辑."""
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import _build_context_processor_rail
-        return _build_context_processor_rail(self._config_cache)
+        from jiuwenswarm.agents.harness.common.rails.runtime_prompt_rail import CODE_CONTEXT_CONTINUATION
+
+        return _build_context_processor_rail(self._config_cache, continuation=CODE_CONTEXT_CONTINUATION)
 
     def _build_skill_evolution_rail_via_config(self) -> Any:
         """构建 SkillEvolutionRail."""
@@ -2901,7 +2949,9 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 await self._instance.unregister_rail(self._project_memory_rail)
                 self._project_memory_rail = None
         elif self._project_memory_rail is None:
-            self._project_memory_rail = self._build_project_memory_rail()
+            self._project_memory_rail = self._build_project_memory_rail(compact=(
+                getattr(self, "_session_instance_agent_definition", None) is None
+            ))
             if self._project_memory_rail is not None:
                 await self._instance.register_rail(self._project_memory_rail)
         await self._reconcile_coding_memory()

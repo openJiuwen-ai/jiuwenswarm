@@ -7,7 +7,31 @@ import pytest
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     PromptPriorityRegistry,
+    SYSTEM_PROMPT_PRIORITY_REGISTRY,
 )
+
+
+@pytest.mark.parametrize(
+    ("old", "current", "priority"),
+    [
+        ("identity", "agent_role", 10),
+        ("task_execution", "task_execution_and_verification", 15),
+        ("safety", "privacy_and_authorization", 20),
+        ("memory", "memory_read_write", 50),
+        ("input", "message_sources_and_authority", 60),
+        ("output", "response_delivery", 65),
+        ("progressive_tool_rules", "tool_selection_and_discovery", 75),
+        ("task_tool", "subagent_delegation", 80),
+        ("env", "shell_and_encoding", 86),
+        ("directory_boundaries", "file_access_and_placement", 87),
+        ("offload", "context_compression_and_reload", 90),
+        ("memory_forbidden", "sensitive_memory_policy", 113),
+    ],
+)
+def test_renamed_section_reuses_original_priority(old, current, priority):
+    registry = SYSTEM_PROMPT_PRIORITY_REGISTRY
+    assert old not in registry.priorities()
+    assert registry.priority_for(current, -1) == priority
 
 
 def test_runtime_section_can_be_registered_and_unregistered() -> None:

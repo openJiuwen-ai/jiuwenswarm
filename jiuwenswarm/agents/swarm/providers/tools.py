@@ -483,7 +483,7 @@ def _build_symphony_tools(ctx: SwarmBuildContext) -> list[Any]:
         return []
     try:
         config = ctx.config or get_config()
-        return list(SymphonyToolkit().get_tools(config))
+        return list(SymphonyToolkit().get_tools(config, team_mode=True))
     except Exception as exc:
         logger.warning("[swarm.symphony_toolkit] construction failed: %s", exc)
         return []

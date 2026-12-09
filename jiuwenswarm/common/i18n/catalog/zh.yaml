@@ -13,6 +13,8 @@ tools.send_file.sent: "成功发送 {count} 个文件"
 tools.send_file.copied_to_project: "最终交付文件已位于当前项目目录："
 tools.send_file.skipped_suffix: "以下文件已在本次会话发送过，已跳过："
 
+tools.symphony.team_expert_planning_unsupported: "当前处于集群编排模式，不建议使用动态专家团。建议使用团队技能（SwarmSkill）分工。"
+
 tools.memory.group_write_forbidden: "群聊模式下禁止写入记忆文件"
 tools.memory.group_edit_forbidden: "群聊模式下禁止编辑记忆文件"
 tools.memory.sensitive_blocked: "检测到敏感信息，已阻止写入记忆；请删除或脱敏后再保存"

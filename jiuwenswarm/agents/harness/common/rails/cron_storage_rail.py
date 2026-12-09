@@ -72,7 +72,9 @@ class CronStorageRail(AgentRail):
         if not isinstance(inputs, ToolCallInputs):
             return
         name = str(inputs.tool_name or "").lower()
-        external = _matches_tool(name, _EXTERNAL_TOOLS)
+        # Exact built-in names take precedence over broad external prefixes.
+        # Ambiguous aliases still follow the external-tool restriction.
+        external = name not in _SYSOP_TOOLS and _matches_tool(name, _EXTERNAL_TOOLS)
         if not (external or _matches_tool(name, _SYSOP_TOOLS)):
             return
         if not self._is_cron_session():
