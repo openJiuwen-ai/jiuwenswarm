@@ -1,14 +1,19 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Message catalog lookup for AgentServer user-facing tool copy.
 
-Callers pass an explicit ``language`` that maps to ``zh`` / ``en``. Missing or
-illegal values resolve to ``en``. This module does not look up preferred
-language from enterprise memo / yaml.
+``t()`` takes an explicit ``language`` that maps to ``zh`` / ``en``. Missing or
+illegal values resolve to ``en``. ``t()`` itself does not read the enterprise
+memo or yaml.
+
+``resolved_runtime_language()`` is the exception: model-visible copy on a turn
+reads the locked session language, then the preference chain (not the
+interface language), and returns harness ``cn`` / ``en``.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any, Mapping
@@ -42,6 +47,24 @@ def try_normalize_preferred_language(raw: object) -> str | None:
 def normalize_preferred_language(raw: object) -> str:
     """Always return ``zh`` or ``en``; empty / illegal / errors → ``en``."""
     return try_normalize_preferred_language(raw) or "en"
+
+
+def resolved_runtime_language() -> str:
+    """Harness ``cn`` / ``en`` for model-visible copy on this turn.
+
+    Session language wins once a conversation has locked it. Otherwise the
+    preference chain (not the interface language). Unrecognized values become
+    ``en``, matching :func:`t`.
+    """
+    from jiuwenswarm.enterprise.config.preferred_language import (
+        configured_preferred_language,
+        session_turn_language,
+    )
+
+    mapped = to_runtime_language(
+        session_turn_language() or configured_preferred_language()
+    )
+    return mapped or "en"
 
 
 def to_runtime_language(raw: object) -> str | None:
@@ -148,6 +171,28 @@ def reset_catalog_cache_for_tests() -> None:
     global _CATALOGS
     with _LOCK:
         _CATALOGS = None
+
+
+_TURN_PROTOCOL_BLOCK_RES = (
+    re.compile(r"(?:^|\n)【上传文档】(?:\n|$)[\s\S]*$"),
+    re.compile(r"(?:^|\n)【上传文档[:：][^\n]*(?:\n|$)[\s\S]*$"),
+    re.compile(r"(?:^|\s)【上传文档】\s+@[\s\S]*$"),
+    re.compile(r"(?:^|\n)\[Uploaded documents\](?:\n|$)[\s\S]*$"),
+    re.compile(r"(?:^|\s)\[Uploaded documents\]\s+@[\s\S]*$"),
+    re.compile(r"\n*\[(?:引用素材|Referenced assets)\][\s\S]*$"),
+)
+
+
+def strip_turn_protocol_blocks(text: str) -> str:
+    """Drop appended upload / asset-reference blocks before language detection.
+
+    The headers are protocol, not the user query. Leaving them in the probe
+    lets an English header lock a turn that had no detectable letters.
+    """
+    cleaned = text
+    for pattern in _TURN_PROTOCOL_BLOCK_RES:
+        cleaned = pattern.sub("", cleaned)
+    return cleaned.strip()
 
 
 def detect_query_language(text: object) -> str | None:

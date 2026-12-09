@@ -82,14 +82,19 @@ def test_resolve_request_language_follows_english_query(monkeypatch):
     assert team_helpers._resolve_request_language(request) == "en"
 
 
-def test_resolve_request_language_ignores_match_response_language(monkeypatch):
+def test_resolve_request_language_keeps_session_lock(monkeypatch):
+    """有会话锁时 lead-in 保持锁，不返回本轮 query 的检测值。"""
     monkeypatch.setattr(
         "jiuwenswarm.enterprise.config.preferred_language.resolve_preferred_language",
         lambda: "en",
     )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface.get_session_language",
+        lambda _session_id: "en",
+    )
     request = SimpleNamespace(
-        metadata={},
-        params={"preferred_response_language": "match"},
+        session_id="locked",
+        params={"content": "请用中文回答。", "preferred_response_language": "auto"},
     )
     assert team_helpers._resolve_request_language(request) == "en"
 

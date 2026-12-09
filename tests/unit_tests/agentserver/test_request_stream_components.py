@@ -37,7 +37,9 @@ def test_request_context_normalizes_an_envelope_without_mutating_it():
         "metadata": {"cwd": " D:/cwd ", "scene": "params", TEAM_EXECUTION_CONTEXT_METADATA_KEY: "untrusted"},
     }
     metadata = {"scene": "envelope", "project_dir": "ignored", "other": True}
-    context = RequestContext.from_request(request(params, metadata), strip_debug=strip_debug)
+    context = RequestContext.from_request(
+        request(params, metadata), strip_debug=strip_debug, turn_language="en",
+    )
     assert context.query == "inspect"
     assert context.request_debug is True
     assert context.channel == "tui" and context.request_channel == ""
@@ -51,6 +53,14 @@ def test_request_context_normalizes_an_envelope_without_mutating_it():
     context.params["query"] = "request-local"
     context.trusted_dirs.append("another")
     assert params["query"] == "" and params["trusted_dirs"] == [" D:/safe ", 12, ""]
+
+
+def test_request_context_ignores_ui_language():
+    params = {"query": "hello", "ui_language": "zh"}
+    context = RequestContext.from_request(
+        request(params), strip_debug=strip_debug, turn_language="en",
+    )
+    assert context.language == "en"
 
 
 @pytest.mark.parametrize("extra", [{"team": True}, {SESSION_MESSAGE_INTERNAL_KEY: {"id": "m1"}}])

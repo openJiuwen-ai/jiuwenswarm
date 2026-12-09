@@ -522,14 +522,20 @@ def build_permission_rail(
             )
 
             def _deny_cron_scope(reason: str) -> PermissionConfirmResponse:
+                from jiuwenswarm.common.i18n import resolved_runtime_language, t
+
                 return PermissionConfirmResponse(
                     approved=False,
                     auto_confirm=False,
                     feedback=(
-                        "[A4P_CRON_SCOPE_DENIED] 定时任务无法使用交互式审批。"
-                        f"job={cron_job_id or 'unknown'} tool={tool_name or 'unknown'}；{reason}。"
-                        "请检查运行上下文中注入的 A4P action/params scope、token 有效期和 "
-                        "agent 绑定；不要原样重试 scope 外调用。"
+                        "[A4P_CRON_SCOPE_DENIED] "
+                        + t(
+                            "a4p.cron_scope_denied",
+                            language=resolved_runtime_language(),
+                            job=cron_job_id or "unknown",
+                            tool=tool_name or "unknown",
+                            reason=reason,
+                        )
                     ),
                 )
 
