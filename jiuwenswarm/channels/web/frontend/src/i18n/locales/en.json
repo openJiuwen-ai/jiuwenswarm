@@ -537,7 +537,7 @@
       "generate": "Generate",
       "material": "Asset",
       "removeMaterial": "Remove asset",
-      "promptPlaceholder": "This clip's prompt; sent to the model with the reference images above",
+      "promptPlaceholder": "This node's content description; sent to the model",
       "promptHint": "Prompt for this node's subagent. You can optionally edit it before generating; the subagent may still refine it based on the project.",
       "sceneReferenceMissing": "The original scene card is gone; this run will generate without a scene reference, so the environment may differ between shots.",
       "editPlaceholder": "Edit text content…",
