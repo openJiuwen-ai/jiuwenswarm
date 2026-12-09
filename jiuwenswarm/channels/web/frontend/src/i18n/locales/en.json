@@ -2158,6 +2158,23 @@
     }
   },
   "team": {
+    "delivery": {
+      "requested": "Requested mode",
+      "receipt": "Receipt",
+      "receiverDecision": "Receiver decision",
+      "handled": "Handled",
+      "pending": "Pending",
+      "unrecorded": "Not recorded",
+      "unavailable": "Not yet available",
+      "evidenceTip": "Modes come from native message metadata. Handled means consumed, not task completion. Historical broadcasts may lack a mode.",
+      "modes": {
+        "steer": "steer: notify at a tool boundary",
+        "follow_up": "follow_up: process after the current task",
+        "abort": "abort: stop immediately",
+        "drop": "drop: discard",
+        "legacy": "legacy: Jev unavailable; original behavior"
+      }
+    },
     "members": "Team Members",
     "quotaUsage": "Teams {{used}}/{{limit}}",
     "orgQuotaUsage": "Org {{used}}/{{limit}}",

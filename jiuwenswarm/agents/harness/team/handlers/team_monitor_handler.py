@@ -663,6 +663,32 @@ class TeamMonitorHandler(BaseMonitorHandler):
         ]
 
     @staticmethod
+    async def get_message_delivery_states(session_id: str, team_name: str, message_ids: list[str]) -> list[dict]:
+        """Read only the requested messages in the selected session and team."""
+        from openjiuwen.agent_teams.context import reset_session_id, set_session_id
+
+        db = _open_team_runtime_db()
+        if db is None or not session_id or not team_name:
+            return []
+        token = set_session_id(session_id)
+        try:
+            await db.initialize()
+            reader = getattr(db.message, "get_delivery_states", None)
+            if reader is not None:
+                rows = await reader(team_name, message_ids)
+            else:
+                rows = []
+                for message_id in message_ids[:100]:
+                    message = await db.message.get_message(message_id)
+                    if message is not None and message.team_name == team_name:
+                        rows.append({"message_id": message.message_id, "is_read": message.is_read,
+                                     "meta": message.meta})
+            return [{**row, "meta": json.loads(row["meta"] or "{}")
+                     if isinstance(row["meta"], str) else row["meta"] or {}} for row in rows]
+        finally:
+            reset_session_id(token)
+
+    @staticmethod
     async def get_team_snapshot_from_db(
         session_id: str,
         team_name: str,
