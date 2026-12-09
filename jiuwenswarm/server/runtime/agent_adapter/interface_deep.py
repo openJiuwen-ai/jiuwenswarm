@@ -2522,7 +2522,9 @@ class JiuWenSwarmDeepAdapter:
     _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(2)
     # instance.abort() 协作式取消的有界等待上限：在途 LLM HTTP 请求若不响应取消，
     # 超时后强杀 _stream_process_task 放行 interrupt（见 _halt_deep_agent_execution）。
-    _INSTANCE_ABORT_WAIT_TIMEOUT_S: float = 15.0
+    # interrupt 场景输出已注定丢弃，等待只为收尾，正常路径亚秒返回——阈值压到 1s，
+    # 误触发时 shield 下 abort() 后台自愈，不阻塞下一轮交互。
+    _INSTANCE_ABORT_WAIT_TIMEOUT_S: float = 1.0
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
