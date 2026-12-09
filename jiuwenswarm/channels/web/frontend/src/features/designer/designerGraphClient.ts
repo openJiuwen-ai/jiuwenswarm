@@ -11,7 +11,7 @@ import type { DesignerStoredReference } from './designerReferences';
 
 export type DesignerChatRole = 'user' | 'assistant' | 'system';
 
-export type DesignerChatMessageKind = // Includes legacy design_kind values returned from persisted history.
+export type DesignerChatMessageKind = // Runtime emits user/chat_ack; other kinds preserve legacy canvas chat history.
   | 'user'
   | 'thinking'
   | 'bootstrap_done'
