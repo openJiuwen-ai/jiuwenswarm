@@ -160,15 +160,20 @@ def test_registered_kinds_keep_order(isolated_registry):
 
 
 def test_export_happy_path(workspace, isolated_registry, agent_source, monkeypatch):
+    """个人版导出走路径 token，并标记 PURPOSE_ASSET_EXPORT 短时效。"""
     captured: dict = {}
 
     def fake_download_info(file_path, file_name, session_id="", expires_in=None, user_id="", purpose=""):
         captured.update(
-            file_path=file_path, file_name=file_name,
-            session_id=session_id, expires_in=expires_in, purpose=purpose,
+            file_path=file_path,
+            file_name=file_name,
+            session_id=session_id,
+            expires_in=expires_in,
+            purpose=purpose,
         )
         return {"download_url": f"/file-api/download?token=fake&path={file_path}"}
 
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: False)
     monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
 
@@ -194,6 +199,38 @@ def test_export_happy_path(workspace, isolated_registry, agent_source, monkeypat
         assert archive.namelist() == ["my-expert/README.md", "my-expert/expert.json"]
 
 
+def test_export_enterprise_uses_verified_download(
+    workspace, isolated_registry, agent_source, monkeypatch
+):
+    """企业版导出登记 verified download，不签发路径 token。"""
+    captured: dict = {}
+
+    def fake_verified(zip_path, filename, *, session_id="", user_id="", expires_in=0):
+        captured.update(
+            zip_path=zip_path,
+            filename=filename,
+            session_id=session_id,
+            expires_in=expires_in,
+        )
+        return {"download_url": f"/file-api/download?token=verified&path={zip_path}"}
+
+    monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
+    monkeypatch.setattr(service, "_build_verified_export_download_info", fake_verified)
+    isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
+
+    payload = service.export_asset(
+        {"kind": "agent_template", "local_id": "my-expert", "version": "1.2.0"},
+        session_id="sess-ent",
+        user_id="u-1",
+    )
+
+    assert payload["filename"] == "my-expert-1.2.0.zip"
+    assert captured["filename"] == "my-expert-1.2.0.zip"
+    assert captured["session_id"] == "sess-ent"
+    assert captured["expires_in"] == service.EXPORT_DOWNLOAD_EXPIRES_S
+    assert payload["download_url"].startswith("/file-api/download?token=verified")
+
+
 def test_export_includes_adapter_extra_files(
     workspace, isolated_registry, agent_source, monkeypatch
 ):
@@ -205,7 +242,7 @@ def test_export_includes_adapter_extra_files(
         captured.update(file_path=file_path)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     (agent_source / "README.md").unlink()  # 模拟本地创建包：源内无 README
     readme = "# 示例专家\n\n示例描述\n".encode("utf-8")
     isolated_registry.register_asset_adapter(
@@ -233,7 +270,7 @@ def test_export_filename_prefers_display_name(
         captured.update(file_path=file_path)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(
         _FakeAdapter(source_dir=agent_source, display_name="测试专家")
     )
@@ -264,7 +301,7 @@ def test_export_filename_version_and_display_name_matrix(
         captured.update(file_path=file_path, file_name=file_name)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
 
     def export(display_name: str, version: str | None) -> str:
         isolated_registry.register_asset_adapter(
@@ -313,7 +350,7 @@ def test_export_filename_truncates_overlong_display_name(
         captured.update(file_path=file_path, file_name=file_name)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     long_name = "专" * 200  # 600 字节 UTF-8，远超文件名单段上限
     isolated_registry.register_asset_adapter(
         _FakeAdapter(source_dir=agent_source, display_name=long_name, version="1.0.0")
@@ -338,7 +375,7 @@ def test_export_filename_truncates_overlong_display_name(
 
 def test_export_prunes_stale_entries(workspace, isolated_registry, agent_source, monkeypatch):
     monkeypatch.setattr(
-        service, "build_file_download_info",
+        service, "_build_export_download_info",
         lambda *a, **kw: {"download_url": "/file-api/download?token=fake"},
     )
     stale = assets_export_root() / "stale-export"
@@ -395,7 +432,7 @@ def test_export_token_failure_cleans_export_dir(workspace, isolated_registry, ag
     def boom(*args, **kwargs):
         raise RuntimeError("token backend down")
 
-    monkeypatch.setattr(service, "build_file_download_info", boom)
+    monkeypatch.setattr(service, "_build_export_download_info", boom)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
     with pytest.raises(RuntimeError):
         service.export_asset({"kind": "agent_template", "local_id": "my-expert"})
@@ -654,7 +691,7 @@ def test_handler_export_ok(workspace, isolated_registry, agent_source, monkeypat
         captured.update(kwargs)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
     ctx = _make_ctx(
         {"kind": "agent_template", "local_id": "my-expert"},
@@ -740,7 +777,7 @@ def test_service_roundtrip_export_then_import(workspace, isolated_registry, agen
         captured["file_path"] = file_path
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     adapter = _FakeAdapter(source_dir=agent_source)
     isolated_registry.register_asset_adapter(adapter)
 
@@ -794,7 +831,7 @@ def test_ws_adapter_export_then_import(workspace, isolated_registry, agent_sourc
         captured.update(kwargs)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_download_info)
     isolated_registry.register_asset_adapter(_FakeAdapter(source_dir=agent_source))
     swarm = interface_module.JiuWenSwarm()
 
@@ -842,7 +879,7 @@ def test_runtime_asset_transfer_does_not_create_session(
     from jiuwenswarm.server.runtime.session import session_metadata
 
     monkeypatch.setattr(
-        service, "build_file_download_info",
+        service, "_build_export_download_info",
         lambda *args, **kwargs: {"download_url": "/file-api/download?token=fake"},
     )
     adapter = _FakeAdapter(source_dir=agent_source)

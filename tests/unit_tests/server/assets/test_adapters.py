@@ -440,11 +440,11 @@ def test_service_export_import_roundtrip_template(workspace, isolated_registry, 
     """编排层全链路：导出打包 → 上传暂存 → 嗅探导入。"""
     captured: dict = {}
 
-    def fake_download_info(file_path, file_name, **kwargs):
-        captured.update(file_path=file_path, file_name=file_name)
+    def fake_issue(zip_path, filename, **kwargs):
+        captured.update(file_path=zip_path, file_name=filename)
         return {"download_url": "/file-api/download?token=fake"}
 
-    monkeypatch.setattr(service, "build_file_download_info", fake_download_info)
+    monkeypatch.setattr(service, "_build_export_download_info", fake_issue)
     _seed_template("expert.rt")
 
     # 注册表被隔离清空后显式装配真实适配器（生产路径为 service 模块
