@@ -513,10 +513,11 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
           />
           <KeyValueField
             label={t('connectorMarket.registerMcp.envPassthrough')}
+            hint={t('connectorMarket.registerMcp.envPassthroughHint')}
             single
             rows={envPassthrough}
             onChange={setEnvPassthrough}
-            placeholderKey={t('connectorMarket.registerMcp.pleaseInput')}
+            placeholderKey={t('connectorMarket.registerMcp.envPassthroughPlaceholder')}
             keyTestId="connector-market-register-mcp-env-passthrough-key"
           />
         </>
@@ -549,7 +550,10 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
             />
           ) : (
             <>
-              <Field label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}>
+              <Field
+                label={t('connectorMarket.registerMcp.bearerTokenEnvKey')}
+                hint={t('connectorMarket.registerMcp.bearerTokenEnvKeyHint')}
+              >
                 <Input
                   value={bearerEnvKey}
                   onChange={setBearerEnvKey}
@@ -571,7 +575,7 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
                 rows={httpHeadersFromEnv}
                 onChange={setHttpHeadersFromEnv}
                 placeholderKey={t('connectorMarket.registerMcp.key')}
-                placeholderValue={t('connectorMarket.registerMcp.envVarName')}
+                placeholderValue={t('connectorMarket.registerMcp.headersFromEnvValuePlaceholder')}
                 keyTestId="connector-market-register-mcp-headers-from-env-key"
                 valueTestId="connector-market-register-mcp-headers-from-env-value"
               />
@@ -651,10 +655,21 @@ export function RegisterMcpPage({ onBack, onRegistered, editName }: RegisterMcpP
   );
 }
 
-function Field({ label, error, children }: { label: string; error?: string; children: React.ReactNode }) {
+function Field({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  error?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="mb-4">
       <label className="mb-1.5 block text-[13px] font-medium text-text">{label}</label>
+      {hint ? <p className="mb-2 text-[12px] leading-[18px] text-text-muted">{hint}</p> : null}
       {children}
       {error && <p className="mt-1 text-[11px] leading-4 text-danger">{error}</p>}
     </div>
