@@ -11,7 +11,7 @@ import math
 import os
 import queue
 import contextvars
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import re
 import tempfile
 import threading
@@ -21,7 +21,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
@@ -964,11 +964,53 @@ def flush_history_writes() -> None:
     WRITE_QUEUE.join()
 
 
-def read_committed_main_history(session_id: str) -> list[dict[str, Any]] | None:
-    """Read a strict main-transcript snapshot after the queued-write boundary.
+def _iter_strict_history_jsonl(lines: Iterator[str]) -> Iterator[dict[str, Any]]:
+    """Strict counterpart of ``iter_history_jsonl_rows``.
 
-    Unlike display-oriented history readers, this statistics input must not
-    silently turn corrupted or unavailable records into an empty transcript.
+    Streams one record per line instead of materializing the transcript, and
+    fails on unusable lines instead of skipping them.
+    """
+    has_non_object = False
+    for line in lines:
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        if isinstance(record, dict):
+            yield record
+        else:
+            has_non_object = True
+    if has_non_object:
+        # Preserve JSON parsing errors ahead of record shape errors.
+        raise ValueError("session history must contain object records")
+
+
+class _StrictSnapshot:
+    """Streamed snapshot that records whether iteration reached the end."""
+
+    def __init__(self, records: Iterator[dict[str, Any]]) -> None:
+        self._records = records
+        self.exhausted = False
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return self
+
+    def __next__(self) -> dict[str, Any]:
+        try:
+            record = next(self._records)
+        except StopIteration:
+            self.exhausted = True
+            raise
+        return record
+
+
+@contextmanager
+def open_committed_main_history(session_id: str) -> Iterator[Iterable[dict[str, Any]] | None]:
+    """Open a strict snapshot after the queued-write boundary.
+
+    Validation completes only at the end of iteration, so the snapshot must be
+    consumed inside the context: leaving early fails instead of returning a
+    partial transcript. FILE_LOCK is held for the whole body and is not
+    reentrant, so consumers must not call other history readers or writers here.
     No session directory is created. Call from a worker thread.
     """
     if not session_id or not is_valid_session_id(session_id):
@@ -978,19 +1020,36 @@ def read_committed_main_history(session_id: str) -> list[dict[str, Any]] | None:
     with FILE_LOCK:
         path = get_read_history_path(session_id)
         if not path.parent.is_dir():
-            return None
+            yield None
+            return
         if not path.exists():
-            return []
+            yield iter(())
+            return
         if path.resolve().parent != path.parent.resolve():
             raise ValueError("session history path escapes managed storage")
-        text = path.read_text(encoding="utf-8")
-        records = (
-            [json.loads(line) for line in text.split("\n") if line.strip()]
-            if path.suffix.lower() == ".jsonl" else json.loads(text)
-        )
-        if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
-            raise ValueError("session history must contain object records")
-        return records
+        with path.open("r", encoding="utf-8") as source:
+            if path.suffix.lower() == ".jsonl":
+                snapshot = _StrictSnapshot(_iter_strict_history_jsonl(source))
+                completed = False
+                try:
+                    yield snapshot
+                    completed = True
+                finally:
+                    if completed and not snapshot.exhausted:
+                        raise ValueError("session history snapshot must be consumed fully")
+            else:
+                records = json.load(source)
+                if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+                    raise ValueError("session history must contain object records")
+                yield records
+
+
+def read_committed_main_history(session_id: str) -> list[dict[str, Any]] | None:
+    """Read a strict main-transcript snapshot after the queued-write boundary."""
+    with open_committed_main_history(session_id) as records:
+        if records is None or isinstance(records, list):
+            return records
+        return list(records)
 
 
 def _write_records_to_path(path: Path, records: list[dict[str, Any]]) -> None:
