@@ -987,6 +987,19 @@ async def _execute_command(
         )
         return f"[ERROR]: command rejected for safety ({blocked_reason})."
 
+    # mcp_exec_command is a second model-facing shell entry; apply the same
+    # generated-script check as BashTool/PowerShellTool.
+    from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
+        _check_script_safety,
+    )
+
+    script_error = _check_script_safety(command, workdir=workdir)
+    if script_error:
+        logger.warning(
+            "[CommandGuard] blocked tool=mcp_exec_command reason=unsafe generated script",
+        )
+        return f"[ERROR]: {script_error}"
+
     # Guardrail: rate-limit jiuwenswarm-tui spawn loops. Returns a friendly
     # error (not a safety block) so the LLM can recover and pick an
     # alternative path. Bucket is per-session so unrelated sessions don't

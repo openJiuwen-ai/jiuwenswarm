@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import inspect
 import logging
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
 _installed = False
+_script_safety_missing = False
+_script_safety_error_logged = False
 
 _COMPACT_BASH_DESCRIPTION = {
     "cn": (
@@ -25,6 +28,7 @@ _COMPACT_BASH_DESCRIPTION = {
         "禁止按进程名/镜像名批量结束进程（taskkill /IM、Stop-Process -Name、"
         "wmic process delete、pkill/killall）：这类命令会连带杀掉宿主进程和用户"
         "自己的程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止。"
+        "删除目录前必须打印并确认绝对路径；禁止对变量、通配符或盘根目标使用递归删除。"
     ),
     "en": (
         "Execute a command with Bash and return its output. "
@@ -34,7 +38,9 @@ _COMPACT_BASH_DESCRIPTION = {
         "Never terminate processes by name or image (taskkill /IM, "
         "Stop-Process -Name, wmic process delete, pkill/killall): such commands "
         "also kill the host runtime and the user's own programs. Stop a "
-        "background script you started by its PID instead."
+        "background script you started by its PID instead. "
+        "Before deleting a directory, print and verify the absolute path; never "
+        "recursively delete a variable, wildcard, or drive-root target."
     ),
 }
 _COMPACT_POWERSHELL_DESCRIPTION = {
@@ -50,6 +56,7 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
         "Stop-Process、taskkill /IM）：这类命令会连带杀掉宿主进程和用户自己的"
         "程序。停止自己启动的后台脚本时，用该进程的 PID 精确终止"
         "（`Stop-Process -Id <pid>` 或 `taskkill /F /PID <pid>`）。"
+        "删除目录前必须打印并确认绝对路径；禁止对变量、通配符或盘根目标使用递归删除。"
     ),
     "en": (
         "Execute a PowerShell command and return its output. "
@@ -66,9 +73,54 @@ _COMPACT_POWERSHELL_DESCRIPTION = {
         "Get-Process ... | Stop-Process, taskkill /IM): such commands also kill "
         "the host runtime and the user's own programs. Stop a background script "
         "you started by its PID instead (`Stop-Process -Id <pid>` or "
-        "`taskkill /F /PID <pid>`)."
+        "`taskkill /F /PID <pid>`). "
+        "Before deleting a directory, print and verify the absolute path; never "
+        "recursively delete a variable, wildcard, or drive-root target."
     ),
 }
+
+
+def _check_script_safety(
+        command: str, workdir: str | Path | None = None,
+) -> str | None:
+    """Reject unsafe generated scripts before cmd/PowerShell runs them.
+
+    The helper lives in agent-core so file tools and shell tools share one
+    scanner.  Older openjiuwen builds do not ship it yet; in that case the
+    check degrades to a warning instead of breaking the command path.  Once
+    the scanner exists, an unexpected scan failure blocks the command instead
+    of silently sharing the "no finding" return value.
+    """
+    global _script_safety_missing, _script_safety_error_logged
+    if _script_safety_missing:
+        return None
+    try:
+        from openjiuwen.harness.security.script_safety import check_script_invocation
+    except ImportError:
+        _script_safety_missing = True
+        logger.warning(
+            "[CommandGuard] script_safety unavailable; generated-script check skipped",
+        )
+        return None
+    try:
+        from jiuwenswarm.agents.harness.common.tools.command_tools import _context_cwd
+
+        base = Path(workdir).expanduser() if workdir else _context_cwd()
+        if not base.is_absolute():
+            base = _context_cwd() / base
+        return check_script_invocation(command, base)
+    except Exception:
+        if not _script_safety_error_logged:
+            _script_safety_error_logged = True
+            logger.warning(
+                "[CommandGuard] script safety check failed; blocking unverifiable command",
+                exc_info=True,
+            )
+        else:
+            logger.warning(
+                "[CommandGuard] script safety check failed; blocking unverifiable command",
+            )
+        return "[SCRIPT_SAFETY] blocked: cannot verify generated script safety"
 
 
 def _pre_execute_shell_command(
@@ -94,6 +146,13 @@ def _pre_execute_shell_command(
             tool_name, _blocked_kind(blocked),
         )
         return f"[ERROR]: command rejected for safety ({blocked})."
+    script_error = _check_script_safety(command)
+    if script_error:
+        logger.warning(
+            "[CommandGuard] blocked tool=%s reason=unsafe generated script",
+            tool_name,
+        )
+        return f"[ERROR]: {script_error}"
     worktree_block = _check_worktree_path_safety(command)
     if worktree_block:
         return f"[ERROR]: {worktree_block}"

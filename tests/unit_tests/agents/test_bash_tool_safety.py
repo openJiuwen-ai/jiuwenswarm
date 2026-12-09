@@ -7,6 +7,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
+    _check_script_safety,
     _ensure_bash_background_card,
     _ensure_powershell_background_card,
     _patch_tool_class,
@@ -352,3 +353,72 @@ def test_install_wraps_bash_tool_invoke() -> None:
     install_shell_tool_safety_hooks()
     assert getattr(BashTool.invoke, "jiuwenswarm_safety_wrapped", False)
     assert getattr(BashTool.__init__, "jiuwenswarm_card_wrapped", False)
+
+
+def test_pre_execute_blocks_unsafe_generated_batch(tmp_path) -> None:
+    pytest.importorskip("openjiuwen.harness.security.script_safety")
+    script = tmp_path / "build.bat"
+    script.write_text(
+        '@echo off\nset "BUILD_DIR=%~f3"\nrmdir /s /q "%BUILD_DIR%"\n',
+        encoding="utf-8",
+    )
+    err = _pre_execute_shell_command(f'cmd //c "{script}"')
+    assert err is not None
+    assert "[SCRIPT_SAFETY]" in err
+
+
+def test_pre_execute_allows_safe_generated_batch(tmp_path) -> None:
+    pytest.importorskip("openjiuwen.harness.security.script_safety")
+    script = tmp_path / "build.bat"
+    script.write_text("@echo off\nrmdir /s /q build\n", encoding="utf-8")
+    err = _pre_execute_shell_command(f'cmd //c "{script}"')
+    assert err is None
+
+
+def test_check_script_safety_fails_closed_on_scanner_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scanner = pytest.importorskip("openjiuwen.harness.security.script_safety")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("scanner broke")
+
+    monkeypatch.setattr(scanner, "check_script_invocation", _boom)
+    err = _check_script_safety('cmd //c build.bat')
+    assert err is not None
+    assert "cannot verify" in err
+
+
+def test_pre_execute_safe_batch_invokes_scanner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scanner = pytest.importorskip("openjiuwen.harness.security.script_safety")
+    calls: list[tuple] = []
+
+    def _record(*args, **kwargs):
+        calls.append(args)
+        return None
+
+    monkeypatch.setattr(scanner, "check_script_invocation", _record)
+    err = _pre_execute_shell_command('cmd //c "safe.bat"')
+    assert err is None
+    assert calls
+
+
+@pytest.mark.asyncio
+async def test_mcp_exec_command_blocks_unsafe_script(tmp_path) -> None:
+    pytest.importorskip("openjiuwen.harness.security.script_safety")
+    from jiuwenswarm.agents.harness.common.tools.command_tools import _execute_command
+
+    script = tmp_path / "build.bat"
+    script.write_text(
+        '@echo off\nset "BUILD_DIR=%~f3"\nrmdir /s /q "%BUILD_DIR%"\n',
+        encoding="utf-8",
+    )
+    result = await _execute_command(
+        command=f'cmd /c "{script}"',
+        shell_type="cmd",
+        workdir=str(tmp_path),
+        operation=MagicMock(),
+    )
+    assert "[SCRIPT_SAFETY]" in result
