@@ -1390,17 +1390,24 @@ class JiuWenSwarm:
                         "status line setup agent" in final_query if isinstance(final_query, str) else False,
                     )
 
-        # xiaoyi 手机端按 app_ver 分流（systemVariables.app_ver，gateway 随
-        # metadata.xiaoyi_app_ver 透传）：达到门限（>= ASK_USER_TABS_MIN_APP_VER
-        # 元组比较）支持选项卡出站（status-update input-required + AskUser
-        # data part）与结构化应答回传，恢复交互能力；低于门限（或未上报）
-        # 出站走 gateway 文本回退，
+        # xiaoyi 端侧按 app_ver / device_type 分流（systemVariables，gateway 随
+        # metadata.xiaoyi_app_ver / xiaoyi_device_type 透传）：达到门限
+        # （手机端 ASK_USER_TABS_MIN_APP_VER，手表端 smartWatch 独立版本线
+        # ASK_USER_TABS_MIN_WATCH_APP_VER，元组比较）支持选项卡出站
+        # （status-update input-required + AskUser data part）与结构化应答
+        # 回传，恢复交互能力；低于门限（或未上报）出站走 gateway 文本回退，
         # agent 侧同步关闭交互（rails 摘除见 interface_deep/interface_code
         # 的 _xiaoyi_interaction_supported），与已发旧端侧行为一致。
         # 其他渠道不受影响，仍按调用方声明的交互能力透传。
         _xiaoyi_app_ver = ""
+        _xiaoyi_device_type = ""
         if isinstance(request.metadata, dict):
-            _xiaoyi_app_ver = str(request.metadata.get("xiaoyi_app_ver") or "").strip()
+            _xiaoyi_app_ver = str(
+                request.metadata.get("xiaoyi_app_ver") or ""
+            ).strip()
+            _xiaoyi_device_type = str(
+                request.metadata.get("xiaoyi_device_type") or ""
+            ).strip()
         inputs: dict[str, Any] = {
             "conversation_id": request.session_id,
             "query": final_query,
@@ -1413,7 +1420,9 @@ class JiuWenSwarm:
                 params.get("supports_user_interaction") is not False
                 and (
                     channel.strip().lower() != "xiaoyi"
-                    or xiaoyi_ask_user_tabs_supported(_xiaoyi_app_ver)
+                    or xiaoyi_ask_user_tabs_supported(
+                        _xiaoyi_app_ver, _xiaoyi_device_type
+                    )
                 )
             ),
         }

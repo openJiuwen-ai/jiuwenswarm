@@ -74,7 +74,7 @@ def _make_channel(captured: list, sent: list) -> XiaoyiChannel:
     ch._device_command_locks = {}
     ch._canceled_platform_tasks = {}
     ch._round_error_texts = {}
-    ch._session_app_vers = {}
+    ch._session_client_infos = {}
     ch._answer_receipts = {}
     ch._pending_resume_seeds = {}
     ch._streamed_chain_texts = {}
