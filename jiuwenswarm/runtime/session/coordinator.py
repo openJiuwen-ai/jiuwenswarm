@@ -694,7 +694,10 @@ class RuntimeSessionCoordinator:
             answered = delivery.answered if delivery is not None else frozenset()
             if handle.waiting_control_ids - answered:
                 raise SessionInputRejectedError(
+                    # 等待态补充输入被拒时给出中文指引（issue #6792 第二期望）；英文原句
+                    # 保留以兼容既有 match 断言。
                     "session is waiting for an interaction answer; supplemental input was not sent"
+                    "（会话正在等待交互作答，补充输入未发送；请先回答待答问题）"
                 )
         parents = []
         for handle in active:
