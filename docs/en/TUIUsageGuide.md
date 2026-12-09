@@ -6,6 +6,8 @@
 
 ## Slash command reference
 
+When a pending question is longer than the terminal can show, use **Page Up** and **Page Down** to read the full question before answering. Resizing the terminal can reveal more answer choices without discarding your selection.
+
 Top-level commands from `createBuiltinCommands()` in `jiuwenswarm/channels/tui/frontend/src/core/commands/builtins/`. Gateway-side slash behavior: [Slash Commands Reference](SlashCommands.md).
 
 ### Command table

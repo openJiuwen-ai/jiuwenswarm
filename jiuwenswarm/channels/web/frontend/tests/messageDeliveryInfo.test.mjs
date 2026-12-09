@@ -55,6 +55,16 @@ test('historical handled broadcasts do not invent steer or drop', () => {
   assert.doesNotMatch(html, /steer|drop|follow_up/);
 });
 
+test('malformed recipient entries leave valid broadcast receipts visible', () => {
+  const html = render(true, { meta: { delivery_feedback: {
+    missing: null,
+    corrupt: ['steer'],
+    alice: { mode: 'steer', handled: true },
+  } } });
+  assert.match(html, /alice.*steer.*team.delivery.handled/);
+  assert.doesNotMatch(html, /missing|corrupt/);
+});
+
 
 test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notifications and stops on unmount', async () => {
   const originalTimeout = globalThis.setTimeout;
@@ -68,7 +78,14 @@ test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notif
   const requests = [];
   globalThis.deliveryRequest = async (_, params) => {
     requests.push(params.message_ids);
-    return { message_deliveries: params.message_ids.map(message_id => ({ message_id, meta: {} })) };
+    const a = { mode: 'steer', handled: true };
+    const b = { handled: false, mode: 'drop' };
+    const feedback = requests.length > 3
+      ? { bob: b, alice: { handled: true, mode: 'steer' } }
+      : { alice: a, bob: b };
+    return { message_deliveries: params.message_ids.map(message_id => ({
+      message_id, meta: { delivery_feedback: feedback },
+    })) };
   };
   let notifications = 0;
   const stops = [];

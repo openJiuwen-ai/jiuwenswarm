@@ -16,6 +16,29 @@ export interface DeliveryState {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeDeliveryMeta(raw: unknown): DeliveryState['meta'] {
+  if (!isRecord(raw)) return {};
+  const feedback: NonNullable<DeliveryState['meta']['delivery_feedback']> = Object.create(null);
+  const entries = isRecord(raw.delivery_feedback) ? raw.delivery_feedback : {};
+  for (const member of Object.keys(entries).sort()) {
+    const entry = entries[member];
+    if (!isRecord(entry)) continue;
+    feedback[member] = {
+      mode: typeof entry.mode === 'string' ? entry.mode : undefined,
+      handled: typeof entry.handled === 'boolean' ? entry.handled : undefined,
+    };
+  }
+  return {
+    private_delivery_mode: typeof raw.private_delivery_mode === 'string' ? raw.private_delivery_mode : undefined,
+    receiver_routed: typeof raw.receiver_routed === 'boolean' ? raw.receiver_routed : undefined,
+    delivery_feedback: feedback,
+  };
+}
+
 // Visible cards share one bounded request per conversation, not one request per message.
 type Watch = { ids: Map<string, number>; listeners: Set<() => void>; data: Map<string, DeliveryState>; cursor: number; timer?: ReturnType<typeof setTimeout> };
 const watches = new Map<string, Watch>();
@@ -46,8 +69,13 @@ export function subscribeDelivery(sessionId: string, teamName: string | undefine
         let changed = false;
         for (const row of response.message_deliveries ?? []) {
           if (!current.ids.has(row.message_id)) continue;
-          if (JSON.stringify(current.data.get(row.message_id)) !== JSON.stringify(row)) {
-            current.data.set(row.message_id, row);
+          const state = {
+            message_id: row.message_id,
+            is_read: typeof row.is_read === 'boolean' ? row.is_read : undefined,
+            meta: normalizeDeliveryMeta(row.meta),
+          };
+          if (JSON.stringify(current.data.get(row.message_id)) !== JSON.stringify(state)) {
+            current.data.set(row.message_id, state);
             changed = true;
           }
         }
@@ -90,8 +118,9 @@ export function MessageDeliveryInfo({ event }: { event: ParsedTeamEvent }) {
 
 export function MessageDeliveryDetails({ event, state }: { event: ParsedTeamEvent; state?: DeliveryState }) {
   const { t } = useTranslation();
-  const mode = state?.meta.private_delivery_mode;
-  const feedback = Object.entries(state?.meta.delivery_feedback ?? {});
+  const meta = normalizeDeliveryMeta(state?.meta);
+  const mode = meta.private_delivery_mode;
+  const feedback = Object.entries(meta.delivery_feedback ?? {});
   return (
     <span className="my-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-text-muted" data-testid="team-message-delivery" title={t('team.delivery.evidenceTip')}>
       {!event.isBroadcast ? <>

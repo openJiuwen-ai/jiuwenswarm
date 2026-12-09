@@ -915,6 +915,18 @@ export function findWorkflowAgent(
   return null;
 }
 
+export async function resolveWaitingAgentQuestion(
+  agent: WorkflowAgent,
+  findCurrent: () => ReturnType<typeof findWorkflowAgent>,
+  loadDetail: (phaseId: string) => Promise<unknown>,
+): Promise<string | undefined> {
+  const current = findCurrent();
+  const question = current?.agent.human_prompt?.trim() || agent.human_prompt?.trim();
+  if (question || current?.agent.detail_pending !== true) return question;
+  await loadDetail(current.phase.id).catch(() => undefined);
+  return findCurrent()?.agent.human_prompt?.trim();
+}
+
 /**
  * Whether a run reached a terminal state (completed / failed / stopped).
  * Terminal runs emit no further progress events; the exception is a script

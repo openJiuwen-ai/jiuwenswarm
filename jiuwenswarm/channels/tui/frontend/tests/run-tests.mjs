@@ -363,6 +363,14 @@ assert.ok(
 );
 assert.ok(wrappedQuestionOptions.selectedEndIndex > 1);
 
+const clippedQuestionOptions = renderWrappedQuestionOptions(
+  [{ value: "one", label: "Selected option", description: "Long description ".repeat(12) }],
+  0, 1, 32, 3,
+);
+assert.equal(clippedQuestionOptions.lines.length, 3);
+assert.ok(clippedQuestionOptions.lines[0].includes("Selected option"));
+assert.ok(clippedQuestionOptions.lines[2].includes("…"));
+
 const narrowCheckboxList = new CheckboxList(
   [
     {
@@ -388,6 +396,7 @@ assert.ok(
     .replace(/\s/g, "")
     .includes("完整审计记录"),
 );
+assert.equal(narrowCheckboxList.render(32, 3).length, 3);
 
 // Mouse tracking is enabled for pending questions, interactive overlays, and
 // scrollable transcripts (so the wheel can page history). When the transcript
@@ -632,6 +641,52 @@ for (const normalMode of normalModeCases) {
     false,
     "overflow must clip question card to its tail line only",
   );
+
+  const withTodoAndTeam = {
+    ...teamSnapshot,
+    todos: Array.from({ length: 8 }, (_, index) => ({
+      id: String(index), content: `todo ${index}`, activeForm: "", status: "pending",
+    })),
+  };
+  const aboveOptions = { ...teamLayoutOptions, showTeamPanel: true, questionLines };
+  const fullWithTodo = buildAppScreenLines(withTodoAndTeam, aboveOptions);
+  const questionStart = fullWithTodo.indexOf(questionLines[0]);
+  const overflow = questionLines.length;
+  assert.ok(questionStart > overflow);
+  const visible = buildAppScreenLines(withTodoAndTeam, { ...aboveOptions, height: fullWithTodo.length - overflow });
+  assert.deepEqual(visible, fullWithTodo.slice(overflow), "keep visible todo/team rows and the full question");
+}
+
+{
+  const screen = Object.assign(Object.create(AppScreen.prototype), {
+    activeQuestionIndex: 0, questionCheckboxList: null, questionList: null,
+    pendingQuestionAnswers: new Map(), otherInputMode: false,
+    tui: { terminal: { rows: 11 }, requestRender() {} },
+    setMouseTrackingEnabled() {},
+    invalidate() {},
+  });
+  const questionText = [...Array.from({ length: 20 }, (_, index) => `Line ${index}`), "Last detail"].join("\n");
+  const snapshot = {
+    pendingQuestion: {
+      requestId: "resizable", source: "ask_user_interrupt",
+      questions: [{ header: "Question", question: questionText, multiSelect: true, options:
+        Array.from({ length: 8 }, (_, index) => ({ label: `Choice ${index}` })),
+      }],
+    },
+  };
+  screen.syncQuestionList(snapshot);
+  const narrow = screen.buildPendingQuestionLines(snapshot, 65).join("\n");
+  assert.match(narrow, /PgUp\/PgDn/);
+  assert.doesNotMatch(narrow, /Choice 7|Last detail/);
+  for (let index = 0; index < 25; index++) {
+    assert.equal(screen.handlePendingQuestionInput("\x1b[6~", snapshot), true);
+  }
+  assert.match(screen.buildPendingQuestionLines(snapshot, 65).join("\n"), /Last detail/);
+  screen.tui.terminal.rows = 55;
+  const expanded = screen.buildPendingQuestionLines(snapshot, 65).join("\n");
+  assert.match(expanded, /Last detail/);
+  assert.match(expanded, /Choice 7/);
+  assert.doesNotMatch(expanded, /PgUp\/PgDn/);
 }
 
 // plan.mode_exited：plan 态下收到对应 profile 的 normal 变体才复位（各 role+env）

@@ -2,7 +2,7 @@
 import { isEnterprise } from '../../edition';
 import {
   PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
-  notifyPresentationLauncherObstacles,
+  usePresentationLauncherObstacle,
 } from '../../utils/presentationLauncherObstacle';
 import {
   useState,
@@ -1001,19 +1001,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
   const composerSuggestionMenuRef = useRef<HTMLDivElement>(null);
   // Floating presentation launchers anchored to the bottom-right corner must
   // move before they cover the send button and model picker.
-  useLayoutEffect(() => {
-    notifyPresentationLauncherObstacles();
-    const element = composerFrameRef.current;
-    if (element === null || typeof ResizeObserver === 'undefined') {
-      return () => notifyPresentationLauncherObstacles();
-    }
-    const observer = new ResizeObserver(() => notifyPresentationLauncherObstacles());
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      notifyPresentationLauncherObstacles();
-    };
-  }, []);
+  usePresentationLauncherObstacle(composerFrameRef);
   const compactingSessionIdsRef = useRef<Set<string>>(new Set());
   const designLandingGateRef = useRef(false);
   const [checkingDesignModels, setCheckingDesignModels] = useState(false);

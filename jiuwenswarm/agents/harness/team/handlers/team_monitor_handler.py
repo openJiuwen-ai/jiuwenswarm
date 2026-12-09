@@ -664,7 +664,11 @@ class TeamMonitorHandler(BaseMonitorHandler):
 
     @staticmethod
     async def get_message_delivery_states(session_id: str, team_name: str, message_ids: list[str]) -> list[dict]:
-        """Read only the requested messages in the selected session and team."""
+        """Read the requested delivery states in the selected session and team.
+
+        A Core without the batched reader returns no states. The UI presents
+        these as unavailable; an empty response does not imply non-delivery.
+        """
         from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 
         db = _open_team_runtime_db()

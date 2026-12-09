@@ -282,6 +282,7 @@ export function AgentManagementPanel({
     createPendingInstallQueue(),
   );
   const [draft, setDraft] = useState<AgentDraft>(EMPTY_DRAFT);
+  const initialAgentDraft = useRef(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -1186,6 +1187,7 @@ export function AgentManagementPanel({
     setCreateMenuOpen(false);
     setMineKind('agent');
     setDraft(EMPTY_DRAFT);
+    initialAgentDraft.current = EMPTY_DRAFT;
     setEditingId(null);
     setCreateError(null);
     setActionNotice(null);
@@ -1205,10 +1207,8 @@ export function AgentManagementPanel({
     void loadSkills({ includeTeamMarketplace: true });
   };
 
-  // 编辑器顶部页签互切直接走 openCreate/openGroupCreate，会 setDraft(EMPTY) 丢掉
-  // 当前草稿——与空壳不同时先确认，避免一键切换静默丢弃未保存内容。
-  // window.confirm 与同文件卸载组/删除入口的确认做法一致；draft 是无方法纯数据
-  // 对象，键序随更新保持稳定，stringify 相等比较可靠。
+  // Compare against the values actually loaded into the editor. A rejected
+  // confirmation leaves the current editor and its draft in place.
   const confirmEditorSwitch = (dirty: boolean, proceed: () => void) => {
     if (!dirty || window.confirm(t('agentManagement.form.unsavedTabConfirm'))) proceed();
   };
@@ -1218,7 +1218,9 @@ export function AgentManagementPanel({
     setCreateError(null);
     try {
       const detail = state.detail?.id === id ? state.detail : await client.getDefinition(id);
-      setDraft(detailToDraft(detail));
+      const loadedDraft = detailToDraft(detail);
+      initialAgentDraft.current = loadedDraft;
+      setDraft(loadedDraft);
       setEditingId(id);
       setView('create');
       if (state.skillsStatus === 'idle') void loadSkills();
@@ -1748,7 +1750,7 @@ export function AgentManagementPanel({
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
           onCreateGroup={() => confirmEditorSwitch(
-            JSON.stringify(draft) !== JSON.stringify(EMPTY_DRAFT),
+            JSON.stringify(draft) !== JSON.stringify(initialAgentDraft.current),
             openGroupCreate,
           )}
           onCancel={() => {
