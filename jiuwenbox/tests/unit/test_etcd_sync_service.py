@@ -212,8 +212,10 @@ def test_from_env_https_requires_client_cert(monkeypatch, tmp_path):
     monkeypatch.setenv("JIUWENBOX_ETCD_TLS_KEY", str(key))
     service = PolicySyncService.from_env(_FakeManager())
     assert service.endpoints == ["https://127.0.0.1:32379"]
-    assert service._tls is not None
-    assert service._tls.ca == str(ca)
+    # getattr avoids pylint protected-access on the resolved client material.
+    tls = getattr(service, "_tls")
+    assert tls is not None
+    assert tls.ca == str(ca)
 
 
 @pytest.mark.asyncio

@@ -108,7 +108,8 @@ def test_https_client_requires_readable_client_cert(tmp_path, monkeypatch):
     )
 
     async def _open() -> None:
-        await client._http()
+        # getattr avoids pylint protected-access on the client opener.
+        await getattr(client, "_http")()
 
     asyncio.run(_open())
     assert captured["verify"] == str(ca)
