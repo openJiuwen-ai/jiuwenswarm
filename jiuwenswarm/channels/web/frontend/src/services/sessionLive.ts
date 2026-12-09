@@ -188,7 +188,17 @@ export function mergeLiveTeamMessagesDuringHistory(
   }
 
   for (const live of liveTeamMessages) {
-    if (restoredIds.has(live.id)) continue;
+    if (restoredIds.has(live.id)) {
+      // This live bubble already owns its restored row by id; spend that row's
+      // dedupe quota so it cannot also swallow a newer same-sender bubble.
+      const liveText = teamMessageText(live);
+      if (liveText) {
+        const key = teamMessageKey(live, liveText);
+        const remaining = restoredTeamKeys.get(key) ?? 0;
+        if (remaining > 0) restoredTeamKeys.set(key, remaining - 1);
+      }
+      continue;
+    }
     const text = teamMessageText(live);
     let target = -1;
     if (text) {

@@ -256,3 +256,17 @@ test('a restored team row consumes only one same-sender live duplicate', () => {
     'user-1', 'team-member-alice@hist', 'team-member-alice@b',
   ]);
 });
+
+test('an id-matched restored row does not swallow a new same-sender bubble', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), member('收到', 'team-member-alice@1', 3)],
+    [
+      user(),
+      member('收到', 'team-member-alice@1', 3),
+      member('收到', 'team-member-alice@2', 4),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-member-alice@1', 'team-member-alice@2',
+  ]);
+});
