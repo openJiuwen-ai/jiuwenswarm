@@ -154,7 +154,7 @@ export function DesignerPage({
       .catch((reason) => {
         if (workspaceLoadSeqRef.current !== loadSeq) return;
         const message = reason instanceof Error ? reason.message : String(reason);
-        useDesignerStore.getState().failBootstrapEntry(message);
+        useDesignerStore.getState().failWorkspaceLoad(message);
       });
     return () => {
       if (workspaceLoadSeqRef.current === loadSeq) {

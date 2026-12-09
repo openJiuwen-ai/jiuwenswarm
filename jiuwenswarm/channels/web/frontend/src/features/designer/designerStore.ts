@@ -81,7 +81,7 @@ type DesignerStore = {
   setSelectedNodeId: (nodeId: string | null) => void;
   loadForProject: (projectId: string | undefined) => Promise<void>;
   loadGraph: (graphId: string) => Promise<void>;
-  failBootstrapEntry: (message: string) => void;
+  failWorkspaceLoad: (message: string) => void;
   applyGraph: (graph: DesignerExecutionGraph) => void;
   updateNodeConfig: (
     nodeId: string,
@@ -135,7 +135,7 @@ export const useDesignerStore = create<DesignerStore>((set, get) => ({
 
   setSelectedNodeId: (nodeId) => set({ selectedNodeId: nodeId }),
 
-  failBootstrapEntry: (message) => {
+  failWorkspaceLoad: (message) => {
     const graph = get().domainGraph;
     const keep = Boolean(graph) && !isDesignerPreviewGraph(graph);
     set({

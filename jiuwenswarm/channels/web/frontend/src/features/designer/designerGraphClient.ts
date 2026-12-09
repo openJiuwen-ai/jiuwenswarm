@@ -11,6 +11,7 @@ import type { DesignerStoredReference } from './designerReferences';
 
 export type DesignerChatRole = 'user' | 'assistant' | 'system';
 
+// Includes legacy design_kind values still returned when restoring persisted history.
 export type DesignerChatMessageKind =
   | 'user'
   | 'thinking'

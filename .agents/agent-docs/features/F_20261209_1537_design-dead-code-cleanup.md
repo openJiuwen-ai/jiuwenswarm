@@ -67,4 +67,11 @@ design_note: 用户明确授权分析、迭代清理 Design 死代码并推送�
 
 额外执行的 `tests/designerDuplex.test.mjs` 未通过：其 `sessionStore` mock 缺少现用 `isModelCatalogPending` 导出。在同一依赖环境中还原基线测试和基线 `DesignerChatPanel` 后复现相同构建错误，确认不是本次删除引入。诊断时临时补齐 mock 后又暴露出旧“先保存再启动”断言与现行全双工运行时不一致；没有将该试验修改带入提交，也没有扩展到共享全双工行为改造。
 
-未调用真实 LLM/图片/视频服务，未进行浏览器端到端操作。自动化结果证明上述本地行为与构建边界，不替代真实生成和 UI 全链路验收。按用户要求仅推送分支，不创建 PR。
+未调用真实 LLM/图片/视频服务，未进行浏览器端到端操作。自动化结果证明上述本地行为与构建边界，不替代真实生成和 UI 全链路验收。首次交付按当时要求仅推送分支；用户随后核验并授权创建 [Issue #8035](https://gitcode.com/openJiuwen/jiuwenswarm/issues/8035) 和 [PR !12079](https://gitcode.com/openJiuwen/jiuwenswarm/merge_requests/12079)。PR 仅承接弃用逻辑清理，issue 继续跟踪后续工作。
+
+## 2026-12-09 PR 检视跟进
+
+- 采纳交付记录与命名意见：更新上述 PR 状态，将仅用于 workspace 加载失败的 `failBootstrapEntry` 改为 `failWorkspaceLoad`，同步页面调用方，保留原有错误与画布保留行为。
+- 保留 `DesignerChatMessageKind` 中的历史值并补充注释：`_design_workspace_messages` 仍透传历史记录的 `design_kind`，`seedDesignerChatHistory` 仍消费这些消息。旧写入入口退役不意味着持久化读取契约也可收窄，本次不移除历史 kind。
+- 核对节点活动调用链：engine 活动事件在 `DesignEventBridge.emit` 判断非空节点后转发；工具与媒体 handler 通过已解析的票据/图节点绑定活动回调。生产调用方传入真实字符串 ID，无需恢复虚拟 leader 兜底或新增 guard。`apply_run_activity` 改为 `node_id.strip()`，去掉冗余类型转换和 `or ""`，行尾注明调用方契约；不再宽容违反契约的 `None` 等输入。
+- 本轮验证：节点 activity、event bridge、媒体保证及节点工具相关 pytest 共 47 项通过；前端 store 保存与入口测试共 30 项通过。`git diff --check` 通过；文档只读检查仍为上述 17 条既有诊断，未增加本次记录相关问题。此轮未重跑完整构建和真实服务验证。

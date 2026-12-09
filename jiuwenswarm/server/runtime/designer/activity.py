@@ -69,7 +69,7 @@ def apply_run_activity(
     tool: str = "",
     status: str | None = None,
 ) -> DesignerExecutionRun:
-    nid = str(node_id or "").strip()
+    nid = node_id.strip()  # Expect all callers to pass valid node_id
     states = run.setdefault("node_states", {})
     current = dict(states.get(nid) or {})
     next_state = apply_node_activity(current, kind=kind, text=text, tool=tool)
