@@ -111,7 +111,9 @@ async def test_cleanup_cancellation_preserves_original_startup_error(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_app_services", [True, False])
-async def test_worker_enforce_surfaces_http_startup_failure(monkeypatch, missing_app_services):
+async def test_worker_enforce_surfaces_http_startup_failure(
+    monkeypatch, missing_app_services, worker_callback_framework,
+):
     from jiuwenswarm.agents.harness.common.rails import session_token_usage_rail
     from jiuwenswarm.common import config, credentials
     from jiuwenswarm.extensions_v2 import assembly

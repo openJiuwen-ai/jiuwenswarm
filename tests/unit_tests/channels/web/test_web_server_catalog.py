@@ -170,8 +170,15 @@ def test_direct_enterprise_backend_requires_enterprise_edition(monkeypatch, edit
 
 
 @pytest.mark.asyncio
-async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch):
+@pytest.mark.parametrize("mtls_mode", ["off", "enforce"])
+async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch, mtls_mode):
+    from openjiuwen_runtime.foundation.security import link_profile
+
     monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mtls_mode)
+    gateway_link = Mock()
+    gateway_link.client_kwargs.return_value = {}
+    monkeypatch.setattr(link_profile, "load_service_identity", Mock(return_value=gateway_link))
     cookie_name = "__Host-identity_federation_browser"
     upstream_cookies = []
 
@@ -211,6 +218,8 @@ async def test_identity_proxy_keeps_browser_binding_cookies_separate(monkeypatch
         assert browser_a.cookies[cookie_name] == "binding-1"
         assert browser_b.cookies[cookie_name] == "binding-2"
         assert upstream_cookies == [None, None, f"{cookie_name}=binding-1"]
+        gateway_link.endpoint.assert_not_called()
+        gateway_link.headers.assert_not_called()
 
 
 @pytest.mark.asyncio

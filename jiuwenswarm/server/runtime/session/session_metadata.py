@@ -1344,7 +1344,7 @@ def _merge_rebound_fields(current: dict[str, Any], metadata: dict[str, Any]) -> 
     rebind。这里以磁盘当前值为准覆盖这几个字段, 其余字段仍用快照值。
     """
     merged = metadata.copy()
-    for field in ("project_id", "project_dir", "work_mode", "channel_metadata"):
+    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata"):
         if field in current:
             merged[field] = current[field]
     return merged
@@ -2291,8 +2291,11 @@ def sync_session_request_metadata(
         if is_chat_turn:
             metadata["last_message_at"] = _current_timestamp()
 
+    changed_fields = _changed_fields(before, metadata)
+    # Commit explicit TUI role changes before a subsequent project rebind reads the disk.
     _enqueue_write(session_id, metadata, preserve_pin_fields=True,
-                   merge_fields=_changed_fields(before, metadata))
+                   sync_write=channel_id == "tui" and "mode" in changed_fields,
+                   merge_fields=changed_fields)
     # Execution fallback may come from legacy metadata rather than the request.
     if not is_agentos_workspace_fallback(
         channel_id=channel_id,
@@ -2722,6 +2725,10 @@ def rebind_session_project(
     metadata["project_id"] = (project_id or "").strip()
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
+    current_mode = normalize_switchable_session_mode(metadata.get("mode"))
+    if current_mode is not None:
+        role, _, phase = current_mode.split(".")
+        metadata["mode"] = f"{role}.{metadata['work_mode']}.{phase}"
     # 同步 channel_metadata.project_dir / cwd：/resume 的 current-dir 过滤
     # 优先读 channel_metadata（见 resolve_tui_session_project_path），只改顶层
     # project_dir 会导致会话仍被归到旧目录。
@@ -2752,7 +2759,7 @@ def rebind_session_project(
         metadata,
         sync_write=True,
         preserve_pin_fields=True,
-        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "channel_metadata"}),
+        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "mode", "channel_metadata"}),
     )
     return metadata
 

@@ -2714,6 +2714,7 @@ class AgentRuntime:
         )
 
         request, metadata = await self._normalize_chat_after_claim(request)
+
         refusal = self._swarm_npc_chat_refusal(request, metadata)
         if refusal is not None:
             yield refusal
@@ -2743,6 +2744,7 @@ class AgentRuntime:
                 raise RuntimeStateError("session is not owned by this Runtime")
             if snapshot and snapshot.state in {RuntimeSessionState.CLOSED, RuntimeSessionState.QUIESCING}:
                 raise RuntimeStateError("session is closing or closed")
+        await self._restore_chat_send_equipment(request)
         work_kind = self.session_work_kind(request, background=background)
         if (
             work_kind is SessionWorkKind.CONTROL_INPUT
@@ -4795,8 +4797,19 @@ class AgentRuntime:
             if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
+            if request.channel_id == "tui":
+                if request.req_method in cls._chat_turn_methods():
+                    requested_environment = "code" if is_code_profile_mode(requested_mode.canonical_mode) else "work"
+                    if requested_environment != work_mode:
+                        raise SessionModeSwitchError(
+                            "Use a new session to change the TUI work/code environment",
+                            code="TUI_ENVIRONMENT_MISMATCH",
+                        )
+                    # TUI commits the selected role on the next turn, without Web mode.set.
+                    return request, metadata
+                # Control requests must address the persisted route even if the client is stale.
             # A committed mode.set fixes the route; chat may only drift plan state.
-            if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
+            elif request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
                 if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
                     resolved_mode
                 ):
@@ -4810,7 +4823,7 @@ class AgentRuntime:
             )
         normalized_params = dict(params)
         normalized_params["mode"] = resolved_mode
-        if not normalized_params.get("work_mode") and metadata.get("work_mode"):
+        if metadata.get("work_mode") and (request.channel_id == "tui" or not normalized_params.get("work_mode")):
             normalized_params["work_mode"] = metadata["work_mode"]
         return replace(request, params=normalized_params), metadata
 
@@ -4861,6 +4874,73 @@ class AgentRuntime:
                 if mode_switch_channel_owns(metadata, request.channel_id):
                     await self._ensure_session_registered(request)
         return self._normalize_request_with_metadata(request)
+
+    async def _restore_chat_send_equipment(self, request: AgentRequest) -> None:
+        """Backfill or seed a chat.send request's equipment.
+
+        The web ``chat.send`` dispatch reaches ``_stream_under_tenant`` without
+        the adapter-layer restore in ``interface.py`` / ``stream_execution.py``,
+        so a fresh Session's omitted ``mcp`` field was never seeded on this
+        route and its snapshot was never written. Call this only after the
+        read-only and validation guards: a refused NPC turn or an invalid turn
+        must not touch the Session's equipment snapshot.
+
+        Only a seeded default set is persisted, so the equipment panel reflects
+        the mounted state and the snapshot takes over from the next turn. A
+        selection the caller sent explicitly is left to the mount path, which
+        saves it once it mounts, and a backfill from an existing snapshot is
+        already persisted. Team and auto-harness Sessions follow the restore's
+        own contract and are skipped entirely.
+
+        Disk access runs in worker threads. A failed persist only logs a
+        warning: the snapshot is an optimisation and must not fail the turn.
+
+        Args:
+            request: The admitted chat.send request; ``params`` is updated in place.
+        """
+        if (
+            request.req_method != ReqMethod.CHAT_SEND
+            or not isinstance(request.params, dict)
+            or not request.session_id
+        ):
+            return
+        params = request.params
+        mode = str(params.get("mode") or "").strip().lower()
+        if mode == "auto_harness" or is_team_mode(mode):
+            return
+        from jiuwenswarm.server.runtime.agent_adapter.interface import (
+            restore_chat_send_equipment_params,
+        )
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_equipment,
+            save_session_equipment,
+        )
+
+        session_id = request.session_id
+        # The restore seeds the global defaults only for a Session without a
+        # snapshot whose request omitted ``mcp``; in every other case a
+        # non-empty ``mcp`` afterwards is a backfill or an explicit selection.
+        seeds_defaults = "mcp" not in params and not await asyncio.to_thread(
+            get_session_equipment, session_id
+        )
+        await restore_chat_send_equipment_params(session_id, params)
+        mcp = params.get("mcp")
+        if not seeds_defaults or not (isinstance(mcp, list) and mcp):
+            return
+        try:
+            await asyncio.to_thread(
+                save_session_equipment,
+                session_id,
+                agent_template_name=params.get("agent_template_name"),
+                plugin_names=params.get("plugin_names"),
+                mcp=mcp,
+            )
+        except Exception:  # noqa: BLE001 - a missing snapshot must not fail the turn
+            logger.warning(
+                "Could not persist the seeded default equipment for session %s",
+                session_id,
+                exc_info=True,
+            )
 
     @classmethod
     def uses_session_runtime(

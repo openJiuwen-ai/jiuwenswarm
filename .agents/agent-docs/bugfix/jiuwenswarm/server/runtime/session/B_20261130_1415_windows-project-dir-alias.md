@@ -26,7 +26,7 @@ Windows 普通路径分量末尾的点和空格通常会被忽略，`<root>\alph
 
 原候选在 `_normalize_path_for_match` 之外新增 Windows 别名比较键，只改创建查重、TUI 目录复用和显式会话绑定的匹配规则，不回写原始 `project_dir`。该候选在旧基线 `f38d1220b` 上验证为 430 项定向测试通过。
 
-2026-12-09 通过普通 merge 整合 `upstream/develop@c92872ec` 后，路径安全边界 `resolve_project_dir()` 已在 `create_project_checked` 创建前执行严格 canonicalization。普通 Windows 尾点/尾空格别名因而得到相同的规范路径，既有可见项目路径查重会直接抛出 `ProjectDirConflict`，原 Issue 的重复创建入口已由该安全边界覆盖。
+2026-12-09 通过普通 merge 整合 `upstream/develop`（先至 `c92872ec`，再跟进验证期间发布的 `c15e47c7c`）后，路径安全边界 `resolve_project_dir()` 已在 `create_project_checked` 创建前执行严格 canonicalization。普通 Windows 尾点/尾空格别名因而得到相同的规范路径，既有可见项目路径查重会直接抛出 `ProjectDirConflict`，原 Issue 的重复创建入口已由该安全边界覆盖。
 
 经用户确认，最终 PR 保留 `develop` 的 canonical path 安全契约，不再维护与之重复的原别名比较键和原始路径拼写承诺。最终生产代码相对 `develop` 无差异；本 PR 收敛为原 Issue 的 Windows 回归覆盖，参数化验证 `alpha.`、`alpha ` 和 `alpha .` 三种别名均无法绕过创建查重，且落库仅保留首个项目。
 

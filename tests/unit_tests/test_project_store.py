@@ -310,7 +310,8 @@ class TestCreateProjectChecked:
         project_store_dir, tmp_path, suffix
     ):
         from jiuwenswarm.server.runtime.session.project_store import (
-            create_project_checked, ProjectDirConflict,
+            ProjectDirConflict,
+            create_project_checked,
         )
 
         project_dir = tmp_path / "alpha"
