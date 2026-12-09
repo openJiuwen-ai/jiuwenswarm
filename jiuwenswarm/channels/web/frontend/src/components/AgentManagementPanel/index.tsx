@@ -1204,6 +1204,14 @@ export function AgentManagementPanel({
     void loadSkills({ includeTeamMarketplace: true });
   };
 
+  // 编辑器顶部页签互切直接走 openCreate/openGroupCreate，会 setDraft(EMPTY) 丢掉
+  // 当前草稿——与空壳不同时先确认，避免一键切换静默丢弃未保存内容。
+  // window.confirm 与同文件卸载组/删除入口的确认做法一致；draft 是无方法纯数据
+  // 对象，键序随更新保持稳定，stringify 相等比较可靠。
+  const confirmEditorSwitch = (dirty: boolean, proceed: () => void) => {
+    if (!dirty || window.confirm(t('agentManagement.form.unsavedTabConfirm'))) proceed();
+  };
+
   const handleEdit = async (id: string) => {
     setActionNotice(null);
     setCreateError(null);
@@ -1725,7 +1733,10 @@ export function AgentManagementPanel({
           onReloadMcps={loadMcps}
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onCreateGroup={openGroupCreate}
+          onCreateGroup={() => confirmEditorSwitch(
+            JSON.stringify(draft) !== JSON.stringify(EMPTY_DRAFT),
+            openGroupCreate,
+          )}
           onCancel={() => {
             setEditingId(null);
             setDraft(EMPTY_DRAFT);
@@ -1782,7 +1793,10 @@ export function AgentManagementPanel({
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={openCreate}
+          onCreateAgent={() => confirmEditorSwitch(
+            JSON.stringify(groupDraft) !== JSON.stringify(EMPTY_GROUP_DRAFT),
+            openCreate,
+          )}
           onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
           onSave={handleGroupCreate}
         />
