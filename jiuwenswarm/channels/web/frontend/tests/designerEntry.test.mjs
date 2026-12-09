@@ -90,7 +90,6 @@ function fixture() {
       },
     },
     useDesignerStore: { getState: () => ({ applyGraph() {}, async flushSave() {} }) },
-    useDesignerChatStore: { getState: () => ({ replaceMessages() {} }) },
     buildConversationModelPayload: ({ selectedModelName, selectedModelSelection }) => ({
       ...(selectedModelSelection?.type === 'model' && selectedModelSelection.id
         ? { model_selection: { type: 'model', id: selectedModelSelection.id } }
@@ -160,7 +159,6 @@ test('a genuinely paused leader locks the canvas until a follow-up finishes (#68
   chat.setProcessing(id, false);
   chat.setPaused(id, true, 'authoring brief');
   const locked = () => isDesignerGraphEditingLocked({
-    bootstrapInProgress: false,
     graph: { graph_id: 'design-graph', source: 'prompt', nodes: [{ id: 'brief' }] },
     nodeStates: { brief: { status: 'completed' } },
     runStatus: 'completed',
@@ -224,7 +222,7 @@ test('an old metadata reply cannot re-pause a finished Design follow-up (#6897)'
   assert.ok(await pending);
   assert.equal(freezes, 0);
   assert.equal(isDesignerGraphEditingLocked({
-    leaderBusy: isDesignerLeaderBusy(chat.getRuntime(id)), bootstrapInProgress: false,
+    leaderBusy: isDesignerLeaderBusy(chat.getRuntime(id)),
     graph: { graph_id: 'design-graph', source: 'prompt', nodes: [{ id: 'image' }] },
     nodeStates: { image: { status: 'failed' } }, runStatus: 'failed',
   }), false);

@@ -299,9 +299,6 @@ NODE_STATUS_COMPLETED = "completed"
 NODE_STATUS_FAILED = "failed"
 NODE_STATUS_CANCELLED = "cancelled"
 
-# Virtual node: invisible leader activity lives in run.node_states, never on the canvas.
-LEADER_NODE_ID = "__leader__"
-
 ACTIVITY_KIND_THINKING = "thinking"
 ACTIVITY_KIND_TOOL_CALL = "tool_call"
 ACTIVITY_KIND_STAGE = "stage"
@@ -1317,10 +1314,6 @@ def expand_shot_nodes(
 def _generate_config(node: DesignerGraphNode) -> dict[str, Any]:
     raw = node_config(node).get(CONFIG_KEY_GENERATE)
     return dict(raw) if isinstance(raw, dict) else {}
-
-
-def is_leader_node_id(node_id: Any) -> bool:
-    return str(node_id or "").strip() == LEADER_NODE_ID
 
 
 def clip_activity_text(value: Any, *, max_len: int = ACTIVITY_TEXT_MAX) -> str:

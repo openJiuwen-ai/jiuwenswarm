@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  graphForBootstrapThinking,
   isDesignerPreviewGraph,
 } from '../node_modules/.cache/designer-canvas-preview/designerBootstrapGraph.js';
 import {
@@ -17,27 +16,6 @@ import {
   resolveDesignerGraphToLoad,
   summariesFromGraphList,
 } from '../node_modules/.cache/designer-canvas-preview/designerGraphLoad.js';
-
-test('bootstrap thinking canvas stays empty so it is not mistaken for a real graph', () => {
-  const graph = graphForBootstrapThinking('火车进站');
-  assert.equal(isDesignerPreviewGraph(graph), true);
-  assert.deepEqual(graph.nodes, []);
-  assert.deepEqual(graph.edges, []);
-  assert.equal(graph.description, '火车进站');
-});
-
-test('bootstrap thinking canvas never reuses another project graph', () => {
-  const previous = {
-    ...graphForBootstrapThinking('旧项目'),
-    graph_id: 'graph_previous_project',
-    nodes: [{ id: 'n_brief' }],
-  };
-  const next = graphForBootstrapThinking('新的情人节短片');
-  assert.equal(isDesignerPreviewGraph(next), true);
-  assert.notEqual(next.graph_id, previous.graph_id);
-  assert.equal(next.nodes.length, 0);
-  assert.equal(next.description, '新的情人节短片');
-});
 
 const STORYBOARD_HEADER = '| Shot | Timeline | Camera | Move | On screen | Character action | Speech |';
 const STORYBOARD_SEPARATOR = '| --- | --- | --- | --- | --- | --- | --- |';

@@ -308,30 +308,6 @@ def compact_wan_story_clause(
     return positive_continuity_clause(cfg, characters=characters)
 
 
-def agent_prior_story_block(cfg: dict[str, Any] | None) -> str:
-    """Structured continuity for the leaf agent — never dump prior Wan prose.
-
-    Raw previous_clip_wan_prompt stays on cfg for debug/regenerate and event
-    mining only; leaf context uses storyboard-derived end_state fields.
-    """
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-            agent_structured_continuity_block,
-        )
-
-        return agent_structured_continuity_block(cfg)
-    except Exception:  # noqa: BLE001
-        cfg = cfg if isinstance(cfg, dict) else {}
-        action = str(cfg.get("previous_clip_action") or "").strip()
-        if not action:
-            return ""
-        idx = cfg.get("previous_clip_clip_index") or ""
-        return (
-            f"CONTINUITY STATE (prior shot {idx} finished — structured only):\n"
-            f"- Prior action finished: {action}"
-        )
-
-
 def ensure_prior_clip_story_on_cfg(
     cfg: dict[str, Any] | None,
     graph: dict[str, Any] | None,

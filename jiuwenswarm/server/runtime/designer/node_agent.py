@@ -1,22 +1,19 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Per-node DeepAgent host for Designer: AgentTemplate persona + graph tools."""
+"""Designer graph tools and media validation shared by the active team runtime."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Protocol
 
 from jiuwenswarm.common.schema.designer_graph import (
-    DESIGNER_AGENT_GROUP_NAME,
     NODE_ROLE_CLIP,
-    NODE_ROLE_COMPOSE,
     NODE_ROLE_STORYBOARD,
     AssetRef,
     DesignerExecutionGraph,
@@ -24,11 +21,9 @@ from jiuwenswarm.common.schema.designer_graph import (
     clip_order_problems,
     data_predecessors,
     is_compose_sink_node,
-    node_agent_template,
     node_pipeline,
     node_role,
 )
-from jiuwenswarm.common.utils import get_agent_workspace_dir
 from jiuwenswarm.server.runtime.designer.ffmpeg_runner import run_off_loop
 from jiuwenswarm.server.runtime.designer.handlers.common import (
     file_output_ref,
@@ -51,7 +46,6 @@ _MEDIA_MATERIALIZE_ROLES = {
 _IMAGE_URI_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".jfif")
 _VIDEO_URI_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv")
 _AUDIO_URI_SUFFIXES = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg")
-_MEDIA_URI_SUFFIXES = _IMAGE_URI_SUFFIXES + _VIDEO_URI_SUFFIXES + _AUDIO_URI_SUFFIXES
 
 # Role → required media family for handler materialization.
 # Clip/compose must not treat a character/scene image as "done" (agents often attach images).
@@ -63,11 +57,6 @@ _ROLE_REQUIRED_MEDIA: dict[str, str] = {
     "speech": "audio",
     "music": "audio",
 }
-
-NodeAgentRunner = Callable[
-    [DesignerGraphNode, NodeExecutionContext, "DesignerGraphToolkit"],
-    Awaitable[NodeResult],
-]
 
 
 def _ref_media_family(ref: Any) -> str | None:
@@ -131,10 +120,6 @@ def _ref_media_family(ref: Any) -> str | None:
     if mime.startswith("audio/") or kind == "audio":
         return None
     return None
-
-
-def _ref_looks_like_media(ref: Any) -> bool:
-    return _ref_media_family(ref) is not None
 
 
 def _result_has_media(result: NodeResult | None, *, required: str | None = None) -> bool:
@@ -401,324 +386,6 @@ def _graph_patch_summary(graph: DesignerExecutionGraph) -> dict[str, Any]:
     return summary
 
 
-def designer_agent_group_dir() -> Path:
-    """Return the built-in Designer AgentGroup directory."""
-    current = Path(__file__).resolve()
-    for parent in current.parents:
-        candidate = (
-            parent
-            / "resources"
-            / "agent"
-            / "workspace"
-            / "plugins"
-            / "agent_groups"
-            / DESIGNER_AGENT_GROUP_NAME
-        )
-        if candidate.is_dir() and (candidate / "manifest.json").is_file():
-            return candidate
-    raise FileNotFoundError("built-in designer AgentGroup not found")
-
-
-def parse_agent_template_ref(ref: str) -> tuple[str | None, str]:
-    value = str(ref or "").strip()
-    if "/" in value:
-        group, _, member = value.partition("/")
-        group = group.strip()
-        member = member.strip()
-        if group and member:
-            return group, member
-    return None, value
-
-
-def flatten_template_prompt(template: Any, *, language: str = "cn") -> str:
-    from openjiuwen.harness.resources import render_prompt_content
-
-    sections = list(getattr(template, "prompt_sections", None) or [])
-    rendered: list[str] = []
-    workspace = str(get_agent_workspace_dir())
-    for section in sorted(sections, key=lambda item: getattr(item, "priority", 0)):
-        content = getattr(section, "content", None) or {}
-        if not isinstance(content, dict):
-            continue
-        params = {
-            "language": language,
-            "workspace": workspace,
-            **dict(getattr(section, "render_params", None) or {}),
-        }
-        text = render_prompt_content(content, language=language, params=params).strip()
-        if text:
-            rendered.append(text)
-    return "\n\n".join(rendered)
-
-
-_DESIGNER_MEMBERS = frozenset(
-    {"leader", "teammate", "character", "scene", "storyboard", "clip", "text"}
-)
-
-
-def _resolve_group_package_dir(group_name: str) -> Path | None:
-    if group_name == DESIGNER_AGENT_GROUP_NAME:
-        try:
-            return designer_agent_group_dir()
-        except FileNotFoundError:
-            pass
-    from jiuwenswarm.server.runtime.extension_package_manager import (
-        get_equipment_resources_agent_groups_dir,
-        resolve_agent_group_dir,
-    )
-
-    resources = get_equipment_resources_agent_groups_dir()
-    if resources is not None:
-        candidate = resources / group_name
-        if candidate.is_dir() and (candidate / "manifest.json").is_file():
-            return candidate
-    try:
-        return resolve_agent_group_dir(group_name)
-    except ValueError:
-        return None
-
-
-def load_node_agent_template(node: DesignerGraphNode) -> Any | None:
-    """Load the AgentTemplateSpec for a node, or None if unavailable."""
-    ref = node_agent_template(node)
-    if not ref:
-        return None
-    group_name, member_id = parse_agent_template_ref(ref)
-    if group_name is None and member_id in _DESIGNER_MEMBERS:
-        group_name = DESIGNER_AGENT_GROUP_NAME
-    if group_name:
-        from openjiuwen.agent_teams.experts import load_agent_group_package
-
-        package_dir = _resolve_group_package_dir(group_name)
-        if package_dir is None:
-            return None
-        try:
-            return load_agent_group_package(package_dir).get(member_id)
-        except (OSError, ValueError):
-            logger.exception("failed to load AgentGroup %s", group_name)
-            return None
-    from openjiuwen.harness.resources import load_agent_template_package
-    from jiuwenswarm.server.runtime.extension_package_manager import resolve_agent_template_dir
-
-    try:
-        package_dir = resolve_agent_template_dir(member_id)
-    except ValueError:
-        return None
-    try:
-        return load_agent_template_package(package_dir / "manifest.json")
-    except (OSError, ValueError):
-        logger.exception("failed to load AgentTemplate %s", member_id)
-        return None
-
-
-def build_node_user_query(node: DesignerGraphNode, ctx: NodeExecutionContext) -> str:
-    graph = ctx.graph
-    incoming = data_predecessors(graph)
-    preds = incoming.get(node["id"], [])
-    suggested = [
-        edge.get("target")
-        for edge in graph.get("edges") or []
-        if edge.get("source") == node["id"]
-    ]
-    cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-    identity = cfg.get("identity_refs") if isinstance(cfg.get("identity_refs"), dict) else {}
-    spatial = cfg.get("spatial_lock") if isinstance(cfg.get("spatial_lock"), dict) else {}
-    if not spatial:
-        meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-        spatial = meta.get("spatial_lock") if isinstance(meta.get("spatial_lock"), dict) else {}
-    locks = {
-        "setting_id": cfg.get("setting_id") or identity.get("setting_id"),
-        "clip_strategy": cfg.get("clip_strategy") or identity.get("clip_strategy"),
-        "costume_lock": cfg.get("costume_lock") or identity.get("costume_lock"),
-        "positioning_lock": cfg.get("positioning_lock"),
-        "action_lock": cfg.get("action_lock"),
-        "relationship_lock": cfg.get("relationship_lock"),
-        "cast_actions": cfg.get("cast_actions"),
-        "blocking": cfg.get("blocking"),
-        "spatial_lock": spatial or None,
-        "occupancy": cfg.get("occupancy") or identity.get("occupancy"),
-        "character_node_ids": cfg.get("character_node_ids") or identity.get("character_node_ids"),
-        "all_solo_node_ids": identity.get("all_solo_node_ids"),
-        "prior_clip_node_id": cfg.get("prior_clip_node_id")
-        or identity.get("prior_clip_node_id"),
-        "director_prompt_reviewed": bool(cfg.get("director_prompt_reviewed")),
-        "director_lock_gate": cfg.get("director_lock_gate"),
-        "language_lock": cfg.get("language_lock"),
-        "speech_line": cfg.get("speech_line"),
-        "speech_by_character": cfg.get("speech_by_character"),
-        "bgm_lock": cfg.get("bgm_lock"),
-        "include_speech": cfg.get("include_speech"),
-        "include_music": cfg.get("include_music"),
-        "clip_embedded_audio": cfg.get("clip_embedded_audio"),
-        "continuity_lock": cfg.get("continuity_lock"),
-        "style_lock": cfg.get("style_lock"),
-        "time_of_day_lock": cfg.get("time_of_day_lock"),
-        "crowd_lock": cfg.get("crowd_lock"),
-        "axis_clause": cfg.get("axis_clause"),
-        "director_lock_notes": cfg.get("director_lock_notes"),
-        "first_of_setting": cfg.get("first_of_setting"),
-        "prompt_char_limit": cfg.get("prompt_char_limit"),
-        "media_prompt_limits": cfg.get("media_prompt_limits"),
-    }
-    extra: dict[str, Any] = {}
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.leaf_agent_consistency import (
-            hollywood_leaf_instructions,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.production_specs import (
-            leaf_lock_packet,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
-            same_scene_prompt_gate_clause,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-            agent_prior_story_block,
-            ensure_prior_clip_story_on_cfg,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-            merge_storyboard_consistency,
-        )
-        from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
-            media_prompt_limit_packet,
-            resolve_prompt_limit,
-        )
-
-        role = str(node_pipeline(node) or node_role(node) or "")
-        if role in {"clip", "video"}:
-            cfg = ensure_prior_clip_story_on_cfg(cfg, graph)
-            cfg, _ = merge_storyboard_consistency(cfg, graph=graph)
-            node["config"] = cfg
-        limits = media_prompt_limit_packet()
-        extra["hollywood_instructions"] = hollywood_leaf_instructions(role)
-        extra["media_prompt_limits"] = limits
-        kind = "video" if role in {"clip", "video"} else "image"
-        if role in {"scene", "character", "clip", "video"}:
-            lim = resolve_prompt_limit("video" if kind == "video" else "image")
-            extra["prompt_char_limit"] = lim.max_chars
-            extra["prompt_limit_guidance"] = lim.guidance()
-            cfg.setdefault("prompt_char_limit", lim.max_chars)
-            cfg.setdefault("media_prompt_limits", limits)
-            node["config"] = cfg
-        extra["lock_packet"] = leaf_lock_packet(
-            role=role,
-            clip_index=int(cfg.get("clip_index") or 0),
-            analysis=(graph.get("metadata") or {}).get("script_analysis")
-            if isinstance(graph.get("metadata"), dict)
-            else None,
-            meta=graph.get("metadata") if isinstance(graph.get("metadata"), dict) else cfg,
-        )
-        extra["same_scene_prompt_gate"] = same_scene_prompt_gate_clause(
-            clip_index=int(cfg.get("clip_index") or 0),
-            this_action=str(cfg.get("clip_action") or ""),
-            this_camera=str(cfg.get("camera") or ""),
-            this_speech=str(cfg.get("speech_line") or ""),
-            already_done=[str(x) for x in (cfg.get("already_done") or []) if str(x)],
-            has_prior=bool(
-                str(cfg.get("previous_clip_action") or "").strip()
-                or cfg.get("end_state")
-                or (cfg.get("already_done") or [])
-                or (
-                    str(cfg.get("continuity_clip_node_id") or "").strip()
-                    and not bool(cfg.get("first_of_setting"))
-                )
-            ),
-        )
-        extra["previous_clip_story_state"] = agent_prior_story_block(cfg)
-    except Exception:  # noqa: BLE001
-        extra = {}
-    snapshot = {
-        "node_id": node["id"],
-        "role": node_pipeline(node) or node_role(node),
-        "label": node.get("label"),
-        "type": node.get("type"),
-        "prompt": graph_prompt(graph, node),
-        "clip_index": cfg.get("clip_index"),
-        "clip_action": str(cfg.get("clip_action") or ""),
-        "camera": str(cfg.get("camera") or ""),
-        "speech_line": str(cfg.get("speech_line") or ""),
-        "agent_template": node_agent_template(node),
-        "upstream_node_ids": preds,
-        "suggested_next_node_ids": [item for item in suggested if isinstance(item, str)],
-        "upstream_outputs": _upstream_outputs(ctx, preds),
-        "user_canvas_edits": list(
-            (graph.get("metadata") or {}).get("user_canvas_edits") or []
-        )
-        if isinstance(graph.get("metadata"), dict)
-        else [],
-        "setting_id": locks["setting_id"],
-        "clip_strategy": locks["clip_strategy"],
-        "occupancy": locks["occupancy"],
-        "already_done": cfg.get("already_done"),
-        "beat_done": cfg.get("beat_done"),
-        "pose_holds": cfg.get("pose_holds"),
-        "seat_anchors": cfg.get("seat_anchors"),
-        "forbidden_speech": cfg.get("forbidden_speech"),
-        "end_state": cfg.get("end_state"),
-        "scene_specs": cfg.get("scene_specs"),
-        "previous_clip_prompt": str(cfg.get("previous_clip_prompt") or ""),
-        # Do NOT pass raw previous_clip_wan_prompt to the leaf — contamination source.
-        "previous_clip_action": str(cfg.get("previous_clip_action") or ""),
-        "previous_clip_finished_events": cfg.get("previous_clip_finished_events"),
-        "scene_architecture_clause": str(cfg.get("scene_architecture_clause") or ""),
-        "locks": locks,
-        "director_prompt_reviewed": locks["director_prompt_reviewed"],
-    }
-    snapshot.update(extra)
-    from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
-        POSITIVE_VISUAL_RULE,
-        authoring_language_rule,
-        current_content_language,
-    )
-
-    content_language = current_content_language()
-    prior_lead = str(extra.get("previous_clip_story_state") or "").strip()
-    prior_section = ""
-    if prior_lead:
-        prior_section = (
-            prior_lead
-            + "\n\nFilm ONLY this storyboard row. Continue seats / exits / opening holds "
-            "from CONTINUITY STATE above. Never restate forbidden_speech or restage "
-            "already_done shots unless THIS row asks.\n\n"
-        )
-    return (
-        "执行当前设计节点。先看 JSON 上下文，用工具完成本节点产物，最后 "
-        "designer_node_complete。\n"
-        "CRITICAL: Call designer_node_complete before finishing, then STOP. "
-        "Do not designer_node_run other nodes: each canvas node runs on demand "
-        "from the canvas run button, never inside this node. To split work into "
-        "sub-nodes (e.g. storyboard clips), add them with designer_graph_patch "
-        "and then complete THIS node with the part you can produce from the "
-        "context above; the added nodes stay unrun on the canvas for the user "
-        "to trigger.\n"
-        "TOOLS (not heuristics): Use call_model for text reasoning; call_image_model "
-        "for images (configured image model); call_video_model for clips (configured "
-        "video model); ffmpeg_compose / mix_audio for film assemble; read_upstream "
-        "for prior outputs. Prefer tool-produced file URIs in designer_node_complete.\n"
-        "LOCKS (must keep in every tool prompt before image/video calls): "
-        "obey PRODUCTION LOCK BIBLE + costume_lock, positioning_lock, language_lock, "
-        "speech_line, occupancy, spatial_lock, and character specs — never invent "
-        "new faces/clothing/architecture. Every clip uses character sheets plus the "
-        "scene specs, and keeps the film STYLE LOCK.\n"
-        "SAME-SCENE PROMPT GATE: the video prompt MUST agree with THIS storyboard shot "
-        "(action/camera/speech). Continue from structured continuity "
-        "(already_done / pose_holds / seat_anchors / forbidden_speech / end_state) — "
-        "do not restage finished onsets/exits/dialogue unless THIS row asks. "
-        "Keep character consistency (same faces/costumes) on every clip call.\n"
-        "CANVAS: user_canvas_edits is what the user just did on the canvas, oldest first. "
-        "Treat it as fact. New edges are inputs. Disconnected nodes are not inputs. "
-        "A replace means use that node's new output file. Do not restore removed nodes or edges.\n"
-        "INPUT PRIORITY: the Upstream node inputs embedded in your prompt are the "
-        "CURRENT authority for upstream content (character sheets, scene specs, "
-        "storyboards). Your own node prompt is the task instruction, not a content "
-        "source — when the embedded upstream text describes a character or scene, "
-        "generate THAT content (e.g. the embedded 人物设定 defines the person to "
-        "draw), never an older or inferred variant of it.\n"
-        f"{authoring_language_rule(content_language)}{POSITIVE_VISUAL_RULE}\n\n"
-        f"{prior_section}"
-        f"```json\n{json.dumps(snapshot, ensure_ascii=False, indent=2)}\n```"
-    )
-
-
 def _upstream_outputs(ctx: NodeExecutionContext, pred_ids: list[str]) -> list[dict[str, Any]]:
     run = ctx.run or {}
     states = run.get("node_states") or {}
@@ -743,13 +410,10 @@ class DesignerGraphToolkit:
     spawner: DesignerNodeSpawner
     ctx: NodeExecutionContext
     completed: NodeResult | None = None
-    spawned: list[str] = field(default_factory=list)
     _media_error: Exception | None = field(default=None, init=False)
-    media_failed: asyncio.Event = field(default_factory=asyncio.Event, init=False)
 
     def fail_media(self, error: Exception) -> None:
         self._media_error = error
-        self.media_failed.set()
 
     def raise_media_error(self) -> None:
         """A failed generation ends this execution; retry requires a new run."""
@@ -783,10 +447,6 @@ class DesignerGraphToolkit:
         if target == self.ctx.node_id:
             return "cannot run the current node"
         result = await self.spawner.spawn_node_agent(self.ctx.run_id, target)
-        from jiuwenswarm.server.runtime.design.readiness import is_refusal
-
-        if "not available" not in result and not is_refusal(result):
-            self.spawned.append(target)
         return result
 
     async def node_complete(
@@ -1501,46 +1161,25 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         call_timeout: float | None = None,
     ) -> Any:
         async def wrapped(**kwargs: Any) -> Any:
-            from jiuwenswarm.server.runtime.designer.trajectory import get_trajectory
-
-            trajectory = get_trajectory(toolkit.ctx.run_id)
-            tool_span = (
-                trajectory.span(
-                    agent_id=toolkit.ctx.node_id,
-                    action="tool_call",
-                    phase="tool",
-                    role=str(
-                        node_pipeline(_node_from_ctx(toolkit.ctx))
-                        or node_role(_node_from_ctx(toolkit.ctx))
-                        or toolkit.ctx.node_id
-                    ),
-                    tool=name,
-                    detail={"input": deepcopy(kwargs)},
+            if toolkit.completed is not None and name == "designer_node_run":
+                return (
+                    "already completed this node; remaining nodes run from the canvas run button"
                 )
-                if trajectory is not None
-                else nullcontext({})
+            _emit_ctx_activity(
+                toolkit.ctx,
+                ACTIVITY_KIND_TOOL_CALL,
+                f"calling {name}",
+                tool=name,
+                force=True,
             )
-            with tool_span as span_payload:
-                if toolkit.completed is not None and name == "designer_node_run":
-                    return (
-                        "already completed this node; remaining nodes run from the canvas run button"
-                    )
-                _emit_ctx_activity(
-                    toolkit.ctx,
-                    ACTIVITY_KIND_TOOL_CALL,
-                    f"calling {name}",
-                    tool=name,
-                    force=True,
-                )
-                result = await func(**kwargs)
-                span_payload["output"] = result
-                _emit_ctx_activity(
-                    toolkit.ctx,
-                    ACTIVITY_KIND_TOOL_CALL,
-                    _tool_result_activity_text(name, result),
-                    tool=name,
-                )
-                return result
+            result = await func(**kwargs)
+            _emit_ctx_activity(
+                toolkit.ctx,
+                ACTIVITY_KIND_TOOL_CALL,
+                _tool_result_activity_text(name, result),
+                tool=name,
+            )
+            return result
 
         card = ToolCard(
             name=name,
@@ -1908,386 +1547,3 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             )
         )
     return tools
-
-
-def _json_object(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text.startswith("{"):
-        return None
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def _is_agent_error(payload: dict[str, Any]) -> bool:
-    if str(payload.get("result_type") or "").strip().lower() == "error":
-        return True
-    # A failed task-loop round (TASK_FAILED, e.g. an LLM stream ReadError)
-    # resolves as a bare ``{"error": ...}`` dict without ``result_type`` or
-    # ``output``. Treat it as an error so the original cause is kept instead
-    # of being masked as "node agent returned empty output".
-    error = payload.get("error")
-    if error is None or not str(error).strip():
-        return False
-    return not str(payload.get("output") or payload.get("content") or "").strip()
-
-
-def _agent_failure_message(result: Any) -> str | None:
-    """Failure text when a DeepAgent invoke ended as ``result_type=error``
-    or as a bare ``{"error": ...}`` from a failed task-loop round.
-
-    A task-loop timeout is a normal return value, not an exception. Its
-    ``output`` is the timeout sentence. Treating that sentence as creative
-    text makes the media fallback submit another video job.
-    """
-    payload: dict[str, Any] | None = None
-    if isinstance(result, dict):
-        if _is_agent_error(result):
-            payload = result
-        else:
-            nested = _json_object(result.get("output"))
-            if nested is not None and _is_agent_error(nested):
-                payload = nested
-    else:
-        nested = _json_object(result)
-        if nested is not None and _is_agent_error(nested):
-            payload = nested
-    if payload is None:
-        return None
-    message = str(payload.get("output") or payload.get("error") or "").strip()
-    return message or "node agent returned an error"
-
-
-def _node_execute_timeout_sec(node: DesignerGraphNode) -> float:
-    """Hard cap on one node's agent turn plus its media generation."""
-    pipeline = node_pipeline(node)
-    if pipeline == NODE_ROLE_CLIP:
-        from jiuwenswarm.server.runtime.designer.media_generation import video_tool_timeout_seconds
-
-        return max(1800.0, video_tool_timeout_seconds())
-    if pipeline == NODE_ROLE_COMPOSE:
-        return 1800.0
-    from jiuwenswarm.server.runtime.designer.media_generation import image_tool_timeout_seconds
-
-    return image_tool_timeout_seconds()
-
-
-class NodeAgentHost:
-    """Run one Designer node as a DeepAgent.
-
-    Media backends still live on handlers: after a successful agent creative
-    pass, text-only output may be materialized via the handler. Agent/LLM
-    failures themselves fail closed — no demote-to-handler soft success.
-    """
-
-    def __init__(
-        self,
-        spawner: DesignerNodeSpawner,
-        *,
-        runner: NodeAgentRunner | None = None,
-    ) -> None:
-        self._spawner = spawner
-        self._runner = runner
-        self._agents: dict[str, Any] = {}
-        self._agent_system_prompts: dict[str, str] = {}
-
-    @staticmethod
-    def agent_key(run_id: str, node_id: str) -> str:
-        return f"designer:{run_id}:{node_id}"
-
-    async def execute(
-        self,
-        node: DesignerGraphNode,
-        ctx: NodeExecutionContext,
-    ) -> NodeResult:
-        toolkit = DesignerGraphToolkit(self._spawner, ctx)
-        timeout = float(_node_execute_timeout_sec(node))
-
-        async def _body() -> NodeResult:
-            operation = (
-                self._runner(node, ctx, toolkit)
-                if self._runner is not None
-                else self._run_deep_agent(node, ctx, toolkit)
-            )
-            agent_task = asyncio.create_task(operation)
-            failure_task = asyncio.create_task(toolkit.media_failed.wait())
-            try:
-                # Tool frameworks can catch exceptions and ask the LLM to retry.
-                # End this execution as soon as a media call fails.
-                await asyncio.wait(
-                    (agent_task, failure_task), return_when=asyncio.FIRST_COMPLETED
-                )
-                toolkit.raise_media_error()
-                return await agent_task
-            finally:
-                agent_task.cancel()
-                failure_task.cancel()
-                await asyncio.gather(agent_task, failure_task, return_exceptions=True)
-
-        try:
-            try:
-                agent_result = await asyncio.wait_for(_body(), timeout=timeout)
-            except TimeoutError:
-                if toolkit.completed is not None:
-                    logger.warning(
-                        "Designer node agent timed out after complete; keeping output. node=%s",
-                        ctx.node_id,
-                    )
-                    agent_result = toolkit.completed
-                else:
-                    raise TimeoutError(
-                        f"node {ctx.node_id} timed out after {int(timeout)}s"
-                    ) from None
-        except Exception:
-            toolkit.raise_media_error()
-            if toolkit.completed is not None:
-                logger.warning(
-                    "Designer node agent failed after complete; keeping output. node=%s",
-                    ctx.node_id,
-                    exc_info=True,
-                )
-                agent_result = toolkit.completed
-            else:
-                raise
-
-        toolkit.raise_media_error()
-        # Agents author creative direction via designer_* tools, but media
-        # generation backends live on handlers. If the agent only submitted
-        # text/markdown (or the wrong media family, e.g. PNG on a clip node),
-        # materialize the expected media while keeping the AI creative path.
-        required_family = _required_media_family(node)
-        if _node_expects_media(node) and not _result_satisfies_required_media(
-            agent_result, node, ctx
-        ):
-            _seed_handler_prompt(node, agent_result)
-            logger.info(
-                "Materializing media via handler after agent text output. "
-                "node=%s role=%s required=%s",
-                ctx.node_id,
-                node_pipeline(node) or node_role(node),
-                required_family,
-            )
-            try:
-                media = await toolkit.materialize_media(node)
-            except Exception:
-                logger.exception(
-                    "Media materialization failed; not keeping markdown stub. node=%s",
-                    ctx.node_id,
-                )
-                raise
-            if not _result_satisfies_required_media(media, node, ctx):
-                raise RuntimeError(
-                    f"node {ctx.node_id} handler did not produce required "
-                    f"{required_family or 'media'}"
-                )
-            preferred = _prefer_media_primary(
-                media, agent_result, required=required_family
-            )
-            return preferred or NodeResult(
-                output_ref=media.output_ref,
-                output_refs=list(media.output_refs or []),
-                message=f"agent+handler: {media.message or 'media materialized'}",
-            )
-        return agent_result
-
-    async def _run_deep_agent(
-        self,
-        node: DesignerGraphNode,
-        ctx: NodeExecutionContext,
-        toolkit: DesignerGraphToolkit,
-    ) -> NodeResult:
-        from openjiuwen.core.foundation.llm import Model, ModelClientConfig
-        from openjiuwen.core.single_agent import AgentCard
-        from openjiuwen.harness.factory import create_deep_agent
-        from openjiuwen.harness.schema.config import Workspace
-
-        from jiuwenswarm.common.config import get_config, get_default_models
-
-        toolkit.refresh_canvas()
-        live = _node_from_ctx(ctx) or node
-        template = load_node_agent_template(live)
-        persona = flatten_template_prompt(template) if template else ""
-        system_prompt = persona or "你是设计画布上的节点 Agent。用工具完成任务并提交产物。"
-        query = build_node_user_query(live, ctx)
-        from jiuwenswarm.common.schema.designer_graph import ACTIVITY_KIND_THINKING
-
-        _emit_ctx_activity(
-            ctx,
-            ACTIVITY_KIND_THINKING,
-            f"planning {node.get('label') or ctx.node_id}",
-            force=True,
-        )
-        tools = build_designer_tools(toolkit)
-
-        key = self.agent_key(ctx.run_id, ctx.node_id)
-        agent = self._agents.get(key)
-        if agent is None:
-            entries = get_default_models(get_config())
-            entry = next((item for item in entries if item.get("is_default") is True), None)
-            if entry is None and entries:
-                entry = entries[0]
-            client = (entry or {}).get("model_client_config") if isinstance(entry, dict) else {}
-            mco = (entry or {}).get("model_config_obj") if isinstance(entry, dict) else {}
-            if not isinstance(client, dict):
-                raise RuntimeError("no model configured for designer node agent")
-            if not isinstance(mco, dict):
-                mco = {}
-            api_key = str(client.get("api_key") or "").strip()
-            model_name = str(client.get("model_name") or "").strip()
-            if not api_key or not model_name:
-                raise RuntimeError("incomplete model config for designer node agent")
-            kwargs: dict[str, object] = {
-                "api_key": api_key,
-                "api_base": str(client.get("api_base") or "").strip(),
-                "client_provider": str(client.get("client_provider") or "").strip(),
-            }
-            profile = str(client.get("endpoint_profile") or "").strip()
-            if profile:
-                kwargs["endpoint_profile"] = profile
-            from openjiuwen.core.foundation.llm.schema.config import ModelRequestConfig
-
-            request = ModelRequestConfig(
-                model_name=model_name,
-                temperature=float(mco.get("temperature", 0.95) or 0.95),
-                top_p=float(mco.get("top_p", 0.95) or 0.95),
-            )
-            model = Model(
-                model_client_config=ModelClientConfig(**kwargs),
-                model_config=request,
-            )
-            workspace_dir = get_agent_workspace_dir()
-            workspace_dir.mkdir(parents=True, exist_ok=True)
-            card_name = str(
-                getattr(getattr(template, "agent_card", None), "name", "")
-                or node.get("label")
-                or ctx.node_id
-            )
-            agent = create_deep_agent(
-                model=model,
-                card=AgentCard(name=card_name, id=key, description=card_name),
-                system_prompt=system_prompt,
-                tools=tools,
-                workspace=Workspace(root_path=str(workspace_dir)),
-                # Task loop needs a Session; we pass one on invoke below.
-                enable_task_loop=True,
-                max_iterations=14,
-                add_general_purpose_agent=False,
-                # The framework default is 600s. That cancels an in-flight
-                # video call while the node budget is still open.
-                completion_timeout=float(_node_execute_timeout_sec(live)),
-            )
-            ensure = getattr(agent, "ensure_initialized", None)
-            if callable(ensure):
-                maybe = ensure()
-                if hasattr(maybe, "__await__"):
-                    await maybe
-            self._agents[key] = agent
-            self._agent_system_prompts[key] = system_prompt
-
-        invoke = getattr(agent, "invoke", None)
-        if not callable(invoke):
-            raise RuntimeError("DeepAgent has no invoke")
-        # openjiuwen DeepAgent requires an explicit Session for task-loop mode.
-        from openjiuwen.core.session.agent import Session
-
-        session = Session(session_id=key, card=getattr(agent, "card", None))
-        invoke_input = {"query": query, "conversation_id": key}
-        from jiuwenswarm.server.runtime.designer.trajectory import (
-            current_trajectory_span,
-        )
-
-        with current_trajectory_span(
-            action="agent_call",
-            phase="agent",
-            detail={
-                "agent_type": "deep_agent",
-                "prompt": query,
-                "system_prompt": self._agent_system_prompts.get(key, system_prompt),
-                "input": deepcopy(invoke_input),
-            },
-        ) as span_payload:
-            result = invoke(invoke_input, session=session)
-            if hasattr(result, "__await__"):
-                result = await result
-            span_payload["output"] = result
-        toolkit.raise_media_error()
-        failure = _agent_failure_message(result)
-        if toolkit.completed is not None:
-            completed = toolkit.completed
-            # Guarantee required media family even when agent completed with text/PNG only.
-            required_family = _required_media_family(node)
-            if _node_expects_media(node) and not _result_satisfies_required_media(
-                completed, node, ctx
-            ):
-                _seed_handler_prompt(node, completed)
-                media = await toolkit.materialize_media(node)
-                if media is not None and _result_satisfies_required_media(media, node, ctx):
-                    preferred = _prefer_media_primary(
-                        media, completed, required=required_family
-                    )
-                    completed = preferred or NodeResult(
-                        output_ref=media.output_ref,
-                        output_refs=list(media.output_refs or []),
-                        message=f"agent+handler: {media.message or 'media materialized'}",
-                    )
-            if _node_expects_media(node):
-                required_family = _required_media_family(node)
-                if not _result_satisfies_required_media(completed, node, ctx):
-                    raise RuntimeError(
-                        f"node {ctx.node_id} finished without required {required_family} media"
-                    )
-            return completed
-        if failure:
-            raise RuntimeError(failure)
-        text = ""
-        if isinstance(result, dict):
-            text = str(result.get("output") or result.get("content") or "")
-        elif isinstance(result, str):
-            text = result
-        else:
-            text = str(getattr(result, "content", "") or result)
-        if not text.strip():
-            raise RuntimeError("node agent returned empty output")
-        path = write_workspace_text(f"designer_agent_{ctx.run_id}_{ctx.node_id}", text)
-        agent_result = NodeResult(
-            output_ref=file_output_ref(
-                path,
-                kind="text",
-                mime_type="text/markdown",
-            ),
-            message="node agent text fallback",
-        )
-        required_family = _required_media_family(node)
-        if _node_expects_media(node):
-            _seed_handler_prompt(node, agent_result)
-            media = await toolkit.materialize_media(node)
-            if not _result_satisfies_required_media(media, node, ctx):
-                raise RuntimeError(
-                    f"node {ctx.node_id} handler did not produce required {required_family}"
-                )
-            preferred = _prefer_media_primary(
-                media, agent_result, required=required_family
-            )
-            if preferred is not None:
-                return NodeResult(
-                    output_ref=preferred.output_ref,
-                    output_refs=list(preferred.output_refs or []),
-                    message=f"agent-text+handler: {media.message or 'media materialized'}",
-                )
-            refs = []
-            if isinstance(media.output_ref, dict):
-                refs.append(media.output_ref)
-            for ref in media.output_refs or []:
-                if isinstance(ref, dict) and ref not in refs:
-                    refs.append(ref)
-            refs.append(agent_result.output_ref)  # type: ignore[arg-type]
-            return NodeResult(
-                output_ref=media.output_ref or refs[0],
-                output_refs=refs,
-                message=f"agent-text+handler: {media.message or 'media materialized'}",
-            )
-        return agent_result

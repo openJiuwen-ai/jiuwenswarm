@@ -310,7 +310,6 @@ export function DesignerChatPanel() {
     if (canStop) return;
     if (stopRequestedRef.current) {
       stopRequestedRef.current = false;
-      useDesignerRunStore.getState().applyLeaderActivity(null);
     }
     setStopPending(false);
   }, [canStop]);
