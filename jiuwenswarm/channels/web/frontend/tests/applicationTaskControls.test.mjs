@@ -26,7 +26,7 @@ await build({
       setup(builder) {
         builder.onResolve({ filter: /^react-i18next$/ }, () => ({ path: 'i18n', namespace: 'test' }));
         builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
-          contents: 'export const useTranslation = () => ({t: key => key});',
+          contents: `export const useTranslation = () => ({t: (key, values) => key.endsWith('.context') ? [values.domain, values.from, values.operation, values.transition].join('|') : key.includes('.summary.operationCause.') ? key + '|' + values.reason : key.includes('.summary.observed.') ? key + '|' + values.state : key});`,
         }));
       },
     },
@@ -34,6 +34,7 @@ await build({
 });
 const {
   ApplicationTaskControls,
+  ApplicationTaskControlError,
   useApplicationTaskStore,
   registerApplicationTaskController,
   applicationTasksToTeamTasks,
@@ -60,8 +61,10 @@ test('progress controls stop, prioritize, preempt and drag the exact task withou
   }));
   useApplicationTaskStore.setState({ sessions: { conversation: jobs } });
   const calls = [];
+  let controlError;
   const off = registerApplicationTaskController('video-duplex', async (...args) => {
     calls.push(args);
+    if (controlError) throw controlError;
   });
   const root = createRoot(document.getElementById('root'));
   const label = (key) => `[aria-label="chat.applicationTasks.controls.${key}"]`;
@@ -112,6 +115,30 @@ test('progress controls stop, prioritize, preempt and drag the exact task withou
       ordered.map((task) => task.task_id),
       ['application:video-duplex:a', 'application:video-duplex:c', 'application:video-duplex:b'],
     );
+    controlError = new ApplicationTaskControlError({kind:'application_failure',version:1,namespace:'videoLive.failure',id:'control-confirm',revision:0,domain:'task',from:'queued',to:'awaiting_confirmation',operation:'cancel',code:'service',resolution:'waiting',transitionConfirmed:true,detail:'HTTP 503 request_id=control-42'});
+    await act(async () => row('b').querySelector(label('stop')).click());
+    const alert = row('b').querySelector('[role="alert"]');
+    assert.match(alert.querySelector('[data-testid="application-task-failure"]').firstElementChild.textContent, /reason.service/);
+    assert.doesNotMatch(alert.querySelector('[data-testid="application-task-failure"]').firstElementChild.textContent, /state\.|operation\.|context|Impact|影响/);
+    assert.match(alert.querySelector('details').textContent, /state.queued.*operation.cancel/);
+    assert.equal(alert.querySelector('details').open, false);
+    alert.querySelector('details').open = true;
+    assert.match(alert.querySelector('details').textContent, /request_id=control-42/);
+    await act(async () => useApplicationTaskStore.getState().upsert('conversation',{
+      ...jobs[1],controlFailure:{...controlError.failure,to:'cancelled',revision:1,resolution:'confirmed'},
+    }));
+    assert.match(row('b').querySelector('[role="alert"]').textContent,/state.cancelled/);
+    assert.equal(row('b').querySelector('details').open,true);
+    await act(async () => row('b').querySelector('[role="alert"] button').click());
+    await act(async () => useApplicationTaskStore.getState().upsert('conversation',{
+      ...jobs[1],controlFailure:{...controlError.failure,to:'completed',revision:2,resolution:'confirmed'},
+    }));
+    assert.equal(row('b').querySelector('[role="alert"]'),null);
+    await act(async () => { useApplicationTaskStore.getState().upsert('conversation', {...jobs[1], sequence:2, failureContext:{namespace:'videoLive.failure',state:'queued'}}); });
+    off();
+    await act(async () => row('b').querySelector(label('stop')).click());
+    assert.match(row('b').querySelector('[role="alert"]').textContent, /reason.not_ready/);
+    assert.equal(row('b').querySelector('details').open, false);
   } finally {
     await act(async () => root.unmount());
     off();
