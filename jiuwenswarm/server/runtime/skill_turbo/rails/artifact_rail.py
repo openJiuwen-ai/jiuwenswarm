@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
     mark_hooked,
     pop_tool_start_time,
     resolve_workspace_base,
+    select_hook_retry_paths,
     update_baseline_after_hook,
 )
 
@@ -57,6 +59,8 @@ class SkillTurboArtifactRail:
         self._executor = executor
         # 已触发过产物 hook 的文件身份（路径+mtime_ns+size），防止重复后处理
         self._hooked_artifacts: set[tuple[str, int, int]] = set()
+        # hook 失败次数，失败文件不推进基线以便重试（见 select_hook_retry_paths）
+        self._hook_failures: dict[str, int] = {}
         # 工具调用开始时间（按 tool_call_id 记录，用于 mtime 校验）
         self._tool_start_times: dict[str, float] = {}
         # 工作区基线懒建状态：bash 类工具执行前的文件快照，供增量 diff 检测产物
@@ -149,10 +153,16 @@ class SkillTurboArtifactRail:
         # 更新基线：仅在有本次快照时更新（snapshot 为 None 表示非基线路径/
         # 降级，保持原基线不变）；hook 可能原地改写文件（水印），局部刷新
         # 候选条目（含 sha256 读文件，放线程防阻塞 event loop）
+        # hook 失败的文件不推进基线（退回旧条目），下一次检测重试，有次数上限
         if snapshot is not None:
+            retry_paths = select_hook_retry_paths(paths, fired, self._hook_failures)
             self._baseline.snapshot = await asyncio.to_thread(
-                update_baseline_after_hook,
-                snapshot, fired, paths, resolve_workspace_base(),
+                partial(
+                    update_baseline_after_hook,
+                    snapshot, fired, paths, resolve_workspace_base(),
+                    previous=self._baseline.snapshot,
+                    retry_paths=retry_paths,
+                ),
             )
 
         # 发射 artifact.generated 事件到 session stream

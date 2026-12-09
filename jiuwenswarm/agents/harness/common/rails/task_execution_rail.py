@@ -19,6 +19,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -277,6 +278,8 @@ MAX_SCAN_FILES = 2000
 MAX_HASH_BYTES = 100 * 1024 * 1024
 # 静默期 finalize：等待文件大小稳定（防后台进程 / tmp->rename 竞态）
 STABLE_INTERVAL_S = 0.5
+# 改写类 hook 失败时同一文件最多触发的次数（含首次），见 select_hook_retry_paths
+MAX_ARTIFACT_HOOK_ATTEMPTS = 3
 # finalize 静默期总窗口（秒）：所有候选共享一个窗口批量轮询，
 # 不随候选数线性放大（逐文件串行等待会超出外层 ARTIFACT_DETECT_TIMEOUT_S，
 # 导致整体超时后基线不更新、变化累积、下一轮继续超时的循环）
@@ -748,33 +751,17 @@ def _finalize_candidates(
     防后台进程 / tmp->rename 竞态。所有候选并行轮询（总耗时与候选数
     解耦，上限 FINALIZE_TIMEOUT_S），超时仍未稳定的文件也保留
     （对齐原"超时取最后一次"的宽松语义，宁多勿漏）。
-
-    判定口径是"文件已连续 STABLE_INTERVAL_S 没有变化"：最近一次修改距今
-    已满 STABLE_INTERVAL_S 的文件直接视为稳定；刚被修改过的文件照常轮询
-    大小，首轮只等到最新那个文件满静默期为止。不按当前命令文本跳过等待，
-    写入者可能是之前命令留下的后台进程。
     """
     pending: dict[str, int] = {}
-    stable: set[str] = set()
-    now = time.time()
-    newest_mtime = 0.0
     for path in paths:
         try:
-            st = os.stat(path)
+            pending[path] = os.path.getsize(path)
         except OSError:
             continue  # 已消失，剔除
-        age = now - st.st_mtime
-        if age >= STABLE_INTERVAL_S:
-            stable.add(path)
-            continue
-        pending[path] = st.st_size
-        newest_mtime = max(newest_mtime, st.st_mtime)
+    stable: set[str] = set()
     deadline = time.monotonic() + FINALIZE_TIMEOUT_S
-    first_wait = STABLE_INTERVAL_S - (now - newest_mtime)
-    first_wait = min(STABLE_INTERVAL_S, max(0.05, first_wait))
     while pending and time.monotonic() < deadline:
-        time.sleep(first_wait)
-        first_wait = STABLE_INTERVAL_S
+        time.sleep(STABLE_INTERVAL_S)
         if cancel_event is not None and cancel_event.is_set():
             break
         still: dict[str, int] = {}
@@ -814,25 +801,83 @@ def _refresh_baseline_entries(
         )
 
 
+def _restore_baseline_entries(
+    snapshot: WorkspaceSnapshot,
+    previous: WorkspaceSnapshot | None,
+    workspace_base: Path,
+    paths: list[str],
+) -> None:
+    """把 hook 失败的文件在新基线中退回旧条目，下一次 diff 仍是候选。"""
+    for path in paths:
+        try:
+            rel = os.path.normcase(os.path.relpath(path, workspace_base))
+        except ValueError:
+            continue
+        key = rel.replace("\\", "/")
+        old_entry = previous.get(key) if previous is not None else None
+        if old_entry is None:
+            snapshot.pop(key, None)
+        else:
+            snapshot[key] = old_entry
+
+
+def select_hook_retry_paths(
+    paths: list[str],
+    fired: bool,
+    failures: dict[str, int],
+) -> list[str]:
+    """记录 hook 失败次数，返回下一次检测应重试的文件。
+
+    成功时清除计数并返回空。失败的文件在达到 MAX_ARTIFACT_HOOK_ATTEMPTS
+    之前重试；达到上限后放弃，避免部分成功的改写类扩展（如图片已加水印、
+    另一事件抛错）每次重试都再改一遍文件。
+    """
+    retry: list[str] = []
+    for path in paths:
+        identity = os.path.normcase(os.path.abspath(path))
+        if fired:
+            failures.pop(identity, None)
+            continue
+        attempts = failures.get(identity, 0) + 1
+        if attempts >= MAX_ARTIFACT_HOOK_ATTEMPTS:
+            failures.pop(identity, None)
+            logger.warning(
+                "[artifact-detect] artifact hook failed %d times, give up: %s",
+                attempts, path,
+            )
+            continue
+        failures[identity] = attempts
+        retry.append(path)
+    return retry
+
+
 def update_baseline_after_hook(
     snapshot: WorkspaceSnapshot | None,
     fired: bool,
     paths: list[str],
     workspace_base: Path | None = None,
+    *,
+    previous: WorkspaceSnapshot | None = None,
+    retry_paths: list[str] | None = None,
 ) -> WorkspaceSnapshot | None:
     """返回 fire 后应存为实例基线的新快照（hook 可能原地改写文件，局部刷新）。
 
     snapshot 为 None（非基线路径/降级）时返回 None，调用方保持原基线不变。
+    retry_paths（hook 失败待重试的文件）在新快照中退回 previous 的条目，
+    下一次检测仍会把它们列为候选。
     """
     if snapshot is None:
         return None
-    if fired and paths:
-        if workspace_base is not None:
-            _refresh_baseline_entries(snapshot, workspace_base, paths)
-        else:
+    if workspace_base is None:
+        if paths:
             logger.debug(
                 "[artifact-detect] baseline refresh skipped: no workspace_base"
             )
+        return snapshot
+    if fired and paths:
+        _refresh_baseline_entries(snapshot, workspace_base, paths)
+    if retry_paths:
+        _restore_baseline_entries(snapshot, previous, workspace_base, retry_paths)
     return snapshot
 
 
@@ -1487,6 +1532,8 @@ class TaskExecutionRail(DeepAgentRail):
         self._tool_start_times: dict[str, float] = {}
         # 已触发过产物 hook 的文件身份（路径+mtime_ns+size），防止重复后处理
         self._hooked_artifacts: set[tuple[str, int, int]] = set()
+        # hook 失败次数（normcase 绝对路径 -> 次数），失败文件不推进基线以便重试
+        self._hook_failures: dict[str, int] = {}
         # 工作区基线懒建状态：bash 类工具执行前的文件快照，供增量 diff 检测产物
         self._baseline = WorkspaceBaselineState()
         # 请求 metadata 副本（adapter 每轮 bind_request 注入）：工具运行在
@@ -2166,10 +2213,16 @@ class TaskExecutionRail(DeepAgentRail):
         # 更新基线：仅拿到本次快照时更新（snapshot 为 None 表示非基线路径/
         # 降级，保持原基线不变）；hook 可能原地改写文件（水印），局部刷新
         # 候选条目（含 sha256 读文件，放线程防阻塞 event loop）
+        # hook 失败的文件不推进基线（退回旧条目），下一次检测重试，有次数上限
         if snapshot is not None:
+            retry_paths = select_hook_retry_paths(paths, fired, self._hook_failures)
             self._baseline.snapshot = await asyncio.to_thread(
-                update_baseline_after_hook,
-                snapshot, fired, paths, resolve_workspace_base(),
+                partial(
+                    update_baseline_after_hook,
+                    snapshot, fired, paths, resolve_workspace_base(),
+                    previous=self._baseline.snapshot,
+                    retry_paths=retry_paths,
+                ),
             )
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:

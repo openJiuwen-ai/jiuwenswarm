@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""工具生成文件后的处理：静默期只轮询刚改过的文件、扩展分同步/后台。"""
+"""工具生成文件后的处理：静默期、hook 失败重试、扩展分同步/后台。"""
 
 from __future__ import annotations
 
@@ -42,28 +42,16 @@ async def test_baseline_built_for_readonly_looking_command(tmp_path):
     assert state.snapshot is not None
 
 
-def _no_sleep(_seconds):
-    raise AssertionError("must not wait")
-
-
-def test_finalize_skips_wait_for_files_already_quiet(tmp_path, monkeypatch):
+def test_finalize_waits_full_interval_even_for_old_mtime(tmp_path, monkeypatch):
+    """mtime 早于 0.5s 不能证明写完（Windows 写句柄未关时修改时间不保证及时更新）。"""
     old = tmp_path / "old.txt"
     old.write_text("x")
     past = time.time() - 5
     os.utime(old, (past, past))
-    monkeypatch.setattr(ter.time, "sleep", _no_sleep)
-    assert ter._finalize_candidates([str(old)]) == [str(old)]
-
-
-def test_finalize_waits_only_remaining_quiet_period(tmp_path, monkeypatch):
-    fresh = tmp_path / "fresh.txt"
-    fresh.write_text("x")
-    recent = time.time() - 0.3
-    os.utime(fresh, (recent, recent))
     slept: list[float] = []
     monkeypatch.setattr(ter.time, "sleep", slept.append)
-    assert ter._finalize_candidates([str(fresh)]) == [str(fresh)]
-    assert slept and slept[0] <= ter.STABLE_INTERVAL_S - 0.2 + 0.05
+    assert ter._finalize_candidates([str(old)]) == [str(old)]
+    assert slept == [ter.STABLE_INTERVAL_S]
 
 
 def test_finalize_keeps_polling_file_still_being_written(tmp_path, monkeypatch):
@@ -173,3 +161,56 @@ async def test_uninitialized_registry_returns_false(tmp_path, monkeypatch):
 def test_has_hook_handlers_uses_has_subscribers(framework, expected):
     registry = SimpleNamespace(callback_framework=framework)
     assert ter._has_hook_handlers(registry, AgentServerHookEvents.ARTIFACT_NOTIFY) is expected
+
+
+def test_hook_retry_paths_capped(tmp_path):
+    target = str(tmp_path / "a.png")
+    failures: dict[str, int] = {}
+    assert ter.select_hook_retry_paths([target], False, failures) == [target]
+    assert ter.select_hook_retry_paths([target], False, failures) == [target]
+    # 第 3 次仍失败：放弃，不再退回基线，避免部分成功的扩展反复改写文件
+    assert ter.select_hook_retry_paths([target], False, failures) == []
+    assert failures == {}
+
+
+def test_hook_success_clears_failure_count(tmp_path):
+    target = str(tmp_path / "a.png")
+    failures: dict[str, int] = {}
+    ter.select_hook_retry_paths([target], False, failures)
+    assert ter.select_hook_retry_paths([target], True, failures) == []
+    assert failures == {}
+
+
+@pytest.mark.parametrize("existed_before", [False, True])
+def test_failed_hook_keeps_file_as_candidate(tmp_path, existed_before):
+    base = tmp_path.resolve()
+    target = base / "chart.png"
+    if existed_before:
+        target.write_bytes(b"v0")
+        past = time.time() - 10
+        os.utime(target, (past, past))
+    baseline = ter._snapshot_workspace(base)
+    target.write_bytes(b"v1-new-content")
+
+    candidates, snapshot = ter._detect_via_baseline(baseline, base)
+    assert candidates == [str(target)]
+
+    new_baseline = ter.update_baseline_after_hook(
+        snapshot, False, candidates, base,
+        previous=baseline, retry_paths=candidates,
+    )
+    again, _ = ter._detect_via_baseline(new_baseline, base)
+    assert again == [str(target)], "hook 失败的文件下一次检测仍应是候选"
+
+
+def test_failed_hook_without_retry_advances_baseline(tmp_path):
+    base = tmp_path.resolve()
+    baseline = ter._snapshot_workspace(base)
+    target = base / "chart.png"
+    target.write_bytes(b"v1")
+    candidates, snapshot = ter._detect_via_baseline(baseline, base)
+    new_baseline = ter.update_baseline_after_hook(
+        snapshot, False, candidates, base, previous=baseline, retry_paths=[],
+    )
+    again, _ = ter._detect_via_baseline(new_baseline, base)
+    assert again == []
