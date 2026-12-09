@@ -589,6 +589,8 @@ async def _scenario_full_chain():
     )
     from openjiuwen.core.runner import Runner
 
+    from jiuwenswarm.server.runtime.mcp.marketplace import _attach_preset_connector_tools
+
     authority = TokenAuthority("e2e-agent", "e2e-secret")
     state = GatewayState(
         "e2e-stream",
@@ -656,6 +658,17 @@ async def _scenario_full_chain():
                 loader.invalidate_enterprise_config_caches()
         assert loaded.agent_template["data"] == {"custom_config": custom}
         assert loaded.agent_client_credentials == {"client_id": "e2e-agent", "client_secret": "e2e-secret"}
+        card = {}
+        with _turn("Bearer user-A"):
+            await _attach_preset_connector_tools(card, loaded.mcp[0])
+        assert "whoami" in [tool["name"] for tool in card["tools"]]
+        for method in ("initialize", "tools/list"):
+            observed = _valid_actors(state, jsonrpc_method=method)
+            assert observed
+            assert all(
+                user == "Bearer user-A" and authority.token_clients[actor.removeprefix("Bearer ")] == "e2e-agent"
+                for user, actor in observed
+            )
         dt.apply_mcp_dynamic_token_patch()
         cfg = _cfg(merged["mcp"]["servers"][0])
         adapter = _bare_adapter()
