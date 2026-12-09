@@ -1661,6 +1661,21 @@ class AgentRuntime:
                 pause_fence_ids = frozenset(
                     item.request_id for item in pause_business_executions
                 )
+                # Pin the round admitted at snapshot time into the fence. A
+                # mailbox-driven round has no live execution: its chat.send
+                # finishes as a deferred follow-up, so only the terminal
+                # registry TTL (900s) keeps its id matchable in a later
+                # snapshot — a memory-management knob, not a round contract.
+                # The snapshot-time round is exactly what the user paused;
+                # a round admitted after this snapshot stays outside the set
+                # and the fence keeps refusing it.
+                from jiuwenswarm.agents.harness.team import get_team_manager
+
+                snapshot_round_id = get_team_manager(
+                    request.channel_id,
+                ).active_round_request_id(snapshot.session_id)
+                if snapshot_round_id:
+                    pause_fence_ids = pause_fence_ids | {snapshot_round_id}
                 pause_drain_execution_ids = tuple(
                     item.execution_id for item in pause_business_executions
                 )
