@@ -294,6 +294,7 @@
     "test:connector-store-friendly-errors": "node --test tests/connectorStoreFriendlyErrors.test.mjs",
     "test:mcp-unbind-confirm": "node scripts/test-mcp-unbind-confirm.mjs",
     "test:host-oauth-connector-modal": "node --test tests/hostOAuthConnectorModal.test.mjs",
+    "test:mcp-form-env-refs": "node --test tests/mcpFormEnvRefs.test.mjs",
     "test:cli-auth-modal": "node --test tests/cliAuthModal.test.mjs",
     "test:equipment-marketplace": "esbuild src/features/equipmentMarketplace.ts src/components/ConnectorMarket/mcpState.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/equipment-marketplace && node --test tests/equipmentMarketplace.test.mjs",
     "test:market-search-client": "node --test tests/marketSearchClient.test.mjs",
