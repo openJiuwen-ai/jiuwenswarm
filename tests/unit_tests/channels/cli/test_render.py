@@ -87,6 +87,18 @@ class TestHumanRenderer:
         assert cout.getvalue() == ""
 
     @staticmethod
+    def test_reset_allows_final_for_next_turn():
+        r, cout, _ = TestHumanRenderer._make_renderer()
+        r.handle_final({"content": "first"})
+        cout.truncate(0)
+        cout.seek(0)
+
+        r.reset_streamed_text()
+        r.handle_final({"content": "second"})
+
+        assert cout.getvalue() == "second"
+
+    @staticmethod
     def test_final_skip_keepalive():
         r, cout, _ = TestHumanRenderer._make_renderer()
         r.handle_final({"content": ""})
