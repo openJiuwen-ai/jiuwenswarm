@@ -1,4 +1,6 @@
-import { duplexErrorDetail } from '../duplexErrorMessage';
+import { quietDuplexInputReason, type QuietInputReason } from '../duplexNoticePolicy';
+import { DuplexFailureState, ApplicationFailureError, type DuplexFailure, type DuplexDomain } from '../duplexFailure';
+import { duplexErrorDetail } from '../duplexErrorDetail';
 import { DEFAULT_RESULT_SPEECH, RealtimeProtocol } from './realtimeProtocol.js';
 import {
   APPROVAL_SOURCES,
@@ -57,7 +59,7 @@ export interface RealtimeDuplexCallbacks {
   onAssistantText: (text: string, final: boolean, toolJobId?: string, responseId?: string) => void;
   onUserText: (text: string, final: boolean) => void;
   onState: (state: 'connecting' | 'listening' | 'speaking' | 'closed') => void;
-  onError: (message: string) => void;
+  onFailure: (failure: DuplexFailure) => void;
   onIdleTimeout?: () => void;
   onImageInputUnsupported?: (reason: string) => void;
   onDiagnostic?: (event: Record<string, unknown>) => void;
@@ -80,9 +82,15 @@ export function createRealtimeDuplexSession(
 ): RealtimeDuplexSession {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
     onUnsupportedBrowser?.();
-    throw new Error('当前浏览器不支持 Full-duplex 音频。');
+    const state = new DuplexFailureState();
+    state.transition('playback', 'initializing');
+    throw new ApplicationFailureError(state.failure('playback', 'initialize_playback', '当前浏览器不支持 Full-duplex 音频。', undefined, 'unsupported'));
   }
-  if (!config.url) throw new Error('请配置 Full-duplex WebSocket 地址');
+  if (!config.url) {
+    const state = new DuplexFailureState();
+    state.transition('connection', 'configuring');
+    throw new ApplicationFailureError(state.failure('connection', 'configure_connection', '请配置 Full-duplex WebSocket 地址', undefined, 'configuration'));
+  }
   return new RealtimeDuplexSession({ ...config, url: resolveRealtimeUrl(config.url) }, callbacks);
 }
 
@@ -137,6 +145,35 @@ function resample(input: Int16Array, sourceRate: number, targetRate: number): In
 }
 
 export class RealtimeDuplexSession {
+  private readonly failureState = new DuplexFailureState(undefined, failure => this.callbacks.onFailure(failure));
+  getDiagnosticState(domain: DuplexDomain): string { return this.failureState.current(domain); }
+  private reportError(error: unknown, domain: DuplexDomain = 'response', operation = 'provider_event', to?: string, correlation?: string): void {
+    const failure = this.failureState.failure(domain, operation, error, to, undefined, correlation || ((domain === 'response' || domain === 'playback') ? this.responseId || undefined : undefined));
+    this.emitDiagnostic('realtime_failure', { ...failure });
+    this.callbacks.onFailure(failure);
+  }
+
+  private quietInput(event: Record<string, unknown>, reason: QuietInputReason, transcription = false): void {
+    this.emitDiagnostic('realtime_input_notice_suppressed', {
+      reason, source: String(event.type || ''), input_id: String(event.item_id || ''),
+      detail: duplexErrorDetail(event.error || event),
+    });
+    if (!this.sessionReady) return; // Keep the real startup acknowledgement/timeout authoritative.
+    if (reason === 'cancel_no_active') return;
+    const inputId = String(event.item_id || event.input_item_id || '');
+    if (inputId && this.latestInputId && inputId !== this.latestInputId) return;
+    // An empty commit from a preceding turn must not release a newer live utterance.
+    if (!transcription && this.userActivityActive) return;
+    this.providerSpeechActive = false;
+    this.awaitingProviderResponse = false;
+    this.cardTurn = false;
+    this.speechReplyPendingAt = null;
+    this.flushPendingTranscriptText();
+    this.failureState.transition('input','capturing');
+    if (!this.responseActive && !this.assistantPlaying) this.callbacks.onState('listening');
+    this.dispatchQueuedToolResult();
+  }
+
   private socket: WebSocket | null = null;
   private microphone: MediaStream | null = null;
   private captureContext: AudioContext | null = null;
@@ -253,8 +290,8 @@ export class RealtimeDuplexSession {
         this.userActivityActive = false;
         this.turnHasUserActivity = false;
         this.activeUserTurnId = null;
-        this.emitDiagnostic('realtime_vad_error', { message });
-        this.callbacks.onError(`本地人声检测暂不可用：${message}。`);
+        this.emitDiagnostic('qwen_vad_error', { message });
+        this.reportError(message, 'input', 'vad_error');
       },
       (event, details) => {
         if (event === 'qwen_vad_resync') {
@@ -279,93 +316,115 @@ export class RealtimeDuplexSession {
 
   async start(): Promise<void> {
     const lifecycle = ++this.lifecycle;
-    this.callbacks.onState('connecting');
-    await this.startVad(lifecycle);
-    if (lifecycle !== this.lifecycle) return;
-    this.playbackContext = new AudioContext({ sampleRate: OUTPUT_RATE });
-    await this.playbackContext.audioWorklet.addModule(new URL('./duplex-playback.js', import.meta.url));
-    if (lifecycle !== this.lifecycle) return;
-    this.playbackNode = new AudioWorkletNode(this.playbackContext, 'jiuwen-duplex-playback');
-    this.playbackNode.port.onmessage = ({ data }) => {
-      if ((data.type === 'cleared' || data.type === 'drained') && data.responseId) {
-        this.protocol.playback(data.responseId, data.playedMs, data.type === 'cleared').forEach(event => this.send(event));
-      }
-      if (data.type === 'cleared') {
-        this.playbackGeneration += 1;
-        this.playbackOperation = Promise.resolve();
-        this.queuedDrainResponseId = null;
-        this.assistantPlaying = false;
-        return;
-      }
-      if (data.type !== 'drained') return;
-      if (this.queuedDrainResponseId === data.responseId) this.queuedDrainResponseId = null;
-      this.assistantPlaying = false;
-      if (!this.responseActive) this.callbacks.onState('listening');
-    };
-    this.playbackGain = this.playbackContext.createGain();
-    this.playbackGain.gain.value = this.speakerMuted ? 0 : 1;
-    this.playbackNode.connect(this.playbackGain).connect(this.playbackContext.destination);
-    this.detachMeters.push(attachDuplexAudioMeter('output', this.playbackContext, this.playbackNode));
-    await this.playbackContext.resume();
-    if (lifecycle !== this.lifecycle) return;
-
-    this.emitDiagnostic('realtime_microphone_request_started', {});
-    const microphone = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    if (lifecycle !== this.lifecycle) {
-      microphone.getTracks().forEach((track) => track.stop());
-      return;
-    }
-    this.microphone = microphone;
-    this.emitDiagnostic('realtime_microphone_ready', {});
-    this.captureContext = new AudioContext({ sampleRate: INPUT_RATE });
-    await this.captureContext.audioWorklet.addModule(new URL('./duplex-capture.js', import.meta.url));
-    if (lifecycle !== this.lifecycle) return;
-    const source = this.captureContext.createMediaStreamSource(this.microphone);
-    this.detachMeters.push(attachDuplexAudioMeter('input', this.captureContext, source));
-    this.captureNode = new AudioWorkletNode(this.captureContext, 'jiuwen-duplex-capture', this.protocol.captureOptions);
-    this.captureNode.port.onmessage = ({ data }) => {
-      const input = new Int16Array(data);
-      if (this.microphoneMuted) input.fill(0);
-      const pcm = resample(input, this.captureContext?.sampleRate || INPUT_RATE, INPUT_RATE);
-      this.vad?.push(pcm);
-      if (!this.sessionReady && this.protocol.waitForReady(Boolean(this.config.restoreInstructions))) return;
-      if (this.protocol.immediateAudio) {
-        if (!this.microphoneMuted || this.protocol.serverManagedTools) {
-          this.sendAudio(pcm, this.protocol.serverManagedTools);
+    let startupDomain: DuplexDomain = 'input';
+    let startupOperation = 'load_vad';
+    try {
+      this.failureState.transition('connection', 'connecting');
+      this.callbacks.onState('connecting');
+      this.failureState.transition('response', 'idle');
+      this.failureState.transition('input', 'vad_loading');
+      await this.startVad(lifecycle);
+      if (lifecycle !== this.lifecycle) return;
+      startupDomain = 'playback';
+      startupOperation = 'initialize_playback';
+      this.failureState.transition('playback', 'initializing');
+      this.playbackContext = new AudioContext({ sampleRate: OUTPUT_RATE });
+      await this.playbackContext.audioWorklet.addModule(new URL('./duplex-playback.js', import.meta.url));
+      if (lifecycle !== this.lifecycle) return;
+      this.playbackNode = new AudioWorkletNode(this.playbackContext, 'jiuwen-duplex-playback');
+      this.playbackNode.port.onmessage = ({ data }) => {
+        if (lifecycle !== this.lifecycle) return;
+        if ((data.type === 'cleared' || data.type === 'drained') && data.responseId) {
+          this.protocol.playback(data.responseId, data.playedMs, data.type === 'cleared').forEach(event => this.send(event));
         }
+        if (data.type === 'cleared') {
+          this.playbackGeneration += 1;
+          this.playbackOperation = Promise.resolve();
+          this.queuedDrainResponseId = null;
+          this.assistantPlaying = false;
+          this.failureState.settle('playback', 'idle');
+          return;
+        }
+        if (data.type !== 'drained') return;
+        if (this.queuedDrainResponseId === data.responseId) this.queuedDrainResponseId = null;
+        this.failureState.transition('playback', 'idle', data.responseId || this.responseId || undefined);
+        this.assistantPlaying = false;
+        if (!this.responseActive) this.callbacks.onState('listening');
+      };
+      this.playbackGain = this.playbackContext.createGain();
+      this.playbackGain.gain.value = this.speakerMuted ? 0 : 1;
+      this.playbackNode.connect(this.playbackGain).connect(this.playbackContext.destination);
+      this.detachMeters.push(attachDuplexAudioMeter('output', this.playbackContext, this.playbackNode));
+      await this.playbackContext.resume();
+      if (lifecycle !== this.lifecycle) return;
+      this.failureState.transition('playback', 'idle');
+
+      startupDomain = 'input';
+      startupOperation = 'request_microphone';
+      this.failureState.transition('input', 'permission');
+      this.emitDiagnostic('realtime_microphone_request_started', {});
+      const microphone = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (lifecycle !== this.lifecycle) {
+        microphone.getTracks().forEach((track) => track.stop());
         return;
       }
-      this.pending.push(pcm);
-      this.pendingSamples += pcm.length;
-      const maxPending = INPUT_RATE * 2;
-      while (this.pendingSamples > maxPending && this.pending.length > 1) {
-        this.pendingSamples -= this.pending.shift()?.length || 0;
-      }
-    };
-    const silent = this.captureContext.createGain();
-    silent.gain.value = 0;
-    source.connect(this.captureNode);
-    this.captureNode.connect(silent).connect(this.captureContext.destination);
-    await this.captureContext.resume();
-    if (lifecycle !== this.lifecycle) return;
+      startupOperation = 'initialize_capture';
+      this.failureState.transition('input', 'initializing');
+      this.microphone = microphone;
+      this.emitDiagnostic('realtime_microphone_ready', {});
+      this.captureContext = new AudioContext({ sampleRate: INPUT_RATE });
+      await this.captureContext.audioWorklet.addModule(new URL('./duplex-capture.js', import.meta.url));
+      if (lifecycle !== this.lifecycle) return;
+      const source = this.captureContext.createMediaStreamSource(this.microphone);
+      this.detachMeters.push(attachDuplexAudioMeter('input', this.captureContext, source));
+      this.captureNode = new AudioWorkletNode(this.captureContext, 'jiuwen-duplex-capture', this.protocol.captureOptions);
+      this.captureNode.port.onmessage = ({ data }) => {
+        const input = new Int16Array(data);
+        if (this.microphoneMuted) input.fill(0);
+        const pcm = resample(input, this.captureContext?.sampleRate || INPUT_RATE, INPUT_RATE);
+        this.vad?.push(pcm);
+        if (!this.sessionReady && this.protocol.waitForReady(Boolean(this.config.restoreInstructions))) return;
+        if (this.protocol.immediateAudio) {
+          if (!this.microphoneMuted || this.protocol.serverManagedTools) this.sendAudio(pcm, this.protocol.serverManagedTools);
+          return;
+        }
+        this.pending.push(pcm);
+        this.pendingSamples += pcm.length;
+        const maxPending = INPUT_RATE * 2;
+        while (this.pendingSamples > maxPending && this.pending.length > 1) {
+          this.pendingSamples -= this.pending.shift()?.length || 0;
+        }
+      };
+      const silent = this.captureContext.createGain();
+      silent.gain.value = 0;
+      source.connect(this.captureNode);
+      this.captureNode.connect(silent).connect(this.captureContext.destination);
+      await this.captureContext.resume();
+      if (lifecycle !== this.lifecycle) return;
 
-    this.emitDiagnostic('realtime_websocket_connecting', {
-      url: this.config.url.split('?')[0],
-    });
-    await this.openSocket();
-    if (lifecycle !== this.lifecycle) return;
-    this.sendTimer = window.setInterval(() => {
-      if (this.protocol.immediateAudio && !this.protocol.serverManagedTools) {
-        this.protocol.video(this.callbacks.getVideoFrame()).forEach(event => this.send(event));
-      } else this.flush();
-    }, this.protocol.tickMs);
+      this.failureState.transition('input', 'capturing');
+      startupDomain = 'connection';
+      startupOperation = 'connect';
+      this.emitDiagnostic('realtime_websocket_connecting', {
+        url: this.config.url.split('?')[0],
+      });
+      await this.openSocket();
+      if (lifecycle !== this.lifecycle) return;
+      this.sendTimer = window.setInterval(() => {
+        if (this.protocol.immediateAudio && !this.protocol.serverManagedTools) {
+          this.protocol.video(this.callbacks.getVideoFrame()).forEach(event => this.send(event));
+        } else this.flush();
+      }, this.protocol.tickMs);
+    } catch (error) {
+      throw new ApplicationFailureError(this.failureState.failure(startupDomain, startupOperation, error));
+    }
   }
 
   setMicrophoneMuted(muted: boolean): void {
@@ -382,6 +441,10 @@ export class RealtimeDuplexSession {
   }
 
   stop(): void {
+    this.failureState.settle('connection', 'closed');
+    this.failureState.settle('input', 'stopped');
+    this.failureState.settle('playback', 'stopped');
+    this.failureState.settle('response', 'stopped');
     this.lifecycle += 1;
     this.cancelSocketStartup?.();
     this.vad?.stop();
@@ -720,6 +783,7 @@ export class RealtimeDuplexSession {
   }
 
   private requestResponse(operation = false, speech?: string): void {
+    this.failureState.transition('response', 'awaiting');
     this.responseActive = true;
     // A late response.done for the preceding response must not free this reservation.
     this.responseId = null;
@@ -776,6 +840,10 @@ export class RealtimeDuplexSession {
         try {
           const event = JSON.parse(data) as Record<string, unknown>;
           const type = this.protocol.handshake(event);
+          const inputStage = type === 'error' ? 'provider'
+            : type === 'conversation.item.input_audio_transcription.failed' ? 'transcription' : null;
+          const quiet = inputStage && quietDuplexInputReason(event.error || event,inputStage);
+          if (quiet) { this.quietInput(event,quiet,inputStage === 'transcription'); return; }
           if (type === 'error') {
             const error = event.error as Record<string, unknown> | undefined;
             // The gateway's close notice must not erase the provider's quota/auth error.
@@ -783,9 +851,10 @@ export class RealtimeDuplexSession {
             lastServiceError = duplexErrorDetail(event.error || event, { stage: type, event_id: event.event_id });
           }
           const response = event.response as Record<string, unknown> | undefined;
-          if (type === 'response.done' && response?.status === 'failed') {
+          if (type === 'response.done' && response?.status === 'failed' && (!this.responseId || !response?.id || response.id === this.responseId)) {
             const details = response.status_details as Record<string, unknown> | undefined;
-            lastServiceError = duplexErrorDetail(details?.error || details || 'Realtime 模型响应失败，服务端未提供具体原因', { stage: type, response_id: response?.id });
+            if (!quietDuplexInputReason(details?.error || details || '', 'response'))
+              lastServiceError = duplexErrorDetail(details?.error || details || 'Realtime 模型响应失败，服务端未提供具体原因', { stage: type, response_id: response?.id });
           }
           if (type === 'session.closed') {
             if (!this.sessionReady) reportedStartupError = true;
@@ -797,7 +866,8 @@ export class RealtimeDuplexSession {
             });
             const message = `${this.sessionReady ? 'Realtime 会话已结束' : 'Realtime 会话初始化失败'}：${closeReason}`;
             rejectOnce(new Error(message));
-            if (startupAlreadyResolved) this.callbacks.onError(message);
+            if (startupAlreadyResolved && !this.failureState.confirm('connection','closed'))
+              this.reportError(message, 'connection', 'socket_closed', 'closed');
             this.stop();
             return;
           }
@@ -812,6 +882,7 @@ export class RealtimeDuplexSession {
           if (type === 'session.updated' && this.sessionReady) return; // Instruction refresh, not startup.
           if (type === 'session.updated' || type === 'session.created') {
             if (!this.protocol.readyAck(type, Boolean(this.config.restoreInstructions))) return;
+            this.failureState.transition('connection', 'ready');
             this.sessionReady = true;
             if (this.microphoneMuted) this.protocol.mute(true).forEach(event => this.send(event));
             resolveOnce();
@@ -830,7 +901,7 @@ export class RealtimeDuplexSession {
         } catch (error) {
           const message = duplexErrorDetail(error, { stage: 'event_parse_or_handle', event_chars: data.length });
           this.emitDiagnostic('realtime_event_processing_failed', { message, error_type: error instanceof Error ? error.name : 'UnknownError' });
-          this.callbacks.onError(`Realtime 事件解析或处理失败：${message}`);
+          this.reportError(message, 'response', 'parse_event');
         }
       };
       socket.onerror = () => {
@@ -841,7 +912,7 @@ export class RealtimeDuplexSession {
         const message = lastServiceError || `Realtime 网络连接异常，浏览器未提供具体原因 [stage=${this.sessionReady ? 'session_active' : 'session_start'}, readyState=${socket.readyState}]，请检查网络或模型服务。`;
         const startupAlreadyResolved = settled;
         rejectOnce(new Error(message));
-        if (startupAlreadyResolved) this.callbacks.onError(message);
+        if (startupAlreadyResolved) this.reportError(message, 'connection', 'socket_error');
       };
       socket.onclose = ({ code, reason }) => {
         if (this.socket !== socket) return;
@@ -853,9 +924,10 @@ export class RealtimeDuplexSession {
           const closeReason = lastServiceError || reason || (code === 1000 ? '远端在初始化阶段主动关闭' : `关闭代码 ${code}`);
           const startupAlreadyResolved = settled;
           rejectOnce(new Error(`Realtime 会话初始化失败：${closeReason}`));
-          if (startupAlreadyResolved) this.callbacks.onError(`Realtime 会话初始化失败：${closeReason}`);
+          if (startupAlreadyResolved) this.reportError(`Realtime 会话初始化失败：${closeReason}`, 'connection', 'socket_closed', 'closed');
         } else if (this.sessionReady) {
-          this.callbacks.onError(lastServiceError || `语音连接已断开（${code}：${reason || '服务端未提供具体原因，请检查网络或模型服务。'}），麦克风已停止，请重新开启 Full-duplex。后台任务继续执行。`);
+          if (!this.failureState.confirm('connection','closed'))
+            this.reportError(lastServiceError || `WebSocket closed (${code}): ${reason}`, 'connection', 'socket_closed', 'closed');
         }
         // Release media on remote disconnect as well. Conversation-owned work continues outside this session.
         this.stop();
@@ -1094,6 +1166,7 @@ export class RealtimeDuplexSession {
     if (this.holdResponseOutput(type, event, outputResponseId)) return;
     if (type === 'response.done') {
       this.releaseResponseOutput(outputResponseId, String(response?.status || 'completed'));
+      this.failureState.confirm('response','idle',eventResponseId || this.responseId || undefined);
     }
     if (type === 'response.function_call_arguments.done' && eventResponseId && (
       this.interruptedResponseIds.has(eventResponseId)
@@ -1127,8 +1200,8 @@ export class RealtimeDuplexSession {
           const message = '本次操作未完成：已停止重复或超限尝试，请确认任务和要求后再试。';
           const output = JSON.stringify({ state: 'rejected', retryable: false, error: message });
           this.send(this.protocol.toolOutput(functionCall.callId, output));
-          this.emitDiagnostic('realtime_tool_retry_stopped', { name: functionCall.name, call_id: functionCall.callId, attempt: this.toolAttempts });
-          this.callbacks.onError(message);
+          this.emitDiagnostic('qwen_tool_retry_stopped', { name: functionCall.name, call_id: functionCall.callId, attempt: this.toolAttempts });
+          this.reportError(message, 'task', 'execute_task');
           // No response.create: a rejected-call response must not recursively drive more calls.
           return;
         }
@@ -1149,7 +1222,7 @@ export class RealtimeDuplexSession {
       if (this.protocol.directSpeech && typeof event.call_id === 'string' && event.call_id) {
         this.send(this.protocol.toolOutput(event.call_id, JSON.stringify({ state: 'rejected', error: message })));
       }
-      this.callbacks.onError(duplexErrorDetail(message, { stage: type, name: event.name, call_id: event.call_id, response_id: eventResponseId }));
+      this.reportError(duplexErrorDetail(message, { stage: type, name: event.name, call_id: event.call_id, response_id: eventResponseId }), 'task', 'execute_task');
     } else if (type === 'session.created') {
       this.callbacks.onState('listening');
     } else if (type === 'response.created') {
@@ -1165,6 +1238,7 @@ export class RealtimeDuplexSession {
           if (oldest) this.responseToolJobIds.delete(oldest);
         }
       }
+      this.failureState.transition('response', 'generating');
       this.responseActive = true;
       if (this.pendingResponseInterrupt) {
         this.pendingResponseInterrupt = false;
@@ -1203,6 +1277,7 @@ export class RealtimeDuplexSession {
         }
       }
       if (!eventResponseId || eventResponseId === this.responseId) {
+        this.failureState.transition('response', 'idle', eventResponseId || this.responseId || undefined);
         this.responseActive = false;
         this.clearPlayback();
         this.callbacks.onState('listening');
@@ -1218,14 +1293,18 @@ export class RealtimeDuplexSession {
         this.responseActive = false;
       }
       const affectsActive = !eventResponseId || eventResponseId === this.responseId || this.notificationConflictWaiting;
-      if (type === 'response.done' && response?.status === 'failed') {
+      if (type === 'response.done' && response?.status === 'failed' && (affectsActive || (!this.responseId && !this.responseActive))) {
         const details = response.status_details as Record<string, unknown> | undefined;
-        this.callbacks.onError(duplexErrorDetail(details?.error || details || 'Realtime 模型响应失败，服务端未提供具体原因', { stage: type, response_id: eventResponseId }));
+        const cause = details?.error || details || 'Realtime 模型响应失败，服务端未提供具体原因';
+        const quiet = this.sessionReady && quietDuplexInputReason(cause,'response');
+        if (quiet) this.emitDiagnostic('realtime_input_notice_suppressed',{reason:quiet,source:type,detail:duplexErrorDetail(cause)});
+        else this.reportError(duplexErrorDetail(cause, { stage: type, response_id: eventResponseId }), 'response', 'response_failed', undefined, eventResponseId || this.responseId || undefined);
       }
       if (type === 'response.done' && affectsActive) {
         if (this.protocol.directSpeech && !this.interruptedResponseIds.has(outputResponseId))
           this.awaitingProviderResponse = false;
         this.clearNotificationSpeech();
+        this.failureState.transition('response', 'idle', eventResponseId || this.responseId || undefined);
         this.responseActive = false;
         this.pendingResponseInterrupt = false;
         this.notificationConflictWaiting = false;
@@ -1247,6 +1326,7 @@ export class RealtimeDuplexSession {
       else if (type === 'input_audio_buffer.speech_stopped') this.speechReplyPendingAt = performance.now();
       this.emitDiagnostic('realtime_provider_vad', { source: type, raw_event: rawEvent || JSON.stringify(event) });
     } else if (type === 'conversation.item.input_audio_transcription.started' && this.protocol.directSpeech) {
+      this.failureState.transition('input', 'transcribing');
       this.latestInputId = String(event.item_id || this.newTurnId('audio'));
       this.resetToolBudget();
       this.transcriptPending = true;
@@ -1255,13 +1335,17 @@ export class RealtimeDuplexSession {
     } else if (type === 'conversation.item.input_audio_transcription.delta') {
       this.callbacks.onUserText(`${String(event.delta || event.text || '')}${String(event.stash || '')}`, false);
     } else if (type === 'conversation.item.input_audio_transcription.failed') {
+      const quiet = this.sessionReady && quietDuplexInputReason(event.error || event,'transcription');
+      if (quiet) { this.quietInput(event,quiet,true); return; }
       this.providerSpeechActive = false;
       this.awaitingProviderResponse = false;
       this.cardTurn = false;
       this.flushPendingTranscriptText();
-      this.callbacks.onError(duplexErrorDetail(event.error || '语音识别失败，请重试。', { stage: type }));
+      this.reportError(event.error || 'ASR failed', 'input', 'transcribe');
+      this.failureState.transition('input', 'capturing');
       this.dispatchQueuedToolResult();
     } else if (type === 'conversation.item.input_audio_transcription.completed') {
+      this.failureState.transition('input', 'capturing');
       const transcript = String(event.transcript || '');
       const inputId = String(event.item_id || this.latestInputId);
       if (inputId && transcript.trim()) this.inputTexts.set(inputId, transcript.trim());
@@ -1277,6 +1361,8 @@ export class RealtimeDuplexSession {
       this.replyForCardTurn(transcript.trim());
       if (!this.protocol.clientControlsReplies) this.dispatchQueuedToolResult();
     } else if (type === 'error') {
+      const quiet = this.sessionReady && quietDuplexInputReason(event.error || event,'provider');
+      if (quiet) { this.quietInput(event,quiet); return; }
       const message = readableError(event.error || event);
       const wasImageEnabled = this.supportsImageInput;
       if (this.protocol.rejectUnsupportedImage(event)) {
@@ -1299,7 +1385,8 @@ export class RealtimeDuplexSession {
         this.responseActive = true;
         this.notificationConflictWaiting = true;
         this.retryNotificationResponse = ++this.notificationConflicts <= 3;
-        if (!this.retryNotificationResponse) this.callbacks.onError('结果播报响应冲突，已停止重试。请查看任务结果。');
+        if (!this.retryNotificationResponse && this.notificationConflicts === 4)
+          this.reportError('结果播报响应冲突，已停止重试。请查看任务结果。');
       }
       this.emitDiagnostic('realtime_error', {
         raw_event: rawEvent || JSON.stringify(event),
@@ -1310,6 +1397,7 @@ export class RealtimeDuplexSession {
         image_append_sequence: media.imageAppendSequence,
         has_deferred_image: media.hasDeferredImage,
       });
+      if (message.includes('Conversation already has an active response')) return;
       // Qwen closes a connection after 300s without a generated response.
       // This is a provider limit, not a local idle timer that can be disabled.
       // The owner renews the transport with restored history; never fabricate
@@ -1331,7 +1419,7 @@ export class RealtimeDuplexSession {
         if (!this.responseId) this.responseActive = false;
         return;
       }
-      this.callbacks.onError(duplexErrorDetail(event.error || message, { stage: type, event_id: event.event_id, response_id: eventResponseId }));
+      this.reportError(duplexErrorDetail(event.error || message, { stage: type, event_id: event.event_id, response_id: eventResponseId }), 'response', 'provider_event', undefined, eventResponseId || this.responseId || undefined);
     }
   }
 
@@ -1572,6 +1660,7 @@ export class RealtimeDuplexSession {
           this.emitDiagnostic('realtime_audio_blocked_during_speech', { response_id: responseId });
           return;
         }
+        this.failureState.transition('playback', 'playing');
         this.assistantPlaying = true;
         this.playbackNode.port.postMessage(
           {
@@ -1587,7 +1676,7 @@ export class RealtimeDuplexSession {
       .catch((error) => {
         const message = duplexErrorDetail(error, { stage: 'audio_decode_or_playback', response_id: responseId, audio_base64_chars: encoded.length });
         this.emitDiagnostic('realtime_audio_playback_failed', { message, response_id: responseId });
-        this.callbacks.onError(`Realtime 音频解码或播放失败：${message}`);
+        this.reportError(error, 'playback', 'decode_audio', undefined, responseId || undefined);
       });
   }
 

@@ -30,6 +30,7 @@ generated: true
 | [jiuwenswarm/channels/desktop/electron](#module-jiuwenswarm-channels-desktop-electron) |
 | [jiuwenswarm/channels/web](#module-jiuwenswarm-channels-web) |
 | [jiuwenswarm/channels/web/frontend](#module-jiuwenswarm-channels-web-frontend) |
+| [jiuwenswarm/channels/web/frontend/src/applicationPlugins](#module-jiuwenswarm-channels-web-frontend-src-applicationPlugins) |
 | [jiuwenswarm/channels/web/frontend/src/components/AppMarketPanel](#module-jiuwenswarm-channels-web-frontend-src-components-AppMarketPanel) |
 | [jiuwenswarm/channels/web/frontend/src/features/rsi](#module-jiuwenswarm-channels-web-frontend-src-features-rsi) |
 | [jiuwenswarm/channels/web/frontend/src/features/settings](#module-jiuwenswarm-channels-web-frontend-src-features-settings) |
@@ -41,6 +42,7 @@ generated: true
 | [jiuwenswarm/extensions/runtime_management_extension](#module-jiuwenswarm-extensions-runtime_management_extension) |
 | [jiuwenswarm/extensions/sdk](#module-jiuwenswarm-extensions-sdk) |
 | [jiuwenswarm/extensions/video_duplex](#module-jiuwenswarm-extensions-video_duplex) |
+| [jiuwenswarm/extensions/video_duplex/frontend](#module-jiuwenswarm-extensions-video_duplex-frontend) |
 | [jiuwenswarm/instance_manager](#module-jiuwenswarm-instance_manager) |
 | [jiuwenswarm/observability](#module-jiuwenswarm-observability) |
 | [jiuwenswarm/resources/agent/workspace/skills](#module-jiuwenswarm-resources-agent-workspace-skills) |
@@ -209,6 +211,14 @@ generated: true
 | [S_03_memory-portal](jiuwenswarm/server/runtime/S_03_memory-portal.md) | S | 记忆 Portal 页面开关契约 | Wang Tao | — |
 | [S_03_skill-list-page](jiuwenswarm/server/runtime/skill/S_03_skill-list-page.md) | S | 技能列表分页查询规约 | william9200000 | — |
 
+<a id="module-jiuwenswarm-channels-web-frontend-src-applicationPlugins"></a>
+
+## jiuwenswarm/channels/web/frontend/src/applicationPlugins
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_failure_states](jiuwenswarm/video_duplex/S_01_failure_states.md) | S | 全双工状态与结构化错误契约 | yzdnh123 | — |
+
 <a id="module-jiuwenswarm-channels-web-frontend-src-components-AppMarketPanel"></a>
 
 ## jiuwenswarm/channels/web/frontend/src/components/AppMarketPanel
@@ -307,6 +317,14 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [S_01_vllm-omni-duplex](jiuwenswarm/extensions/video_duplex/S_01_vllm-omni-duplex.md) | S | vLLM-Omni 受管双工会话与工具调用契约 | chickeyton | — |
+
+<a id="module-jiuwenswarm-extensions-video_duplex-frontend"></a>
+
+## jiuwenswarm/extensions/video_duplex/frontend
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [S_01_failure_states](jiuwenswarm/video_duplex/S_01_failure_states.md) | S | 全双工状态与结构化错误契约 | yzdnh123 | — |
 
 <a id="module-jiuwenswarm-instance_manager"></a>
 

@@ -1,9 +1,11 @@
-import { useSyncExternalStore } from "react";
+import i18n from '../../../channels/web/frontend/src/i18n';
+import { DuplexFailureState, formatDuplexFailure, isDuplexFailure, type DuplexFailure } from './duplexFailure';
+import { createElement, useSyncExternalStore } from "react";
 import { toast } from "../../../channels/web/frontend/src/components/ui/Toast/toastStore";
 
 import type { VideoLivePanelHandle } from "./VideoLivePanel";
 import { isTaskDuplexScreenSharingEnabled } from "../../../channels/web/frontend/src/features/taskFullDuplex/mediaPreferences";
-import { describeDuplexError } from "./duplexErrorMessage";
+import { ApplicationFailureNotice } from '../../../channels/web/frontend/src/applicationPlugins/ApplicationFailureNotice';
 import { useChatStore } from "../../../channels/web/frontend/src/stores/chatStore";
 import { answerApplicationQuestion } from "../../../channels/web/frontend/src/applicationPlugins/taskProgressStore";
 import type { UserAnswer } from "../../../channels/web/frontend/src/types";
@@ -47,6 +49,7 @@ interface TaskFullDuplexRuntimeSnapshot {
   state: TaskFullDuplexRuntimeState;
   sessionId: string | null;
   error: string;
+  failure: DuplexFailure | null;
   microphoneMuted: boolean;
   speakerMuted: boolean;
   screenSharing: boolean;
@@ -94,6 +97,7 @@ let snapshot: TaskFullDuplexRuntimeSnapshot = {
   state: "idle",
   sessionId: null,
   error: "",
+  failure: null,
   microphoneMuted: false,
   speakerMuted: false,
   screenSharing: false,
@@ -101,37 +105,50 @@ let snapshot: TaskFullDuplexRuntimeSnapshot = {
 const listeners = new Set<() => void>();
 let errorToast: number | null = null;
 
-function publish(update: Partial<TaskFullDuplexRuntimeSnapshot>): void {
+function closeErrorToast(): void {
+  const previous = errorToast;
+  errorToast = null;
+  if (previous !== null) toast.close(previous);
+}
+
+function publish(update: Partial<Omit<TaskFullDuplexRuntimeSnapshot, 'error'>>): void {
   const next = { ...snapshot, ...update };
-  if (next.error) next.error = describeDuplexError(next.error);
-  if (
-    Object.keys(next).every(
-      (key) =>
-        next[key as keyof typeof next] ===
-        snapshot[key as keyof typeof snapshot],
-    )
-  )
-    return;
-  if (next.error && next.error !== snapshot.error) {
-    if (errorToast !== null) toast.close(errorToast);
-    const shownError = next.error;
-    const key = toast.open({
-      content: shownError,
-      variant: "error",
-      duration: 0,
-      wide: true,
-      // Dismissing the toast also retires the error, so it no longer lingers
-      // as the duplex button tooltip (#5288).
-      onClose: () => {
-        if (errorToast !== key) return;
-        errorToast = null;
-        if (snapshot.error === shownError) publish({ error: "" });
-      },
-    });
-    errorToast = key;
+  next.error = next.failure ? formatDuplexFailure(next.failure, i18n.t.bind(i18n)) : '';
+  const changedFailure = JSON.stringify(next.failure) !== JSON.stringify(snapshot.failure);
+  if (!changedFailure) next.failure = snapshot.failure;
+  if (Object.keys(next).every(key => next[key as keyof typeof next] === snapshot[key as keyof typeof snapshot])) return;
+  if (changedFailure) {
+    const sameEvent = Boolean(next.failure?.id && next.failure.id === snapshot.failure?.id);
+    if (!sameEvent) closeErrorToast();
+    if (next.failure) {
+      const shownFailure = next.failure;
+      const key = toast.open({
+        ...(shownFailure.id ? {id:`duplex-failure:${shownFailure.id}`} : {}),
+        content: createElement(ApplicationFailureNotice, { failure: shownFailure }),
+        variant: "error", duration: 0, wide: true,
+        onClose: () => {
+          if (errorToast !== key) return;
+          errorToast = null;
+          if (snapshot.failure === shownFailure) publish({ failure: null });
+        },
+      });
+      errorToast = key;
+    }
   }
   snapshot = next;
-  listeners.forEach((listener) => listener());
+  listeners.forEach(listener => listener());
+}
+
+// Keep button titles current too; the notice renders from the same object via useTranslation.
+i18n.on('languageChanged', () => publish({}));
+
+export function getTaskFullDuplexRun(): number { return startGeneration; }
+export function getTaskFullDuplexRuntimeSnapshot(): TaskFullDuplexRuntimeSnapshot { return snapshot; }
+
+function runtimeFailure(operation: string, error: unknown, to?: string): DuplexFailure {
+  const state = new DuplexFailureState({ run: startGeneration });
+  state.transition('runtime', snapshot.state);
+  return state.failure('runtime', operation, error, to);
 }
 
 export function registerTaskFullDuplexController(
@@ -165,15 +182,19 @@ export function setTaskFullDuplexRuntimeState(
   }
 }
 
-export function setTaskFullDuplexRuntimeError(error: string): void {
-  publish({ error });
+export function setTaskFullDuplexRuntimeFailure(failure: DuplexFailure | null): void {
+  if (failure && !isDuplexFailure(failure)) failure = runtimeFailure('report_error', failure);
+  if (failure?.revision && failure.id !== snapshot.failure?.id) return;
+  if (failure?.id && failure.id === snapshot.failure?.id && (failure.revision || 0) < (snapshot.failure.revision || 0)) return;
+  if (failure?.scope?.run !== undefined && failure.scope.run !== startGeneration) return;
+  if (failure?.scope?.sessionId && snapshot.sessionId && failure.scope.sessionId !== snapshot.sessionId) return;
+  publish({ failure });
 }
 
 /** Drops an idle session's error and its toast, e.g. when another conversation opens. */
 export function clearTaskFullDuplexError(): void {
   if (snapshot.state !== "idle" || !snapshot.error) return;
-  if (errorToast !== null) toast.close(errorToast);
-  publish({ error: "" });
+  publish({ failure: null });
 }
 
 export async function startTaskFullDuplex(
@@ -181,7 +202,7 @@ export async function startTaskFullDuplex(
   ensureSession?: (title: string) => Promise<string | null>,
 ): Promise<void> {
   if (!controller) {
-    publish({ state: "idle", error: "全双工运行时尚未就绪，请稍后重试。" });
+    publish({ state: 'idle', failure: runtimeFailure('start_session', { code: 'not_ready', message: 'Duplex controller is not ready' }) });
     return;
   }
   // End the old media run before binding the replacement conversation.
@@ -189,7 +210,7 @@ export async function startTaskFullDuplex(
   const generation = ++startGeneration;
   createConversation = ensureSession;
   pendingConversation = undefined;
-  publish({ state: "starting", sessionId: sessionId ?? null, error: "" });
+  publish({ state: "starting", sessionId: sessionId ?? null, failure: null });
   try {
     const searchSessionId = sessionId && sessionId !== "new" ? await bindSession?.(sessionId) : undefined;
     if (generation !== startGeneration) return;
@@ -204,7 +225,7 @@ export async function startTaskFullDuplex(
     publish({
       state: "idle",
       sessionId: null,
-      error: error instanceof Error ? error.message : "无法启动全双工会话。",
+      failure: runtimeFailure('start_session', error, 'idle'),
     });
   }
 }
@@ -213,8 +234,10 @@ export function stopTaskFullDuplex(): void {
   startGeneration += 1;
   createConversation = undefined;
   pendingConversation = undefined;
-  controller?.stop();
-  publish({ ...IDLE_RUN, error: "" });
+  let failure: DuplexFailure | null = null;
+  try { controller?.stop(); }
+  catch (error) { failure = runtimeFailure('stop_session', error, 'idle'); }
+  publish({ ...IDLE_RUN, failure });
 }
 
 // User exit also cancels this conversation's tasks; internal restarts use stopTaskFullDuplex (#5527).
@@ -223,23 +246,37 @@ export function exitTaskFullDuplex(): void {
   const cancel = cancelSessionTasks;
   stopTaskFullDuplex();
   if (!sessionId || !cancel) return;
+  const run = startGeneration;
   void cancel(sessionId).catch((error: unknown) => {
-    publish({ error: error instanceof Error ? error.message : "无法停止本会话的任务。" });
+    const state = new DuplexFailureState({ run, sessionId });
+    setTaskFullDuplexRuntimeFailure(state.failure('task', 'cancel_session', error));
   });
 }
 
 export function toggleTaskDuplexMicrophone(): void {
   if (!controller || snapshot.state !== "active") return;
   const muted = !snapshot.microphoneMuted;
-  controller?.setMicrophoneMuted(muted);
-  publish({ microphoneMuted: muted });
+  try {
+    controller.setMicrophoneMuted(muted);
+    publish({ microphoneMuted: muted });
+  } catch (error) {
+    const state = new DuplexFailureState({run:startGeneration});
+    state.transition('input',controller?.getDiagnosticState?.('input') || 'unknown');
+    setTaskFullDuplexRuntimeFailure(state.failure('input','mute_microphone',error));
+  }
 }
 
 export function toggleTaskDuplexSpeaker(): void {
   if (!controller || snapshot.state !== "active") return;
   const muted = !snapshot.speakerMuted;
-  controller?.setSpeakerMuted(muted);
-  publish({ speakerMuted: muted });
+  try {
+    controller.setSpeakerMuted(muted);
+    publish({ speakerMuted: muted });
+  } catch (error) {
+    const state = new DuplexFailureState({run:startGeneration});
+    state.transition('playback',controller?.getDiagnosticState?.('playback') || 'unknown');
+    setTaskFullDuplexRuntimeFailure(state.failure('playback','mute_speaker',error));
+  }
 }
 
 export function setTaskDuplexScreenSharing(sharing: boolean): void {
@@ -248,11 +285,24 @@ export function setTaskDuplexScreenSharing(sharing: boolean): void {
 
 export function startTaskDuplexScreenSharing(): void {
   if (!controller || snapshot.state !== "active" || snapshot.screenSharing) return;
-  void controller.startScreenSharing();
+  const run = startGeneration;
+  const panel = controller;
+  void Promise.resolve().then(() => {
+    if (run === startGeneration) return panel.startScreenSharing();
+  }).catch(error => {
+    const state = new DuplexFailureState({ run });
+    state.transition('screen',panel.getDiagnosticState?.('screen') || 'unknown');
+    setTaskFullDuplexRuntimeFailure(state.failure('screen', 'getDisplayMedia', error));
+  });
 }
 
 export function stopTaskDuplexScreenSharing(): void {
-  controller?.stopScreenSharing();
+  try { controller?.stopScreenSharing(); }
+  catch (error) {
+    const state = new DuplexFailureState({run:startGeneration});
+    state.transition('screen',controller?.getDiagnosticState?.('screen') || 'unknown');
+    setTaskFullDuplexRuntimeFailure(state.failure('screen','stop_screen',error));
+  }
 }
 
 export function useTaskFullDuplexRuntime(): TaskFullDuplexRuntimeSnapshot {

@@ -596,6 +596,40 @@ for (const operation of ['models.upsert', 'tools.update', 'models.delete', 'conf
 
 
 for (const language of ['zh', 'en']) {
+  for (const add of [true, false]) {
+    test(`realtime ${add ? 'create' : 'edit'} shows duplicate names inline and saves after correction (${language})`, async (t) => {
+      const state = await mountDialog(t, 'realtime', language, {
+        add, models: [{ model_id: 'other-model', display_name: ' Shared name ', purpose: 'generation' }],
+      });
+      if (add) {
+        await selectPurpose('realtime');
+        await inputField('api_key', 'test-key');
+      }
+      await inputField('display_name', '  Shared name  ');
+      await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+      assert.equal(fieldNode('display_name').querySelector('[role="alert"]')?.textContent,
+        i18n.t('settingsPanel.models.validation.aliasConflict'));
+      assert.equal(state.writes.length, 0);
+      assert.equal(state.closed(), 0);
+      assert.equal(get('settings-realtime-model-dialog-save-btn').disabled, false);
+      await inputField('display_name', 'Unique name');
+      await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+      assert.equal(state.writes.length, 1);
+      assert.equal(state.writes[0].model.display_name, 'Unique name');
+      assert.equal(state.closed(), 1);
+    });
+  }
+  test(`realtime also validates an automatically filled display name (${language})`, async (t) => {
+    const state = await mountDialog(t, 'realtime', language, {
+      displayName: '', models: [{ model_id:'other', display_name:'test-model', purpose:'realtime' }],
+    });
+    await act(async () => get('settings-realtime-model-dialog-save-btn').click());
+    assert.equal(fieldNode('display_name').querySelector('input').value,'test-model');
+    assert.equal(fieldNode('display_name').querySelector('[role="alert"]')?.textContent,
+      i18n.t('settingsPanel.models.validation.aliasConflict'));
+    assert.equal(state.writes.length,0);
+    assert.equal(state.closed(),0);
+  });
   for (const imageEnabled of [true, false]) {
     test(`realtime uses shared fields and saves optional image capability (${language}, ${imageEnabled})`, async (t) => {
       const state = await mountDialog(t, 'understanding', language, { add: true });
@@ -634,13 +668,40 @@ test('realtime saves a self-hosted vLLM-Omni model without an API key', async (t
   assert.equal(state.closed(), 1);
 });
 
+for (const language of ['zh','en']) {
+  test(`realtime incomplete configuration stays editable and shows shared required-field errors (${language})`, async (t) => {
+    const state=await mountDialog(t,'realtime',language);
+    for (const field of ['api_base','api_key','model_name']) await inputField(field,'   ');
+    const button=get('settings-realtime-model-dialog-save-btn');
+    assert.equal(button.disabled,false);
+    await act(async()=>button.click());
+    for (const [field,key] of [['api_base','apiBaseRequired'],['api_key','apiKeyRequired'],['model_name','modelNameRequired']]) {
+      assert.equal(fieldNode(field).querySelector('[role="alert"]')?.textContent,i18n.t(`config.modelList.${key}`));
+      assert.equal(fieldNode(field).querySelector('input').disabled,false);
+    }
+    assert.equal(document.querySelectorAll('.form-item__error').length,3);
+    assert.equal(state.writes.length,0);
+    assert.equal(state.closed(),0);
+    await inputField('api_base','wss://model.example/realtime');
+    await inputField('api_key','corrected-key');
+    await inputField('model_name','corrected-model');
+    await inputField('voice','');
+    await act(async()=>button.click());
+    assert.equal(state.writes.length,1);
+    assert.equal(state.closed(),1);
+  });
+}
+
 for (const value of [undefined, null, 123]) {
   test(`realtime normalizes malformed connection fields before rendering (${value})`, async (t) => {
     const state = await mountDialog(t, 'realtime', 'zh', { connection: {
       provider: 'qwen_omni', protocol: 'realtime', api_base: value, api_key: value, model_name: value, voice: value,
     } });
     const button = get('settings-realtime-model-dialog-save-btn');
-    assert.equal(button.disabled, true);
+    assert.equal(button.disabled, false);
+    await act(async () => button.click());
+    assert.equal(fieldNode('api_key').querySelector('[role="alert"]')?.textContent,i18n.t('config.modelList.apiKeyRequired'));
+    assert.equal(state.writes.length,0);
     assert.equal(fieldNode('api_key').querySelector('input').value, '');
     assert.match(fieldNode('api_base').querySelector('input').value, /^wss:/);
     await inputField('api_key', 'repaired-key');
