@@ -384,7 +384,7 @@ export function GenerationModelConfigDialog({
           catalog={pickerCatalog}
           loading={catalogLoading}
           includeOpenAIAccount={false}
-          groups={['custom_api', 'other']}
+          groups={slot === 'music_gen' ? ['custom_api'] : ['custom_api', 'other']}
           disabled={fieldDisabled}
           invalid={Boolean(error)}
           onChange={updateVendor}
