@@ -26,7 +26,8 @@
  * 使用位置：
  * - TaskPlanningPanel.tsx compact 模式（team 集群模式 / 规划·性能模式复用）
  */
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
+import { ApplicationFailureNotice } from '../../applicationPlugins/ApplicationFailureNotice';
 import { useTranslation } from 'react-i18next';
 import { ApplicationTaskControls } from '../../applicationPlugins/ApplicationTaskControls';
 import { TeamMemberAvatar } from '../TeamMemberAvatar';
@@ -155,57 +156,59 @@ export function CompactTaskList({
           </span>
         );
         return (
-          <div
-            key={task.task_id}
-            data-testid="team-area-task-planning-task-row"
-            data-variant={task.task_id}
-            className={`flex h-[38px] items-center gap-2 rounded-md ${onTaskClick ? 'cursor-pointer' : ''}`}
-            onClick={onTaskClick ? () => onTaskClick(task.task_id) : undefined}
-            role={onTaskClick ? 'button' : undefined}
-            tabIndex={onTaskClick ? 0 : undefined}
-            onKeyDown={
-              onTaskClick
-                ? e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onTaskClick(task.task_id);
+          <Fragment key={task.task_id}>
+            <div
+              data-testid="team-area-task-planning-task-row"
+              data-variant={task.task_id}
+              className={`flex h-[38px] items-center gap-2 rounded-md ${onTaskClick ? 'cursor-pointer' : ''}`}
+              onClick={onTaskClick ? () => onTaskClick(task.task_id) : undefined}
+              role={onTaskClick ? 'button' : undefined}
+              tabIndex={onTaskClick ? 0 : undefined}
+              onKeyDown={
+                onTaskClick
+                  ? e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onTaskClick(task.task_id);
+                      }
                     }
-                  }
-                : undefined
-            }
-          >
-            {!statusIconAtEnd && statusIcon}
-            {renderTaskIcon
-              ? renderTaskIcon(task)
-              : !hideAssignee &&
-                (workers.length > 0 ? (
-                  <CompactWorkerStack workers={workers} />
-                ) : assigneeExists ? (
-                  <TeamMemberAvatar member={task.assignee} alt={assigneeName} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
-                ) : (
-                  <UnassignedTeamAvatar className="h-4 w-4 rounded-full shrink-0" />
-                ))}
-            <ApplicationTaskControls taskId={task.task_id}>
-              <span
-                className="min-w-0 flex-1 text-sm leading-[22px] text-text truncate"
-                data-testid="team-area-task-planning-task-title"
-                title={title}
-              >
-                {title}
-              </span>
-            </ApplicationTaskControls>
-            {phase && typeof phase.agent_count === 'number' && typeof phase.completed_agent_count === 'number' && (
-              <span
-                className="shrink-0 text-xs text-text-muted"
-                data-testid="team-area-task-agent-progress"
-                title={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
-                aria-label={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
-              >
-                {phase.completed_agent_count}/{phase.agent_count}
-              </span>
-            )}
-            {statusIconAtEnd && statusIcon}
-          </div>
+                  : undefined
+              }
+            >
+              {!statusIconAtEnd && statusIcon}
+              {renderTaskIcon
+                ? renderTaskIcon(task)
+                : !hideAssignee &&
+                  (workers.length > 0 ? (
+                    <CompactWorkerStack workers={workers} />
+                  ) : assigneeExists ? (
+                    <TeamMemberAvatar member={task.assignee} alt={assigneeName} className="h-4 w-4 rounded-full shrink-0" imageClassName="rounded-full" />
+                  ) : (
+                    <UnassignedTeamAvatar className="h-4 w-4 rounded-full shrink-0" />
+                  ))}
+              <ApplicationTaskControls taskId={task.task_id}>
+                <span
+                  className="min-w-0 flex-1 text-sm leading-[22px] text-text truncate"
+                  data-testid="team-area-task-planning-task-title"
+                  title={title}
+                >
+                  {title}
+                </span>
+              </ApplicationTaskControls>
+              {phase && typeof phase.agent_count === 'number' && typeof phase.completed_agent_count === 'number' && (
+                <span
+                  className="shrink-0 text-xs text-text-muted"
+                  data-testid="team-area-task-agent-progress"
+                  title={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
+                  aria-label={t('team.planning.phaseAgentProgress', { ended: phase.completed_agent_count, total: phase.agent_count })}
+                >
+                  {phase.completed_agent_count}/{phase.agent_count}
+                </span>
+              )}
+              {statusIconAtEnd && statusIcon}
+            </div>
+            {task.failure && <ApplicationFailureNotice failure={task.failure} />}
+          </Fragment>
         );
       })}
     </div>

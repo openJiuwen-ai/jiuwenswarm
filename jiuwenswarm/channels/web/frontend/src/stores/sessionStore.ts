@@ -1,3 +1,4 @@
+import type { ApplicationFailure } from '../applicationPlugins/applicationFailure';
 /**
  * 会话状态管理（多 session 版本）
  *
@@ -555,6 +556,8 @@ function isRunningTeamBoardStatus(status: TeamTaskStatus): boolean {
 }
 
 export interface TeamTask {
+  /** Technical diagnostics supplied by application tasks, separate from their summary. */
+  failure?: ApplicationFailure;
   task_id: string;
   title?: string;
   content?: string;
