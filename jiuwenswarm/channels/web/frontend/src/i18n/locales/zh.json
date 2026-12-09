@@ -626,7 +626,7 @@
       "node": {
         "image": "图片",
         "video": "视频",
-        "audio": "音频",
+        "audio": "音乐",
         "comfyui": "ComfyUI"
       }
     },
@@ -1686,7 +1686,7 @@
         "description": "目前支持将 ComfyUI 的 vLLM-Omni 节点和 Workflow 导入到设计画布中"
       },
       "music_gen_enabled": {
-        "title": "音频生成",
+        "title": "音乐生成",
         "description": "为设计画布生成背景音乐（BGM）：规划时自动加入 BGM 节点，成片时混入；关闭后仍保留已保存的模型配置。"
       },
       "progressive_tool_optimize": {
