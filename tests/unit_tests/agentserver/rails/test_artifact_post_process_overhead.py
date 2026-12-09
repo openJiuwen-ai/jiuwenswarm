@@ -25,6 +25,12 @@ from jiuwenswarm.extensions.registry import ExtensionRegistry
     "ls missing 2>/dev/null; pwd",
     "find . -name '*.py'",
     "/usr/bin/head -n 5 a.txt",
+    "(ls >nul)",
+    "dir > NUL && cd ..",
+    "ls &>/dev/null; pwd",
+    "gci 2>$null | select-string foo",
+    "tree -L 2 --noreport",
+    "git log --oneline -5",
 ])
 def test_readonly_commands(command):
     assert ter.is_readonly_exec_command({"command": command}) is True
@@ -46,6 +52,14 @@ def test_readonly_commands(command):
     "git checkout main",
     "git diff --output=patch.diff",
     "tree -o out.txt",
+    "tree -oout.txt",
+    "tree -ao out.txt",
+    "git diff -oout.txt",
+    "echo hi > nul.txt",
+    "ls > /dev/null.log",
+    "ls &>/dev/null.log",
+    "cat a > $null.txt",
+    "ls >&1x",
     "sleep 5; ls",
     "Get-Content a | Set-Content b",
 ])

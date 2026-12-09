@@ -318,12 +318,17 @@ _READONLY_FORBIDDEN_ARGS = {
         "-delete", "-exec", "-execdir", "-ok", "-okdir",
         "-fprint", "-fprint0", "-fprintf", "-fls",
     }),
-    "tree": frozenset({"-o"}),
-    "git": frozenset({"--output", "-o"}),
+    "git": frozenset({"--output"}),
 }
-# 不写文件的重定向：先剔除，剩余的 > 一律视为写文件
+# 写文件的短选项：值可直连（-oout.txt），tree 还可与其他短选项合写（-ao）
+_READONLY_FORBIDDEN_SHORT_OPTION_RE = {
+    "tree": re.compile(r"-[^-]*o"),
+    "git": re.compile(r"-o"),
+}
+# 不写文件的重定向：先剔除，剩余的 > 一律视为写文件。
+# 目标后必须是空白、分隔符或结尾，否则 nul.txt、/dev/null.log、>&1x 会被误删
 _HARMLESS_REDIRECT_RE = re.compile(
-    r"\d?>&\d|&>\s*/dev/null|\d?>\s*(?:/dev/null|\$null|nul)\b",
+    r"(?:\d?>&\d|&>\s*/dev/null|\d?>\s*(?:/dev/null|\$null|nul))(?=$|[\s;&|)])",
     re.IGNORECASE,
 )
 _EXEC_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|&\n]")
@@ -376,6 +381,9 @@ def is_readonly_exec_command(tool_args: Any) -> bool:
         if forbidden and any(
             arg in forbidden or arg.split("=", 1)[0] in forbidden for arg in args
         ):
+            return False
+        short_option = _READONLY_FORBIDDEN_SHORT_OPTION_RE.get(head)
+        if short_option and any(short_option.match(arg) for arg in args):
             return False
     return True
 

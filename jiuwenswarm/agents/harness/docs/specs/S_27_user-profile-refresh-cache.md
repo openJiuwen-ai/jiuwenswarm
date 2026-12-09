@@ -41,7 +41,7 @@ PC、云端共用策略，保留各自接口与鉴权。不改 agent-core 循环
 - `_fetch_outcome() -> _FetchOutcome`：内部检查返回不可变的局部结果，
   `kind` 区分 `ok`、`empty`、`not_found`、`error`，正文放在 `content` 中。
 - `fetch_if_needed() -> str | None`：rail 使用的按需刷新入口，负责合并拉取、有效期、失败冷却和冷缓存限时等待（N1）。
-  成功正文可在磁盘写失败时短期内存复用。
+  成功正文可在磁盘写失败或读不到时短期内存复用；拉取后文件被其他同步方改过，则以文件为准。
 - `OfficeAceUserProfileRail.before_model_call`：保留外层总等待超时与旧缓存降级，
   包括等待其他同身份刷新时的超时。取消等待者不取消在途拉取。
 
@@ -49,7 +49,8 @@ PC、云端共用策略，保留各自接口与鉴权。不改 agent-core 循环
 
 - 文件缓存：原有 `user-profile.md` 正文和 mtime，不引入边车文件，不触碰其他团队文件格式。
 - `_ProfileRefreshState`：在途拉取 `task`、等待截止 `wait_until`、`slow`（上次超过等待上限且未成功）、
-  单调时钟 `next_fetch_at`、上次成功正文 `content`。
+  单调时钟 `next_fetch_at`、上次成功正文 `content`、
+  拉取结束时的文件时间 `cache_mtime_ns`。
 - 模块级弱引用索引按 N5 查找状态，活跃 fetcher 持有强引用；最后一个 fetcher
   释放后状态可回收。进程重启或所有相关 fetcher 释放后，空结果冷却不持久化。
 - 凭据只取 SHA-256 摘要用于索引，不记录明文。配置凭据或其他索引维度变化后重新选状态。
@@ -62,7 +63,7 @@ PC、云端共用策略，保留各自接口与鉴权。不改 agent-core 循环
 1. P1：`OfficeAceUserProfileRail.before_model_call` 读取新鲜缓存，直接按原逻辑注入或移除空段。
 2. P2：缓存缺失/过期，调用 `UserProfileFetcher.fetch_if_needed`，按身份取共享状态并重读文件；
    其他 Agent 或同步方已写入新鲜文件时直接返回。
-3. P3：没有在途拉取且冷却未到期，返回同身份上次成功正文或现有旧文件，不发 HTTP 请求。
+3. P3：没有在途拉取且冷却未到期，返回现有文件或同身份上次成功正文（取舍见接口契约），不发 HTTP 请求。
 4. P4：允许刷新时启动 `_refresh` 任务（已有在途任务则复用）；有旧内容立即返回，没有则等到 `wait_until`。
 5. P5：`_refresh` 通过 `_fetch_outcome` 使用原 PC/cloud 接口；按当前请求的局部结果设置正常周期或失败冷却。
 6. P6：正常正文原子写入并注入；空结果/失败保留旧画像，无旧画像则不注入。
@@ -99,6 +100,8 @@ HTTP 5xx 仍直接降级，不在本次改动中新增请求内重试。
 | 六个并发 rail | 同身份一个在途请求 | `test_concurrent_rails_share_one_cold_empty_request` |
 | 身份/凭据变更 | 不沿用原负缓存 | `test_identity_and_credential_changes_do_not_reuse_negative_cache` |
 | 冷却中同步写文件 | 使用新文件 | `test_new_local_profile_is_used_during_error_cooldown` |
+| 拉取后同步方更新过文件，随后过期 | 刷新期间用文件内容，不用更早的内存正文 | `test_expired_local_update_wins_over_older_memory_content` |
+| 写盘失败且磁盘留有更旧内容 | 使用内存中的新正文 | `test_failed_write_does_not_fall_back_to_older_file` |
 | 取消等待者 | 不取消所有者请求 | `test_cancelled_waiter_does_not_cancel_shared_fetch` |
 | 网络失败 | 保留请求内三次预算，跨轮不重复 | `test_network_failure_cooldown_keeps_existing_retry_budget` |
 | 同步周期为负数/0/1 | 文件新鲜度与空结果检查均采用一分钟下限 | `test_interval_floor_is_shared_by_file_freshness_and_empty_result_cooldown` |

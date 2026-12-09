@@ -64,6 +64,8 @@ class _ProfileRefreshState:
     slow: bool = False
     next_fetch_at: float = 0.0
     content: str | None = None
+    # 上次拉取结束时缓存文件的 mtime，用来识别其他同步方之后的更新
+    cache_mtime_ns: int | None = None
 
 
 _refresh_states: WeakValueDictionary[tuple, _ProfileRefreshState] = WeakValueDictionary()
@@ -164,11 +166,10 @@ class UserProfileFetcher:
         content = self.read_cache()
         if content is not None and self.is_cache_fresh():
             return content
-        if state.content is not None:
-            content = state.content
+        content = self._latest_content(state, content)
 
         task = state.task
-        if task is None or task.done():
+        if task is None or task.done():  # done：任务未启动就被取消
             if monotonic() < state.next_fetch_at:
                 return content
             task = state.task = asyncio.create_task(self._refresh(state))
@@ -182,7 +183,19 @@ class UserProfileFetcher:
             await asyncio.wait({task}, timeout=remaining)
             if not task.done():
                 state.slow = True
-        return state.content if state.content is not None else self.read_cache()
+        return self._latest_content(state, self.read_cache())
+
+    def _latest_content(self, state: _ProfileRefreshState, cached: str | None) -> str | None:
+        """内存正文只在文件读不到，或拉取后文件没再变过（含写盘失败）时使用。"""
+        if state.content is not None and (cached is None or self._cache_mtime_ns() == state.cache_mtime_ns):
+            return state.content
+        return cached
+
+    def _cache_mtime_ns(self) -> int | None:
+        try:
+            return self.cache_path.stat().st_mtime_ns
+        except OSError:
+            return None
 
     async def _refresh(self, state: _ProfileRefreshState) -> None:
         """执行一次共享拉取并记录冷却。"""
@@ -198,7 +211,9 @@ class UserProfileFetcher:
         finally:
             # 包含超时/取消；下一轮不能立即重复失败请求。
             failed = outcome.kind == "error"
+            state.task = None
             state.content = outcome.content
+            state.cache_mtime_ns = self._cache_mtime_ns()
             state.slow = state.slow and failed
             state.next_fetch_at = monotonic() + (
                 _FAILURE_RETRY_SECONDS if failed else self._interval_seconds()

@@ -57,7 +57,8 @@ def install_http(monkeypatch, handler):
 async def call_and_settle(rail):
     """一次模型调用，并等后台拉取结束。"""
     await rail.before_model_call(None)
-    await asyncio.wait({rail._fetcher._refresh_state.task}, timeout=1)
+    if (task := rail._fetcher._refresh_state.task) is not None:
+        await asyncio.wait({task}, timeout=1)
 
 
 @pytest.mark.asyncio
@@ -508,6 +509,51 @@ async def test_failed_atomic_write_still_injects_and_reuses_profile_in_memory(ha
     clock.now += 1
     await rail.before_model_call(None)
     assert len(calls) == len(writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_write_does_not_fall_back_to_older_file(harness, monkeypatch):
+    build, _ = harness
+    rail, builder = build()
+    rail._fetcher.cache_path.write_text("old profile", encoding="utf-8")
+    os.utime(rail._fetcher.cache_path, (0, 0))
+
+    def fail_write(path, text):
+        raise PermissionError("simulated read-only cache directory")
+
+    install_http(monkeypatch, lambda request: httpx.Response(200, json={"content": "new profile"}))
+    monkeypatch.setattr(module.UserProfileFetcher, "_atomic_write_text", staticmethod(fail_write))
+    await call_and_settle(rail)
+    await rail.before_model_call(None)
+    assert "new profile" in builder.sections[SECTION_NAME].content["cn"]
+
+
+@pytest.mark.asyncio
+async def test_expired_local_update_wins_over_older_memory_content(harness, monkeypatch):
+    build, clock = harness
+    rail, builder = build()
+    cloud = SimpleNamespace(content="profile v1", ready=asyncio.Event())
+    cloud.ready.set()
+
+    async def handle(request):
+        await cloud.ready.wait()
+        return httpx.Response(200, json={"content": cloud.content})
+
+    install_http(monkeypatch, handle)
+    await call_and_settle(rail)
+
+    rail._fetcher.cache_path.write_text("profile v2 by local sync", encoding="utf-8")
+    os.utime(rail._fetcher.cache_path, (0, 0))
+    clock.now += 600
+    cloud.content = "profile v3"
+    cloud.ready.clear()
+    await rail.before_model_call(None)
+    assert "profile v2 by local sync" in builder.sections[SECTION_NAME].content["cn"]
+
+    cloud.ready.set()
+    await call_and_settle(rail)
+    await rail.before_model_call(None)
+    assert "profile v3" in builder.sections[SECTION_NAME].content["cn"]
 
 
 @pytest.mark.asyncio

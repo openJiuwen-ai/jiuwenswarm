@@ -61,7 +61,7 @@ class OfficeAceUserProfileRail(DeepAgentRail):
     # ------------------------------------------------------------------
 
     def init(self, agent: "DeepAgent") -> None:
-        """绑定 system_prompt_builder；画像按需拉取，无后台任务。"""
+        """绑定 system_prompt_builder；画像按需拉取，无后台周期任务。"""
         self._system_prompt_builder = getattr(agent, "system_prompt_builder", None)
         if self._system_prompt_builder is None:
             logger.warning(
