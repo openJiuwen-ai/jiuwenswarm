@@ -5140,6 +5140,7 @@
       "duplicateName": "专家名称已存在，请更换名称后重试。",
       "deleteSuccess": "专家「{{name}}」已删除。",
       "createSuccess": "专家「{{name}}」已创建。",
+      "updateSuccess": "专家「{{name}}」已更新。",
       "installSuccess": "专家「{{name}}」已安装。",
       "uninstallSuccess": "专家「{{name}}」已卸载。",
       "agentUnavailable": "该专家已不存在，请刷新列表后重试。",

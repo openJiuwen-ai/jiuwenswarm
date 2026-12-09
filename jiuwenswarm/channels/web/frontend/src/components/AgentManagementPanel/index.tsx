@@ -1254,10 +1254,13 @@ export function AgentManagementPanel({
       setEditingId(null);
       setMineQuery('');
       setView('mine');
-      // handleInstall 内部捕获安装异常并以 failed/uncertain 返回（不抛出）；
-      // 这两种结果下不弹「已创建」成功提示，避免与错误 toast/内联错误同屏矛盾。
-      // 仅安装成功（installed）或排队挂起（queued）才提示创建成功。
-      if (!isEdit && installOutcome !== 'failed' && installOutcome !== 'uncertain') {
+      // handleInstall captures install failures internally and returns
+      // failed/uncertain (it does not throw). Suppress the create-success
+      // toast for those outcomes so it never appears alongside the error
+      // feedback; the edit path announces the update instead.
+      if (isEdit) {
+        showActionSuccess(t('agentManagement.states.updateSuccess', { name: draft.name.trim() }));
+      } else if (installOutcome !== 'failed' && installOutcome !== 'uncertain') {
         showActionSuccess(t('agentManagement.states.createSuccess', { name: draft.name.trim() }));
       }
     } catch (error) {
