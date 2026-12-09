@@ -2221,14 +2221,36 @@ def _deep_agent_kv_cache_affinity_config(
 
 
 def _build_context_assemble_rail(*, compact: bool = False) -> ContextAssembleRail | None:
-    """Build ContextAssembleRail."""
+    """Build ContextAssembleRail.
+
+    Newer cores take ``include_tools`` so compact work/plan prompts can omit the
+    tools section. The core shipped with this runtime does not, and passing the
+    argument makes construction return None. Registering that None later fails
+    the turn with ``'NoneType' object has no attribute 'init'``.
+    """
     try:
         context_assemble_rail = ContextAssembleRail(include_tools=not compact)
         logger.info("[JiuWenSwarmDeepAdapter] ContextAssembleRail create success")
+        return context_assemble_rail
+    except TypeError as exc:
+        if "include_tools" not in str(exc):
+            logger.warning("[JiuWenSwarmDeepAdapter] ContextAssembleRail create failed: %s", exc)
+            return None
+        try:
+            context_assemble_rail = ContextAssembleRail()
+        except Exception as fallback_exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] ContextAssembleRail create failed: %s",
+                fallback_exc,
+            )
+            return None
+        logger.info(
+            "[JiuWenSwarmDeepAdapter] ContextAssembleRail created without include_tools"
+        )
+        return context_assemble_rail
     except Exception as exc:
         logger.warning("[JiuWenSwarmDeepAdapter] ContextAssembleRail create failed: %s", exc)
-        context_assemble_rail = None
-    return context_assemble_rail
+        return None
 
 
 def _resolve_session_memory_config(context_engine_cfg: dict[str, Any]) -> dict[str, Any] | None:
@@ -3042,6 +3064,9 @@ class JiuWenSwarmDeepAdapter:
         # reconcile. Until then the child is speculative/unused and may be
         # replaced when the first chat reveals different frozen MCP inputs.
         self._session_mcp_reconcile_started: bool = False
+        # Per-request hints when an enterprise preset MCP is skipped. The stream
+        # path pops one entry and sends it as chat.notice.
+        self._pending_skipped_mcp_notices: dict[str, dict[str, Any]] = {}
         self._auto_harness_service: Optional[AutoHarnessService] = None
         self._dreaming_started = False
         self._dreaming_mode: str = "agent"
@@ -3662,16 +3687,13 @@ class JiuWenSwarmDeepAdapter:
                 save_session_equipment,
             )
 
+            mcp_value, mcp_extra = await self._persisted_mcp_selection(request)
             save_session_equipment(
                 request.session_id or "",
                 agent_template_name=bound_name,
                 plugin_names=[],
-                mcp=params.get("mcp"),
-                **(
-                    {"preset_mcp_applied": params.get("preset_mcp_applied")}
-                    if "preset_mcp_applied" in params
-                    else {}
-                ),
+                mcp=mcp_value,
+                **mcp_extra,
             )
             return None
 
@@ -3808,16 +3830,13 @@ class JiuWenSwarmDeepAdapter:
             save_session_equipment,
         )
 
+        mcp_value, mcp_extra = await self._persisted_mcp_selection(request)
         await asyncio.to_thread(save_session_equipment,
             request.session_id or "",
             agent_template_name=params.get("agent_template_name"),
             plugin_names=selected_plugins,
-            mcp=params.get("mcp"),
-            **(
-                {"preset_mcp_applied": params.get("preset_mcp_applied")}
-                if "preset_mcp_applied" in params
-                else {}
-            ),
+            mcp=mcp_value,
+            **mcp_extra,
         )
         if app_package is not None and "client_state" in params:
             from jiuwenswarm.server.client_attachments import save_client_state
@@ -6710,6 +6729,7 @@ class JiuWenSwarmDeepAdapter:
         (default-on). When ``mcp`` is present (including ``[]``), the explicit
         list wins so the session ``+`` panel can disable presets.
         """
+        self._drop_skipped_mcp_notice(getattr(execution_request, "request_id", None), session_id)
         if (
             runtime_binding is not None
             and (
@@ -6857,6 +6877,71 @@ class JiuWenSwarmDeepAdapter:
                 "Enterprise MCP unavailable; continuing chat session_id=%s request_id=%s mcp_names=%s",
                 session_id, getattr(execution_request, "request_id", None), sorted(skipped_names),
             )
+            self._stash_skipped_mcp_notice(session_id, execution_request, skipped_names)
+
+    def pop_skipped_mcp_notice(self, request_id: str | None = None) -> dict[str, Any] | None:
+        """Return this request's skip hint, then clear it."""
+        notices = getattr(self, "_pending_skipped_mcp_notices", None)
+        if not isinstance(notices, dict):
+            return None
+        notice = notices.pop(self._skipped_mcp_notice_key(request_id, None), None)
+        return notice if isinstance(notice, dict) else None
+
+    def _drop_skipped_mcp_notice(self, request_id: str | None, session_id: str | None) -> None:
+        notices = getattr(self, "_pending_skipped_mcp_notices", None)
+        if isinstance(notices, dict):
+            notices.pop(self._skipped_mcp_notice_key(request_id, session_id), None)
+
+    @staticmethod
+    def _skipped_mcp_notice_key(request_id: str | None, session_id: str | None) -> str:
+        return str(request_id or session_id or "")
+
+    def _stash_skipped_mcp_notice(
+        self,
+        session_id: str | None,
+        execution_request: AgentRequest | None,
+        skipped_names: set[str],
+    ) -> None:
+        """Remember a user-facing hint when an enterprise preset MCP is skipped.
+
+        ``reconcile_session_mcp`` still returns None. Notices are kept per
+        request so overlapping turns do not replace each other. The stream
+        path pops this payload and sends it as ``chat.notice``.
+        """
+        names = [str(name) for name in sorted(skipped_names) if str(name).strip()]
+        if not names:
+            return
+        request_id = getattr(execution_request, "request_id", None)
+        notices = getattr(self, "_pending_skipped_mcp_notices", None)
+        if not isinstance(notices, dict):
+            notices = {}
+            self._pending_skipped_mcp_notices = notices
+        while len(notices) >= 32:
+            notices.pop(next(iter(notices)))
+        english = False
+        try:
+            language = str(self._resolve_configured_prompt_language() or "").lower()
+            english = language.startswith("en")
+        except Exception:
+            english = False
+        joined = ", ".join(names) if english else "、".join(names)
+        if english:
+            content = (
+                f"Preset connector {joined} is unavailable. Please turn it off. "
+                "It was skipped for this turn and the conversation will continue."
+            )
+        else:
+            content = f"预置连接器 {joined} 暂不可用，请关闭。本轮已跳过，对话将继续。"
+        notices[self._skipped_mcp_notice_key(request_id, session_id)] = {
+            "event_type": "chat.notice",
+            "notice_type": "enterprise_mcp_skipped",
+            "level": "warning",
+            "content": content,
+            "mcp_names": names,
+            "request_id": request_id,
+            "session_id": session_id,
+            "timestamp": time.time() * 1000,
+        }
 
     def _start_mcp_prewarm(self) -> None:
         """后台预热 connected MCP 的进程级连接缓存（仅 web root adapter）。
@@ -14597,11 +14682,16 @@ class JiuWenSwarmDeepAdapter:
                 in (NEW_AGENT_WORK_NORMAL, NEW_AGENT_WORK_PLAN)
                 and getattr(self, "_session_instance_agent_definition", None) is None
             ))
-            self._context_assemble_mode = "agent"
-            await self._instance.register_rail(self._context_assemble_rail)
-            logger.info(
-                "[JiuWenSwarmDeepAdapter] %s registered for agent mode", "ContextAssembleRail"
-            )
+            if self._context_assemble_rail is None:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] ContextAssembleRail unavailable; continuing without it"
+                )
+            else:
+                self._context_assemble_mode = "agent"
+                await self._instance.register_rail(self._context_assemble_rail)
+                logger.info(
+                    "[JiuWenSwarmDeepAdapter] %s registered for agent mode", "ContextAssembleRail"
+                )
 
         # ContextProcessorRail
         if context_enabled:
@@ -24880,6 +24970,40 @@ class JiuWenSwarmDeepAdapter:
             )
             raise
 
+
+    async def _persisted_mcp_selection(
+        self, request: AgentRequest,
+    ) -> tuple[Any, dict[str, Any]]:
+        """Choose the connector list ``save_session_equipment`` should write.
+
+        ``mcp`` on chat.send is tri-state. An explicit list, including ``[]``,
+        is the user's choice and is stored as given. Omission keeps the stored
+        list. Enterprise omission means the routed preset connectors are still
+        on, so the first turn records those names. Writing ``[]`` for that
+        omission makes the extension panel look turned off and the next turn
+        sends an explicit empty list.
+        """
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _KEEP_SESSION_MCP,
+        )
+
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        extra: dict[str, Any] = {}
+        if "preset_mcp_applied" in params:
+            extra["preset_mcp_applied"] = params.get("preset_mcp_applied")
+        if "mcp" in params:
+            return params.get("mcp"), extra
+        from jiuwenswarm.enterprise.config.config_provider import (
+            ConfigSource, resolve_config_source,
+        )
+        if resolve_config_source() != ConfigSource.ENTERPRISE:
+            return _KEEP_SESSION_MCP, extra
+        names = await self.load_enterprise_mcp_names(request)
+        if not names:
+            return _KEEP_SESSION_MCP, extra
+        ordered = sorted(names)
+        extra.setdefault("preset_mcp_applied", ordered)
+        return ordered, extra
 
     async def load_enterprise_mcp_names(self, request: AgentRequest) -> set[str] | None:
         """Refresh this adapter's policy cache and return enabled MCP names.
