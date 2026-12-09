@@ -25,6 +25,10 @@ from jiuwenswarm.dotenv_early import load_dotenv_runtime
 
 from jiuwenswarm.common.local_env_config import promote_staged_env
 from jiuwenswarm.edition import is_enterprise
+from jiuwenswarm.server.runtime.agent_adapter.mcp_app_context import (
+    mcp_app_context_fields,
+    turn_metadata_with_mcp_app_context,
+)
 from jiuwenswarm.perf.interface_hooks import mark_request_stage
 from jiuwenswarm.server.runtime.reload_result import ReloadResult
 from jiuwenswarm.server.runtime.agent_adapter.agent_adapters import (
@@ -1215,6 +1219,8 @@ def build_user_prompt(content: str | dict, files: dict, channel: str, language: 
         user_message_context["trusted_dirs"] = json.dumps(trusted_dirs, ensure_ascii=False)
     if supplementary_info:
         user_message_context["supplementary_info"] = supplementary_info
+    # MCP App 状态回流（不可信快照，归一化与标注见 mcp_app_context 模块）
+    user_message_context.update(mcp_app_context_fields(metadata))
 
     # 仿 Claude Code statusline-setup: 把指令文本直接嵌入 prompt
     base_prompt = interaction_prefix + prompt + json.dumps(user_message_context, ensure_ascii=False)
@@ -2040,7 +2046,7 @@ class JiuWenSwarm:
                         channel=channel,
                         language=language,
                         trusted_dirs=explicit_trusted_dirs,
-                        metadata=request.metadata,
+                        metadata=turn_metadata_with_mcp_app_context(request.metadata, params),
                         skills=skills,
                         supplementary_info=supplementary,
                     )
@@ -2051,7 +2057,7 @@ class JiuWenSwarm:
                     channel=channel,
                     language=language,
                     trusted_dirs=explicit_trusted_dirs,
-                    metadata=request.metadata,
+                    metadata=turn_metadata_with_mcp_app_context(request.metadata, params),
                     skills=skills,
                     supplementary_info=supplementary,
                 )
