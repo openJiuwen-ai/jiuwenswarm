@@ -10,7 +10,7 @@ import pytest
 
 from jiuwenbox.models.sandbox import PolicyMode
 from jiuwenbox.server.etcd_sync import ETCD_CONFIG_KEY_ENV, ETCD_ENDPOINTS_ENV
-from jiuwenbox.server.etcd_sync.client import FetchResult, PolicySyncClient
+from jiuwenbox.server.etcd_sync.client import EtcdError, FetchResult, PolicySyncClient
 from jiuwenbox.server.etcd_sync.service import PolicySyncService
 
 
@@ -191,6 +191,31 @@ async def test_from_env_ignores_endpoints_outside_agentos_profile(monkeypatch):
     service = PolicySyncService.from_env(_FakeManager())
     assert service.enabled is False
     assert service.endpoints == []
+
+
+def test_from_env_https_requires_client_cert(monkeypatch, tmp_path):
+    monkeypatch.setenv("JIUWENBOX_RUNTIME_PROFILE", "agentos")
+    monkeypatch.setenv(ETCD_ENDPOINTS_ENV, "https://127.0.0.1:32379")
+    monkeypatch.delenv("JIUWENBOX_ETCD_TLS_CA", raising=False)
+    monkeypatch.delenv("JIUWENBOX_ETCD_TLS_CERT", raising=False)
+    monkeypatch.delenv("JIUWENBOX_ETCD_TLS_KEY", raising=False)
+    with pytest.raises(EtcdError):
+        PolicySyncService.from_env(_FakeManager())
+
+    ca = tmp_path / "ca.crt"
+    cert = tmp_path / "client.crt"
+    key = tmp_path / "client.key"
+    for path in (ca, cert, key):
+        path.write_text("material", encoding="utf-8")
+    monkeypatch.setenv("JIUWENBOX_ETCD_TLS_CA", str(ca))
+    monkeypatch.setenv("JIUWENBOX_ETCD_TLS_CERT", str(cert))
+    monkeypatch.setenv("JIUWENBOX_ETCD_TLS_KEY", str(key))
+    service = PolicySyncService.from_env(_FakeManager())
+    assert service.endpoints == ["https://127.0.0.1:32379"]
+    # getattr avoids pylint protected-access on the resolved client material.
+    tls = getattr(service, "_tls")
+    assert tls is not None
+    assert tls.ca == str(ca)
 
 
 @pytest.mark.asyncio

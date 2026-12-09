@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 from typing import Any
+from urllib.parse import urlparse
 
 from jiuwenbox.models.sandbox import PolicyMode
 from jiuwenbox.server.etcd_sync import (
@@ -20,9 +21,12 @@ from jiuwenbox.server.etcd_sync import (
     ETCD_ENDPOINTS_ENV,
 )
 from jiuwenbox.server.etcd_sync.client import (
+    EtcdTlsMaterial,
     FetchResult,
     PolicySyncClient,
+    etcd_tls_from_env,
     parse_etcd_endpoints,
+    resolve_etcd_tls,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,10 +46,12 @@ class PolicySyncService:
         etcd_endpoints: list[str],
         key: str = CONFIG_SYNC_KEY,
         client: PolicySyncClient | None = None,
+        tls: EtcdTlsMaterial | None = None,
     ) -> None:
         self._manager = manager
         self._endpoints = parse_etcd_endpoints(etcd_endpoints)
         self._key = (key or "").strip() or CONFIG_SYNC_KEY
+        self._tls = resolve_etcd_tls(self._endpoints, tls) if self._endpoints else None
         self._client = client
         self._task: asyncio.Task[None] | None = None
         self._last_applied_mod_revision = 0
@@ -56,10 +62,12 @@ class PolicySyncService:
         if os.getenv("JIUWENBOX_RUNTIME_PROFILE", "").strip().lower() != "agentos":
             endpoints = []
         raw_key = (os.environ.get(ETCD_CONFIG_KEY_ENV) or "").strip()
+        https = any(urlparse(endpoint).scheme == "https" for endpoint in endpoints)
         return cls(
             manager,
             etcd_endpoints=endpoints,
             key=raw_key or CONFIG_SYNC_KEY,
+            tls=etcd_tls_from_env() if https else None,
         )
 
     @property
@@ -91,6 +99,7 @@ class PolicySyncService:
         client = self._client or PolicySyncClient(
             etcd_endpoints=self._endpoints,
             key=self._key,
+            tls=self._tls,
         )
         self._client = client
         self._task = asyncio.create_task(
