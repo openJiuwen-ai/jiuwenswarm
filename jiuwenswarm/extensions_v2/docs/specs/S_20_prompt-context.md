@@ -70,6 +70,35 @@
 
 Python 适配层可提供 `instruction_files` 只读别名；事件对外字段保持 `instructionFiles`。
 
+### 2.3 SessionContext 元数据
+
+Handler 通过 `ops.session_context` 读取本次请求的宿主事实：`session_id` 是请求的会话 ID，`cwd` 是解析后的
+请求工作目录。`ops.session_context.metadata` 由 `_session_metadata()` 构造，不是事件输入字段。EventBus 把它冻结为
+只读映射，其中的列表变为元组。
+
+| 键 | 类型 | 来源 | 语义 |
+| --- | --- | --- | --- |
+| `request_id` | `str` | `AgentRequest.request_id` | 本次 `chat.send` 的请求 ID，也是本条提示在会话历史中用户行的 `request_id`。 |
+| `mode` | `str` | 触发事件时的 `request.params["mode"]` | 本条提示实际运行的模式；请求携带模式时，也是其历史用户行的 `mode`。触发前 AgentServer 已结算模式：把未提交的路由改动恢复为已存储模式，写回规范模式名，并按计划状态调整。请求没有模式时为空字符串。steer、follow_up 输入例外，见下文。 |
+| `channel_id` | `str` | `AgentRequest.channel_id` | 请求渠道，仅供诊断。 |
+| `prompt_channel` | `str` | `turn.prompt_channel()` | 提示渠道，仅供诊断。 |
+| `context_names` | `tuple[str, ...]` | 输入 blocks 的名称 | 仅供诊断。 |
+| `context_count` | `int` | 输入 blocks 数量 | 仅供诊断。 |
+| `instruction_file_count` | `int` | 输入 `instructionFiles` 数量 | 仅供诊断；宿主当前不提供输入文件，值为 0。 |
+| `is_stream` | `bool` | `AgentRequest.is_stream` | 仅供诊断。 |
+| `origin_kind` | `str` | `turn.origin_kind` | 仅供诊断；gate 只放行 `external_user_authored`。 |
+
+- `request_id` 和 `mode` 是本规约约定的语义；其余键仅供诊断，宿主调整它们不视为契约变化。
+- `mode` 不经过 `deprecate_mode`。Web 页面主输入框发送三段式名称（如 `agent.work.normal`、`team.work.normal`）；
+  其他发送方或旧客户端仍可能产生 `agent`、`team`、`code.team` 等旧名称。
+- 触发事件前，宿主已把本条提示的用户行排入会话历史写入队列；`ag-ui` 渠道例外，其用户行在
+  `execution.status` 为 `accepted` 后写入。
+- Web 页面在回合运行中追加的 steer、follow_up 输入（`input_mode`）也触发本事件，但上面关于 `mode` 和用户行的
+  约定不成立。它们经 `deliver_session_input` 投递，`mode` 只经过请求规范化（未提交的路由改动恢复为已存储模式），
+  不经 `prepare_chat_turn` 和计划状态调整。触发时还没有这条输入的用户行：steer 在投递被接受后写入；回合中途送达的
+  steer 和 follow_up 由运行中回合在输入边界写入，行的 `mode` 取运行中请求的模式；投递失败时不写。因此 Handler
+  触发时在历史中找不到这条输入，也不能假定 `mode` 与之后写入的用户行一致。
+
 ## 3. 不变量
 
 1. **PC-01 完整集合：** 每次适用的 UserTurn 只触发一次 `prompt.context`，输入和输出都表示完整
@@ -102,7 +131,7 @@ Python 适配层可提供 `instruction_files` 只读别名；事件对外字段�
 ### 4.2 `prompt.context`
 
 - **入口与形态：** `Event("prompt.context", PromptContextInput)`，由
-  `await ExtensionEventBus.trigger(event, SessionContext(...))` 异步触发。
+  `await ExtensionEventBus.trigger(event, SessionContext(...))` 异步触发；SessionContext 元数据见第 2.3 节。
 - **调用方与前置条件：** AgentServer `JiuWenSwarm._build_inputs_async()`；请求必须同时满足 unary/stream、
   非空 `session_id`、`ReqMethod.CHAT_SEND`、`turn.origin_kind == "external_user_authored"`；team/team mode/group-chat
   请求也在范围内，满足后才使用
@@ -221,8 +250,12 @@ skill rebuild、`attach_only` 订阅和其它专用入口即使经过异步 help
 
 - 事件模型、matcher、validator、CORE 和 Handler 链：
   `tests/unit_tests/extensions_v2/test_prompt_context.py`。
-- AgentServer 触发一次、结果投影、已知 block 删除、范围旁路和 fail-open：
-  `tests/unit_tests/agentserver/test_prompt_context_integration.py`。
+- AgentServer 触发一次、USER Handler 读到的 `request_id` 与 `mode` 元数据、结果投影、已知 block 删除、
+  范围旁路和 fail-open：`tests/unit_tests/agentserver/test_prompt_context_integration.py`。
+- 触发前的模式结算与 USER Handler 读到的 `mode`：同一集成测试先对请求运行 `normalize_request` 和
+  `prepare_chat_turn`（存储与请求模式不一致、Team、旧模式名、计划漂移），再触发事件，并断言元数据只读；
+  `prepare_chat_turn` 的完整结算矩阵见 `tests/unit_tests/runtime/test_request.py`。计划状态调整
+  （`PlanModeController.ensure_state` 回退被阻止的计划进入）不在该集成用例中驱动。
 - UserTurn 原有字段和渲染兼容：`tests/unit_tests/server/test_user_turn.py`。
 - 异步入口相关回归：`tests/unit_tests/agentserver/test_agentserver_modes.py`、
   `tests/unit_tests/agentserver/test_context_usage.py`、

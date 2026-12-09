@@ -196,7 +196,8 @@ metadata={request_id, channel_id, prompt_channel, mode,
 ```
 
 metadata 不放用户全文、block 文本、文件内容、完整 `request.params` 或凭据；事件输入本身只在当前
-调用链中承载 context 文本。
+调用链中承载 context 文本。各键的来源与语义见
+[S_20 第 2.3 节](../specs/S_20_prompt-context.md#23-sessioncontext-元数据)，其中 `request_id` 和 `mode` 为约定语义。
 
 ### 5.5 异步入口与特殊路径
 
@@ -257,6 +258,7 @@ applicability gate 的外部用户 session `CHAT_SEND` 请求（含 team/team mo
 | Python 编译检查 | 本次变更的实现/测试文件 `py_compile` 通过 |
 | 差异检查 | 本次 `git diff --check` 通过；未创建暂存差异 |
 | `attach_only` 旁路（2026-12-09） | `test_prompt_context_integration.py` **26 passed**。旁路矩阵新增两条 Team `attach_only` 用例（空 query、带文字），gate 未加该条件时两条都失败（事件被触发）；另有只带文件的提示和 Web steer、follow_up 输入的触发用例。把该判定换成“文字为空即旁路”，或把 `input_mode` 加入旁路，都会使对应用例失败。补充这些用例前，第 7.1 节回归文件、`test_assembly.py` 及全部含 `attach_only` 的测试文件共 23 个，**1507 passed**；命令使用 `-o addopts='' --asyncio-mode=auto` |
+| SessionContext 元数据（2026-12-09） | `test_prompt_context_integration.py` 断言 USER Handler 读到的 `session_id`、`metadata["request_id"]` 与 `metadata["mode"]`。另有 5 条用例先对请求运行 `normalize_request` 和 `prepare_chat_turn`（存储与请求模式不一致、Team、旧模式名、计划漂移）再触发事件，断言 Handler 读到结算后的模式且元数据只读；去掉规范化时其中 3 条失败。与 `test_prompt_context.py` 合计 **48 passed**；命令使用 `-o addopts='' --asyncio-mode=auto` |
 
 上述测试不启动真实模型，不宣称 openjiuwen system section、attachment 或 ContextEngine 已消费
 `instructionFiles`。仓库约束禁止本次协作运行格式化和静态检查工具，因此未执行 Ruff、mypy 或 formatter。
@@ -278,3 +280,7 @@ applicability gate 的外部用户 session `CHAT_SEND` 请求（含 team/team mo
 - 2026-11-04：将外部设计稿落地为当前 AgentServer 事件、异步输入构造和 UserTurn 投影；补充完整结果 carrier 和 fail-open 语义。
 - 2026-11-07：按实际业务要求将 team/team mode/group chat 纳入生效范围，并将所有 admission/bypass 条件收敛到集中式 `is_prompt_context_applicable()` gate；补充、control、retry、`auto_harness`、A2UI、内部/跨 session 继续旁路。
 - 2026-12-09：Web 页面展示 Team 会话或群聊时发送的 `attach_only` 订阅（空 query 的 `chat.send`，只接收消息、不提交输入）此前通过 gate，以空文本触发本事件；现由集中式 gate 旁路，旁路矩阵新增对应用例。同日更正各处旁路说明：gate 只旁路 Gateway 排队补发的 `is_supplement` 补充消息，Web 页面经 `deliver_session_input` 投递的 steer、follow_up 输入（`input_mode`）通过 gate 并触发本事件，此前写作“补充输入旁路”与实现不符；行为不变，触发矩阵补充对应用例。
+- 2026-12-09：第 5.4 节只列出 SessionContext 元数据的键名，未说明含义。S_20 新增第 2.3 节，列出各键来源，并约定
+  `request_id`（本次 `chat.send` 的请求 ID）和 `mode`（已结算的实际运行模式）的语义；集成测试断言 USER Handler 读到这两个键，
+  并在触发前运行请求的模式结算。steer、follow_up 输入是例外：触发时还没有用户行，`mode` 不经 `prepare_chat_turn`
+  与计划状态调整，S_20 第 2.3 节写明。宿主行为不变。

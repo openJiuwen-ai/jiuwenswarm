@@ -35,9 +35,10 @@ async def test_async_build_inputs_prepares_prompt_context_once_and_projects_resu
     register_prompt_context_events(bus)
     await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
     observed = []
+    sessions = []
 
     async def rewrite(event, ops, next_handler):
-        del ops
+        sessions.append(ops.session_context)
         observed.append(event.event_input)
         return PromptContextResult(
             blocks=[
@@ -77,6 +78,9 @@ async def test_async_build_inputs_prepares_prompt_context_once_and_projects_resu
 
     assert len(observed) == 1
     assert [block.name for block in observed[0].blocks] == ["currentDate", "interactionContext"]
+    assert sessions[0].session_id == "session-prompt-context"
+    assert sessions[0].metadata["request_id"] == "req-prompt-context"
+    assert sessions[0].metadata["mode"] == "agent"
     assert envelope["timestamp"] == "changed-date"
     assert inputs["query"].startswith("\nchanged-interaction\n\n")
     assert envelope["prompt_context"] == {
@@ -94,6 +98,83 @@ async def test_async_build_inputs_prepares_prompt_context_once_and_projects_resu
 
     turn.with_text("team rewrite").render()
     assert len(observed) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_mode", "requested_mode", "settled_mode"),
+    [
+        ("agent.work.normal", "team.work.normal", "agent.work.normal"),
+        ("team.work.normal", "agent.work.normal", "team.work.normal"),
+        ("agent", "team", "agent.work.normal"),
+        # A legacy name sent by an older client reaches handlers as sent (S_20 section 2.3).
+        ("agent.work.normal", "agent", "agent"),
+        ("agent.work.normal", "agent.work.plan", "agent.work.plan"),
+    ],
+    ids=["stored-agent-wins", "stored-team-wins", "legacy-stored-name", "legacy-requested-name-kept", "plan-drift-kept"],
+)
+async def test_prompt_context_metadata_carries_the_mode_settled_before_the_event(
+    tmp_path, monkeypatch, stored_mode, requested_mode, settled_mode,
+) -> None:
+    """The Runtime settles the request mode before the facade fires the event; handlers read that mode."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from jiuwenswarm.runtime.request import prepare_chat_turn
+    from jiuwenswarm.runtime.service import AgentRuntime
+    from jiuwenswarm.server.runtime.session import lifecycle, session_metadata
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(session_metadata, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(lifecycle, "get_agent_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(lifecycle, "get_agent_root_dir", lambda *_args, **_kwargs: tmp_path)
+    session_metadata._METADATA_QUEUE.join()
+    session_metadata._METADATA_CACHE.clear()
+    session_metadata.init_session_metadata(
+        session_id="settled-mode", channel_id="web", mode=stored_mode, work_mode="work",
+    )
+    request = AgentRuntime.normalize_request(AgentRequest(
+        request_id="req-settled-mode",
+        channel_id="web",
+        session_id="settled-mode",
+        req_method=ReqMethod.CHAT_SEND,
+        is_stream=True,
+        params={"query": "plan the trip", "mode": requested_mode, "work_mode": "work"},
+    ))
+
+    async def get_agent_for_request(_request, **kwargs):
+        kwargs["admit_request"]()
+        return object()
+
+    manager = SimpleNamespace(wait_for_session_prewarm=AsyncMock(), get_agent_for_request=get_agent_for_request)
+    await prepare_chat_turn(manager, request, "web", sync_metadata=False)
+
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
+    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
+    bus = ExtensionEventBus()
+    register_prompt_context_events(bus)
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    seen = []
+
+    async def observe(event, ops, next_handler):
+        seen.append(ops.session_context.metadata)
+        return await next_handler(event)
+
+    bus.register_event_handler(PROMPT_CONTEXT_EVENT, observe, {}, HandlerLevel.USER)
+    monkeypatch.setattr(prompt_context_module, "_get_extension_bus", lambda: bus)
+    try:
+        await interface_module.JiuWenSwarm().build_inputs_async(request)
+    finally:
+        session_metadata._METADATA_QUEUE.join()
+        session_metadata.remove_session_metadata_cache("settled-mode")
+
+    assert [metadata["mode"] for metadata in seen] == [settled_mode]
+    assert seen[0]["request_id"] == "req-settled-mode"
+    with pytest.raises(TypeError):
+        seen[0]["mode"] = "team.work.normal"
+    assert isinstance(seen[0]["context_names"], tuple)
 
 
 @pytest.mark.asyncio
