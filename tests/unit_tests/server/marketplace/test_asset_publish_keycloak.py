@@ -156,11 +156,11 @@ async def test_keycloak_supervisor_rejects_untrusted_websocket_before_worker_dis
 
 
 @pytest.mark.asyncio
-async def test_runtime_http_publish_requires_gateway_and_matching_routed_owner(monkeypatch):
-    from jiuwenswarm.common.schema.agent import AgentResponse
+async def test_runtime_http_publish_requires_gateway_matching_owner_and_web_channel(monkeypatch):
     from jiuwenswarm.common.schema.message import ReqMethod
     from jiuwenswarm.server.agent_http_routes import build_http_app
     from jiuwenswarm.server.app_services import AppServices
+    from jiuwenswarm.server.management.assets import AssetsManagement
 
     owner = "d3284f84-95c3-4388-a29e-d74ec86163b8"
     trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -168,9 +168,9 @@ async def test_runtime_http_publish_requires_gateway_and_matching_routed_owner(m
     monkeypatch.setenv("JIUWENSWARM_GATEWAY_INTERNAL_TOKEN", "synthetic-internal-token")
     services = AppServices()
     record = {"execution_status": "completed", "result": {"asset_id": "hub-demo"}}
-    services.asset_publish = AsyncMock(
-        return_value=AgentResponse(request_id="runtime-publish", channel_id="web", ok=True, payload=record)
-    )
+    api = SimpleNamespace(auth_mode="keycloak", call=AsyncMock(return_value=record))
+    host = SimpleNamespace(_get_asset_publish_api=AsyncMock(return_value=api))
+    services.asset_publish = AsyncMock(wraps=AssetsManagement(host).publish)
     body = {"_auth_mode": "keycloak", "_publish_owner": {"iam_user_id": owner}}
     headers = {"X-Request-Id": "runtime-publish", "X-Channel-Id": "web", "X-User-Id": owner, "traceparent": trace}
     path = "/api/v1/marketplace/asset-publish/status"
@@ -182,9 +182,16 @@ async def test_runtime_http_publish_requires_gateway_and_matching_routed_owner(m
         assert response.json()["error"]["code"] == "IDENTITY_MISMATCH"
         services.asset_publish.assert_not_awaited()
 
+        channel_headers = {name: value for name, value in headers.items() if name != "X-Channel-Id"}
+        for invalid_headers in (channel_headers, {**channel_headers, "X-Channel-Id": "tui"}):
+            response = await client.post(path, json=body, headers=invalid_headers)
+            assert response.json()["error"]["code"] == "WEB_CHANNEL_REQUIRED"
+        host._get_asset_publish_api.assert_not_awaited()
+
         response = await client.post(path, json=body, headers=headers)
 
     assert response.json() == {"request_id": "runtime-publish", "ok": True, "data": {"result": record}}
+    api.call.assert_awaited_once_with("status", {}, gateway_user=owner, iam_owner=owner)
     request, _ = services.asset_publish.await_args.args
     assert request.req_method == ReqMethod.ASSETS_PUBLISH_STATUS
     assert request.user_id == owner

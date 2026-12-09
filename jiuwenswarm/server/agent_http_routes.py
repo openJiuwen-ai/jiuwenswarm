@@ -309,7 +309,8 @@ async def _runtime_asset_publish(
             raise PublishContextError("AUTH_MODE_UNSUPPORTED")
         owner = publish_owner(request, params, mode=mode)
         user_id, _ = _rebuild_identity_from_headers(request)
-        if user_id != owner or _header(request, "x-channel-id", "") != "web":
+        # Gateway projects the authenticated IAM owner into the publish routing identity.
+        if user_id != owner:
             raise PublishContextError("IDENTITY_MISMATCH")
         publish = app_services.asset_publish
         if publish is None:
