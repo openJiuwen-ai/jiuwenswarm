@@ -1392,14 +1392,34 @@ def _rmdir_locked(path: Path) -> None:
     _with_windows_lock_release([path], path.rmdir)
 
 
+def _is_compat_link_info(info: os.stat_result) -> bool:
+    """lstat 结果判定兼容链形态：POSIX 软链，或 Windows junction（reparse 挂载点）。"""
+    return stat.S_ISLNK(info.st_mode) or (
+        os.name == "nt" and getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
+
+
 def _is_migration_link(path: Path) -> bool:
     try:
         info = path.lstat()
     except FileNotFoundError:
         return False
-    return stat.S_ISLNK(info.st_mode) or (
-        os.name == "nt" and getattr(info, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
-    )
+    return _is_compat_link_info(info)
+
+
+def is_compat_link(path: Path) -> bool:
+    """path 是否为软链或 Windows 目录联接（junction）。
+
+    lstat 抛 OSError（父目录权限、路径过长等）按"不是链"处理——web 文件
+    API 的保守语义；迁移路径内部保留更窄的异常策略（``_is_migration_link``
+    只吞 FileNotFoundError，其余照抛以中止迁移），两者共用
+    ``_is_compat_link_info`` 判定核心。
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return _is_compat_link_info(info)
 
 
 def _same_migration_path(old: Path, new: Path) -> bool:
@@ -1829,9 +1849,11 @@ def _ensure_legacy_compat_symlinks(workspace_dir: Path, *, require_target: bool 
     个人版安装新版本运行一段时间后回滚老版本：业务数据已剪切进 profile/，
     老版本仍按数据根平铺路径读写——在老位置放相对软链，使新老两条路径
     指向同一份数据，回滚后老版本继续读写新数据不丢不断。规则：
-    - 老位置存在真实目录/文件 → 不动（迁移未完成，软链会遮蔽数据）；
-    - 老位置已是软链 → 仅在指向不一致时替换；
-    - 平台禁止软链（如 Windows 未开开发者模式）→ 静默跳过；
+    - 老位置存在真实目录/文件 → 不动并告警（迁移未完成，软链会遮蔽数据）；
+    - 老位置已是软链/junction → 仅在指向不一致时替换；
+    - 平台禁止软链（如 Windows 未开开发者模式）→ 目录目标回退目录联接
+      （junction）；文件目标或 junction 也失败 → 抛
+      :class:`WorkspaceMigrationError`，不静默降级；
     - ``require_target=False``（prepare_workspace 新初始化路径）：目标目录尚
       未创建也建链（必要时先建空目录），悬挂软链由老版本首次写入时填实。
     config/runtime_state 的兼容链单独处理（config 本体保持真实目录，
@@ -1863,6 +1885,31 @@ _LOG_COMPAT_LINKS = (
 )
 
 
+# --- 老布局 → 新布局 前缀改写表（web 文件 API 用） ---
+# (迁移前老布局前缀, 迁移后新布局前缀)。与 _LEGACY_COMPAT_LINKS、
+# _LOG_COMPAT_LINKS、ensure_config_runtime_state_compat_link（config/runtime_state
+# 单独出链）及 core 的 logs/logs 链同表同源：兼容链服务"回滚后的老版本"，
+# 本表服务"当前版本前端仍按老路径请求"的文件 API 改写，消费方为
+# channels/web/app_web 的 _canonicalize_legacy_path。老位置仍是真实目录时
+# 不改写，见 app_web._resolve_project_path 的存在性判断。
+LEGACY_PATH_REWRITES = (
+    ("workspace", _PROFILE_DIR_NAME),
+    ("application_plugins", f"{_PROFILE_DIR_NAME}/application_plugins"),
+    (".agent_teams", f"{_PROFILE_DIR_NAME}/.agent_teams"),
+    (".agent_history", f"{_PROFILE_DIR_NAME}/.agent_history"),
+    ("config/runtime_state", f"{_PROFILE_DIR_NAME}/runtime_state"),
+    ("logs/logs", "logs/core"),
+    # agent/.logs 必须排在 agent 之前（前缀匹配取第一个命中的表项）：
+    # 前端 LogsPanel 仍按 agent/.logs/... 请求，该路径已被日志吸收迁移
+    # 搬进 logs/agent，迁移后老位置不存在——改写目标不写死新桶拼写，由
+    # app_web._canonicalize_legacy_path 按调用方传入的 logs_root（启动期
+    # 与白名单根同源）生成，兼容"链指回 .logs"与"链建不出来、数据分叉"
+    # 两种形态。
+    ("agent/.logs", "logs/agent"),
+    ("agent", f"{_PROFILE_DIR_NAME}/agent"),
+)
+
+
 def _ensure_log_compat_symlinks(workspace_dir: Path, *, require_target: bool = True) -> None:
     """
     日志收敛的老路径兼容软链（回滚后老版本日志汇入新桶）。
@@ -1891,70 +1938,197 @@ def _ensure_log_compat_symlinks(workspace_dir: Path, *, require_target: bool = T
     _ensure_compat_symlink(logs_root / "logs", Path("core"))
 
 
+_COMPAT_LINK_WARNED: set[str] = set()
+
+
+def _warn_compat_link_once(link: Path, reason: str) -> None:
+    """启动期会被反复调用，同一链接一个进程只告警一次。"""
+    key = str(link)
+    if key in _COMPAT_LINK_WARNED:
+        return
+    _COMPAT_LINK_WARNED.add(key)
+    logger.warning("[Compat] %s: %s", reason, link)
+
+
+def _link_matches(link: Path, desired: Path) -> bool:
+    """兼容链（软链/junction）是否已解析到期望目标。
+
+    路径拼写可能不同（8.3 短名、subst 盘符、UNC 大小写），仅比较字符串形态
+    会把同一目录误判为失效并每次启动重建，故再比较一次 inode。
+    """
+    try:
+        if link.resolve() == desired.resolve():
+            return True
+        return link.samefile(desired)
+    except OSError:
+        return False
+
+
+def _remove_compat_link(link: Path) -> None:
+    """删除兼容链：Windows 上的目录联接需用 rmdir，符号链接用 unlink。"""
+    try:
+        link.unlink()
+        return
+    except FileNotFoundError:
+        return
+    except (IsADirectoryError, PermissionError):
+        pass
+    try:
+        link.rmdir()
+    except FileNotFoundError:
+        return
+
+
+def _create_windows_junction(link: Path, target: Path) -> bool:
+    """无符号链接特权时用目录联接（junction）创建兼容链。
+
+    Windows 建符号链接需要 ``SeCreateSymbolicLinkPrivilege``（默认仅管理员，
+    普通用户须开启"开发者模式"）；``mklink /J`` 创建目录联接不需要该特权。
+    联接记录的是绝对目标，数据根整体搬迁后会失效，因此只作为 symlink 失败
+    后的降级手段。
+    """
+    if os.name != "nt":
+        return False
+    abs_target = (link.parent / target).resolve()
+    if not abs_target.is_dir():
+        return False
+    # 在 link 父目录下用相对名调用 mklink：数据根路径（可能含 & ^ 或空格）
+    # 不进入命令行，避免被 cmd 解释为分隔符；/d 关闭 AutoRun，/J 建目录联接。
+    try:
+        # relpath 两端必须同为解析后的真实拼写：link.parent 可能是 8.3 短名、
+        # subst 盘符或未解析的链拼写，与已 resolve 的 abs_target 混用会算出
+        # 越界相对路径，mklink /J 的目标随之落空。
+        target_rel = os.path.relpath(abs_target, start=str(link.parent.resolve()))
+    except ValueError:
+        return False
+    try:
+        completed = subprocess.run(
+            [
+                os.environ.get("COMSPEC", "cmd.exe"),
+                "/d",
+                "/c",
+                "mklink",
+                "/J",
+                link.name,
+                target_rel,
+            ],
+            cwd=str(link.parent),
+            capture_output=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        output = b"".join(
+            part for part in (completed.stderr, completed.stdout) if part
+        )
+        try:
+            detail = output.decode("oem", "replace")
+        except LookupError:
+            detail = output.decode("utf-8", "replace")
+        logger.debug("[Compat] mklink /J failed at %s: %s", link, detail.strip())
+        return False
+    return link.is_dir()
+
+
+def _create_compat_link(link: Path, target: Path) -> bool:
+    """创建兼容链：优先符号链接，Windows 无权限时回退目录联接。
+
+    支持目录与文件目标；目录联接只能指向目录，文件目标无符号链接权限时
+    返回 False。失败时由 ``logger.warning`` 暴露（一次启动一次），调用方
+    ``_ensure_compat_symlink`` 据此抛 :class:`WorkspaceMigrationError`——
+    兼容链缺失会让回滚后的老版本读写不到新数据，不允许静默降级。
+    """
+    target_is_directory = (link.parent / target).is_dir()
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+        logger.info("[Compat] linked legacy path: %s -> %s", link, target)
+        return True
+    except (OSError, NotImplementedError) as exc:
+        if target_is_directory and _create_windows_junction(link, target):
+            logger.info("[Compat] linked legacy path via junction: %s -> %s", link, target)
+            return True
+        _warn_compat_link_once(
+            link,
+            "compatibility link could not be created; migration will abort "
+            "(Windows: enable Developer Mode or run with symlink privilege)",
+        )
+        logger.debug("[Compat] compat link creation failed at %s: %s", link, exc)
+        return False
+
+
 def _ensure_compat_symlink(link: Path, target: Path) -> None:
     """
-    幂等创建/校正相对软链：已指向目标则跳过，真实路径绝不覆盖。
+    幂等创建/校正兼容链：已指向目标则跳过，真实路径绝不覆盖。
 
     支持目录与文件目标（§2.2 散落 sqlite/json 状态文件同样出链，保证回滚
-    后老版本读写同一份状态）。替换旧链采用"临时名先行"两步换入：Windows
-    未开开发者模式（无 SeCreateSymbolicLinkPrivilege）时建链会失败，若先
-    unlink 旧链再建新链，失败会让老路径链接直接丢失——先在临时名下建新链，
-    成功后才换入。建链/换入失败一律抛 :class:`WorkspaceMigrationError`
+    后老版本读写同一份状态）。链形态优先符号链接；Windows 未开开发者模式
+    （无 SeCreateSymbolicLinkPrivilege）时回退目录联接（junction，无需
+    特权；仅目录目标）。替换旧链采用"临时名先行"两步换入：若先删除旧链
+    再建新链，建链失败会让老路径链接直接丢失——先在临时名下建新链，成功
+    后才换入。建链/换入失败一律抛 :class:`WorkspaceMigrationError`
     （数据零丢失：兼容软链缺失会让回滚后的老版本读写不到新数据，不允许
     静默降级；迁移前置检查 ``_win32_ensure_symlink_capability`` 已在动数据
     之前确保权限就绪）。
+
+    ``<root>/agent`` 等老位置若已是真实目录/文件（迁移未完成或新旧版本
+    并存）则不覆盖，仅告警一次；当前版本 Web 端对 ``agent/...`` 请求做
+    profile 路径重写，不依赖该链（见 ``app_web._resolve_project_path``）。
     """
-    if link.is_symlink():
-        try:
-            if link.resolve() == (link.parent / target).resolve():
-                return
-        except OSError:
-            pass
+    desired = link.parent / target
+    if _is_migration_link(link):
+        if _link_matches(link, desired):
+            return
         staged = link.with_name(f".{link.name}.compat-new")
-        if staged.is_symlink():
+        if _is_migration_link(staged):
             try:
-                staged.unlink()
+                _remove_compat_link(staged)
             except OSError as exc:
                 raise WorkspaceMigrationError(
-                    f"failed to clean stale staged compat symlink {staged}: {exc}"
+                    f"failed to clean stale staged compat link {staged}: {exc}"
                 ) from exc
         elif staged.exists():
             # 临时名被真实路径占用（异常残留）：不动它，放弃本次校正
             return
-        try:
-            staged.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
-        except (OSError, NotImplementedError) as exc:
+        if not _create_compat_link(staged, target):
             raise WorkspaceMigrationError(
-                f"failed to create staged compat symlink {staged} -> {target}: {exc}"
-            ) from exc
+                f"failed to create staged compat link {staged} -> {target}"
+            )
         try:
-            link.unlink()
+            _remove_compat_link(link)
         except OSError as exc:
             try:
-                staged.unlink()
+                _remove_compat_link(staged)
             except OSError:
                 pass
             raise WorkspaceMigrationError(
-                f"failed to replace stale compat symlink {link}: {exc}"
+                f"failed to replace stale compat link {link}: {exc}"
             ) from exc
         try:
             staged.replace(link)
         except OSError as exc:
+            logger.warning("[Compat] failed to swap in compatibility link: %s", link)
+            # 换入失败别把临时链留在数据根里（下次启动也会清理，但期间可见）
+            try:
+                _remove_compat_link(staged)
+            except OSError:
+                pass
             raise WorkspaceMigrationError(
-                f"failed to swap in staged compat symlink {link}: {exc}"
+                f"failed to swap in staged compat link {link}: {exc}"
             ) from exc
-    elif link.exists():
-        # 老位置仍是真实目录/文件（含 Windows junction，is_symlink 对其恒为
-        # False）：迁移未完成，软链会遮蔽数据
         return
-    else:
-        try:
-            link.symlink_to(target, target_is_directory=(link.parent / target).is_dir())
-            logger.info("[Compat] linked legacy path: %s -> %s", link, target)
-        except (OSError, NotImplementedError) as exc:
-            raise WorkspaceMigrationError(
-                f"failed to create compat symlink {link} -> {target}: {exc}"
-            ) from exc
+    if link.exists():
+        # 老位置是真实目录/文件：软链会遮蔽真实数据，绝不覆盖
+        _warn_compat_link_once(
+            link,
+            "legacy path is a real directory/file; compatibility link skipped",
+        )
+        return
+    if not _create_compat_link(link, target):
+        raise WorkspaceMigrationError(
+            f"failed to create compat link {link} -> {target}"
+        )
 
 
 def _compat_links_missing(root: Path) -> bool:
