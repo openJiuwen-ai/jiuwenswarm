@@ -165,6 +165,8 @@ after(async () => {
 
 const { InputArea } =
   await import('../node_modules/.cache/input-area-permission-merge/components/ChatPanel/InputArea.js');
+const { AgentActivityCard } =
+  await import('../node_modules/.cache/input-area-permission-merge/components/ChatPanel/index.js');
 const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamSelectorStore, parseSwarmflowGate, parseSwarmflowDefaultEnabled } =
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
@@ -283,6 +285,154 @@ const flushMicrotasks = async () =>
   act(async () => {
     for (let index = 0; index < 4; index += 1) await Promise.resolve();
   });
+
+for (const text of ['', 'queued instruction']) {
+  test(`editing a queued document replaces draft skills before Enter: ${text || 'attachment only'}`, async t => {
+    await mount({ withQueue: true }, async ({ props, render, sessionId }) => {
+      const sent = [];
+      props.onSubmit = content => sent.push(content);
+      await render();
+      const chat = useChatStore.getState();
+      const content = [text, '【上传文档】', '@/notes.txt'].filter(Boolean).join('\n');
+      await act(async () => chat.addToTaskQueue(sessionId, content, [
+        { type: 'document', filename: 'notes.txt', path: '/notes.txt' },
+      ]));
+      await click(byId('chat-panel-input-attach-trigger'));
+      await click(byId('chat-panel-input-attach-menu-skill'));
+      await flushMicrotasks();
+      await click(byId('chat-panel-skill-select-item', 'test-skill'));
+      const editor = byId('chat-panel-input');
+      const confirm = t.mock.method(window, 'confirm', () => false);
+      await click(byId('chat-panel-task-queue-item-edit'));
+      assert.equal(chat.getRuntime(sessionId).taskQueue.length, 1);
+      assert.equal(editor.querySelector('[data-skill]').dataset.skill, 'test-skill');
+
+      confirm.mock.mockImplementation(() => true);
+      await click(byId('chat-panel-task-queue-item-edit'));
+      assert.equal(chat.getRuntime(sessionId).taskQueue.length, 0);
+      assert.equal(editor.textContent, text);
+      await pressKey('Enter');
+      assert.deepEqual(sent, text ? [text] : []);
+    });
+  });
+}
+
+async function mountBusyQueue(run) {
+  await mount({ withQueue: true }, async ({ props, render, sessionId }) => {
+    const sent = [];
+    const chat = useChatStore.getState();
+    const skills = () => useSessionStore.getState().getRuntime(sessionId).selectedSkills;
+    const queue = () => chat.getRuntime(sessionId).taskQueue;
+    props.onSubmit = (content, media) => sent.push({ content, skills: skills(), media });
+    props.onPersistDocuments = async (_content, items) => ({
+      media_items: items.map(item => ({ ...item, path: '/uploads/notes.txt' })),
+    });
+    const setBusy = async busy => {
+      props.isProcessing = busy;
+      await act(async () => chat.setProcessing(sessionId, busy));
+      await render();
+    };
+    await setBusy(true);
+    await run({ editor: byId('chat-panel-input'), sent, skills, queue, setBusy });
+  });
+}
+
+async function selectQueueSkillAt(editor, text, offset) {
+  await typeInput(text);
+  editor.focus();
+  const range = document.createRange();
+  range.setStart(editor.firstChild, offset);
+  range.collapse(true);
+  window.getSelection().removeAllRanges();
+  window.getSelection().addRange(range);
+  await click(byId('chat-panel-input-attach-trigger'));
+  await click(byId('chat-panel-input-attach-menu-skill'));
+  await flushMicrotasks();
+  await click(byId('chat-panel-skill-select-item', 'test-skill'));
+}
+
+function assertQueueSkillRestored(editor, text) {
+  const restored = editor.cloneNode(true);
+  const chips = [...restored.querySelectorAll('[data-skill]')];
+  assert.deepEqual(chips.map(chip => chip.dataset.skill), ['test-skill']);
+  const preceding = document.createRange();
+  preceding.selectNodeContents(restored);
+  preceding.setEndBefore(chips[0]);
+  assert.equal(preceding.toString(), 'left ');
+  chips[0].remove();
+  assert.equal(restored.textContent.replace(/\u200B/g, ''), text);
+}
+
+for (const busy of [false, true]) {
+  test(`editing a queued skill restores its selection and position when ${busy ? 'busy' : 'idle'}`, async () => {
+    await mountBusyQueue(async ({ editor, sent, skills, queue, setBusy }) => {
+      await selectQueueSkillAt(editor, 'left right', 'left '.length);
+      await pressKey('Enter');
+      const [queued] = queue();
+      if (!busy) await setBusy(false);
+      await click(byId('chat-panel-task-queue-item-edit'));
+      assert.deepEqual(skills(), ['test-skill']);
+      assertQueueSkillRestored(editor, 'left right');
+      await pressKey('Enter');
+      if (busy) {
+        assert.equal(queue()[0].content, queued.content);
+        assert.deepEqual(skills(), ['test-skill']);
+        assert.deepEqual(sent, []);
+      } else {
+        assert.deepEqual(sent, [{ content: queued.content, skills: ['test-skill'], media: [] }]);
+      }
+    });
+  });
+}
+
+test('editing a queued skill marker typed by the user preserves literal text', async () => {
+  await mountBusyQueue(async ({ editor, sent, skills, setBusy }) => {
+    const text = 'left {{skill:test-skill}}right';
+    await typeInput(text);
+    await pressKey('Enter');
+    await setBusy(false);
+    await click(byId('chat-panel-task-queue-item-edit'));
+    assert.deepEqual(skills(), []);
+    assert.equal(editor.querySelector('[data-skill]'), null);
+    assert.equal(editor.textContent, text);
+    await pressKey('Enter');
+    assert.deepEqual(sent, [{ content: text, skills: [], media: [] }]);
+  });
+});
+
+test('editing a queued skill with a same-name literal replaces a different draft only after confirmation', async t => {
+  await mountBusyQueue(async ({ editor, sent, skills, queue, setBusy }) => {
+    const text = 'left {{skill:test-skill}}right';
+    await selectQueueSkillAt(editor, text, 'left '.length);
+    const file = new dom.window.File(['notes'], 'notes.txt', { type: 'text/plain' });
+    const input = byId('chat-panel-input-file-input');
+    Object.defineProperty(input, 'files', { value: [file] });
+    await act(async () => input.dispatchEvent(new dom.window.Event('change', { bubbles: true })));
+    const uploading = '[data-testid="chat-panel-input-attachment-status"][data-variant="uploading"]';
+    for (let i = 0; i < 50 && document.querySelector(uploading); i++) {
+      await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+    }
+    await pressKey('Enter');
+    assert.equal(queue()[0].mediaItems.length, 1);
+    await setBusy(false);
+    await typeInput('different draft');
+    await act(async () => window.dispatchEvent(new CustomEvent('chat-input-insert-skill', {
+      detail: { skillName: 'other-skill', preserveDraft: true },
+    })));
+    const confirm = t.mock.method(window, 'confirm', () => false);
+    await click(byId('chat-panel-task-queue-item-edit'));
+    assert.deepEqual(skills(), ['other-skill']);
+    assert.ok(editor.querySelector('[data-skill="other-skill"]'));
+    assert.equal(queue().length, 1);
+
+    confirm.mock.mockImplementation(() => true);
+    await click(byId('chat-panel-task-queue-item-edit'));
+    assert.deepEqual(skills(), ['test-skill']);
+    assertQueueSkillRestored(editor, text);
+    await pressKey('Enter');
+    assert.deepEqual(sent, [{ content: '{{skill:test-skill}}left right', skills: ['test-skill'], media: [] }]);
+  });
+});
 
 for (const language of ['zh', 'en']) {
   for (const desktop of [false, true]) {
@@ -520,7 +670,7 @@ test('native image picks above 10 MiB are rejected before persist', async () => 
 
 let mountSequence = 0;
 async function mount(
-  { mode = 'agent', profile = 'default', language = 'en', sessionId = `input-permission-merge-${++mountSequence}` } = {},
+  { mode = 'agent', profile = 'default', language = 'en', sessionId = `input-permission-merge-${++mountSequence}`, withQueue = false } = {},
   run,
 ) {
   useChatStore.getState().ensureRuntime(sessionId);
@@ -559,8 +709,10 @@ async function mount(
     },
   };
   const root = createRoot(document.getElementById('root'));
-  const render = async () =>
-    act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement(InputArea, { ...props, ref: inputAreaRef }))));
+  const render = async () => act(async () => root.render(createElement(I18nextProvider, { i18n },
+    withQueue && createElement(AgentActivityCard, { isProcessing: props.isProcessing }),
+    createElement(InputArea, { ...props, ref: inputAreaRef }),
+  )));
   const unmountInputArea = async () => act(async () => root.render(null));
   try {
     await render();

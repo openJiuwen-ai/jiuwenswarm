@@ -549,15 +549,18 @@ export function AgentActivityCard({
     if (sid) {
       const task = useChatStore.getState().getRuntime(sid)?.taskQueue.find((item) => item.id === taskId);
       if (!task || task.status === 'sending') return;
-      // Editing restores only the text into the input; attachments cannot follow
-      // and will be removed together with the task — confirm first.
+      // Attachments cannot follow the draft and will be removed with the task.
       if (mediaItemCount > 0 && !window.confirm(t('chat.editTaskDropAttachments', { count: mediaItemCount }))) {
         return;
       }
       // Queue rows store agent-facing 【上传文档】 blocks; restore only the query
       // text (do not invent a filename placeholder into the composer).
-      const editText = stripUploadDocumentBlocks(content);
-      setInputValue(sid, editText);
+      const draft = task.skillDraft;
+      const editText = draft?.text ?? stripUploadDocumentBlocks(content);
+      const session = useSessionStore.getState();
+      session.clearSelectedSkills(sid);
+      setInputValue(sid, editText, draft?.positions ?? []);
+      draft?.selectedSkills.forEach((name) => session.addSelectedSkill(sid, name));
       removeFromTaskQueue(sid, taskId);
       window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId: sid, value: editText } }));
     }
