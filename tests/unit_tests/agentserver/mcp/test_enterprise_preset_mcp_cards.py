@@ -31,7 +31,10 @@ def test_preset_card_from_enabled_template():
     assert card is not None
     assert card["name"] == "preset-mcp-demo"
     assert card["display_name"] == "preset-mcp-demo"
-    assert card["source"] == "preset"
+    assert card["source"] == "enterprise"
+    assert card["category"] == ""
+    assert card["update_time"] == 0
+    assert card["editable"] is False
     assert card["installed"] is True
     assert card["connection_state"] == "connected"
     assert card["headers"] == {"Authorization": "***"}
@@ -82,7 +85,7 @@ def test_merge_presets_skips_name_collision():
     assert len(merged) == 2
     assert merged[0]["source"] == "customize"
     assert merged[1]["name"] == "other-preset"
-    assert merged[1]["source"] == "preset"
+    assert merged[1]["source"] == "enterprise"
 
 
 @pytest.mark.asyncio

@@ -278,6 +278,7 @@ class ReqMethod(Enum):
     MCP_DISCONNECT = "mcp.disconnect"
     MCP_REGISTER_CUSTOM = "mcp.register_custom"
     MCP_DELETE_CUSTOM = "mcp.delete_custom"
+    MCP_IMPORT_LOCAL = "mcp.import_local"
     MCP_SAVE_CREDENTIALS = "mcp.save_credentials"
 
     SKILLS_MARKETPLACE_LIST = "skills.marketplace.list"

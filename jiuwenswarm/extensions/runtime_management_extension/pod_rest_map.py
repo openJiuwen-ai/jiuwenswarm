@@ -100,6 +100,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("mcp.disconnect", "POST", "/mcp/actions/disconnect"),
     ("mcp.register_custom", "POST", "/mcp/actions/register-custom"),
     ("mcp.delete_custom", "POST", "/mcp/actions/delete-custom"),
+    ("mcp.import_local", "POST", "/mcp/actions/import-local"),
     ("mcp.save_credentials", "POST", "/mcp/actions/save-credentials"),
     # Enterprise connector square needs source_id from providers before mcp.list.
     ("mcp.sources.providers", "POST", "/mcp/actions/sources-providers"),

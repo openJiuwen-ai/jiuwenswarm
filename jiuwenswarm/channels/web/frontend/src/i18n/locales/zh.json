@@ -6767,6 +6767,7 @@
     "detail": {
       "breadcrumbMy": "我的扩展",
       "breadcrumbPlugin": "插件详情",
+      "updateTime": "更新时间",
       "memoryConnection": {
         "edit": "编辑连接配置",
         "hint": "填写完整的 MCP 服务 URL 和 API Key，保存后重新连接记忆服务。",
@@ -6848,6 +6849,7 @@
       "mcpConnected": "连接器已连接成功。",
       "mcpInstalled": "连接器安装成功，请连接后使用。",
       "mcpUninstalled": "连接器卸载成功。",
+      "mcpUninstallFailed": "连接器卸载失败。",
       "mcpUninstallPendingReload": "连接器包已卸载，运行中的服务将在下次刷新时完成清理。",
       "mcpCreated": "连接器已创建成功。",
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",

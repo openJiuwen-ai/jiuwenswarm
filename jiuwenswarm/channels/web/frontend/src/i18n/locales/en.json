@@ -6770,6 +6770,7 @@
     "detail": {
       "breadcrumbMy": "My Extensions",
       "breadcrumbPlugin": "Plugin details",
+      "updateTime": "Updated",
       "memoryConnection": {
         "edit": "Edit connection settings",
         "hint": "Enter the full MCP service URL and API key, then save to reconnect to the memory service.",
@@ -6851,6 +6852,7 @@
       "mcpConnected": "Connector connected successfully.",
       "mcpInstalled": "Connector installed. Connect it before use.",
       "mcpUninstalled": "Connector uninstalled successfully.",
+      "mcpUninstallFailed": "Failed to uninstall the connector.",
       "mcpUninstallPendingReload": "The package was removed, but the running service will finish refreshing on the next reload.",
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
