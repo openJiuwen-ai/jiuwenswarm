@@ -176,12 +176,15 @@ export function mergeLiveTeamMessagesDuringHistory(
   // Snapshot history-side team bubbles before this merge. Dedupe must not see
   // the live bubbles replaced or appended below: two live bubbles may share a
   // body while being distinct timeline entries (two members, leader + member).
-  const restoredTeamKeys = new Set<string>();
+  // Count per key so one restored row only swallows one same-sender duplicate.
+  const restoredTeamKeys = new Map<string, number>();
   for (let index = searchStart; index < result.length; index += 1) {
     const message = result[index];
     if (!isTeamMessage(message)) continue;
     const text = teamMessageText(message);
-    if (text) restoredTeamKeys.add(teamMessageKey(message, text));
+    if (!text) continue;
+    const key = teamMessageKey(message, text);
+    restoredTeamKeys.set(key, (restoredTeamKeys.get(key) ?? 0) + 1);
   }
 
   for (const live of liveTeamMessages) {
@@ -204,7 +207,16 @@ export function mergeLiveTeamMessagesDuringHistory(
       continue;
     }
     // History may already carry the same logical team bubble under another id.
-    if (text && restoredTeamKeys.has(teamMessageKey(live, text))) continue;
+    // A repeated body from the same sender is a distinct timeline entry, so
+    // consume one restored row at a time and append the rest.
+    if (text) {
+      const key = teamMessageKey(live, text);
+      const remaining = restoredTeamKeys.get(key) ?? 0;
+      if (remaining > 0) {
+        restoredTeamKeys.set(key, remaining - 1);
+        continue;
+      }
+    }
     result.push(live);
     restoredIds.add(live.id);
   }

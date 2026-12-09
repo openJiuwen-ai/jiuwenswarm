@@ -242,3 +242,17 @@ test('two live broadcasts with identical text from different members both surviv
     'user-1', 'event-alice', 'event-bob',
   ]);
 });
+
+test('a restored team row consumes only one same-sender live duplicate', () => {
+  const result = mergeLiveTeamMessagesDuringHistory(
+    [user(), member('收到', 'team-member-alice@hist', 3)],
+    [
+      user(),
+      member('收到', 'team-member-alice@a', 4),
+      member('收到', 'team-member-alice@b', 5),
+    ],
+  );
+  assert.deepEqual(result.map((message) => message.id), [
+    'user-1', 'team-member-alice@hist', 'team-member-alice@b',
+  ]);
+});
