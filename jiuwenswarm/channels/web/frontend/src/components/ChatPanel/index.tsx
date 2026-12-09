@@ -80,6 +80,7 @@ import ShareExportIcon from '../../assets/share-export.svg?react';
 import { InlineQuestionCard } from './InlineQuestionCard';
 import { InteractionSlot } from '../InteractionSlot';
 import { GoalBar } from '../GoalBar';
+import { ToolRevertHeaderButton } from '../../features/toolRevert/ToolRevertPanel';
 import { HarnessProgressBar } from './HarnessProgressBar';
 import { AgentTeamActivityCard } from './TeamEventGroupDisplay';
 import { isTeamActivityMessage, parseTeamEventMessage } from './teamEventUtils';
@@ -2394,6 +2395,10 @@ export const ChatPanel = React.memo(function ChatPanel({
             />
           </div>
           <div className="chat-panel-header__actions" data-testid="chat-panel-header-actions">
+            <ToolRevertHeaderButton
+              sessionId={activeSessionId && activeSessionId !== NEW_CONVERSATION_ID ? activeSessionId : null}
+              busy={isProcessing}
+            />
             {diagnosisEntryAvailable && onToggleDiagnosis && (
               <button
                 type="button"
