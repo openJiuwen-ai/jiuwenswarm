@@ -61,7 +61,7 @@
 
 **N9a 静默期与 hook 失败重试**
 `_finalize_candidates` 对所有候选从当前观测起至少等一个完整 `STABLE_INTERVAL_S` 再比较大小，不按文件 mtime 或当前命令文本跳过——写入者可能是之前命令留下、仍持有写句柄的后台进程（Windows 句柄未关闭时最后写入时间不保证及时更新），最后一条工具调用是 ls 时也要检测到它写完的文件。
-改写类 hook 失败（`fire_artifact_hook` 返回 False）时，失败文件在新基线中退回旧条目（`update_baseline_after_hook(previous=, retry_paths=)`），下一次检测仍是候选；同一文件最多触发 `MAX_ARTIFACT_HOOK_ATTEMPTS = 3` 次（`select_hook_retry_paths`），之后放弃并推进基线，避免部分成功的扩展（图片已加水印、另一事件抛错）每次重试都再改一遍文件。TaskExecutionRail 与 SkillTurboArtifactRail 同此规则。
+改写类 hook 失败（`fire_artifact_hook` 返回 False）时，失败文件在新基线中退回旧条目（`update_baseline_after_hook(previous=, retry_paths=)`），下一次检测仍是候选；同一文件最多触发 `MAX_ARTIFACT_HOOK_ATTEMPTS = 3` 次（`select_hook_retry_paths`），之后放弃并推进基线，避免部分成功的扩展（图片已加水印、另一事件抛错）每次重试都再改一遍文件。TaskExecutionRail 与 SkillTurboArtifactRail 同此规则；SkillTurboArtifactRail 按文件身份（路径 + mtime + size）记录已发射的 `artifact.generated`，重试轮文件未变时不重复发射。
 
 **N10 基线 diff 懒建 + 会话级禁用 + 工作区切换重置**
 `WorkspaceBaselineState`：首个 bash 类工具执行前经双检锁 `ensure()` 建工作区快照（`MAX_SCAN_FILES = 2000` 超限放弃）；快照超时（`BASELINE_SNAPSHOT_TIMEOUT_S = 2.0`）或失败**一次即 disabled**（本会话降级文本提取，不重试）；状态本质 per-workspace，`ensure()` 发现 base 切换（ACP 请求级 workspace_dir 可变）时重置 snapshot/disabled 重建。hash 受 `_HASH_BUDGET_S = 0.3` 累计预算约束，耗尽保守判变更。

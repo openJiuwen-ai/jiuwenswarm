@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -214,3 +215,82 @@ def test_failed_hook_without_retry_advances_baseline(tmp_path):
     )
     again, _ = ter._detect_via_baseline(new_baseline, base)
     assert again == []
+
+
+async def test_skill_turbo_retry_does_not_repeat_artifact_event(tmp_path, monkeypatch):
+    """hook 失败重试时 SkillTurboArtifactRail 不重复发射 artifact.generated。"""
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    from jiuwenswarm.server.runtime.skill_turbo.rails import artifact_rail as sta
+
+    base = tmp_path.resolve()
+    rail = sta.SkillTurboArtifactRail(types.SimpleNamespace(current_task_id=lambda: None))
+    rail._baseline.snapshot = ter._snapshot_workspace(base)
+    target = base / "chart.png"
+    target.write_bytes(b"png")
+
+    async def detect(*_args, baseline=None, **_kwargs):
+        paths, snapshot = ter._detect_via_baseline(baseline, base)
+        return ter.ArtifactDetection("bash", paths, snapshot)
+
+    hook_calls: list[list[str]] = []
+
+    async def failing_hook(**kwargs):
+        hook_calls.append(list(kwargs["artifact_paths"]))
+        return False
+
+    emitted: list[list[str]] = []
+
+    async def emit(_self, _session, paths, *_args):
+        emitted.append(list(paths))
+        return True
+
+    monkeypatch.setattr(sta, "detect_artifact_paths_safe", detect)
+    monkeypatch.setattr(sta, "fire_artifact_hook", failing_hook)
+    monkeypatch.setattr(sta, "resolve_workspace_base", lambda: base)
+    monkeypatch.setattr(sta.SkillTurboArtifactRail, "_emit_artifact_generated", emit)
+    monkeypatch.setattr(sta.SkillTurboArtifactRail, "_get_session_id", staticmethod(lambda _s: "s"))
+    ctx = types.SimpleNamespace(
+        session=object(),
+        inputs=ToolCallInputs(tool_name="bash", tool_args={}),
+    )
+
+    for _ in range(4):
+        await rail.after_tool_call(ctx)
+
+    assert hook_calls == [[str(target)]] * ter.MAX_ARTIFACT_HOOK_ATTEMPTS
+    assert emitted == [[str(target)]]
+
+
+async def test_task_rail_retries_failed_hook_until_success(tmp_path, monkeypatch):
+    """第一次 hook 失败、第二次成功：共触发 2 次，之后文件不再是候选。"""
+    base = tmp_path.resolve()
+    rail = ter.TaskExecutionRail()
+    rail._baseline.snapshot = ter._snapshot_workspace(base)
+    target = base / "chart.png"
+    target.write_bytes(b"png")
+
+    async def detect(*_args, baseline=None, **_kwargs):
+        paths, snapshot = ter._detect_via_baseline(baseline, base)
+        return ter.ArtifactDetection("bash", paths, snapshot)
+
+    results = iter([False, True])
+    hook_calls: list[list[str]] = []
+
+    async def hook(**kwargs):
+        hook_calls.append(list(kwargs["artifact_paths"]))
+        return next(results)
+
+    monkeypatch.setattr(ter, "detect_artifact_paths_safe", detect)
+    monkeypatch.setattr(ter, "fire_artifact_hook", hook)
+    monkeypatch.setattr(ter, "resolve_workspace_base", lambda: base)
+    from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+
+    session = types.SimpleNamespace(get_session_id=lambda: "s")
+    ctx = types.SimpleNamespace(session=session, inputs=ToolCallInputs(tool_name="bash", tool_args={}))
+
+    for _ in range(3):
+        await rail._trigger_artifact_hooks(ctx)
+
+    assert hook_calls == [[str(target)], [str(target)]]
+    assert rail._hook_failures == {}

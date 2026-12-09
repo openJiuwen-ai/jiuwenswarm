@@ -61,6 +61,8 @@ class SkillTurboArtifactRail:
         self._hooked_artifacts: set[tuple[str, int, int]] = set()
         # hook 失败次数，失败文件不推进基线以便重试（见 select_hook_retry_paths）
         self._hook_failures: dict[str, int] = {}
+        # 已发射 artifact.generated 的文件身份：hook 失败重试时同一文件不重复发事件
+        self._emitted_artifacts: set[tuple[str, int, int]] = set()
         # 工具调用开始时间（按 tool_call_id 记录，用于 mtime 校验）
         self._tool_start_times: dict[str, float] = {}
         # 工作区基线懒建状态：bash 类工具执行前的文件快照，供增量 diff 检测产物
@@ -139,6 +141,9 @@ class SkillTurboArtifactRail:
             len(paths),
         )
 
+        # 重试轮（上次 hook 失败、文件未变）不再重复发射事件；在 hook 前取身份
+        emit_paths = filter_unhooked(paths, self._emitted_artifacts)
+
         # 触发扩展 hook（发射事件前，供扩展原地后处理如加水印）
         fired = await fire_artifact_hook(
             session_id=session_id,
@@ -166,9 +171,13 @@ class SkillTurboArtifactRail:
             )
 
         # 发射 artifact.generated 事件到 session stream
-        emitted = await self._emit_artifact_generated(
-            ctx.session, paths, session_id, detection.tool_name, task_id
-        )
+        emitted = False
+        if emit_paths:
+            emitted = await self._emit_artifact_generated(
+                ctx.session, emit_paths, session_id, detection.tool_name, task_id
+            )
+            # 记录 hook 后的身份：文件不再变化时，下一轮重试取到的就是这个身份
+            mark_hooked(emit_paths, self._emitted_artifacts)
 
         logger.info(
             "%s Detect done: tool=%s session_id=%s emitted=%s elapsed_ms=%d",
