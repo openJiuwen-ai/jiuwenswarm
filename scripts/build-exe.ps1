@@ -347,8 +347,8 @@ Write-Host "Build identity: $BuildDisplayName $BuildVersion" -ForegroundColor Gr
 Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 
 # 1. Install dependencies
-Write-Host "[1/4] Installing Python dependencies (uv sync --extra dev --extra cua)..." -ForegroundColor Yellow
-uv sync --extra dev --extra cua
+Write-Host "[1/4] Installing Python dependencies (uv sync --extra dev)..." -ForegroundColor Yellow
+uv sync --extra dev
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($PtcBuildEnabled) {
     $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
@@ -426,17 +426,6 @@ $ExtensionsVerifyProcess = Start-Process `
     -NoNewWindow
 if ($ExtensionsVerifyProcess.ExitCode -ne 0) {
     throw "Frozen Gateway extensions bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
-}
-
-$CuaVerifier = Join-Path $ProjectRoot "scripts\verify_computer_use_bundle.py"
-$CuaVerifyProcess = Start-Process `
-    -FilePath $FrozenExe `
-    -ArgumentList @("`"$CuaVerifier`"") `
-    -Wait `
-    -PassThru `
-    -NoNewWindow
-if ($CuaVerifyProcess.ExitCode -ne 0) {
-    throw "Frozen Computer Use bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
 }
 
 $GitCodeVerifier = Join-Path $ProjectRoot "scripts\verify_gitcode_cli_bundle.py"
