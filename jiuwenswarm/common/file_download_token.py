@@ -488,7 +488,10 @@ def build_verified_asset_download_info(
                 bot_id = str(bot_id or "").strip() or bound_bot
                 user_id = str(user_id or "").strip() or bound_user
         except Exception:  # noqa: BLE001 — identity enrichment must not break signing
-            pass
+            logger.warning(
+                "[WebFileDownload] 下载 URL 路由三元组补齐失败，URL 将缺少 group/bot/user",
+                exc_info=True,
+            )
 
     return {
         "name": Path(file_name).name,

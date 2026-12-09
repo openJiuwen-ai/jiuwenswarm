@@ -231,6 +231,88 @@ def test_export_enterprise_uses_verified_download(
     assert payload["download_url"].startswith("/file-api/download?token=verified")
 
 
+def test_build_verified_export_download_info_commits_staged_asset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """verified 导出：stage → build → commit；成功路径不 revoke。"""
+    zip_path = tmp_path / "pack.zip"
+    zip_path.write_bytes(b"zip-bytes")
+    fake_asset = SimpleNamespace(asset_id="staged-1")
+    calls: list[tuple] = []
+
+    class _FakeOwner:
+        def stage(self, source_path, *, file_name, expires_at):
+            calls.append(("stage", source_path, file_name, expires_at))
+            return fake_asset
+
+        def commit(self, asset):
+            calls.append(("commit", asset))
+
+        def revoke(self, asset):
+            calls.append(("revoke", asset))
+
+    monkeypatch.setattr(service, "get_verified_download_asset_owner", lambda: _FakeOwner())
+    monkeypatch.setattr(
+        service,
+        "build_verified_asset_download_info",
+        lambda asset, filename, session_id="", user_id="": {
+            "download_url": "/file-api/download?token=v1",
+            "download_token": "v1",
+        },
+    )
+
+    info = service._build_verified_export_download_info(
+        zip_path,
+        "pack.zip",
+        session_id="sess-v",
+        user_id="u-v",
+        expires_in=120,
+    )
+
+    assert info["download_url"] == "/file-api/download?token=v1"
+    assert [name for name, *_ in calls] == ["stage", "commit"]
+    assert calls[0][1] == zip_path
+    assert calls[0][2] == "pack.zip"
+    assert calls[0][3] > time.time()
+    assert calls[1][1] is fake_asset
+
+
+def test_build_verified_export_download_info_revokes_when_commit_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """commit 失败时 revoke 清理 staged 资产，并原样上抛。"""
+    zip_path = tmp_path / "pack.zip"
+    zip_path.write_bytes(b"zip-bytes")
+    fake_asset = SimpleNamespace(asset_id="staged-2")
+    calls: list[tuple] = []
+
+    class _FakeOwner:
+        def stage(self, source_path, *, file_name, expires_at):
+            calls.append(("stage", source_path))
+            return fake_asset
+
+        def commit(self, asset):
+            calls.append(("commit", asset))
+            raise RuntimeError("commit boom")
+
+        def revoke(self, asset):
+            calls.append(("revoke", asset))
+
+    monkeypatch.setattr(service, "get_verified_download_asset_owner", lambda: _FakeOwner())
+    monkeypatch.setattr(
+        service,
+        "build_verified_asset_download_info",
+        lambda *a, **k: {"download_url": "/u", "download_token": "t"},
+    )
+
+    with pytest.raises(RuntimeError, match="commit boom"):
+        service._build_verified_export_download_info(zip_path, "pack.zip")
+
+    assert [name for name, *_ in calls] == ["stage", "commit", "revoke"]
+    assert calls[1][1] is fake_asset
+    assert calls[2][1] is fake_asset
+
+
 def test_export_includes_adapter_extra_files(
     workspace, isolated_registry, agent_source, monkeypatch
 ):

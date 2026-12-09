@@ -210,6 +210,9 @@ def test_verified_download_info_fills_routing_from_tenant_context(
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
 
     owner, asset = _stage_asset(tmp_path, now=100, expires_at=160.0)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.file_download_token.time.time", lambda: 100
+    )
     manager = WebFileDownloadManager("s" * 32, asset_owner=owner)
     monkeypatch.setattr(WebFileDownloadManager, "_instance", manager)
     monkeypatch.setattr("jiuwenswarm.enterprise.is_enterprise", lambda: True)
