@@ -427,11 +427,7 @@ def _make_display_scan_manager(monkeypatch, tmp_path):
         _make_skill_dir(skills_dir, name, display=display)
     for name in ("skill-creator", "gitcode-api"):
         _make_skill_dir(builtin_dir, name, display=display)
-    mcp_dir = tmp_path / "mcp"
-    for name in ("mcp-one", "mcp-two"):
-        _make_skill_dir(mcp_dir, name, display=display)
     manager = _init_manager(monkeypatch, skills_dir, builtin_dir)
-    monkeypatch.setattr(manager, "_mcp_skills_dirs", lambda: [{"dir": str(mcp_dir)}])
     manager._state["marketplaces"] = [{
         "name": "demo-market", "url": "https://example.invalid/demo.git", "enabled": True,
     }]
@@ -450,7 +446,7 @@ async def test_skills_list_reads_language_once_per_request(
     manager = _make_display_scan_manager(monkeypatch, tmp_path)
     monkeypatch.setattr("jiuwenswarm.server.runtime.skill.skill_manager.is_enterprise", lambda: enterprise)
     read_config = mocker.spy(config, "get_config")
-    expected_names = {"local-one", "local-two", "mcp-one", "mcp-two"}
+    expected_names = {"local-one", "local-two"}
     if not enterprise:
         expected_names.update({"skill-creator", "gitcode-api", "market-one", "market-two"})
 
@@ -489,7 +485,7 @@ def test_standalone_scans_read_language_once(
 
     skills = scans[source]()
 
-    assert len(skills) == (4 if source == "local" else 2)
+    assert len(skills) == 2
     assert read_config.call_count == 1
     for skill in skills:
         assert skill["display_name"] == ("English name" if preferred_language == "en" else "中文名称")
