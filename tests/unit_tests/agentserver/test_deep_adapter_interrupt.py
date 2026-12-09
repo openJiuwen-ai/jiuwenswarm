@@ -238,7 +238,7 @@ async def test_team_stream_binds_a2a_resource_context(
     async def _team_stream(*_args, **_kwargs):
         assert interface_deep.get_runtime_tool_resource_id() == "resource-1"
         assert contextvars.Context().run(adapter._get_a2a_outbound_tool_resource_id) == "resource-1"
-        yield SimpleNamespace(payload={"event_type": "chat.delta"})
+        yield SimpleNamespace(payload={"event_type": "chat.delta"}, is_complete=False)
 
     monkeypatch.setattr(team_helpers, "process_team_message_stream", _team_stream)
     request = AgentRequest(

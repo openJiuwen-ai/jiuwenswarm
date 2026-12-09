@@ -17750,7 +17750,9 @@ class JiuWenSwarmDeepAdapter:
                             with bind_active_office_claw_mcp_tools(
                                 request_mcp.tool_ids if request_mcp is not None else ()
                             ):
-                                async with aclosing(session_adapter.process_message_stream_impl(request, inputs)) as stream:
+                                async with aclosing(
+                                    session_adapter.process_message_stream_impl(request, inputs)
+                                ) as stream:
                                     async for chunk in stream:
                                         if chunk.is_complete and chunk.request_id == request.request_id:
                                             terminal_chunks.append(chunk)

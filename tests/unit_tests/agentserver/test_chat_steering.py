@@ -368,7 +368,7 @@ async def test_actual_adapter_stream_finalizes_binding_when_original_stream_ends
         await finish.wait()
         if outcome == "error":
             raise RuntimeError("stream failed")
-        yield SimpleNamespace(payload={"content": "original output"})
+        yield SimpleNamespace(payload={"content": "original output"}, is_complete=False)
 
     adapter._process_message_stream_impl = chunks
     outputs = []
@@ -504,7 +504,7 @@ async def test_approval_chat_send_does_not_replace_original_steering_binding(
     original = adapter._steering_control.bind_request(run_request())
 
     async def approval_ack(*args):
-        yield SimpleNamespace(payload={"event_type": "runtime.accepted"})
+        yield SimpleNamespace(payload={"event_type": "runtime.accepted"}, is_complete=False)
 
     adapter._process_message_stream_impl = approval_ack
     request = run_request(
@@ -647,7 +647,7 @@ async def test_non_owner_stream_preserves_original_steering_binding(
     adapter._steering_control = control
 
     async def chunks(*args):
-        yield SimpleNamespace(payload={"event_type": "runtime.accepted"})
+        yield SimpleNamespace(payload={"event_type": "runtime.accepted"}, is_complete=False)
 
     adapter._process_message_stream_impl = chunks
     request = run_request(request_id="non-owner", req_method=method, params=params)

@@ -226,7 +226,7 @@ def _result(kind: str, state: dict[str, Any], **fields: Any) -> dict[str, Any]:
                 "v": 1,
                 "report_type": "brief",
                 "report_delivered": False,
-                "report_id": state["conversation_id"],
+                "report_id": state.get("conversation_id"),
                 "title": str(state.get("file_name") or "研究报告")[:200],
                 "upgrade_available": state.get("brief_upgrade_available") is True,
                 "paths": paths,
