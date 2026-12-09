@@ -171,6 +171,8 @@ printf 'Verifying frozen RSI Harness baseline bundle...\n'
 printf 'Verifying frozen Gateway extensions bundle...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_gateway_extensions_bundle.py"
 
+printf 'Verifying frozen Computer Use runtime without build tools...\n'
+"$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_computer_use_bundle.py"
 
 printf 'Verifying frozen GitCode CLI bundle...\n'
 "$APP_PATH/Contents/MacOS/$BUILD_EXECUTABLE_NAME" "$PROJECT_ROOT/scripts/verify_gitcode_cli_bundle.py"
@@ -196,6 +198,18 @@ fi
 # TUI 二进制、内置 node-runtime）仍是最省事的方式，会把所有可执行码一次性签掉。
 if [ "$DO_SIGN" = "1" ]; then
   printf '\n[6/9] Code sign the .app (hardened runtime + entitlements, --deep)...\n'
+  # Seal the embedded driver explicitly; --deep may skip code under Resources.
+  native_bundle_name="$(uv run --no-sync python "$PROJECT_ROOT/scripts/build_computer_use.py")"
+  native_bundle_found=0
+  while IFS= read -r -d '' native_bundle; do
+    codesign --force --options runtime --entitlements "$ENTITLEMENTS" \
+      --sign "$SIGN_IDENTITY" "$native_bundle"
+    native_bundle_found=1
+  done < <(find "$APP_PATH/Contents" -depth -type d -name "$native_bundle_name" -print0)
+  if [ "$native_bundle_found" != "1" ]; then
+    printf 'Embedded Computer Use app not found: %s\n' "$native_bundle_name" >&2
+    exit 1
+  fi
   codesign --force --deep --options runtime \
     --entitlements "$ENTITLEMENTS" \
     --sign "$SIGN_IDENTITY" \

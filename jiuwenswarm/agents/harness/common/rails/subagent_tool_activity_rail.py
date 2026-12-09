@@ -7,7 +7,7 @@ synchronous delegation's stream chunks through the SDK ``ActivityProjector``.
 The SDK ReAct loop itself only writes reasoning and answer chunks; the
 ``tool_call`` / ``tool_result`` chunks come from ``JiuSwarmStreamEventRail``,
 which only the root agent and general-purpose subagent carry. Built-in
-delegated agents therefore showed only "thinking" in the
+subagents (browser_agent, cua_agent) therefore showed only "thinking" in the
 panel while their tools ran (issue #8637).
 
 This rail emits just those two chunks, in the payload shape of

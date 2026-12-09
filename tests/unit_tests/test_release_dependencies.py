@@ -692,10 +692,8 @@ def test_official_sdk_pin_preserves_opt_in_extras():
     assert {item["git"] for item in lock_overrides} == {f"{source['git']}?rev={source['rev']}"}
     assert any(item["name"] == "openjiuwen" for item in swarm["dependencies"])
     assert any(item["name"] == "openjiuwen" for item in gateway["dependencies"])
-    assert "cua" not in config["project"]["optional-dependencies"]
-    assert "cua" not in swarm["optional-dependencies"]
     for extra, expected in {
-        "claude": {"claude"}, "codex": {"codex"}, "distribute": {"postgres", "zmq"},
+        "claude": {"claude"}, "codex": {"codex"}, "cua": {"cua"}, "distribute": {"postgres", "zmq"},
     }.items():
         requirement = Requirement(config["project"]["optional-dependencies"][extra][0])
         assert requirement.name == "openjiuwen" and requirement.url is None
