@@ -1,4 +1,5 @@
-import { withCatalogCache, type CatalogItems, type CatalogCacheMetadata } from '../features/catalogCache';
+import { withCatalogCache, type CatalogCacheMetadata } from '../features/catalogCache';
+import { attachCatalogPageMeta, type CatalogListParams, type PagedCatalogItems } from '../features/equipmentListParams';
 import { webRequest } from './webClient';
 import type { WebError } from '../types/websocket';
 import type {
@@ -89,6 +90,15 @@ interface RawPluginPackageSummary {
   // 原文就是这么给的，如实照抄，不擅自"统一"成驼峰再要求后端改）。
   connection_state?: PluginConnectionState;
   version?: string;
+  installedVersion?: string;
+  update_time?: number;
+  editable?: boolean;
+  publisher_name?: string;
+  install_count?: number;
+  view_count?: number;
+  like_count?: number;
+  star_count?: number;
+  hot_score?: number;
 }
 
 function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
@@ -111,6 +121,15 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
     // 数据缺失时宁可让 UI 走"需要连接"分支，也不要在没有真实信号时假装已就绪。
     connectionState: raw.connection_state ?? 'disconnected',
     version: raw.version,
+    installedVersion: raw.installedVersion,
+    updateTime: typeof raw.update_time === 'number' ? raw.update_time : undefined,
+    editable: raw.editable === true,
+    publisherName: raw.publisher_name || undefined,
+    installCount: typeof raw.install_count === 'number' ? raw.install_count : undefined,
+    viewCount: typeof raw.view_count === 'number' ? raw.view_count : undefined,
+    likeCount: typeof raw.like_count === 'number' ? raw.like_count : undefined,
+    starCount: typeof raw.star_count === 'number' ? raw.star_count : undefined,
+    hotScore: typeof raw.hot_score === 'number' ? raw.hot_score : undefined,
   };
 }
 
@@ -159,19 +178,46 @@ function extractPendingConnectors(error: unknown): string[] | undefined {
 
 export const pluginPackagesApi = {
   // v2 §3.1：filter 值跟 mcp.list 保持一致用无连字符的 'builtin'（不是文档原文的 'built-in'，
-  // 见文件头注释）；缺省/非法值后端按全量处理。
+  // 见文件头注释）；缺省/非法值后端按全量处理。二期支持分页/排序/来源/分类，位置参数保留兼容。
   list: async (
-    filter?: 'builtin+hub' | 'mine',
-    query = '',
+    filterOrParams: ('plaza' | 'builtin+hub' | 'mine' | 'builtin' | 'local') | CatalogListParams = {},
+    legacyQuery = '',
     options?: { refresh?: boolean },
-  ): Promise<CatalogItems<PluginPackageSummary>> => {
-    const payload = await requestEquipmentList<{ packages: RawPluginPackageSummary[]; cache?: CatalogCacheMetadata }>(
+  ): Promise<PagedCatalogItems<PluginPackageSummary>> => {
+    const params: CatalogListParams =
+      typeof filterOrParams === 'object' && filterOrParams !== null
+        ? { ...filterOrParams }
+        : {
+            filter: filterOrParams,
+            ...(legacyQuery ? { query: legacyQuery } : {}),
+          };
+    if (options?.refresh) params.refresh = true;
+    const refresh = params.refresh === true;
+    const wireParams: Record<string, unknown> = { ...params };
+    delete wireParams.refresh;
+    delete wireParams.sourceId;
+    const payload = await requestEquipmentList<{
+      items?: RawPluginPackageSummary[];
+      packages?: RawPluginPackageSummary[];
+      cache?: CatalogCacheMetadata;
+      total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+      degraded?: boolean;
+      truncated?: boolean;
+      categories?: Array<{ category?: string; count?: number }>;
+    }>(
       webRequest,
       'plugin_packages.list',
-      { ...(filter ? { filter } : {}), ...(query ? { query } : {}) },
-      { preferCache: !query, refresh: options?.refresh === true },
+      wireParams as Record<string, unknown>,
+      { preferCache: !wireParams.query, refresh: refresh === true },
     );
-    return withCatalogCache(payload.packages.map(fromRawSummary), payload.cache);
+    const rawItems = payload.items ?? payload.packages ?? [];
+    return attachCatalogPageMeta(
+      withCatalogCache(rawItems.map(fromRawSummary), payload.cache),
+      payload,
+    );
   },
   show: async (id: string): Promise<PluginPackageDetail> => {
     const payload = await webRequest<{ package: RawPluginPackageDetail }>('plugin_packages.show', { id }, { timeoutMs: 90000 });
@@ -182,6 +228,19 @@ export const pluginPackagesApi = {
   // 位，CreatePluginPage.tsx 选的 mcpIds 提交时一直没带上，现在补齐。
   create: (params: { id: string; name: string; description: string; skills: string[]; mcps: string[] }) =>
     webRequest<void>('plugin_packages.create', params),
+  // 二期编辑：可改名称、ID、描述、技能与连接器；包内自带 MCP 由后端保留。
+  update: (params: {
+    id: string;
+    new_id?: string;
+    name?: string;
+    description?: string;
+    skills?: string[];
+    mcps?: string[];
+  }) =>
+    webRequest<{ type: 'updated'; item: { id: string; previous_id?: string; update_time: number } }>(
+      'plugin_packages.update',
+      params,
+    ),
   // path 是后端本地文件系统上的绝对路径；响应为 {'id': package_id}。
   importLocal: (params: { path: string }) =>
     webRequest<{ id: string }>('plugin_packages.import_local', params),
@@ -205,6 +264,9 @@ export const pluginPackagesApi = {
   },
   // v2 §3.6：包声明了 connector 依赖时，卸载成功仍会带一句 `notice` 引导文案（"本装备依赖的
   // connector 仍保持连接，可在 MCP 管理页断开"），之前这里声明成 Promise<void> 把它丢了。
-  uninstall: (id: string): Promise<{ notice?: string }> =>
-    webRequest<{ notice?: string }>('plugin_packages.uninstall', { id }),
+  uninstall: (idOrIds: string | string[]): Promise<{ notice?: string; results?: Array<{ id: string; ok: boolean; code?: string; error?: string }> }> =>
+    webRequest<{ notice?: string; results?: Array<{ id: string; ok: boolean; code?: string; error?: string }> }>(
+      'plugin_packages.uninstall',
+      Array.isArray(idOrIds) ? { ids: idOrIds } : { id: idOrIds },
+    ),
 };

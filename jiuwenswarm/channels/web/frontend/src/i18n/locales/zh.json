@@ -6854,7 +6854,8 @@
       "mcpCreated": "连接器已创建成功。",
       "mcpCreatedAndConnected": "连接器已创建并连接成功。",
       "pluginInstalled": "插件安装成功。",
-      "pluginUninstalled": "插件卸载成功。"
+      "pluginUninstalled": "插件卸载成功。",
+      "pluginUpdated": "插件已更新。"
     },
     "tokenModal": {
       "title": "连接 {{name}}",
@@ -6989,6 +6990,11 @@
       "uninstallFallbackEnable": "卸载并启用 v{{version}}",
       "uninstallFallbackNone": "仅卸载",
       "statusNotEffective": "未生效"
+    },
+    "plugin": {
+      "editTitle": "编辑插件",
+      "updateError": "保存失败，请稍后重试",
+      "packageMcps": "插件包自带 MCP"
     },
     "common": {
       "back": "返回",

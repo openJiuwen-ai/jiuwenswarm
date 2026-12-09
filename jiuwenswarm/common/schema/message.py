@@ -478,6 +478,7 @@ class ReqMethod(Enum):
     PLUGIN_PACKAGES_IMPORT_LOCAL = "plugin_packages.import_local"
     PLUGIN_PACKAGES_INSTALL = "plugin_packages.install"
     PLUGIN_PACKAGES_UNINSTALL = "plugin_packages.uninstall"
+    PLUGIN_PACKAGES_UPDATE = "plugin_packages.update"
 
     HOOKS_LIST = "hooks.list"
 

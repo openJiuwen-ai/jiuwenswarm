@@ -164,6 +164,7 @@ _PACKAGE_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.PLUGIN_PACKAGES_IMPORT_LOCAL: "import_plugin_package",
     ReqMethod.PLUGIN_PACKAGES_INSTALL: "install_plugin_package",
     ReqMethod.PLUGIN_PACKAGES_UNINSTALL: "uninstall_plugin_package",
+    ReqMethod.PLUGIN_PACKAGES_UPDATE: "update_plugin_package",
 }
 
 _AGENT_GROUP_PACKAGE_METHODS: frozenset[ReqMethod] = frozenset(

@@ -6857,7 +6857,8 @@
       "mcpCreated": "Connector created successfully.",
       "mcpCreatedAndConnected": "Connector created and connected successfully.",
       "pluginInstalled": "Plugin installed successfully.",
-      "pluginUninstalled": "Plugin uninstalled successfully."
+      "pluginUninstalled": "Plugin uninstalled successfully.",
+      "pluginUpdated": "Plugin updated."
     },
     "tokenModal": {
       "title": "Connect {{name}}",
@@ -6992,6 +6993,11 @@
       "uninstallFallbackEnable": "Uninstall and enable v{{version}}",
       "uninstallFallbackNone": "Uninstall only",
       "statusNotEffective": "Not active"
+    },
+    "plugin": {
+      "editTitle": "Edit plugin",
+      "updateError": "Failed to save. Please retry later.",
+      "packageMcps": "Package MCPs"
     },
     "common": {
       "back": "Back",
