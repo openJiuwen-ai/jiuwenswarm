@@ -53,12 +53,21 @@ ALLOWED_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 #: disk use, not memory.
 DEFAULT_MAX_BYTES: Final[int] = 256 * 1024 * 1024
 
-#: Total wall-clock budget for one import, including redirects and reads.
+#: Floor for the total wall-clock budget of one import. It covers DNS,
+#: connect, TLS, redirects and a small body transfer on a slow link.
 DEFAULT_TIMEOUT_SECONDS: Final[float] = 60.0
 
-#: Upper bound for a single connect or read wait. The total deadline above
-#: still applies.
+#: Slowest average rate the total budget still funds. A flat 60 s budget made
+#: ``DEFAULT_MAX_BYTES`` nominal: 256 MiB needs about 36 Mbit/s to finish in
+#: 60 s, so a 1-10 MB/s link failed on files of a few tens of MiB. Scale the
+#: budget with the byte cap instead. A file at the cap gets 1024 s, so a link
+#: slower than 256 KiB/s cannot import a file that large.
+MIN_TRANSFER_RATE_BYTES_PER_SECOND: Final[int] = 256 * 1024
+
+#: Upper bound for one connect or one read wait. A stalled peer drops in this
+#: time even when the scaled total budget still has minutes left.
 CONNECT_TIMEOUT_SECONDS: Final[float] = 15.0
+READ_TIMEOUT_SECONDS: Final[float] = 60.0
 
 #: DNS has no timeout argument, so run it on a small bounded pool and wait
 #: with the remaining budget.
@@ -614,6 +623,19 @@ def _request_once(
     raise RuntimeError(f"download failed: {last_error}")
 
 
+def default_timeout_for(max_bytes: int) -> float:
+    """Return the total import budget that funds ``max_bytes``.
+
+    The budget never drops below :data:`DEFAULT_TIMEOUT_SECONDS`. Above that,
+    it follows the slowest acceptable average rate, so the byte cap stays
+    reachable on a slow link.
+    """
+    return max(
+        DEFAULT_TIMEOUT_SECONDS,
+        max(1, int(max_bytes)) / MIN_TRANSFER_RATE_BYTES_PER_SECOND,
+    )
+
+
 def download_url_to_workspace(
     url: str,
     workspace: Path | str,
@@ -621,20 +643,23 @@ def download_url_to_workspace(
     preferred_name: object = "",
     fallback_name: str = "download",
     overwrite: bool = False,
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout: float | None = None,
     max_bytes: int = DEFAULT_MAX_BYTES,
 ) -> Path:
     """Download ``url`` to ``workspace`` and return the written path.
 
-    The total wall-clock budget is ``timeout``. A slow peer cannot extend it by
-    sending one byte now and then.
+    The total wall-clock budget is ``timeout``. ``None`` derives it from
+    ``max_bytes`` with :func:`default_timeout_for`. A slow peer cannot extend
+    the budget by sending one byte now and then. One stalled read waits at
+    most :data:`READ_TIMEOUT_SECONDS`.
 
     Raises ``UnsafeImportUrlError`` when the URL or name is unsafe,
     ``ProxyEgressNotSupportedError`` when an egress proxy applies to the
     target, and ``RuntimeError`` when the transfer is too large, times out,
     or fails.
     """
-    deadline = time.monotonic() + max(0.001, float(timeout))
+    budget = default_timeout_for(max_bytes) if timeout is None else float(timeout)
+    deadline = time.monotonic() + max(0.001, budget)
     workspace_dir = Path(workspace)
     workspace_dir.mkdir(parents=True, exist_ok=True)
     filename = sanitize_filename(preferred_name, fallback=fallback_name)
@@ -674,7 +699,10 @@ def download_url_to_workspace(
             written = 0
             with temp_path.open("wb") as out:
                 while True:
-                    _set_read_timeout(guard.read_socket, _remaining(deadline))
+                    _set_read_timeout(
+                        guard.read_socket,
+                        min(_remaining(deadline), READ_TIMEOUT_SECONDS),
+                    )
                     # ``read`` loops until the requested size or EOF, so one
                     # call can outlive the deadline when the peer sends a
                     # trickle. ``read1`` performs at most one socket read.

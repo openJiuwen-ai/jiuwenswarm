@@ -510,7 +510,61 @@ def test_total_deadline_stops_a_slow_sender(monkeypatch, tmp_path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-def test_https_connection_pins_address_and_keeps_sni(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "max_bytes,expected",
+    [
+        (0, remote_fetch.DEFAULT_TIMEOUT_SECONDS),
+        (1, remote_fetch.DEFAULT_TIMEOUT_SECONDS),
+        (4 * 1024 * 1024, remote_fetch.DEFAULT_TIMEOUT_SECONDS),
+        (
+            remote_fetch.DEFAULT_MAX_BYTES,
+            remote_fetch.DEFAULT_MAX_BYTES
+            / remote_fetch.MIN_TRANSFER_RATE_BYTES_PER_SECOND,
+        ),
+    ],
+)
+def test_default_timeout_scales_with_max_bytes(max_bytes: int, expected: float) -> None:
+    assert remote_fetch.default_timeout_for(max_bytes) == expected
+
+
+def test_default_budget_completes_a_slow_large_transfer(monkeypatch, tmp_path) -> None:
+    """A transfer that needs more than 60 s must not fail on the default budget."""
+    clock = {"now": 1000.0}
+    small_chunks = remote_fetch._READ_CHUNK_BYTES * 40
+    monkeypatch.setattr(remote_fetch.time, "monotonic", lambda: clock["now"])
+    _patch_transport(
+        monkeypatch,
+        [_FakeResponse(b"x" * small_chunks, clock=clock, advance=2.0)],
+    )
+
+    target = remote_fetch.download_url_to_workspace(
+        "http://example.com/report.pdf",
+        tmp_path,
+        preferred_name="report.pdf",
+    )
+
+    assert target.stat().st_size == small_chunks
+    assert clock["now"] - 1000.0 > remote_fetch.DEFAULT_TIMEOUT_SECONDS
+    assert clock["now"] - 1000.0 > remote_fetch.DEFAULT_TIMEOUT_SECONDS
+
+
+def test_stalled_read_waits_at_most_read_timeout(monkeypatch, tmp_path) -> None:
+    """A long total budget must not make one stalled read wait hours."""
+    waits: list[float] = []
+    monkeypatch.setattr(
+        remote_fetch, "_set_read_timeout", lambda sock, timeout: waits.append(timeout)
+    )
+    _patch_transport(monkeypatch, [_FakeResponse(b"x" * 32)])
+
+    remote_fetch.download_url_to_workspace(
+        "http://example.com/a.txt",
+        tmp_path,
+        preferred_name="a.txt",
+        timeout=3600.0,
+    )
+
+    assert waits
+    assert max(waits) <= remote_fetch.READ_TIMEOUT_SECONDS
     calls: dict[str, object] = {}
     holder = remote_fetch._SocketHolder()
 
