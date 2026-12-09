@@ -17,12 +17,12 @@ await build({
       export const parseConversationKey = () => ({});
       export const ownerTeamSnapshotId = () => undefined;
       export const useOrganizationConversationKey = () => null;
-      export const webRequest = () => { throw new Error('Unexpected request during view render'); };
+      export const webRequest = (...args) => globalThis.deliveryRequest(...args);
       export const useTranslation = () => ({ t: key => key });
     ` }));
   } }],
 });
-const { MessageDeliveryDetails } = await import('../node_modules/.cache/message-delivery/view.mjs');
+const { MessageDeliveryDetails, subscribeDelivery } = await import('../node_modules/.cache/message-delivery/view.mjs');
 const render = (isBroadcast, state) => renderToStaticMarkup(createElement(MessageDeliveryDetails, { event: { isBroadcast }, state }));
 
 test('private follow_up remains visibly pending', () => {
@@ -53,4 +53,54 @@ test('historical handled broadcasts do not invent steer or drop', () => {
   const html = render(true, { meta: { delivery_feedback: { alice: { handled: true } } } });
   assert.match(html, /team.delivery.unrecorded/);
   assert.doesNotMatch(html, /steer|drop|follow_up/);
+});
+
+
+test('polling caps each cycle, rotates IDs, deduplicates, avoids unchanged notifications and stops on unmount', async () => {
+  const originalTimeout = globalThis.setTimeout;
+  const originalClear = globalThis.clearTimeout;
+  const originalDocument = globalThis.document;
+  const timers = new Map();
+  let timerId = 0;
+  globalThis.setTimeout = callback => { timers.set(++timerId, callback); return timerId; };
+  globalThis.clearTimeout = id => timers.delete(id);
+  globalThis.document = { visibilityState: 'visible' };
+  const requests = [];
+  globalThis.deliveryRequest = async (_, params) => {
+    requests.push(params.message_ids);
+    return { message_deliveries: params.message_ids.map(message_id => ({ message_id, meta: {} })) };
+  };
+  let notifications = 0;
+  const stops = [];
+  const tick = async () => {
+    const [id, callback] = timers.entries().next().value;
+    timers.delete(id);
+    await callback();
+  };
+  try {
+    for (let i = 0; i < 250; i++) stops.push(subscribeDelivery('session', 'team', `m${i}`, () => notifications++));
+    stops.push(subscribeDelivery('session', 'team', 'm0', () => notifications++));
+    assert.equal(timers.size, 1);
+    await tick();
+    await tick();
+    await tick();
+    assert.deepEqual(requests.map(ids => ids.length), [100, 100, 50]);
+    assert.equal(new Set(requests.flat()).size, 250);
+    const before = notifications;
+    await tick();
+    assert.equal(notifications, before);
+    for (const stop of stops) stop();
+    assert.equal(timers.size, 0);
+    const stop = subscribeDelivery('session', 'team', 'm0', () => notifications++);
+    await tick();
+    assert.ok(notifications > before); // Fresh watch has no stale cache.
+    stop();
+    assert.equal(timers.size, 0);
+  } finally {
+    for (const stop of stops) stop();
+    globalThis.setTimeout = originalTimeout;
+    globalThis.clearTimeout = originalClear;
+    globalThis.document = originalDocument;
+    delete globalThis.deliveryRequest;
+  }
 });

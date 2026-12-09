@@ -544,3 +544,24 @@ async def test_delivery_snapshot_bounds_ids_and_uses_resolved_team(monkeypatch):
     )
     reader.assert_awaited_once_with("sess-1", "team-sess-1", [f"m{i}" for i in range(100)])
     assert snapshot["message_deliveries"][0]["is_read"] is False
+
+
+@pytest.mark.anyio
+async def test_delivery_metadata_isolated_per_row_and_old_core_does_not_scan(monkeypatch):
+    from types import SimpleNamespace
+    from jiuwenswarm.agents.harness.team.handlers import team_monitor_handler as module
+
+    dao = SimpleNamespace(get_delivery_states=mock.AsyncMock(return_value=[
+        {"message_id": "broken", "meta": "{bad"},
+        {"message_id": "valid", "meta": '{"private_delivery_mode":"follow_up"}'},
+        {"message_id": "array", "meta": "[]"},
+    ]))
+    db = SimpleNamespace(initialize=mock.AsyncMock(), message=dao)
+    monkeypatch.setattr(module, "_open_team_runtime_db", lambda: db)
+    rows = await module.TeamMonitorHandler.get_message_delivery_states("sess-1", "team-sess-1", ["broken", "valid", "array"])
+    assert rows[0]["meta"] == {}
+    assert rows[1]["meta"]["private_delivery_mode"] == "follow_up"
+    assert rows[2]["meta"] == {}
+    db.message = SimpleNamespace(get_message=mock.AsyncMock())
+    assert await module.TeamMonitorHandler.get_message_delivery_states("sess-1", "team-sess-1", ["valid"]) == []
+    db.message.get_message.assert_not_awaited()

@@ -674,17 +674,21 @@ class TeamMonitorHandler(BaseMonitorHandler):
         try:
             await db.initialize()
             reader = getattr(db.message, "get_delivery_states", None)
-            if reader is not None:
-                rows = await reader(team_name, message_ids)
-            else:
-                rows = []
-                for message_id in message_ids[:100]:
-                    message = await db.message.get_message(message_id)
-                    if message is not None and message.team_name == team_name:
-                        rows.append({"message_id": message.message_id, "is_read": message.is_read,
-                                     "meta": message.meta})
-            return [{**row, "meta": json.loads(row["meta"] or "{}")
-                     if isinstance(row["meta"], str) else row["meta"] or {}} for row in rows]
+            if reader is None:
+                # Older cores lack the bounded metadata query; keep the snapshot usable.
+                return []
+            rows = await reader(team_name, message_ids)
+            states = []
+            for row in rows:
+                meta = row.get("meta") or {}
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except (ValueError, TypeError):
+                        logger.warning("Invalid delivery metadata for message %s", row.get("message_id"))
+                        meta = {}
+                states.append({**row, "meta": meta if isinstance(meta, dict) else {}})
+            return states
         finally:
             reset_session_id(token)
 
