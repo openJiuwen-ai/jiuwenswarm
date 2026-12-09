@@ -4772,7 +4772,7 @@ class AgentRuntime:
         return self._normalize_request_with_metadata(request)
 
     async def _restore_chat_send_equipment(self, request: AgentRequest) -> None:
-        """Backfill or seed a chat.send request's equipment, then persist it.
+        """Backfill or seed a chat.send request's equipment.
 
         The web ``chat.send`` dispatch reaches ``_stream_under_tenant`` without
         the adapter-layer restore in ``interface.py`` / ``stream_execution.py``,
@@ -4781,10 +4781,15 @@ class AgentRuntime:
         read-only and validation guards: a refused NPC turn or an invalid turn
         must not touch the Session's equipment snapshot.
 
-        The restore itself runs in a worker thread because it reads Session
-        metadata from disk. A non-empty ``mcp`` selection is persisted so the
-        equipment panel reflects the mounted state and the snapshot takes over
-        from the next turn.
+        Only a seeded default set is persisted, so the equipment panel reflects
+        the mounted state and the snapshot takes over from the next turn. A
+        selection the caller sent explicitly is left to the mount path, which
+        saves it once it mounts, and a backfill from an existing snapshot is
+        already persisted. Team and auto-harness Sessions follow the restore's
+        own contract and are skipped entirely.
+
+        Disk access runs in worker threads. A failed persist only logs a
+        warning: the snapshot is an optimisation and must not fail the turn.
 
         Args:
             request: The admitted chat.send request; ``params`` is updated in place.
@@ -4795,23 +4800,42 @@ class AgentRuntime:
             or not request.session_id
         ):
             return
+        params = request.params
+        mode = str(params.get("mode") or "").strip().lower()
+        if mode == "auto_harness" or is_team_mode(mode):
+            return
         from jiuwenswarm.server.runtime.agent_adapter.interface import (
             restore_chat_send_equipment_params,
         )
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            get_session_equipment,
+            save_session_equipment,
+        )
 
-        await restore_chat_send_equipment_params(request.session_id, request.params)
-        mcp = request.params.get("mcp")
-        if isinstance(mcp, list) and mcp:
-            from jiuwenswarm.server.runtime.session.session_metadata import (
-                save_session_equipment,
-            )
-
+        session_id = request.session_id
+        # The restore seeds the global defaults only for a Session without a
+        # snapshot whose request omitted ``mcp``; in every other case a
+        # non-empty ``mcp`` afterwards is a backfill or an explicit selection.
+        seeds_defaults = "mcp" not in params and not await asyncio.to_thread(
+            get_session_equipment, session_id
+        )
+        await restore_chat_send_equipment_params(session_id, params)
+        mcp = params.get("mcp")
+        if not seeds_defaults or not (isinstance(mcp, list) and mcp):
+            return
+        try:
             await asyncio.to_thread(
                 save_session_equipment,
-                request.session_id,
-                agent_template_name=request.params.get("agent_template_name"),
-                plugin_names=request.params.get("plugin_names"),
+                session_id,
+                agent_template_name=params.get("agent_template_name"),
+                plugin_names=params.get("plugin_names"),
                 mcp=mcp,
+            )
+        except Exception:  # noqa: BLE001 - a missing snapshot must not fail the turn
+            logger.warning(
+                "Could not persist the seeded default equipment for session %s",
+                session_id,
+                exc_info=True,
             )
 
     @classmethod

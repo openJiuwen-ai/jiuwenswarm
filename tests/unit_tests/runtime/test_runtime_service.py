@@ -219,8 +219,8 @@ async def test_chat_send_seeds_default_equipment_for_fresh_session(equipment_por
 
 
 @pytest.mark.asyncio
-async def test_chat_send_restores_saved_equipment_without_reseeding_defaults(equipment_ports) -> None:
-    """A Session that already persisted a selection keeps it; defaults are not consulted."""
+async def test_chat_send_backfills_saved_equipment_without_reseeding_or_repersisting(equipment_ports) -> None:
+    """A Session that already persisted a selection keeps it and is not written again."""
     equipment_ports.snapshot.return_value = {"mcp": ["saved"], "plugin_names": ["notes"]}
     equipment_ports.defaults.return_value = ["docs"]
     runtime = AgentRuntime(agent_manager=FakeAgentManager())
@@ -231,8 +231,54 @@ async def test_chat_send_restores_saved_equipment_without_reseeding_defaults(equ
     assert request.params["mcp"] == ["saved"]
     assert request.params["plugin_names"] == ["notes"]
     equipment_ports.defaults.assert_not_called()
-    equipment_ports.save.assert_called_once_with(
-        "fresh-session", agent_template_name=None, plugin_names=["notes"], mcp=["saved"],
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_chat_send_leaves_explicit_equipment_selection_to_the_mount_path(equipment_ports) -> None:
+    """An ``mcp`` the caller sent is applied as-is; only the mount path may persist it."""
+    equipment_ports.defaults.return_value = ["docs"]
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request(mcp=["chosen"])
+
+    await runtime._restore_chat_send_equipment(request)
+
+    assert request.params["mcp"] == ["chosen"]
+    equipment_ports.defaults.assert_not_called()
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["team.work.normal", "auto_harness"])
+@pytest.mark.asyncio
+async def test_chat_send_skips_equipment_for_team_and_harness_sessions(equipment_ports, mode) -> None:
+    """Team and auto-harness Sessions never read or write a default-equipment snapshot."""
+    equipment_ports.defaults.return_value = ["docs"]
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request(mode=mode, mcp=["chosen"])
+
+    await runtime._restore_chat_send_equipment(request)
+
+    assert request.params["mcp"] == ["chosen"]
+    equipment_ports.snapshot.assert_not_called()
+    equipment_ports.save.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_seeded_default_equipment_persist_failure_does_not_fail_the_turn(equipment_ports, caplog) -> None:
+    """The snapshot is an optimisation: a failed write is logged and the turn goes on."""
+    equipment_ports.defaults.return_value = ["docs"]
+    equipment_ports.save.side_effect = RuntimeError("session metadata writes did not finish")
+    runtime = AgentRuntime(agent_manager=FakeAgentManager())
+    request = _equipment_request()
+
+    with caplog.at_level(logging.WARNING, logger="jiuwenswarm.runtime.service"):
+        await runtime._restore_chat_send_equipment(request)
+
+    assert request.params["mcp"] == ["docs"]
+    equipment_ports.save.assert_called_once()
+    assert any(
+        "Could not persist the seeded default equipment" in record.message
+        for record in caplog.records
     )
 
 
