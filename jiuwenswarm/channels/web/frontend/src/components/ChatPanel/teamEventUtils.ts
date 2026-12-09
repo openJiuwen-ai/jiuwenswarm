@@ -1,5 +1,6 @@
 import { Message } from '../../types';
 import { parseTeamHandoff, type TeamHandoff } from '../teamArea/groupChatTimeline';
+import i18n from '../../i18n';
 
 export interface ParsedTeamEvent {
   type: string;
@@ -20,7 +21,12 @@ export interface ParsedTeamEvent {
 export function formatTeamEventTime(ts: number | undefined): string {
   if (!ts) return '';
   const date = new Date(ts);
-  return date.toLocaleTimeString('zh-CN', {
+  // 跟随应用界面语言输出时间（与 teamArea/shared.tsx 的 formatTime 一致）。
+  // 中文各变体归一到 zh-CN；其余语言把 locale 直接传给 toLocaleTimeString，
+  // 此前非中文一律落 en-US，德/法/日等界面会显示英文格式。
+  // i18next 初始化完成前 language 可能为空，兜底 'en'。
+  const locale = i18n.resolvedLanguage || i18n.language || 'en';
+  return date.toLocaleTimeString(locale.startsWith('zh') ? 'zh-CN' : locale, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
