@@ -1596,7 +1596,10 @@ def test_permission_resume_dispatch_reuses_frozen_root_context() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("consumer", ["stream", "interrupt"])
-async def test_todo_consumers_use_the_configured_filesystem(tmp_path, consumer):
+@pytest.mark.parametrize("supports_conditional_write", [True, False])
+async def test_todo_consumers_use_the_configured_filesystem(
+    tmp_path, consumer, supports_conditional_write,
+):
     import hashlib
     import json
 
@@ -1620,12 +1623,17 @@ async def test_todo_consumers_use_the_configured_filesystem(tmp_path, consumer):
 
     async def write_file(path, data, *, mode, prepend_newline, options):
         assert path == remote_path and mode == "bytes" and not prepend_newline
-        assert options == {"expected_content_sha256": hashlib.sha256(storage["content"]).hexdigest()}
+        if supports_conditional_write:
+            assert options == {
+                "expected_content_sha256": hashlib.sha256(storage["content"]).hexdigest(),
+            }
+        else:
+            assert options is None
         storage["content"] = data
         return SimpleNamespace(code=StatusCode.SUCCESS.code)
 
     fs = SimpleNamespace(
-        supports_conditional_write=True,
+        supports_conditional_write=supports_conditional_write,
         read_file=AsyncMock(side_effect=read_file), write_file=AsyncMock(side_effect=write_file),
     )
     operation = SimpleNamespace(mode=OperationMode.SANDBOX, fs=lambda: fs)
@@ -1642,7 +1650,9 @@ async def test_todo_consumers_use_the_configured_filesystem(tmp_path, consumer):
         rail._deep_agent = instance
         session = SimpleNamespace(write_stream=AsyncMock())
         await rail._emit_todo_updated(session, session_id)
-        todos = session.write_stream.await_args.args[0].payload["todos"]
+        payload = session.write_stream.await_args.args[0].payload
+        todos = payload["todos"]
+        assert payload["session_id"] == session_id
         assert [todo["status"] for todo in todos] == ["pending", "completed"]
         assert rail._get_todo_tool().fs is fs
         fs.write_file.assert_not_awaited()

@@ -44,7 +44,7 @@ async def test_empty_todo_list_is_emitted_to_clear_frontend():
     assert len(session.outputs) == 1
     output = session.outputs[0]
     assert output.type == "todo.updated"
-    assert output.payload == {"todos": []}
+    assert output.payload == {"todos": [], "session_id": "sess-1"}
 
 
 @pytest.mark.asyncio
