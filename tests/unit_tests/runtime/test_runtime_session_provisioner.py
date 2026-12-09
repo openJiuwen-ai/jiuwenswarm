@@ -509,3 +509,32 @@ async def test_team_delete_cancellation_rolls_back_current_participant(
     env.participant.delete_failed.assert_awaited_once()
     _, kwargs = env.participant.delete_failed.await_args
     assert kwargs == {"destructive_started": False}
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.asyncio
+async def test_chat_after_abandoned_delete_depends_on_the_durable_delete_record(env, tmp_path, monkeypatch, pending):
+    from openjiuwen.core.common.exception.errors import BaseError
+    from openjiuwen.harness.revert import RevertManager
+    from jiuwenswarm.server.runtime import tool_revert_runtime as revert
+    from jiuwenswarm.server.runtime.session import lifecycle
+
+    sid = "cancelled-before-dispose"
+    work = env.root / sid
+    work.mkdir()
+    manager = RevertManager(storage_dir=tmp_path / "backups", storage_owner=sid)
+    entry = revert.SessionRevert(sid, work, manager=manager)
+    monkeypatch.setattr(revert, "_SESSIONS", {sid: entry})
+    monkeypatch.setattr(lifecycle, "session_delete_pending", lambda _: pending)
+    env.participant.release_resources = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await env.runtime.delete_session(channel_id="web", session_id=sid)
+
+    assert work.exists() and entry.deleting is pending
+    session = SimpleNamespace(get_session_id=lambda: "inner")
+    if pending:
+        with pytest.raises(BaseError, match="deleted"):
+            await manager.begin_round(session, None)
+    else:
+        await manager.begin_round(session, None)
+        assert await manager._revert_store().current_round("inner") == 1

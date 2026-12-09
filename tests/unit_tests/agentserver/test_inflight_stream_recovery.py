@@ -14,10 +14,11 @@ from pathlib import Path
 import psutil
 import pytest
 
-from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
+from e2a.constants import E2A_RESPONSE_KIND_CRON, E2A_WIRE_SERVER_PUSH_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.front.event_forwarder import EventForwarder
+from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.ipc.protocol import (
     KIND_REQUEST, KIND_REQUEST_DONE, KIND_SNAPSHOT, KIND_SUBSCRIBE, KIND_WIRE, dump_agent_request,
 )
@@ -438,6 +439,53 @@ async def test_replayable_frames_wait_for_subscription(server_push):
         end_request_dispatch(token)
     assert not restored.frames
     assert len(bridge.events.replay(_request(), after=0)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_cron_commands_are_delivered_live_and_only_chat_output_can_be_replayed(legacy):
+    holder = ConnHolder()
+    live = Connection()
+    holder.open_session(live)
+    bridge = WorkerGatewayBridge(holder)
+    request = _request()
+    record = bridge.events.register(request, "original-dispatch")
+    token = begin_request_dispatch(record.dispatch_id)
+    try:
+        for delivery_count, action in enumerate(("create", "delete"), start=1):
+            command = {"action": action, "command_id": f"command-{action}", "data": {"id": "inventory"}}
+            fields = ({"payload": {"event_type": "cron.response", **command}} if legacy else
+                      {"response_kind": E2A_RESPONSE_KIND_CRON, "body": command})
+            wire = build_server_push_wire({"request_id": request.request_id, "session_id": request.session_id,
+                                          "channel_id": request.channel_id, **fields})
+            sent = asyncio.create_task(bridge.send(json.dumps(wire)))
+            await _until(lambda: len(live.frames) == delivery_count)
+            frame = live.frames[-1]
+            bridge.acknowledge({"wire_id": frame["wire_id"], "generation": holder.generation, "delivered": True})
+            await sent
+        await bridge.send(json.dumps({"request_id": request.request_id, "is_stream": True,
+                                      "body": {"event_type": "chat.tool_result", "tool_name": "cron"}}))
+    finally:
+        end_request_dispatch(token)
+    assert len(live.frames) == 3
+    restored = Connection()
+    holder.open_session(restored)
+    for _ in range(2):  # A refresh and a later visit both subscribe from the start.
+        await bridge.replay(bridge.events.replay(request, after=0), holder.generation)
+    assert [frame["payload"]["body"].get("event_type") for frame in restored.frames] == ["chat.tool_result"] * 2
+
+
+@pytest.mark.asyncio
+async def test_undeliverable_cron_command_without_dispatch_is_not_deferred_until_reconnect():
+    holder = ConnHolder()
+    bridge = WorkerGatewayBridge(holder)
+    request = _request()
+    wire = build_server_push_wire({"request_id": request.request_id, "session_id": request.session_id,
+                                  "channel_id": request.channel_id, "response_kind": E2A_RESPONSE_KIND_CRON,
+                                  "body": {"action": "create", "command_id": "offline"}})
+    with pytest.raises(ConnectionError, match="no Gateway delivery path"):
+        await bridge.send(json.dumps(wire))
+    assert not bridge.events.replay(request, after=0)
 
 
 @pytest.mark.asyncio
