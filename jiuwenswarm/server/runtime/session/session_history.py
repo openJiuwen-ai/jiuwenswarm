@@ -1873,8 +1873,12 @@ def prepare_history_record(
             # Live stream payloads stamp chat.* events with a millisecond
             # "timestamp" (stream clock for output ordering). The canonical
             # record timestamp is already set above in seconds; letting extra
-            # overwrite it mixes units within the same record. Drop it.
-            serialized_extra.pop("timestamp", None)
+            # overwrite it mixes units within the same record. Only numeric
+            # millisecond values are dropped: extensions_v2 platforms send a
+            # legal str-typed ISO-8601 "timestamp" that must pass through.
+            extra_ts = serialized_extra.get("timestamp")
+            if isinstance(extra_ts, (int, float)) and not isinstance(extra_ts, bool) and extra_ts > 1e11:
+                serialized_extra.pop("timestamp", None)
             item.update(serialized_extra)
             if extra_changed:
                 logger.debug(
