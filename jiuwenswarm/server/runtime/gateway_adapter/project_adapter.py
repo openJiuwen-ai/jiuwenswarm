@@ -416,8 +416,14 @@ def _restore_project(
     try:
         restored = project_store.restore_project(project_id)
     except project_store.ProjectDirConflict:
-        # 同目录已有同名可见项目,恢复后会与它无法区分
-        return None, "project name already exists in this directory", "CONFLICT"
+        # 同目录已有同名可见项目,恢复后会与它无法区分。与撤销归档的连带恢复
+        # (session_archive._restore_hidden_project)保持同一错误码,前端用同一套
+        # i18n 文案提示"先重命名占用方再重试"。
+        return (
+            None,
+            "a project with this name exists in this directory; rename it before restoring",
+            "PROJECT_NAME_CONFLICT",
+        )
     if restored is None:
         return None, "project is not hidden", "CONFLICT"
     return {

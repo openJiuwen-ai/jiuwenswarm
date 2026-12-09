@@ -1775,7 +1775,7 @@ class TestProjectRemoveRestore:
     @staticmethod
     @pytest.mark.asyncio
     async def test_restore_conflicts_when_same_name_visible_in_same_dir(registered_channel, tmp_path):
-        """恢复后会同目录同名可见重复 → CONFLICT,项目保持隐藏。"""
+        """恢复后会同目录同名可见重复 → PROJECT_NAME_CONFLICT,项目保持隐藏。"""
         from jiuwenswarm.server.runtime.session.project_store import (
             create_project_checked, get_project_by_id,
         )
@@ -1795,7 +1795,8 @@ class TestProjectRemoveRestore:
             registered_channel, "project.restore", {"project_id": removed.project_id}
         )
         assert resp["ok"] is False
-        assert resp["code"] == "CONFLICT"
+        # 与撤销归档的连带恢复同码,前端共用 multiSession.project.errors.projectNameConflict
+        assert resp["code"] == "PROJECT_NAME_CONFLICT"
         assert get_project_by_id(removed.project_id, cache_bust=True).hidden is True
 
 

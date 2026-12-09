@@ -371,8 +371,13 @@ def get_project_by_dir_and_mode(
     """按 ``(work_mode, normalized project_dir)`` 查找项目。
 
     用于跨模式隔离场景下的归属判断与冲突检测。同一 ``project_dir`` 在
-    ``code`` / ``work`` 两个模式下可分别对应不同 ``project_id``;同一模式内
-    目录可被多个项目复用,按记录顺序返回第一个匹配项。
+    ``code`` / ``work`` 两个模式下可分别对应不同 ``project_id``。
+
+    同一模式内目录可被多个项目复用,此时多个项目都能命中。解析规则是
+    **取 ``projects.json`` 中记录顺序最靠前的匹配项**,这是目录复用后 TUI
+    目录解析与 cron 归属的 tie-break;调用方不传 ``project_id`` 时无法表达
+    "选哪一个",因此把这条规则固定下来并加用例覆盖,而不是让它随记录顺序
+    隐式漂移。
 
     ``hidden`` 项目默认不参与匹配:目录复用后同目录可能同时存在可见项目和
     已移除项目,若返回隐藏项,调用方(如 TUI 目录解析)拿到的 ``project_id``
@@ -524,6 +529,10 @@ def resolve_cron_project_id(
       3. ``project_dir`` 非空绝对路径 → 规范化后遍历全部项目(含隐藏),
          命中**同 work_mode 的可见项目**返回其 ``project_id``；
          命中隐藏项目 / 无命中返回 ``""``(默认项目兜底)。
+
+    同目录存在多个可见项目时(目录复用后可达),取记录顺序最靠前的一个,与
+    :func:`get_project_by_dir_and_mode` 的 tie-break 保持一致;调用方只给目录、
+    无法指定项目,因此这条规则是确定且被用例固定的,而不是随创建先后漂移。
 
     Args:
         project_dir: 项目目录绝对路径。

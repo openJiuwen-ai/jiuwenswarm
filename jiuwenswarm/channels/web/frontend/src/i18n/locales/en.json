@@ -990,7 +990,7 @@
         "sessionGone": "This conversation no longer exists and cannot be restored.",
         "requestFailed": "The operation failed. Please try again later.",
         "sessionRestoreFailed": "Failed to restore the conversation. Refresh and try again.",
-        "projectNameConflict": "Another project already uses this name, so the project cannot be restored. Rename that project first."
+        "projectNameConflict": "Another project in this directory already uses this name, so the project cannot be restored along with the conversation. Rename that project first."
       },
       "designModeNote": "Design mode doesn't support archiving yet."
     },
@@ -5895,7 +5895,7 @@
         "archiveForbidden": "This task does not support archiving.",
         "archiveNotFound": "The resource no longer exists or has changed. Refresh and try again.",
         "archiveFailed": "The archive operation failed. Please try again later.",
-        "projectNameConflict": "Another project already uses this name, so the project cannot be restored. Rename that project first.",
+        "projectNameConflict": "Another project in this directory already uses this name, so the project cannot be restored. Rename that project first.",
         "cronStopFailed": "Its cron jobs could not all be stopped, so the project stays visible and was not removed. Please try again.",
         "removeSessionBusy": "Some conversations in this project are still running, so it cannot be removed. Stop them first, then try again.",
         "archiveSessionFinalizing": "This conversation is still finishing up. Try archiving again shortly.",
