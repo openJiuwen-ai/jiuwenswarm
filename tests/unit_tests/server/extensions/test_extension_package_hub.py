@@ -626,6 +626,105 @@ async def test_plugin_mine_preserves_installed_hub_identity(
     assert hub.list_calls == []
 
 
+def test_mine_filter_is_installed_only_for_every_package_kind() -> None:
+    cards = [
+        {"id": "draft", "source": "local", "installed": False},
+        {"id": "ready", "source": "local", "installed": True},
+    ]
+    for package_kind in (
+        None,
+        catalog._PLUGIN_PACKAGE_KIND,
+        catalog._AGENT_TEMPLATE_KIND,
+        catalog._AGENT_GROUP_KIND,
+    ):
+        filtered = catalog._apply_list_source_filter(
+            cards, {"filter": "mine"}, package_kind=package_kind
+        )
+        assert [card["id"] for card in filtered] == ["ready"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("installed", "display_name"),
+    [
+        (None, {"zh": "[TODO: 中文展示名]", "en": "[TODO: EN display name]"}),
+        (False, {"zh": "[TODO: 中文展示名]", "en": "[TODO: EN display name]"}),
+        (True, {"zh": "行业研究分析师", "en": "Industry Research Analyst"}),
+    ],
+)
+async def test_expert_mine_requires_an_installed_local_package(
+    extension_workspace: Path,
+    installed: bool | None,
+    display_name: dict[str, str],
+) -> None:
+    local = (
+        extension_workspace
+        / "plugins"
+        / "agent_templates"
+        / "local"
+        / "industry-research-analyst"
+    )
+    local.mkdir(parents=True)
+    manifest = {
+        "package_type": "agent_template",
+        "name": "industry-research-analyst",
+        "display_name": display_name,
+    }
+    (local / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    if installed is not None:
+        catalog.upsert_agent_template_marketplace_entry(
+            "industry-research-analyst", installed=installed, source="local",
+        )
+    hub = FakeHubAssetPort(_item(kind="agent_template"))
+
+    cards = await catalog.list_agent_templates_with_hub({"filter": "mine"}, hub_port=hub)
+    direct_cards = await catalog.list_agent_templates({"filter": "mine"})
+    legacy_cards = await catalog.list_agent_templates_with_hub(
+        {"filter": "local"}, hub_port=hub
+    )
+
+    expected_ids = ["industry-research-analyst"] if installed else []
+    assert [card["id"] for card in cards] == expected_ids
+    assert [card["id"] for card in direct_cards] == expected_ids
+    assert [(card["id"], card["installed"]) for card in legacy_cards] == [
+        ("industry-research-analyst", bool(installed))
+    ]
+    assert hub.list_calls == []
+    assert json.loads((local / "manifest.json").read_text(encoding="utf-8")) == manifest
+
+
+def test_install_rejects_agent_template_manifest_with_todo(
+    extension_workspace: Path,
+) -> None:
+    local = (
+        extension_workspace
+        / "plugins"
+        / "agent_templates"
+        / "local"
+        / "industry-research-analyst"
+    )
+    local.mkdir(parents=True)
+    manifest = {
+        "package_type": "agent_template",
+        "name": "industry-research-analyst",
+        "display_name": {
+            "zh": "[TODO: 中文展示名]",
+            "en": "[TODO: EN display name]",
+        },
+    }
+    (local / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"\[TODO\]"):
+        catalog.upsert_agent_template_marketplace_entry(
+            "industry-research-analyst", installed=True, source="local",
+        )
+    with pytest.raises(ValueError, match=r"\[TODO\]"):
+        catalog.install_agent_template({"id": "industry-research-analyst"})
+
+    assert catalog.read_agent_template_marketplace_entries() == []
+    assert json.loads((local / "manifest.json").read_text(encoding="utf-8")) == manifest
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_filter", [None, "builtin+hub", "mine"])
 async def test_list_uses_provenance_to_return_installed_hub_package_once(

@@ -1376,10 +1376,25 @@ def read_agent_group_marketplace_entries() -> list[dict]:
     return _read_marketplace(_AGENT_GROUP_KIND)
 
 
+def _assert_agent_template_manifest_has_no_todo(package_dir: Path) -> None:
+    """Reject incomplete agent-creator skeletons before marking installed."""
+    manifest = read_package_manifest(package_dir)
+    if manifest is None:
+        return
+    if "[TODO" in json.dumps(manifest, ensure_ascii=False):
+        raise ValueError(
+            "manifest 展示字段仍含 [TODO]；请先完成填充并通过 validate_template.py"
+        )
+
+
 def upsert_agent_template_marketplace_entry(
     package_id: str, *, installed: bool, source: str = "local"
 ) -> None:
     """Update one expert marketplace entry."""
+    if installed:
+        resolved = _resolve_agent_template_definition_dir(package_id)
+        if resolved is not None:
+            _assert_agent_template_manifest_has_no_todo(resolved[0])
     _upsert_marketplace_entry(
         _AGENT_TEMPLATE_KIND,
         package_id,
@@ -2433,8 +2448,9 @@ def _apply_list_source_filter(
     """Filter list cards by the catalog/mine source contract.
     local: source is local or builtin and installed
     builtin: source is builtin
-    mine: plugins require installation; other equipment also includes local drafts
+    mine: installed only (plugins, experts, and agent groups share this boundary)
     """
+    _ = package_kind  # retained for call-site compatibility; mine no longer varies by kind
     if not isinstance(params, dict):
         return cards
     raw = params.get("filter")
@@ -2448,8 +2464,6 @@ def _apply_list_source_filter(
         mine_cards: list[dict] = []
         for card in cards:
             if bool(card.get("installed")):
-                mine_cards.append(card)
-            elif package_kind != _PLUGIN_PACKAGE_KIND and card.get("source") == "local":
                 mine_cards.append(card)
         return mine_cards
     filtered: list[dict] = []
@@ -5123,6 +5137,7 @@ def install_agent_template(params: dict) -> None:
     _require_package_allowed("agent_template", package_id)
     resolved = _resolve_agent_template_definition_dir(package_id)
     if resolved is not None:
+        _assert_agent_template_manifest_has_no_todo(resolved[0])
         _validate_agent_template_runtime_package(resolved[0])
     _install_package(
         package_id,
