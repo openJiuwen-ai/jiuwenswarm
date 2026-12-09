@@ -237,17 +237,17 @@ class _LiveHistory:
 
     @staticmethod
     def _stream_key(event: dict[str, Any]) -> tuple[str, str, str, str]:
-        role = str(event.get("role") or "")
-        member = str(event.get("member_name") or "")
+        role = str(event.get("role") or "").strip().lower()
+        member = str(event.get("member_name") or "").strip()
         # Leader frames may spell the same speaker with or without its member name.
         if role == "leader":
             member = ""
-        segment = str(
-            event.get("team_output_segment_id")
-            or event.get("segment_id")
-            or event.get("output_phase_id")
-            or ""
-        )
+        segment = str(event.get("team_output_segment_id") or "")
+        if not segment:
+            segment = str(event.get("segment_id") or event.get("output_phase_id") or "")
+            if role == "leader":
+                # The wire aliases prefix the canonical Leader segment ID.
+                segment = segment.removeprefix("team-leader-segment-")
         return role, member, str(event.get("rid") or ""), segment
 
     def _take_pending(self, event: dict[str, Any] | None) -> list[_PendingLiveText]:

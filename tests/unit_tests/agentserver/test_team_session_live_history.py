@@ -2,21 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-from types import ModuleType
 
 import pytest
 
 from jiuwenswarm.enterprise.team import session_live as live
-
-
-@pytest.fixture(autouse=True)
-def _isolate_team_event_adapter(monkeypatch):
-    # History unit tests do not require the complete agent/Harness assembly.
-    adapter = ModuleType("jiuwenswarm.server.runtime.agent_adapter.team_helpers")
-    adapter._resolve_channel_id = lambda channel_id: channel_id or "default"
-    adapter._build_team_event_chunk_meta = lambda event: (None, None)
-    monkeypatch.setitem(sys.modules, adapter.__name__, adapter)
 
 
 def _records(monkeypatch):
@@ -258,3 +247,59 @@ def test_session_live_forwarding_persists_interleaved_members_without_path_fragm
     assert [item["content"] for item in finals] == ["Reading the file.", prefix + suffix]
     assert [item["extra"]["member_name"] for item in finals] == ["a", "b"]
     assert len(published) == len(events)
+    for wire, event in zip(published, events):
+        assert wire["session_id"] == "web_1"
+        assert wire["metadata"]["delivery_scope"] == "session_live"
+        assert wire["metadata"]["fan_out_targets"] == [
+            {"intent": "godview"},
+            {"intent": "private", "member_names": [event["member_name"]], "speaker": event["member_name"]},
+        ]
+
+
+@pytest.mark.parametrize("role,member", [(" Teammate ", " b "), ("TEAMMATE", "b")])
+def test_live_history_normalizes_speaker_identity_before_matching_final(monkeypatch, role, member):
+    written = _records(monkeypatch)
+    history = live._LiveHistory(session_id="web_1", channel_id="web")
+    history.observe(_member_event("chat.delta", "b", "draft"))
+    final = _member_event("chat.final", member, "complete")
+    final["role"] = role
+    history.observe(final)
+    history.flush()
+    assert [item["content"] for item in written] == ["complete"]
+
+
+def test_live_history_normalizes_leader_role_before_ignoring_member_alias(monkeypatch):
+    written = _records(monkeypatch)
+    history = live._LiveHistory(session_id="web_1", channel_id="web")
+    history.observe({"event_type": "chat.delta", "role": " Leader ", "member_name": "leader-alias", "rid": 1, "content": "draft"})
+    history.observe({"event_type": "chat.final", "role": "leader", "rid": 1, "content": "complete"})
+    history.flush()
+    assert [item["content"] for item in written] == ["complete"]
+
+
+def test_live_history_preserves_case_sensitive_member_names(monkeypatch):
+    written = _records(monkeypatch)
+    history = live._LiveHistory(session_id="web_1", channel_id="web")
+    history.observe(_member_event("chat.delta", "b", "lowercase member"))
+    history.observe(_member_event("chat.delta", "B", "uppercase member"))
+    history.observe(_member_event("chat.final", "B"))
+    history.observe(_member_event("chat.final", "b"))
+    assert [item["content"] for item in written] == ["uppercase member", "lowercase member"]
+
+
+@pytest.mark.parametrize("delta_fields,final_fields", [
+    ({"output_phase_id": "team-leader-segment-first"}, {"team_output_segment_id": "first"}),
+    ({"team_output_segment_id": "first"}, {"segment_id": "team-leader-segment-first"}),
+    ({"output_phase_id": "first"}, {"segment_id": "first"}),
+    ({"segment_id": "team-leader-segment-first"}, {"output_phase_id": "team-leader-segment-first"}),
+    ({"team_output_segment_id": "first", "output_phase_id": "team-leader-segment-first"}, {"team_output_segment_id": "first", "segment_id": "team-leader-segment-first"}),
+])
+def test_live_history_matches_leader_segment_fields_without_consuming_another_segment(monkeypatch, delta_fields, final_fields):
+    written = _records(monkeypatch)
+    history = live._LiveHistory(session_id="web_1", channel_id="web")
+    event = {"role": "leader", "rid": 1}
+    history.observe({**event, "event_type": "chat.delta", "content": "first draft", **delta_fields})
+    history.observe({**event, "event_type": "chat.delta", "content": "second result", "team_output_segment_id": "second"})
+    history.observe({**event, "event_type": "chat.final", "content": "first complete", **final_fields})
+    history.flush()
+    assert [item["content"] for item in written] == ["first complete", "second result"]

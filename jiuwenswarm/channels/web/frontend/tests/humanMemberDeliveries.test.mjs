@@ -194,3 +194,60 @@ test('valid same-name artifacts in different directories stay distinct', () => {
     assert.ok(artifacts.every(item => item.name === 'test_1.txt'));
   });
 });
+
+test('complete artifact paths accept prose punctuation without accepting path fragments', () => {
+  inEdition('enterprise', () => {
+    const path = '/home/app/team-workspace/artifacts/day/outputs/test_1.txt';
+    for (const prefix of ['、', '。', '！', '？', '（', '）', '【', '】', '「', '」', '『', '』', ')', ']', '}', '!', '?', '=']) {
+      const result = withArtifactReferences({ id: 'punctuation', role: 'assistant', timestamp: '', content: `${prefix}${path}` });
+      assert.equal(result.content, `${prefix}test_1.txt`, prefix);
+      assert.deepEqual(result.fileItems.map(file => file.path), [path], prefix);
+    }
+    for (const prefix of ['...', '..', '.', 'https:/', '//example.test', 'partial', '残缺目录', 'partial-']) {
+      const message = { id: 'fragment', role: 'assistant', timestamp: '', content: `${prefix}${path}` };
+      assert.equal(withArtifactReferences(message), message, prefix);
+    }
+  });
+});
+
+test('punctuation-separated artifact references retain two complete paths', () => {
+  inEdition('enterprise', () => {
+    const root = '/home/app/team-workspace/artifacts/day/outputs';
+    for (const separator of ['、', '。', '！', '？']) {
+      const result = withArtifactReferences({
+        id: 'enumeration', role: 'assistant', timestamp: '',
+        content: `已生成 ${root}/test_1.txt${separator}${root}/test_2.txt`,
+      });
+      assert.equal(result.content, `已生成 test_1.txt${separator}test_2.txt`, separator);
+      assert.deepEqual(buildArtifacts([result]).map(file => file.path).sort(), [`${root}/test_1.txt`, `${root}/test_2.txt`], separator);
+    }
+  });
+});
+
+test('apostrophes in artifact filenames survive quoted and team event references', () => {
+  inEdition('enterprise', () => {
+    const path = "/home/app/team-workspace/artifacts/day/outputs/it's.txt";
+    const content = `文件：'${path}'`;
+    const result = withArtifactReferences({ id: 'apostrophe', role: 'assistant', timestamp: '', content });
+    assert.equal(result.content, "文件：'it's.txt'");
+    assert.equal(result.fileItems[0].path, path);
+    const wrapped = withArtifactReferences({
+      id: 'team-apostrophe', role: 'system', timestamp: '',
+      content: `team.event:${JSON.stringify({ event: { type: 'team.message.p2p', content } })}`,
+    });
+    assert.equal(eventPayload(wrapped).content, result.content);
+    assert.equal(wrapped.fileItems[0].path, path);
+  });
+});
+
+
+test('punctuation inside artifact filenames and directories stays in the path', () => {
+  inEdition('enterprise', () => {
+    for (const name of ['report.v1。final.txt', '报告、终稿.txt']) {
+      const path = `/home/报告。目录/team-workspace/artifacts/day/outputs/${name}`;
+      const result = withArtifactReferences({ id: 'filename', role: 'assistant', timestamp: '', content: `文件：${path}` });
+      assert.equal(result.content, `文件：${name}`);
+      assert.equal(result.fileItems[0].path, path);
+    }
+  });
+});
