@@ -127,6 +127,8 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
                 from jiuwenswarm.common.credentials.resolver import resolve_credential_ref
 
                 return resolve_credential_ref(value, field_path=path)
+        if "${" not in value:
+            return value
         # 匹配 ${VAR:-default} 格式
         pattern = r'\$\{([^:}]+)(?::-([^}]*))?\}'
 
@@ -174,7 +176,7 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         ) or "server_id_scope" in value
         if is_mcp_server_entry:
             return {
-                k: (v if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
+                k: (deepcopy(v) if k in mcp_credential_keys else resolve_env_vars(v, field_path=(*path, str(k))))
                 for k, v in value.items()
             }
         if path in (("sandbox",), ("gateway", "adx", "builtin_launch")) and "image_env" in value:
@@ -205,8 +207,10 @@ def resolve_env_vars(value: Any, *, field_path: str = "") -> Any:
         # registry glob already matches — and existing callers that never
         # pass field_path are unaffected (empty default).
         return [resolve_env_vars(item, field_path=field_path) for item in value]
-    else:
+    elif type(value) in (int, float, bool, bytes, type(None)):
         return value
+    else:
+        return deepcopy(value)
 
 
 def _normalize_config(config: dict[str, Any] | None) -> None:
@@ -299,16 +303,18 @@ def _yaml_file_stamp(filepath: Path) -> tuple[int, int] | None:
     return stat_result.st_mtime_ns, stat_result.st_size
 
 
-def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
+def _read_with_retry(
+    filepath: Path, max_attempts: int = 3, *, resolve_environment: bool = False,
+) -> dict[str, Any]:
     """读取 YAML，遇解析错误重试（应对跨进程写竞态）。
 
     解析结果按文件身份（mtime + size）缓存；调用方会就地修改返回值
-    （``_normalize_config`` 即是），故命中与写入缓存时都做深拷贝，
-    保证各调用方拿到互不影响的副本。
+    （``_normalize_config`` 即是）。环境变量解析会新建返回树，原始读取则返回深拷贝。
 
     Args:
         filepath: 待读取的 YAML 文件路径。
         max_attempts: 解析失败时的最大尝试次数。
+        resolve_environment: 在创建调用方副本的过程中解析环境变量。
 
     Returns:
         解析后的字典；文件为空时返回空字典。
@@ -319,7 +325,7 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
         with _YAML_PARSE_CACHE_LOCK:
             cached = _YAML_PARSE_CACHE.get(cache_key)
         if cached is not None and cached[0] == stamp:
-            return deepcopy(cached[1])
+            return resolve_env_vars(cached[1]) if resolve_environment else deepcopy(cached[1])
 
     for attempt in range(max_attempts):
         try:
@@ -328,7 +334,7 @@ def _read_with_retry(filepath: Path, max_attempts: int = 3) -> dict[str, Any]:
             if stamp is not None:
                 with _YAML_PARSE_CACHE_LOCK:
                     _YAML_PARSE_CACHE[cache_key] = (stamp, deepcopy(parsed))
-            return parsed
+            return resolve_env_vars(parsed) if resolve_environment else parsed
         except yaml.YAMLError:
             if attempt < max_attempts - 1:
                 time.sleep(0.05 * (attempt + 1))
@@ -370,9 +376,7 @@ def start_config_warm_up() -> None:
 def get_config():
     """读取并解析 config.yaml（锁保护 + 跨进程降级重试）。"""
     from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
-    config_base = _read_with_retry(get_config_file())
-    # resolve_env_vars 和 _normalize_config 只操作内存数据，在锁外执行以缩短锁持有时间
-    config_base = resolve_env_vars(config_base)
+    config_base = _read_with_retry(get_config_file(), resolve_environment=True)
     _normalize_config(config_base)
 
     if is_agentos_runtime():
@@ -4606,13 +4610,14 @@ def resolve_sandbox_enabled(sandbox: Any) -> bool:
     )
 
 
-def get_sandbox_runtime() -> dict[str, Any]:
+def get_sandbox_runtime(*, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 sandbox runtime 当前内容 (含缺省字段填充)。
 
     直接从 ``sandbox.<key>`` 扁平字段读。``enabled`` 缺失时从已配置的
     JiuwenBox 端点推导，其他字段缺失时用 ``_SANDBOX_RUNTIME_DEFAULTS``。
+    传入 config 时使用调用方已有的快照。
     """
-    cfg = get_config() or {}
+    cfg = (get_config() if config is None else config) or {}
     sandbox = cfg.get("sandbox")
     if not isinstance(sandbox, dict):
         return _ensure_sandbox_runtime_shape(None)
@@ -4923,20 +4928,21 @@ def update_sandbox_policy_file(value: str) -> str:
     return text
 
 
-def get_sandbox_endpoint() -> dict[str, Any]:
+def get_sandbox_endpoint(*, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """返回 ``sandbox.url`` / ``sandbox.type`` / ``sandbox.preserve_file_sharing_mode``
     / ``sandbox.startup_mode`` / ``sandbox.policy_file``。
 
     ``preserve_file_sharing_mode`` 缺省或为空时返回空串, 由调用方决定默认值
     (当前只有 ``"mount"``)。 ``startup_mode`` 未配置时回落到 ``internal``;
     ``policy_file`` 未配置时返回空串 (由调用方决定默认 policy)。
+    传入 config 时使用调用方已有的快照。
 
     Raises:
         ValueError: yaml 里 ``preserve_file_sharing_mode`` 写了非法值时, 直接
             把 :func:`_normalize_preserve_file_sharing_mode` 的异常向上抛, 由
             调用方决定要不要兜底 (例如 TUI 命令层会回执给用户看明确错误)。
     """
-    cfg = get_config() or {}
+    cfg = (get_config() if config is None else config) or {}
     sandbox = cfg.get("sandbox") or {}
     mode = _normalize_preserve_file_sharing_mode(sandbox.get("preserve_file_sharing_mode"))
     sandbox_type = str(sandbox.get("type") or "").strip().lower()

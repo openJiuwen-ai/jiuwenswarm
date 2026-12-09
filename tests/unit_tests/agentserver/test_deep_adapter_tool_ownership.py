@@ -8,6 +8,7 @@ import pytest
 from openjiuwen.core.foundation.tool import ToolCard
 
 from jiuwenswarm.common import tool_ownership
+from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.common.tool_ownership import (
     mark_stateless,
     qualify_tool_id,
@@ -53,6 +54,9 @@ class _FakeResourceMgr:
         self.removed.append(tool_id)
         self.tools.pop(tool_id, None)
 
+    def get_tool(self, tool_id: str) -> _FakeTool | None:
+        return self.tools.get(tool_id)
+
 
 @pytest.fixture(name="resource_mgr")
 def _resource_mgr(monkeypatch: pytest.MonkeyPatch) -> _FakeResourceMgr:
@@ -95,6 +99,23 @@ def test_shared_tool_keeps_bare_id_and_first_instance(resource_mgr: _FakeResourc
         ("video_understanding", False, True),
     ]
     assert resource_mgr.tools["video_understanding"] is first
+
+
+def test_work_child_reuses_root_tools_and_repairs_missing_registration(resource_mgr, monkeypatch):
+    tools = (_FakeTool("read_test"), _FakeTool("inspect_test"))
+    monkeypatch.setattr(interface_deep, "_WORK_SHARED_TOOLS", tools)
+    root = _make_adapter(None)
+    first = _make_adapter("first")
+    second = _make_adapter("second")
+
+    cards = root._prepare_work_shared_tool_cards()
+    assert first._prepare_work_shared_tool_cards() == cards
+    assert len(resource_mgr.adds) == 2
+
+    resource_mgr.remove_tool(tools[0].card.id)
+    assert second._prepare_work_shared_tool_cards() == cards
+    assert list(resource_mgr.tools.values()) == [tools[1], tools[0]]
+    assert len(resource_mgr.adds) == 3
 
 
 def test_missing_owner_degrades_to_shared(resource_mgr: _FakeResourceMgr) -> None:

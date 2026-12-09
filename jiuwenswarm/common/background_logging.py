@@ -163,6 +163,36 @@ class _QueuedHandler(QueueHandler):
 _writer: BackgroundLogWriter | None = None
 
 
+class _CoreAssemblyDiagnostics(logging.Filter):
+    """Keep repetitive Core assembly details at DEBUG without filtering audit logs."""
+
+    def __init__(self, logger: logging.Logger) -> None:
+        super().__init__()
+        self._logger = logger
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno != logging.INFO or not isinstance(record.msg, str):
+            return True
+        message = record.msg
+        if not message.startswith(("Registered callback: ", "Added GLOBAL tag to resource. ")):
+            return True
+        source = record.pathname.replace("\\", "/")
+        is_detail = (
+            message.startswith("Registered callback: ")
+            and source.endswith("/openjiuwen/core/runner/callback/framework.py")
+        ) or (
+            message.startswith("Added GLOBAL tag to resource. ")
+            and source.endswith("/openjiuwen/core/runner/resources_manager/tag_manager.py")
+        )
+        if not is_detail:
+            return True
+        if not self._logger.isEnabledFor(logging.DEBUG):
+            return False
+        record.levelno = logging.DEBUG
+        record.levelname = "DEBUG"
+        return True
+
+
 def enable_background_logging() -> None:
     """Enable only in the Runtime Worker entrypoint."""
     global _writer
@@ -192,12 +222,24 @@ def install_core_logging_queue() -> None:
     if getattr(original, "jiuwen_background_logging", False):
         return
 
+    def configure_stdlib_logger(logger: logging.Logger) -> None:
+        if not any(isinstance(rule, _CoreAssemblyDiagnostics) for rule in logger.filters):
+            logger.addFilter(_CoreAssemblyDiagnostics(logger))
+        wrap_log_handlers(logger)
+
+    def configure_sdk_logger(logger: Any) -> None:
+        candidate = getattr(logger, "_logger", None)
+        if isinstance(candidate, logging.Logger):
+            configure_stdlib_logger(candidate)
+
+    configure_stdlib_logger(logging.getLogger("openjiuwen.core.runner.callback.framework"))
+    for sdk_logger in LogManager.get_all_loggers().values():
+        configure_sdk_logger(sdk_logger)
+
     @functools.wraps(original)
     def get_logger(cls: type, log_type: str) -> Any:
         logger = original(cls, log_type)
-        candidate = getattr(logger, "_logger", None)
-        if isinstance(candidate, logging.Logger):
-            wrap_log_handlers(candidate)
+        configure_sdk_logger(logger)
         return logger
 
     get_logger.jiuwen_background_logging = True

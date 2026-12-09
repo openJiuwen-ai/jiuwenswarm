@@ -44,7 +44,9 @@ from jiuwenswarm.agents.harness.minimal.attachments import MinimalAttachments, r
 from jiuwenswarm.agents.harness.minimal.prompt import (
     BASH_DESCRIPTION, READ_FILE_DESCRIPTION, READ_FILE_LIMIT_DESCRIPTION, SKILL_TOOL_DESCRIPTION,
 )
-from jiuwenswarm.agents.harness.minimal.spec import RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec
+from jiuwenswarm.agents.harness.minimal.spec import (
+    RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec, register_minimal_spec_providers,
+)
 from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sandbox_runtime
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
@@ -111,6 +113,7 @@ class MinimalAdapter:
             raise ValueError("minimal does not accept custom Agent definitions")
         self._overrides = deepcopy(config or {})
         self._config_cache = get_config()
+        register_minimal_spec_providers()
         await ensure_persistent_checkpointer()
 
     def get_session_workspace_paths(self, session_id: str) -> Any:
@@ -321,7 +324,9 @@ class MinimalAdapter:
             paths = bind_session_runtime_workspace(
                 internal_workspace_dir=get_agent_workspace_dir(), project_dir=project, session_id=sid,
             )
-            endpoint, runtime = get_sandbox_endpoint(), get_sandbox_runtime()
+            sandbox_config = get_config()
+            endpoint = get_sandbox_endpoint(config=sandbox_config)
+            runtime = get_sandbox_runtime(config=sandbox_config)
             if runtime.get("enabled"):
                 if not endpoint.get("url") or not endpoint.get("type"):
                     raise RuntimeError("Enabled sandbox requires an endpoint and type")

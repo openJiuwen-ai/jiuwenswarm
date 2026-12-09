@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from openjiuwen.core.foundation.llm import Model
@@ -50,6 +51,21 @@ CODE_TOOL_BUNDLE = "jiuwenswarm.code.tool_bundle"
 CODE_SUBAGENT_BUNDLE = "jiuwenswarm.code.subagent_bundle"
 CODE_SKILL_RETRIEVAL_TOOLKIT = "skill_retrieval"
 
+_CODE_RAIL_DECLARATION = RailSpec(type=CODE_RAIL_BUNDLE)
+_CODE_TOOL_DECLARATION = BuiltinToolSpec(type=CODE_TOOL_BUNDLE)
+
+
+@lru_cache(maxsize=16)
+def compile_code_tool_names(
+    configured: tuple[str, ...], include_multimodal: bool, include_skill_retrieval: bool,
+) -> tuple[str, ...]:
+    """Keep the ordinary tools in config order after separating the two tool bundles."""
+    return tuple(
+        name for name in configured
+        if not (include_multimodal and name in MULTIMODAL_TOOL_NAMES)
+        and not (include_skill_retrieval and name == CODE_SKILL_RETRIEVAL_TOOLKIT)
+    )
+
 
 @dataclass
 class CodeBuildArtifacts:
@@ -71,6 +87,7 @@ class CodeBuildContext(BuildContext):
     session_id: str = ""
     channel_id: str | None = None
     artifacts: CodeBuildArtifacts = field(default_factory=CodeBuildArtifacts)
+    product_config_snapshot: bool = False
 
 
 def _require_code_context(context: BuildContext | None) -> CodeBuildContext:
@@ -98,16 +115,16 @@ def _build_code_rail_bundle(
         if model is None or operation is not ctx.adapter._sys_operation:  # pylint: disable=protected-access
             raise RuntimeError("code_permission_spec_handles_mismatch")
         ctx.adapter._adopt_code_spec_model(model)  # pylint: disable=protected-access
-    config_snapshot = deepcopy(ctx.config_base)
-    modes = config_snapshot.setdefault("modes", {})
-    if not isinstance(modes, dict):
-        modes = {}
-        config_snapshot["modes"] = modes
-    mode_config = modes.setdefault("code", {})
-    if not isinstance(mode_config, dict):
-        mode_config = {}
-        modes["code"] = mode_config
+    # Product conversion already owns a detached tree. The built-in builders
+    # read its nested values; the provider only edits the modes/code branch.
+    config_snapshot = dict(ctx.config_base) if ctx.product_config_snapshot else deepcopy(ctx.config_base)
+    modes = config_snapshot.get("modes")
+    modes = dict(modes) if isinstance(modes, dict) else {}
+    mode_config = modes.get("code")
+    mode_config = dict(mode_config) if isinstance(mode_config, dict) else {}
     mode_config["rails"] = list(params.get("configured_rails") or [])
+    modes["code"] = mode_config
+    config_snapshot["modes"] = modes
     with ctx.adapter._code_spec_config_scope(  # pylint: disable=protected-access
         config_snapshot
     ):
@@ -127,19 +144,17 @@ def _build_code_tool_bundle(
     """Resolve configured code tools and return their registered cards."""
     ctx = _require_code_context(context)
     adapter = ctx.adapter
-    configured = list(params.get("configured_tools") or [])
     include_multimodal = bool(params.get("include_multimodal", False))
     include_skill_retrieval = bool(params.get("include_skill_retrieval", False))
+    configured = compile_code_tool_names(
+        tuple(params.get("configured_tools") or ()), include_multimodal, include_skill_retrieval,
+    )
     agent_id = str(ctx.tool_owner_id or adapter._tool_owner_id())  # pylint: disable=protected-access
     tools: list[Any] = []
     with adapter._code_spec_config_scope(  # pylint: disable=protected-access
         ctx.config_base
     ):
         for tool_name in configured:
-            if include_multimodal and tool_name in MULTIMODAL_TOOL_NAMES:
-                continue
-            if include_skill_retrieval and tool_name == CODE_SKILL_RETRIEVAL_TOOLKIT:
-                continue
             result = adapter._get_tool_build_func(  # pylint: disable=protected-access
                 tool_name,
                 agent_id,
@@ -196,7 +211,7 @@ def _build_code_subagent_bundle(
         react_snapshot.pop("max_iterations", None)
     else:
         react_snapshot["max_iterations"] = coerced_max_iterations
-    config_snapshot = deepcopy(ctx.config_base)
+    config_snapshot = dict(ctx.config_base) if ctx.product_config_snapshot else deepcopy(ctx.config_base)
     config_snapshot["react"] = react_snapshot
     with ctx.adapter._code_spec_config_scope(  # pylint: disable=protected-access
         config_snapshot
@@ -272,8 +287,13 @@ def convert_code_config_to_deep_agent_spec(
     completion_timeout: float | None,
     session_id: str = "",
     channel_id: str | None = None,
+    reuse_owned_config: bool = False,
 ) -> tuple[DeepAgentSpec, CodeBuildContext]:
-    """Convert one resolved ``config.yaml`` snapshot into a standard spec."""
+    """Convert one resolved config snapshot into a standard spec.
+
+    The product adapter can reuse the detached tree across its read-only
+    providers. Other callers retain separate copies for each provider.
+    """
     register_code_spec_providers()
     config_snapshot = deepcopy(config_base)
     react_snapshot = deepcopy(react_config)
@@ -294,6 +314,7 @@ def convert_code_config_to_deep_agent_spec(
         adapter=adapter,
         config_base=config_snapshot,
         react_config=react_snapshot,
+        product_config_snapshot=reuse_owned_config,
         tool_owner_id=adapter._tool_owner_id(),  # pylint: disable=protected-access
         session_id=session_id,
         channel_id=channel_id,
@@ -323,21 +344,15 @@ def convert_code_config_to_deep_agent_spec(
         model=_model_spec(model),
         card=card,
         system_prompt=system_prompt,
-        rails=[
-            RailSpec(
-                type=CODE_RAIL_BUNDLE,
-                params={"configured_rails": configured_rails},
-            )
-        ],
+        rails=[_CODE_RAIL_DECLARATION.model_copy(update={"params": {"configured_rails": configured_rails}})],
         tools=[
-            BuiltinToolSpec(
-                type=CODE_TOOL_BUNDLE,
-                params={
+            _CODE_TOOL_DECLARATION.model_copy(update={
+                "params": {
                     "configured_tools": configured_tools,
                     "include_multimodal": True,
                     "include_skill_retrieval": True,
                 },
-            )
+            })
         ],
         subagents=[
             SubAgentSpec(

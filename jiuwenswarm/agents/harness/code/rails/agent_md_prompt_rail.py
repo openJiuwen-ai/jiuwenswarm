@@ -93,15 +93,18 @@ def find_project_instruction_file(
     except OSError:
         return None
     directories = [root, *root.parents][:max_levels]
+    candidate_names = frozenset(category.value for category in categories)
     for directory in directories:
         try:
-            entries = sorted(directory.iterdir(), key=lambda item: item.name.lower())
+            with os.scandir(directory) as entries:
+                candidates = [entry.name for entry in entries if entry.name.lower() in candidate_names]
         except OSError:
             continue
         by_lower_name: dict[str, Path] = {}
-        for entry in entries:
+        for name in candidates:
+            entry = directory / name
             if entry.is_file():
-                by_lower_name.setdefault(entry.name.lower(), entry)
+                by_lower_name.setdefault(name.lower(), entry)
         for category in categories:
             hit = by_lower_name.get(category.value)
             if hit is not None:
@@ -207,7 +210,7 @@ class AgentMdPromptRail(DeepAgentRail):
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
         tool_name = str(getattr(ctx.inputs, "tool_name", "") or "").strip()
-        if tool_name in self.WRITE_LIKE_TOOLS:
+        if tool_name in self.WRITE_LIKE_TOOLS or tool_name == BASH_TOOL_NAME:
             self._read_cache = None
         if tool_name == BASH_TOOL_NAME:
             self._append_bash_cwd_instructions(ctx)

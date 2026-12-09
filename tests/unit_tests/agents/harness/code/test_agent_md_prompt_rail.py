@@ -77,6 +77,17 @@ def _write(directory: Path, name: str, content: str) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def test_find_follows_external_create_rename_and_delete(tmp_path: Path) -> None:
+    assert find_project_instruction_file(tmp_path, max_levels=1) is None
+
+    instruction = _write(tmp_path, "AgEnT.md", "project rules")
+    assert find_project_instruction_file(tmp_path, max_levels=1) == instruction
+    renamed = instruction.rename(tmp_path / "ClAuDe.md")
+    assert find_project_instruction_file(tmp_path, max_levels=1) == renamed
+    renamed.unlink()
+    assert find_project_instruction_file(tmp_path, max_levels=1) is None
+
+
 def test_find_prefers_nearest_directory(tmp_path: Path) -> None:
     root = tmp_path / "root"
     _write(root / "sub", "agent.md", "# sub")

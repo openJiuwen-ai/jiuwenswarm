@@ -3217,7 +3217,7 @@ def _sanitize_log_text(text: str) -> str:
     Metrics can contain 18 decimal digits; applying an identity-number regex to
     serialized JSON corrupts them. Plain text retains the existing redaction.
     """
-    decoder = json.JSONDecoder()
+    decoder = None
     start_pattern = re.compile(r'[\{\[]')
     chunks: list[str] = []
     copy_from = 0
@@ -3235,6 +3235,8 @@ def _sanitize_log_text(text: str) -> str:
         candidates += 1
         if not _has_possible_json_container_prefix(text, start):
             continue
+        if decoder is None:
+            decoder = json.JSONDecoder()
         try:
             value, end = decoder.raw_decode(text, start)
         except (ValueError, RecursionError):

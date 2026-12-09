@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from functools import lru_cache
 from typing import Optional
 
 from openjiuwen.harness.prompts import (
@@ -50,8 +51,8 @@ def _identity_prompt(language: str) -> PromptSection:
     )
 
 
-def _task_execution_prompt(language: str, *, localize_progress: bool = False) -> PromptSection:
-    language = resolve_language(language)
+@lru_cache(maxsize=4)
+def _task_execution_text(language: str, localize_progress: bool) -> str:
     if language == "cn":
         content = (
             "# 任务执行\n"
@@ -88,9 +89,14 @@ def _task_execution_prompt(language: str, *, localize_progress: bool = False) ->
             "follow the tool description and current UI language. "
             "Follow the user's reply language preference for the final answer."
         )
+    return content
+
+
+def _task_execution_prompt(language: str, *, localize_progress: bool = False) -> PromptSection:
+    language = resolve_language(language)
     return PromptSection(
         name="task_execution_and_verification",
-        content={language: content},
+        content={language: _task_execution_text(language, localize_progress)},
         priority=SystemPromptPriority.TASK_EXECUTION_AND_VERIFICATION,
     )
 
@@ -204,10 +210,13 @@ def build_work_normal_sections(
 
 def build_agent_identity_prompt(language: str, *, localize_progress: bool = False) -> str:
     """Build stable identity and task-execution sections for the general agent."""
+    return _render_agent_identity_prompt(resolve_language(language), localize_progress)
 
-    resolved_language = resolve_language(language)
-    builder = SystemPromptBuilder(language=resolved_language)
-    for section in build_work_normal_sections(resolved_language, localize_progress=localize_progress):
+
+@lru_cache(maxsize=4)
+def _render_agent_identity_prompt(language: str, localize_progress: bool) -> str:
+    builder = SystemPromptBuilder(language=language)
+    for section in build_work_normal_sections(language, localize_progress=localize_progress):
         builder.add_section(section)
     return builder.build()
 

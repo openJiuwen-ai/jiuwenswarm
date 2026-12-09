@@ -97,10 +97,11 @@ else:
             except BlockingIOError as exc:
                 if not blocking:
                     raise
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     # 保留原始 BlockingIOError 的调用栈,便于排查锁竞争来源
                     raise OSError("timeout acquiring projects.json lock") from exc
-                time.sleep(0.002)
+                time.sleep(min(0.002, remaining))
 
     def _release(fd: int) -> None:
         try:
