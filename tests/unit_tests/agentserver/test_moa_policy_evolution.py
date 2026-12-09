@@ -56,6 +56,18 @@ def _tool_call(name, args):
     ])
 
 
+@pytest.mark.parametrize("smart", [False, True])
+def test_policy_capture_only_runs_on_the_root_agent(policy, smart):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    capture = evolution.PolicyCaptureRail(evolution.PolicyTaskOwner(policy, _model()), policy.directory)
+    shared_rail = SimpleNamespace()
+    child_rails = JiuWenSwarmDeepAdapter()._general_purpose_rails([shared_rail, capture], smart=smart)
+
+    assert capture not in child_rails
+    assert shared_rail in child_rails
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interaction", [False, True])
 async def test_completed_task_updates_skill_in_same_running_agent(policy, edits, tmp_path, monkeypatch, interaction):
