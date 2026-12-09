@@ -776,15 +776,6 @@ class _TeamPermissionBindingRail(DeepAgentRail):
             self._retire_scope()
             await self.scope.session.flush_retired()
 
-    def _visible_skill_read_roots(self) -> list[Path]:
-        from openjiuwen.agent_teams.rails.team_skill_use_rail import TeamSkillUseRail
-
-        return [
-            skill.directory
-            for rail in self.scope.agent.find_rails_by_type((TeamSkillUseRail,))
-            for skill in rail.skills_meta
-        ]
-
     def _bind(self, ctx: Any) -> None:
         scope = self.scope
         scope.check()
@@ -792,7 +783,6 @@ class _TeamPermissionBindingRail(DeepAgentRail):
             scope.group.verify(scope.agent, smart=True, queue=scope.queue, sys_operation=scope.operation)
             if self.sys_operation is not scope.operation:
                 _stop("execution_provider_changed")
-            scope.group.permission_rail.set_skill_read_roots(self._visible_skill_read_roots)
             scope.verified = True
         run = getattr(ctx.inputs, "run_context", None)
         if run is None:
