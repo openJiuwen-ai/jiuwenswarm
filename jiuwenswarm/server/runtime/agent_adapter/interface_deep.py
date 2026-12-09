@@ -345,6 +345,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.observability_helpers import 
     _extract_iteration_from_obj,
     _resolve_observability_mode,
     _resolve_parent_session_id,
+    _run_span_parent_session_kwargs,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.agent_config_helpers import (
     _SESSION_ADAPTER_IDLE_TTL_ENV,
@@ -17281,9 +17282,9 @@ class JiuWenSwarmDeepAdapter:
             sync_agent_observability()
             _run_span = open_agent_run_span(
                 session_id=session_id,
-                parent_session_id=_resolve_parent_session_id(request.params),
                 request_id=request.request_id,
                 mode=_resolve_observability_mode(request.params),
+                **_run_span_parent_session_kwargs(_resolve_parent_session_id(request.params)),
             )
             attach_goal = _wants_attach_goal(request.params)
             dispatch_mode = _resolve_input_dispatch_mode(request.params)
@@ -18731,9 +18732,9 @@ class JiuWenSwarmDeepAdapter:
             sync_agent_observability(force=_dbg_settings.otel_enabled)
             _run_span = open_agent_run_span(
                 session_id=session_id,
-                parent_session_id=_resolve_parent_session_id(request.params),
                 request_id=rid,
                 mode=_resolve_observability_mode(request.params),
+                **_run_span_parent_session_kwargs(_resolve_parent_session_id(request.params)),
             )
             _otel_trace_id = ""
             _otel_span_id = ""
