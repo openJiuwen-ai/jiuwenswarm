@@ -1,5 +1,7 @@
 # Tool / interrupt user-facing templates. Keys must match zh.yaml.
 
+team.smart_permission.mixed_fallback: "This Team's members or mixed capabilities do not support Smart Approval. Its configuration is preserved and ordinary approval applies; your global Smart Approval preference is unchanged."
+
 tools.send_file.silent_forbidden: "send_file_to_user is disabled in silent mode. Write the Skill directory with the file tools and do not deliver files to the user."
 tools.send_file.submit_failed: "Failed to submit files: {error}"
 tools.send_file.team_copy_failed: "Failed to send files: could not write the team deliverable into the current project directory"
@@ -10,6 +12,8 @@ tools.send_file.none: "No files to send"
 tools.send_file.sent: "Sent {count} file(s)"
 tools.send_file.copied_to_project: "Deliverables are in the current project directory:"
 tools.send_file.skipped_suffix: "These files were already sent in this session and were skipped:"
+
+tools.symphony.team_expert_planning_unsupported: "This session is in Cluster mode. We recommend dividing the work with a swarm skill. Dynamic expert teams are discouraged in this mode."
 
 tools.memory.group_write_forbidden: "Writing memory files is not allowed in group chat"
 tools.memory.group_edit_forbidden: "Editing memory files is not allowed in group chat"

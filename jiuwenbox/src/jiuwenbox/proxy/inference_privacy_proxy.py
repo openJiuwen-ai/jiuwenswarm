@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 
 PLACEHOLDER = "<placeholder>"
 
+# Upper bound for each phase of stop(): waiting for aborted connections to
+# finish, then for cancelled handlers. Keeps stop() bounded even when clients
+# hold idle keep-alive connections or responses are still streaming.
+STOP_DRAIN_TIMEOUT_SECONDS = 1.0
+
 
 @dataclass
 class ProxyRoute:
@@ -117,10 +122,17 @@ class InferencePrivacyProxy:
         self.config = config
         self._server: asyncio.Server | None = None
         self._serve_task: asyncio.Task[None] | None = None
+        # Writers of each tunnelled connection, keyed by its client writer and
+        # tagged with the matched route prefix, so a route update can retire them.
+        self._route_connections: dict[asyncio.StreamWriter, tuple[str, list[asyncio.StreamWriter]]] = {}
         self._running = False
         self._log_callback = log_callback
         self._ssl_contexts: dict[str, ssl.SSLContext] = {}
         self._enabled_routes: set[str] = set()
+        # Live connection handlers and their client/upstream writers, tracked
+        # manually so stop() can cut them (Server.close_clients needs 3.13+).
+        self._connection_tasks: set[asyncio.Task[None]] = set()
+        self._connection_writers: set[asyncio.StreamWriter] = set()
 
     @property
     def is_running(self) -> bool:
@@ -148,6 +160,22 @@ class InferencePrivacyProxy:
         """Check if a route is enabled."""
         normalized = path_prefix.rstrip("/")
         return normalized in self._enabled_routes
+
+    def reset_route(self, path_prefix: str) -> None:
+        """Retire state bound to a route after it was replaced.
+
+        Drops the cached TLS context and closes the route's established
+        connections: they are raw byte tunnels bound to the old upstream and
+        credentials, so further requests on them must not reach the old route.
+        Connections of other routes are untouched.
+        """
+        self._ssl_contexts.pop(path_prefix, None)
+        for bound_prefix, writers in list(self._route_connections.values()):
+            if bound_prefix != path_prefix:
+                continue
+            for writer in writers:
+                writer.transport.abort()
+                writer.close()
 
     def _log(self, message: str) -> None:
         logger.info(message)
@@ -286,10 +314,20 @@ class InferencePrivacyProxy:
         client_reader: asyncio.StreamReader,
         client_writer: asyncio.StreamWriter,
     ) -> None:
+        if not self._running:
+            # Accepted just before stop(): never serve on a stopped listener.
+            client_writer.transport.abort()
+            client_writer.close()
+            return
+
         conn_id = id(client_writer)
         peer_addr = client_writer.get_extra_info('peername')
         self._log(f"[{conn_id}] New HTTP connection from {peer_addr or 'unknown'}")
 
+        handler_task = asyncio.current_task()
+        self._connection_tasks.add(handler_task)
+        self._connection_writers.add(client_writer)
+        target_writer: asyncio.StreamWriter | None = None
         try:
             request_data = await client_reader.read(65536)
             if not request_data:
@@ -337,6 +375,7 @@ class InferencePrivacyProxy:
                 return
 
             self._log(f"[{conn_id}] Route '{route.path_prefix}' matched for {method} {original_path}")
+            self._route_connections[client_writer] = (route.path_prefix, [client_writer])
 
             new_path = self._rewrite_path(original_path, route)
             new_request_line = f"{method} {new_path} {version}"
@@ -362,7 +401,15 @@ class InferencePrivacyProxy:
                 route.target_port,
                 ssl=ssl_ctx,
             )
+            self._connection_writers.add(target_writer)
             self._log(f"[{conn_id}] Connected to {route.target_host}:{route.target_port}")
+            self._route_connections[client_writer][1].append(target_writer)
+            if client_writer.transport.is_closing():
+                # The route was updated while connecting: do not send the
+                # request to the old upstream.
+                target_writer.transport.abort()
+                target_writer.close()
+                raise ConnectionAbortedError("route was updated while connecting")
 
             target_writer.write(new_request)
             await target_writer.drain()
@@ -427,12 +474,19 @@ class InferencePrivacyProxy:
             except Exception as exc:
                 logger.debug("[%s] Failed to send error response: %s", conn_id, exc)
         finally:
+            self._connection_tasks.discard(handler_task)
+            self._connection_writers.discard(client_writer)
+            self._connection_writers.discard(target_writer)
             self._log(f"[{conn_id}] Connection closed")
             try:
                 client_writer.close()
                 await client_writer.wait_closed()
             except Exception as exc:
                 logger.debug("[%s] Failed to close client writer: %s", conn_id, exc)
+            # Close the upstream side too once the tunnel is done.
+            _, tunnel_writers = self._route_connections.pop(client_writer, ("", []))
+            for writer in tunnel_writers:
+                writer.close()
 
     async def start(self) -> None:
         if self._running:
@@ -462,9 +516,21 @@ class InferencePrivacyProxy:
 
         self._running = False
 
+        # Stop accepting, then cut every live connection: idle keep-alive
+        # clients and established tunnels (including streaming responses) are
+        # terminated so a stopped listener never keeps forwarding.
+        waiters: set[asyncio.Future[None]] = set(self._connection_tasks)
         if self._server:
             self._server.close()
-            await self._server.wait_closed()
+            waiters.add(asyncio.ensure_future(self._server.wait_closed()))
+        for writer in list(self._connection_writers):
+            writer.transport.abort()
+        if waiters:
+            _, pending = await asyncio.wait(waiters, timeout=STOP_DRAIN_TIMEOUT_SECONDS)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.wait(pending, timeout=STOP_DRAIN_TIMEOUT_SECONDS)
 
         if self._serve_task:
             self._serve_task.cancel()

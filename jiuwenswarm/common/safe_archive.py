@@ -29,6 +29,7 @@ import re
 import stat
 import zipfile
 from collections.abc import Iterator, Mapping
+from types import MappingProxyType
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -70,12 +71,15 @@ EXCLUDED_DIRS = {
 }
 EXCLUDED_FILES = {
     "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
     "id_ed25519",
     "credentials.json",
     "token.json",
     "tokens.json",
     ".DS_Store",
 }
+_EXCLUDED_FILES_CASEFOLDED = {name.casefold() for name in EXCLUDED_FILES}
 # 仅允许随包携带的环境模板文件（内容仍需过凭证扫描）。
 ALLOWED_ENV_TEMPLATES = {".env.example", ".env.template"}
 
@@ -113,7 +117,7 @@ def _app_private_path(path: Path) -> bool:
 
 def _should_exclude_rel_path(name: str, path: Path, excluded_absolute: set[Path]) -> bool:
     """冗余/敏感文件与被显式排除路径的判定。"""
-    if path.absolute() in excluded_absolute or name in EXCLUDED_FILES:
+    if path.absolute() in excluded_absolute or name in _EXCLUDED_FILES_CASEFOLDED:
         return True
     if name.endswith((".key", ".p12", ".pfx")):
         return True
@@ -145,10 +149,10 @@ def collect_archive_files(
     目录/敏感文件/.env 的条目记入 excluded 供调用方展示；超出文件数/
     单文件/总量/深度上限抛 ``LIMIT_EXCEEDED``。
 
-    ``app_payload=True``（app 发布载荷）追加语义：文件与目录名大小写
-    折叠比较、剔除 app 私有根（data/.git/.jiuwenswarm/.ssh/
-    .workswarm-app-release）与生成的启动脚本、``out`` 目录保留
-    （app 构建产物目录）。
+    ``app_payload=True``（app 发布载荷）追加语义：剔除 app 私有根
+    （data/.git/.jiuwenswarm/.ssh/.workswarm-app-release）与生成的启动脚本、
+    ``out`` 目录保留（app 构建产物目录）。文件与目录名始终大小写折叠比较
+    （导出目标可能是大小写不敏感文件系统）。
     """
     root = Path(root)
     if not root.is_dir() or _is_link(root):
@@ -162,7 +166,7 @@ def collect_archive_files(
         for name in dirs[:]:
             path = Path(directory) / name
             rel = path.relative_to(root)
-            dirname = name.casefold() if app_payload else name
+            dirname = name.casefold()
             builtin_excluded = dirname in EXCLUDED_DIRS and not (
                 app_payload and dirname == "out"
             )
@@ -175,7 +179,9 @@ def collect_archive_files(
         for name in names:
             path = Path(directory) / name
             rel = path.relative_to(root)
-            lookup_name = name.casefold() if app_payload else name
+            # 敏感名单与后缀统一大小写折叠：导出目标可能是 Windows/macOS
+            # 大小写不敏感文件系统，``.ENV`` / ``server.KEY`` 不能漏网。
+            lookup_name = name.casefold()
             if _should_exclude_rel_path(lookup_name, path, excluded_absolute):
                 excluded.append(rel.as_posix())
                 continue
@@ -555,6 +561,21 @@ class PackedDirectory:
     excluded: tuple[str, ...]  # 被安全过滤剔除的源内相对路径
 
 
+def _extra_entry_name(root_name: str, rel: str) -> str:
+    """校验调用方补充文件的包内相对路径并换算 zip 条目名。
+
+    只接受规范化的非空 POSIX 相对路径：拒绝绝对路径、``..``、反斜杠
+    与 ``./x``、``a//b`` 等非规范写法；条目名与源内文件同样受单层根
+    目录约束。
+    """
+    posix = PurePosixPath(rel) if isinstance(rel, str) else None
+    if posix is None or not rel.strip() or "\\" in rel:
+        raise ValueError(f"invalid extra file path: {rel!r}")
+    if posix.is_absolute() or ".." in posix.parts or posix.as_posix() != rel:
+        raise ValueError(f"invalid extra file path: {rel!r}")
+    return f"{root_name}/{posix.as_posix()}"
+
+
 def pack_directory_single_root(
     source: Path,
     zip_path: Path,
@@ -562,6 +583,7 @@ def pack_directory_single_root(
     root_name: str | None = None,
     limits: ArchiveLimits = ArchiveLimits(),
     exclude_paths: tuple[Path, ...] = (),
+    extra_files: Mapping[str, bytes] = MappingProxyType({}),
 ) -> PackedDirectory:
     """导出场景：把 source 打成 ``<root_name>/…`` 的纯净单层根目录 zip。
 
@@ -569,6 +591,11 @@ def pack_directory_single_root(
     嵌套发布外壳（plugin.yaml 等由发布场景自行追加，导出禁止）。与发布
     场景共用同一套安全收集，并扫描环境模板凭证。过滤后无文件可打包时抛
     ``EMPTY_SOURCE``（资产包内容缺失属上游校验问题，由入口收敛）。
+
+    ``extra_files`` 为调用方补充的内存文件（包内相对路径 → 字节内容），
+    写入 ``<root_name>/<rel>``，与源内文件一并计入限额与产物摘要，如
+    导出链路按 manifest 代生成的 README.md；相对路径非法或与源内条目
+    重名抛 ``ValueError``（属调用方错误，入口按参数非法收敛）。
     """
     source = Path(source)
     if source.is_symlink():
@@ -580,11 +607,16 @@ def pack_directory_single_root(
         source, limits=limits, exclude_paths=exclude_paths
     )
     for path in files:
-        if path.name in ALLOWED_ENV_TEMPLATES:
+        if path.name.casefold() in ALLOWED_ENV_TEMPLATES:
             validate_environment_template(path)
     entries = {
         f"{root_name}/{path.relative_to(source).as_posix()}": path for path in files
     }
+    for rel, data in extra_files.items():
+        arcname = _extra_entry_name(root_name, rel)
+        if arcname in entries:
+            raise ValueError(f"extra file conflicts with source content: {rel!r}")
+        entries[arcname] = data
     if not entries:
         raise SafeArchiveError("EMPTY_SOURCE")
     artifact = write_zip_entries(entries, Path(zip_path), limits=limits)

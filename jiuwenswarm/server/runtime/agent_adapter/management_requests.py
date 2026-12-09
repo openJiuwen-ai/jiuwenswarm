@@ -51,6 +51,15 @@ async def _revoke_template_memory(template: str) -> None:
         logger.exception("Could not revoke collective memory membership for expert template %s", template)
 
 
+def _uninstall_refreshes_skill_rail(handler_name: str, payload: dict) -> bool:
+    """卸载成功后只刷新 skill rail，不重建 agent。"""
+    if handler_name == "handle_skills_uninstall":
+        return bool(payload.get("success"))
+    if handler_name == "handle_skills_uninstall_batch":
+        return int(payload.get("succeeded_count") or 0) > 0
+    return False
+
+
 
 
 
@@ -217,6 +226,9 @@ class ManagementRequests:
                 "handle_skills_online_search_install",
                 "handle_skills_clawhub_download",
                 "handle_skills_team_skills_hub_install",
+                # 技能源 SPI / 企业广场：落盘后重建实例，当前会话立刻可用
+                "handle_skills_source_install",
+                "handle_skills_update",
                 "handle_skill_sync_reload",
             ]
             if handler_name == "handle_skill_sync_reload" and not (
@@ -250,7 +262,7 @@ class ManagementRequests:
                     # turn of every open session.
                     await self._host._refresh_skill_rails_after_change()
                 await self._host._reload_team_skill_rails(request.session_id)
-            elif handler_name == "handle_skills_uninstall" and payload.get("success"):
+            elif _uninstall_refreshes_skill_rail(handler_name, payload):
                 # 卸载只需轻量刷新 skill rail，不需要全量重建 agent 实例。
                 # SkillUseRail 会通过文件系统签名检测到目录删除并自动刷新，
                 # 这里主动调用 reload_skills() 确保立即生效，避免延迟到下一次模型调用。
@@ -557,8 +569,20 @@ class ManagementRequests:
             )
             adapter = host._ensure_adapter(mode=host._adapter_mode_for_request(chat_request))
             inputs, _, _ = await host._build_inputs_async(chat_request)
+            # 静默流里的错误会被 finalize 的阶段错误覆盖（如"缺少 SKILL.md"），
+            # 保留首个 chat.error 原文，便于把真实原因透传给调用方。
+            stream_error = ""
             async for _chunk in adapter.process_message_stream_impl(chat_request, inputs):
-                pass
+                chunk_payload = getattr(_chunk, "payload", None)
+                if (
+                    not stream_error
+                    and isinstance(chunk_payload, dict)
+                    and chunk_payload.get("event_type") == "chat.error"
+                ):
+                    stream_error = str(chunk_payload.get("error") or "").strip()
+                    logger.error(
+                        "[JiuWenSwarm] 知识转技能静默流返回错误: %s", stream_error
+                    )
 
             after_names = set(self._host._skill_manager.list_installed_skill_dir_names())
             skip_names = {
@@ -578,11 +602,31 @@ class ManagementRequests:
                 for name in sorted(after_names - before_names)
                 if name not in skip_names
             ]
-            result = self._host._skill_manager.finalize_create_from_knowledge(
-                output_dir,
-                workspace_candidates=workspace_candidates,
-                existing_skill_names=before_names,
+            finalize_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._host._skill_manager.finalize_create_from_knowledge,
+                    output_dir,
+                    workspace_candidates=workspace_candidates,
+                    existing_skill_names=before_names,
+                )
             )
+            try:
+                result = await asyncio.shield(finalize_task)
+            except asyncio.CancelledError:
+                try:
+                    await finalize_task
+                except Exception as exc:
+                    logger.warning(
+                        "skills.create_from_knowledge finalize failed during cancellation: %s",
+                        exc,
+                    )
+                raise
+            except SkillRpcError as exc:
+                if stream_error:
+                    raise SkillRpcError(
+                        exc.code, f"{exc.message} ({stream_error})"
+                    ) from exc
+                raise
             if result.get("success"):
                 await self._host._refresh_skill_rails_after_change()
             return result
@@ -786,7 +830,7 @@ class ManagementRequests:
                 payload = {}
                 await _revoke_template_memory(runtime_name)
             elif method == ReqMethod.PLUGIN_PACKAGES_IMPORT_LOCAL:
-                payload = package_manager.import_plugin_package(params)
+                payload = await package_manager.import_plugin_package_checked(params)
             else:
                 # lifecycle: create → ok + {}
                 getattr(package_manager, _PACKAGE_ROUTES[method])(params)
@@ -826,7 +870,8 @@ class ManagementRequests:
 
 
     async def handle_assets_package_request(self, request: AgentRequest) -> AgentResponse | None:
-        """Handle unified asset import and export requests.
+        """Handle unified asset transfer requests (assets.export / assets.import /
+        assets.stage_local).
 
         Args:
             request: The incoming asset transfer request.
@@ -835,15 +880,21 @@ class ManagementRequests:
             The transfer response, or None for an unrelated request method.
         """
         host = self._host
-        if request.req_method not in (ReqMethod.ASSETS_EXPORT, ReqMethod.ASSETS_IMPORT):
+        if request.req_method not in (
+            ReqMethod.ASSETS_EXPORT,
+            ReqMethod.ASSETS_IMPORT,
+            ReqMethod.ASSETS_STAGE_LOCAL,
+        ):
             return None
         from jiuwenswarm.server.runtime.assets import service
         from jiuwenswarm.server.runtime.assets.errors import converge_error_payload
 
         params = dict(request.params) if isinstance(request.params, dict) else {}
         try:
-            # 打包/解包为同步磁盘操作，移出事件循环；与 HTTP 北向
-            # （dispatch.HANDLERS → handlers/assets.py）共用同一编排层。
+            # 打包/解包为同步磁盘操作，移出事件循环；assets.export /
+            # assets.import 另有 HTTP 北向入口（dispatch.HANDLERS →
+            # handlers/assets.py）共用同一编排层，assets.stage_local
+            # 仅有本 WS 入口（有意不注册 HTTP 北向，见 dispatch.py 注释）。
             if request.req_method == ReqMethod.ASSETS_EXPORT:
                 payload = await asyncio.to_thread(
                     service.export_asset,
@@ -851,8 +902,10 @@ class ManagementRequests:
                     session_id=str(request.session_id or ""),
                     user_id=str(request.user_id or ""),
                 )
-            else:
+            elif request.req_method == ReqMethod.ASSETS_IMPORT:
                 payload = await asyncio.to_thread(service.import_asset, params)
+            else:
+                payload = await asyncio.to_thread(service.stage_local_asset, params)
         except Exception as exc:  # noqa: BLE001 入口统一收敛，异常不出栈
             err_payload = converge_error_payload(exc)
             log = logger.error if err_payload.get("code") == "INTERNAL_ERROR" else logger.warning

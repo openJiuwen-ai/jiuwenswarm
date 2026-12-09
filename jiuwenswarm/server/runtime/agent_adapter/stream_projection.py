@@ -223,58 +223,63 @@ class StreamResponsePipeline:
 
     async def run(self) -> AsyncIterator[AgentResponseChunk]:
         self.driver.start()
+        application_terminal = None
         try:
             async with aclosing(self._consume()) as stream:
                 async for chunk in stream:
                     self.completion.observe(chunk)
+                    payload = chunk.payload or {}
+                    if (self.cid == "ag-ui" and payload.get("event_type") == "execution.status"
+                            and payload.get("state") != "accepted"):
+                        application_terminal = chunk
+                        continue
                     yield chunk
         finally:
+            unfinished_a2ui_tasks = [
+                task
+                for task in self.projector.team_a2ui_tasks.values()
+                if not task.done()
+            ]
+            for task in unfinished_a2ui_tasks:
+                task.cancel()
             try:
-                await self.history_committer.persist_team_member_pending()
-                # proactive 请求：流结束时把缓存的话术轮 final 补落（带 source/rec_id）。
-                # 流里的非空 final 都被延迟到此刻按序落盘，只有最后一个非工具轮 final
-                # （=推荐话术）带 proactive 标记，其余（工具轮总结/延续轮）为普通气泡。
-                if (
-                    self.is_proactive_request
-                    and self.proactive_pending_final is not None
-                ):
-                    await self._persist_proactive_final_record(
-                        content=str(self.proactive_pending_final["content"]),
-                        payload=self.proactive_pending_final["payload"],
-                        marked=True,
-                    )
-                # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
-                # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
-                # 消失，和实时看到的不是一回事。非 Goal 流不进这里。
-                if self.history_committer.saw_goal_stream_output:
-                    await self.history_committer.persist_pending_final_text()
-                else:
-                    # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
-                    # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
-                    # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
-                    # 不该当 chat.final 写进历史。
-                    await self.history_committer.persist_pending_reasoning()
+                # Close the request's adapter stream and detach its Team waiter
+                # before awaiting history writes that can stall after disconnect.
+                await self.driver.close()
             finally:
-                # The adapter producer owns RuntimeOutputStream.  Cancelling and
-                # awaiting it releases the runtime output lease and aborts the
-                # in-flight round when the outer WebSocket consumer disappears.
-                unfinished_a2ui_tasks = [
-                    task
-                    for task in self.projector.team_a2ui_tasks.values()
-                    if not task.done()
-                ]
-                for task in unfinished_a2ui_tasks:
-                    task.cancel()
-                if unfinished_a2ui_tasks:
-                    await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
                 try:
-                    await self.driver.close()
+                    if unfinished_a2ui_tasks:
+                        await asyncio.gather(*unfinished_a2ui_tasks, return_exceptions=True)
+                    await self.history_committer.persist_team_member_pending()
+                    # proactive 请求：流结束时把缓存的话术轮 final 补落（带 source/rec_id）。
+                    # 流里的非空 final 都被延迟到此刻按序落盘，只有最后一个非工具轮 final
+                    # （=推荐话术）带 proactive 标记，其余（工具轮总结/延续轮）为普通气泡。
+                    if (
+                        self.is_proactive_request
+                        and self.proactive_pending_final is not None
+                    ):
+                        await self._persist_proactive_final_record(
+                            content=str(self.proactive_pending_final["content"]),
+                            payload=self.proactive_pending_final["payload"],
+                            marked=True,
+                        )
+                    # Goal 还在跑时这条流不会收到收尾的 chat.final，气泡里已经展示的正文
+                    # 也就没有任何一处落盘。补一次，否则重新打开历史记录时这段回答凭空
+                    # 消失，和实时看到的不是一回事。非 Goal 流不进这里。
+                    if self.history_committer.saw_goal_stream_output:
+                        await self.history_committer.persist_pending_final_text()
+                    else:
+                        # 非 Goal 异常结束（LLM 错误/断连，或流结束无收尾事件）时，pending
+                        # reasoning 不会随 tool_call/final 落盘；补落一条，刷新后思考内容
+                        # 与耗时终点（末帧时刻）都能恢复。正文 final 故意不落——半截回答
+                        # 不该当 chat.final 写进历史。
+                        await self.history_committer.persist_pending_reasoning()
                 finally:
                     # Once the producer has stopped, nothing more is accepted.
                     await self._persist_undelivered_inputs()
 
         self.driver.raise_if_cancelled()
-        async with aclosing(self._finish()) as stream:
+        async with aclosing(self._finish(application_terminal)) as stream:
             async for chunk in stream:
                 yield chunk
 
@@ -409,6 +414,11 @@ class StreamResponsePipeline:
     async def _project_chunk(
         self, data: AgentResponseChunk
     ) -> AsyncIterator[AgentResponseChunk]:
+        # The facade owns transport completion, including producer cleanup
+        # and post-processing after a nested stream's terminal marker.
+        data = self.ports.normalize_nested_stream_chunk(data)
+        if data is None:
+            return
         phase_payload = data.payload if isinstance(data.payload, dict) else {}
         phase_event = phase_payload.get("event_type")
         if phase_event == "chat.input_received":
@@ -442,10 +452,6 @@ class StreamResponsePipeline:
                 for key in ("output_phase_id", "output_suppressed")
                 if key in phase_payload
             }
-        if self.projector.suppress_a2ui_stream:
-            data = self.ports.normalize_nested_stream_chunk(data)
-            if data is None:
-                return
         if isinstance(data.payload, dict):
             payload_event_type = data.payload.get("event_type")
             enriched_payload = self.ports.with_web_agent_template_payload(
@@ -464,6 +470,11 @@ class StreamResponsePipeline:
             et = str(data.payload.get("event_type"))
             self.history_committer.note_goal_stream_payload(et, data.payload)
             should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
+            if et == "chat.subtask_update" and data.payload.get("_cua_cancel_history_persisted"):
+                payload = dict(data.payload)
+                payload.pop("_cua_cancel_history_persisted")
+                data = replace(data, payload=payload)
+                should_record = False
             final_segment_started_at: float | None = None
             final_segment_order = None
             if not should_record and et == EventType.TEAM_MESSAGE.value:
@@ -557,6 +568,8 @@ class StreamResponsePipeline:
                     payload_content, data.payload
                 )
                 should_record = False
+            elif et == "chat.llm_call_start" and data.payload.get("team_output_segment_id"):
+                await self.history_committer.persist_pending_final_text()
             elif et == "chat.reasoning":
                 self.history_committer.note_durable_reasoning_delta(data.payload)
                 self.history_committer.pending_reasoning_chunks.append(payload_content)
@@ -663,6 +676,8 @@ class StreamResponsePipeline:
                     for k, v in payload_dict.items()
                     if k not in ("event_type", "content")
                 }
+                if et == "chat.client_tool_request":
+                    extra_fields["tool_call_id"] = extra_fields.pop("request_id", "")
                 if payload_dict.get("output_phase_id"):
                     # The stream clock is milliseconds. History owns its
                     # seconds timestamp and first-delta position below.
@@ -756,6 +771,10 @@ class StreamResponsePipeline:
         et = str(data.get("event_type"))
         self.history_committer.note_goal_stream_payload(et, data)
         should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
+        if et == "chat.subtask_update" and data.get("_cua_cancel_history_persisted"):
+            data = dict(data)
+            data.pop("_cua_cancel_history_persisted")
+            should_record = False
         final_segment_started_at = None
         if not should_record and et == EventType.TEAM_MESSAGE.value:
             should_record = True
@@ -852,6 +871,8 @@ class StreamResponsePipeline:
                 payload_content, data
             )
             should_record = False
+        elif et == "chat.llm_call_start" and data.get("team_output_segment_id"):
+            await self.history_committer.persist_pending_final_text()
         elif et == "chat.reasoning":
             self.history_committer.note_durable_reasoning_delta(data)
             self.history_committer.pending_reasoning_chunks.append(payload_content)
@@ -927,6 +948,8 @@ class StreamResponsePipeline:
             extra_fields = {
                 k: v for k, v in data.items() if k not in ("event_type", "content")
             }
+            if et == "chat.client_tool_request":
+                extra_fields["tool_call_id"] = extra_fields.pop("request_id", "")
             if et == EventType.TEAM_MESSAGE.value and "event" in data:
                 event_data = data.get("event", {})
                 if isinstance(event_data, dict):
@@ -999,7 +1022,9 @@ class StreamResponsePipeline:
             is_complete=False,
         )
 
-    async def _finish(self) -> AsyncIterator[AgentResponseChunk]:
+    async def _finish(
+        self, application_terminal: AgentResponseChunk | None = None,
+    ) -> AsyncIterator[AgentResponseChunk]:
         assistant_message = self.projector.assistant_message
         finalized_assistant_message = (
             await self.ports.finalize_assistant_response_if_a2ui(
@@ -1075,12 +1100,20 @@ class StreamResponsePipeline:
 
         # auto memory: extract memories after conversation ends
         # 需要 auto_memory_enabled 和 memory.enabled 都为 true 才触发
+        # 企业版读 adapter config_base（DB/代码默认）；个人版回落 config.yaml
         mode = (
             self.request.params.get("mode", "code")
             if isinstance(self.request.params, dict)
             else "code"
         )
-        config = self.ports.get_config()
+        from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
+            resolve_runtime_config_for_advanced_switches,
+        )
+
+        config = resolve_runtime_config_for_advanced_switches(
+            adapter=self.adapter,
+            session_id=self.session_id,
+        )
         if not self.plugin_owns_memory and self.ports.is_auto_memory_enabled(
             mode, config
         ) and self.ports.is_memory_enabled(mode, config):
@@ -1089,6 +1122,9 @@ class StreamResponsePipeline:
             )
 
         await self.completion.wait()
+        if application_terminal is not None:
+            yield replace(application_terminal, is_complete=True)
+            return
         yield AgentResponseChunk(
             request_id=self.rid,
             channel_id=self.cid,

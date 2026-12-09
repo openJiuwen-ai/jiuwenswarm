@@ -111,29 +111,27 @@ class ContextCheckpointer(Checkpointer):
 
     async def _commit(self, native_session: Any, *, interrupted: bool) -> Any:
         from jiuwenswarm.runtime.checkpoint_budget import admit_context_checkpoint
-
-        async with admit_context_checkpoint():
-            return await self._commit_admitted(native_session, interrupted=interrupted)
-
-    async def _commit_admitted(self, native_session: Any, *, interrupted: bool) -> Any:
         from jiuwenswarm.server.runtime.session.history_replay import HistoryReplayError
 
         method = self.delegate.interrupt_agent_execute if interrupted else self.delegate.post_agent_execute
         key = (str(native_session.session_id()), str(native_session.agent_id()))
         owner = native_session.state().get_global(OWNER_KEY)
-        if not isinstance(owner, dict) or (owner.get("session_id"), owner.get("agent_id")) != key:
+        if isinstance(owner, dict) and (owner.get("session_id"), owner.get("agent_id")) == key:
+            if _prepared.get() == owner.get("token"):
+                # The explicit save already holds both the Session and Worker locks.
+                async with admit_context_checkpoint(key[0]):
+                    return await method(_CheckpointSession(native_session))
+            binding = _by_key.get(key)
+            if binding is not None:
+                if binding.token != owner.get("token"):
+                    raise HistoryReplayError(
+                        "The context checkpoint owner is no longer active", code="HISTORY_RESTORE_CHANGED"
+                    )
+                async with binding.lock, admit_context_checkpoint(key[0]):
+                    return await self._commit_bound(native_session, method, binding, owner)
+        # Persisted owner tokens can outlive the Worker that bound the window.
+        async with admit_context_checkpoint(key[0]):
             return await method(native_session)
-        if _prepared.get() == owner.get("token"):
-            return await method(_CheckpointSession(native_session))
-        binding = _by_key.get(key)
-        if binding is None:
-            # Persisted owner tokens outlive the Worker that created them.
-            # A native commit before this process binds a window is still valid.
-            return await method(native_session)
-        if binding.token != owner.get("token"):
-            raise HistoryReplayError("The context checkpoint owner is no longer active", code="HISTORY_RESTORE_CHANGED")
-        async with binding.lock:
-            return await self._commit_bound(native_session, method, binding, owner)
 
     async def _commit_bound(self, native_session: Any, method: Any, binding: _Binding,
                             owner: dict[str, Any]) -> Any:

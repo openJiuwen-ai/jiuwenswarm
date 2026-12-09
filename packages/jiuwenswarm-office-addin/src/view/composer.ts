@@ -112,9 +112,14 @@ export class Composer {
   constructor(private readonly noun: string, private readonly actions: {
     send: (text: string, attachments: readonly OutgoingAttachment[]) => Promise<boolean>;
     stop: () => void; chooseModel: (model: string) => void;
+    /** The models are read again as the picker opens: the server says nothing when one is added or changed. */
+    loadModels: () => void;
     sendNow: (id: string) => void; unqueue: (id: string) => QueuedMessage | undefined;
   }) {
     this.button.addEventListener('click', () => (this.stops() ? actions.stop() : void this.submit()));
+    this.modelButton.addEventListener('click', () => {
+      if (!this.modelMenu.hidden) actions.loadModels();
+    });
     this.input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !isImeKey(event)) {
         event.preventDefault();

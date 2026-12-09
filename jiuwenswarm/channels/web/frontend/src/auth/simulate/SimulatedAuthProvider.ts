@@ -25,8 +25,8 @@ function buildContext(search = ''): EnterpriseAgentContext {
     bot_id: botId,
     group_id: groupId,
     user_id: preferred.userId || DEFAULTS.userId,
-    jiuwenclaw_id: DEFAULTS.gatewayId,
-    jiuwenclaw_name: DEFAULTS.gatewayName,
+    cluster_id: DEFAULTS.gatewayId,
+    cluster_name: DEFAULTS.gatewayName,
     agent_name: DEFAULTS.agentName,
     group_name: DEFAULTS.groupName,
   };

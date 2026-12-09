@@ -1068,19 +1068,21 @@ async def test_a_malformed_allowlist_survives_binding_and_blocks_a_client_id_cha
 
 
 @pytest.mark.asyncio
-async def test_overlapping_restarts_leave_every_saved_app_registered():
-    from agent_gateway.channel_manager.im_platforms.dingtalk.lifecycle import DingTalkChannelSet
+async def test_overlapping_restarts_leave_every_saved_app_registered(monkeypatch):
+    from agent_gateway.application.optional_channels import OptionalChannels
 
-    apps = [{"client_id": client_id, "client_secret": "fake", "persistent_agent_id": agent_id}
-            for client_id, agent_id in (("ordinary", ""), ("app-a", "agent-a"), ("app-b", "agent-b"))]
-    gateway, created, stopped = ChannelManager(SimpleNamespace()), [], []
+    apps = [
+        {"enabled": True, "client_id": client_id, "client_secret": "fake", "persistent_agent_id": agent_id}
+        for client_id, agent_id in (("ordinary", ""), ("app-a", "agent-a"), ("app-b", "agent-b"))
+    ]
+    gateway = ChannelManager(SimpleNamespace())
+    started, stopped, updates = [], [], []
     stopping, release = asyncio.Event(), asyncio.Event()
+    keep_running = asyncio.Event()
 
-    def create(settings):
-        channel = DingTalkChannel(DingTalkConfig.model_validate(settings), MagicMock(spec=RobotMessageRouter))
-        channel.start = AsyncMock()
-        created.append(channel)
-        return channel
+    async def start(channel):
+        started.append(channel)
+        await keep_running.wait()
 
     async def stop(channel):
         stopped.append(channel)
@@ -1088,21 +1090,43 @@ async def test_overlapping_restarts_leave_every_saved_app_registered():
             stopping.set()
             await release.wait()
 
-    channels = DingTalkChannelSet(gateway, create_channel=create, stop_channel=stop,
-                                  api_base="https://example.invalid", oapi_base="https://example.invalid")
-    gateway.set_config_callback(lambda conf: channels.restart())
-    await gateway.set_conf("dingtalk", {"apps": apps[:1]})
-    # Binding A is still stopping the old channel when binding B saves A and B.
-    first = asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps[:2]}))
-    await stopping.wait()
-    second = asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps}))
-    await settle(lambda: len(gateway.get_conf("dingtalk")["apps"]) == 3)
-    release.set()
-    await asyncio.gather(first, second)
-    registered = gateway.get_channels_by_id("dingtalk")
-    assert sorted(channel.persistent_app_id for channel in registered) == ["app-a", "app-b", "ordinary"]
-    # Every started channel is either still registered or was stopped; none keeps running unregistered.
-    assert all((channel in registered) != (channel in stopped) for channel in created)
+    monkeypatch.setattr(DingTalkChannel, "start", start)
+    monkeypatch.setattr(DingTalkChannel, "stop", stop)
+    channels = OptionalChannels(
+        channel_manager=gateway,
+        message_handler=SimpleNamespace(),
+        im_inbound=object(),
+        im_outbound=object(),
+        agent_server_ext=SimpleNamespace(),
+        web_channel=SimpleNamespace(),
+        initial_channels_conf={},
+        homepage_request_dispatched=asyncio.Event(),
+        schedule_agent_prewarm_sync=MagicMock(),
+        log_stage=MagicMock(),
+    )
+    channels.install()
+    try:
+        # Changing the default app's credentials forces a restart alongside the new binding.
+        initial_app = {**apps[0], "client_secret": "old-fake"}
+        await gateway.set_conf("dingtalk", {"apps": [initial_app]})
+        await settle(lambda: len(started) == 1)
+        updates.append(asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps[:2]})))
+        await asyncio.wait_for(stopping.wait(), timeout=2)
+        updates.append(asyncio.create_task(gateway.set_conf("dingtalk", {"apps": apps})))
+        await settle(lambda: len(gateway.get_conf("dingtalk")["apps"]) == 3)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*updates), timeout=2)
+
+        registered = gateway.get_channels_by_id("dingtalk")
+        assert sorted(channel.persistent_app_id for channel in registered) == ["app-a", "app-b", "ordinary"]
+        await settle(lambda: all(channel in started for channel in registered))
+        assert all((channel in registered) != (channel in stopped) for channel in started)
+    finally:
+        release.set()
+        for update in updates:
+            update.cancel()
+        await asyncio.gather(*updates, return_exceptions=True)
+        await channels.stop_channels()
 
 
 @pytest.mark.parametrize("refuse,code", [("NOT_FOUND", "NOT_FOUND"), (None, "SERVICE_UNAVAILABLE")])

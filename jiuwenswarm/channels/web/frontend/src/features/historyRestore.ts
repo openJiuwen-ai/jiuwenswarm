@@ -37,6 +37,15 @@ import {
 } from './contextUsage/contextUsageModel';
 import { isEnterprise } from '../edition';
 import { isTeamAgentMode } from './planMode/wireMode';
+import {
+  applyPtcActivityToState,
+  applyPtcToolResultToState,
+  createEmptyPtcSessionState,
+  extractPtcActivityPayload,
+  markNonTerminalRunsInterrupted,
+  registerPtcToolCallInState,
+  usePtcStore,
+} from './ptc/ptcStore';
 
 export { HistoryRecordReassembler };
 
@@ -503,6 +512,7 @@ type HistoryTimelineEntry =
   | { kind: 'subagent_update'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_message'; at: string; payload: Record<string, unknown> }
   | { kind: 'subagent_activity'; at: string; payload: Record<string, unknown> }
+  | { kind: 'ptc_activity'; at: string; payload: Record<string, unknown> }
   | { kind: 'pending_question'; at: string; payload: AskUserQuestionPayload; forkedFromSessionId?: string }
   | { kind: 'ask_user_closed'; at: string; questionIds?: string[] }
   | { kind: 'answered_question'; at: string; payload: { request_id: string; answers: UserAnswer[] } };
@@ -1273,7 +1283,11 @@ function parseSessionHistoryTimelineEntry(
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-error-${sessionId}-${at}`;
     const errorMsg = describeChatError(
-      { code: record.code ?? payload.code, upstream: record.upstream ?? payload.upstream },
+      {
+        code: record.code ?? payload.code,
+        upstream: record.upstream ?? payload.upstream,
+        detail_key: record.detail_key ?? payload.detail_key,
+      },
       errContent,
       (key) => i18n.t(key),
     );
@@ -1324,6 +1338,12 @@ function parseSessionHistoryTimelineEntry(
     }
     const restoredId =
       pickFirstString(record, ['id', 'message_id', 'msg_id']) ?? `hist-final-${sessionId}-${at}`;
+    // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
+    const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
+    const completedAtMs = Number.isFinite(recordCompletedAtMs)
+      ? recordCompletedAtMs
+      : parseTimestampToMs(payload.completed_at);
+    const completedAt = timestampMsToIso(completedAtMs);
     if (isTeamModeRecord(record)) {
       if (isHiddenTeamTeammateMessageRecord(record)) {
         return null;
@@ -1338,6 +1358,7 @@ function parseSessionHistoryTimelineEntry(
             timestamp: safeTimestampMs(at),
           })}`,
           timestamp: at,
+          ...(completedAt ? { completedAt, outputReplayUntil: completedAtMs } : {}),
           ...(forkedFromSessionId ? { forkedFromSessionId } : {}),
         },
       };
@@ -1352,12 +1373,6 @@ function parseSessionHistoryTimelineEntry(
     const id = assistantCrossSession
       ? crossSessionAssistantMessageId(record.request_id, assistantCrossSession.messageId)
       : restoredId;
-    // completed_at：收尾时刻（耗时）；timestamp 已是气泡出现/首包时刻（排序）
-    const recordCompletedAtMs = parseTimestampToMs(record.completed_at);
-    const completedAtMs = Number.isFinite(recordCompletedAtMs)
-      ? recordCompletedAtMs
-      : parseTimestampToMs(payload.completed_at);
-    const completedAt = timestampMsToIso(completedAtMs);
     return {
       kind: 'message',
       message: {
@@ -1386,6 +1401,15 @@ function parseSessionHistoryTimelineEntry(
           : {}),
       },
     };
+  }
+
+  if (eventType === 'chat.ptc_activity') {
+    const ptcPayload = isRecord(payload.ptc_activity)
+      ? payload
+      : isRecord(record.ptc_activity)
+        ? { ...payload, ptc_activity: record.ptc_activity }
+        : payload;
+    return { kind: 'ptc_activity', at, payload: ptcPayload };
   }
 
   if (eventType === 'chat.tool_call') {
@@ -1537,6 +1561,15 @@ function parseSessionHistoryTimelineEntry(
       source: typeof payload.source === 'string' ? payload.source : undefined,
       ...(typeof payload.interrupt_id === 'string' && payload.interrupt_id.trim()
         ? { interruptId: payload.interrupt_id }
+        : {}),
+      ...(typeof payload.plan_approval_kind === 'string'
+        ? { planApprovalKind: payload.plan_approval_kind }
+        : {}),
+      ...(typeof payload.plan_content === 'string'
+        ? { planContent: payload.plan_content }
+        : {}),
+      ...(payload.plan_language === 'cn' || payload.plan_language === 'en'
+        ? { planLanguage: payload.plan_language }
         : {}),
     };
     return {
@@ -1882,8 +1915,30 @@ function materializeHistoryTimeline(
   );
   // Inspect the original order, before unanswered summaries are moved to the turn's end.
   const resumableAskUserId = restorePendingAskUser ? findResumableAskUserRequest(sortedEntries) : undefined;
+  // Rebuild live plan bubbles at the approval event's original time, before pending cards move.
+  const planBubbleIds = new Set<string>();
+  const entriesWithPlanBubbles = sortedEntries.flatMap((entry): HistoryTimelineEntry[] => {
+    if (
+      entry.kind !== 'pending_question'
+      || entry.payload.planApprovalKind !== 'plan_approval'
+      || !entry.payload.planContent
+    ) return [entry];
+    const id = 'plan-' + entry.payload.request_id;
+    if (planBubbleIds.has(id)) return [entry];
+    planBubbleIds.add(id);
+    return [{
+      kind: 'message',
+      message: {
+        id,
+        role: 'assistant',
+        content: entry.payload.planContent,
+        timestamp: entry.at,
+        ...(entry.forkedFromSessionId ? { forkedFromSessionId: entry.forkedFromSessionId } : {}),
+      },
+    }, entry];
+  });
   const entries = sinkUnansweredQuestionsToTurnEnd(
-    sinkGoalCompletionCardsToTurnEnd(sortedEntries),
+    sinkGoalCompletionCardsToTurnEnd(entriesWithPlanBubbles),
   );
   const messages: Message[] = [];
   const toolReplay: HistoryToolReplayItem[] = [];
@@ -2024,6 +2079,9 @@ function materializeHistoryTimeline(
     }
     if (e.kind === 'compaction') {
       // 压缩边界不进 toolReplay，由 beginHistoryRestore 在循环结束后统一汇总回放
+      continue;
+    }
+    if (e.kind === 'ptc_activity') {
       continue;
     }
     toolReplay.push({ kind: e.kind, at: e.at, payload: e.payload });
@@ -2648,6 +2706,50 @@ export function beginHistoryRestore(options: BeginHistoryRestoreOptions): Histor
       }
       if (toolReplay.length > 0) {
         options.onToolReplay?.(toolReplay);
+      }
+      // Restore PTC cards from history (read-only playback works regardless of flag/permission state).
+      let ptcState = createEmptyPtcSessionState();
+      let hasPtcRecords = false;
+      for (const entry of entries) {
+        if (entry.kind === 'tool_call') {
+          const tc = isRecord(entry.payload.tool_call) ? entry.payload.tool_call : entry.payload;
+          const tcId = typeof tc.id === 'string' ? tc.id : typeof tc.tool_call_id === 'string' ? tc.tool_call_id : '';
+          const tcName = typeof tc.name === 'string' ? tc.name : typeof tc.tool_name === 'string' ? tc.tool_name : '';
+          if (tcId && (tcName === 'run_code' || tcName === 'wait_code')) {
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (isRecord(tc.arguments)) {
+              parsedArgs = tc.arguments;
+            } else if (typeof tc.arguments === 'string') {
+              try {
+                const parsed = JSON.parse(tc.arguments);
+                if (isRecord(parsed)) parsedArgs = parsed;
+              } catch {
+                // ignore malformed json
+              }
+            }
+            ptcState = registerPtcToolCallInState(ptcState, tcId, tcName, parsedArgs);
+            hasPtcRecords = true;
+          }
+        } else if (entry.kind === 'ptc_activity') {
+          const parsed = extractPtcActivityPayload(entry.payload);
+          if (parsed) {
+            ptcState = applyPtcActivityToState(ptcState, parsed);
+            hasPtcRecords = true;
+          }
+        } else if (entry.kind === 'tool_result') {
+          const tr = isRecord(entry.payload.tool_result) ? entry.payload.tool_result : entry.payload;
+          const tcId = typeof tr.tool_call_id === 'string' ? tr.tool_call_id : typeof tr.id === 'string' ? tr.id : '';
+          const resultText = typeof tr.result === 'string' ? tr.result : typeof tr.content === 'string' ? tr.content : '';
+          if (tcId && resultText) {
+            ptcState = applyPtcToolResultToState(ptcState, tcId, resultText);
+          }
+        }
+      }
+      if (hasPtcRecords) {
+        usePtcStore.getState().replaceSessionState(
+          options.sessionId,
+          markNonTerminalRunsInterrupted(ptcState),
+        );
       }
       if (harnessReplay.length > 0) {
         options.onHarnessReplay?.(harnessReplay);

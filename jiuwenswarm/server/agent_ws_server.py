@@ -49,6 +49,8 @@ from jiuwenswarm.server.worker.execution_services import ProductionHostServices,
 from jiuwenswarm.server.ws_send import send_wire_payload
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 _DIAGNOSIS_REQ_METHODS = frozenset(
     method for method in ReqMethod if method.value.startswith("diagnosis.")
 )
@@ -243,6 +245,7 @@ class AgentWebSocketServer(WorkerExecutionHost):
             self._connection_handler,
             self._host,
             self._port,
+            logger=_wire_logger,
             process_request=self._process_request,
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_timeout,
@@ -1129,11 +1132,11 @@ _COMPAT_EXPORTS = {
     ),
     "_build_agent_detail": ("jiuwenswarm.server.wire_truncate", "_build_agent_detail"),
     "_reset_active_browser_runtimes_if_available": (
-        "jiuwenswarm.server.management.agents",
+        "jiuwenswarm.server.handlers.ops",
         "_reset_active_browser_runtimes_if_available",
     ),
     "_reset_requested_browser_runtime_if_available": (
-        "jiuwenswarm.server.management.agents",
+        "jiuwenswarm.server.handlers.ops",
         "_reset_requested_browser_runtime_if_available",
     ),
     "_AGENT_CREATION_SYSTEM_PROMPT": (
@@ -1161,10 +1164,6 @@ _COMPAT_EXPORTS = {
     "_build_simplify_prompt": (
         "jiuwenswarm.server.management.commands",
         "_build_simplify_prompt",
-    ),
-    "_extract_compact_summary_processor": (
-        "jiuwenswarm.server.management.commands",
-        "_extract_compact_summary_processor",
     ),
     "resolve_status_code_graph": (
         "jiuwenswarm.server.management.commands",

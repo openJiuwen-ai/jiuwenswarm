@@ -8,8 +8,12 @@ import asyncio
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from functools import partial
+from typing import AsyncIterator
 
+from jiuwenswarm.common.process_identity import WindowsProcessIdentity, windows_process_birth_time
 from jiuwenswarm.server.ipc.io_loop import ipc_io
 from jiuwenswarm.server.ipc.stream import (
     _PIPE_AUTHKEY,
@@ -24,6 +28,75 @@ _PIPE_CONNECT_POOL = ThreadPoolExecutor(
 )
 
 
+class _PipePeerObservation:
+    """Record the kernel peer even when pipe authentication times out."""
+
+    def __init__(self, socket_path: str) -> None:
+        self.socket_path = socket_path
+        self.identities: list[WindowsProcessIdentity | None] = []
+
+    def peer(self) -> WindowsProcessIdentity | None:
+        # The executor may still publish results from cancelled connect attempts.
+        observed = set(tuple(self.identities))
+        return observed.pop() if len(observed) == 1 else None
+
+
+_pipe_peer_observation: ContextVar[_PipePeerObservation | None] = ContextVar("pipe_peer_observation", default=None)
+
+
+@asynccontextmanager
+async def observe_resident_pipe_peer(socket_path: str) -> AsyncIterator[_PipePeerObservation]:
+    observation = _PipePeerObservation(socket_path)
+    token = _pipe_peer_observation.set(observation)
+    try:
+        yield observation
+    finally:
+        _pipe_peer_observation.reset(token)
+
+
+def _windows_pipe_peer(handle: int) -> WindowsProcessIdentity | None:
+    import _winapi
+    import ctypes
+    from ctypes.wintypes import BOOL, DWORD, HANDLE
+
+    get_server_pid = ctypes.WinDLL("kernel32", use_last_error=True).GetNamedPipeServerProcessId
+    get_server_pid.argtypes = [HANDLE, ctypes.POINTER(DWORD)]
+    get_server_pid.restype = BOOL
+    pid = DWORD()
+    if not get_server_pid(handle, ctypes.byref(pid)) or not pid.value:
+        return None
+    process_query_limited_information = 0x1000
+    try:
+        process = _winapi.OpenProcess(_winapi.SYNCHRONIZE | process_query_limited_information, False, pid.value)
+        try:
+            if _winapi.WaitForSingleObject(process, 0) == _winapi.WAIT_TIMEOUT:
+                return pid.value, windows_process_birth_time(process)
+        finally:
+            _winapi.CloseHandle(process)
+    except OSError:
+        # Missing peer evidence must never authorize retirement.
+        return None
+    return None
+
+
+def _open_pipe(address: str, observation: _PipePeerObservation | None):
+    from multiprocessing.connection import Client, PipeClient, answer_challenge, deliver_challenge
+
+    if observation is None:
+        return Client(address, "AF_PIPE", _PIPE_AUTHKEY), None
+    raw = PipeClient(address)
+    try:
+        peer = _windows_pipe_peer(raw.fileno())
+        observation.identities.append(peer)
+        # Keep the stdlib Client's mutual authentication ordering.
+        answer_challenge(raw, _PIPE_AUTHKEY)
+        deliver_challenge(raw, _PIPE_AUTHKEY)
+        return raw, peer
+    except BaseException:
+        raw.close()
+        raise
+
+
 @ipc_io
 async def connect(path: str) -> IpcConnection:
     if os.name == "nt":
@@ -33,21 +106,22 @@ async def connect(path: str) -> IpcConnection:
 
 
 async def _connect_pipe(path: str) -> IpcConnection:
-    from multiprocessing.connection import Client
-
     address = endpoint_address(path)
+    observation = _pipe_peer_observation.get()
+    if observation is not None and path != observation.socket_path:
+        observation = None
     connecting = asyncio.get_running_loop().run_in_executor(
-        _PIPE_CONNECT_POOL, partial(Client, address, "AF_PIPE", _PIPE_AUTHKEY)
+        _PIPE_CONNECT_POOL, partial(_open_pipe, address, observation)
     )
     try:
-        raw = await asyncio.shield(connecting)
+        raw, peer = await asyncio.shield(connecting)
     except asyncio.CancelledError:
         def close_late(task):
             if not task.cancelled() and task.exception() is None:
-                task.result().close()
+                task.result()[0].close()
         connecting.add_done_callback(close_late)
         raise
-    return PipeConnection(raw)
+    return PipeConnection(raw, server_identity=peer)
 
 
 def endpoint_is_listening(path: str) -> bool:

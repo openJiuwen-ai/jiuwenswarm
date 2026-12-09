@@ -104,6 +104,20 @@ def test_oversized_file_without_tail_returns_413(harness) -> None:
     assert body["maxBytes"] == MAX_FILE_CONTENT_BYTES
 
 
+def test_tail_bytes_auto_undecodable_returns_replaced_content(harness) -> None:
+    """tail_bytes + encoding=auto + 全编码失败 → 200（replace 兜底不抛错）。
+
+    与全文件读取（strict，失败→500）不同，尾部读取用 errors="replace"，
+    探测与回退全失败时仍应产出替换字符文本而非抛错。
+    """
+    data = b"\x9e\x1b\xfa\xf7\x8e\xc6\x00\n" * 20
+    handler = harness("workspace/data.bin", data, query="tail_bytes=64&encoding=auto")
+    handler.call()
+    assert handler.sent_responses[-1][0] == 200
+    body = handler.wfile.getvalue()
+    assert isinstance(body, bytes) and body
+
+
 def test_tail_bytes_returns_trailing_window_and_marks_truncation(harness) -> None:
     payload = "".join("line-%06d\n" % i for i in range(60000)).encode("utf-8")
     handler = harness("workspace/data.log", payload, query="tail_bytes=1024")

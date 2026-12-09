@@ -14,6 +14,7 @@ from agent_gateway.common.interrupt_resume import (
     INTERRUPT_RESUME_SOURCES,
     answers_paused_calls,
 )
+from jiuwenswarm.common.request_identity import apply_routing_metadata, web_routing_identity
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import EventType, ReqMethod
 from jiuwenswarm.runtime.evolution import (
@@ -26,9 +27,19 @@ if TYPE_CHECKING:
 
 
 _WORK_MODES = frozenset({"work", "code"})
+_SKILL_APPROVAL_ACTIONS = frozenset({
+    "approve_once", "approve_session", "continue_without_overlay",
+})
 
 #: The events that ask the user, or the user's client, for an answer the turn waits on.
 USER_INTERACTION_EVENTS = frozenset({"chat.ask_user_question", EventType.CHAT_CLIENT_TOOL_REQUEST.value})
+
+
+def expired_permission_card_payload() -> dict[str, Any]:
+    """Return a terminal refusal for an obsolete Web permission card."""
+    code = "permission_card_expired"
+    return {"event_type": "chat.error", "error": code, "code": code, "output_suppressed": True}
+
 
 # The id an answer names, per event that asks for one.
 _INTERACTION_ID_KEYS: dict[str, str] = {
@@ -74,6 +85,15 @@ def team_control_result(events: Iterable[RuntimeEvent]) -> bool | None:
     return result
 
 
+def team_permission_delivery(request: AgentRequest) -> AgentRequest:
+    """Keep only the accepted Team execution's original delivery identity."""
+    metadata = request.metadata or {}
+    route = apply_routing_metadata({"app_id": str(metadata.get("app_id") or "")}, web_routing_identity(metadata))
+    route["user_id"] = str(request.user_id or metadata.get("user_id") or "")
+    return AgentRequest("", channel_id=request.channel_id or "default", session_id=request.session_id,
+                        agent_ref=deepcopy(request.agent_ref), metadata=route)
+
+
 class InteractionAnswerError(ValueError):
     """Stable validation failure at the Runtime interaction boundary."""
 
@@ -110,6 +130,27 @@ def validate_answer_items(value: object) -> tuple[Mapping[str, Any], ...]:
     return tuple(result)
 
 
+def read_skill_approval_action(answer: Mapping[str, Any]) -> str | None:
+    """Read an explicit Skill approval without falling back to a legacy label."""
+    if "action" not in answer:
+        return None
+    action = answer["action"]
+    if not isinstance(action, str) or action not in _SKILL_APPROVAL_ACTIONS:
+        raise InteractionAnswerError("invalid Skill approval action")
+    return action
+
+
+def validate_skill_approval_actions(params: object) -> None:
+    """Reject explicit invalid actions before a transport can consume a pending card."""
+    if not isinstance(params, Mapping) or str(params.get("source") or "").strip() != "permission_interrupt":
+        return
+    answers = params.get("answers")
+    if isinstance(answers, list):
+        for answer in answers:
+            if isinstance(answer, Mapping):
+                read_skill_approval_action(answer)
+
+
 #: Sources that may legally carry interrupt answers on a ``chat.send``.
 ANSWER_SOURCE_WHITELIST = frozenset(INTERRUPT_RESUME_SOURCES) | frozenset(
     {SKILL_EVOLUTION_APPROVAL_SOURCE}
@@ -142,6 +183,7 @@ def validate_answer_source(params: object) -> None:
         return
     if not isinstance(answers, list):
         raise InteractionAnswerError("answers must be a list of answer objects")
+    validate_skill_approval_actions(params)
     if answers_paused_calls(dict(params)):
         return
     source = str(params.get("source") or "").strip()

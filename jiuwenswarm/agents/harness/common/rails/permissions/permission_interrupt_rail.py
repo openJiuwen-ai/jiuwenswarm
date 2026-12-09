@@ -37,12 +37,20 @@ from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context imp
 from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions import (
     PathGuardExemptions, SkillRootsProvider,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import shell_path_digest
 from jiuwenswarm.common.utils import logger
 
 ExactPermissionPersistCallback = Callable[..., bool]
 
 
 _PLAN_HARD_REJECT = object()
+
+
+def approval_arguments_digest(args: dict) -> str:
+    """Hash canonical tool arguments for binding checks at approval or execution."""
+    return hashlib.sha256(json.dumps(
+        args, sort_keys=True, ensure_ascii=True, allow_nan=False,
+    ).encode()).hexdigest()
 
 
 def mark_plan_hard_reject(ctx: AgentCallbackContext) -> None:
@@ -233,12 +241,6 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             return resume.user_input
         return super()._get_user_input(ctx, subject_id)
 
-    @staticmethod
-    def _approval_arguments_digest(args: dict) -> str:
-        return hashlib.sha256(json.dumps(
-            args, sort_keys=True, ensure_ascii=True, allow_nan=False,
-        ).encode()).hexdigest()
-
     def bind_approval_request(self, request: Any, tool_call: Any) -> None:
         """Freeze approval scope on the existing pending request, not a store."""
         if self._exact_persist_callback is None or tool_call is None:
@@ -250,11 +252,14 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             raise ValueError("permission_snapshot_unavailable")
         request.metadata = {
             **(request.metadata or {}),
-            "permission_arguments_sha256": self._approval_arguments_digest(args),
+            "permission_arguments_sha256": approval_arguments_digest(args),
             "permission_ask_accesses": self._collect_file_guard_persist_accesses(
                 name, args, permissions,
             ),
         }
+        shell_digest = shell_path_digest(name, args)
+        if shell_digest is not None:
+            request.metadata["permission_shell_path_sha256"] = shell_digest
         request.auto_confirm_key = ""
 
     def _invoke_permissions_hook(
@@ -308,9 +313,13 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 return outcome if outcome is not None and outcome[0] == "reject" else None
             self._host.permission_scene_hook = preserve_scene_rejection
         try:
-            return await self._resolve_interrupt_with_run_policy(
+            decision = await self._resolve_interrupt_with_run_policy(
                 ctx, tool_call, user_input, auto_confirm_config
             )
+            from jiuwenswarm.runtime.client_tools import supports_host_approval
+            if not supports_host_approval(ctx, self) and getattr(decision, "request", None) is not None:
+                return self.reject(tool_result="[PERMISSION_DENIED] This channel has no human approval interface.")
+            return decision
         finally:
             RUN_PERMISSIONS.reset(run_token)
             if original_hook is not None:
@@ -350,7 +359,12 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 )
                 metadata = getattr(request, "metadata", {}) or {}
                 args = self.parse_tool_args(tool_call)
-                if metadata.get("permission_arguments_sha256") != self._approval_arguments_digest(args):
+                if metadata.get("permission_arguments_sha256") != approval_arguments_digest(args):
+                    self._remove_exact_auto_confirm(ctx, tool_call)
+                    return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
+                expected_shell = metadata.get("permission_shell_path_sha256")
+                name = self._normalize_tool_name(tool_call.name)
+                if expected_shell is not None and expected_shell != shell_path_digest(name, args):
                     self._remove_exact_auto_confirm(ctx, tool_call)
                     return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
                 attempt.accesses = tuple(tuple(item) for item in metadata.get("permission_ask_accesses", ()))

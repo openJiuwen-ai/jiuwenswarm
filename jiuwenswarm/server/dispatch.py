@@ -54,6 +54,7 @@ from jiuwenswarm.server.handlers.commands import (
     handle_command_workflows,
 )
 from jiuwenswarm.server.handlers.gateway_adapter_http import handle_gateway_adapter
+from jiuwenswarm.server.handlers.recommendation import handle_recommendation
 from jiuwenswarm.server.handlers.extensions import (
     handle_extensions_delete,
     handle_extensions_import,
@@ -67,20 +68,7 @@ from jiuwenswarm.server.handlers.extensions import (
     handle_hooks_list,
 )
 from jiuwenswarm.server.handlers.mcp import handle_command_mcp
-from jiuwenswarm.server.handlers.mcp_hub import (
-    handle_mcp_cancel_connect,
-    handle_mcp_connect,
-    handle_mcp_delete_custom,
-    handle_mcp_disconnect,
-    handle_mcp_install,
-    handle_mcp_list,
-    handle_mcp_register_custom,
-    handle_mcp_save_credentials,
-    handle_mcp_show,
-    handle_mcp_sources_providers,
-    handle_mcp_uninstall,
-    handle_mcp_wait_auth,
-)
+from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
 from jiuwenswarm.server.handlers.ops import (
     handle_agent_prewarm_sync,
     handle_agent_reload_config,
@@ -101,6 +89,8 @@ from jiuwenswarm.server.handlers.session import (
     handle_session_archive,
     handle_session_archived_list,
     handle_session_delete,
+    handle_session_equipment_defaults_get,
+    handle_session_equipment_defaults_set,
     handle_session_input_intent,
     handle_session_list,
     handle_session_message_continue_queued,
@@ -168,6 +158,8 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.PERMISSIONS_RULES_DELETE: handle_permissions_config,
     ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_GET: handle_permissions_config,
     ReqMethod.PERMISSIONS_APPROVAL_OVERRIDES_DELETE: handle_permissions_config,
+    ReqMethod.PERMISSIONS_POLICY_GET: handle_permissions_config,
+    ReqMethod.PERMISSIONS_POLICY_SET: handle_permissions_config,
     ReqMethod.PROACTIVE_TICK: handle_proactive_tick,
     ReqMethod.PROACTIVE_FEEDBACK: handle_proactive_feedback,
     ReqMethod.BROWSER_RUNTIME_RESTART: handle_browser_runtime_restart,
@@ -193,18 +185,18 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.COMMAND_STATUS: handle_command_status,
     ReqMethod.COMMAND_SANDBOX: handle_command_sandbox,
     ReqMethod.COMMAND_MCP: handle_command_mcp,
-    ReqMethod.MCP_LIST: handle_mcp_list,
-    ReqMethod.MCP_SHOW: handle_mcp_show,
-    ReqMethod.MCP_INSTALL: handle_mcp_install,
-    ReqMethod.MCP_SOURCES_PROVIDERS: handle_mcp_sources_providers,
-    ReqMethod.MCP_UNINSTALL: handle_mcp_uninstall,
-    ReqMethod.MCP_CONNECT: handle_mcp_connect,
-    ReqMethod.MCP_WAIT_AUTH: handle_mcp_wait_auth,
-    ReqMethod.MCP_CANCEL_CONNECT: handle_mcp_cancel_connect,
-    ReqMethod.MCP_DISCONNECT: handle_mcp_disconnect,
-    ReqMethod.MCP_REGISTER_CUSTOM: handle_mcp_register_custom,
-    ReqMethod.MCP_DELETE_CUSTOM: handle_mcp_delete_custom,
-    ReqMethod.MCP_SAVE_CREDENTIALS: handle_mcp_save_credentials,
+    ReqMethod.MCP_LIST: handle_mcp_request,
+    ReqMethod.MCP_SHOW: handle_mcp_request,
+    ReqMethod.MCP_INSTALL: handle_mcp_request,
+    ReqMethod.MCP_SOURCES_PROVIDERS: handle_mcp_request,
+    ReqMethod.MCP_UNINSTALL: handle_mcp_request,
+    ReqMethod.MCP_CONNECT: handle_mcp_request,
+    ReqMethod.MCP_WAIT_AUTH: handle_mcp_request,
+    ReqMethod.MCP_CANCEL_CONNECT: handle_mcp_request,
+    ReqMethod.MCP_DISCONNECT: handle_mcp_request,
+    ReqMethod.MCP_REGISTER_CUSTOM: handle_mcp_request,
+    ReqMethod.MCP_DELETE_CUSTOM: handle_mcp_request,
+    ReqMethod.MCP_SAVE_CREDENTIALS: handle_mcp_request,
     # Gateway → Agent 的 cron 回执 / 快照：企业版 HTTP 专用网址与 WS 共用。
     ReqMethod.CRON_COMMAND_ACK: handle_cron_gateway_callback,
     ReqMethod.CRON_RUN_NOW_ACK: handle_cron_gateway_callback,
@@ -235,6 +227,10 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SESSION_ASSETS_RENAME: handle_session_assets_request,
     # 统一资产导入导出（技能/专家/专家团/插件共用）。HTTP 北向经本表；
     # WS 入口在 agent_adapter/interface.py，两条入口共用编排层与错误收敛。
+    # assets.stage_local 有意不在此注册：桌面本机路径暂存仅走 WS 入口
+    # （pod_rest_map 未声明 REST 路由，HTTP 北向不可达），使 HTTP 面在
+    # 构造上不具备「按服务端任意路径复制 .zip」能力，与被它替代的旧
+    # agent_templates.import_local（同为 WS-only）暴露面一致。
     ReqMethod.ASSETS_EXPORT: handle_assets_export,
     ReqMethod.ASSETS_IMPORT: handle_assets_import,
     # 企业版 HTTP：与 WS ``_handle_lifecycle_request`` 同契约，否则
@@ -253,6 +249,8 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SESSION_REWIND_AND_RESTORE: handle_session_rewind,
     ReqMethod.SESSION_REWIND_COMPACT: handle_session_rewind,
     ReqMethod.SESSION_REWIND_CONTEXT: handle_session_rewind_context,
+    ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET: handle_session_equipment_defaults_get,
+    ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET: handle_session_equipment_defaults_set,
     ReqMethod.HISTORY_GET: handle_history_get,
     ReqMethod.HISTORY_APPEND_RECORD: handle_history_append_record,
     ReqMethod.TEAM_TEMPLATES_LIST: handle_team_templates_list,
@@ -314,6 +312,11 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.MEMORY_PORTAL_OPEN: handle_gateway_adapter,
     ReqMethod.LOCALE_GET_CONF: handle_gateway_adapter,
     ReqMethod.LOCALE_SET_CONF: handle_gateway_adapter,
+    # 企业版模型下拉持久化：pod_rest_map 有路由时 HANDLERS 必须有项，
+    # 否则 Gateway→Pod HTTP 会 HTTP_METHOD_NOT_HANDLED（前端表现为「请求失败」）。
+    ReqMethod.SESSION_SELECTION_SET: handle_gateway_adapter,
+    # 企业版输入框推荐：pod_rest_map 有 recommendation.job 时 HANDLERS 必须有项。
+    ReqMethod.RECOMMENDATION: handle_recommendation,
     # 会话元数据和置顶都在 AgentServer 的 SessionAdapter。
     ReqMethod.SESSION_GET_METADATA: handle_gateway_adapter,
     ReqMethod.SESSION_PIN: handle_gateway_adapter,
@@ -322,6 +325,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # 凡 pod_rest_map.REST_ROUTES 中的 skills.* 都必须登记，否则企业版
     # Gateway→Pod HTTP 会直接回 HTTP_METHOD_NOT_HANDLED（例如 skills.toggle）。
     ReqMethod.SKILLS_LIST: handle_skills_request,
+    ReqMethod.SKILLS_LIST_PAGE: handle_skills_request,
     ReqMethod.SKILLS_INSTALLED: handle_skills_request,
     ReqMethod.SKILLS_GET: handle_skills_request,
     ReqMethod.SKILLS_FILES_LIST: handle_skills_request,
@@ -332,6 +336,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SKILLS_IMPORT_LOCAL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_UPLOAD: handle_skills_request,
     ReqMethod.SKILLS_UNINSTALL: handle_skills_request,
+    ReqMethod.SKILLS_UNINSTALL_BATCH: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_LIST: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_ADD: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_REMOVE: handle_skills_request,

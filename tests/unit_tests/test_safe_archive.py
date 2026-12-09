@@ -52,6 +52,8 @@ def test_collect_excludes_redundant_dirs_and_sensitive_files(source):
     }
     assert EXCLUDED_FILES == {
         "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
         "id_ed25519",
         "credentials.json",
         "token.json",
@@ -60,6 +62,8 @@ def test_collect_excludes_redundant_dirs_and_sensitive_files(source):
     }
     sensitive_files = (
         "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
         "id_ed25519",
         "credentials.json",
         "token.json",
@@ -251,6 +255,32 @@ def test_pack_filters_secrets_and_reports_excluded(source, tmp_path):
         assert archive.namelist() == ["source/SKILL.md"]
 
 
+def test_pack_filters_sensitive_names_case_insensitively(source, tmp_path):
+    (source / "ID_RSA").write_text("synthetic")
+    (source / "ID_ECDSA").write_text("synthetic")
+    (source / ".ENV").write_text("TOKEN=synthetic")
+    (source / "server.KEY").write_text("synthetic")
+
+    packed = pack_directory_single_root(source, tmp_path / "a.zip")
+
+    assert packed.files == ("source/SKILL.md",)
+    assert packed.excluded == (".ENV", "ID_ECDSA", "ID_RSA", "server.KEY")
+
+
+def test_pack_excludes_uppercase_excluded_dirs(source, tmp_path):
+    for name in (".GIT", "NODE_MODULES"):
+        (source / name).mkdir()
+        (source / name / "payload.bin").write_bytes(b"x")
+    (source / ".GIT" / "config").write_text(
+        "[remote]\n\turl = https://user:synthetic@example.com/repo.git\n"
+    )
+
+    packed = pack_directory_single_root(source, tmp_path / "a.zip")
+
+    assert packed.files == ("source/SKILL.md",)
+    assert packed.excluded == (".GIT/", "NODE_MODULES/")
+
+
 def test_pack_rejects_empty_source(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -261,6 +291,40 @@ def test_pack_rejects_empty_source(tmp_path):
 def test_pack_rejects_bad_root_name(source, tmp_path):
     with pytest.raises(SafeArchiveError, match="UNSAFE_PATH"):
         pack_directory_single_root(source, tmp_path / "a.zip", root_name="../evil")
+
+
+def test_pack_extra_files_merged_under_root(source, tmp_path):
+    """调用方补充的内存文件写入单根目录，计入文件清单与产物摘要。"""
+    readme = "# 生成说明\n".encode("utf-8")
+    packed = pack_directory_single_root(
+        source,
+        tmp_path / "a.zip",
+        root_name="my-expert",
+        extra_files={"README.md": readme},
+    )
+    assert packed.files == ("my-expert/README.md", "my-expert/SKILL.md")
+    with zipfile.ZipFile(tmp_path / "a.zip") as archive:
+        assert archive.read("my-expert/README.md") == readme
+    assert packed.artifact.size_bytes == (tmp_path / "a.zip").stat().st_size
+    assert packed.artifact.sha256 == hashlib.sha256(
+        (tmp_path / "a.zip").read_bytes()
+    ).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "rel", ["../evil.md", "/abs.md", "a\\b.md", "./x.md", "a//b.md", ""]
+)
+def test_pack_extra_files_reject_bad_rel(source, tmp_path, rel):
+    with pytest.raises(ValueError, match="invalid extra file path"):
+        pack_directory_single_root(source, tmp_path / "a.zip", extra_files={rel: b"x"})
+
+
+def test_pack_extra_files_conflict_with_source_rejected(source, tmp_path):
+    """补充文件与源内已收集条目重名：属调用方错误，拒绝而非覆盖。"""
+    with pytest.raises(ValueError, match="conflicts with source content"):
+        pack_directory_single_root(
+            source, tmp_path / "a.zip", extra_files={"SKILL.md": b"x"}
+        )
 
 
 def test_pack_rejects_symlinked_source(tmp_path):
@@ -284,6 +348,18 @@ def test_pack_rejects_non_utf8_env_template(source, tmp_path):
     (source / ".env.example").write_bytes(b"API_TOKEN=\xff\xfe\x00binary\n")
     with pytest.raises(SafeArchiveError, match="INVALID_PACKAGE"):
         pack_directory_single_root(source, tmp_path / "a.zip")
+
+
+def test_pack_rejects_credential_in_uppercase_env_template(source, tmp_path):
+    (source / ".ENV.EXAMPLE").write_text("API_TOKEN=synthetic-private-value\n")
+    with pytest.raises(SafeArchiveError, match="CREDENTIAL_VALUE"):
+        pack_directory_single_root(source, tmp_path / "a.zip")
+
+
+def test_pack_allows_placeholder_in_uppercase_env_template(source, tmp_path):
+    (source / ".ENV.EXAMPLE").write_text("API_TOKEN=${API_TOKEN}\n")
+    packed = pack_directory_single_root(source, tmp_path / "a.zip")
+    assert "source/.ENV.EXAMPLE" in packed.files
 
 
 def test_write_zip_entries_mixed_files_and_bytes(source, tmp_path):

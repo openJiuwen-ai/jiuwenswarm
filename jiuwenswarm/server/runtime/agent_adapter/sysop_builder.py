@@ -27,19 +27,25 @@ from jiuwenswarm.common.config import (
     get_sandbox_startup_mode,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+from jiuwenswarm.common.paths import get_profile_data_dir
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
+    get_agent_sessions_dir,
     get_agent_workspace_dir,
     get_config_file,
     get_user_workspace_dir,
 )
+from jiuwenswarm.enterprise.edition import is_enterprise
 
 logger = logging.getLogger(__name__)
 
 
 PreserveFileSharingMode = Literal["mount"]
 _PRESERVE_FILE_SHARING_MODE: PreserveFileSharingMode = "mount"
+# Bump when auto bind mounts / filesystem_policy shape changes so idle
+# sandboxes with the previous mount set are not reused.
+_SANDBOX_MOUNT_POLICY_SUFFIX = "profile_cron_ro_sessions_ro"
 
 
 def _normalize_fs_entry(entry: Any) -> dict[str, str] | None:
@@ -157,10 +163,43 @@ def _resolve_workspace_dir() -> Path | None:
             workspace,
         )
         return None
-    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-    ensure_sandbox_writable(workspace)
     return workspace
+
+
+def _resolve_sessions_dir() -> Path | None:
+    """Resolve agent ``sessions/`` directory for sandbox read-only bind.
+
+    Chat uploads live under ``sessions/<sid>/uploads/``. Mounting the whole
+    ``sessions/`` tree read-only lets sandboxed ``read_file`` see attachment
+    paths without granting write access to history or uploads.
+    """
+    try:
+        sessions = Path(get_agent_sessions_dir()).expanduser().resolve()
+    except OSError as exc:
+        logger.debug("[sysop_builder] sessions dir resolve failed: %s", exc)
+        return None
+    if sessions == Path(sessions.anchor):
+        logger.warning(
+            "[sysop_builder] refusing to mount filesystem root %s as sessions",
+            sessions,
+        )
+        return None
+    try:
+        sessions.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "[sysop_builder] could not ensure sessions dir %s: %s",
+            sessions,
+            exc,
+        )
+        return None
+    if not sessions.is_dir():
+        logger.debug(
+            "[sysop_builder] sessions %s is not a directory; skipping",
+            sessions,
+        )
+        return None
+    return sessions
 
 
 def _resolve_config_ro_path() -> Path | None:
@@ -192,14 +231,16 @@ def _resolve_config_ro_path() -> Path | None:
 
 
 def _is_jiuwenswarm_data_root(resolved: Path) -> bool:
-    """Skip the data root only with AgentOS's dedicated workspace mount."""
-    if not is_agentos_runtime():
+    """Keep the installation-wide data roots outside tenant project mounts."""
+    if not (is_agentos_runtime() or is_enterprise()):
         return False
     try:
-        data_root = get_user_workspace_dir().expanduser().resolve()
+        return resolved in {
+            get_user_workspace_dir().expanduser().resolve(),
+            get_profile_data_dir().expanduser().resolve(),
+        }
     except OSError:
         return False
-    return resolved == data_root
 
 
 def _resolve_project_dir(override: str | Path | None) -> Path | None:
@@ -269,11 +310,16 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
 
 
 def _sandbox_isolation_custom_id(project_dir: str | Path | None) -> str:
-    """Stable SysOperation isolation key suffix for per-project sandbox sharing."""
-    resolved = _resolve_project_dir(project_dir)
-    if resolved is None:
+    """Share a sandbox only when its project and tenant workspace match."""
+    project = _resolve_project_dir(project_dir)
+    if is_enterprise():
+        workspace = get_agent_workspace_dir().expanduser().resolve()
+        material = f"{workspace}\0{project or ''}"
+    elif project is not None:
+        material = str(project)
+    else:
         return "project_default"
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
     return f"project_{digest}"
 
 
@@ -378,11 +424,37 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
     return mounts, workspace_str
 
 
+def _authorization_state_paths() -> tuple[Path, ...]:
+    if not is_enterprise():
+        return ()
+    return (
+        get_agent_sessions_dir().resolve(),
+        (get_profile_data_dir() / ".skill_authorization").resolve(),
+    )
+
+
+def _authorization_read_only_overlays(
+    source: str, target: str, protected: tuple[Path, ...],
+) -> set[Path]:
+    """Reject writable aliases and protect state underneath a writable mount."""
+    if not protected:
+        return set()
+    host = Path(source).resolve()
+    destination = Path(target)
+    if any(host.is_relative_to(path) or destination.is_relative_to(path) for path in protected):
+        raise ValueError("sandbox mount cannot write service-owned authorization state")
+    nested = {path for path in protected if path.is_relative_to(host)}
+    if nested and host != destination:
+        raise ValueError("sandbox mount cannot alias service-owned authorization state")
+    return nested
+
+
 def _build_adx_extra_params() -> dict[str, Any]:
     """Carry the existing tool configuration and workspace mapping into ADX."""
     endpoint = get_sandbox_endpoint()
     keys = ("image", "rootfs", "runtime", "cpu", "cpu_limit", "memory", "mem_limit",
-            "idle_timeout", "user", "group", "network", "connection", "env", "create_timeout",
+            "idle_timeout", "idle_action", "pause_policy", "failover",
+            "user", "group", "network", "connection", "env", "create_timeout",
             "schedule_timeout", "endpoint_file", "restart_policy")
     extra = {key: endpoint[key] for key in keys if key in endpoint}
     if is_agentos_runtime():
@@ -416,6 +488,18 @@ def _build_adx_extra_params() -> dict[str, Any]:
             mounts.append(dict(entry))
         elif workspace_mount != entry:
             raise ValueError(f"ADX mount cannot replace a workspace mount at {target}")
+    protected = _authorization_state_paths()
+    read_only_paths: set[Path] = set()
+    for mount in mounts:
+        if "ro" not in mount.get("options", []):
+            read_only_paths.update(_authorization_read_only_overlays(
+                mount["host_path"], mount["target"], protected,
+            ))
+    for path in sorted(read_only_paths):
+        existing = next((entry for entry in mounts if entry["target"] == str(path)), None)
+        if existing is None:
+            path.mkdir(parents=True, exist_ok=True)
+            mounts.append({"host_path": str(path), "target": str(path), "options": ["ro"]})
     extra["mounts"] = mounts
     extra["workdir"] = str(endpoint.get("workdir") or default_workdir)
     _apply_tool_sandbox_env_overrides(extra)
@@ -780,6 +864,13 @@ def build_filesystem_policy(
     if resolved_workspace is not None:
         _mount_rw_dir(resolved_workspace)
 
+    # Session uploads / history: read-only so sandboxed tools can open
+    # ``sessions/<sid>/uploads/...`` (chat attachments) without write access.
+    resolved_sessions = _resolve_sessions_dir()
+    if resolved_sessions is not None:
+        sessions_str = str(resolved_sessions)
+        _record_ro_resource_bind(sessions_str, sessions_str)
+
     resolved_project = _resolve_project_dir(project_dir)
     if resolved_project is not None:
         _mount_rw_dir(resolved_project)
@@ -800,9 +891,6 @@ def build_filesystem_policy(
                 exc,
             )
             continue
-        from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
-        ensure_sandbox_writable(intent_path)
         _mount_rw_dir(intent_path)
 
     if effective_startup_mode == "internal":
@@ -844,6 +932,28 @@ def build_filesystem_policy(
             )
         _record_user_deny_bind(path, path)
 
+    # Keep Gateway state read-only even when a project mount contains it.
+    from agent_gateway.common.paths import get_gateway_cron_dir
+
+    cron_dir = get_gateway_cron_dir().resolve()
+    cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    protected = _authorization_state_paths()
+    read_only_paths: set[Path] = set()
+    for mount in bind_mounts:
+        if mount["mode"] != "rw":
+            continue
+        host = Path(mount["host_path"]).resolve()
+        if host.is_relative_to(cron_dir):
+            raise ValueError("Gateway cron data cannot be mounted writable")
+        read_only_paths.update(_authorization_read_only_overlays(
+            mount["host_path"], mount["sandbox_path"], protected,
+        ))
+    for path in sorted(read_only_paths - {resolved_sessions}):
+        path.mkdir(parents=True, exist_ok=True)
+        _record_ro_resource_bind(str(path), str(path))
+    cron_path = str(cron_dir)
+    _record_ro_resource_bind(cron_path, cron_path)
+
     fs_policy: dict[str, Any] = {
         "files": allow_files,
         "directories": allow_dirs,
@@ -856,6 +966,36 @@ def build_filesystem_policy(
         fs_policy["read_only"] = read_only_promote
 
     return {"filesystem_policy": fs_policy}, upload_list
+
+
+def build_process_policy() -> dict[str, Any]:
+    """Resolve the AgentServer process identity for jiuwenbox ``process`` policy.
+
+    Enterprise/Linux only (see !6640): use ``geteuid`` / ``getegid`` so the
+    sandbox runs as the same user that wrote session uploads (often root in
+    the agentserver container), matching !3819. Non-POSIX hosts (Windows
+    personal builds without ``grp``/``pwd``) return ``{}`` so callers skip
+    the process fragment.
+    """
+    if not hasattr(os, "geteuid"):
+        return {}
+    import grp
+    import pwd
+
+    uid = os.geteuid()
+    gid = os.getegid()
+    try:
+        username = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        username = str(uid)
+    try:
+        groupname = grp.getgrgid(gid).gr_name
+    except KeyError:
+        groupname = str(gid)
+    return {
+        "run_as_user": username,
+        "run_as_group": groupname,
+    }
 
 
 def _entry_custom_id(
@@ -954,6 +1094,13 @@ def create_sandbox_sysop_card(
             startup_mode=startup_mode,
             team_context=team_context,
         )
+        # !3819 + !6640: enterprise only — align sandbox uid with AgentServer
+        # so root-owned session uploads (700/600) remain readable. Personal /
+        # Windows builds keep the packaged enterprise-policy defaults.
+        if is_enterprise():
+            process_policy = build_process_policy()
+            if process_policy:
+                policy = {**policy, "process": process_policy}
         # Forward the configured sandbox network mode in the client policy
         # fragment: jiuwenbox's append-merge only preserves fields present in
         # the fragment, so a root-policy-only ``network.mode`` (e.g. ``host``
@@ -1008,6 +1155,8 @@ def create_sandbox_sysop_card(
             extra_params["idle_check_interval"] = idle_check_interval
 
         isolation_custom_id = _entry_custom_id(isolation_custom_id, project_dir)
+        # Do not reattach to a pre-upgrade sandbox using the old mount policy.
+        isolation_custom_id = f"{isolation_custom_id}_{_SANDBOX_MOUNT_POLICY_SUFFIX}"
         gateway_config = SandboxGatewayConfig(
             isolation=SandboxIsolationConfig(
                 container_scope=ContainerScope.CUSTOM,
@@ -1171,6 +1320,7 @@ def list_auto_managed_sandbox_paths(
     Mirrors :func:`build_filesystem_policy` auto-managed mounts:
 
     - ``workspace`` → ``allow_write`` (rw)
+    - ``sessions/`` → ``deny_write`` (ro; chat uploads / session artifacts)
     - ``project_dir`` (when resolved) → ``allow_write`` (rw)
     - ``config.yaml`` → ``deny_write`` (ro) only when ``startup_mode=internal``
     """
@@ -1188,6 +1338,17 @@ def list_auto_managed_sandbox_paths(
             {
                 "path": str(workspace) + "/",
                 "access": "rw",
+                "kind": "directory",
+            },
+        )
+
+    sessions = _resolve_sessions_dir()
+    if sessions is not None:
+        _append_unique(
+            deny,
+            {
+                "path": str(sessions) + "/",
+                "access": "ro",
                 "kind": "directory",
             },
         )
@@ -1346,6 +1507,7 @@ def find_auto_managed_match(
 __all__ = [
     "PreserveFileSharingMode",
     "build_filesystem_policy",
+    "build_process_policy",
     "build_adx_sandbox_status_view",
     "create_sandbox_sysop_card",
     "create_local_sysop_card",

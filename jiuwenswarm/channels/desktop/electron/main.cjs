@@ -486,7 +486,8 @@ function prepareRuntimeWorkspace() {
     'run',
     'python',
     '-c',
-    'from jiuwenswarm.common.utils import prepare_runtime_workspace; prepare_runtime_workspace(cleanup_stale_descs=False)',
+    'from jiuwenswarm.common.utils import ensure_gateway_config, prepare_runtime_workspace; ' +
+      'prepare_runtime_workspace(cleanup_stale_descs=False); ensure_gateway_config()',
   ]);
 }
 
@@ -1339,7 +1340,12 @@ function emitBrowserState(entry) {
 
 function emitBrowserPanels() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('browser:panels-changed', allBrowserPanels());
+    const panels = allBrowserPanels();
+    for (const panel of panels) {
+      const entry = browserViews.get(panel.panelId);
+      if (entry) entry.publishedBusy = panel.busy;
+    }
+    mainWindow.webContents.send('browser:panels-changed', panels);
   }
 }
 
@@ -1827,7 +1833,17 @@ function startBrowserEndpointsPublisher() {
   if (!hasCdp || !browserTargetResolver) return;
   writeBrowserEndpointsFile();
   if (browserEndpointsTimer) clearInterval(browserEndpointsTimer);
-  browserEndpointsTimer = setInterval(writeBrowserEndpointsFile, BROWSER_ENDPOINTS_HEARTBEAT_MS);
+  browserEndpointsTimer = setInterval(() => {
+    writeBrowserEndpointsFile();
+    // Reconcile leases even when an MCP process exits without DELETE or a page event.
+    // Only publish a busy transition, not every historical panel on every tick.
+    for (const entry of browserViews.values()) {
+      if (hasLiveLease(entry) !== entry.publishedBusy) {
+        emitBrowserPanels();
+        break;
+      }
+    }
+  }, BROWSER_ENDPOINTS_HEARTBEAT_MS);
   browserEndpointsTimer.unref();
 }
 
@@ -2161,6 +2177,9 @@ const BLOB_EXPORT_SPECS = {
   // Trajectory panel exports (.trajectory.zip / .trajectory.jsonl). Keep in sync
   // with DATA_URL_EXPORT_SPECS in desktop_app.py (contract test enforces this).
   'application/zip': { suffixes: ['.zip'], parameters: [], filter: { name: 'ZIP Archive', extensions: ['zip'] } },
+  // Windows registry often maps .zip to this legacy alias and the download
+  // response may carry it, so treat it as the same archive format.
+  'application/x-zip-compressed': { suffixes: ['.zip'], parameters: [], filter: { name: 'ZIP Archive', extensions: ['zip'] } },
   'application/jsonl': { suffixes: ['.jsonl'], parameters: ['charset=utf-8'], filter: { name: 'JSONL Archive', extensions: ['jsonl'] } },
 };
 const BASE64_CHUNK_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;

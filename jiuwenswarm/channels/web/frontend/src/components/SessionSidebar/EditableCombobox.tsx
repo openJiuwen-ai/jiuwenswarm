@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import {
   filterEditableComboboxOptions,
   resolveEditableComboboxCommit,
-  resolveEditableComboboxStrictCommit,
   type EditableComboboxOption,
 } from './editableComboboxModel';
 
@@ -12,8 +11,6 @@ interface EditableComboboxProps {
   disabled?: boolean;
   emptyText?: string;
   placeholder?: string;
-  /** 只允许提交现有选项；自由输入失焦后回退到当前选中项。 */
-  strictSelection?: boolean;
   onChange: (value: string) => void;
   options: EditableComboboxOption[];
   value: string;
@@ -28,7 +25,6 @@ export function EditableCombobox({
   disabled = false,
   emptyText,
   placeholder,
-  strictSelection = false,
   onChange,
   options,
   value,
@@ -99,9 +95,7 @@ export function EditableCombobox({
   };
 
   const commitInput = () => {
-    const committedValue = strictSelection
-      ? resolveEditableComboboxStrictCommit(options, inputValue)
-      : resolveEditableComboboxCommit(options, inputValue);
+    const committedValue = resolveEditableComboboxCommit(options, inputValue);
     setOpen(false);
     setActiveIndex(0);
     if (!committedValue || committedValue === value) {

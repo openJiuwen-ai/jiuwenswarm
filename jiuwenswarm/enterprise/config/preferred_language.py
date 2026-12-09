@@ -21,6 +21,15 @@ _USER_ID_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 _MEMO_CV: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "preferred_language_memo", default=None
 )
+# 配置偏好语言：与回合语言分开保存。系统类回合（cron / heartbeat /
+# 跨会话）没有用户原文，信封语言必须跟偏好而不是本轮 query 检测值。
+_PREFERENCE_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "preferred_language_preference", default=None
+)
+# 会话级语言：首轮确定后整个会话沿用（团队实例按它建队）。
+_SESSION_LANGUAGE_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "preferred_language_session", default=None
+)
 
 
 def _normalize(raw: object) -> str | None:
@@ -117,6 +126,9 @@ def resolve_preferred_language() -> str:
 
     企业态应在请求入口 ``bind_preferred_language`` 预取后再调用本函数，
     避免同轮多次 ``_resolve_*_language`` 重复打库。
+
+    个人版不读 memo、直接以 yaml 为准（保持既有分叉）：个人版没有用户级
+    偏好，语言由配置文件决定。
     """
     from jiuwenswarm.enterprise.edition import is_enterprise
 
@@ -139,20 +151,63 @@ def current_preferred_language_user_id() -> str | None:
     return text or None
 
 
-def framework_language_from_params(
-    params: dict[str, Any] | None, preferred_lang: str
-) -> str:
-    """Resolve framework-copy language: ``ui_language`` overrides memo/yaml."""
-    from jiuwenswarm.common.i18n import try_normalize_preferred_language
+def configured_preferred_language() -> str:
+    """配置偏好语言（不受回合语言覆盖影响）。
 
-    raw_params = params if isinstance(params, dict) else {}
-    ui_language = try_normalize_preferred_language(raw_params.get("ui_language"))
-    return ui_language if ui_language is not None else preferred_lang
+    供系统类回合（cron / heartbeat / 跨会话）构造信封语言使用：这类回合
+    没有用户原文，语言应跟用户偏好而不是本轮 query 检测结果。
+    """
+    return _PREFERENCE_CV.get() or resolve_preferred_language()
+
+
+def session_turn_language() -> str | None:
+    """本会话首轮确定的语言（会话级属性），未绑定返回 ``None``。
+
+    团队实例按它建队：rails / 工具描述 / persona 在建队时固化，若每轮
+    跟着 query 变会让同一轮里新旧文案混排，所以团队语言必须是会话级。
+    """
+    return _SESSION_LANGUAGE_CV.get()
+
+
+def resolve_turn_language(request: Any, preferred_lang: str) -> str:
+    """会话回合语言：显式 ``preferred_response_language`` > query 检测 > 偏好链。
+
+    界面语言（``ui_language``）只控制 Web 界面本身，不再参与会话语言决策
+    （需求：会话跟随请求 query 的语言）。``preferred_lang`` 是
+    ``bind_preferred_language`` 的预取结果（用户偏好链），在 query 检测
+    不出语言（空/纯符号）时兜底。
+    """
+    from jiuwenswarm.common.i18n import (
+        detect_query_language,
+        try_normalize_preferred_language,
+    )
+
+    params = getattr(request, "params", None)
+    params = params if isinstance(params, dict) else {}
+    explicit = try_normalize_preferred_language(
+        params.get("preferred_response_language")
+    )
+    if explicit is not None:
+        return explicit
+    content = (
+        params.get("content")
+        or params.get("query")
+        or params.get("message")
+        or ""
+    )
+    detected = detect_query_language(content)
+    if detected is not None:
+        return detected
+    return preferred_lang
 
 
 @asynccontextmanager
 async def bind_preferred_language(request: Any) -> AsyncIterator[str]:
-    """绑定本请求 user_id，并预取语言写入 memo。"""
+    """绑定本请求 user_id，并预取偏好语言。
+
+    企业版建立 memo 作用域供同轮多次读取；个人版沿用既有分叉，不建 memo，
+    语言直接取 yaml。
+    """
     from jiuwenswarm.enterprise.edition import is_enterprise
 
     if not is_enterprise():
@@ -167,7 +222,11 @@ async def bind_preferred_language(request: Any) -> AsyncIterator[str]:
     token_memo = _MEMO_CV.set(memo)
     try:
         lang = await resolve_preferred_language_async(user_id)
-        yield lang
+        token_pref = _PREFERENCE_CV.set(lang)
+        try:
+            yield lang
+        finally:
+            _PREFERENCE_CV.reset(token_pref)
     finally:
         _USER_ID_CV.reset(token_user)
         _MEMO_CV.reset(token_memo)
@@ -178,18 +237,26 @@ def bind_preferred_language_memo(
     *,
     user_id: str | None,
     language: str,
+    session_language: str | None = None,
 ) -> Iterator[None]:
-    """测试/同步路径：直接注入已解析语言。"""
+    """测试/同步路径：直接注入已解析语言。
+
+    ``session_language``：会话级语言（团队建队用）。缺省表示"尚未确定"，
+    不能拿偏好语言顶替 —— 否则纯偏好绑定会被误当成首轮语言固化下来。
+    """
     uid = str(user_id or "").strip()
     lang = _normalize(language) or "en"
+    session_lang = _normalize(session_language)
     memo = {DEFAULT_USER_ID: lang}
     if uid:
         memo[uid] = lang
     token_user = _USER_ID_CV.set(uid or None)
     token_memo = _MEMO_CV.set(memo)
+    token_session = _SESSION_LANGUAGE_CV.set(session_lang)
     try:
         yield
     finally:
+        _SESSION_LANGUAGE_CV.reset(token_session)
         _USER_ID_CV.reset(token_user)
         _MEMO_CV.reset(token_memo)
 
@@ -198,8 +265,10 @@ __all__ = (
     "DEFAULT_USER_ID",
     "bind_preferred_language",
     "bind_preferred_language_memo",
+    "configured_preferred_language",
     "current_preferred_language_user_id",
-    "framework_language_from_params",
     "resolve_preferred_language",
     "resolve_preferred_language_async",
+    "resolve_turn_language",
+    "session_turn_language",
 )

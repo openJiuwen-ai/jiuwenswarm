@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,6 +58,7 @@ def test_resolver_new_session_uses_policy_default_enabled(monkeypatch) -> None:
 
 def test_resolver_new_session_falls_back_to_yaml_without_policy_default(monkeypatch) -> None:
     """企业未下发 default_enabled(旧 advanced_config 行)时回落 config.yaml。"""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     monkeypatch.setattr(
         team_helpers, "restore_session_swarmflow_config", lambda sid: None
     )
@@ -82,6 +83,7 @@ def test_resolver_gate_forces_disable_when_forbidden(monkeypatch) -> None:
 
 def test_resolver_policy_absent_keeps_spec_base(monkeypatch) -> None:
     """无企业策略(legacy 行)时门禁放行,并发键不注入,由 spec 沿用 yaml 底座。"""
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     monkeypatch.setattr(
         team_helpers, "restore_session_swarmflow_config", lambda sid: None
     )
@@ -186,6 +188,7 @@ def test_resolver_concurrency_clamps_workflows_down_to_agents_total(monkeypatch)
 
 
 def test_resolver_worktree_follows_project_dir(monkeypatch) -> None:
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
     monkeypatch.setattr(
         team_helpers, "restore_session_swarmflow_config", lambda sid: None
     )
@@ -195,6 +198,142 @@ def test_resolver_worktree_follows_project_dir(monkeypatch) -> None:
         {}, _config_base(), session_id="s1", project_dir="/tmp/proj"
     )
     assert result["swarmflow_worktree"] is True
+
+
+# ---------------------------------------------------------------------------
+# 企业部署 fail-closed 缺省：未下发策略 = 门禁关（resolver 单点判定）
+# ---------------------------------------------------------------------------
+
+
+def test_resolver_enterprise_policy_absent_denies(monkeypatch) -> None:
+    """企业部署 + 未下发策略：门禁缺省关，请求要求开启也强制关闭、意图保留。"""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {"enable_swarmflow": True}, _config_base(), session_id="s1",
+    )
+    assert result["swarmflow_allowed"] is False
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_user_enable"] is True
+
+
+def test_resolver_enterprise_policy_absent_forces_yaml_switch_off(monkeypatch) -> None:
+    """企业部署 + 未下发策略：config.yaml 的 enable_swarmflow=true 也被门禁压住。"""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {}, _config_base(enable_swarmflow=True), session_id="s1"
+    )
+    assert result["swarmflow_allowed"] is False
+    assert result["enable_swarmflow"] is False
+
+
+def test_resolver_enterprise_policy_allowed_true_passes(monkeypatch) -> None:
+    """企业显式下发 allowed=true：放行，default_enabled 照常生效。"""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {}, _config_base(policy=_POLICY_FULL), session_id="s1",
+    )
+    assert result["swarmflow_allowed"] is True
+    assert result["enable_swarmflow"] is True
+
+
+def test_resolver_enterprise_partial_policy_without_allowed_denies(monkeypatch) -> None:
+    """企业下发数值键但未显式 allowed：未允许即禁止；并发键照常携带（键独立于门禁）。"""
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config", lambda sid: None
+    )
+    result = team_helpers._resolve_session_swarmflow_config(
+        {}, _config_base(policy={"max_workflows": 4}), session_id="s1",
+    )
+    assert result["swarmflow_allowed"] is False
+    assert result["enable_swarmflow"] is False
+    assert result["swarmflow_max_workflows"] == 4
+
+
+# ---------------------------------------------------------------------------
+# 自动恢复路径：企业策略合并（绕过 resolve_agent_config 的补链）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_recovery_base_enterprise_policy_hit_merges_and_allows(monkeypatch) -> None:
+    """企业已配置 allowed=true 策略：恢复路径合并后放行（防 deny-default 误杀）。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(team_helpers, "get_config", lambda: _config_base(enable_swarmflow=True))
+
+    async def _hit(request):
+        return {"allowed": True, "default_enabled": True}
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _hit)
+    base = await team_helpers._recovery_swarmflow_config_base()
+    assert base["modes"]["team"]["jiuwen_team"]["swarmflow"]["allowed"] is True
+    result = team_helpers._resolve_session_swarmflow_config(None, base, session_id="s1")
+    assert result["swarmflow_allowed"] is True
+    assert result["enable_swarmflow"] is True
+
+
+@pytest.mark.asyncio
+async def test_recovery_base_enterprise_no_policy_leaves_denial_to_resolver(monkeypatch) -> None:
+    """企业未命中策略：config_base 不注入键，resolver 企业缺省执行 fail-closed。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(team_helpers, "get_config", lambda: _config_base(enable_swarmflow=True))
+
+    async def _none(request):
+        return None
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _none)
+    base = await team_helpers._recovery_swarmflow_config_base()
+    assert "swarmflow" not in base["modes"]["team"]["jiuwen_team"]
+    result = team_helpers._resolve_session_swarmflow_config(None, base, session_id="s1")
+    assert result["swarmflow_allowed"] is False
+    assert result["enable_swarmflow"] is False
+
+
+@pytest.mark.asyncio
+async def test_recovery_base_enterprise_load_failed_fails_closed(monkeypatch) -> None:
+    """恢复路径策略读取失败：显式合并 allowed=false，与 loader fail-closed 语义对齐。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    monkeypatch.setattr(team_helpers, "get_config", lambda: _config_base())
+
+    async def _boom(request):
+        raise RuntimeError("team_swarmflow_policy unavailable")
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _boom)
+    base = await team_helpers._recovery_swarmflow_config_base()
+    assert base["modes"]["team"]["jiuwen_team"]["swarmflow"] == {"allowed": False}
+    result = team_helpers._resolve_session_swarmflow_config(None, base, session_id="s1")
+    assert result["swarmflow_allowed"] is False
+
+
+@pytest.mark.asyncio
+async def test_recovery_base_community_edition_skips_policy_resolve(monkeypatch) -> None:
+    """个人版恢复路径不读企业策略，config_base 原样返回。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    monkeypatch.setattr(team_helpers, "get_config", lambda: _config_base(enable_swarmflow=True))
+
+    async def _spy(request):
+        raise AssertionError("community edition must not resolve enterprise policy")
+
+    monkeypatch.setattr(swarmflow_policy, "resolve_enterprise_swarmflow", _spy)
+    base = await team_helpers._recovery_swarmflow_config_base()
+    assert "swarmflow" not in base["modes"]["team"]["jiuwen_team"]
 
 
 # ---------------------------------------------------------------------------
@@ -237,67 +376,138 @@ def test_normalize_swarmflow_invalid_numeric_keys_absent() -> None:
     assert out == {"allowed": True}
 
 
+# ---------------------------------------------------------------------------
+# 集群策略来源：resolve_enterprise_swarmflow（team_swarmflow_policy）
+# ---------------------------------------------------------------------------
+
+
+def _fake_swarmflow_request() -> SimpleNamespace:
+    return SimpleNamespace(
+        metadata={"user_id": "u1", "routing": {"group_id": "g1", "bot_id": "b1"}},
+        params={},
+    )
+
+
 @pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_first_non_empty(monkeypatch) -> None:
-    rows = [
-        {"template_id": "a", "swarmflow": None},
-        {"template_id": "b", "swarmflow": json.dumps(_POLICY_FULL)},
-    ]
+async def test_resolve_enterprise_swarmflow_normalizes_store_payload(monkeypatch) -> None:
+    """命中策略经 _normalize_swarmflow 归一化：非法数值键删除，bool 保留。"""
+    from types import SimpleNamespace as _NS
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
     seen: dict = {}
 
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        seen["table"] = table
-        seen["filters"] = filters
-        return rows
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": True, "max_workflows": 0, "swarmflow_budget": 500}
 
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    result = await db_queries.fetch_expert_package_swarmflow(["a", "b"])
-    assert result["allowed"] is True
-    assert result["swarmflow_budget"] == 1000
-    assert seen["table"] == "expert_package_template"
-    assert seen["filters"]["template_id"] == ["a", "b"]
-    assert seen["filters"]["enabled"] is True
-
-
-@pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_follows_ref_order(monkeypatch) -> None:
-    """命中顺序跟随入参引用顺序,与存储层返回顺序无关。"""
-    policy_a = {"allowed": False, "max_workflows": 1}
-    policy_b = {"allowed": True, "max_workflows": 9}
-    rows = [
-        {"template_id": "b", "swarmflow": json.dumps(policy_b)},
-        {"template_id": "a", "swarmflow": json.dumps(policy_a)},
-    ]
-
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        return rows
-
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    result = await db_queries.fetch_expert_package_swarmflow(["a", "b"])
-    assert result == {"allowed": False, "max_workflows": 1}
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    result = await swarmflow_policy.resolve_enterprise_swarmflow(_fake_swarmflow_request())
+    assert result == {"allowed": True, "swarmflow_budget": 500}
+    ident = seen["identity"]
+    assert (ident.user_id, ident.group_id, ident.bot_id) == ("u1", "g1", "b1")
 
 
 @pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_skips_bad_json(monkeypatch) -> None:
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        return [{"swarmflow": "not-json"}]
+async def test_resolve_enterprise_swarmflow_no_policy_returns_none(monkeypatch) -> None:
+    from jiuwenswarm.enterprise.team import swarmflow_policy
 
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    assert await db_queries.fetch_expert_package_swarmflow(["a"]) is None
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            return None
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    assert await swarmflow_policy.resolve_enterprise_swarmflow(None) is None
 
 
 @pytest.mark.asyncio
-async def test_fetch_expert_package_swarmflow_empty_ids_skips_query(monkeypatch) -> None:
-    called = False
+async def test_resolve_enterprise_swarmflow_without_request_uses_empty_identity(
+    monkeypatch,
+) -> None:
+    """无请求上下文（透传调用）时空身份只命中无条件策略。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
 
-    async def fake_list_records(table, *, filters=None, order_by=""):
-        nonlocal called
-        called = True
-        return []
+    seen: dict = {}
 
-    monkeypatch.setattr(db_queries, "list_records", fake_list_records)
-    assert await db_queries.fetch_expert_package_swarmflow([]) is None
-    assert called is False
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            seen["identity"] = identity
+            return {"allowed": False}
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    result = await swarmflow_policy.resolve_enterprise_swarmflow(None)
+    assert result == {"allowed": False}
+    assert (seen["identity"].user_id, seen["identity"].group_id, seen["identity"].bot_id) == (
+        "",
+        "",
+        "",
+    )
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_request_identity_error_propagates(
+    monkeypatch,
+) -> None:
+    """身份解析异常上抛（loader fail-closed），不得静默退化为空身份跳过条件门禁。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    class _BrokenRequest:
+        metadata = {"user_id": "u1"}
+
+        @property
+        def params(self):
+            raise RuntimeError("malformed request wrapper")
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            raise AssertionError("must not resolve with a degraded identity")
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    with pytest.raises(RuntimeError, match="malformed request wrapper"):
+        await swarmflow_policy.resolve_enterprise_swarmflow(_BrokenRequest())
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_string_payload_parsed(monkeypatch) -> None:
+    """字符串载荷先 JSON 解析再归一化（深度防御）。"""
+    import json as _json
+
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            return _json.dumps({"allowed": False}, ensure_ascii=False)
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    result = await swarmflow_policy.resolve_enterprise_swarmflow(None)
+    assert result == {"allowed": False}
+
+
+@pytest.mark.asyncio
+async def test_resolve_enterprise_swarmflow_non_dict_payload_fails_closed(monkeypatch) -> None:
+    """载荷不是 dict（如整行记录）时上抛走 fail-closed，不得静默按未配置放行。"""
+    from jiuwenswarm.enterprise.team import swarmflow_policy
+
+    class _Store:
+        def resolve_swarmflow(self, identity):
+            return ["not", "a", "dict"]
+
+    monkeypatch.setattr(
+        swarmflow_policy, "get_team_swarmflow_policy_service", lambda: _Store()
+    )
+    with pytest.raises(ValueError, match="must be an object"):
+        await swarmflow_policy.resolve_enterprise_swarmflow(None)
 
 
 # ---------------------------------------------------------------------------
@@ -365,3 +575,69 @@ def test_effective_enterprise_config_swarmflow_type() -> None:
 
     fields = {f.name: f for f in dataclasses.fields(EffectiveEnterpriseConfig)}
     assert fields["swarmflow"].type.startswith("dict")
+
+
+# ---------------------------------------------------------------------------
+# 未表态会话的门禁快照每轮回写（管理面清空策略后恢复路径收敛）
+# ---------------------------------------------------------------------------
+
+
+def test_gate_snapshot_refresh_keeps_intent_and_mirrors_default(monkeypatch) -> None:
+    """未表态回写：门禁/上限刷新，intent 两键沿用旧快照不被生效值覆盖，
+    default_enabled 生效开写进独立镜像键（恢复链路不置 touched、每轮跟随）。"""
+    written: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        team_helpers, "restore_session_swarmflow_config",
+        lambda sid: {"enable_swarmflow": True, "swarmflow_budget": 5000} if sid == "s1" else None,
+    )
+    monkeypatch.setattr(
+        team_helpers, "persist_session_swarmflow_config",
+        lambda sid, cfg: written.append((sid, cfg)),
+    )
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    # 企业策略预算 50000、本轮解析生效开（default_enabled 档）——意图不被覆盖。
+    team_helpers._persist_swarmflow_gate_snapshot(
+        "s1", {
+            "enable_swarmflow": True,
+            "swarmflow_budget": 50000,
+            "swarmflow_allowed": True,
+            "swarmflow_budget_cap": 50000,
+            "swarmflow_user_enable": False,
+        },
+    )
+    sid, cfg = written[0]
+    assert sid == "s1"
+    assert cfg["enable_swarmflow"] is True        # intent 沿用旧快照（钉死 50000 不发生）
+    assert cfg["swarmflow_budget"] == 5000        # intent 沿用旧快照
+    assert cfg["swarmflow_allowed"] is True       # 门禁刷新
+    assert cfg["swarmflow_budget_cap"] == 50000   # 上限刷新
+    assert cfg["swarmflow_default_enabled"] is True   # 镜像键：生效开且非用户表态
+
+    # persisted intent=true（用户此前拨开）：镜像键必须为 False，恢复走第一分支固化。
+    team_helpers._persist_swarmflow_gate_snapshot(
+        "s1", {"enable_swarmflow": True, "swarmflow_user_enable": True},
+    )
+    assert written[1][1]["swarmflow_default_enabled"] is False
+
+    # default_enabled 未下发（生效关）：镜像键 False，恢复不误亮。
+    team_helpers._persist_swarmflow_gate_snapshot(
+        "s2", {"enable_swarmflow": False, "swarmflow_allowed": True},
+    )
+    assert written[2][1]["swarmflow_default_enabled"] is False
+    assert written[2][1]["enable_swarmflow"] is False
+
+
+def test_gate_snapshot_refresh_defaults_allowed_by_edition(monkeypatch) -> None:
+    """快照缺门禁键时按 edition 缺省：企业关、个人开。"""
+    written: list[tuple[str, dict]] = []
+    monkeypatch.setattr(team_helpers, "restore_session_swarmflow_config", lambda sid: None)
+    monkeypatch.setattr(
+        team_helpers, "persist_session_swarmflow_config",
+        lambda sid, cfg: written.append((sid, cfg)),
+    )
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    team_helpers._persist_swarmflow_gate_snapshot("s2", {})
+    assert written[0][1]["swarmflow_allowed"] is False
+    monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    team_helpers._persist_swarmflow_gate_snapshot("s2", {})
+    assert written[1][1]["swarmflow_allowed"] is True

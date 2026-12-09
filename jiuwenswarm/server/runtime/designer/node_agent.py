@@ -783,7 +783,9 @@ class DesignerGraphToolkit:
         if target == self.ctx.node_id:
             return "cannot run the current node"
         result = await self.spawner.spawn_node_agent(self.ctx.run_id, target)
-        if "not available" not in result:
+        from jiuwenswarm.server.runtime.design.readiness import is_refusal
+
+        if "not available" not in result and not is_refusal(result):
             self.spawned.append(target)
         return result
 
@@ -1496,7 +1498,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         description: str,
         input_params: dict[str, Any],
         func: Any,
-        properties: dict[str, Any] | None = None,
+        call_timeout: float | None = None,
     ) -> Any:
         async def wrapped(**kwargs: Any) -> Any:
             from jiuwenswarm.server.runtime.designer.trajectory import get_trajectory
@@ -1544,8 +1546,9 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             name=name,
             description=description,
             input_params=input_params,
-            properties=properties or {},
         )
+        if call_timeout is not None:
+            card.call_timeout = call_timeout
         return LocalFunction(card=card, func=wrapped)
 
     def _payload(**kwargs: Any) -> dict[str, Any]:
@@ -1708,7 +1711,8 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         ),
         make_tool(
             "designer_node_run",
-            "启动另一个节点上的 Agent。",
+            "启动另一个节点上的 Agent。上游没有产出时返回 JSON"
+            "（code=NEEDS_FULL_RUN）：此时应先全量运行整张图，再重跑该节点。",
             {
                 "type": "object",
                 "properties": {"node_id": {"type": "string"}},
@@ -1843,7 +1847,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["prompt"],
                 },
                 call_video_model,
-                properties={"resilience": {"timeout_s": video_tool_timeout_seconds()}},
+                call_timeout=video_tool_timeout_seconds(),
             )
         )
     if "call_music_model" in wanted:
@@ -1876,7 +1880,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["instructions"],
                 },
                 call_music_model,
-                properties={"resilience": {"timeout_s": music_tool_timeout_seconds()}},
+                call_timeout=music_tool_timeout_seconds(),
             )
         )
     if "ffmpeg_compose" in wanted:

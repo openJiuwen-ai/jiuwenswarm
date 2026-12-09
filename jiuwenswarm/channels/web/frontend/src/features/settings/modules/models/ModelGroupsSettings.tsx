@@ -48,6 +48,10 @@ export function ModelGroupsSettings({
 }: ModelGroupsSettingsProps) {
   const { t } = useTranslation();
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<Record<string, true>>({});
+  // A failed set-default used to fall into `.catch(() => undefined)`: the
+  // page-level saveError banner only renders on the models tab, so the groups
+  // tab stayed silent. Keep the failure next to the card it belongs to.
+  const [defaultRouteError, setDefaultRouteError] = useState<{ groupId: string; message: string } | null>(null);
 
   const toggleGroupExpanded = (groupId: string) => {
     setCollapsedGroupIds((current) => {
@@ -145,6 +149,16 @@ export function ModelGroupsSettings({
             />
           </div>
         </div>
+        {defaultRouteError?.groupId === groupId ? (
+          <div
+            className="settings-page__error"
+            role="alert"
+            data-testid="settings-models-group-route-default-error"
+            data-variant={groupId}
+          >
+            {defaultRouteError.message}
+          </div>
+        ) : null}
         {expanded ? (
           <div
             className="settings-models-group-card__routes"
@@ -228,7 +242,16 @@ export function ModelGroupsSettings({
                           size="sm"
                           disabled={actionsDisabled || !group.model_group_id || !hasStableRouteId || route.enabled === false}
                           onClick={() => {
-                            if (route.route_id) void onSetDefault(group, route.route_id).catch(() => undefined);
+                            if (!route.route_id) return;
+                            setDefaultRouteError(null);
+                            void onSetDefault(group, route.route_id).catch((error: unknown) => {
+                              setDefaultRouteError({
+                                groupId,
+                                message: error instanceof Error && error.message.trim()
+                                  ? error.message
+                                  : t('settingsPanel.feedback.saveFailed'),
+                              });
+                            });
                           }}
                           data-testid="settings-models-group-route-set-default-btn"
                           data-variant={route.model_id}

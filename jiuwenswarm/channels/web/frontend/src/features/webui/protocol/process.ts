@@ -21,6 +21,10 @@ import { DEFAULT_WEBUI_LIMITS, type WebUILimits } from './limits.ts';
 import { normalizeTree, ROOT_ONLY_COMPONENTS } from './normalizeTree.ts';
 import { freezeJSON, isJSONData, isRecord, jsonByteLength, readNonEmptyString, utf8ByteLength } from './utils.ts';
 
+const MAX_OPEN_WHEN_ITEMS = 16;
+const OPEN_WHEN_TOKEN_RE =
+  /^(?:file|(?:tool\.call|tool\.done|subagent):(?:\*|[A-Za-z0-9_.:/-]+\*?)|mode:[A-Za-z0-9_-]+)$/;
+
 export interface WebUIProtocol {
   readonly catalog: WebUICatalog;
   readonly limits: WebUILimits;
@@ -99,6 +103,34 @@ export function processRenderFrame(
     return protocolReject('SCHEMA_ERROR', 'invalid activation_generation');
   }
 
+  const openWhenRaw = input.open_when;
+  let openWhen: readonly string[] | undefined;
+  if (openWhenRaw !== undefined) {
+    if (target.value.slotId !== 'conversation.panel.right' || !target.value.packageId) {
+      return protocolReject('SCHEMA_ERROR', 'open_when is only allowed for conversation.panel.right');
+    }
+    if (!Array.isArray(openWhenRaw) || openWhenRaw.length < 1 || openWhenRaw.length > MAX_OPEN_WHEN_ITEMS) {
+      return protocolReject('SCHEMA_ERROR', 'invalid open_when trigger list');
+    }
+    const normalizedTokens: string[] = [];
+    for (const rawToken of openWhenRaw) {
+      if (typeof rawToken !== 'string') {
+        return protocolReject('SCHEMA_ERROR', 'invalid open_when token');
+      }
+      const token = rawToken.trim();
+      if (
+        !token ||
+        utf8ByteLength(token) > 128 ||
+        /[\uD800-\uDFFF]/u.test(token) ||
+        !OPEN_WHEN_TOKEN_RE.test(token)
+      ) {
+        return protocolReject('SCHEMA_ERROR', 'invalid open_when token');
+      }
+      normalizedTokens.push(token);
+    }
+    openWhen = freezeJSON(normalizedTokens);
+  }
+
   if (input.root === null || input.root === undefined) {
     return protocolReject('SCHEMA_ERROR', 'render tree is required');
   }
@@ -136,6 +168,7 @@ export function processRenderFrame(
     ...(isRecord(visibility)
       ? { visibleWhen: freezeJSON({ key: visibility.key as string, default: visibility.default as boolean }) }
       : {}),
+    ...(openWhen !== undefined ? { openWhen } : {}),
   });
 }
 
@@ -149,6 +182,9 @@ export function processClearFrame(
   }
   if (Object.prototype.hasOwnProperty.call(input, 'visible_when')) {
     return protocolReject('SCHEMA_ERROR', 'clear frame must not include visible_when');
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'open_when')) {
+    return protocolReject('SCHEMA_ERROR', 'clear frame must not include open_when');
   }
   const sizeFailure = checkFrameSize(input, limits);
   if (sizeFailure) {

@@ -15,6 +15,7 @@ from jiuwenswarm.agents.harness.team.config_loader import (
     get_team_template_snapshot,
     list_team_template_summaries,
     load_team_spec_dict,
+    resolve_team_hide_dm,
     resolve_team_sqlite_db_path,
 )
 
@@ -1586,6 +1587,26 @@ def test_load_team_spec_dict_no_auto_fill_skills_when_missing(monkeypatch, tmp_p
     assert "skills" not in spec["agents"]["writer"]
 
 
+@pytest.mark.parametrize(
+    ("hide_dm_value", "expected"),
+    [
+        (None, False),  # key absent
+        (True, True),
+        (False, False),
+        ("true", True),
+        ("false", False),
+    ],
+)
+def test_resolve_team_hide_dm_reads_selected_team_template(hide_dm_value, expected):
+    """``hide_dm`` rides next to ``storage`` and parses without truthiness surprises.
+
+    The env-substituted string ``"false"`` must not flip the switch on.
+    """
+    template = {} if hide_dm_value is None else {"hide_dm": hide_dm_value}
+    config = _wrap_modes_team({"demo_team": {"team_name": "demo_team", **template}})
+    assert resolve_team_hide_dm(config_base=config) is expected
+
+
 def test_resolve_team_sqlite_db_path_defaults_to_agent_teams_home(monkeypatch, tmp_path):
     """Missing connection_string should fall back to openjiuwen agent-teams team.db."""
     config = _wrap_modes_team(
@@ -1833,6 +1854,16 @@ def test_leader_from_top_level_reference_is_unbounded():
     assert config["agents"]["agent_leader"]["max_iterations"] == 200
 
 
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_team_delivery_switch_reaches_new_team_spec(monkeypatch, enabled):
+    monkeypatch.setenv("JIUWENSWARM_RUNTIME_PROFILE", "agentos")
+    config = _agentos_test_config()
+    if enabled is not None:
+        config["experimental"] = {"team_message_delivery_enabled": enabled}
+    result = load_team_spec_dict(config_base=config)
+    assert result["enable_message_delivery_modes"] is (enabled is True)
+
+
 @pytest.mark.parametrize("mode,enabled", [("scheduled", True), ("autonomous", False)])
 def test_leader_goal_only_applies_to_scheduled_templates(mode: str, enabled: bool) -> None:
     from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
@@ -1875,6 +1906,55 @@ def test_member_goal_remains_yaml_only_and_leader_cli_is_rejected() -> None:
         load_team_spec_dict(config_base=config)
 
 
+def test_blank_leader_cli_agent_keeps_a_native_leader_goal() -> None:
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["modes"]["team"]["demo_team"].update({
+        "dispatch_mode": "scheduled",
+        "leader": {"goal": {}, "cli_agent": "  "},
+    })
+    loaded = load_team_spec_dict(config_base=config)
+    assert loaded["leader"]["cli_agent"] is None
+    assert loaded["leader"]["goal"] is not None
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(" claude ", "claude"), ("", None), (None, None)])
+def test_leader_cli_agent_reaches_the_team_spec(raw: str | None, expected: str | None) -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team["external_cli_agents"] = [{"cli_agent": "claude"}]
+    team["leader"] = {"display_name": "CLI Leader", "cli_agent": raw}
+    spec = TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+    assert spec.leader.cli_agent == expected
+    assert spec.leader.display_name == "CLI Leader"
+
+
+def test_scheduled_cli_leader_accepts_fork() -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    team = config["modes"]["team"]["demo_team"]
+    team.update({
+        "dispatch_mode": "scheduled",
+        "enable_fork": True,
+        "external_cli_agents": [{"cli_agent": "claude"}],
+        "leader": {"cli_agent": "claude"},
+    })
+    spec = TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+    assert spec.leader.cli_agent == "claude"
+    assert spec.enable_fork is True
+
+
+def test_undeclared_leader_cli_agent_is_rejected_by_core() -> None:
+    from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec
+
+    config = _config_with_team({"leader": {}, "teammate": {}})
+    config["modes"]["team"]["demo_team"]["leader"] = {"cli_agent": "codex"}
+    with pytest.raises(ValueError, match="not declared in external_cli_agents"):
+        TeamAgentSpec.model_validate(load_team_spec_dict(config_base=config))
+
+
 def test_goal_enablement_rejects_an_old_core_schema(monkeypatch: pytest.MonkeyPatch) -> None:
     from openjiuwen.agent_teams.schema.blueprint import LeaderSpec
 
@@ -1913,18 +1993,16 @@ def test_team_runtime_language_falls_back_to_yaml_zh_without_memo(
     assert spec["language"] == "cn"
 
 
-def test_team_runtime_language_follows_ui_language_via_framework_params(
+def test_team_runtime_language_follows_turn_language(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reproduce chat.send ui_language=en while AS yaml preferred_language is zh."""
+    """Turn language (not ui_language) drives the team harness spec language."""
     from jiuwenswarm.enterprise.config import preferred_language as pref
 
     _set_gateway_db(monkeypatch, db_type="mariadb")
     monkeypatch.setattr(pref, "_yaml_or_en", lambda: "zh")
     config = _config_with_team({"leader": {}, "teammate": {}})
     config["preferred_language"] = "zh"
-    effective = pref.framework_language_from_params({"ui_language": "en"}, "zh")
-    assert effective == "en"
-    with pref.bind_preferred_language_memo(user_id="alice", language=effective):
+    with pref.bind_preferred_language_memo(user_id="alice", language="en"):
         spec = load_team_spec_dict(config_base=config)
     assert spec["language"] == "en"

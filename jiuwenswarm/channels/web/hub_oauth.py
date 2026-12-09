@@ -56,6 +56,8 @@ def _prune() -> None:
 
 
 def start(provider: str, host: str) -> tuple[int, dict]:
+    if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+        return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     if provider not in _PROVIDERS:
         return 400, {"error": "invalid_provider"}
     try:
@@ -127,6 +129,8 @@ def complete(query: dict[str, str]) -> tuple[int, dict]:
 
 
 def result(flow: str, claim: str) -> tuple[int, dict]:
+    if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+        return 403, {"error": "AUTH_MODE_UNSUPPORTED"}
     with _lock:
         _prune()
         attempt = _attempts.get(flow)

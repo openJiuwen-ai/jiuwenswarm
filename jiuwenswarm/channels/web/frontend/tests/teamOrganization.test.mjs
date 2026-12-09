@@ -336,7 +336,7 @@ for (const scenario of [
       ...controls,
     });
     const onClick = loadCallback('components/ChatPanel/InputArea.tsx', 'handleSendButtonClick', {
-      designLandingSubmitting: false,
+      landingSubmitting: false,
       showStop: true,
       onCancel,
       handleSubmit: () => assert.fail('Stop must not send a new message'),
@@ -497,7 +497,7 @@ test('organization composer preserves Send for a follow-up draft', () => {
   visit(source);
   assert.ok(expression);
   const bindings = {
-    designLandingSubmitting: false, isProcessing: true, isPaused: false, isTeamMode: true,
+    landingSubmitting: false, isProcessing: true, isPaused: false, isTeamMode: true,
     ownerOrganizationIsProcessing: false, organizationEnabled: true, hasDraft: true, hasPendingQuestion: false,
   };
   const evaluate = (overrides) => {
@@ -1103,7 +1103,7 @@ test('composer rejects new input for an unavailable selected team without affect
   assert.equal(evaluate(true, 'owner'), false);
   assert.equal(evaluate(false, 'expert'), false);
   const bindings = { agentGroupUnavailable: false, organizationTeamUnavailable: true, isCompactRunning: false,
-    hasPendingQuestion: false, hasRunningAgent: false, designLandingSubmitting: false };
+    hasPendingQuestion: false, hasRunningAgent: false, landingSubmitting: false };
   assert.equal(new Function(...Object.keys(bindings), `return ${disabled};`)(...Object.values(bindings)), true);
 });
 
@@ -1177,6 +1177,85 @@ test('TeamSelector belongs to the persistent toolbar, not an attachment portal',
   }
   visit(source);
   assert.equal(found, 1);
+});
+
+test('switching to the owner from the organization card replaces its roster and reopening refreshes it', async () => {
+  const teams = [
+    { team_id: 'owner', is_owner: true, state: 'paused' },
+    { team_id: 'expert', is_owner: false, state: 'running' },
+  ];
+  const replies = [];
+  const previous = useSessionStore.getState().runtimes;
+  const renderTeams = () => React.createElement(React.Fragment, null,
+    React.createElement(OrganizationTeamsList, { groups: [] }),
+    React.createElement(TeamSelector, { sessionId: 'session', groups: [] }),
+  );
+  try {
+    await withOrganizationPanel((method, params) => {
+      if (method === 'team.list') return { teams, default_team_id: 'expert' };
+      if (method === 'team.snapshot' && params.team_name === 'owner') {
+        return new Promise(resolve => replies.push(resolve));
+      }
+      return { members: [], tasks: [] };
+    }, async ({ root }) => {
+      const store = useSessionStore.getState();
+      store.ensureRuntime('session');
+      store.setTeamMembers('session', [{ id: 'old', member_id: 'stale', status: 'ready', timestamp: 1 }]);
+      await act(async () => root.render(renderTeams()));
+      assert.equal(useTeamSelectorStore.getState().runtimes.session.selectedTeamId, 'expert');
+      await act(async () => document.querySelector('[data-testid="team-area-organization-team"][data-variant="owner"]').click());
+      const switching = replies.splice(0);
+      await act(async () => switching.forEach(reply => reply({
+        members_source: 'db', members: [{ member_id: 'current', status: 'ready' }],
+      })));
+      assert.deepEqual(store.getRuntime('session').teamMembers.map(member => member.member_id), ['current']);
+      assert.equal(switching.length, 1);
+
+      await act(async () => root.render(null));
+      await act(async () => root.render(renderTeams()));
+      assert.equal(replies.length, 1);
+      await act(async () => replies.shift()({
+        members_source: 'db', members: [{ member_id: 'added', status: 'ready' }],
+      }));
+      assert.deepEqual(store.getRuntime('session').teamMembers.map(member => member.member_id).sort(), ['added', 'current']);
+    });
+  } finally {
+    useSessionStore.setState({ runtimes: previous });
+  }
+});
+
+test('a mounted selector reloads the same owner when it reappears after an empty team list', async () => {
+  let teams = ownerList.teams;
+  let memberId = 'before-stop';
+  const snapshots = [];
+  const previous = useSessionStore.getState().runtimes;
+  try {
+    await withOrganizationPanel((method, params) => {
+      if (method === 'team.list') return { teams, default_team_id: teams[0]?.team_id };
+      if (method === 'team.snapshot') {
+        snapshots.push(params.team_name);
+        return { members_source: 'live', members: [{ member_id: memberId, status: 'ready' }] };
+      }
+      return { tasks: [] };
+    }, async ({ root, dom }) => {
+      await act(async () => root.render(React.createElement(TeamSelector, { sessionId: 'session', groups: [] })));
+      const memberIds = () => useSessionStore.getState().getRuntime('session').teamMembers.map(member => member.member_id);
+      const refresh = () => act(async () => document.dispatchEvent(new dom.window.Event('visibilitychange')));
+      assert.deepEqual(memberIds(), ['before-stop']);
+      teams = [];
+      await refresh();
+      assert.equal(useTeamSelectorStore.getState().runtimes.session.selectedTeamId, null);
+      assert.deepEqual(snapshots, ['owner']);
+
+      teams = ownerList.teams;
+      memberId = 'after-restart';
+      await refresh();
+      assert.deepEqual(memberIds(), ['after-restart']);
+      assert.deepEqual(snapshots, ['owner', 'owner']);
+    });
+  } finally {
+    useSessionStore.setState({ runtimes: previous });
+  }
 });
 
 test('TeamSelector remains available when Owner is idle and unmount preserves selection', async () => {
@@ -1630,6 +1709,82 @@ test('expert snapshot never overwrites owner roster or task board', () => {
   assert.equal(useSessionStore.getState().runtimes.session.teamMembers[0].member_id, 'owner-member');
   assert.equal(useSessionStore.getState().runtimes['session::expert'].teamMembers[0].member_id, 'expert-member');
   assert.equal(useSessionStore.getState().runtimes['session::expert'].teamTasks[0].task_id, 'expert-task');
+});
+
+test('a late default-owner snapshot keeps the reopened roster and isolates same-named experts', async (t) => {
+  const sid = 'selector-reopen';
+  const store = useSessionStore.getState();
+  store.ensureRuntime(sid);
+  store.setMode(sid, 'team');
+  useTeamSelectorStore.setState(state => ({ runtimes: { ...state.runtimes, [sid]: {
+    selectedTeamId: 'owner', teams: [{ team_id: 'owner', is_owner: true }, { team_id: 'expert' }],
+  } } }));
+  let finishOwner;
+  let markRequested;
+  const requested = new Promise(resolve => { markRequested = resolve; });
+  t.mock.method(webClient, 'request', async (method, params) => {
+    assert.equal(method, 'team.snapshot');
+    if (params.team_name === 'expert') {
+      return { members_source: 'live', members: [{ member_id: 'writer', name: 'Expert writer', status: 'ready' }] };
+    }
+    assert.equal(params.team_name, 'owner');
+    markRequested();
+    return new Promise(resolve => { finishOwner = resolve; });
+  });
+  const selector = useTeamSelectorStore.getState();
+  try {
+    const pending = selector.selectTeam(sid, 'owner');
+    await requested;
+    store.addTeamMember(sid, { id: 'owner-writer', member_id: 'writer', name: 'Owner writer', status: 'ready', timestamp: 2 });
+    finishOwner({ members_source: 'db', members: [], departed_members: [{ member_id: 'former', status: 'shut_down' }] });
+    await pending;
+    const owner = store.getRuntime(sid);
+    assert.deepEqual(owner.teamMembers.map(member => member.name), ['Owner writer']);
+    assert.deepEqual(owner.teamDepartedMembers.map(member => member.member_id), ['former']);
+    await selector.selectTeam(sid, 'expert');
+    assert.deepEqual(store.getRuntime(sid + '::expert').teamMembers.map(member => member.name), ['Expert writer']);
+    assert.deepEqual(store.getRuntime(sid).teamMembers.map(member => member.name), ['Owner writer']);
+  } finally {
+    selector.removeRuntime(sid);
+    store.removeRuntime(sid);
+    store.removeRuntime(sid + '::expert');
+  }
+});
+
+test('switching back to the owner replaces its roster and ignores an older owner response', async (t) => {
+  const sid = 'selector-switch-back';
+  const store = useSessionStore.getState();
+  store.ensureRuntime(sid);
+  store.setTeamMembers(sid, [{ id: 'old', member_id: 'old', status: 'ready', timestamp: 1 }]);
+  useTeamSelectorStore.setState(state => ({ runtimes: { ...state.runtimes, [sid]: {
+    selectedTeamId: 'owner', teams: [{ team_id: 'owner', is_owner: true }, { team_id: 'expert' }],
+  } } }));
+  let finishFirst;
+  let markRequested;
+  const requested = new Promise(resolve => { markRequested = resolve; });
+  t.mock.method(webClient, 'request', async (method, params) => {
+    assert.equal(method, 'team.snapshot');
+    if (params.team_name === 'owner' && !finishFirst) {
+      markRequested();
+      return new Promise(resolve => { finishFirst = resolve; });
+    }
+    return { members_source: 'db', members: [{ member_id: params.team_name, status: 'ready' }] };
+  });
+  const selector = useTeamSelectorStore.getState();
+  try {
+    const first = selector.selectTeam(sid, 'owner');
+    await requested;
+    await selector.selectTeam(sid, 'expert');
+    await selector.selectTeam(sid, 'owner');
+    finishFirst({ members_source: 'db', members: [{ member_id: 'obsolete', status: 'ready' }] });
+    await first;
+    assert.deepEqual(store.getRuntime(sid).teamMembers.map(member => member.member_id), ['owner']);
+    assert.deepEqual(store.getRuntime(sid + '::expert').teamMembers.map(member => member.member_id), ['expert']);
+  } finally {
+    selector.removeRuntime(sid);
+    store.removeRuntime(sid);
+    store.removeRuntime(sid + '::expert');
+  }
 });
 
 test('composer mentions follow the selected Team and discard old member chips', async () => {
@@ -2750,20 +2905,99 @@ test('restoring group history populates child conversations and preserves live m
 test('history task reconciliation requests the Owner snapshot even while an expert is selected', async () => {
   seed();
   setTeamOrganizationUiEnabled(true);
+  const previousSession = useSessionStore.getState().currentSession;
+  useSessionStore.setState({ currentSession: { session_id: 'session', team_name: 'expert' } });
   const original = webClient.request;
   let snapshotParams;
   webClient.request = async (method, params) => {
     if (method === 'team.history.get') return { records: groupHistoryRecords(), has_more: false };
     snapshotParams = params;
-    return { tasks: [{ task_id: 'owner-task', title: 'Owner snapshot', status: 'completed' }] };
+    return {
+      members_source: 'live', members: [{ member_id: 'owner-member', status: 'ready' }],
+      tasks: [{ task_id: 'owner-task', title: 'Owner snapshot', status: 'completed' }],
+    };
   };
   try {
     const state = await loadTeamHistoryPanelState('session');
     assert.deepEqual(snapshotParams, { session_id: 'session', team_name: 'owner' });
+    assert.deepEqual(state.members.map(member => member.member_id), ['owner-member']);
     assert.equal(state.tasks[0].title, 'Owner snapshot');
     assert.equal(state.organizationTeamStates.expert.tasks[0].title, 'expert title');
-  } finally { webClient.request = original; setTeamOrganizationUiEnabled(false); }
+  } finally {
+    webClient.request = original;
+    useSessionStore.setState({ currentSession: previousSession });
+    setTeamOrganizationUiEnabled(false);
+  }
 });
+
+for (const finalOwner of ['owner', 'summary', undefined]) {
+  test(`a pending history snapshot follows a corrected owner with at most one retry (${finalOwner})`, async (t) => {
+    seed();
+    setTeamOrganizationUiEnabled(true);
+    const saved = useSessionStore.getState().currentSession;
+    useSessionStore.setState({ currentSession: { session_id: 'session', team_name: 'expert' } });
+    const publishOwner = (owner) => useTeamSelectorStore.setState({ runtimes: { session: {
+      selectedTeamId: 'expert', teams: owner ? [{ team_id: owner, is_owner: true }] : [],
+    } } });
+    publishOwner(undefined);
+    const requests = [];
+    t.mock.method(webClient, 'request', async (method, params) => {
+      if (method === 'team.history.get') {
+        const records = groupHistoryRecords();
+        if (!finalOwner) {
+          const base = { session_id: 'session', role: 'assistant', timestamp: 1700000000123 };
+          records.push(
+            null,
+            { ...base, event_type: 'team.member', event: { type: 'team.member.registered', member_id: 'session-writer' } },
+            { ...base, event_type: 'team.task', event: { type: 'team.task.created', task_id: 'session-task' } },
+            { ...base, event_type: 'team.message', event: { type: 'team.message.p2p', message_id: 'session-message',
+              from_member: 'session-writer', content: 'Session note' } },
+            { ...base, event_type: 'team.member', event_payload: { team_name: 'expert', event: {
+              type: 'team.member.registered', member_id: 'expert-writer',
+            } } },
+          );
+        }
+        return { records, has_more: false };
+      }
+      requests.push(params.team_name);
+      if (requests.length === 1) {
+        publishOwner('owner');
+      } else {
+        publishOwner(finalOwner);
+        if (!finalOwner) useSessionStore.setState({ currentSession: null });
+      }
+      return {
+        team_id: params.team_name,
+        runtime_available: false,
+        members_source: 'live', members: [{ member_id: `${params.team_name}-snapshot`, status: 'ready' }],
+        tasks: [{ task_id: 'snapshot-task', title: params.team_name, status: 'pending' }],
+      };
+    });
+    try {
+      const state = await loadTeamHistoryPanelState('session');
+      if (!finalOwner) {
+        assert.equal(state.runtimeAvailable, undefined);
+        assert.equal(state.rosterSnapshotSource, undefined);
+        assert.deepEqual(state.members.map(member => member.member_id), ['session-writer']);
+        assert.deepEqual(state.tasks.map(task => task.task_id), ['session-task']);
+        assert.deepEqual(state.messages.map(message => message.id), ['session-message']);
+      } else {
+        assert.equal(state.organizationTeamStates.expert.tasks[0].title, 'expert title');
+        if (finalOwner === 'owner') {
+          assert.deepEqual(state.members.map(member => member.member_id), ['owner-snapshot']);
+          assert.equal(state.tasks[0].title, 'owner');
+        } else {
+          assert.equal(state.rosterSnapshotSource, undefined);
+          assert.equal(state.tasks[0].title, 'summary title');
+        }
+      }
+      assert.deepEqual(requests, ['expert', 'owner']);
+    } finally {
+      useSessionStore.setState({ currentSession: saved });
+      setTeamOrganizationUiEnabled(false);
+    }
+  });
+}
 
 test('expanded Team entry passes the selected Team task board into the real render callback', () => {
   const source = ts.createSourceFile('ToolPanel.tsx', readFileSync(
@@ -2783,6 +3017,7 @@ test('expanded Team entry passes the selected Team task board into the real rend
     React, isTeam: true, TeamMembersPanel: () => null, teamMembers: [], teamTasks: tasks,
     teamConnectionPresentation: null, teamAreaSelectedMemberId: '', teamAreaActiveDetailTab: 'group',
     teamHistoryMessages: [], setTeamAreaSelectedMemberId: () => {}, setTeamAreaActiveDetailTab: () => {},
+    onSendTeamMemberMessage: undefined,
   };
   const code = ts.transpileModule(`const render = ${callback};`, { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None, jsx: ts.JsxEmit.React,

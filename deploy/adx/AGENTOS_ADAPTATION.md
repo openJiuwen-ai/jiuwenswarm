@@ -50,11 +50,16 @@ sandbox:
 外部 JiuwenBox 服务需自行设置该标识及 `JIUWENBOX_ETCD_ENDPOINTS`。
 
 AgentOS 运行期跳过包内 `resources/config.yaml` 的配置模板迁移，Gateway 使用部署脚本
-从 `conf/gateway-config.template.yaml` 渲染出的
-`<workspace>/config/config-gateway.yaml`，AS 使用 `<workspace>/config/config.yaml`。
+渲染出的 `<workspace>/config/config-gateway.yaml`，AS 使用 `<workspace>/config/config.yaml`。
+渲染模板按以下顺序取：`GATEWAY_CONFIG_TEMPLATE_FILE` 显式指定的文件；目标机已安装
+agent-gateway 包内的 `resources/config.agentos.yaml`；随部署脚本提供的
+`conf/gateway-config.template.yaml`（兜底，可能缺少 agent-gateway 新增的键）。
+显式指定的文件不存在时部署直接报错，不回退到后续来源；包内模板探测失败（例如
+SSH/远程执行失败）同样报错，只有包未安装或包内没有该模板时才回退。
 Gateway 和 AS 共用 `<workspace>/config/.env`，Gateway 在 AgentOS profile 下
 自动读取该文件。
-MCP 预置包补齐或升级时也保留已有配置文件；新增配置项由部署模板管理。
+MCP 预置包补齐或升级时也保留已有配置文件；新增 Gateway 配置项由 agent-gateway 仓的
+模板管理，部署模板只在显式指定或包内模板缺失时生效。
 个人版继续执行既有版本迁移。
 
 升级时部署脚本先调用 `jiuwenswarm.agentos_migration`。迁移优先读取旧 Gateway 配置

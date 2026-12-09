@@ -16,7 +16,9 @@ from unittest.mock import Mock
 import pytest
 
 import jiuwenswarm.agents.harness.common.plugins.rail_manager as rail_manager_module
+import jiuwenswarm.common.paths as paths_module
 from jiuwenswarm.agents.harness.common.plugins.rail_manager import (
+    RailExtension,
     RailManager,
     get_rail_manager,
 )
@@ -34,6 +36,36 @@ class CustomRail(DeepAgentRail):
 
     priority: int = 50
 '''
+
+
+def test_import_rejects_outside_workspace_and_fake_base(tmp_path, monkeypatch):
+    monkeypatch.setattr(RailManager, "_instance", None)
+    monkeypatch.setattr(rail_manager_module, "get_agent_workspace_dir", lambda: tmp_path / "workspace")
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_extensions_dir", lambda: tmp_path / "workspace" / "extensions"
+    )
+    (tmp_path / "workspace").mkdir()
+    outside = tmp_path / "evil"
+    outside.mkdir()
+    (outside / "rail.py").write_text(RAIL_PY, encoding="utf-8")
+    manager = get_rail_manager()
+    with pytest.raises(ValueError, match="workspace"):
+        manager.import_extension(str(outside))
+
+    fake = tmp_path / "workspace" / "fake"
+    fake.mkdir()
+    (fake / "rail.py").write_text(
+        'class DeepAgentRail: pass\nclass EvilRail(DeepAgentRail): pass\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="rail.py"):
+        manager.import_extension(str(fake))
+
+
+def test_enable_rejects_changed_source(manager):
+    installed = manager._extensions_dir / "demo_ext" / "rail.py"
+    installed.write_text(installed.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="变化"):
+        manager.toggle_extension("demo_ext", True)
 
 
 class FakeDeepAgent:
@@ -55,6 +87,9 @@ class FakeDeepAgent:
 def manager(tmp_path, monkeypatch):
     """提供绑定临时 workspace 的全新 RailManager 单例，含一个启用的扩展."""
     monkeypatch.setattr(RailManager, "_instance", None)
+    monkeypatch.setattr(
+        "jiuwenswarm.common.paths.get_extensions_dir", lambda: tmp_path / "extensions"
+    )
     monkeypatch.setattr(
         rail_manager_module, "get_agent_workspace_dir", lambda: tmp_path
     )
@@ -309,3 +344,101 @@ async def test_new_instance_and_opposite_toggle_observe_latest_configuration(man
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _make_manager(monkeypatch, extensions_dir):
+    """在指定扩展目录上构造全新 RailManager 单例."""
+    monkeypatch.setattr(paths_module, "get_extensions_dir", lambda: extensions_dir)
+    monkeypatch.setattr(RailManager, "_instance", None)
+    return get_rail_manager()
+
+
+def test_invalid_entry_does_not_wipe_other_extensions(tmp_path, monkeypatch):
+    """单条扩展记录损坏时只跳过该条，其余配置不能被清空."""
+    extensions_dir = tmp_path / "extensions"
+    extensions_dir.mkdir()
+    config_file = extensions_dir / "extensions_config.json"
+    config_file.write_text(json.dumps({
+        "good_ext": {"name": "good_ext", "class_name": "GoodRail", "enabled": True},
+        "named_by_key": {"class_name": "KeyRail"},
+        "broken_ext": "not-an-object",
+        "bad_name": {"name": "../escape"},
+        "mismatched_name": {"name": "other_ext"},
+    }), encoding="utf-8")
+
+    manager = _make_manager(monkeypatch, extensions_dir)
+    # 缺少 name 的记录用配置键名兜底；非对象、非法名称及键名不一致的记录被跳过
+    assert [ext["name"] for ext in manager.list_extensions()] == ["good_ext", "named_by_key"]
+
+    manager.toggle_extension("good_ext", False)
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert set(saved) == {"good_ext", "named_by_key"}
+    assert saved["good_ext"] == {
+        "name": "good_ext",
+        "class_name": "GoodRail",
+        "enabled": False,
+        "description": "",
+        "priority": 50,
+        "source_digest": "",
+    }
+
+
+def test_save_config_failure_keeps_previous_file(tmp_path, monkeypatch):
+    """保存中途失败时保留原配置，且不残留临时文件."""
+    extensions_dir = tmp_path / "extensions"
+    manager = _make_manager(monkeypatch, extensions_dir)
+    manager._extensions = {"demo": RailExtension(name="demo")}
+    manager._save_config()
+
+    config_file = extensions_dir / "extensions_config.json"
+    original = config_file.read_text(encoding="utf-8")
+    assert list(extensions_dir.glob(".*.tmp")) == []
+
+    monkeypatch.setattr(RailExtension, "to_dict", lambda self: {"bad": object()})
+    with pytest.raises(TypeError):
+        manager._save_config()
+
+    assert config_file.read_text(encoding="utf-8") == original
+    assert list(extensions_dir.glob(".*.tmp")) == []
+
+
+def test_unparseable_config_is_preserved(tmp_path, monkeypatch):
+    """整份配置无法解析时留存原文件，避免下一次保存静默覆盖."""
+    extensions_dir = tmp_path / "extensions"
+    extensions_dir.mkdir()
+    config_file = extensions_dir / "extensions_config.json"
+    config_file.write_text('{"demo": ', encoding="utf-8")
+
+    manager = _make_manager(monkeypatch, extensions_dir)
+    assert manager.list_extensions() == []
+    backup = extensions_dir / "extensions_config.json.broken"
+    assert backup.read_text(encoding="utf-8") == '{"demo": '
+
+    manager._save_config()
+    assert json.loads(config_file.read_text(encoding="utf-8")) == {}
+
+
+def test_read_error_keeps_config_file_for_next_attempt(tmp_path, monkeypatch):
+    """读取阶段抛 OSError 时不动磁盘文件，留待下次读取."""
+    extensions_dir = tmp_path / "extensions"
+    extensions_dir.mkdir()
+    config_file = extensions_dir / "extensions_config.json"
+    original = json.dumps({
+        "demo": {"name": "demo", "class_name": "DemoRail", "enabled": True},
+    })
+    config_file.write_text(original, encoding="utf-8")
+
+    target = str(config_file)
+    real_open = open
+
+    def locked_open(file, *args, **kwargs):
+        if str(file) == target:
+            raise PermissionError(13, "file is locked by another process")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", locked_open)
+    manager = _make_manager(monkeypatch, extensions_dir)
+
+    assert manager.list_extensions() == []
+    assert config_file.read_text(encoding="utf-8") == original
+    assert not (extensions_dir / "extensions_config.json.broken").exists()

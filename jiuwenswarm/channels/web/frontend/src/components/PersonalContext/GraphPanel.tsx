@@ -385,12 +385,12 @@ export function PersonalContextGraphPanel({
   const collectionEnabled = status?.collection_enabled === true;
   const emptyHintKey = hasRunningFetch
     ? 'personalContext.info.collecting'
-    : !hasEnabledService
-      ? 'personalContext.info.serviceDisabled'
-      : !collectionEnabled
-        ? 'personalContext.info.fetchingDisabled'
-        : !hasFetchServices
-          ? 'personalContext.info.noServices'
+    : !hasFetchServices
+      ? 'personalContext.info.noServices'
+      : !hasEnabledService
+        ? 'personalContext.info.serviceDisabled'
+        : !collectionEnabled
+          ? 'personalContext.info.fetchingDisabled'
           : 'personalContext.info.noGraph';
 
   // 拉图

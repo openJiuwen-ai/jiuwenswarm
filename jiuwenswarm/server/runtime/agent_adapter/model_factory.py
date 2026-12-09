@@ -107,6 +107,19 @@ class ModelFactory:
             id=selection_id,
             route_id=route_parts[0] if route_parts else None,
         )
+        # 企业版对话会把 Manager 模板写入 factory.configuration（model_id=
+        # template_id）；若仍默认读 yaml ModelCatalog，会把前端选中的模板 UUID
+        # 判成 unknown model_id。
+        # The personal edition keeps resolving against the live config: the
+        # configure() snapshot goes stale after a model edit until the next
+        # reload reaches this adapter.
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        template_config = self.configuration if catalog is None and is_enterprise() else None
+        if isinstance(template_config, dict) and template_config:
+            from jiuwenswarm.common.model_catalog import ModelCatalog
+
+            catalog = ModelCatalog(self.configuration)
         resolver = (
             ModelSelectionResolver(catalog)
             if catalog is not None
@@ -417,7 +430,6 @@ def build_model_from_entry(mcc: dict, mco: dict) -> Any:
         按该条目配置构建的 Model 实例。
     """
     from openjiuwen.core.foundation.llm import (
-        Model,
         ModelClientConfig,
         ModelRequestConfig,
     )
@@ -425,6 +437,7 @@ def build_model_from_entry(mcc: dict, mco: dict) -> Any:
     from jiuwenswarm.common.reasoning_injector import (
         build_reasoning_model_request_kwargs,
     )
+    from jiuwenswarm.server.runtime.model_transport import build_runtime_model
 
     name = mcc.get("model_name", "")
     mcc_fields = {k: v for k, v in mcc.items() if k != "model_name"}
@@ -467,7 +480,6 @@ def build_model_from_entry(mcc: dict, mco: dict) -> Any:
         model_name=name,
     )
     m_config = ModelRequestConfig(**request_kwargs)
-    model = Model(
+    return build_runtime_model(
         model_client_config=ModelClientConfig(**mcc_fields), model_config=m_config
     )
-    return model

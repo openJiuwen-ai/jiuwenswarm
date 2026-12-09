@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
+import { loadCallback } from './loadProductionCallback.mjs';
+import { isDesignerGraphEditingLocked, isDesignerLeaderBusy } from '../node_modules/.cache/designer-graph-lock/designerGraphLock.js';
 
 const entrySource = fs.readFileSync(new URL('../src/features/designer/designerEntry.ts', import.meta.url), 'utf8');
 const entryTree = ts.createSourceFile('designerEntry.ts', entrySource, ts.ScriptTarget.Latest, true);
@@ -37,7 +39,20 @@ function fixture() {
     setActiveSessionId(id) { this.activeSessionId = id; },
     addMessage(id, message) { this.runtimes[id].messages.push(message); },
     replaceHistoryMessages(id, messages) { this.runtimes[id].messages = messages; },
-    setProcessing(id, value) { this.runtimes[id].isProcessing = value; },
+    setProcessing(id, value, options) {
+      const previous = this.runtimes[id];
+      this.runtimes[id] = {
+        ...previous, isProcessing: value, foregroundIsProcessing: value,
+        turnRevision: (previous.turnRevision ?? 0) + (value && (!previous.isProcessing || options?.newTurn) ? 1 : 0),
+      };
+    },
+    setPaused(id, value, task = null) {
+      this.runtimes[id] = { ...this.runtimes[id], isPaused: value, pausedTask: task };
+    },
+    consumePendingQuestion(id, question) {
+      const runtime = this.runtimes[id];
+      runtime.pendingQuestions = runtime.pendingQuestions.filter(item => item.request_id !== question.request_id);
+    },
     setThinking(id, value) { this.runtimes[id].isThinking = value; },
   };
   const sessions = {
@@ -122,6 +137,118 @@ test('restoring design history does not steal another conversation or duplicate 
   chat.runtimes['design-session'].isProcessing = true;
   entry.seedDesignerChatHistory('design-session', [{ ...history[0], content: 'stale' }]);
   assert.equal(chat.runtimes['design-session'].messages[0].content, 'saved prompt');
+});
+
+test('an accepted follow-up preserves questions received while the request is pending', async () => {
+  const { chat, context, entry } = fixture();
+  const id = 'design-session';
+  const old = { request_id: 'old' };
+  const fresh = { request_id: 'new' };
+  chat.ensureRuntime(id).pendingQuestions = [old];
+  context.webClient.request = async () => {
+    chat.getRuntime(id).pendingQuestions = [old, fresh];
+  };
+  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' });
+  assert.deepEqual(chat.getRuntime(id).pendingQuestions, [fresh]);
+});
+
+test('a genuinely paused leader locks the canvas until a follow-up finishes (#6897)', async () => {
+  const { chat, calls, entry } = fixture();
+  const id = 'design-session';
+  const runtime = chat.ensureRuntime(id);
+  runtime.pendingQuestions = [{ request_id: 'brief-question', source: 'ask_user_interrupt' }];
+  chat.setProcessing(id, false);
+  chat.setPaused(id, true, 'authoring brief');
+  const locked = () => isDesignerGraphEditingLocked({
+    bootstrapInProgress: false,
+    graph: { graph_id: 'design-graph', source: 'prompt', nodes: [{ id: 'brief' }] },
+    nodeStates: { brief: { status: 'completed' } },
+    runStatus: 'completed',
+    leaderBusy: isDesignerLeaderBusy(chat.getRuntime(id)),
+  });
+  assert.equal(locked(), true, 'a real pause keeps even a completed canvas read-only');
+  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'add a line of dialogue' });
+  assert.equal(calls.requests.at(-1).method, 'chat.send');
+  assert.equal(locked(), true, 'the new leader turn still owns the canvas');
+  chat.setProcessing(id, false);
+  assert.equal(locked(), false, 'the finished follow-up must release the canvas');
+});
+
+test('a rejected follow-up leaves the previous paused task resumable', async () => {
+  const { chat, context, entry } = fixture();
+  const id = 'design-session';
+  const unanswered = { request_id: 'permission-question' };
+  chat.ensureRuntime(id).pendingQuestions = [unanswered];
+  chat.setPaused(id, true, 'authoring brief');
+  context.webClient.request = async () => { throw new Error('offline'); };
+  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' });
+  assert.equal(chat.runtimes[id].isPaused, true);
+  assert.equal(chat.runtimes[id].pausedTask, 'authoring brief');
+  assert.deepEqual(chat.runtimes[id].pendingQuestions, [unanswered]);
+  assert.equal(chat.runtimes[id].isProcessing, false);
+});
+
+test('an old metadata reply cannot re-pause a finished Design follow-up (#6897)', async () => {
+  const { chat, entry, context } = fixture();
+  const id = 'design-session';
+  chat.ensureRuntime(id);
+  chat.setPaused(id, true, 'previous task');
+  chat.setProcessing(id, false);
+  chat.getRuntime(id).pendingQuestions = [];
+  let reply;
+  let freezes = 0;
+  const fetchMetadata = loadCallback('App.tsx', 'fetchSessionMetadata', {
+    request: () => new Promise(resolve => { reply = resolve; }),
+    requestWithClientContextRetry: (request, method, params) => request(method, params),
+    sessionAuthRequiredRef: { current: new Set() },
+    organizationOwnerStateRevision: () => 0, isOrganizationOwnerStopped: () => false,
+    browserClientCapabilities: { getEpoch: () => 1 },
+    useChatStore: { getState: () => ({
+      ...chat, beginQueuedSessionMessageSnapshot() {}, setCanContinueQueuedSessionMessages() {},
+    }) },
+    useSessionStore: { getState: () => ({
+      ...context.useSessionStore.getState(), freezeRunningTeamTasks() { freezes++; },
+    }) },
+    isTeamAgentMode: mode => mode === 'team',
+    sessionIdRef: { current: null }, upsertSessionMetadata() {},
+    useWorkspaceStore: { getState: () => ({ upsertSession() {} }) },
+    useCronStore: { getState: () => ({ lastRunSessionId: {} }) },
+    metadataDowngradeAllowedRef: { current: new Set() }, webClient: context.webClient,
+    maySnapshotRelightProcessing: () => true, shouldKeepLocalCronProcessing: () => false,
+    setProcessing: chat.setProcessing.bind(chat), setThinking: chat.setThinking.bind(chat),
+  });
+  const pending = fetchMetadata(id);
+  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' });
+  chat.setProcessing(id, false);
+  reply({ session_id: id, is_paused: true, is_processing: false });
+  assert.ok(await pending);
+  assert.equal(freezes, 0);
+  assert.equal(isDesignerGraphEditingLocked({
+    leaderBusy: isDesignerLeaderBusy(chat.getRuntime(id)), bootstrapInProgress: false,
+    graph: { graph_id: 'design-graph', source: 'prompt', nodes: [{ id: 'image' }] },
+    nodeStates: { image: { status: 'failed' } }, runStatus: 'failed',
+  }), false);
+
+  const fresh = fetchMetadata(id);
+  reply({ session_id: id, is_paused: true, is_processing: false });
+  assert.ok(await fresh);
+  assert.equal(chat.getRuntime(id).isPaused, true);
+  assert.equal(freezes, 1);
+});
+
+test('a new pause while the follow-up is in flight survives its acknowledgment', async () => {
+  const { chat, context, entry } = fixture();
+  const id = 'design-session';
+  chat.ensureRuntime(id);
+  chat.setPaused(id, true, 'previous task');
+  context.webClient.request = async () => {
+    assert.equal(chat.getRuntime(id).isPaused, false);
+    chat.setPaused(id, true, 'new task');
+    chat.setProcessing(id, false);
+  };
+  await entry.sendDesignerLeaderMessage({ sessionId: id, prompt: 'continue' });
+  assert.equal(chat.getRuntime(id).isPaused, true);
+  assert.equal(chat.getRuntime(id).pausedTask, 'new task');
 });
 
 test('a background leader error remains in its own session', async () => {

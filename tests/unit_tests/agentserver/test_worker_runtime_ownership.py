@@ -118,6 +118,46 @@ async def test_delayed_zen_callback_and_teammate_factory_cannot_restart_stopped_
     assert runtime.background_tasks == set()
 
 
+@pytest.mark.parametrize("defaults_to_web_work", [False, True])
+@pytest.mark.asyncio
+async def test_optional_preparation_only_prewarms_default_web_work(defaults_to_web_work):
+    minimum_ready = asyncio.Event()
+    waiting_for_ready = asyncio.Event()
+
+    async def wait_minimum_ready():
+        waiting_for_ready.set()
+        await minimum_ready.wait()
+
+    registry = SimpleNamespace(
+        register=Mock(), start=Mock(return_value=None), wait_minimum_ready=wait_minimum_ready,
+    )
+    manager = SimpleNamespace(
+        warm_pool=SimpleNamespace(defaults_to_web_work=defaults_to_web_work),
+        sync_prewarm_channels=AsyncMock(),
+    )
+    server = SimpleNamespace(_preparation_registry=registry, get_agent_manager=lambda: manager)
+    runtime = WorkerRuntime(server=server, stop_event=asyncio.Event())
+
+    await capabilities.start_optional_preparation(
+        runtime, SimpleNamespace(degraded=Mock()), SimpleNamespace(stage=Mock()),
+    )
+
+    if not defaults_to_web_work:
+        assert runtime.background_tasks == set()
+        manager.sync_prewarm_channels.assert_not_awaited()
+        return
+
+    task, = runtime.background_tasks
+    try:
+        assert task.get_name() == "default-web-session-prewarm"
+        await asyncio.wait_for(waiting_for_ready.wait(), timeout=1)
+        manager.sync_prewarm_channels.assert_not_awaited()
+    finally:
+        minimum_ready.set()
+        await task
+    manager.sync_prewarm_channels.assert_awaited_once_with(["web"])
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_readiness_hooks_preserve_base_and_execution_boundaries_for_compatible_servers(legacy):
     hooks = {}

@@ -7,7 +7,6 @@ author_email: taozhenyu4@huawei.com
 modules:
   - jiuwenswarm/server/runtime/session
 files:
-  - jiuwenswarm/server/runtime/session/project_store.py
   - tests/unit_tests/test_project_store.py
 designs: []
 design_note: 对现有项目目录唯一性契约的小范围实现修复，无独立设计文档。
@@ -25,38 +24,24 @@ Windows 普通路径分量末尾的点和空格通常会被忽略，`<root>\alph
 
 ## 修复范围与决策
 
-保留原 `_normalize_path_for_match` 作为存量调用方的比较键，新增仅供创建查重、TUI 目录复用和显式会话绑定使用的别名比较键。Cron、会话迁移和生命周期逻辑不扩大别名接受范围。
+原候选在 `_normalize_path_for_match` 之外新增 Windows 别名比较键，只改创建查重、TUI 目录复用和显式会话绑定的匹配规则，不回写原始 `project_dir`。该候选在旧基线 `f38d1220b` 上验证为 430 项定向测试通过。
 
-别名比较键遵循以下边界：
+2026-12-09 通过普通 merge 整合 `upstream/develop@c92872ec` 后，路径安全边界 `resolve_project_dir()` 已在 `create_project_checked` 创建前执行严格 canonicalization。普通 Windows 尾点/尾空格别名因而得到相同的规范路径，既有可见项目路径查重会直接抛出 `ProjectDirConflict`，原 Issue 的重复创建入口已由该安全边界覆盖。
 
-- 普通 Windows 绝对路径通过 `abspath()` 消除尾点/尾空格别名；POSIX 保持原语义。
-- `\\?\` 扩展长度路径保留其命名空间语义，不调用 `abspath()`。
-- 分隔符前、可选尾点后的空格可寻址真实尾空格目录。比较时用外部路径不可含的控制符暂代这些空格，再对整条路径调用 `abspath()`，同时保留父目录单尾点别名与多尾点真实目录的区别，并兼容多个末尾分隔符。
-- 比较键只用于匹配，不覆盖保存或运行时使用的原始 `project_dir`。
+经用户确认，最终 PR 保留 `develop` 的 canonical path 安全契约，不再维护与之重复的原别名比较键和原始路径拼写承诺。最终生产代码相对 `develop` 无差异；本 PR 收敛为原 Issue 的 Windows 回归覆盖，参数化验证 `alpha.`、`alpha ` 和 `alpha .` 三种别名均无法绕过创建查重，且落库仅保留首个项目。
 
-`create_project_checked` 仍在原有文件锁内查重：同模式可见别名项目阻止创建；只有旧路径匹配或唯一别名匹配确定的隐藏记录才可恢复。TUI 查询优先沿用旧路径绑定，再复用唯一可见别名；新增别名命中隐藏项目时进入既有恢复流程。查询直接检查原始记录，仅反序列化实际命中项，避免无关损坏记录影响正常目录。
-
-未采用 `realpath`，避免引入额外链接解析语义。存量重复项目不自动合并。
+原候选关于保留原始路径拼写、扩展路径与真实尾空格目录独立绑定的测试不属于最终 canonical path 契约，已随冲突实现一并撤下。Cron、会话迁移和生命周期逻辑仍不由本 PR 修改。
 
 ## 验证
 
-真实创建探针最终结果为：第二次 `alpha.` 返回 `CONFLICT`，仅保留一个项目 ID 和一条项目记录，二者仍指向同一物理目录，临时数据删除成功。
-
-补充真实 `_create_project` 探针确认：`alpha \` / `alpha .\` 的第二次创建返回 `CONFLICT`，显式绑定接受该别名；`alpha\leaf \` / `alpha..\leaf \` 可独立创建不同项目，跨项目显式绑定返回 `BAD_REQUEST`。两项新增回归在旧实现上为 2 failed，修复后通过。
-
-回归覆盖普通尾点/尾空格、扩展路径、真实尾空格的一个/两个末尾分隔符、`alpha \` / `alpha .\` 同目录冲突、父目录单尾点别名、`alpha..` 真实父目录独立创建与显式绑定校验、可见/隐藏重复记录、多隐藏别名候选冲突且不恢复、TUI 可见复用与隐藏恢复，以及无关非法记录不影响目录查询。POSIX 分支继续验证同名目录可独立存在。
-
-静态门禁报告 `sanitize_project_dir_name` 的局部 `import re` 覆盖新增模块级导入（G.VAR.03）；已删除局部导入并复用模块级依赖。同步校正 legacy/Cron docstring，明确其与显式会话绑定的别名键边界。该轮 UT 门禁通过，本地最终复验为下述 430 项。
+合并后的新增回归使用真实临时目录，确认首个项目保存的是 `Path.resolve()` 后的规范路径，第二次别名创建抛出 `ProjectDirConflict`，`projects.json` 仅含首条记录。
 
 ```text
-python -m pytest tests/unit_tests/test_project_store.py \
-  tests/unit_tests/server/test_project_handlers.py \
-  tests/unit_tests/server/test_archive_lifecycle.py \
-  tests/unit_tests/server/test_session_metadata.py -o addopts='' -q
-430 passed in 85.28s
+python -m pytest tests/unit_tests/test_project_store.py -o addopts='' -q
+44 passed in 8.78s
 ```
 
-`session_metadata.py`、`lifecycle.py` 和对应会话测试与基线 `f38d1220b` 无差异。`py_compile`、`git diff --check` 和 `git diff --cached --check` 通过。验证环境为 Windows 11、Python 3.13.13；未运行完整仓测试、本地静态检查工具或真实模型调用。
+`uv lock --check --offline` 解析 341 个包成功。完整合并结果的其余定向验证与 CI 状态以最终 merge head 为准，不沿用旧候选结果。
 
 ## 资料同步
 

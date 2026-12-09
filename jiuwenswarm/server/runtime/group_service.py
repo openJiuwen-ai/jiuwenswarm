@@ -36,6 +36,12 @@ from jiuwenswarm.server.runtime.session.session_metadata import update_session_m
 
 logger = logging.getLogger(__name__)
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_group_creation_revision = 0
+
+
+def group_creation_revision() -> int:
+    """Return the current worker's revision of newly persisted groups."""
+    return _group_creation_revision
 
 
 async def _finish_group_lock_io(task: asyncio.Task) -> asyncio.CancelledError | None:
@@ -348,9 +354,11 @@ def _public(state: dict) -> dict:
     result = {}
     for key in keys:
         result[key] = copy.deepcopy(state[key])
+    from jiuwenswarm.server.runtime.group_auto_reply import AUTO_REPLY_FEATURE_ENABLED
+
     settings = state.get("auto_reply") or {}
     result["auto_reply"] = {
-        "enabled": settings.get("enabled", True) is not False,
+        "enabled": AUTO_REPLY_FEATURE_ENABLED and (settings.get("enabled") is True),
         "model_selection": copy.deepcopy(settings.get("model_selection")),
     }
     for member in result.get("members", []):
@@ -533,6 +541,7 @@ class GroupService:
     async def prepare_create(
         self, params: dict, *, user_id: str, channel_id: str, request_id: str
     ):
+        global _group_creation_revision
         name = _text(params.get("name"), "name", maximum=200)
         description = _text(params.get("description", ""), "description", empty=True)
         create_token = _text(
@@ -619,6 +628,7 @@ class GroupService:
                 sync_write=True,
             )
             _save(state)
+            _group_creation_revision += 1
             return _public(state), prepared, True
         except BaseException:
             await self.runtime.abort_session_provision(prepared)
@@ -1315,12 +1325,14 @@ async def sync_group_roster(state: dict, backend) -> None:
                 if not result.ok:
                     raise GroupError("MEMBER_REGISTRATION_FAILED", result.reason)
                 continue
+            is_model_group = callable(getattr(backend, "is_model_group_pool", None)) and backend.is_model_group_pool()
+            requested_model = "*" if is_model_group and "external_cli" not in raw else raw.get("model_name")
             common = dict(
                 member_name=name,
                 display_name=raw["display_name"],
                 desc=raw["desc"],
                 prompt=raw["prompt"],
-                allocation=backend.allocate_model(raw.get("model_name")),
+                allocation=backend.allocate_model(requested_model),
             )
             if "external_cli" in raw:
                 member = ExternalCliMemberSpec.model_validate(raw)

@@ -102,11 +102,10 @@ def normalize_npc_team(value: Any) -> dict[str, Any] | None:
 
 
 def app_role_instructions(metadata: dict[str, Any]) -> str | None:
-    """Read persisted configuration; old sessions retain their ordinary profile."""
-    profile, instructions = normalize_execution_profile(
-        metadata.get("execution_profile", DEFAULT_EXECUTION_PROFILE),
-        metadata.get("role_instructions", ""),
-    )
+    """Read persisted profile configuration."""
+    stored_profile = metadata.get("execution_profile", DEFAULT_EXECUTION_PROFILE)
+    stored_instructions = metadata.get("role_instructions", "")
+    profile, instructions = normalize_execution_profile(stored_profile, stored_instructions)
     return instructions if profile == APP_ROLE_PROFILE else None
 
 

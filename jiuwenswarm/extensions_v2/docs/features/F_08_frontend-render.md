@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-08 前端槽位渲染与复杂面板 |
 | 所属模块 | `jiuwenswarm/channels/web/frontend/src/features/webui/` |
 | 设计依据 | [F_06 渲染服务](F_06_render-service.md)、[F_07 界面项与上行交互](F_07_ui-contributions.md) |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-11-30 |
 | 方案状态 | 新链路已接入生产页面并承接全部 15 个已登记槽位，同时支持会话与全局槽位范围；旧链路与旧 action 组件已删除；真实插件联调与浏览器验收待整批验证 |
 
 ## 1. 问题与目标
@@ -410,3 +410,7 @@ WebUI 组件测试在 Node 和 JSDOM 下通过 379 项，其中 3 项经右侧�
 `application.menu` 与 `application.menu.main` 改为 `application` 作用域后，前端 `WebUINavigationHost` / `WebUIHost` 以 `sessionId = ''` 绑定当前连接，切换会话或进入新建空对话时不再触发 `handle.release()` 与 `return null` 闪烁窗口，`App` 切回聊天时通过 `.app-section.is-hidden` 保留已打开菜单主页面实例。
 
 验证：前端 WebUI 10 组测试套件（`test:webui-contracts` 179、`test:webui-protocol` 14、`test:webui-runtime` 28、`test:webui-events` 93、`test:webui-renderer` 19、`test:webui-components` 467、`test:webui-plugin-panels` 29、`test:webui-transport` 9、`test:plugin-settings` 17、`test:webui-client` 44）及 `npm run build`（`tsc && vite build`）全部通过；后端 `.venv/bin/pytest tests/unit_tests/extensions_v2/webui/ -q --no-cov` 614 项通过；`git diff --check` 通过。尚未在真实跨进程服务与浏览器中加载外部菜单插件包做端到端实测。
+
+### 2026-11-29 宿主主动打开右侧插件页签与阶段信号自动唤起
+
+`UiRenderInput` 与 `RenderFrame` 新增仅限 `conversation.panel.right` `replace` 帧的可选信封声明 `open_when`（保存于 `RenderInstance` 并在状态自动刷新时保留，不污染组件 `props`，契约见 [S_17 §2.5](../specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件)）。前端 `panelNavigation` 抽出免源实例限制的 `requestHostPanelOpen`、按会话维护 64 会话上限 LRU 队列，并在 `useWebUIPluginPanelTabs` 实际挂入页签后提交自动打开记录；`useWebUIPanels` 暴露 `openPanel`、订阅 `useWebSocket` 实时阶段信号池（`tool.call:*`、`tool.done:*`、`file`、`subagent:*`、`mode:*`，覆盖单 Agent / Code / Team 隐藏队友并排除 HTTP 历史回放），且在已打开页签命中 `tool.done:*` / `file` 时通过 `runtime.refreshPackage` 定向重发 `ui.ready` 刷新。详细规则见 [F_03](../../../channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md)。

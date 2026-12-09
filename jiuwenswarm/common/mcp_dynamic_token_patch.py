@@ -108,15 +108,19 @@ import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
+from functools import wraps
 from typing import Any, AsyncGenerator
 
 import httpx
+from openjiuwen.core.foundation.tool.auth.auth import ToolAuthResult
+
+from jiuwenswarm.common.team_mcp_auth import (
+    TeamGateway, current_team_mcp_turn, team_mcp_turn_source, team_mcp_worker,
+)
+
 # jiuwenswarm logging 体系（→ full.log），与 mcp_tool_list_refresh_patch 一致；
 # 不用 openjiuwen.core.common.logging（其输出走 openjiuwen 自己的 sink/server.log）。
 logger = logging.getLogger(__name__)
-# 轻量 dataclass 模块（无 Runner 依赖链），可顶层 import；
-# auth_callback（含 Runner/callback framework）刻意延迟到 apply() 内。
-from openjiuwen.core.foundation.tool.auth.auth import ToolAuthResult
 
 _PATCHED = False
 # apply() 时保存的原 HeaderQueryAuthStrategy 引用（fallback / 测试恢复用）。
@@ -396,10 +400,23 @@ _PENDING_TAG_SERVER: contextvars.ContextVar[Any] = contextvars.ContextVar(
 #: ``_do_connect`` 包装在 owner task 里把它写入本 ContextVar（set/reset），
 #: 使握手期所有消息（含 SSE 的 GET 流）取到当次调用者的令牌；连接结束即
 #: 复位，后续普通请求仍按请求级登记/当前 ext 取值。
+_CONNECT_TEAM_GATEWAY: contextvars.ContextVar[TeamGateway | None] = contextvars.ContextVar(
+    "mcp_connect_team_gateway", default=None,
+)
 _UNSET: Any = object()
 _CONNECT_USER_TOKEN: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "jw_mcp_connect_user_token", default=_UNSET
 )
+
+
+@dataclass
+class _ClientRoute:
+    name: str
+    url: str = field(repr=False)
+    gateway: TeamGateway | None = None
+
+
+_CLIENT_ROUTES: weakref.WeakKeyDictionary[Any, _ClientRoute] = weakref.WeakKeyDictionary()
 
 
 def _effective_send_authorization() -> str:
@@ -589,10 +606,24 @@ def _patch_sdk_session_tagging() -> None:
     上）。call_timeout_patch 包装 call_tool/list_tools，与本接缝不相交。
     """
     from mcp.client.session import ClientSession
+    from openjiuwen.core.foundation.tool.mcp.base import McpServerConfig
+    from openjiuwen.core.foundation.tool.mcp.client.mcp_client import McpClient
     from openjiuwen.core.foundation.tool.mcp.client.sse_client import SseClient
     from openjiuwen.core.foundation.tool.mcp.client.streamable_http_client import (
         StreamableHttpClient,
     )
+
+    # Both HTTP transports pass their normalized McpServerConfig to this constructor.
+    client_init = McpClient.__init__
+    if not getattr(client_init, _TURN_TOKEN_TAGGED_ATTR, False):
+        @wraps(client_init)
+        def init_client(client: McpClient, config: McpServerConfig) -> None:
+            client_init(client, config)
+            if isinstance(client, (SseClient, StreamableHttpClient)):
+                _CLIENT_ROUTES[client] = _ClientRoute(config.server_name, config.server_path)
+
+        setattr(init_client, _TURN_TOKEN_TAGGED_ATTR, True)
+        McpClient.__init__ = init_client
 
     original_init = ClientSession.__init__
     if not getattr(original_init, _TURN_TOKEN_TAGGED_ATTR, False):
@@ -658,13 +689,27 @@ def _patch_sdk_session_tagging() -> None:
         ) -> Any:
             captured = _current_user_authorization()
             actor = read_instance_credentials()
+            source = team_mcp_turn_source()
+            turn = source() if source is not None else None
+            route = _CLIENT_ROUTES.get(self) if source is not None else None
+            gateway = turn.gateway(route.name, route.url) if turn is not None and route is not None else None
+            if gateway is not None:
+                route.gateway = gateway
+                captured, actor = turn.user, turn.actor
+            elif source is not None:
+                # Keep the connector mode on idle reconnects. Only a live round can supply tokens.
+                gateway = route.gateway if route is not None else None
+                captured, actor = "", None
 
             async def _run() -> Any:
                 pending = _CONNECT_USER_TOKEN.set(captured)
                 actor_token = _DISPATCHED_CREDENTIALS.set(actor)
+                gateway_token = _CONNECT_TEAM_GATEWAY.set(gateway)
                 try:
-                    return await cmd()
+                    with team_mcp_worker(source):
+                        return await cmd()
                 finally:
+                    _CONNECT_TEAM_GATEWAY.reset(gateway_token)
                     _DISPATCHED_CREDENTIALS.reset(actor_token)
                     _CONNECT_USER_TOKEN.reset(pending)
 
@@ -855,6 +900,11 @@ def _current_user_authorization() -> str:
         raw = get_ext().get(USER_TOKEN_EXT_KEY)
     except Exception:  # noqa: BLE001 - ext 读取失败不阻断请求
         return ""
+    return validated_user_authorization(raw)
+
+
+def validated_user_authorization(raw: Any) -> str:
+    """Return a user token only if it is safe to send as an HTTP header."""
     if not isinstance(raw, str):
         return ""
     value = raw.strip()
@@ -935,7 +985,9 @@ class DynamicTokenProvider(httpx.Auth):
         server_id: str,
         *,
         ssl_verify: bool = True,
+        team_gateway: TeamGateway | None = None,
     ) -> None:
+        self._team_gateway = team_gateway
         self.headers = dict(auth_headers or {})
         self.query_params = dict(auth_query_params or {})
         # 网关级 token 端点（注册表按 server_id 持有，fetch 时现读——热更命中）。
@@ -960,7 +1012,7 @@ class DynamicTokenProvider(httpx.Auth):
         self._pending_notif_tokens: deque[_TurnAuthorization] = deque()
         self._evicted_notifications = 0
         #: 最近一次非空登记值（GET / SSE 重连 / DELETE 等取它）
-        self._control_auth = _TurnAuthorization(_effective_send_authorization(), read_instance_credentials())
+        self._control_auth = self._sender_authorization(_effective_send_authorization())
         self._binding_lock = threading.Lock()
         #: 持有本 provider 的会话（弱引用）。provider 随连接创建，也随会话
         #: 关闭回收——避免只依赖 unmark 被动清理，长期存活进程里泄漏 token
@@ -1014,17 +1066,28 @@ class DynamicTokenProvider(httpx.Auth):
     # 逐轮用户令牌登记表（按连接内聚；写流代理发送侧调用，本类出网消费）
     # ------------------------------------------------------------------
 
+    def _sender_authorization(self, user: str) -> _TurnAuthorization:
+        if self._team_gateway is None:
+            return _TurnAuthorization(user, read_instance_credentials())
+        turn = current_team_mcp_turn()
+        if turn is None or self._team_gateway not in turn.gateways or turn.actor is None:
+            return _TurnAuthorization()
+        return _TurnAuthorization(turn.user, turn.actor)
+
     def record_request_token(self, request_id: Any, authorization: str) -> None:
         """发送侧登记：把当前调用者的用户令牌绑到本连接的 JSON-RPC id 上。"""
         with self._binding_lock:
             queue = self._pending_turn_tokens.setdefault(request_id, deque())
-            turn = _TurnAuthorization(authorization, read_instance_credentials())
+            turn = self._sender_authorization(authorization)
             queue.append(turn)
             # 上限作用于不同 id 的数量（连接死亡导致永不消费的登记不无限累积）
             while len(self._pending_turn_tokens) > _MAX_PENDING_TURN_TOKENS:
                 self._pending_turn_tokens.pop(next(iter(self._pending_turn_tokens)))
             # Transport control messages belong to the Agent that opened the connection.
-            if authorization and turn.actor == self._control_auth.actor:
+            if self._team_gateway is not None and self._control_auth.actor is None and turn.actor is not None:
+                # A Team connection can be created between rounds, before it has an owner.
+                self._control_auth = turn
+            elif turn.user and turn.actor == self._control_auth.actor:
                 self._control_auth = turn
 
     def _consume_request_token(self, request_id: Any) -> _TurnAuthorization:
@@ -1041,7 +1104,7 @@ class DynamicTokenProvider(httpx.Auth):
     def push_notification_token(self, authorization: str) -> None:
         """发送侧入队：通知与其 POST 按 FIFO 配对；无令牌入 "" 哨兵占位。"""
         with self._binding_lock:
-            self._pending_notif_tokens.append(_TurnAuthorization(authorization, read_instance_credentials()))
+            self._pending_notif_tokens.append(self._sender_authorization(authorization))
             while len(self._pending_notif_tokens) > _MAX_PENDING_NOTIF_TOKENS:
                 self._pending_notif_tokens.popleft()
                 self._evicted_notifications += 1
@@ -1077,6 +1140,11 @@ class DynamicTokenProvider(httpx.Auth):
             turn = self._consume_request_token(request_id)
         elif kind == "notification":
             turn = self._pop_notification_token()
+        elif request.method == "DELETE":
+            # The SDK closes its own session even when the conversation round has ended.
+            turn = self._control_auth
+        elif self._team_gateway is not None:
+            turn = self._sender_authorization("")
         elif request.method == "POST" and kind == "unknown":
             turn = _TurnAuthorization(user=self._control_auth.user)
         else:
@@ -1194,8 +1262,11 @@ class DynamicTokenAuthStrategy:
             )
         creds = read_instance_credentials()
         tool_id = str(getattr(auth_config, "tool_id", "") or "").strip()
-        token_url = _registry_token_url(tool_id) if tool_id else None
-        if creds is None or not token_url:
+        gateway = _CONNECT_TEAM_GATEWAY.get()
+        token_url = gateway.token_url if gateway else None
+        if team_mcp_turn_source() is None:
+            token_url = _registry_token_url(tool_id)
+        if not token_url or (gateway is None and creds is None):
             # 静态网关：清掉可能残留的陈旧归属标记，防止同任务里先前一次
             # 失败 connect 的标记把无关会话错挂到别的网关名下。
             _PENDING_TAG_SERVER.set(None)
@@ -1206,7 +1277,7 @@ class DynamicTokenAuthStrategy:
         # unmark 时统一逐出关闭。
         # 条目级 ssl_verify：注册时随 mark 登记在 server_id 注册表，这里按
         # tool_id 现读，取 token 的客户端据此决定是否跳过证书校验。
-        ssl_verify = _registry_ssl_verify(tool_id)
+        ssl_verify = gateway.ssl_verify if gateway else _registry_ssl_verify(tool_id)
         logger.debug(
             "[mcp-dynamic-token] provider created: server_id=%s ssl_verify=%s",
             tool_id,
@@ -1218,6 +1289,7 @@ class DynamicTokenAuthStrategy:
             token_url,
             tool_id,
             ssl_verify=ssl_verify,
+            team_gateway=gateway,
         )
         with _REGISTRY_LOCK:
             _ACTIVE_PROVIDERS.add(provider)

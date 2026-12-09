@@ -33,6 +33,7 @@ _PROVIDERS = {
         "VoiceTaskServerAdapter",
         frozenset(
             {
+                ReqMethod.VIDEO_CONVERSATION_APPEND.value,
                 ReqMethod.VOICE_TASK_CHECKPOINT_ACK.value,
                 ReqMethod.VOICE_TASK_FILES.value,
                 ReqMethod.VOICE_SESSION_RECEIPTS.value,

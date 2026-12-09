@@ -280,16 +280,16 @@ async def test_unary_reply_waits_for_real_gateway_delivery(delivered):
         send = asyncio.create_task(bridge.send(json.dumps({"request_id": "create-1", "ok": True})))
         await asyncio.wait_for(conn.sent.wait(), 1)
         assert not send.done()
-        assert flags == []
+        assert not flags
         bridge.acknowledge({"kind": KIND_DELIVERY_ACK, "wire_id": conn.frames[0]["wire_id"],
                             "generation": generation, "delivered": delivered})
         if delivered:
             await send
-            assert flags == [True]
+            assert flags
         else:
             with pytest.raises(ConnectionError):
                 await send
-            assert flags == []
+            assert not flags
     finally:
         end_delivery_tracking(tracking)
         end_request_generation(gen_token)
@@ -437,6 +437,38 @@ async def test_empty_execution_snapshot_does_not_hide_accepted_warming_work():
     assert state["dispatches"][0]["phase"] == "accepted"
     assert state["is_processing"] is True
     assert await dispatcher.drain(timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_terminal_error_dispatch_does_not_report_processing_before_handler_finishes():
+    """A failed turn settles on chat.error even while its dispatch is still active.
+
+    The frontend queries session metadata right after the error; counting the
+    not-yet-retired dispatch as busy re-lights ``任务执行`` forever.
+    """
+    holder = ConnHolder()
+    conn = Connection()
+    generation = holder.open_session(conn)
+    bridge = WorkerGatewayBridge(holder)
+    dispatcher = WorkerDispatcher(bridge)
+    dispatcher._runtime = SimpleNamespace(
+        get_session_snapshot=lambda _: SimpleNamespace(executions=())
+    )
+    record = bridge.events.register(request("errored"), "errored")
+    bridge.events.append(
+        {"body": {"event_type": "chat.error", "error": "agent_group package not installed"}},
+        "errored",
+    )
+    assert record.active is True
+    assert record.terminal_settles_turn is True
+
+    query = request("metadata", method=ReqMethod.SESSION_GET_METADATA)
+    await dispatcher._subscribe_locked(
+        {"query_id": "after-error", "payload": dump_agent_request(query)}, conn, generation
+    )
+
+    assert conn.frames[-1]["payload"]["is_processing"] is False
+    assert bridge.events.snapshot(request())["is_processing"] is False
 
 
 def test_replay_is_bounded_and_caller_isolated_with_terminal_snapshot():
@@ -704,6 +736,7 @@ async def test_resident_service_pins_identity_even_after_failed_first_hello(
             self.accepted = 0
             self.started = False
             self.closed = False
+            self.confirm_connection = Mock()
 
         async def start(self):
             self.started = True
@@ -721,7 +754,7 @@ async def test_resident_service_pins_identity_even_after_failed_first_hello(
 
     server = Server("unused")
 
-    async def load_runtime(_host, _port, _signals, _dispatcher, loaded):
+    async def load_runtime(_host, _port, _signals, _dispatcher, loaded, trace_state=None):
         loaded["runtime"] = runtime
         runtime_started.set()
         return runtime

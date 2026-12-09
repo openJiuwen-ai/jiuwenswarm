@@ -42,12 +42,16 @@ import {
   computeLoopStatus,
   computeSessionStatus,
   findActiveIterationIndex,
+  findWorkflowAgent,
   summarizeVerifyVotes,
   isForkSessionNode,
   forkParentDisplay,
   parseVerifyOutcome,
   verifyVoteText,
   verifyRoundText,
+  workflowAgentProgressPercent,
+  workflowAgentProgressLabel,
+  workflowPhaseDisplayStatus,
 } from './workflowTypes';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -159,9 +163,9 @@ const RunGraphNode = ({ data }: NodeProps) => {
       </div>
       <div className="flex items-center gap-1.5 mt-1">
         <div className="flex-1 h-1 rounded-full bg-secondary overflow-hidden">
-          <div className="h-full bg-blue-500 rounded-full" style={{ width: `${total > 0 ? (completed / total) * 100 : 0}%` }} />
+          <div className="h-full bg-blue-500 rounded-full" style={{ width: `${workflowAgentProgressPercent(completed, total, run.status)}%` }} />
         </div>
-        <span className="text-[10px] text-text-muted tabular-nums shrink-0">{completed}/{total}</span>
+        <span className="text-[10px] text-text-muted tabular-nums shrink-0">{workflowAgentProgressLabel(completed, total, run.status)}</span>
       </div>
       {showBudget && (
         <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px] tabular-nums">
@@ -207,6 +211,8 @@ const RunGraphNode = ({ data }: NodeProps) => {
 
 const PhaseGraphNode = ({ data }: NodeProps) => {
   const phase = data.phase as WorkflowPhase;
+  const run = data.run as WorkflowRun;
+  const displayStatus = workflowPhaseDisplayStatus(phase, run.status);
   // Prefer backend aggregate counters: a parent phase's agent_count already
   // includes its child phases' agents (same behavior as the TUI); fall back
   // to counting direct agents when the fields are absent.
@@ -218,14 +224,14 @@ const PhaseGraphNode = ({ data }: NodeProps) => {
   const total = phase.agent_count ?? phase.agents?.length ?? 0;
 
   return (
-    <div className={`px-2.5 py-1.5 rounded-md border bg-card shadow-sm min-w-[110px] ${statusBorder(phase.status)}`} data-testid="team-area-swarmflow-graph-node" data-variant="phaseNode">
+    <div className={`px-2.5 py-1.5 rounded-md border bg-card shadow-sm min-w-[110px] ${statusBorder(displayStatus)}`} data-testid="team-area-swarmflow-graph-node" data-variant="phaseNode">
       <Handle type="target" position={Position.Left} className="!bg-border" />
       <Handle type="source" position={Position.Right} className="!bg-border" />
       <div className="flex items-start gap-1.5">
-        <StatusIcon status={phase.status} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <StatusIcon status={displayStatus} className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         <span className="text-xs font-medium text-text break-words min-w-0" title={phase.name}>{phase.name}</span>
       </div>
-      <span className="text-[10px] text-text-muted tabular-nums">{completed}/{total}</span>
+      <span className="text-[10px] text-text-muted tabular-nums">{workflowAgentProgressLabel(completed, total, phase.status, run.status)}</span>
     </div>
   );
 };
@@ -268,8 +274,13 @@ const AgentGraphNode = ({ data }: NodeProps) => {
 const LoopGraphNode = ({ data }: NodeProps) => {
   const { t } = useTranslation();
   const loop = data.loop as PhaseLoopGroup;
+  const run = data.run as WorkflowRun;
   const activeIdx = findActiveIterationIndex(loop.members);
-  const loopStatus = computeLoopStatus(loop.members);
+  const displayMembers = loop.members.map((member) => ({
+    ...member,
+    status: workflowPhaseDisplayStatus(member, run.status),
+  }));
+  const loopStatus = computeLoopStatus(displayMembers);
 
   return (
     <div className="px-2.5 py-1.5 rounded-md border-2 border-purple-500/40 bg-purple-500/5 shadow-sm min-w-[100px]" data-testid="team-area-swarmflow-graph-node" data-variant="loopNode">
@@ -281,7 +292,7 @@ const LoopGraphNode = ({ data }: NodeProps) => {
         <span className="text-[10px] text-text-muted shrink-0">{t('swarmflow.iterationCount', { count: loop.members.length })}</span>
       </div>
       <div className="flex items-center gap-0.5 mt-0.5">
-        {loop.members.map((m, i) => (
+        {displayMembers.map((m, i) => (
           <div
             key={i}
             className={`w-1.5 h-1.5 rounded-full ${statusDotColor(m.status)} ${i === activeIdx ? 'ring-1 ring-blue-400' : ''}`}
@@ -640,7 +651,11 @@ function addPhaseChildren(
       if (drawnAgentLoops.has(loop.name)) continue;
       drawnAgentLoops.add(loop.name);
       const loopId = `${phaseId}:loop:${loop.name}`;
-      const loopStatus = computeLoopStatus(loop.members);
+      const displayMembers = loop.members.map((member) => ({
+        ...member,
+        status: workflowPhaseDisplayStatus(member, run.status),
+      }));
+      const loopStatus = computeLoopStatus(displayMembers);
       nodes.push({
         id: loopId,
         type: 'loopNode',
@@ -862,32 +877,51 @@ export function SwarmflowGraphView({
     const agent = node.data?.agent as WorkflowAgent | undefined;
     if (!agent) return;
 
-    // waiting_for_human：转发到 ask-user
+    // waiting_for_human：转发到 ask-user。phase 骨架数据可能不带 human_prompt
+    // （历史恢复后 get_workflow 只给骨架），先懒拉该 agent 完整体再取 prompt——
+    // 与树视图 handleAgentClick 的按需补拉同款；两轮都空时用 i18n 兜底文案。
     if (agent.status === 'waiting_for_human') {
       const runId = (node.data?.runId as string) ?? '';
-      const corr = agent.correlation_id ?? agent.id;
-      const run = runs.find((candidate) => candidate.id === runId);
-      const payload: AskUserQuestionPayload = {
-        request_id: `swarmflow:${runId}:${corr}`,
-        source: 'swarmflow_human',
-        questions: [{
-          question: agent.human_prompt || '(SwarmFlow is waiting for your input)',
-          header: agent.name,
-          options: [],
-          multi_select: false,
-        }],
-        swarmflowMeta: {
-          run_id: runId,
-          correlation_id: corr,
-          agent_id: agent.id,
-          agent_name: agent.name,
-          // The attribution prefix is composed from meta at render time in
-          // InteractionPrompt (i18n); pass the data through, keep the header plain.
-          executor: run?.executor ?? null,
-          workflow_name: run?.name ?? null,
-        },
-      };
-      useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
+      void (async () => {
+        let question = agent.human_prompt?.trim();
+        if (!question && agent.detail_pending === true) {
+          const lookup = findWorkflowAgent(runs, runId, agent.id);
+          if (lookup) {
+            await useSessionStore.getState()
+              .loadAgentDetail(sessionId, runId, lookup.phase.id, agent.id)
+              .catch(() => undefined);
+            const refreshed = findWorkflowAgent(
+              useSessionStore.getState().runtimes[sessionId]?.workflowRuns ?? [],
+              runId,
+              agent.id,
+            );
+            question = refreshed?.agent.human_prompt?.trim();
+          }
+        }
+        const corr = agent.correlation_id ?? agent.id;
+        const run = runs.find((candidate) => candidate.id === runId);
+        const payload: AskUserQuestionPayload = {
+          request_id: `swarmflow:${runId}:${corr}`,
+          source: 'swarmflow_human',
+          questions: [{
+            question: question || t('swarmflow.waitingForHumanFallback'),
+            header: agent.name,
+            options: [],
+            multi_select: false,
+          }],
+          swarmflowMeta: {
+            run_id: runId,
+            correlation_id: corr,
+            agent_id: agent.id,
+            agent_name: agent.name,
+            // The attribution prefix is composed from meta at render time in
+            // InteractionPrompt (i18n); pass the data through, keep the header plain.
+            executor: run?.executor ?? null,
+            workflow_name: run?.name ?? null,
+          },
+        };
+        useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
+      })();
       return;
     }
 

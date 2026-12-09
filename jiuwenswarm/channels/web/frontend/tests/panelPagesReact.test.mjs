@@ -35,7 +35,7 @@ async function setup(initial = {}) {
     return h('div', null, `Plugin ${name}`);
   }
   function Harness({ names = ['a', 'b'], title = '', activeTab = 'planning', showMiddleTab = true, openRequest,
-    sessionId = 'session', discoveredPanels, hiddenPanels }) {
+    sessionId = 'session', discoveredPanels, hiddenPanels, onClose }) {
     const slotId = useId();
     const [selection, setSelection] = useState(activeTab);
     const [closedBrowserSessions, setClosedBrowserSessions] = useState([]);
@@ -60,12 +60,14 @@ async function setup(initial = {}) {
       },
       onTabClose(key) {
         if (pluginTabs.closeTab(key)) return;
+        onClose?.(sessionId, key);
         closed.push(key);
         setClosedBrowserSessions((sessions) => [...sessions, sessionId]);
       },
       addTab: discoveredPanels && { label: 'New tab', onOpen: pluginTabs.openDraft },
       additionalPanels: discoveredPanels ? pluginTabs.tabs : names.map((name) => ({
         key: `webui:${name}`, label: `${name}${title}`, content: h(Body, { key: name, name }),
+        closable: Boolean(onClose), animateClose: Boolean(onClose),
       })),
       onCollapse() {},
       middleTab: { key: 'team', label: 'Team', icon: null }, showMiddleTab, showBrowserTab,
@@ -318,6 +320,26 @@ test('closing the browser tab takes effect before switching sessions', async () 
     await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 160)); });
     assert.equal(app.active(), 'browser');
     assert.deepEqual(app.closed, ['browser']);
+  } finally {
+    await app.dispose();
+    Object.defineProperty(prototype, 'offsetWidth', width);
+  }
+});
+
+test('an animated close calls the handler for the conversation in which it started', async () => {
+  const prototype = window.HTMLElement.prototype;
+  const width = Object.getOwnPropertyDescriptor(prototype, 'offsetWidth');
+  Object.defineProperty(prototype, 'offsetWidth', { configurable: true, get: () => 100 });
+  const calls = [];
+  const onClose = (sessionId, key) => calls.push([sessionId, key]);
+  const app = await setup({ sessionId: 'first', activeTab: 'webui:a', onClose });
+  try {
+    await app.click(app.tab('webui:a').querySelector('[data-testid="tool-panel-tab-close"]'));
+    assert.deepEqual(calls, []);
+    await app.render({ sessionId: 'second', activeTab: 'webui:a', onClose });
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 160)); });
+    assert.deepEqual(calls, [['first', 'webui:a']]);
+    assert.equal(app.active(), 'webui:a');
   } finally {
     await app.dispose();
     Object.defineProperty(prototype, 'offsetWidth', width);

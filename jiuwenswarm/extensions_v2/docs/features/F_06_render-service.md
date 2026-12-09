@@ -9,7 +9,7 @@
 | 关联计划 | EXTV2-06 渲染服务与下行帧 |
 | 所属模块 | `jiuwenswarm/extensions_v2/{assembly,management/registry}.py`、`webui/{models,schema,constants,registry,transport,runtime}.py`、`webui/core_handlers/render_core.py` |
 | 设计依据 | [F_05 平台事件](F_05_platform-events.md)、[详细架构](../designs/extensions-v2-architecture.md) |
-| 最近一次修订日期 | 2026-11-27 |
+| 最近一次修订日期 | 2026-12-08 |
 | 方案状态 | 已实现；重连重发未实现 |
 
 ## 1. 问题与目标
@@ -62,9 +62,9 @@ flowchart LR
 | --- | --- | --- |
 | `RenderTarget` | `session_id`、`slot_id`、`package_id`、`instance_key`、`scope`、`connection_id` | 按槽位范围确定实例归属，字段与实例键见下文 |
 | `RenderNode` | `component`、`props`、`children`、`events` | 渲染树节点，组件名区分大小写 |
-| `UiRenderInput` | `target`、`root`、`mode`、可选 `visible_when` | 显示条件与 root 同级，规则见 [S_17 §2.4](../specs/S_17_webui-component-props.md#24-渲染实例的显示条件) |
+| `UiRenderInput` | `target`、`root`、`mode`、可选 `visible_when`、可选 `open_when` | 显示条件与右侧面板阶段唤起规则与 root 同级；`visible_when` 见 [S_17 §2.4](../specs/S_17_webui-component-props.md#24-渲染实例的显示条件)，`open_when` 仅允许 `conversation.panel.right` 的 `replace` 帧携带，见 [S_17 §2.5](../specs/S_17_webui-component-props.md#25-右侧面板的阶段唤起条件) 与 [F_03](../../../channels/web/frontend/src/features/webui/docs/features/F_03_plugin-panel-launcher.md) |
 | `UiRenderOutput` | `status`、`revision` | `delivered`、`rejected` 或 `delivery_failed` |
-| `RenderFrame` | `target`、`revision`、`mode`、`root`、`schema_version`、可选 `visible_when` | 下行 `webui.render` 载荷，实例显示条件参与快照和回滚 |
+| `RenderFrame` | `target`、`revision`、`mode`、`root`、`schema_version`、可选 `visible_when`、可选 `open_when` | 下行 `webui.render` 载荷，实例级条件参与快照、状态自动刷新和投递失败回滚 |
 | `ClearFrame` | `target`、`revision`、`reason` | 独立 `webui.render.clear` 载荷 |
 
 `revision` 按实例递增，不跨实例比较；`instance_key` 由插件在请求中给出，用于同一包在同一槽位创建多个实例。
@@ -214,6 +214,27 @@ stateDiagram-v2
 
 `webui.render.error` 携带 `target`、`revision`、`code`、`message`；`webui.render.clear` 携带 `target`、`revision` 和可选 `reason`。
 
+`reason` 保持为开放字符串，缺省时前端归一化为 `""`。它说明本次 clear 的来源，不表示所有已安装插件均已完成恢复或发现。
+
+| `reason` | 发送方与含义 | 右侧插件页签的处理 |
+| --- | --- | --- |
+| `shutdown` | `WebUIRuntime.shutdown()` 清理宿主当前进程的视图 | 清理视图，保留已保存的页签和选中偏好，等待重启后重新渲染 |
+| `package_unloaded` | `drop_package()` 撤销包视图 | 清理视图及对应页签偏好 |
+| `session_closed` | `drop_session()` 清理会话视图 | 清理视图及对应页签偏好 |
+| `requested` | 插件请求 `RenderMode.CLEAR` | 清理视图及对应页签偏好 |
+| `evicted` | 容量淘汰视图 | 清理视图及对应页签偏好 |
+| 空字符串或其他字符串 | 已收到明确 clear，但没有上述来源标记 | 沿用显式清理行为，不视为宿主暂时停机 |
+
+`shutdown` 是暂时停机的协议约定值：后端使用 `constants.CLEAR_REASON_SHUTDOWN`，前端使用
+`contracts/wire.ts` 的 `WEBUI_CLEAR_REASON_SHUTDOWN`。两端常量均为 `"shutdown"`，不将可选的 `reason` 收紧为枚举。
+例如，收到 `{ "revision": 2, "reason": "shutdown" }` 后移除当前视图，但保留用户选择；
+同一实例重新渲染后，后续 `reason="requested"` 会正常移除该页签。
+
+The clear reason remains an open string; an omitted value normalizes to an empty string. Only
+`shutdown` preserves the right-panel tab preference while clearing its current view. Other received
+clear reasons retain permanent-removal behavior. Missing discovery without a clear is a separate
+case and does not prove that a plugin was permanently removed.
+
 ### 4.4 状态依赖与自动重建
 
 宿主创建 Core `Registry` 时注入一份共享 `StateDependencies`。每次执行 `ui.render` 事件链时，
@@ -267,6 +288,12 @@ stateDiagram-v2
 - 下行帧沿用 AgentServer 现有推送通道，Gateway 与 WebClient 只做转发，不解析渲染树。
 
 ## 8. 验证
+
+2026-12-08：`tests/unit_tests/extensions_v2/webui/test_webui_runtime.py` 共 26 项通过。
+新增 4 个参数化用例先从运行时渲染入口建立视图，再分别调用 `shutdown`、`drop_package`、
+`drop_session` 和 `RenderMode.CLEAR`，断言实际 clear 帧序列化出的原因为 `shutdown`、
+`package_unloaded`、`session_closed` 和 `requested`，并确认实例已被移除。
+测试使用替身传输，验证范围不包含真实进程退出或跨网络投递。
 
 验证入口：
 

@@ -106,3 +106,13 @@ def test_repo_constants_match_protocol() -> None:
         )
         assert module.CRON_JOB_DEFAULT_MODE == protocol.CRON_JOB_DEFAULT_MODE
         assert module.DEFAULT_WEB_WORK_MODE == protocol.DEFAULT_WEB_WORK_MODE
+
+
+def test_enterprise_target_prefix_is_case_insensitive() -> None:
+    assert jiuwenswarm_models.is_valid_target_channel_id(
+        "Feishu_Enterprise:cli_abc"
+    )
+    assert (
+        jiuwenswarm_models.normalize_target_channel_id("Feishu_Enterprise:cli_abc")
+        == "feishu_enterprise:cli_abc"
+    )

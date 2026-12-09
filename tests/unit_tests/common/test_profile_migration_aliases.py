@@ -64,3 +64,30 @@ def test_file_absorption_still_removes_a_distinct_duplicate(tmp_path):
 
     assert not old.exists()
     assert new.read_bytes() == b"same content"
+
+
+def test_profile_migration_preserves_prepared_log_directories(tmp_path, monkeypatch):
+    import logging
+
+    root = tmp_path / "data"
+    agent_logs = root / "logs" / "agent"
+    gateway_logs = root / "logs" / "gateway"
+    for directory in (agent_logs, gateway_logs):
+        directory.mkdir(parents=True)
+    monkeypatch.setenv("JIUWENSWARM_DATA_DIR", str(root))
+    monkeypatch.setattr(paths, "_workspace_base_dir", root)
+    monkeypatch.setattr(paths, "_partition_migration_done", False)
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: False)
+    # Compatibility aliases must not be needed to recreate another process's
+    # already prepared logging directories after migration.
+    monkeypatch.setattr(paths, "_ensure_legacy_compat_symlinks", lambda _root: None)
+
+    paths.migrate_profile_data_root_layout()
+
+    for directory in (agent_logs, gateway_logs):
+        handler = logging.FileHandler(directory / "gateway.log", encoding="utf-8")
+        try:
+            handler.emit(logging.makeLogRecord({"msg": "gateway ready", "levelno": logging.INFO}))
+        finally:
+            handler.close()
+        assert "gateway ready" in (directory / "gateway.log").read_text(encoding="utf-8")

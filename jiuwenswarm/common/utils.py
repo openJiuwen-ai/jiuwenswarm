@@ -903,12 +903,18 @@ def _read_previous_external_cli_state(config_path: Path) -> dict[str, Any]:
     team = ((data.get("modes") or {}).get("team") or {}).get("jiuwen_team") or {}
     agents = team.get("external_cli_agents")
     histories = team.get("external_cli_path_histories")
+    disabled_modes = team.get("external_cli_disabled_modes")
+    disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
+    # agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图，
+    # 覆盖式重部署必须把它带回新 config，否则重开回退本地 CLI（#6753 检视）。
     if not isinstance(agents, list) or not agents:
-        return {"agents": [], "histories": {}, "transport": team.get("external_transport")}
+        return {"agents": [], "histories": {}, "transport": team.get("external_transport"),
+                "disabled_modes": disabled_state}
     return {
         "agents": agents,
         "histories": histories if isinstance(histories, dict) else {},
         "transport": team.get("external_transport"),
+        "disabled_modes": disabled_state,
     }
 
 
@@ -938,7 +944,18 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
             return bool(name) and name in allowed
 
         agents = [item for item in state["agents"] if _allowed_entry(item)]
-        if not agents:
+        # disabled_modes 与 agents 无关（禁用者本就不在 agents 列表里）：
+        # 全部禁用或条目全被过滤时，内置模式意图仍需恢复（#6753 检视）。
+        disabled_modes = state.get("disabled_modes") or {}
+        if isinstance(disabled_modes, dict):
+            disabled_modes = {
+                str(name).strip(): flag
+                for name, flag in disabled_modes.items()
+                if str(name).strip() in allowed and flag
+            }
+        else:
+            disabled_modes = {}
+        if not agents and not disabled_modes:
             logger.info("覆盖前没有仍受支持的三方 agent 配置可保留")
             return
         yaml_rt = YAML()
@@ -948,10 +965,13 @@ def _restore_previous_external_cli_state(config_path: Path, state: dict[str, Any
         modes = data.setdefault("modes", {})
         team = modes.setdefault("team", {})
         jiuwen_team = team.setdefault("jiuwen_team", {})
-        jiuwen_team["external_cli_agents"] = agents
+        if agents:
+            jiuwen_team["external_cli_agents"] = agents
         histories = state.get("histories") or {}
         if histories:
             jiuwen_team["external_cli_path_histories"] = histories
+        if disabled_modes:
+            jiuwen_team["external_cli_disabled_modes"] = disabled_modes
         # 跨进程 transport 不变式随 agents 一起恢复：agents 需要跨进程而
         # transport 节点缺失时，后续配置归一化会直接抛错（!10406 第五轮）。
         transport = state.get("transport")
@@ -1009,7 +1029,7 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"读取三方 agent 配置失败，跳过旁路刷新（保留既有旁路）: {exc}")
         return
-    payload = state or {"agents": [], "histories": {}, "transport": None}
+    payload = state or {"agents": [], "histories": {}, "transport": None, "disabled_modes": {}}
     sidecar = external_cli_state_sidecar_path(workspace_dir)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     tmp = sidecar.with_name(f"{sidecar.stem}.{uuid.uuid4().hex}.tmp")
@@ -1026,20 +1046,31 @@ def refresh_external_cli_state_sidecar(config_path: Path, workspace_dir: Path) -
 
 
 def _read_external_cli_state_sidecar(workspace_dir: Path) -> Optional[dict[str, Any]]:
-    """读取状态旁路文件；缺失/解析失败/无启用 agent 时返回 None。"""
+    """读取状态旁路文件；缺失/解析失败/确认空态时返回 None。
+
+    agents 为空不代表空态：全部禁用时 disabled_modes 仍携带内置模式意图
+    （#6753）——此时返回不含 agents 的恢复态，覆盖式重部署只回写该节点；
+    只有 agents 与 disabled_modes 双双为空才是确认空态。
+    """
     try:
         sidecar = external_cli_state_sidecar_path(workspace_dir)
         if not sidecar.exists():
             return None
         payload = json.loads(sidecar.read_text(encoding="utf-8"))
         agents = payload.get("agents") if isinstance(payload, dict) else None
+        disabled_modes = payload.get("disabled_modes") if isinstance(payload, dict) else None
+        disabled_state = disabled_modes if isinstance(disabled_modes, dict) else {}
         if not isinstance(agents, list) or not agents:
-            return None
+            if not disabled_state:
+                return None
+            return {"agents": [], "histories": {}, "transport": payload.get("transport"),
+                    "disabled_modes": disabled_state}
         histories = payload.get("histories")
         return {
             "agents": agents,
             "histories": histories if isinstance(histories, dict) else {},
             "transport": payload.get("transport"),
+            "disabled_modes": disabled_state,
         }
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"读取三方 agent 状态旁路文件失败: {exc}")
@@ -1092,6 +1123,7 @@ _GATEWAY_OWNED_CONFIG_PATHS = (
     ("models", "login_model_settings"),
     ("modes", "team", "jiuwen_team", "swarmflow_budget"),
     ("modes", "team", "jiuwen_team", "external_cli_path_histories"),
+    ("modes", "team", "jiuwen_team", "external_cli_disabled_modes"),
 )
 
 
@@ -1126,9 +1158,13 @@ def _merge_existing_gateway_config(gateway_dest: Path, template_path: Path) -> N
 
 def _include_swarm_gateway_extensions(config: Any) -> bool:
     extensions = config.get("extensions") if isinstance(config, dict) else None
-    if not isinstance(extensions, dict) or extensions.get("extension_dirs") != _STOCK_GATEWAY_EXTENSION_DIRS:
+    extension_dirs = extensions.get("extension_dirs") if isinstance(extensions, dict) else None
+    if extension_dirs == "${EXTENSION_DIRS:-jiuwenswarm/extensions}":
+        extensions["extension_dirs"] = "${EXTENSION_DIRS:-};jiuwenswarm/extensions"
+    elif extension_dirs in ("${EXTENSION_DIRS:-}", _STOCK_GATEWAY_EXTENSION_DIRS):
+        extensions["extension_dirs"] = f"{extension_dirs};jiuwenswarm/extensions"
+    else:
         return False
-    extensions["extension_dirs"] = f"{_STOCK_GATEWAY_EXTENSION_DIRS};jiuwenswarm/extensions"
     return True
 
 
@@ -1351,6 +1387,10 @@ def _filter_restorable_external_cli_state(state: dict[str, Any]) -> Optional[dic
             ],
         )
     if not kept:
+        # 全部条目被丢弃时落回模板默认；全禁的 disabled_modes 仍要透传——
+        # 内置模式意图不随条目校验丢失（#6753 检视）。
+        if isinstance(state, dict) and state.get("disabled_modes"):
+            return {**state, "agents": []}
         return None
     return {**state, "agents": kept}
 
@@ -1854,7 +1894,7 @@ def prepare_local_gateway_config(env: dict[str, str]) -> None:
     # Gateway reads its own dotenv file even when using the instance's YAML.
     from dotenv import dotenv_values
 
-    extension_dirs = dotenv_values(get_env_file()).get("EXTENSION_DIRS")
+    extension_dirs = dotenv_values(get_env_file(), encoding="utf-8-sig").get("EXTENSION_DIRS")
     if extension_dirs is not None:
         env["EXTENSION_DIRS"] = extension_dirs
 
@@ -2107,13 +2147,40 @@ def _is_link_stat(info: os.stat_result) -> bool:
     )
 
 
+class TeamMigrationError(ValueError):
+    """Team migration failure carrying a frontend i18n key.
+
+    The message stays in English for logs, tests and non-Web consumers. The
+    user-facing boundary forwards ``detail_key`` / ``detail_params`` so the Web
+    UI can localize the failure without depending on the internal wording.
+    """
+
+    def __init__(self, detail_key: str, *, path: Path, message: str) -> None:
+        self.detail_key = detail_key
+        self.detail_params = {"path": str(path)}
+        super().__init__(message)
+
+
 def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> bool:
-    """Reject linked Team roots, workspaces and documents before traversing them."""
+    """Allow Team links only while every component stays inside the resolved home."""
     try:
+        # SDK metadata paths retain the configured spelling, including home aliases.
         root = teams_home.absolute()
-        relative = path.absolute().relative_to(root)
+        try:
+            relative = path.absolute().relative_to(root)
+        except ValueError:
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            ) from None
         if ".." in relative.parts:
-            raise ValueError(f"Team migration path leaves its home: {path}")
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
+        resolved_root = root.resolve()
         current = root
         for part in (None, *relative.parts):
             if part is not None:
@@ -2123,10 +2190,18 @@ def _safe_team_migration_path(path: Path, teams_home: Path, *, strict: bool) -> 
             except FileNotFoundError:
                 # A missing tail is safe to create; no descendant can exist yet.
                 return True
-            if _is_link_stat(info):
-                raise ValueError(f"linked Team migration path is not supported: {current}")
-        if not path.resolve().is_relative_to(root.resolve()):
-            raise ValueError(f"Team migration path leaves its home: {path}")
+            if _is_link_stat(info) and not current.resolve().is_relative_to(resolved_root):
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationLinkedPathUnsupported",
+                    path=current,
+                    message=f"linked Team migration path is not supported: {current}",
+                )
+        if not path.resolve().is_relative_to(resolved_root):
+            raise TeamMigrationError(
+                "teams.errors.teamMigrationPathLeavesHome",
+                path=path,
+                message=f"Team migration path leaves its home: {path}",
+            )
         return True
     except (OSError, ValueError) as exc:
         if strict:
@@ -2346,7 +2421,11 @@ def _seed_visibility_from_view(
             pass
         else:
             if not isinstance(json.loads(text), dict):
-                raise ValueError(f"visibility declaration is not a JSON object: {metadata_path}")
+                raise TeamMigrationError(
+                    "teams.errors.teamMigrationVisibilityNotObject",
+                    path=metadata_path,
+                    message=f"visibility declaration is not a JSON object: {metadata_path}",
+                )
         bootstrap_skill_visibility(
             metadata_path,
             scope=scope,
@@ -2388,7 +2467,10 @@ def _remove_empty_skill_view(view_dir: Path, library: Path, *, strict: bool = Fa
         if not _remove_skill_view_entry(entry, library, strict=strict):
             return
     try:
-        view_dir.rmdir()
+        if view_dir.is_symlink():
+            view_dir.unlink()
+        else:
+            view_dir.rmdir()
     except OSError as exc:
         if strict:
             raise
@@ -2459,7 +2541,10 @@ def _migrate_one_skill_view(
             kept += 1
     if kept == 0:
         try:
-            view_dir.rmdir()
+            if view_dir.is_symlink():
+                view_dir.unlink()
+            else:
+                view_dir.rmdir()
         except OSError as exc:
             if strict:
                 raise
@@ -2484,6 +2569,10 @@ def migrate_team_skill_views(library_dir: Path | None = None, *, strict: bool = 
     so each view directory is read once, turned into the workspace's initial
     allow list, and then removed. Single-agent workspaces are never scanned:
     only ``agent_teams`` homes ever carried these view directories.
+
+    The configured Team home may itself be a compatibility link. Workspace
+    links are supported when every linked component resolves inside that home;
+    a link outside it is rejected before its view or visibility is touched.
 
     Idempotent: a second run writes no metadata, because the documents it wrote
     already carry ``AUTHORITY_MIGRATION`` and a seed never overwrites its own
@@ -3650,5 +3739,13 @@ from jiuwenswarm.enterprise.tenant.tenant_paths import (  # noqa: E402
 # a Windows junction that the installer process is not permitted to traverse.
 if not is_windows_installer_restore():
     # Migrate the legacy layout before logging creates any new directories.
-    migrate_profile_data_root_layout()
+    #
+    # 启动器/桌面/app-supervisor（先行的迁移方）会为子进程设置
+    # JIUWENSWARM_RUNTIME_WORKSPACE_READY=1；子进程不得重复迁移——并发
+    # 重跑会撞上兄弟/父进程自身持有的日志等文件句柄（Windows WinError 32）。
+    # 迁移失败由 migrate_profile_data_root_layout 内部记录 CRITICAL 日志并
+    # 抛出 WorkspaceMigrationError：本次导入失败，入口进程以非零退出终止
+    # （数据零丢失：迁移不成功绝不带病启动）。
+    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
+        migrate_profile_data_root_layout()
     setup_logger()

@@ -808,3 +808,10 @@ test('removed member stops pending mention placeholders and detects active work 
   assert.equal(memberHasActiveWork('lab', [], [{ plan_id: 'p1', owner_member: 'studio', members: ['studio', 'lab'], status: 'pending' }]), true);
   assert.equal(memberHasActiveWork('lab', [], [{ plan_id: 'p1', owner_member: 'studio', members: ['studio', 'lab'], status: 'completed' }]), false);
 });
+
+test('group chat workspace enables model groups in selector and forwards model_group selection on send', async () => {
+  const { readFileSync } = await import('node:fs');
+  const workspaceSource = readFileSync('src/features/groupChat/GroupChatWorkspace.tsx', 'utf8');
+  assert.match(workspaceSource, /<ChatModelSelector\s+sessionId=\{groupId\}\s+includeModelGroups=\{true\}/);
+  assert.doesNotMatch(workspaceSource, /<ChatModelSelector[^>]*includeModelGroups=\{false\}/);
+});
