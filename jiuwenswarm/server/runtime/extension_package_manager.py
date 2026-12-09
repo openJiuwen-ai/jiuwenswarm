@@ -352,6 +352,49 @@ def _i18n(value: Any, fallback: str = "") -> dict[str, str]:
     return {"zh": fallback, "en": fallback}
 
 
+def _instruction_as_persona_text(instruction: Any) -> str:
+    """Card ``persona`` stays a plain string; pick zh/cn then en from a map."""
+    if isinstance(instruction, str):
+        return instruction
+    if isinstance(instruction, dict):
+        for key in ("zh", "cn", "en"):
+            value = instruction.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        for value in instruction.values():
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+_AGENT_RULE_LANG_SLOTS = frozenset({"zh", "en", "cn"})
+
+
+def _is_agent_rule_markdown(path: Path) -> bool:
+    """``AGENT.md`` or ``AGENT.{zh|en}.md`` (legacy ``AGENT.cn.md``) at a member root."""
+    if path.name == "AGENT.md":
+        return path.is_file()
+    if path.suffix.lower() != ".md":
+        return False
+    stem = path.stem
+    if not stem.startswith("AGENT."):
+        return False
+    token = stem[len("AGENT."):].strip().lower()
+    return token in _AGENT_RULE_LANG_SLOTS and path.is_file()
+
+
+def _agent_rule_markdown_paths(pkg_dir: Path) -> list[Path]:
+    """Leader/member rule files recognized by the bilingual AgentGroup contract."""
+    try:
+        entries = list(pkg_dir.iterdir())
+    except OSError:
+        return []
+    return sorted(
+        (path for path in entries if _is_agent_rule_markdown(path)),
+        key=lambda path: path.name,
+    )
+
+
 def _manifest_display_description(manifest: dict[str, Any]) -> dict[str, str]:
     """UI short copy: ``display_description`` with ``description`` fallback (agent_template)."""
     description = manifest.get("description")
@@ -437,16 +480,46 @@ def _read_readme_details(pkg_dir: Path) -> str:
 
 
 def _read_agent_template_persona(pkg_dir: Path) -> str:
-    """Return the persona markdown text, or empty string."""
+    """Return persona markdown; prefer zh/cn then en (dirs, suffixes, then flat)."""
     persona_dir = pkg_dir / "persona"
     if not persona_dir.is_dir():
         return ""
+
+    def _read_text(path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    for lang in ("zh", "cn", "en"):
+        lang_dir = persona_dir / lang
+        if not lang_dir.is_dir():
+            continue
+        for entry in sorted(lang_dir.iterdir(), key=lambda p: p.name):
+            if entry.is_file() and entry.suffix.lower() == ".md":
+                text = _read_text(entry)
+                if text is not None:
+                    return text
+
+    for token in ("zh", "cn", "en"):
+        matches = sorted(
+            (path for path in persona_dir.glob(f"*.{token}.md") if path.is_file()),
+            key=lambda path: path.name,
+        )
+        for path in matches:
+            text = _read_text(path)
+            if text is not None:
+                return text
+
     for entry in sorted(persona_dir.iterdir(), key=lambda p: p.name):
-        if entry.is_file() and entry.suffix.lower() == ".md":
-            try:
-                return entry.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                return ""
+        if not (entry.is_file() and entry.suffix.lower() == ".md"):
+            continue
+        stem = entry.stem
+        if "." in stem and stem.rsplit(".", 1)[-1].lower() in _AGENT_RULE_LANG_SLOTS:
+            continue
+        text = _read_text(entry)
+        if text is not None:
+            return text
     return ""
 
 
@@ -885,7 +958,7 @@ async def _agent_template_team_compatibility(pkg_dir: Path) -> dict[str, bool]:
         return {"leader": False, "member": False}
     return {
         "leader": True,
-        "member": not await aiofiles.os.path.isfile(pkg_dir / "AGENT.md"),
+        "member": not bool(_agent_rule_markdown_paths(pkg_dir)),
     }
 
 
@@ -2962,7 +3035,7 @@ def _build_agent_group_card(
                 "updatedAt": updated_at,
                 "details": _read_readme_details(package_dir)
                 or str(manifest.get("description") or ""),
-                "persona": instruction if isinstance(instruction, str) else "",
+                "persona": _instruction_as_persona_text(instruction),
                 "leaderId": "leader",
                 "quickInputs": quick_inputs if isinstance(quick_inputs, list) else [],
             }
@@ -4379,9 +4452,9 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
             f"{role} agent_template is not Team-compatible: {package_id}",
             "AGENT_GROUP_MEMBER_INCOMPATIBLE",
         ) from exc
-    if role == "member" and (package_dir / "AGENT.md").exists():
+    if role == "member" and _agent_rule_markdown_paths(package_dir):
         raise AgentGroupPackageError(
-            f"member agent_template contains unsupported AGENT.md: {package_id}",
+            f"member agent_template contains unsupported AGENT.md / AGENT.*.md: {package_id}",
             "AGENT_GROUP_MEMBER_AGENT_MD",
         )
     return package_dir
@@ -4440,14 +4513,22 @@ def create_agent_group(params: dict) -> dict:
         for member_name, source in sources.items():
             _copytree_without_symlinks(source, agents_dir / member_name)
 
-        leader_rules = (
+        leader_rules_zh = (
             f"# {name}\n\n"
             "你是专家团 Leader。负责理解目标、拆解任务、协调成员、核验结论，"
             "并向用户提交完整的综合结果。\n"
         )
-        leader_rules_path = agents_dir / "leader" / "AGENT.md"
-        if not leader_rules_path.exists():
-            leader_rules_path.write_text(leader_rules, encoding="utf-8")
+        leader_rules_en = (
+            f"# {name}\n\n"
+            "You are the expert-group Leader. Clarify goals, break down work, "
+            "coordinate members, verify conclusions, and deliver the combined result.\n"
+        )
+        leader_dir = agents_dir / "leader"
+        # Seed bilingual leader rules when the template brought none; skip when any
+        # AGENT*.md already came from the leader template.
+        if not _agent_rule_markdown_paths(leader_dir):
+            (leader_dir / "AGENT.zh.md").write_text(leader_rules_zh, encoding="utf-8")
+            (leader_dir / "AGENT.en.md").write_text(leader_rules_en, encoding="utf-8")
         if skill_names:
             (stage / "skills").mkdir()
             for skill_name in skill_names:
@@ -4872,6 +4953,113 @@ def import_plugin_package(params: dict) -> dict:
         kind_label="plugin",
         package_type="plugin",
     )
+
+
+# Leave headroom inside the web client's 15s RPC timeout for copy + round trip.
+_CONNECTOR_PROBE_BUDGET_S = 8.0
+
+
+async def import_plugin_package_checked(params: dict) -> dict:
+    """Import a plugin package, rolling the copy back when a connector is unknown.
+
+    The upload flow imports first and installs right after. An install blocked
+    by a connector no catalog can resolve would leave a package that
+    ``filter=mine`` hides while its id stays occupied, so the user could neither
+    use it nor upload it again. Validate the declared host connectors as soon as
+    the copy lands and drop the import instead.
+    """
+    result = import_plugin_package(params)
+    package_id = result.get("id")
+    if not isinstance(package_id, str) or not package_id:
+        return result
+    try:
+        names = manifest_connector_names(_PLUGIN_PACKAGE_KIND, package_id)
+    except Exception:  # noqa: BLE001 - the install gate would fail on the same manifest
+        _discard_imported_plugin(package_id)
+        raise
+    try:
+        missing = await _unknown_plugin_connectors(names)
+    except asyncio.CancelledError:
+        # A dropped client or shutdown cancels this RPC task at its only suspension
+        # point; the caller will never run the install, so the copy must not stay.
+        _discard_imported_plugin(package_id)
+        raise
+    except Exception:  # noqa: BLE001 - dependency probing must not fail the import
+        logger.warning(
+            "[extension_package_manager] connector check failed for %s",
+            package_id,
+            exc_info=True,
+        )
+        return result
+    if not missing:
+        return result
+    _discard_imported_plugin(package_id)
+    raise ValueError(f"mcp '{missing[0]}' not found")
+
+
+async def _unknown_plugin_connectors(names: list[str]) -> list[str]:
+    """Return declared connectors that neither the registry nor the Hub resolves.
+
+    Only a definitive not-found counts: a registry/Hub failure, or an enterprise
+    catalog that needs a source_id this RPC does not carry, stays
+    unresolved-but-unknown so a flaky catalogue cannot delete a valid import.
+    The Hub probe is bounded by ``_CONNECTOR_PROBE_BUDGET_S`` so a slow Hub
+    cannot push the import past the web client's RPC timeout.
+    """
+    if not names:
+        return []
+    from jiuwenswarm.server.runtime.marketplace.hub_client import HubNotFoundError
+    from jiuwenswarm.server.runtime.mcp.marketplace import show_mcp_with_hub
+    from jiuwenswarm.server.runtime.mcp.registry import get_mcp
+
+    missing: list[str] = []
+    deadline = time.monotonic() + _CONNECTOR_PROBE_BUDGET_S
+    for name in names:
+        if get_mcp(name) is not None:
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "[extension_package_manager] connector probe budget exhausted before %r; keeping the import",
+                name,
+            )
+            break
+        try:
+            item = await asyncio.wait_for(show_mcp_with_hub(name), timeout=remaining)
+        except TimeoutError:
+            logger.warning(
+                "[extension_package_manager] connector probe for %r timed out; keeping the import",
+                name,
+            )
+            break
+        except HubNotFoundError:
+            missing.append(name)
+            continue
+        except Exception:  # noqa: BLE001 - unresolved is not the same as not-found
+            logger.warning(
+                "[extension_package_manager] connector %r could not be resolved; keeping the import",
+                name,
+                exc_info=True,
+            )
+            continue
+        if item is None:
+            missing.append(name)
+    return missing
+
+
+def _discard_imported_plugin(package_id: str) -> None:
+    """Remove a just-imported plugin copy whose connectors cannot be resolved."""
+    local_dir = Path(extended_path(get_local_root(_PLUGIN_PACKAGE_KIND))) / package_id
+    try:
+        if local_dir.is_dir():
+            _rmtree(local_dir)
+        remove_plugin_marketplace_entry(package_id)
+    except Exception:  # noqa: BLE001 - the connector error stays the user-facing one
+        logger.warning(
+            "[extension_package_manager] failed to roll back imported plugin %s",
+            package_id,
+            exc_info=True,
+        )
 
 
 def _install_package(

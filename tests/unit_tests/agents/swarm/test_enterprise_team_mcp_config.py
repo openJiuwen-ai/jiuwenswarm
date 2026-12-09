@@ -67,6 +67,8 @@ def test_snapshot_credentials_use_existing_resolver(monkeypatch):
 @pytest.mark.parametrize("enterprise", [True, False])
 @pytest.mark.parametrize("has_snapshot", [True, False])
 def test_team_members_receive_the_resolved_mcp_source(monkeypatch, tmp_path, enterprise, has_snapshot):
+    from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
+
     from jiuwenswarm.agents.swarm import assembly
     from jiuwenswarm.enterprise.config import config_provider
     from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
@@ -82,12 +84,11 @@ def test_team_members_receive_the_resolved_mcp_source(monkeypatch, tmp_path, ent
     monkeypatch.setattr(assembly, "get_trajectory_span_processor", lambda: None)
     monkeypatch.setattr(assembly, "get_heartbeat_job_service", lambda: None)
     monkeypatch.setattr(mcp_config, "build_mcp_credential_resolver", lambda name: None)
-    monkeypatch.setattr(assembly, "SwarmBuildContext", lambda **kwargs: SimpleNamespace(**kwargs, to_seed=lambda: {}))
     members = {}
     expected_config = snapshot if has_snapshot else local_config
     def build(config, mode, role, base, **kwargs):
         assert config is expected_config
-        member = SimpleNamespace(mcps=kwargs["mcp_configs"])
+        member = DeepAgentSpec(mcps=kwargs["mcp_configs"], rails=[])
         members[role] = member
         return member
     monkeypatch.setattr(assembly, "build_member_deep_agent_spec", build)

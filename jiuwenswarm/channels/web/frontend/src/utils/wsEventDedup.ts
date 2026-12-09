@@ -108,14 +108,19 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     payload.goal_stream_terminal === true
       ? '::goal-terminal'
       : '';
-  // A Goal stream may legitimately emit more than one chat.final for the same
-  // request: one closes a rendered segment, another closes the stream. Runtime
-  // markers distinguish those frames while keeping an exact replay idempotent.
+  // A persistent stream may emit distinct finals and round statuses for one
+  // request. Do not drop its later idle after a recovery snapshot relit busy.
+  // Runtime markers still deduplicate an exact replay of the same frame.
   // Older servers without runtime markers retain the request-id-only key.
-  const finalFrameKey =
-    eventName === 'chat.final' && runtimeWorkerInstance && runtimeSequence
+  const lifecycleFrameKey =
+    (eventName === 'chat.final' || eventName === 'chat.processing_status') &&
+    runtimeWorkerInstance && runtimeSequence
       ? `::frame:${runtimeWorkerInstance}:${runtimeSequence}`
       : '';
+  const segmentId = payload.segment_id ?? payload.team_output_segment_id;
+  const segmentKey = eventName === 'chat.final' && typeof segmentId === 'string'
+    ? `::segment:${segmentId}`
+    : '';
   // A retry notice updates one status message throughout the request. Do not
   // mistake a new attempt or another member's retry for a duplicate delivery.
   const modelRetryKey =
@@ -137,5 +142,5 @@ export function makeEventDedupKey(eventName: string, payload: Record<string, unk
     eventName === 'chat.error' && typeof payload.error === 'string'
       ? `::err:${payload.error}`
       : '';
-  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${finalFrameKey}${modelRetryKey}${chatErrorKey}`;
+  return `${eventName}::${payloadSessionId}::${payloadEventType}::${contentKey}${processingFlag}${goalTerminalFlag}${lifecycleFrameKey}${segmentKey}${modelRetryKey}${chatErrorKey}`;
 }

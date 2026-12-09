@@ -78,6 +78,7 @@ class SessionAssembler:
         retain_moa_snapshot: bool = False,
         reuse_without_reload: bool = False,
         required_app_role_member: dict[str, str] | None = None,
+        speculative_prewarm: bool = False,
     ) -> Any:
         """Return the session-owned adapter, creating and initializing it once."""
         owner = self._owner
@@ -587,6 +588,14 @@ class SessionAssembler:
             if moa_snapshot is not None:
                 config["moa_config_snapshot"] = moa_snapshot
                 config["moa_can_access"] = moa_can_access
+            # 企业版正常路径：与 AgentManager 建根实例相同，create_instance 的
+            # 企业配置 bootstrap 只认 config["request"]。父 _session_instance_config
+            # 可能残留建根时的旧 request；这里无论本次有无 execution_request 都显式
+            # 覆盖（无请求写 None），避免预热入口把错误身份送进企业配置加载。
+            from jiuwenswarm.enterprise import is_enterprise
+
+            if is_enterprise():
+                config = {**(config or {}), "request": execution_request}
             history_preparation = None
             if history_before_request_id and (
                 prior_limit is None or prior_limit.before_request_id != history_before_request_id
@@ -621,7 +630,7 @@ class SessionAssembler:
                     restoring_permission = adapter._restored_permission_fresh_input(  # pylint: disable=protected-access
                         execution_request,
                     )
-                if metadata.get("moa_enabled") is not effective_moa:
+                if not speculative_prewarm and metadata.get("moa_enabled") is not effective_moa:
                     update_session_metadata(
                         session_id=sid, moa_enabled=effective_moa,
                         touch_last_message_at=False, sync_write=True,

@@ -251,7 +251,7 @@ async def _execute(
         if not isinstance(enabled, bool):
             raise ValueError("enabled must be a boolean")
         result = await host.set_master_enabled(enabled)
-        await _notify_runtime_enabled(runtime_enabled_changed, enabled)
+        await _notify_runtime_enabled(runtime_enabled_changed, bool(result["agent_use_enabled"]))
         return _payload(result)
     if method == ReqMethod.PERSONAL_CONTEXT_RUNTIME_GET_CONFIG:
         return await host.get_runtime_config()

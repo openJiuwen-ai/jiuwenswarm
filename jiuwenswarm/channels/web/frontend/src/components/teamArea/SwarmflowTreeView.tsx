@@ -631,7 +631,7 @@ function AgentNode({
         source: 'swarmflow_human',
         questions: [
           {
-            question: question || '(SwarmFlow is waiting for your input)',
+            question: question || t('swarmflow.waitingForHumanFallback'),
             header: agent.name,
             options: [],
             multi_select: false,
@@ -650,7 +650,7 @@ function AgentNode({
       };
       useChatStore.getState().enqueuePendingQuestion(sessionId, payload);
     })();
-  }, [agent, runId, sessionId, ensureAgentDetail]);
+  }, [agent, runId, sessionId, ensureAgentDetail, t]);
 
   // 刷新页面等场景会清空 pendingQuestions（后端 chat.ask_user_question 只在状态
   // 首次跳转时推一次，无快照回放）——节点挂载时若已处于 waiting_for_human，按

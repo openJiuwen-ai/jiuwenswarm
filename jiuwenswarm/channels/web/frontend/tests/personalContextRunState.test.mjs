@@ -73,7 +73,7 @@ const { PersonalContextServicesPanel } = await import(
   new URL('../node_modules/.cache/personal-context-run-state/ServicesPanel.mjs', import.meta.url)
 );
 
-async function renderStatus({ runState, completed = 0, failed = 0, pending = false, result = {}, config = {}, runtime = 'RUNNING', reconciling = false, serviceState = 'STOPPED', currentRun, submit = false }) {
+async function renderStatus({ runState, completed = 0, failed = 0, pending = false, result = {}, config = {}, runtime = 'RUNNING', reconciling = false, serviceState = 'STOPPED', currentRun, submit = false, exercise }) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
   const globals = {
     window: dom.window,
@@ -136,7 +136,7 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
     isProviderAuthorized: () => true,
   };
   const root = createRoot(dom.window.document.getElementById('root'));
-  try {
+  const render = async () => {
     await act(async () =>
       root.render(
         createElement(PersonalContextServicesPanel, {
@@ -146,11 +146,15 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
         }),
       ),
     );
+  };
+  try {
+    await render();
     if (submit) {
       const run = [...dom.window.document.querySelectorAll('button')]
         .find(button => button.textContent === 'personalContext.services.actionRunNow');
       await act(async () => run.click());
     }
+    if (exercise) await exercise({ document: dom.window.document, render });
     return {
       markup: dom.window.document.getElementById('root').innerHTML,
       notice: dom.window.document.querySelector('[data-testid="personal-context-services-notice"]')?.textContent,
@@ -158,6 +162,11 @@ async function renderStatus({ runState, completed = 0, failed = 0, pending = fal
       card: dom.window.document.querySelector('.pc-services__status-text')?.textContent,
       activeCount: dom.window.document.querySelector('.pc-services__stat-card:last-child .pc-services__stat-number')?.textContent,
       result: dom.window.document.querySelector('[data-testid="personal-context-service-result"]')?.textContent,
+      failure: dom.window.document.querySelector('[data-testid="personal-context-service-failure"]')?.textContent,
+      failureHint: dom.window.document.querySelector('.pc-services__status-text')?.getAttribute('title') ?? undefined,
+      failureIconHint: dom.window.document.querySelector('.pc-services__status-hint')?.getAttribute('aria-label'),
+      failureHidden: dom.window.document.querySelector('[data-testid="personal-context-service-failure"]')?.hidden,
+      detailsExpanded: dom.window.document.querySelector('[data-testid="personal-context-service-details-toggle"]')?.getAttribute('aria-expanded'),
       failureStage: dom.window.document.querySelector('[data-testid="personal-context-service-failure-stage"]')?.textContent,
       failureCode: dom.window.document.querySelector('[data-testid="personal-context-service-failure-code"]')?.textContent,
       failureMessage: dom.window.document.querySelector('[data-testid="personal-context-service-failure-message"]')?.textContent,
@@ -199,30 +208,75 @@ test('a genuinely completed empty run still displays completion', async () => {
   assert.equal((await renderStatus({ runState: 'succeeded' })).card, 'personalContext.services.stateCompleted');
 });
 
-test('capacity results remain visible for unchanged collection and do not overwrite collection status', async () => {
+test('unchanged collections hide capacity results without overwriting collection status', async () => {
   const result = {
     no_new_content: true,
     capacity_maintenance: { status: 'succeeded', removed_count: 3 },
   };
   const card = await renderStatus({ runState: 'succeeded', result });
   assert.equal(card.card, 'personalContext.services.stateCompleted');
-  assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:3');
+  assert.equal(card.result, 'personalContext.services.noNewContent');
   for (const status of ['failed', 'over_limit']) {
+    const unchanged = await renderStatus({ runState: 'succeeded', result: { no_new_content: true, capacity_maintenance: { status } } });
+    assert.equal(unchanged.result, 'personalContext.services.noNewContent');
     const incomplete = await renderStatus({ runState: 'succeeded', result: { capacity_maintenance: { status } } });
     assert.equal(incomplete.card, 'personalContext.services.stateCompleted');
     assert.equal(incomplete.result, 'personalContext.services.capacityIncomplete');
   }
 });
 
-test('a partial run reports completed and failed item counts', async () => {
-  assert.equal(
-    (await renderStatus({ runState: 'partial_succeeded', completed: 1, failed: 1 })).card,
-    'personalContext.services.statePartial:1/2/1',
-  );
+test('a partial run keeps counts and item errors in collapsed details without hover hints', async () => {
+  const item_errors = Array.from({ length: 7 }, (_, index) => ({
+    item_ref: `file-${index}.md`, code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z',
+  }));
+  const result = { item_errors, omitted_item_errors: 3, quarantined_items: 10, created_node_count: 7, updated_node_count: 2 };
+  const card = await renderStatus({ runState: 'partial_succeeded', completed: 19, failed: 1, result });
+  assert.equal(card.card, 'personalContext.services.statePartial');
+  assert.equal(card.failureHint, undefined);
+  assert.equal(card.failureIconHint, undefined);
+  assert.equal(card.failureHidden, true);
+  assert.equal(card.detailsExpanded, 'false');
+  assert.equal(card.failureCounts, 'personalContext.services.failureCounts:20/19/1');
+  assert.equal(card.failureItems.length, 7);
+  assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:3');
+  assert.ok(card.failure);
+  assert.ok(card.result.includes('personalContext.services.createdNodes:7/7'));
+  assert.ok(card.result.includes('personalContext.services.updatedNodes:2'));
+  for (const runState of ['running', 'stopping', 'cancelled']) {
+    const inactive = await renderStatus({ runState, result });
+    assert.equal(inactive.failureHint, undefined);
+    assert.equal(inactive.failureIconHint, undefined);
+    if (runState !== 'cancelled') assert.equal(inactive.failure, undefined);
+    assert.equal(inactive.activeCount, runState === 'cancelled' ? '0' : '1');
+    if (runState === 'cancelled') {
+      assert.equal(inactive.card, 'personalContext.services.stateCancelled');
+      assert.ok(inactive.result.includes('personalContext.services.createdNodes:7/7'));
+    }
+  }
+  const pending = await renderStatus({ runState: 'partial_succeeded', result, pending: true });
+  assert.equal(pending.failureHint, undefined);
+  assert.equal(pending.card, 'personalContext.services.stateCollecting');
+  assert.equal(pending.result, undefined);
+  assert.equal((await renderStatus({ runState: 'partial_succeeded', result: { item_errors: [], omitted_item_errors: 2 } })).failureHint,
+    undefined);
 });
 
 test('a system failure still displays failure', async () => {
-  assert.equal((await renderStatus({ runState: 'failed', failed: 1 })).card, 'personalContext.services.stateFailed');
+  const card = await renderStatus({ runState: 'failed', failed: 1 });
+  assert.equal(card.card, 'personalContext.services.stateFailed');
+  assert.equal(card.failureHint, undefined);
+  assert.equal(card.failureIconHint, undefined);
+  assert.equal(card.failureHidden, true);
+  assert.equal(card.failureMessage, 'failed to fetch');
+  assert.ok(card.failure);
+  const detail = { item_ref: 'failed.md', code: 154002, message: 'Could not read the file.', failed_at: '2026-09-23T00:00:00Z' };
+  for (const last_error of [null, 'failed to fetch']) {
+    const failed = await renderStatus({ runState: 'failed', failed: 1, result: { last_error, item_errors: [detail] } });
+    assert.equal(failed.failureHint, undefined);
+    assert.equal(failed.failureIconHint, undefined);
+    assert.equal(failed.detailsExpanded, 'false');
+    assert.deepEqual(failed.failureItems, [{ ref: 'failed.md', message: detail.message }]);
+  }
 });
 
 test('a failed run explains the stages, business code, counts and failed items', async () => {
@@ -269,6 +323,110 @@ test('a partially completed run still lists its failed items', async () => {
   assert.equal(card.failureItems.length, 1);
 });
 
+test('details toggle per card, survive same-run polling and reset for a new run or active collection', async () => {
+  await renderStatus({
+    runState: 'partial_succeeded', completed: 8, failed: 2,
+    exercise: async ({ document, render }) => {
+      const store = globalThis.__pcServiceStore;
+      const secondRun = { ...store.runHistories.notes[0], service_id: 'other' };
+      store.config.fetch_services = [...store.config.fetch_services, { ...store.config.fetch_services[0], service_id: 'other' }];
+      store.runHistories.other = [secondRun];
+      store.status.fetch_service_states.other = 'STOPPED';
+      store.status.fetch_run_progress.other = { ...secondRun };
+      await render();
+      const cards = [...document.querySelectorAll('[data-testid="personal-context-service-card"]')];
+      const [first, second] = cards.map((card) => ({
+        button: card.querySelector('[data-testid="personal-context-service-details-toggle"]'),
+        panel: card.querySelector('[data-testid="personal-context-service-failure"]'),
+      }));
+      assert.equal(first.button.tagName, 'BUTTON');
+      assert.equal(first.button.type, 'button');
+      assert.equal(document.getElementById(first.button.getAttribute('aria-controls')), first.panel);
+      assert.notEqual(first.panel.id, second.panel.id);
+      first.button.focus();
+      assert.equal(document.activeElement, first.button);
+      assert.equal(first.panel.hidden, true);
+      assert.equal(second.panel.hidden, true);
+      await act(async () => first.button.click());
+      assert.equal(first.panel.hidden, false);
+      assert.equal(first.button.getAttribute('aria-expanded'), 'true');
+      assert.equal(first.button.textContent, 'personalContext.services.hideDetails');
+      assert.equal(second.panel.hidden, true);
+      await act(async () => second.button.click());
+      await act(async () => first.button.click());
+      assert.equal(first.panel.hidden, true);
+      assert.equal(second.panel.hidden, false);
+      await act(async () => first.button.click());
+      // Status progress does not promise a run_id. Polling the same terminal result keeps it open.
+      const { run_id, started_at, finished_at, ...progress } = store.status.fetch_run_progress.notes;
+      store.status.fetch_run_progress.notes = { ...progress };
+      store.runHistories.notes = [{ ...store.runHistories.notes[0] }];
+      await render();
+      assert.equal(first.panel.hidden, false);
+      store.runHistories.notes = [{ ...store.runHistories.notes[0], run_id: 'run-2' }];
+      await render();
+      assert.equal(first.panel.hidden, true);
+      assert.equal(second.panel.hidden, false);
+      for (const phase of ['pending', 'running', 'stopping']) {
+        await act(async () => first.button.click());
+        assert.equal(first.panel.hidden, false);
+        store.pendingWrites = phase === 'pending' ? { 'run:notes': true } : {};
+        store.status.fetch_run_progress.notes = { ...progress, run_state: phase === 'pending' ? 'partial_succeeded' : phase };
+        await render();
+        assert.equal(cards[0].querySelector('[data-testid="personal-context-service-details-toggle"]'), null);
+        assert.equal(cards[0].querySelector('[data-testid="personal-context-service-failure"]'), null);
+        store.pendingWrites = {};
+        store.status.fetch_run_progress.notes = { ...progress };
+        await render();
+        first.button = cards[0].querySelector('[data-testid="personal-context-service-details-toggle"]');
+        first.panel = cards[0].querySelector('[data-testid="personal-context-service-failure"]');
+        assert.equal(first.panel.hidden, true);
+      }
+      store.status.fetch_run_progress.notes = { ...progress, run_state: 'cancelled' };
+      await render();
+      first.button = cards[0].querySelector('[data-testid="personal-context-service-details-toggle"]');
+      first.panel = cards[0].querySelector('[data-testid="personal-context-service-failure"]');
+      assert.equal(first.panel.hidden, true);
+      await act(async () => first.button.click());
+      assert.equal(first.panel.hidden, false);
+      assert.equal(first.panel.querySelector('[data-testid="personal-context-service-failure-counts"]').textContent,
+        'personalContext.services.failureCounts:10/8/2');
+    },
+  });
+});
+
+test('local collection lists every reported relative path in live and historical failures', async () => {
+  const refs = Array.from({ length: 8 }, (_, index) => `folder-${index}/会议纪要.docx`);
+  const result = {
+    item_errors: refs.map(item_ref => ({ item_ref, code: 154002, message: 'read failed', failed_at: '2026-12-04' })),
+    omitted_item_errors: 2,
+  };
+  for (const currentRun of [undefined, { run_state: 'idle' }]) {
+    const card = await renderStatus({ runState: 'failed', failed: 10, result, currentRun });
+    assert.deepEqual(card.failureItems.map(item => item.ref), refs);
+    assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:2');
+  }
+});
+
+test('local batch processing failures without item diagnostics explain the missing file attribution', async () => {
+  const card = await renderStatus({ runState: 'failed', result: { last_error_stage: 'pipeline' } });
+  assert.ok(card.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(card.failureItems, []);
+});
+
+test('pipeline failure stays distinct from previously quarantined files', async () => {
+  const result = {
+    last_error_stage: 'pipeline',
+    item_errors: [{ item_ref: 'old/notes.md', code: 154002, message: 'read failed', failed_at: '2026-11-24' }],
+  };
+  for (const currentRun of [undefined, { run_state: 'idle' }]) {
+    const card = await renderStatus({ runState: 'failed', failed: 0, result, currentRun });
+    assert.ok(card.markup.includes('personalContext.services.failureFileUnknown'));
+    assert.ok(card.markup.includes('personalContext.services.quarantinedFiles'));
+    assert.equal(card.failureItems[0].ref, 'old/notes.md');
+  }
+});
+
 test('a successful run renders no failure panel', async () => {
   const card = await renderStatus({ runState: 'succeeded', completed: 3 });
   assert.equal(card.failureStage, undefined);
@@ -303,21 +461,29 @@ test('a completed run displays published nodes and files rather than fetched ite
   assert.equal(card.result, 'personalContext.services.createdNodes:4/4');
 });
 
-test('a successful run appends its token usage to the existing result line', async () => {
+test('successful and partially successful runs append their token usage to the existing result line', async () => {
   const result = {
     created_node_count: 18, updated_node_count: 3,
     capacity_maintenance: { status: 'over_limit', removed_count: 2 },
   };
   const usage = { total_tokens: 12_430, has_estimate: false, incomplete: false };
-  const card = await renderStatus({ runState: 'succeeded', result,
-    currentRun: { ...result, run_state: 'succeeded', token_usage: usage } });
-  assert.equal(card.result, [
-    'personalContext.services.createdNodes:18/18',
-    'personalContext.services.updatedNodes:3',
-    'personalContext.services.capacityRemoved:2',
-    'personalContext.services.capacityIncomplete',
-    'personalContext.services.tokenUsage:12.4K',
-  ].join(' · '));
+  for (const runState of ['succeeded', 'partial_succeeded']) {
+    result.capacity_maintenance.status = runState === 'succeeded' ? 'failed' : 'over_limit';
+    const completed_items = runState === 'partial_succeeded' ? 19 : 20;
+    const failed_items = 20 - completed_items;
+    const card = await renderStatus({ runState, result,
+      currentRun: { ...result, run_state: runState, completed_items, failed_items, total_items: 20, token_usage: usage } });
+    assert.equal(card.result, [
+      'personalContext.services.createdNodes:18/18',
+      'personalContext.services.updatedNodes:3',
+      'personalContext.services.capacityRemoved:2',
+      'personalContext.services.capacityIncomplete',
+      'personalContext.services.tokenUsage:12.4K',
+    ].join(' · '));
+    assert.equal(card.card, runState === 'partial_succeeded'
+      ? 'personalContext.services.statePartial'
+      : 'personalContext.services.stateCompleted');
+  }
 });
 
 test('historical token usage uses a short amount or an unavailable message', async () => {
@@ -330,10 +496,12 @@ test('historical token usage uses a short amount or an unavailable message', asy
     [{ total_tokens: 250, has_estimate: true, incomplete: false }, 'tokenUsage:250'],
     [{ total_tokens: 12_000, has_estimate: false, incomplete: true }, 'tokenUsage:12K'],
   ];
-  for (const [usage, expected] of cases) {
-    const result = { created_node_count: 1, updated_node_count: 0, token_usage: usage };
-    const card = await renderStatus({ runState: 'succeeded', result, currentRun: { run_state: 'idle' } });
-    assert.equal(card.result, `personalContext.services.createdNodes:1/1 · personalContext.services.${expected}`);
+  for (const runState of ['succeeded', 'partial_succeeded']) {
+    for (const [usage, expected] of cases) {
+      const result = { created_node_count: 1, updated_node_count: 0, token_usage: usage };
+      const card = await renderStatus({ runState, result, currentRun: { run_state: 'idle' } });
+      assert.equal(card.result, `personalContext.services.createdNodes:1/1 · personalContext.services.${expected}`);
+    }
   }
 });
 
@@ -351,18 +519,25 @@ test('unchanged successful runs hide token amounts and unavailable messages', as
     const result = { created_node_count: 0, updated_node_count: 0, no_new_content: true, token_usage: usage, capacity_maintenance };
     for (const currentRun of [undefined, { run_state: 'idle' }]) {
       const card = await renderStatus({ runState: 'succeeded', result, currentRun });
-      assert.equal(card.result, 'personalContext.services.noNewContent · personalContext.services.capacityRemoved:2');
+      assert.equal(card.result, 'personalContext.services.noNewContent');
     }
   }
 });
 
-test('token usage belongs only to the displayed successful run', async () => {
+test('token usage belongs only to the displayed successful or partially successful run', async () => {
   const token_usage = { total_tokens: 12_400, has_estimate: false, incomplete: false };
   const previous = { created_node_count: 18, updated_node_count: 0, token_usage };
-  const current = { run_state: 'succeeded', created_node_count: 1, updated_node_count: 0 };
-  assert.equal((await renderStatus({ runState: 'succeeded', result: previous, currentRun: current })).result,
-    'personalContext.services.createdNodes:1/1');
-  for (const runState of ['partial_succeeded', 'failed', 'cancelled']) {
+  for (const runState of ['succeeded', 'partial_succeeded']) {
+    const current = { run_state: runState, created_node_count: 1, updated_node_count: 0 };
+    assert.equal((await renderStatus({ runState: 'succeeded', result: previous, currentRun: current })).result,
+      'personalContext.services.createdNodes:1/1');
+    const currentWithUsage = { ...current, token_usage: { ...token_usage, total_tokens: 400 } };
+    assert.equal((await renderStatus({ runState: 'succeeded', result: previous, currentRun: currentWithUsage })).result,
+      'personalContext.services.createdNodes:1/1 · personalContext.services.tokenUsage:400');
+    const unchanged = await renderStatus({ runState, result: { ...previous, no_new_content: true } });
+    assert.ok(!unchanged.result?.includes('tokenUsage'), runState);
+  }
+  for (const runState of ['failed', 'cancelled', 'running', 'stopping']) {
     const card = await renderStatus({ runState, result: previous });
     assert.ok(!card.result?.includes('tokenUsage'), runState);
   }
@@ -416,7 +591,7 @@ test('a newer terminal progress publishes its own results while history is unava
     result: { created_node_count: 0, updated_node_count: 0, no_new_content: true },
     currentRun: { run_state: 'partial_succeeded', completed_items: 1, total_items: 2, failed_items: 1, created_node_count: 3, updated_node_count: 2 },
   });
-  assert.equal(card.card, 'personalContext.services.statePartial:1/2/1');
+  assert.equal(card.card, 'personalContext.services.statePartial');
   assert.equal(card.result, 'personalContext.services.createdNodes:3/3 · personalContext.services.updatedNodes:2');
 });
 

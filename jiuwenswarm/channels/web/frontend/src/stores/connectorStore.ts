@@ -17,24 +17,23 @@ import type {
   McpBusyKind,
 } from '../types/connector';
 import type { WebError } from '../types/websocket';
+import { presetMcpNamesToEnable } from '../utils/presetMcpDefaults';
 import { useSessionStore } from './sessionStore';
 
-/** Default-on: seed template presets into sessions that have no equipment snapshot yet. */
-function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
+/** Turn preset connectors on until this session has already decided that name. */
+export function seedDefaultPresetMcps(items: ConnectorSummary[]): void {
   // Personal edition has no mcp_template presets — keep session equipment untouched.
   if (!isEnterprise()) return;
   const presets = items
     .filter((item) => isPresetConnectorSource(item.source))
-    .map((item) => item.name.trim())
-    .filter(Boolean);
+    .map((item) => item.name);
   if (!presets.length) return;
   const sessionStore = useSessionStore.getState();
   for (const [sessionId, runtime] of Object.entries(sessionStore.runtimes)) {
-    if (!runtime || runtime.extensionsHydrated) continue;
-    for (const name of presets) {
-      if (!runtime.enabledMcps.includes(name)) {
-        sessionStore.addEnabledMcp(sessionId, name);
-      }
+    if (!runtime) continue;
+    for (const name of presetMcpNamesToEnable(presets, runtime.appliedPresetMcps)) {
+      sessionStore.markPresetMcpApplied(sessionId, name);
+      sessionStore.addEnabledMcp(sessionId, name, { hydrate: false });
     }
   }
 }
@@ -160,6 +159,7 @@ interface ConnectorState {
     timeoutS?: number | null;
     dynamicTokenUrl?: string | null;
     sslVerify?: boolean | null;
+    serverTlsVerify?: boolean | null;
   }) => Promise<ConnectorConnectResponse | null>;
   saveCredentialsAndConnect: (name: string, tokens: Record<string, string>) => Promise<ConnectorConnectResponse | null>;
   clearError: () => void;
@@ -411,6 +411,7 @@ export const useConnectorStore = create<ConnectorState>((set, get) => ({
         ) {
           // 早些时候的非静默请求可能已被本次静默请求顶掉，收尾它的 loading 态。
           if (get().isLoading) set({ isLoading: false });
+          if (!catalog) seedDefaultPresetMcps(current);
           return true;
         }
       }

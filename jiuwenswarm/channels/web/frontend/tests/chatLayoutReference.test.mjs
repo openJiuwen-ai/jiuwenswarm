@@ -5,6 +5,13 @@ import test from 'node:test';
 const frontendRoot = new URL('../', import.meta.url);
 const readSource = (path) => readFile(new URL(path, frontendRoot), 'utf8');
 
+test('narrow chat composers wrap the toolbar before model and send controls overlap', async () => {
+  const css = await readSource('src/components/ChatPanel/ChatPanel.css');
+  const compact = css.match(/^@container \(max-width: 300px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(compact, /\.chat-input-toolbar\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(compact, /\.chat-input-actions\s*\{[^}]*flex-shrink:\s*0/);
+});
+
 test('conversation sidebar matches the 1-1 and 1-2 reference width', async () => {
   const css = await readSource('src/multi-session/sidebar/ConversationSidebar.css');
   assert.match(css, /--conversation-sidebar-width:\s*320px/);
@@ -121,4 +128,31 @@ test('editor session header cannot paint over the right panel tabs when the pane
     /@container \(max-width: 360px\) \{[\s\S]*?\.app-market-editor-open-preview \.ui-button__label \{\s*display: none;/,
   );
   assert.match(marketCss, /\.app-market-editor-open-preview \{[^}]*width: 32px;/);
+});
+
+test('composer actions keep their hit targets when the model name is long', async () => {
+  // The model picker sits in the composer action row next to the send button.
+  // Its trigger was content-sized, so a long model name overflowed the row and
+  // flex-shrunk the send button (GitCode #7349 / GitHub #13397). Constrain the
+  // picker to the action row and keep icon buttons from shrinking.
+  const css = await readSource('src/components/ChatPanel/ChatPanel.css');
+  const modeSelectRule = css.match(/^\.chat-model-selector \.chat-mode-select\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(modeSelectRule, /max-width:\s*100%/);
+
+  // Keep the constraint scoped to the model picker; the mode/permission pickers
+  // in the left group must not collapse when the action row is tight.
+  const bareModeSelectRule = css.match(/^\.chat-mode-select\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.doesNotMatch(bareModeSelectRule, /max-width:\s*100%/);
+
+  const actionButtonRule = css.match(/^\.chat-input-btn\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(actionButtonRule, /flex:\s*0 0 auto/);
+
+  // The left control group must keep a content-based basis; with a zero basis
+  // it collapsed to 0px and its children overlapped the action row.
+  const leftGroupRule = css.match(/^\.chat-input-toolbar-left\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(leftGroupRule, /flex:\s*0 1 auto/);
+
+  const labelRule = css.match(/^\.chat-mode-select__label\s*\{[^}]*\}/m)?.[0] ?? '';
+  assert.match(labelRule, /overflow:\s*hidden/);
+  assert.match(labelRule, /text-overflow:\s*ellipsis/);
 });

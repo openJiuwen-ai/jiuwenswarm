@@ -28,6 +28,7 @@ from jiuwenswarm.runtime.context import (
     reset_runtime_context,
     set_runtime_context,
 )
+from jiuwenswarm.enterprise.tenant.single_tenant_strategy import SingleTenantStrategy
 from jiuwenswarm.runtime.events import RuntimeEvent
 from jiuwenswarm.runtime.interaction import InteractionAnswerInput
 from jiuwenswarm.runtime.service import AgentRuntime
@@ -143,6 +144,7 @@ async def harness(monkeypatch: pytest.MonkeyPatch):
     )
     runtime = AgentRuntime(
         agent_manager=manager,
+        tenant_strategy=SingleTenantStrategy(manager),
         initializer=AsyncMock(),
         plan_controller=plan,
         admission_controller=admission,
@@ -945,7 +947,7 @@ async def test_real_facade_control_wrapper_closes_retained_adapter_stream(
             yield chunk
 
     facade._stream_control_input = _stream_control_input
-    monkeypatch.setattr(interface, "restore_chat_send_equipment_params", Mock())
+    monkeypatch.setattr(interface, "restore_chat_send_equipment_params", AsyncMock())
     monkeypatch.setattr(
         interface, "compute_chat_send_mcp_needed", Mock(return_value=False)
     )
@@ -1324,7 +1326,10 @@ async def test_permission_ack_callback_failure_closes_stream_and_releases_contro
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("invalid", ["empty", "missing", "null", "object", "tuple", "member"])
+@pytest.mark.parametrize(
+    "invalid", ["empty", "missing", "null", "object", "tuple", "member",
+                "action_list", "action_object", "action_null", "action_unknown"],
+)
 async def test_malformed_permission_answer_keeps_original_execution(harness, streaming, invalid):
     from jiuwenswarm.runtime.interaction import InteractionAnswerError
 
@@ -1335,6 +1340,8 @@ async def test_malformed_permission_answer_keeps_original_execution(harness, str
     harness.agent.deliver_control_input = delivered
     request = _answer(source="permission_interrupt").to_agent_request()
     values = {"empty": [], "null": None, "object": {}, "tuple": ({},), "member": [None]}
+    for kind, action in {"list": [], "object": {}, "null": None, "unknown": "invalid"}.items():
+        values[f"action_{kind}"] = [{"action": action, "selected_options": ["本次允许"]}]
     if invalid == "missing":
         request.params.pop("answers")
     else:

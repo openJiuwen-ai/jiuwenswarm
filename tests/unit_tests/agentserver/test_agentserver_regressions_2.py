@@ -227,6 +227,9 @@ async def test_outer_symphony_timeout_terminates_without_retry(
     payload, _tool_message = results[0]
     assert payload["success"] is False
     assert payload["reason"] == "graph_build_timeout"
+    assert payload["timed_out"] is True
+    assert payload["retryable"] is False
+    assert payload["timeout_s"] == 0.01
     assert "planned_graph" not in payload
     assert payload["direct_display"] is True
     assert payload["continue_after_display"] is False

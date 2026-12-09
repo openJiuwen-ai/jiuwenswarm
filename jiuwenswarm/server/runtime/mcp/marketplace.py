@@ -384,6 +384,7 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
         "url": str(entry.get("url") or "").strip() or None,
         "headers": _mask_header_values(entry.get("headers")),
         "timeout_s": entry.get("timeout_s"),
+        "server_tls_verify": entry.get("server_tls_verify"),
         "tools": [],
         "skills": [],
         "bundled_skills": [],
@@ -391,6 +392,56 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
         "mcp_spec": None,
         "cli_spec_present": False,
     }
+
+
+# Detail-only live list. Short enough that an unreachable preset cannot hold
+# mcp.show open; tools stay empty and the card still returns.
+_PRESET_TOOL_LIST_TIMEOUT_S = 5.0
+
+
+async def _attach_preset_connector_tools(
+    card: dict[str, Any],
+    entity: dict[str, Any],
+) -> None:
+    """Fill a preset detail card's tools from its template server entry.
+
+    List cards stay empty. Show uses the real ``mcp_entry`` (headers are not
+    the masked card copy) and does not write the template into local config.
+    A failed or timed-out listing leaves ``tools`` empty so detail still opens.
+    """
+    try:
+        from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
+        from jiuwenswarm.enterprise.config.effective.apply_mcp import (
+            mcp_entity_to_server_entry,
+        )
+
+        fetch_entry = mcp_entity_to_server_entry(entity)
+        if not isinstance(fetch_entry, dict):
+            return
+        fetched = await asyncio.wait_for(
+            fetch_mcp_tools_via_temp_connection(fetch_entry),
+            timeout=_PRESET_TOOL_LIST_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001 - tool listing must not fail mcp.show
+        logger.debug(
+            "[mcp.marketplace] preset tool list failed for %s",
+            card.get("name"),
+            exc_info=True,
+        )
+        return
+    tools: list[dict[str, str]] = []
+    for tool in fetched or []:
+        if not isinstance(tool, dict):
+            continue
+        name = str(tool.get("name") or "").strip()
+        if not name:
+            continue
+        tools.append({
+            "name": name,
+            "description": str(tool.get("description") or ""),
+        })
+    if tools:
+        card["tools"] = tools
 
 
 async def _load_enterprise_preset_mcp_entities(
@@ -946,6 +997,7 @@ async def show_mcp_with_hub(
         for entity in await _load_enterprise_preset_mcp_entities(request):
             card = _enterprise_preset_card_from_entity(entity)
             if card is not None and str(card.get("name") or "").strip() == target:
+                await _attach_preset_connector_tools(card, entity)
                 return card
 
         resolved_source_id = str(source_id or "").strip()

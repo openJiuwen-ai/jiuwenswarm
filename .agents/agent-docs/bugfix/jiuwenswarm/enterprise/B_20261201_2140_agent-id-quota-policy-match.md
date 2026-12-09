@@ -1,6 +1,6 @@
 ---
 id: B_20261201_2140_agent-id-quota-policy-match
-title: 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164）
+title: "企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164）"
 type: B
 author: DaiYuxin511
 author_email: 455472400@qq.com
@@ -25,7 +25,7 @@ files:
 - jiuwenswarm/channels/web/enterprise_catalog.py
 - jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
 designs: []
-design_note: 本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。
+design_note: "本次修复企业版 agent_id 维度的配额策略匹配（issue #7427），针对 PR #11164。根因包含 e2a 锁定版本缺 agent_id 允许名、DB match_expr JSON 字符串形式被 e2a 拒绝、agent_id 传递链路缺失与 agent_identity 优先选择；属于既有行为小范围修复，未另建设计文档。"
 ---
 
 # 企业版 agent_id 配额策略匹配失效（issue #7427 / PR #11164）

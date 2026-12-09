@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import logging
+import time
+
 from jiuwenswarm.common.schema.agent import AgentResponse
 
 logger = logging.getLogger(__name__)
@@ -27,8 +29,11 @@ class AssetsManagement:
                     AssetPublishAPI,
                 )
 
+                from jiuwenswarm.server.runtime.marketplace.asset_publish_context import publish_auth_mode
+
                 api = AssetPublishAPI(
-                    get_workspace_dir() / "marketplace" / "publishing"
+                    get_workspace_dir() / "marketplace" / "publishing",
+                    auth_mode=publish_auth_mode(),
                 )
                 try:
                     await api.start()
@@ -62,47 +67,78 @@ class AssetsManagement:
             available = False
         return available
 
-    async def _handle_asset_publish(self, ws, request, send_lock):
-        host = self.host
-        from jiuwenswarm.server.runtime.marketplace.asset_publish_api import (
-            PublishAPIError,
+    async def publish(self, request, transport, *, trusted_ipc: bool = False) -> AgentResponse:
+        """Run a publish operation with identity admitted by the Gateway link."""
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_api import PublishAPIError
+        from jiuwenswarm.server.runtime.marketplace.asset_publish_context import (
+            PublishContextError,
+            publish_auth_mode,
+            publish_log_id,
+            publish_owner,
+            publish_trace_id,
+            reset_publish_trace,
+            set_publish_trace,
         )
-    
+
+        method = request.req_method.value.rsplit(".", 1)[-1]
+        trace = set_publish_trace(request.metadata)
+        started = time.monotonic()
+        mode = ""
         try:
             if request.channel_id != "web":
                 raise PublishAPIError("WEB_CHANNEL_REQUIRED")
-            preparation = getattr(host, "_preparation_registry", None)
-            if preparation is not None:
-                host._asset_start_task = preparation.start("assets")
-            api = await host._get_asset_publish_api()
-            payload = await api.call(
-                request.req_method.value.rsplit(".", 1)[-1],
-                request.params or {},
-                gateway_user=request.user_id,
+            params = dict(request.params or {})
+            mode = publish_auth_mode()
+            owner = publish_owner(
+                transport, params, mode=mode, trusted_ipc=trusted_ipc,
             )
+            params.pop("_publish_owner", None)
+            params.pop("_auth_mode", None)
+            preparation = getattr(self.host, "_preparation_registry", None)
+            if preparation is not None:
+                self.host._asset_start_task = preparation.start("assets")
+            api = await self.host._get_asset_publish_api()
+            if api.auth_mode != mode:
+                raise PublishAPIError("AUTH_MODE_UNSUPPORTED")
+            if mode == "keycloak":
+                payload = await api.call(method, params, gateway_user=request.user_id, iam_owner=owner)
+            else:
+                payload = await api.call(method, params, gateway_user=request.user_id)
             ok = True
-        except PublishAPIError as exc:
-            payload = {
-                "code": exc.code,
-                "error": exc.code,
-                "can_submit": False,
-                "errors": [{"code": exc.code, "field": exc.field}],
-            }
+        except (PublishAPIError, PublishContextError) as exc:
+            code = str(exc)
+            payload = {"code": code, "error": code, "can_submit": False,
+                       "errors": [{"code": code, "field": getattr(exc, "field", "")}]}
             ok = False
         except Exception:
-            payload = {
-                "code": "PUBLISH_UNAVAILABLE",
-                "error": "PUBLISH_UNAVAILABLE",
-                "can_submit": False,
-            }
+            payload = {"code": "PUBLISH_UNAVAILABLE", "error": "PUBLISH_UNAVAILABLE", "can_submit": False}
             ok = False
-        response = AgentResponse(
+            logger.error("event=asset_publish.rpc_failed service=agentserver method=%s", method)
+        finally:
+            trace_id = publish_trace_id()
+            reset_publish_trace(trace)
+        if method not in {"status", "local_status"} or not ok:
+            logger.log(
+                logging.INFO if ok else logging.WARNING,
+                "event=asset_publish.rpc service=agentserver trace_id=%s request_id=%s auth_mode=%s "
+                "method=%s draft_id=%s operation_id=%s size_bytes=%s result_code=%s duration_ms=%d",
+                trace_id, publish_log_id(request.request_id), mode, method,
+                publish_log_id(payload.get("draft_id")), publish_log_id(payload.get("operation_id")),
+                payload.get("size_bytes", 0), "OK" if ok else payload.get("code"),
+                (time.monotonic() - started) * 1000,
+            )
+        return AgentResponse(
             request_id=request.request_id,
             channel_id=request.channel_id,
             ok=ok,
             payload=payload,
             agent_ref=request.agent_ref,
         )
-        wire = host.services.encode_response(response, response_id=request.request_id)
+
+    async def _handle_asset_publish(self, ws, request, send_lock):
+        from jiuwenswarm.server.worker.gateway_bridge import WorkerGatewayBridge
+
+        response = await self.publish(request, ws, trusted_ipc=isinstance(ws, WorkerGatewayBridge))
+        wire = self.host.services.encode_response(response, response_id=request.request_id)
         async with send_lock:
-            await host.services.send(ws, wire)
+            await self.host.services.send(ws, wire)

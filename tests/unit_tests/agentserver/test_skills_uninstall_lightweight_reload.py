@@ -136,6 +136,51 @@ async def test_uninstall_failure_does_not_trigger_any_reload(swarm_with_fake_ada
 
 
 @pytest.mark.asyncio
+async def test_batch_uninstall_with_success_triggers_light_refresh(swarm_with_fake_adapter):
+    """批量里只要有成功项，就轻量刷新，不重建整个 agent。"""
+    swarm = swarm_with_fake_adapter
+
+    async def handle_skills_uninstall_batch(params):
+        return {"success": False, "succeeded_count": 1, "failed_count": 1, "results": []}
+
+    swarm._skill_manager.handle_skills_uninstall_batch = handle_skills_uninstall_batch
+    request = AgentRequest(
+        request_id="batch-1",
+        req_method=ReqMethod.SKILLS_UNINSTALL_BATCH,
+        params={"items": [{"name": "docx"}]},
+    )
+
+    response = await swarm._handle_skills_request(request)
+
+    assert response is not None
+    assert response.ok is True
+    assert swarm._adapter.refresh_called is True
+    assert swarm._adapter.create_called is False
+
+
+@pytest.mark.asyncio
+async def test_batch_uninstall_without_success_does_not_refresh(swarm_with_fake_adapter):
+    swarm = swarm_with_fake_adapter
+
+    async def handle_skills_uninstall_batch(params):
+        return {"success": False, "succeeded_count": 0, "failed_count": 1, "results": []}
+
+    swarm._skill_manager.handle_skills_uninstall_batch = handle_skills_uninstall_batch
+    request = AgentRequest(
+        request_id="batch-2",
+        req_method=ReqMethod.SKILLS_UNINSTALL_BATCH,
+        params={"items": [{"name": "missing"}]},
+    )
+
+    response = await swarm._handle_skills_request(request)
+
+    assert response is not None
+    assert response.payload["succeeded_count"] == 0
+    assert swarm._adapter.refresh_called is False
+    assert swarm._adapter.create_called is False
+
+
+@pytest.mark.asyncio
 async def test_skillpack_prepare_does_not_reload_agent(swarm_with_fake_adapter):
     swarm = swarm_with_fake_adapter
 

@@ -42,7 +42,7 @@ def is_valid_target_channel_id(raw: str) -> bool:
     s = str(raw or "").strip()
     if not s:
         return False
-    if s.startswith("feishu_enterprise:"):
+    if s.lower().startswith("feishu_enterprise:"):
         return bool(_feishu_enterprise_app_id(s))
     try:
         CronTargetChannel(s.lower())
@@ -57,12 +57,12 @@ def normalize_target_channel_id(
     s = str(raw or "").strip()
     if not s:
         return default
-    if s.startswith("feishu_enterprise:"):
+    low = s.lower()
+    if low.startswith("feishu_enterprise:"):
         app_id = _feishu_enterprise_app_id(s)
         if app_id:
             return f"feishu_enterprise:{app_id}"
         return default
-    low = s.lower()
     try:
         return CronTargetChannel(low).value
     except ValueError:

@@ -12,8 +12,8 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { webClient, webRequest } from '../../../../channels/web/frontend/src/services/webClient';
-import { createRealtimeDuplexSession, RealtimeDuplexSession } from './qwenOmniSession';
-import { RealtimeProtocol } from './realtimeProtocol';
+import { createRealtimeDuplexSession, RealtimeDuplexSession } from './realtimeDuplexSession';
+import { availableRealtimeProviders, RealtimeProtocol } from './realtimeProtocol';
 import { isVideoSourceReady, RealtimeVideoFrameScheduler, waitForFirstVideoFrame } from './videoSource';
 import { captureVideoFrame, FrameEncoder } from './frameEncoding';
 import { setDuplexVoicePhase } from '../duplexAudioMeter';
@@ -215,7 +215,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
     await prepareConversationInput(transcript);
     const turnId = crypto.randomUUID();
     appendChat('user', transcript);
-    reportRealtimeEvent('qwen_user_instruction_captured', {
+    reportRealtimeEvent('realtime_user_instruction_captured', {
       question: transcript,
       source: 'voice',
       turn_id: turnId,
@@ -420,7 +420,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
 
     const captureVideo = async (video: HTMLVideoElement, sourceId: string): Promise<CapturedFrame | null> => {
       const canvas = canvasRef.current;
-      if (!canvas) return null;
+      if (!canvas || !imageInputEnabledRef.current) return null;
       const frame = await captureVideoFrame(frameEncoder, video, canvas, sourceId, () => cancelled);
       if (!frame) return null;
       return {
@@ -483,8 +483,13 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
    * Windows desktop WebView rejects getDisplayMedia with "Not supported", #5283).
    * With `allowUnsupported` the caller handles that case instead of an error.
    */
+  const imageInputEnabledRef = useRef(true);
   const screenFallbackNoticeRef = useRef(SCREEN_SHARE_UNSUPPORTED_NOTICE);
   const startScreen = async (allowUnsupported = false): Promise<boolean | 'unsupported'> => {
+    if (!imageInputEnabledRef.current) {
+      setError(t('settingsPanel.realtimeModel.imageNotConfigured'));
+      return false;
+    }
     screenFallbackNoticeRef.current = SCREEN_SHARE_UNSUPPORTED_NOTICE;
     if (duplexRef.current?.supportsImageInput === false) {
       rejectImageSharing(t('videoLive.screenCapture.imagePreviouslyRejected'));
@@ -617,6 +622,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           search_session_id: searchSessionRef.current,
         });
         if (mediaGeneration !== mediaGenerationRef.current) return;
+        imageInputEnabledRef.current = config.image_input_enabled !== false;
         if (config.provider === 'qwen_omni') {
           reportRealtimeEvent('qwen_local_asr_disabled', {
             reason: 'using_qwen_native_input_audio_transcription',
@@ -626,8 +632,8 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
           model: config.model,
           provider: config.provider || 'realtime',
         });
-        if (config.provider !== 'qwen_omni' && config.provider !== 'doubao') {
-          throw new Error(t('videoLive.qwenOnly'));
+        if (!config.provider || !availableRealtimeProviders.includes(config.provider)) {
+          throw new Error(t('videoLive.realtimeProviderUnavailable'));
         }
         const videoFrames = new RealtimeVideoFrameScheduler(RealtimeProtocol.frameIntervalMs(config.provider));
         startupStage = 'realtime_session_create';
@@ -730,7 +736,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                 await prepareConversationInput();
                 if (mediaGeneration !== mediaGenerationRef.current) throw new Error('全双工连接已更换。');
                 searchSessionId = searchSessionRef.current;
-                reportRealtimeEvent('qwen_tool_call_forwarding', {
+                reportRealtimeEvent('realtime_tool_call_forwarding', {
                   name: call.name,
                   call_id: call.callId,
                   job_id: toolArguments.job_id,
@@ -744,7 +750,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                   ? answerDuplexQuestion(searchSessionId.replace(/^task-duplex:/, ''), call.name, toolArguments)
                       .then((tool_result) => ({ tool_result }))
                   : webRequest<AgentAction & { call_id?: string; tool_result?: unknown }>(
-                  'video.qwen.tool',
+                  'video.realtime.tool',
                   {
                     name: call.name,
                     call_id: call.callId,
@@ -765,7 +771,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                       searchSessionId.replace(/^task-duplex:/, ''), 'jiuwen_task_answer', answerIntent,
                     ) };
                   }
-                  reportRealtimeEvent('qwen_tool_call_receipt', {
+                  reportRealtimeEvent('realtime_tool_call_receipt', {
                     name: call.name, call_id: call.callId,
                     job_id: action.search_job?.id || '',
                     decision: (action.tool_result as {state?: string})?.state === 'rejected' ? 'rejected' : 'accepted',
@@ -796,7 +802,7 @@ export const VideoLivePanel = forwardRef<VideoLivePanelHandle, VideoLivePanelPro
                 .catch((toolError) => {
                   const message = toolError instanceof Error ? toolError.message : 'Jiuwen Core Agent request failed';
                   if (mediaGeneration !== mediaGenerationRef.current) return;
-                  reportRealtimeEvent('qwen_tool_call_receipt', {
+                  reportRealtimeEvent('realtime_tool_call_receipt', {
                     name: call.name, call_id: call.callId, decision: 'rejected', message,
                   });
                   // Missing form fields are recoverable through the model's follow-up question.

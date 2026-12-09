@@ -106,6 +106,7 @@ export interface ConnectorDetail extends ConnectorSummary {
   /** Runtime extension: Keycloak token endpoint for X-Actor-Token. */
   dynamicTokenUrl?: string;
   sslVerify?: boolean;
+  serverTlsVerify?: boolean;
 }
 
 export type ConnectorConnectResponseType =

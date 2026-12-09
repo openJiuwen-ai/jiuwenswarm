@@ -67,13 +67,13 @@ export const managerAuthProvider: EnterpriseAuthProvider = {
       emptyReason: result.data?.empty_reason ?? null,
     };
   },
-  async setActiveCluster(jiuwenclawId: string) {
-    const result = await requestJson<ManagerResponse<{ jiuwenclaw_id: string }>>(
+  async setActiveCluster(clusterId: string) {
+    const result = await requestJson<ManagerResponse<{ cluster_id: string }>>(
       '/manager-api/v1/user-console/active-cluster',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jiuwenclaw_id: jiuwenclawId }),
+        body: JSON.stringify({ cluster_id: clusterId }),
       },
     );
     if (result.code !== 200) {

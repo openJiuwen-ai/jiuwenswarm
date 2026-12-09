@@ -61,7 +61,7 @@ def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
         if isinstance(entry, dict) and entry.get("cli_agent") in custom_names:
             entry.setdefault("mcp_server_command", team_mcp_server_command())
 
-_DEFAULT_MAX_ITERATIONS = 200
+_DEFAULT_MAX_ITERATIONS = 1000
 _DEFAULT_COMPLETION_TIMEOUT = 600.0
 # The leader coordinates the whole team for the lifetime of a long-horizon
 # task, so its inner ReAct loop must never be cut short. ``None`` means
@@ -568,6 +568,9 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         or str(leader_raw.get("display_name", "")).strip()
         or "TeamLeader"
     )
+    # A third-party harness leader names one of external_cli_agents; core
+    # validates the pairing, so only blank values are dropped here.
+    cli_agent = str(leader_raw.get("cli_agent") or "").strip() or None
     return {
         "goal": normalize_team_goal(leader_raw.get("goal"), path="leader.goal")
         if team_raw.get("dispatch_mode") == "scheduled" else None,
@@ -575,6 +578,7 @@ def _build_leader_spec(team_raw: dict[str, Any]) -> dict[str, Any]:
         "display_name": leader_raw.get("display_name", "Team Leader"),
         "name": leader_name,
         "persona": leader_raw.get("persona", "天才项目管理专家"),
+        "cli_agent": cli_agent,
     }
 
 
@@ -737,6 +741,10 @@ def load_team_spec_dict(
     spec_dict["max_subtask_depth"] = coerce_subtask_depth(team_raw.get("max_subtask_depth", 0))
     spec_dict["enable_hitt"] = team_raw.get("enable_hitt", True)
     spec_dict["enable_permissions"] = _resolve_enable_permissions(config_base)
+    # Require an explicit boolean opt-in for message delivery modes.
+    spec_dict["enable_message_delivery_modes"] = (
+        (config_base.get("experimental") or {}).get("team_message_delivery_enabled", False) is True
+    )
     # Experimental switch drives both frontend UI and backend org tools.
     spec_dict["enable_organization"] = bool(
         (config_base.get("experimental") or {}).get("team_organization_ui_enabled", False)
@@ -754,7 +762,7 @@ def load_team_spec_dict(
 
         if "goal" not in LeaderSpec.model_fields or "member_goal" not in TeamAgentSpec.model_fields:
             raise ValueError("Team Goal requires an updated openjiuwen dependency")
-        if spec_dict["leader"]["goal"] is not None and (team_raw.get("leader") or {}).get("cli_agent"):
+        if spec_dict["leader"]["goal"] is not None and spec_dict["leader"]["cli_agent"]:
             raise ValueError("leader.goal is not supported for a CLI leader")
 
     spec_dict["agents"] = agents

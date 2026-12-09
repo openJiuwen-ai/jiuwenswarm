@@ -16,7 +16,7 @@ from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.extensions.video_duplex.backend import task_adapter
 from jiuwenswarm.extensions.video_duplex.backend.tasks import TaskService, TaskStore
-from jiuwenswarm.extensions.video_duplex.backend.tasks.checkpoint import TaskCheckpoint
+from jiuwenswarm.server.runtime.video_task.checkpoint import TaskCheckpoint
 from jiuwenswarm.server.runtime.video_task import bridge
 from jiuwenswarm.server.runtime.video_task.execution import bind_task_execution
 from jiuwenswarm.server.runtime.video_task.server_adapter import VoiceTaskServerAdapter
@@ -388,7 +388,7 @@ async def test_saved_scope_queries_routed_metadata_and_checks_owner(monkeypatch,
         return SimpleNamespace(ok=True, payload={"user_id": "alice"})
 
     manager = task_adapter.VideoSearchManager(
-        None, SimpleNamespace(send_request=send), log_event=lambda _: None, qwen_active=lambda: True,
+        None, SimpleNamespace(send_request=send), log_event=lambda _: None,
     )
     ws = SimpleNamespace(_web_connection_user_id=owner)
     if owner == "alice":

@@ -225,7 +225,7 @@ def subscribed_manager(tmp_path, metadata):
     channel = SimpleNamespace(send_event=AsyncMock())
     manager = task_adapter.VideoSearchManager(
         channel, SimpleNamespace(send_request=metadata), path=tmp_path / "tasks.sqlite",
-        log_event=lambda _: None, qwen_active=lambda: True, authorize=lambda ws, scope: ("alice", scope),
+        log_event=lambda _: None, authorize=lambda ws, scope: ("alice", scope),
     )
     scope = "task-duplex:saved"
     task = TaskService._new("alice", scope, "Plan a meeting", {})

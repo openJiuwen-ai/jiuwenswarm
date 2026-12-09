@@ -176,9 +176,11 @@ function resetState({ installed = false, connected = false } = {}) {
     installed: { [plugin.id]: installed },
     connectionStateMap: { [plugin.id]: connected ? 'connected' : 'disconnected' },
     installingIds: {}, installPendingMap: {},
+    importedIds: {},
     detailCache: { [plugin.id]: { ...plugin, installed } },
     loadDetail: async () => true,
-    install: async id => { calls.install.push(id); },
+    install: async id => { calls.install.push(id); return { status: 'installed' }; },
+    discardImported: async () => {},
     clearInstallPending() {},
   };
   const connector = {
@@ -543,6 +545,32 @@ test('memory plugin detail shows the managed HTTP listener without transport con
   });
 });
 
+for (const configured of [false, true]) {
+  test(`memory plugin detail shows Local connection setup (configured=${configured})`, async () => {
+    resetState({ installed: true, connected: true });
+    globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = { mode: 'local', configured, supported: true };
+
+    await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
+      const card = host.querySelector('[data-testid="connector-market-memory-service"][data-variant="local"]');
+      assert.ok(card);
+      assert.match(card.textContent, /本机记忆服务/);
+      assert.match(card.textContent, configured ? /按需启动服务/ : /jiuwen-memory connect jiuwenswarm/);
+    });
+  });
+}
+
+test('memory plugin detail shows when the installed dependency cannot use Local memory', async () => {
+  resetState({ installed: true, connected: true });
+  globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = {
+    mode: 'local', configured: true, supported: false,
+  };
+  await render(PluginDetailPage, { id: plugin.id, onBack() {} }, async host => {
+    const card = host.querySelector('[data-testid="connector-market-memory-service"][data-variant="local"]');
+    assert.ok(card);
+    assert.match(card.textContent, /请安装支持 Swarm Local 记忆的 jiuwenmemory 版本/);
+  });
+});
+
 test('memory plugin detail remains usable without listener status', async () => {
   resetState({ installed: true, connected: true });
   globalThis.pluginActionState.detailCache[plugin.id].memoryAccess = { mode: 'http', managed_http: null };
@@ -710,7 +738,7 @@ test('system plugin detail marks an installed version that is not active', async
   resetState();
   globalThis.systemPluginActionState.detailCache['target-asset'] = {
     ...activeHandoverDetail(),
-    installedVersion: '1.0.0', active: false,
+    installedVersion: '1.0.0', active: false, enabled: false,
     versionStates: [{ version: '1.0.0', status: 'standby', error: '' }],
   };
   await render(SystemPluginDetailPage, { id: 'target-asset', onBack() {} }, async host => {

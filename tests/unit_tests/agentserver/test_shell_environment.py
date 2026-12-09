@@ -337,3 +337,22 @@ def test_verified_missing_shell_is_reported_as_unavailable():
     )
     assert "- Bash/sh: unavailable" in prompt
     assert "not yet verified" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("platform", "capabilities", "expected"),
+    [
+        ("linux", {}, "not yet verified"),
+        ("linux", {"detected": True}, "neither bash nor sh found"),
+        ("linux", {"detected": True, "posix_shell": "/bin/sh"}, "sh only"),
+        ("darwin", {"detected": True, "path_bash": "/bin/bash", "posix_shell": "/bin/bash"}, "bash available"),
+        ("win32", {
+            "detected": True, "powershell": r"C:\PowerShell\pwsh.exe", "git_bash": r"C:\Git\bin\bash.exe",
+            "path_bash": r"C:\Windows\System32\bash.exe",
+        }, "PowerShell available, Git Bash available, PATH bash is a WSL stub"),
+    ],
+)
+def test_runtime_shell_attachment_reports_capability_without_executable_paths(platform, capabilities, expected):
+    snapshot = shell_module.ShellCapabilities(**capabilities)
+    content = shell_module.shell_capability_facts("en", platform, snapshot)
+    assert content == f"- Shell capabilities: {expected}"

@@ -816,22 +816,17 @@ def get_default_project_session_workspace_dir(session_id: str | None = None) -> 
     一次性会话目录。
     """
 
-    from jiuwenswarm.common.sandbox_fs import ensure_sandbox_writable
-
     base = get_default_project_workspace_dir()
     raw_session = str(session_id or "").strip()
     if not raw_session:
         base.mkdir(parents=True, exist_ok=True)
-        ensure_sandbox_writable(base)
         return base
     safe_session = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_session).strip("._-")
     if not safe_session:
         base.mkdir(parents=True, exist_ok=True)
-        ensure_sandbox_writable(base)
         return base
     workspace = base / safe_session
     workspace.mkdir(parents=True, exist_ok=True)
-    ensure_sandbox_writable(workspace)
     return workspace
 
 
@@ -955,21 +950,17 @@ def get_interactions_dir() -> Path:
 
 
 def get_cron_jobs_path() -> Path:
-    """
-    cron_jobs.json 的规范路径，固定在 ``agent/home`` 下。
+    """Return the file-based Gateway cron store used by Swarm readers."""
+    from agent_gateway.common.paths import get_cron_jobs_path as get_gateway_cron_jobs_path
 
-    Gateway、Agent 工具与存储层统一经本函数取路径，禁止在业务代码中
-    硬编码该路径。历史版本遗留的 ``gateway/cron_jobs.json`` 不再读取。
-    """
-
-    return get_agent_home_dir() / "cron_jobs.json"
+    return get_gateway_cron_jobs_path()
 
 
 def get_heartbeat_jobs_path() -> Path:
     """
     心跳任务文件（heartbeat_jobs.json）规范路径，位于 ``agent/home``。
 
-    与 :func:`get_cron_jobs_path` 同目录，禁止在业务代码中硬编码该路径。
+    心跳任务路径由 Agent 持有，禁止在业务代码中硬编码该路径。
     """
     
     return get_agent_home_dir() / "heartbeat_jobs.json"

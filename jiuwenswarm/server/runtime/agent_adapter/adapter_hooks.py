@@ -38,7 +38,7 @@ class AdapterHookServices(Protocol):
 
 class ExtensionAdapterHookServices:
     async def sync_conversation_context(self, harness: Any, session_id: str) -> None:
-        from jiuwenswarm.extensions.video_duplex.backend.conversation_context import sync_conversation_context
+        from jiuwenswarm.server.runtime.session.conversation_context import sync_conversation_context
 
         await sync_conversation_context(harness, session_id)
 

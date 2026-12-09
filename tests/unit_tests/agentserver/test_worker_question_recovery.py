@@ -5,21 +5,27 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.schema.agent import AgentRef, AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.interaction import team_permission_delivery
 from jiuwenswarm.runtime.service import AgentRuntime
 from jiuwenswarm.runtime.session.coordinator import RuntimeSessionCoordinator
 from jiuwenswarm.runtime.session.execution_registry import SessionExecutionRegistry
 from jiuwenswarm.runtime.session.model import SessionWorkKind, TeamExecutionDetails, TeamWaiterKind
+from jiuwenswarm.runtime.team_session_lifecycle import TeamSessionLifecycleAdapter
+from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.ipc.protocol import dump_agent_request
 from jiuwenswarm.server.worker.dispatcher import WorkerDispatcher
-from jiuwenswarm.server.worker.gateway_bridge import ConnHolder, WorkerGatewayBridge
+from jiuwenswarm.server.worker.gateway_bridge import (
+    ConnHolder, WorkerGatewayBridge, begin_delivery_tracking, end_delivery_tracking,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -106,9 +112,10 @@ class Recovery:
         self.bridge.events.finish(dispatch_id)
         return dispatch_id, events
 
-    async def subscribe(self, *, after=0, owner="owner"):
+    async def subscribe(self, *, after=0, owner="owner", original=None):
         self.conn.frames.clear()
-        query = replace(request("metadata"), req_method=ReqMethod.SESSION_GET_METADATA, is_stream=False, user_id=owner)
+        query = replace(original or request(), request_id="metadata", req_method=ReqMethod.SESSION_GET_METADATA,
+                        is_stream=False, user_id=owner)
         await self.dispatcher._subscribe({"payload": dump_agent_request(query), "subscribe": True,
                                           "after": after}, self.conn, self.generation)
         snapshot = next(frame["payload"] for frame in self.conn.frames if frame.get("kind") == "execution.snapshot")
@@ -245,9 +252,13 @@ async def test_evicted_question_frames_keep_all_pending_snapshot_fallbacks(recov
 
 
 @pytest.mark.parametrize("retained", [0, 2048])
-async def test_claim_failure_keeps_question_snapshot_retry(recovery, retained):
+@pytest.mark.parametrize("quiet_round", [False, True])
+async def test_claim_failure_keeps_question_snapshot_retry(recovery, retained, quiet_round):
     recovery.bridge.events._max_events = retained
     dispatch, execution = await recovery.root(["A", "B"])
+    if quiet_round:
+        recovery.append(dispatch, {"event_type": "chat.processing_status",
+                                   "is_processing": False, "is_complete": True})
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def reject():
@@ -271,6 +282,13 @@ async def test_claim_failure_keeps_question_snapshot_retry(recovery, retained):
     assert recovery.runtime.recoverable_control("warm", "A", execution) is not None
     snapshot, _, _ = await recovery.subscribe()
     assert {q["request_id"] for d in snapshot["dispatches"] for q in d["pending_interactions"]} == {"A", "B"}
+    await recovery.answer("A", ["B"])
+    await recovery.answer("B")
+    snapshot, questions, _ = await recovery.subscribe()
+    assert not questions
+    assert all(not d["pending_interactions"] for d in snapshot["dispatches"])
+    assert not recovery.bridge.events.records[dispatch].interactions
+    recovery.bridge.events.register(request("root"), "replacement-after-successful-answer")
 
 
 @pytest.mark.parametrize("fault", [None, "failure", "cancel"])
@@ -336,3 +354,155 @@ async def test_persistent_team_recovery_does_not_replay_an_answered_question(rec
     finally:
         finish.set()
         await root.aclose()
+
+
+@pytest.mark.parametrize("case", [
+    "success", "claimed", "quiescing", "closed", "wrong_generation", "replaced_generation",
+    "blank_channel", "push_false", "push_error", "push_exhausted", "cancel", "pruned",
+])
+async def test_retired_permission_push_uses_original_verified_owner(recovery, monkeypatch, case):
+    runtime, coordinator = recovery.runtime, recovery.coordinator
+    runtime._closing = False
+    runtime._retiring_team_cards, runtime._team_card_notifications = {}, set()
+    manager = Mock()
+    manager.is_generation_running.return_value = False
+    runtime._session_runtime_lifecycle = TeamSessionLifecycleAdapter(coordinator, manager)
+    original = replace(request("smart-root", mode="team"), agent_ref=AgentRef("team", "review-team"),
+                       metadata={"app_id": "original-app"})
+    other = replace(original, request_id="another-request", user_id="other-user")
+    control_id, live_id, dispatch = "smart-old", "smart-live", "smart-retirement-replay"
+    retry = case.startswith("push_")
+    delivered = []
+
+    async def send(envelope):
+        ids = envelope["payload"]["question_request_ids"]
+        fails = case == "push_exhausted" or push.await_count == 1
+        if retry and ids == [control_id] and fails:
+            if case == "push_error":
+                raise ConnectionError("transient")
+            return False
+        with recovery.bridge.execution_scope(other):
+            await recovery.bridge.send(json.dumps(build_server_push_wire(envelope)))
+        if recovery.holder.conn is not None:
+            recovery.bridge.acknowledge({**recovery.conn.frames[-1], "delivered": True})
+        delivered.extend(ids)
+        return True
+
+    push = AsyncMock(side_effect=send)
+    monkeypatch.setattr("jiuwenswarm.runtime.team_session_lifecycle._RETIREMENT_RETRY_DELAYS", (0, 0, 0))
+    monkeypatch.setattr("jiuwenswarm.runtime.team_session_lifecycle.send_runtime_push", push)
+    pending = {control_id, live_id}
+    clear = AsyncMock(side_effect=lambda _, card: pending.discard(card))
+    monkeypatch.setattr(runtime, "_clear_pending_interaction", clear)
+    retire = Mock(wraps=coordinator.retire_team_permission_control)
+    monkeypatch.setattr(coordinator, "retire_team_permission_control", retire)
+    finish, claimed = asyncio.Event(), asyncio.Event()
+    recovery.bridge.events.register(original, dispatch)
+
+    async def producer(_context):
+        yield control_id
+        if case != "pruned":
+            yield live_id
+        await finish.wait()
+
+    async def answer():
+        claimed.set()
+        await finish.wait()
+
+    delivery = team_permission_delivery(original)
+    if case == "blank_channel":
+        delivery.channel_id = ""
+    stream = coordinator.run_team_stream(
+        "warm", original.request_id, SessionWorkKind.TEAM_REQUEST, producer,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT),
+        interaction_ids=lambda value: frozenset({value}), channel_id=original.channel_id, permission_delivery=delivery,
+    )
+    claim = None
+    token, receipt = begin_delivery_tracking()
+    try:
+        assert await anext(stream) == control_id
+        owner = runtime.get_session_snapshot("warm").executions[-1]
+        cursor = recovery.append(dispatch, question(control_id, execution_id=owner.execution_id,
+                                                    questions=[{"card_id": control_id}]))["sequence"]
+        if case != "pruned":
+            assert await anext(stream) == live_id
+            recovery.append(dispatch, question(live_id, execution_id=owner.execution_id,
+                                               questions=[{"card_id": live_id}]))
+        if case in {"success", "pruned", "quiescing"}:
+            assert coordinator.mark_waiting_for_input(owner.execution_id)
+        if case == "claimed":
+            claim = asyncio.create_task(coordinator.deliver_control("warm", (control_id,), answer))
+            await asyncio.wait_for(claimed.wait(), timeout=2)
+        elif case == "quiescing":
+            await coordinator.quiesce_session("warm")
+            assert retire("warm", 1, owner.execution_id, control_id) is None
+        elif case == "closed":
+            await coordinator.close_session("warm")
+        elif case == "replaced_generation":
+            read = coordinator.snapshot_session
+            async def cleared(*_args):
+                snapshot = read("warm")
+                monkeypatch.setattr(coordinator, "snapshot_session", lambda _: replace(snapshot, generation=2))
+            clear.side_effect = cleared
+        elif case == "pruned":
+            recovery.bridge.events.records.pop(dispatch)
+            recovery.holder.close_session()
+        if case == "cancel":
+            def cancel_after_clear(_, card):
+                pending.remove(card)
+                raise asyncio.CancelledError
+            original_clear = clear.side_effect
+            clear.side_effect = cancel_after_clear
+            with pytest.raises(asyncio.CancelledError):
+                await runtime.retire_member_permission_card("warm", 1, control_id)
+            clear.side_effect = original_clear
+        generation = 2 if case == "wrong_generation" else 1
+        assert await runtime.retire_member_permission_card("warm", generation, control_id) is (case != "claimed")
+        if retry:
+            assert await runtime.retire_member_permission_card("warm", 1, live_id)
+        await asyncio.gather(*runtime._team_card_notifications)
+        assert not receipt
+        if case == "cancel":
+            retire.assert_called_once()
+            assert clear.await_count == 2
+        sends = {"success", "push_false", "push_error", "push_exhausted", "cancel", "pruned"}
+        assert push.await_count == (4 if case == "push_exhausted" else 3 if retry else int(case in sends))
+        assert all(call.args[0]["channel_id"] == owner.channel_id for call in push.call_args_list)
+        if case in {"pruned", "success"}:
+            from agent_gateway.message_handler.message_handler import MessageHandler
+            from agent_gateway.channel_manager.web.web_connect import WebChannel
+            from e2a.wire_codec import parse_agent_server_wire_chunk
+
+            if case == "pruned":
+                recovery.generation = recovery.holder.open_session(recovery.conn)
+            snapshot, questions, replay = await recovery.subscribe(after=cursor - 1, original=original)
+            assert snapshot["is_processing"] is False
+            assert [item["request_id"] for item in questions] == ([] if case == "pruned" else [live_id])
+            notice, = (frame["payload"] for frame in replay if frame["payload"]["body"].get("event_type")
+                       == "team.permission.retired")
+            _, _, foreign = await recovery.subscribe(after=cursor, owner=other.user_id, original=other)
+            assert not foreign
+            chunk = parse_agent_server_wire_chunk(notice)
+            message = MessageHandler._chunk_to_message(chunk, session_id=notice["session_id"])
+            event_name = message.event_type.value if message.event_type is not None else message.payload["event_type"]
+            assert event_name == "team.permission.retired"
+            browser = WebChannel._build_event_payload(message, event_name)
+            assert browser["session_id"] == "warm"
+            assert browser["source"] == "permission_interrupt"
+            assert browser["team_smart_permission_retired"] is True
+            assert browser["question_request_ids"] == [control_id]
+        if case in sends | {"blank_channel", "closed"}:
+            assert not coordinator.has_control_target("warm", control_id)
+            assert runtime.recoverable_control("warm", control_id, owner.execution_id) is None
+        if case in sends:
+            expected = {control_id, live_id} if retry else {control_id}
+            assert set(delivered) == (expected - {control_id} if case == "push_exhausted" else expected)
+            sent = push.await_count
+            assert await runtime.retire_member_permission_card("warm", 1, control_id)
+            assert push.await_count == sent
+    finally:
+        end_delivery_tracking(token)
+        finish.set()
+        if claim is not None:
+            await claim
+        await stream.aclose()

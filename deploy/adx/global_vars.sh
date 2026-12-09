@@ -6,8 +6,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CUSTOM_ENV_FILE="${SCRIPT_DIR}/.env.custom"
 ENV_FILE="${SCRIPT_DIR}/.env"
 
-# 默认使用随部署脚本提供的 ADX 模板，支持指定其他模板路径。
-GATEWAY_CONFIG_TEMPLATE_FILE="${GATEWAY_CONFIG_TEMPLATE_FILE:-${SCRIPT_DIR}/conf/gateway-config.template.yaml}"
+# Gateway 配置模板：留空时优先用目标机已安装 agent-gateway 包内的
+# resources/config.agentos.yaml，找不到才回退到随部署脚本提供的模板。
+GATEWAY_CONFIG_TEMPLATE_FILE="${GATEWAY_CONFIG_TEMPLATE_FILE:-}"
+GATEWAY_CONFIG_TEMPLATE_FALLBACK="${SCRIPT_DIR}/conf/gateway-config.template.yaml"
 GATEWAY_CONFIG_FILE="${SCRIPT_DIR}/conf/gateway-config.yaml"
 # Gateway/AgentServer 共用一份 env，最终落到 <workspace>/config/.env。
 # 运行期配置面板只写这一份，避免 Gateway/AS 各自持有副本后模型凭据漂移。
@@ -71,7 +73,8 @@ declare -A DEPLOY_VARS=(
     ["EXTENSION_DIRS"]=""
     # Gateway config directory override. Defaults to <workspace>/config.
     ["JIUWENSWARM_GATEWAY_CONFIG_DIR"]=""
-    # Optional explicit Gateway template path; empty -> use the bundled ADX template.
+    # Optional explicit Gateway template path; empty -> agent-gateway package
+    # template on the target host, then the bundled ADX template as fallback.
     ["GATEWAY_CONFIG_TEMPLATE_FILE"]=""
     # AgentOS IAM; empty URL → http://MASTER_NODE_IP:8090 at deploy check time
     ["AGENTOS_AUTH_SERVICE_URL"]=""

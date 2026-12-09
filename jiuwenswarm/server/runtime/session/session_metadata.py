@@ -6,13 +6,14 @@ from __future__ import annotations
 import copy
 import contextvars
 from concurrent.futures import Future
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass, field as dataclass_field, replace as dataclass_replace
 import json
 import logging
 import os
 import queue
 import re
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -64,6 +65,8 @@ class _MetadataWriteOptions:
     expected_fields: dict[str, tuple[bool, Any]] | None = None
     migration_key: tuple[str, str] | None = None
     write_revision: int = 0
+    queued_at: float = dataclass_field(default_factory=time.monotonic)
+    source: str = "direct"
     replace_harness_checkpoint: bool = False
     # Capture caller ContextVars (TenantContext / sessions dir) for async writer.
     context: contextvars.Context = dataclass_field(default_factory=contextvars.copy_context, compare=False, repr=False)
@@ -94,8 +97,9 @@ _METADATA_CACHE: dict[str | tuple[str, str], dict[str, Any]] = {}
 _METADATA_CACHE_GENERATIONS: dict[str | tuple[str, str], int] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_DISK_STAMPS: dict[str | tuple[str, str], tuple[int, ...] | None] = {}
-_PENDING_FIELDS: dict[str | tuple[str, str], dict[str, tuple[int, Any]]] = {}
+_PENDING_FIELDS: dict[str | tuple[str, str], dict[str, tuple[int, Any, int]]] = {}
 _WRITE_REVISION = 0
+_HISTORY_PROJECTION_FIELDS = ("history_revision", "last_user_message_at", "last_turn_error")
 
 
 # 缓存容量帽:键空间随累计会话数增长,无帽则每会话一条永驻(issue#5240 残余:
@@ -143,6 +147,37 @@ def _changed_fields(before: dict[str, Any], after: dict[str, Any]) -> frozenset[
                      if key not in before or before[key] != value)
 
 
+def _history_revision(metadata: dict[str, Any]) -> int:
+    value = metadata.get("history_revision", 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _restore_history_projection(metadata: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    restored = metadata.copy()
+    for field in _HISTORY_PROJECTION_FIELDS:
+        if field in source:
+            restored[field] = copy.deepcopy(source[field])
+        else:
+            restored.pop(field, None)
+    return restored
+
+
+def _merge_pending_fields(metadata: dict[str, Any], pending: dict, cached: dict | None = None) -> dict[str, Any]:
+    """Keep pre-rewrite pending fields out of the current history projection."""
+    if cached is not None and _history_revision(cached) > _history_revision(metadata):
+        metadata = _restore_history_projection(metadata, cached)
+    merged = metadata.copy()
+    revision = _history_revision(metadata)
+    for field, value in pending.items():
+        if field == "history_revision":
+            continue
+        field_revision = value[2] if len(value) > 2 else 0
+        if field in _HISTORY_PROJECTION_FIELDS and field_revision < revision:
+            continue
+        merged[field] = value[1]
+    return merged
+
+
 def _refresh_written_cache(session_id: str, written: dict[str, Any], options: _MetadataWriteOptions) -> None:
     # Another process may have written after our atomic replacement. Force a
     # disk comparison before trusting this write snapshot on the next read.
@@ -153,8 +188,7 @@ def _refresh_written_cache(session_id: str, written: dict[str, Any], options: _M
         pending = _PENDING_FIELDS.get(cache_key, {})
         if options.write_revision:
             pending = {key: value for key, value in pending.items() if value[0] > options.write_revision}
-        cached = written.copy()
-        cached.update({key: value[1] for key, value in pending.items()})
+        cached = _merge_pending_fields(written, pending, _METADATA_CACHE.get(cache_key))
         _PENDING_FIELDS[cache_key] = pending
         _METADATA_CACHE[cache_key] = cached
         _CACHE_DISK_STAMPS[cache_key] = stamp
@@ -183,6 +217,67 @@ def patch_session_metadata(session_id: str, fields: dict[str, Any]) -> dict[str,
     written = _write_metadata_sync(session_id, metadata, options)
     _refresh_written_cache(session_id, written, options)
     return written
+
+
+def record_session_turn_error(
+    session_id: str, error: dict[str, Any], *, history_revision: int | None = None,
+) -> None:
+    """Keep the newest durable failure without replacing Worker-owned fields."""
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    metadata = lc.raw_metadata(session_id)
+    with lc.resource_lock("project", lc.project_id_for(metadata)), lc.resource_lock("session", session_id):
+        lc.write_guard(session_id)
+        current = lc.raw_metadata(session_id)
+        if not current:
+            return
+        if history_revision is not None:
+            revision = int(lc.state("session", session_id).get("history_revision", 0))
+            if revision != history_revision:
+                return
+        previous = current.get("last_turn_error")
+        if isinstance(previous, dict) and previous.get("timestamp", 0) > error["timestamp"]:
+            return
+        current["last_turn_error"] = copy.deepcopy(error)
+        options = _MetadataWriteOptions(merge_fields=frozenset({"last_turn_error"}))
+        written = _write_metadata_unfenced(session_id, current, options)
+        _refresh_written_cache(session_id, written, options)
+
+
+def reconcile_session_history_error(session_id: str, records: list[dict[str, Any]]) -> None:
+    """Rebuild the failure projection from a replacement main transcript.
+
+    The caller holds project then session locks through history replacement
+    and this update, so neither an append nor its projection can interleave.
+    """
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    current = lc.raw_metadata(session_id)
+    if not current:
+        return
+    records = [record for record in records if isinstance(record, dict)]
+    # Parent failures remain historical context, not the fork's current error.
+    failures = []
+    for record in records:
+        if (
+            record.get("supervisor_failure_record")
+            and not record.get("forked_from")
+            and isinstance(record.get("timestamp"), (int, float))
+        ):
+            failures.append(record)
+    latest = max(failures, key=lambda record: record.get("timestamp", 0), default=None)
+    current["last_turn_error"] = None if latest is None else {
+        "request_id": latest.get("request_id"), "error": latest.get("content", ""),
+        "code": latest.get("code"), "timestamp": latest.get("timestamp", 0),
+    }
+    current["last_user_message_at"] = max(
+        (record["timestamp"] for record in records
+         if record.get("role") == "user" and isinstance(record.get("timestamp"), (int, float))), default=0,
+    )
+    current["history_revision"] = int(lc.state("session", session_id).get("history_revision", 0))
+    options = _MetadataWriteOptions(merge_fields=frozenset(_HISTORY_PROJECTION_FIELDS))
+    written = _write_metadata_unfenced(session_id, current, options)
+    _refresh_written_cache(session_id, written, options)
 
 
 def switch_session_to_legacy_model(session_id: str, model_name: str) -> dict[str, Any]:
@@ -388,8 +483,8 @@ def _bump_rebind_gen(session_id: str) -> None:
 
 # 会话标题自动生成的截取长度
 _TITLE_MAX_LEN = 50
-# 心跳任务会话目录前缀，不参与 session.list 等列表展示
-_EPHEMERAL_PROBE_SESSION_PREFIXES = ("health_check_", "heartbeat_")
+# Skip internal directories (including .prewarm) and transient probe sessions.
+_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_")
 _DELIVERY_KIND_SERVER_PUSH = "server_push"
 # user_id 白名单: 仅允许字母数字及 _-, 拒绝路径遍历字符
 _SAFE_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -832,6 +927,11 @@ def _read_metadata_with_status(
                 cached = None
             if cached is not None and _CACHE_DISK_STAMPS.get(key, stamp) == stamp:
                 # 缓存只在成功读取后写入，命中即健康。
+                logger.debug(
+                    "[Runtime] metadata_read session_id=%s pid=%s source=cache generation=%s "
+                    "pending_fields=%s disk_stamp=%s",
+                    session_id, os.getpid(), generation, sorted(_PENDING_FIELDS.get(key, {})), stamp,
+                )
                 return cached.copy(), False
     # cache_bust=True 或缓存没有数据时，强制读磁盘
     fpath = get_agent_sessions_dir() / session_id / "metadata.json"
@@ -879,10 +979,14 @@ def _read_metadata_with_status(
             type(data).__name__, session_id,
         )
         return {}, True
+    logger.debug(
+        "[Runtime] metadata_read session_id=%s pid=%s source=disk cache_bust=%s generation=%s",
+        session_id, os.getpid(), cache_bust, generation,
+    )
     if not cache_bust:
         with _CACHE_LOCK:
             cache_key = _metadata_cache_key(session_id)
-            data.update({field: value[1] for field, value in _PENDING_FIELDS.get(cache_key, {}).items()})
+            data = _merge_pending_fields(data, _PENDING_FIELDS.get(cache_key, {}))
             _evict_metadata_cache_locked()
             _METADATA_CACHE[cache_key] = data.copy()
             _METADATA_CACHE_GENERATIONS[cache_key] = generation
@@ -916,12 +1020,43 @@ def _write_metadata_sync(
 ) -> dict[str, Any]:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
     project_id = lc.project_id_for(metadata)
-    with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
-        previous = lc.raw_metadata(session_id)
-        if not previous or lc.project_id_for(previous) != project_id:
-            lc.guard(project_id=project_id)
-        lc.write_guard(session_id, options.lifecycle_generation if options else None)
-        return _write_metadata_unfenced(session_id, metadata, options)
+    unfenced_error: Exception | None = None
+    try:
+        with lc.resource_lock("project", project_id), lc.resource_lock("session", session_id):
+            previous = lc.raw_metadata(session_id)
+            if not previous or lc.project_id_for(previous) != project_id:
+                lc.guard(project_id=project_id)
+            lc.write_guard(session_id, options.lifecycle_generation if options else None)
+            started = time.monotonic()
+            try:
+                written = _write_metadata_unfenced(session_id, metadata, options)
+            except Exception as exc:
+                unfenced_error = exc
+                raise
+    finally:
+        if unfenced_error is not None:
+            # 日志必须在跨进程锁释放之后发射: 子进程的 stderr 可能指向无人
+            # 排空的管道, 锁内同步写 stderr 一旦阻塞就会放大成其他进程的
+            # 锁获取超时。
+            _log_metadata_write_failure(session_id, options, unfenced_error)
+    # per-write 诊断走 DEBUG: console/file handler 均为 INFO 级, 每次写元数据
+    # 都在 INFO 输出会污染常规日志, 且子进程场景会写满 stderr 管道。
+    changed = sorted(_changed_fields(previous, written))
+    submitted = sorted(options.merge_fields if options and options.merge_fields is not None else metadata)
+    logger.debug(
+        "[Runtime] metadata_committed session_id=%s pid=%s thread=%s source=%s revision=%s "
+        "generation=%s submitted_fields=%s changed_fields=%s preserved_fields=%s "
+        "queue_wait_ms=%.1f write_ms=%.1f",
+        session_id, os.getpid(), threading.current_thread().name,
+        options.source if options and options.source != "direct"
+        else sys._getframe(1).f_code.co_name,  # pylint: disable=protected-access
+        options.write_revision if options else 0,
+        options.lifecycle_generation if options else None, submitted, changed,
+        [key for key in submitted if key in metadata and metadata.get(key) != written.get(key)],
+        (started - options.queued_at) * 1000 if options else 0,
+        (time.monotonic() - started) * 1000,
+    )
+    return written
 
 
 def _write_metadata_unfenced(
@@ -1070,6 +1205,38 @@ def _write_metadata_unfenced(
                 to_write["model_selection"] = current["model_selection"]
             else:
                 to_write.pop("model_selection", None)
+        # Only explicit model policy updates own model_mode; chat snapshots
+        # and legacy selection writes must preserve the committed policy.
+        owns_model_mode = options.merge_fields is not None and "model_mode" in options.merge_fields
+        if current is not None and not owns_model_mode:
+            to_write = dict(to_write)
+            if "model_mode" in current:
+                to_write["model_mode"] = current["model_mode"]
+            else:
+                to_write.pop("model_mode", None)
+        # Only the explicit Front projection owns this field. An older Runtime
+        # snapshot must neither erase a new failure nor resurrect a cleared one.
+        owns_turn_error = options.merge_fields is not None and "last_turn_error" in options.merge_fields
+        if current is not None and not owns_turn_error:
+            to_write = dict(to_write)
+            if "last_turn_error" in current:
+                to_write["last_turn_error"] = copy.deepcopy(current["last_turn_error"])
+            else:
+                to_write.pop("last_turn_error", None)
+        # A rewind owns these fields together. Old queued snapshots may still
+        # rename a Session, but cannot restore activity from a removed turn.
+        if current is not None:
+            if _history_revision(metadata) < _history_revision(current):
+                to_write = _restore_history_projection(to_write, current)
+            owns_history_revision = (
+                options.merge_fields is not None and "history_revision" in options.merge_fields
+            )
+            if not owns_history_revision:
+                to_write = dict(to_write)
+                if "history_revision" in current:
+                    to_write["history_revision"] = current["history_revision"]
+                else:
+                    to_write.pop("history_revision", None)
         owns_moa = options.owns_moa_enabled or (
             options.merge_fields is not None and "moa_enabled" in options.merge_fields
         )
@@ -1120,12 +1287,21 @@ def _write_metadata_unfenced(
 
 def update_session_model_selection(
     session_id: str, selection: dict[str, Any] | None, *, expected_selection: tuple[bool, Any] | None = None,
+    model_mode: str | None = None,
 ) -> None:
-    """Update only selection through the shared lifecycle/atomic-write boundary."""
+    """Atomically update selection and an explicitly supplied client policy."""
+    from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+    validate_model_mode(model_mode, selection.get("type") if selection is not None else None)
+    fields = {"model_selection": selection}
+    if model_mode is not None:
+        if expected_selection is not None:
+            raise ValueError("model_mode cannot be combined with a selection migration")
+        fields["model_mode"] = model_mode
     _write_metadata_sync(
-        session_id, {"model_selection": selection},
+        session_id, fields,
         _MetadataWriteOptions(
-            merge_fields=frozenset({"model_selection"}),
+            merge_fields=frozenset(fields),
             expected_fields={"model_selection": expected_selection} if expected_selection is not None else None,
         ),
     )
@@ -1203,7 +1379,15 @@ def _log_metadata_write_failure(
     if expected_migration_race:
         logger.debug("metadata migration skipped: session=%s reason=%s", session_id, exc)
     else:
-        logger.warning("metadata 异步写入失败: session=%s error=%s", session_id, exc)
+        # 每次失败仅一条告警（既有日志契约），结构化诊断字段并入同一条记录。
+        logger.warning(
+            "metadata 异步写入失败: session=%s error=%s pid=%s source=%s revision=%s fields=%s error_type=%s",
+            session_id, exc, os.getpid(),
+            options.source if options else "direct",
+            options.write_revision if options else 0,
+            sorted(options.merge_fields) if options and options.merge_fields is not None else "snapshot",
+            type(exc).__name__,
+        )
 
 
 def _write_queued_metadata(sid, metadata, options) -> None:
@@ -1339,11 +1523,11 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         pending = _PENDING_FIELDS.setdefault(cache_key, {})
         for field in merge_fields if merge_fields is not None else metadata:
             if field in metadata:
-                pending[field] = (revision, copy.deepcopy(metadata[field]))
-        cached = metadata.copy()
-        cached.update({field: value[1] for field, value in pending.items()})
+                pending[field] = (revision, copy.deepcopy(metadata[field]), _history_revision(metadata))
+        cached = _merge_pending_fields(metadata, pending, _METADATA_CACHE.get(cache_key))
         _METADATA_CACHE[cache_key] = cached
-        _CACHE_DISK_STAMPS.setdefault(cache_key, _disk_stamp(session_id))
+        # An externally supplied snapshot is not bound to a fresh disk stamp.
+        _CACHE_DISK_STAMPS.setdefault(cache_key, None)
         _METADATA_CACHE_GENERATIONS[cache_key] = generation
     options = _MetadataWriteOptions(
         preserve_pin_fields=preserve_pin_fields,
@@ -1354,6 +1538,19 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
         write_revision=revision,
         owns_moa_enabled=owns_moa_enabled,
         replace_harness_checkpoint=replace_harness_checkpoint,
+    )
+    caller = sys._getframe(1)  # pylint: disable=protected-access
+    origin = caller.f_back or caller
+    options = dataclass_replace(
+        options, source=f"{caller.f_globals.get('__name__')}.{caller.f_code.co_name}"
+        f"<-{origin.f_globals.get('__name__')}.{origin.f_code.co_name}",
+    )
+    del caller, origin
+    logger.debug(
+        "[Runtime] metadata_submitted session_id=%s pid=%s source=%s revision=%s generation=%s "
+        "sync=%s queue_depth=%s fields=%s",
+        session_id, os.getpid(), options.source, revision, generation, sync_write,
+        _METADATA_QUEUE.qsize(), sorted(merge_fields if merge_fields is not None else metadata),
     )
     if sync_write:
         # P2: sync_write 路径同样需要 rebind 版本检查 —— set_session_pinned 等
@@ -1446,6 +1643,8 @@ def init_session_metadata(
     project_id: str = "",
     persist_session: bool = False,
     model: str = "",
+    model_mode: str | None = None,
+    model_selection: dict[str, Any] | None = None,
     moa_enabled: bool = False,
     cron_id: str = "",
     work_mode: str = "",
@@ -1499,6 +1698,13 @@ def init_session_metadata(
         "status": "idle",
         "work_mode": resolved_work_mode,
     }
+    from jiuwenswarm.common.model_selection_store import validate_model_mode
+
+    validate_model_mode(model_mode, model_selection.get("type") if model_selection is not None else None)
+    if model_mode is not None:
+        metadata["model_mode"] = model_mode
+    if model_selection is not None:
+        metadata["model_selection"] = model_selection
     if agent_group_name:
         metadata["agent_group_name"] = agent_group_name
     if client_app:
@@ -1506,7 +1712,7 @@ def init_session_metadata(
     from jiuwenswarm.runtime.app_role import normalize_execution_profile, normalize_npc_team
 
     execution_profile, role_instructions = normalize_execution_profile(
-        execution_profile, role_instructions, channel_id=channel_id,
+        execution_profile, role_instructions,
     )
     if npc_session or execution_profile == APP_ROLE_PROFILE:
         metadata["npc_session"] = True
@@ -1552,7 +1758,15 @@ def init_session_metadata(
                 "[workspace.quota] init_session_metadata precheck skipped",
                 exc_info=True,
             )
-    _write_metadata_sync(session_id, metadata)
+    if model_mode is None:
+        _write_metadata_sync(session_id, metadata)
+    else:
+        # Publish the full metadata on first write. If another writer has already
+        # initialized it, merge only the explicitly supplied model policy.
+        _write_metadata_sync(
+            session_id, metadata,
+            _MetadataWriteOptions(merge_fields=frozenset({"model_mode", "model_selection"})),
+        )
 
 
 def update_session_metadata(
@@ -2205,16 +2419,35 @@ def _normalize_session_equipment_names(value: Any) -> list[str]:
     return out
 
 
+class _KeepPresetMcpApplied:
+    """Sentinel: ``save_session_equipment`` leaves ``preset_mcp_applied`` unchanged."""
+
+
+_KEEP_PRESET_MCP_APPLIED = _KeepPresetMcpApplied()
+
+
 def save_session_equipment(
     session_id: str,
     *,
     agent_template_name: Any = "",
     plugin_names: Any = None,
     mcp: Any = None,
+    preset_mcp_applied: Any = _KEEP_PRESET_MCP_APPLIED,
 ) -> None:
-    """Persist the effective chat equipment after a successful mount."""
+    """Persist the effective chat equipment after a successful mount.
+
+    ``preset_mcp_applied`` records preset connectors whose default-on decision
+    has already been made. Omitting it keeps the previously saved list so a
+    plugin-only write does not forget which presets the user turned off.
+    """
     if not isinstance(session_id, str) or not session_id.strip():
         return
+    if preset_mcp_applied is _KEEP_PRESET_MCP_APPLIED:
+        applied = _normalize_session_equipment_names(
+            get_session_equipment(session_id, cache_bust=True).get("preset_mcp_applied")
+        )
+    else:
+        applied = _normalize_session_equipment_names(preset_mcp_applied)
     snapshot = {
         "agent_template_name": (
             agent_template_name.strip()
@@ -2223,6 +2456,7 @@ def save_session_equipment(
         ),
         "plugin_names": _normalize_session_equipment_names(plugin_names),
         "mcp": _normalize_session_equipment_names(mcp),
+        "preset_mcp_applied": applied,
     }
     if get_session_equipment(session_id, cache_bust=True) == snapshot:
         return
@@ -2260,6 +2494,7 @@ def get_session_equipment(
         ),
         "plugin_names": _normalize_session_equipment_names(raw.get("plugin_names")),
         "mcp": _normalize_session_equipment_names(raw.get("mcp")),
+        "preset_mcp_applied": _normalize_session_equipment_names(raw.get("preset_mcp_applied")),
     }
 
 
@@ -2376,7 +2611,7 @@ def set_session_pinned(session_id: str, pinned: bool) -> tuple[bool, int] | None
                     if not session_dir.is_dir():
                         continue
                     sid = session_dir.name
-                    if sid.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+                    if sid.startswith(_NON_LISTABLE_SESSION_PREFIXES):
                         continue
                     state = lc.state("session", sid)
                     if lc.logically_deleted(state) or lc.logically_archived(state):
@@ -2789,7 +3024,7 @@ def get_all_sessions_metadata(
             continue
 
         session_id = session_dir.name
-        if session_id.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+        if session_id.startswith(_NON_LISTABLE_SESSION_PREFIXES):
             continue
         state = lc.state("session", session_id)
         # Lifecycle state is authoritative for visibility: archive and delete
@@ -2953,7 +3188,7 @@ def _collect_all_sessions_metadata(
         if not session_dir.is_dir():
             continue
         sid = session_dir.name
-        if sid.startswith(_EPHEMERAL_PROBE_SESSION_PREFIXES):
+        if sid.startswith(_NON_LISTABLE_SESSION_PREFIXES):
             continue
         state = lc.state("session", sid)
         if lc.session_paths(sid, sessions_root=sessions_dir)[1].exists():
@@ -3023,8 +3258,6 @@ def _collect_all_sessions_metadata(
 # ``common.external_providers.provider("session_metadata")`` 反向取用（分层规则 R1）。
 # --------------------------------------------------------------------------- #
 def _register_common_provider() -> None:
-    import sys
-
     from e2a.provider_domains import PROVIDER_DOMAIN_SESSION_METADATA
 
     from jiuwenswarm.common.external_providers import register

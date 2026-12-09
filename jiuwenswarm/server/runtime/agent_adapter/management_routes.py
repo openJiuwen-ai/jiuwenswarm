@@ -10,6 +10,7 @@ _SKILLDEV_METHODS: frozenset[ReqMethod] = frozenset(
 
 _SKILL_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SKILLS_LIST: "handle_skills_list",
+    ReqMethod.SKILLS_LIST_PAGE: "handle_skills_list_page",
     ReqMethod.SKILLS_INSTALLED: "handle_skills_installed",
     ReqMethod.SKILLS_GET: "handle_skills_get",
     ReqMethod.SKILLS_VERSIONS_LIST: "handle_skills_versions_list",
@@ -22,6 +23,7 @@ _SKILL_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SKILLS_ENTERPRISE_INSTALL: "handle_skills_web_install",
     ReqMethod.SKILLS_PACK_MEMBER_INSTALL: "handle_skills_pack_member_install",
     ReqMethod.SKILLS_UNINSTALL: "handle_skills_uninstall",
+    ReqMethod.SKILLS_UNINSTALL_BATCH: "handle_skills_uninstall_batch",
     ReqMethod.SKILLS_IMPORT_LOCAL: "handle_skills_import_local",
     ReqMethod.SKILLS_IMPORT_UPLOAD: "handle_skills_import_upload",
     ReqMethod.SKILLS_CREATE_FROM_KNOWLEDGE: "handle_skills_create_from_knowledge",
@@ -85,6 +87,17 @@ _SESSION_ASSET_ROUTES: dict[ReqMethod, str] = {
     ReqMethod.SESSION_ASSETS_RENAME: "handle_session_assets_rename",
     ReqMethod.SESSION_ASSETS_REMOVE: "handle_session_assets_remove",
 }
+
+# Session default equipment (web): read/replace the global default MCP set
+# that fresh sessions inherit. Stateless RPCs answered before adapter setup in
+# process_message — an unrouted legal ReqMethod would otherwise fall through
+# to the chat path as an empty query.
+_SESSION_EQUIPMENT_DEFAULTS_ROUTES: frozenset[ReqMethod] = frozenset(
+    {
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET,
+        ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET,
+    }
+)
 
 # Handlers that persist a Skill visibility document; every one of them must
 # trigger a rail refresh so a grant or a revocation takes effect on the next

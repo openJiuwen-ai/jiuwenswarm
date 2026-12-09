@@ -8,6 +8,7 @@
     "unknownVersion": "unknown"
   },
   "userLogin": {
+    "expired": "Your login authorization has expired. Please sign in again.",
     "language": "Interface language",
     "title": "JiuwenSwarm Sign In",
     "username": "Username",
@@ -25,8 +26,6 @@
     "backToLogin": "Back to Sign in",
     "language": "Interface language",
     "noContext": "No Agent is available for this account. Please grant access in the Manager console first.",
-    "emptyTitleNoTemplate": "No Agent",
-    "noContextNoTemplate": "No Agent is available for this account. Please ask your administrator to add Agent Templates in the Manager console.",
     "loadFailed": "Failed to load Agent contexts.",
     "switchFailed": "Failed to switch context.",
     "noOrganization": "No organization",
@@ -805,11 +804,15 @@
       "inactivePlaceholder": "Start Full-duplex first…",
       "send": "Send question"
     },
+    "realtimeProviderUnavailable": "The selected realtime provider is unavailable.",
     "qwenOnly": "Only Qwen full-duplex is currently supported. Configure Qwen Omni Realtime in Settings."
   },
   "settingsPanel": {
+    "realtimeModel": {
+      "imageNotConfigured": "Image understanding is disabled for this realtime model. Enable it in model settings.","provider": "Provider", "api_base": "WebSocket URL", "api_key": "API key", "model_name": "Model name", "voice": "Voice", "add": "Add realtime model", "select": "Select a realtime model"},
     "memory": {
       "reconnect": "Reconnect",
+      "copyFailed": "Unable to copy automatically. Select the text and copy it manually.",
       "errors": {
         "not_enabled": "Enable the Memory management page in Settings.",
         "disconnected": "Swarm is disconnected. Reconnect and retry.",
@@ -819,6 +822,7 @@
       }
     },
     "multimodal": {
+      "realtime": "Realtime audio and video",
       "tab": "Multimodal models",
       "tabHelp": "Manage models for image, audio and video understanding, and image and video generation. Adjust tool switches and model bindings in Settings → Agent → Tools.",
       "purpose": "Model purpose",
@@ -851,6 +855,8 @@
       "empty": "No multimodal models configured",
       "emptyDescription": "Add a model and select its capabilities. If any matching tools are off, you can choose to enable them or keep them off when you save.",
       "tools": {
+        "realtime": "Realtime conversation",
+        "realtime_vision": "Image understanding",
         "vision": "Image processing",
         "audio": "Audio processing",
         "video": "Video understanding",
@@ -897,8 +903,9 @@
       "quotaLoggedOut": "Sign in to view",
       "signedIn": "Signed in",
       "enabled": "Enabled",
-      "quotaLabel": "Quota",
-      "weeklyQuotaDescription": "Quota refreshes every Monday at 8:00 and includes multiple models",
+      "quotaLabel": "Remaining quota",
+      "quotaResetDescription": "{{reset}}, and includes multiple models",
+      "quotaDescription": "Includes multiple models; credits are deducted as you use them",
       "loggedInDescription": "Limited-time free models are now available in the chat model dropdown",
       "endedTitle": "Campaign ended",
       "endedDescription": "This round of limited-time free models has ended. Thanks for taking part.",
@@ -1327,6 +1334,7 @@
       "rea": "Reverse engineering",
       "trajectoryUi": "Trajectory diagnosis",
       "kvCacheAffinity": "Compute affinity",
+      "teamMessageDelivery": "Team message interaction",
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "Scheduled dispatch",
       "skillPack": "Skill Packs",
@@ -1370,6 +1378,10 @@
       "qwenVoiceLabel": "Qwen voice",
       "doubaoProvider": "Doubao Seed-Realtime",
       "doubaoKeyLabel": "Doubao Voice API Key",
+      "vllmRequiredFields": "Enter the duplex WebSocket endpoint and deployment model. The API key is optional.",
+      "vllmApiKey": "API key (optional)",
+      "vllmEndpoint": "WebSocket endpoint",
+      "vllmModel": "Deployment model",
       "doubaoRequiredFields": "Enter a Doubao API key with realtime audio/video access. Leave other fields blank to use the defaults shown in gray.",
       "replyLanguageLabel": "Reply language",
       "replyLanguageDescription": "Controls the spoken and written reply language. Takes effect the next time Full-duplex starts.",
@@ -1381,6 +1393,8 @@
       "requiredFields": "Only the API key is required. Leave other fields blank to use the defaults shown in gray. Saved keys do not need to be entered again."
     },
     "fields": {
+      "realtime_model_id": {"title": "Realtime model", "description": "", "placeholder": "Select a realtime model"},
+      "realtime_reply_language": {"title": "Reply language", "description": "", "placeholder": ""},
       "vision_enabled": {
         "title": "Image processing",
         "description": "Use the selected model for this media type. Turning this off retains the model selection."
@@ -1659,6 +1673,10 @@
         "title": "Enable trajectory diagnosis",
         "description": "Show the Diagnosis and Attribution view in a session to find why a run failed and get optimization suggestions. Turning it on records trajectory data automatically; only data recorded after it is turned on can be diagnosed. When off, trajectory pages are hidden."
       },
+      "team_message_delivery_enabled": {
+        "title": "Enable team message delivery modes",
+        "description": "Enable private steer / follow_up / abort, Jev routing for broadcasts and group mentions, and pending-message context merging on steer. Off by default; when off, use the original interaction rules. Applies to new team sessions."
+      },
       "team_organization_ui_enabled": {
         "title": "Enable Swarm Organization UI",
         "description": "Show experimental multi-Team views and the organization task pool."
@@ -1700,7 +1718,7 @@
         "description": "Stop adding periodic Todo reminders to the context of Code agents in scheduled teams. Members can still use Todo tools."
       },
       "task_full_duplex_enabled": {
-        "title": "Enable Full-duplex in task chat",
+        "title": "Full-duplex realtime conversation",
         "description": "Full-duplex is only available in single-Agent mode; its entry is hidden in swarm/team mode. Show a Full-duplex action when the composer is empty. Start a continuous voice conversation; the switch below controls optional screen sharing."
       },
       "kv_cache_affinity_enabled": {
@@ -2134,10 +2152,40 @@
       "loadTeams": "Failed to load teams",
       "partialLoad": "Some team data failed to load. Showing available data",
       "deleteTeam": "Failed to delete team: {{team}}",
-      "stopTeam": "Failed to stop team"
+      "stopTeam": "Failed to stop team",
+      "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
+      "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
+      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid.",
+      "interact": {
+        "notActive": "Team is initializing, please try again later",
+        "sessionMismatch": "Session state mismatch, please refresh and retry",
+        "gateClosed": "Team is shutting down, please try again later",
+        "unknownHumanAgent": "Member not found, please check the name. Note: $ only addresses human members; to reach an AI member, use @member_name instead.",
+        "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
+        "noTeamBackend": "Team backend not ready, please try again later",
+        "agentUnavailable": "Target member not available, please check the member name",
+        "sendFailed": "Failed to send message, please try again later"
+      }
     }
   },
   "team": {
+    "delivery": {
+      "requested": "Requested mode",
+      "receipt": "Receipt",
+      "receiverDecision": "Receiver decision",
+      "handled": "Handled",
+      "pending": "Pending",
+      "unrecorded": "Not recorded",
+      "unavailable": "Not yet available",
+      "evidenceTip": "Modes come from native message metadata. Handled means consumed, not task completion. Historical broadcasts may lack a mode.",
+      "modes": {
+        "steer": "steer: notify at a tool boundary",
+        "follow_up": "follow_up: process after the current task",
+        "abort": "abort: stop immediately",
+        "drop": "drop: discard",
+        "legacy": "legacy: Jev unavailable; original behavior"
+      }
+    },
     "members": "Team Members",
     "quotaUsage": "Teams {{used}}/{{limit}}",
     "orgQuotaUsage": "Org {{used}}/{{limit}}",
@@ -2208,6 +2256,18 @@
       }
     },
     "memberTasksTitle": "Tasks executed by {{member}}",
+    "memberChat": {
+      "title": "Conversation with {{member}}",
+      "chatMode": "Chat",
+      "listMode": "Tasks",
+      "switchToChat": "Switch to conversation view",
+      "switchToList": "Switch back to task view",
+      "placeholder": "Message {{member}}…",
+      "hint": "Sent to {{member}} directly as you, same as @{{member}} in the team",
+      "send": "Send",
+      "empty": "No conversation with {{member}} yet",
+      "unreachable": "{{member}} has left the team and cannot receive messages"
+    },
     "memberTasks": "Their tasks",
     "noProcessData": "No execution process data for this member",
     "collapseView": "Collapse view",
@@ -2826,13 +2886,49 @@
     "historyLoadMore": "Load more history",
     "continuedFromChat": "Continued from chat",
     "openSourceChat": "Open source chat",
+    "ptc": {
+      "disabledBanner": "PTC mode is currently disabled. Existing PTC sessions remain read-only.",
+      "disabledNotice": "PTC mode is disabled. Enable JIUWENSWARM_PTC_ENABLED or switch to another mode to send messages.",
+      "requiresFullAccessBanner": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector below before sending.",
+      "requiresFullAccessNotice": "PTC mode currently requires Full Access permission. Please switch manually in the permission selector.",
+      "status": {
+        "running": "Running",
+        "yielded": "Running (yielded)",
+        "waitingApproval": "Waiting Approval",
+        "completed": "Completed",
+        "failed": "Failed",
+        "timedOut": "Timed Out",
+        "cancelled": "Cancelled",
+        "interrupted": "Interrupted (server restart)"
+      },
+      "subcall": {
+        "running": "Running",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "rejected": "Rejected",
+        "aborted": "Aborted"
+      },
+      "card": {
+        "defaultTitle": "PTC Script Run",
+        "subcallCount": "{{count}} sub-calls",
+        "scriptSection": "JavaScript Script",
+        "timelineSection": "Sub-call Timeline ({{count}})",
+        "outputSection": "Console & Return Output",
+        "argumentsLabel": "Arguments",
+        "resultLabel": "Result",
+        "spilledOutputHint": "Full output saved to: {{path}}"
+      }
+    },
     "config": {
       "mode": {
         "cluster": "Cluster",
         "clusterDesc": "Deep reasoning, complex tasks, long-running workflows",
-        "singleAgent": "Agent"
+        "singleAgent": "Agent",
+        "ptc": "PTC Mode",
+        "ptcDesc": "Batch multi-step tool calls and local aggregation in an isolated JS runtime"
       },
       "permission": {
+        "teamHittFallback": "Human-in-the-Team is enabled, so this Team uses ordinary approval. Disable it to use Smart Approval; other mixed capabilities are checked by the server.",
         "default": "Default",
         "defaultDesc": "Always ask when editing external files or accessing the internet",
         "automatic": "Smart Approval",
@@ -3101,8 +3197,6 @@
     "enterpriseContext": {
       "user": "User",
       "userContext": "User context",
-      "agentNameLabel": "Agent name",
-      "agentNameHint": "Agent Name",
       "modeAria": "Context mode",
       "selectAgent": "Select agent",
       "custom": "Custom",
@@ -3110,11 +3204,11 @@
       "botId": "bot_id",
       "groupId": "group_id",
       "userId": "user_id",
-      "jiuwenclawId": "jiuwenclaw_id",
+      "clusterId": "cluster_id",
       "apply": "Apply",
       "switching": "Switching...",
       "logout": "Log out",
-      "customRequired": "bot_id, group_id, user_id and jiuwenclaw_id are required",
+      "customRequired": "bot_id, group_id, user_id and cluster_id are required",
       "noMatch": "No matches",
       "pleaseSelect": "Select"
     }
@@ -3382,6 +3476,7 @@
       "upload": "Upload and install",
       "uploading": "Installing",
       "uploadFailed": "Installation failed",
+      "customAgentFileTooLarge": "File too large: the provider wheel and CLI combined must not exceed 512MB.",
       "removeCustomAgent": "Remove this agent",
       "removeCustomAgentConfirm": "Confirm removal",
       "claude": "Claude",
@@ -3416,6 +3511,8 @@
       "installNow": "Install",
       "notInstalledHint": "No SDK detected yet. Click",
       "savedHint": "Saved",
+      "unableEnableDeletedPath": "Cannot enable {{path}}: the executable no longer exists, the agent has been disabled.",
+      "unableEnableDeletedBuiltin": "Cannot enable the built-in CLI: the executable no longer exists, the agent has been disabled.",
       "detectSucceeded": "Detection passed",
       "editPath": "Edit",
       "openFile": "Open file",
@@ -3659,15 +3756,15 @@
     "template": {
       "trend": {
         "title": "Daily industry news",
-        "description": "Every day at 8am, send me the latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
+        "description": "Send me today's latest industry news for [your industry, e.g. customer service / finance / new energy], organized into a structured document."
       },
       "newspaper": {
         "title": "Market sentiment tracking",
-        "description": "Every day at noon, search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
+        "description": "Search and summarize the latest news and sentiment about [a company or product] from the past 24 hours"
       },
       "briefcase": {
         "title": "Weekly work report",
-        "description": "Every Friday at 6pm, generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
+        "description": "Generate my weekly report based on this week's chats, docs and sheets, including task progress and next week's plan, delivered as a document."
       }
     },
     "status": {
@@ -3957,7 +4054,9 @@
       "tokenUsageUnavailable": "Token usage was not fully recorded for this run",
       "collectionDisabledHint": "Enable Personal Context and content collection in settings before fetching now.",
       "collectionStoppingHint": "Collection is stopping. Wait until it has stopped and try again.",
-      "statePartial": "Partially completed: {{completed}}/{{total}}, {{failed}} failed",
+      "statePartial": "Partially completed",
+      "viewDetails": "View details",
+      "hideDetails": "Hide details",
       "stateFailed": "Failed",
       "failureStage": {
         "scan": "Failed at: directory scan",
@@ -3970,6 +4069,8 @@
         "unknown": "Failed at: unknown stage"
       },
       "failureCode": "Error code {{code}}",
+      "failureFileUnknown": "The content processor did not identify a specific file for this failure.",
+      "quarantinedFiles": "Files awaiting a retry (including earlier runs)",
       "failureCounts": "Scanned {{total}} · succeeded {{completed}} · failed {{failed}}",
       "failureOmitted": "{{count}} more failed items are not shown; check the run log for details",
       "stateWaiting": "Waiting",
@@ -4019,6 +4120,7 @@
       "dateRangeTitle": "Select Date Range",
       "dateRangePlaceholder": "Select a date range",
       "dateRangeRequired": "Select a custom date range",
+      "dateRangeInvalid": "Invalid date format. Use YYYY-MM-DD (e.g. 2026-12-08)",
       "addUrl": "+ Add",
       "frequencyLabel": "Auto fetch frequency",
       "frequencyHour": "Every {{n}} hour(s)",
@@ -4153,7 +4255,7 @@
       "disabled": "Disabled",
       "builtin": "Builtin",
       "prebuilt": "Prebuilt",
-      "user": "User-installed",
+      "user": "Marketplace",
       "local": "Local"
     },
     "mySkillsGroups": {
@@ -4176,7 +4278,7 @@
       "packs": "No skill packs yet"
     },
     "noPrebuiltSkills": "No prebuilt skills",
-    "noUserSkills": "No user-installed skills",
+    "noUserSkills": "No marketplace skills",
     "noLocalSkills": "No local skills",
     "skillTypes": {
       "skill": "Skill Pack",
@@ -4790,6 +4892,33 @@
     "installPrompt": "Enter plugin spec (plugin@marketplace)",
     "importPrompt": "Enter a local skill path on the server (SKILL.md or directory)",
     "uninstallConfirm": "Uninstall {{pluginName}}?",
+    "batchUninstall": {
+      "enter": "Batch uninstall",
+      "cancel": "Cancel",
+      "selectAll": "Select all",
+      "delete": "Uninstall",
+      "selected": "{{count}} selected",
+      "confirmTitle": "Batch uninstall",
+      "confirmMessage": "Uninstall {{count}} skills: {{preview}}",
+      "previewMore": "{{names}} and {{count}} total",
+      "nameSeparator": ", ",
+      "limitHint": "You can uninstall up to 50 skills at a time",
+      "protectedHint": "Built-in and prebuilt skills cannot be uninstalled",
+      "emptySelectable": "No skills can be uninstalled in the current list",
+      "deleting": "Uninstalling…",
+      "success": "Uninstalled {{count}} skills",
+      "partial": "Uninstalled {{succeeded}}, {{failed}} could not be uninstalled",
+      "unknown": "The uninstall result is unknown. Check the current list",
+      "errors": {
+        "prebuiltNotRemovable": "Built-in and prebuilt skills cannot be uninstalled",
+        "referenced": "This skill is still referenced by a skill pack",
+        "removeFailed": "The skill files could not be removed. Close the program using them and retry",
+        "notFound": "The skill was not found",
+        "failed": "Uninstall failed",
+        "invalid": "The batch uninstall request is invalid",
+        "tooMany": "You can uninstall up to 50 skills at a time"
+      }
+    },
     "overwriteConfirm": "Overwrite existing?",
     "messages": {
       "installing": "Installing: {{name}}...",
@@ -5034,6 +5163,9 @@
       "agentAccessDenied": "You are outside the authorized scope. The action was denied.",
       "duplicateName": "An Expert with this name already exists. Choose a different name and try again.",
       "deleteSuccess": "Expert \"{{name}}\" was deleted.",
+      "createSuccess": "Expert \"{{name}}\" was created.",
+      "installSuccess": "Expert \"{{name}}\" was installed.",
+      "uninstallSuccess": "Expert \"{{name}}\" was uninstalled.",
       "agentUnavailable": "This Expert is no longer available. Refresh the list and try again.",
       "agentDefinitionUnavailable": "This Expert definition is incomplete and cannot be used right now.",
       "skillUnavailable": "A selected skill is no longer available. Refresh the skill list and try again.",
@@ -5093,6 +5225,7 @@
       "subtitle": "Create a reusable Expert definition",
       "createOnly": "Create only",
       "createTabsLabel": "Creation type",
+      "unsavedTabConfirm": "This editor has unsaved changes. Switching will discard them. Continue?",
       "createAgentTab": "Create Expert",
       "basic": "Basic information",
       "idLabel": "Runtime id",
@@ -5112,6 +5245,7 @@
       "tagScrollNext": "View domain tags to the right",
       "removeTag": "Remove domain tag {{name}}",
       "customTagPlaceholder": "Enter a custom domain tag",
+      "customTagTooLong": "These custom domain tags exceed {{max}} characters: {{tags}}. Legacy tags are preserved in display and data, but shorten or remove the over-long tags before saving your edits.",
       "addCustomTag": "Add",
       "removeCustomTag": "Remove custom domain tag {{name}}",
       "tagOptions": {
@@ -5214,12 +5348,14 @@
         "memberUnavailable": "A selected Expert is unavailable or not Team-compatible.",
         "packageValidationError": "Expert Team package validation failed: {{reason}}",
         "createSuccess": "Expert Team \"{{name}}\" was created.",
+        "installSuccess": "Expert Team \"{{name}}\" was installed.",
         "uploadSuccess": "Expert Team package {{id}} was imported. Review it in My Expert Teams.",
         "uploadError": "Unable to import the Expert Team package. Check the file and try again.",
         "catalogEmpty": "No Expert Teams to show",
         "mineEmpty": "You do not have any Expert Teams yet",
         "noMatch": "No matching Expert Teams found",
-        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams."
+        "uploadImportedInstallFailed": "Expert Team package {{id}} was imported, but installation failed. Retry installation in My Expert Teams.",
+        "uninstallSuccess": "Expert Team \"{{name}}\" was uninstalled."
       },
       "detail": {
         "membersTitle": "Expert Team members",
@@ -5306,6 +5442,27 @@
   "chatUi": {
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
+    "skillApproval": {
+      "title": "Skill load approval",
+      "trustBuiltin": "builtin",
+      "trustPrebuilt": "enterprise prebuilt",
+      "versionLocal": "local (no version)",
+      "source": "Source",
+      "version": "Version",
+      "hash": "Permissions hash",
+      "cached": "This skill was already approved in this session (previous decision: {{decision}}); confirm to reuse it.",
+      "cachedLocal": "allow once",
+      "cachedSession": "allow for session",
+      "widened": "Permission increases (effective after approval)",
+      "tightened": "Restrictions (applied after approval)",
+      "rejected": "Declarations dropped by security policy (deny cannot be overridden)",
+      "approveOnce": "Allow once",
+      "approveOnceDesc": "Only for this skill activation",
+      "approveSession": "Allow for session",
+      "approveSessionDesc": "Approval cached for this session; revoked when the skill ends",
+      "continueWithout": "Continue without extra permissions",
+      "continueWithoutDesc": "Load the skill without granting additional permissions"
+    },
     "copyMessage": "Copy message",
     "copied": "Copied",
     "usageInput": "Input",
@@ -5785,7 +5942,7 @@
       "transientState": "The repository is merging or rebasing; branch switching is temporarily unavailable.",
       "branchNotFound": "Branch not found; refresh and try again.",
       "branchAlreadyExists": "A branch with this name already exists.",
-      "gitNotFound": "Git is not installed in this environment; branch features are unavailable.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run to use branch features.",
       "operationFailed": "Git operation failed; please retry later."
     },
     "publish": {
@@ -5830,7 +5987,7 @@
       "pushRejected": "The remote rejected the push; sync remote changes and check branch protection or permissions.",
       "gitTimeout": "Git operation timed out; check repository status and network, then retry.",
       "notGitRepository": "This project is not a Git repository.",
-      "gitNotFound": "Git is not installed in this environment.",
+      "gitNotFound": "Git is unavailable. Check that Git is installed and can run.",
       "projectDirMissing": "The project directory does not exist."
     },
     "reviewPanel": {
@@ -6284,7 +6441,11 @@
       "memoryAccess": {
         "managedHttp": "Built-in HTTP service",
         "serviceRunning": "Service running",
-        "serviceStopped": "Service not running"
+        "serviceStopped": "Service not running",
+        "localService": "Local memory service",
+        "localConfigured": "Configured. The service starts when memory is used.",
+        "localUnconfigured": "Connect Swarm to agent-memory with jiuwen-memory connect jiuwenswarm.",
+        "localUnsupported": "Install a version of jiuwenmemory that supports Swarm Local memory."
       },
       "breadcrumbMcp": "Connector details",
       "mcpDisconnectedBanner": "This plugin's connector isn't connected, so it can't be used normally",
@@ -6305,6 +6466,12 @@
         "remoteMcp": "Remote Connector",
         "skillOnly": "Skills only",
         "hub": "OpenJiuwen Agentic Hub"
+      },
+      "defaultSwitch": {
+        "label": "Use by default",
+        "hint": "When checked, new sessions will use this connector by default",
+        "unavailableHint": "Marked as default, but currently disconnected — new sessions will skip it",
+        "disabledDisconnected": "Connect first to set as default"
       },
       "cliSpecPresentHint": "Supports CLI-driven setup",
       "config": {
@@ -6403,7 +6570,9 @@
       "customConfigReserved": "Custom configuration cannot contain base fields.",
       "addJson": "Add JSON config",
       "addJsonHint": "Copy the config JSON from the MCP server's docs (prefer NPX or UVX config) and paste it below.",
-      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported)."
+      "addJsonHintHttpOnly": "Paste a remote MCP Servers JSON config (must include url; streamable-http / sse supported; stdio / NPX / UVX are not supported).",
+      "removeRow": "Remove row",
+      "addRow": "Add row"
     },
     "upload": {
       "hint": "Supports .zip packages. The manifest.json package_type selects the target: Agent plugins (plugin) or system plugins (extension).",
@@ -6517,6 +6686,9 @@
       "title": "Sign in with HUAWEI ID",
       "subtitle": "Sign in to use the models your account provides — no API key needed.",
       "accountTitle": "HUAWEI ID",
+      "openidLabel": "OpenID",
+      "openidCopy": "Copy",
+      "openidCopied": "Copied",
       "reasonModel": "This model requires signing in with a HUAWEI ID.",
       "reasonExpired": "Your session has expired. Please sign in again.",
       "login": "Sign in",
@@ -6924,6 +7096,22 @@
     "toggleHint": "When on, the system builds a general-purpose team as the session starts; the leader creates members per task without a build_team step",
     "readonlyHint": "The team has started; the bootstrap mode can no longer be changed"
   },
+  "teamLeaderHarness": {
+    "label": "Leader Engine",
+    "toggleHint": "Choose the harness the team leader runs on for this conversation: Jiuwen is native; Claude / Codex must be enabled under Settings → Agents → Third-party agents first. Fixed once the first message builds the team",
+    "readonlyHint": "The team has started; the leader engine can no longer be changed. Start a new conversation to switch",
+    "unavailableHint": "Not enabled under Settings → Agents → Third-party agents",
+    "options": {
+      "jiuwen": "Jiuwen",
+      "claude": "Claude",
+      "codex": "Codex"
+    }
+  },
+  "teamHitt": {
+    "toggleLabel": "Human Members",
+    "toggleHint": "When on, the leader can bring human members into the team; when off, the team has AI members only",
+    "readonlyHint": "The team has started; the human members switch can no longer be changed"
+  },
   "swarmflow": {
     "statusPlanned": "Planned",
     "statusPending": "Pending",
@@ -6961,7 +7149,6 @@
     "closeTag": "Close SwarmFlow",
     "closeTagDisabled": "Cannot close while processing",
     "readonlyHint": "The team has started; the dynamic workflow can no longer be changed",
-    "forbiddenHint": "SwarmFlow is disabled by your administrator",
     "configTitle": "SwarmFlow Configuration",
     "configReadonlyHint": "Session is active, config is read-only",
     "budgetPanelTitle": "SwarmFlow Budget",
@@ -6994,6 +7181,7 @@
     "sectionError": "Error",
     "charUnit": "chars",
     "clickToViewDetail": "Click to view details",
+    "waitingForHumanFallback": "This step is waiting for your input (details not loaded yet; click to retry)",
     "runIdTooltip": "Run ID: {{id}}",
     "executorTooltip": "currently hosted by {{name}}",
     "forkFromSession": "Forked from session {{name}}",

@@ -25,13 +25,22 @@ import copy
 import json
 import logging
 import mimetypes
+import re
 from collections.abc import Mapping
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from openjiuwen.core.session import InteractiveInput
 from openjiuwen.harness.prompts import resolve_language
+from openjiuwen.harness.prompts.prompt_attachment_manager import PROMPT_ATTACHMENT_HISTORY_METADATA_KEY
+
+from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+    HOST_USER_ORIGIN_EXTERNAL,
+    HOST_USER_PROMPT_PREFIX_EN,
+    HOST_USER_PROMPT_PREFIX_ZH,
+)
 
 IMAGE_CONTENT_OMITTED = (
     "[Image content omitted from chat-model context. Use the original image "
@@ -46,8 +55,12 @@ _VISION_INLINE_IMAGE_MIME_TYPES = frozenset({
     "image/gif",
 })
 _MAX_VISION_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
-_MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR = "_jiuwenswarm_multimodal_image_window_mutator"
+_MULTIMODAL_IMAGE_WINDOW_STATE = "jiuwenswarm_multimodal_image_window_state"
+_MULTIMODAL_IMAGE_WINDOW_REGISTERED = "jiuwenswarm_multimodal_image_window_registered"
 _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY = "jiuwenswarm_multimodal_image_files"
+_USER_MESSAGE_ATTRIBUTES = ("source", "type", "origin_kind", "timestamp", "preferred_response_language")
+_USER_FILE_ATTRIBUTES = ("filename", "path", "original_path", "mime_type", "size_bytes")
+_XML_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _CURRENT_MULTIMODAL_IMAGE_FILES: ContextVar[tuple[dict[str, Any], ...]] = ContextVar(
     "jiuwenswarm_current_multimodal_image_files",
     default=(),
@@ -390,12 +403,9 @@ def multimodal_image_files_for_context(ctx: Any) -> list[dict[str, Any]]:
             if images is None and isinstance(callback_extra, Mapping) and "_original_query" in callback_extra:
                 # Core restores _original_query when loading an interruption.
                 # Reuse that context's adapter, never another task's ContextVar.
-                mutators = getattr(getattr(ctx, "context", None), "_window_mutators", None)
-                if isinstance(mutators, list):
-                    for mutator in reversed(mutators):
-                        if bool(getattr(mutator, _MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR, False)):
-                            images = getattr(mutator, _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY, [])
-                            break
+                state = getattr(getattr(ctx, "context", None), _MULTIMODAL_IMAGE_WINDOW_STATE, None)
+                if state is not None:
+                    images, _ = state
             return _normalize_image_files(images if isinstance(images, list) else [])
     # In-process callers such as Team keep their existing context binding.
     return current_multimodal_image_files()
@@ -490,13 +500,15 @@ def strip_image_content_from_model_context(context: Any) -> int:
 def prepare_multimodal_image_context_window(
     window: Any,
     image_files: list[dict[str, Any]] | None = None,
+    *,
+    render_user_xml: bool = False,
 ) -> tuple[Any, int]:
     context_messages = list(getattr(window, "context_messages", []) or [])
-    updated_messages, injected = prepare_multimodal_image_messages(
-        context_messages,
-        image_files,
-    )
-    if not injected:
+    if render_user_xml:
+        updated_messages, injected = _project_user_messages_as_xml(context_messages, image_files or [])
+    else:
+        updated_messages, injected = prepare_multimodal_image_messages(context_messages, image_files)
+    if updated_messages is context_messages:
         return window, 0
 
     model_copy = getattr(window, "model_copy", None)
@@ -506,36 +518,186 @@ def prepare_multimodal_image_context_window(
     return window, injected
 
 
+async def _project_multimodal_image_window(context: Any, window: Any) -> Any:
+    state = getattr(context, _MULTIMODAL_IMAGE_WINDOW_STATE, None)
+    if state is None:
+        return window
+    images, render_user_xml = state
+    return prepare_multimodal_image_context_window(window, images, render_user_xml=render_user_xml)[0]
+
+
 def ensure_multimodal_image_window_mutator(
     context: Any,
     image_files: list[dict[str, Any]] | None = None,
+    *,
+    context_engine: Any,
+    render_user_xml: bool = False,
 ) -> bool:
-    mutators = getattr(context, "_window_mutators", None)
-    if not isinstance(mutators, list):
+    """Register the shared projection and set its state for this live context."""
+    if context is None:
         return False
 
     images = _normalize_image_files(
         image_files if image_files is not None else current_multimodal_image_files()
     )
-    mutators[:] = [
-        mutator
-        for mutator in mutators
-        if not bool(getattr(mutator, _MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR, False))
-    ]
-    if not images:
+    if not images and not render_user_xml:
+        setattr(context, _MULTIMODAL_IMAGE_WINDOW_STATE, None)
         return False
 
-    async def multimodal_image_window_mutator(_context: Any, window: Any) -> Any:
-        return prepare_multimodal_image_context_window(window, images)[0]
+    register = getattr(context_engine, "register_window_mutator", None)
+    if not callable(register):
+        return False
+    if not getattr(context_engine, _MULTIMODAL_IMAGE_WINDOW_REGISTERED, False):
+        register(_project_multimodal_image_window)
+        setattr(context_engine, _MULTIMODAL_IMAGE_WINDOW_REGISTERED, True)
 
-    setattr(
-        multimodal_image_window_mutator,
-        _MULTIMODAL_IMAGE_WINDOW_MUTATOR_ATTR,
-        True,
-    )
-    setattr(multimodal_image_window_mutator, _MULTIMODAL_IMAGE_RUN_CONTEXT_KEY, images)
-    mutators.append(multimodal_image_window_mutator)
+    # The callback is engine-wide. Data remains local to the live context.
+    setattr(context, _MULTIMODAL_IMAGE_WINDOW_STATE, (images, render_user_xml))
     return True
+
+
+def _read_user_envelope(content: str) -> tuple[dict[str, Any], str, dict[str, Any]] | None:
+    """Read a host-rendered ordinary turn and its optional image-tool context."""
+    prefixes = (HOST_USER_PROMPT_PREFIX_ZH, HOST_USER_PROMPT_PREFIX_EN)
+    start, prefix = max((content.rfind(prefix), prefix) for prefix in prefixes)
+    if start < 0:
+        return None
+    preamble = content[:start]
+    if preamble and not (preamble.startswith("\n") and preamble.endswith("\n\n")):
+        return None
+    body = content[start + len(prefix):]
+    try:
+        envelope, end = json.JSONDecoder().raw_decode(body)
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("content"), str):
+        return None
+    if envelope.get("type") != "user input" or envelope.get("origin_kind") != HOST_USER_ORIGIN_EXTERNAL:
+        return None
+    if not all(isinstance(envelope.get(name), str) for name in _USER_MESSAGE_ATTRIBUTES):
+        return None
+
+    tail = body[end:]
+    if not tail.strip():
+        return envelope, preamble.strip(), {}
+    for marker in _IMAGE_TOOL_CONTEXT_PREFIX.values():
+        if not tail.startswith(marker):
+            continue
+        try:
+            tool_context = json.loads(tail[len(marker):])
+        except ValueError:
+            return None
+        if isinstance(tool_context, dict) and tool_context.get("marker") == "jiuwenswarm_image_tool_context":
+            return envelope, preamble.strip(), tool_context
+    return None
+
+
+def _xml_text(text: str) -> str:
+    return _XML_CONTROL_CHARACTERS.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
+
+
+def _xml_record(parent: ElementTree.Element, tag: str, values: dict[str, Any]) -> None:
+    fields = {
+        key: _xml_text(str(values[key]))
+        for key in _USER_FILE_ATTRIBUTES if isinstance(values.get(key), (str, int))
+    }
+    ElementTree.SubElement(parent, tag, fields)
+
+
+def _render_user_message_xml(
+    envelope: dict[str, Any],
+    preamble: str,
+    tool_context: dict[str, Any],
+    native_images: list[dict[str, Any]],
+) -> str:
+    attributes = {name: _xml_text(envelope[name]) for name in _USER_MESSAGE_ATTRIBUTES}
+    root = ElementTree.Element("user_message", attributes)
+    if preamble:
+        ElementTree.SubElement(root, "interaction_context").text = _xml_text(preamble)
+
+    try:
+        files = json.loads(envelope.get("files_updated_by_user") or "{}")
+    except (TypeError, ValueError):
+        files = {}
+    if not isinstance(files, dict):
+        files = {}
+    documents = files.get("uploaded_documents")
+    document_records = [item for item in documents if isinstance(item, dict)] if isinstance(documents, list) else []
+    if document_records:
+        block = ElementTree.SubElement(root, "files_updated_by_user")
+        for item in document_records:
+            _xml_record(block, "file", item)
+
+    uploaded_images = extract_multimodal_image_files({"files": files})
+    tool_images = [
+        {"path": item.get("mediaPath"), "filename": item.get("filename"), "mime_type": item.get("mimeType")}
+        for item in tool_context.get("mediaItems", []) if isinstance(item, dict)
+    ]
+    images = _normalize_image_files([*native_images, *uploaded_images, *tool_images])
+    if images:
+        block = ElementTree.SubElement(root, "images")
+        for item in images:
+            _xml_record(block, "image", item)
+    if tool_context:
+        block = ElementTree.SubElement(root, "image_tool_context")
+        for key in ("imageInputStatus", "mediaPath", "question", "toolHint"):
+            value = tool_context.get(key)
+            if isinstance(value, str) and value:
+                ElementTree.SubElement(block, key).text = _xml_text(value)
+
+    skills = envelope.get("skills_to_use")
+    if isinstance(skills, list) and skills:
+        block = ElementTree.SubElement(root, "skills_to_use")
+        for skill in skills:
+            if isinstance(skill, str) and skill:
+                ElementTree.SubElement(block, "skill").text = _xml_text(skill)
+
+    rendered_fields = {*_USER_MESSAGE_ATTRIBUTES, "content", "files_updated_by_user", "skills_to_use"}
+    for key, value in envelope.items():
+        if key not in rendered_fields and value:
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            ElementTree.SubElement(root, "metadata", {"name": _xml_text(key)}).text = _xml_text(text)
+    ElementTree.SubElement(root, "content").text = _xml_text(envelope["content"])
+    return ElementTree.tostring(root, encoding="unicode").replace("\r", "&#13;")
+
+
+def _project_user_messages_as_xml(
+    messages: list[Any], image_files: list[dict[str, Any]],
+) -> tuple[list[Any], int]:
+    """Project XML and native images without modifying the stored messages."""
+    changed = None
+    injected = 0
+    current_turn = True
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not _is_user_message(message):
+            continue
+        metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
+        if isinstance(metadata, Mapping) and metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY):
+            continue
+
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        images = image_files if current_turn else []
+        current_turn = False
+        if not isinstance(content, str):
+            continue
+        parsed = _read_user_envelope(content)
+        if parsed is None:
+            if not images:
+                continue
+            projected, count = _append_image_files_to_content(content, images)
+            if not count:
+                continue
+            injected += count
+        else:
+            text = _render_user_message_xml(*parsed, images)
+            image_parts, _ = _native_image_parts(images)
+            projected = [{"type": "text", "text": text}, *image_parts] if image_parts else text
+            injected += len(image_parts)
+        if changed is None:
+            changed = list(messages)
+        changed[index] = _copy_message_with_content(message, projected)
+    return changed if changed is not None else messages, injected
 
 
 def _normalize_image_files(image_files: list[dict[str, Any]] | tuple[Any, ...]) -> list[dict[str, Any]]:
@@ -605,18 +767,23 @@ def _append_image_files_to_content(
     content: Any,
     image_files: list[dict[str, Any]],
 ) -> tuple[Any, int]:
-    image_url_parts: list[Any] = []
-    injected_files: list[dict[str, Any]] = []
-    for image_file in image_files:
-        data_uri = _image_data_uri_from_path(image_file["path"], image_file["mime_type"])
-        if _append_image_url_part(image_url_parts, data_uri):
-            injected_files.append(image_file)
+    image_url_parts, injected_files = _native_image_parts(image_files)
     if not injected_files:
         return content, 0
 
     parts: list[Any] = [{"type": "text", "text": _build_query_file_text(content, injected_files)}]
     parts.extend(image_url_parts)
     return parts, len(injected_files)
+
+
+def _native_image_parts(image_files: list[dict[str, Any]]) -> tuple[list[Any], list[dict[str, Any]]]:
+    image_url_parts: list[Any] = []
+    injected_files: list[dict[str, Any]] = []
+    for image_file in image_files:
+        data_uri = _image_data_uri_from_path(image_file["path"], image_file["mime_type"])
+        if _append_image_url_part(image_url_parts, data_uri):
+            injected_files.append(image_file)
+    return image_url_parts, injected_files
 
 
 def _build_query_file_text(content: Any, image_files: list[dict[str, Any]]) -> str:

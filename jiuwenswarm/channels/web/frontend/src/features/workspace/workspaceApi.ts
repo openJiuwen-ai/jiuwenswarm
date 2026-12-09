@@ -317,7 +317,7 @@ async function managerJson<T>(path: string, init: RequestInit = {}): Promise<T> 
 }
 
 export async function createWorkspaceExpandRequest(input: {
-  jiuwenclawId: string;
+  clusterId: string;
   groupId: string;
   botId: string;
   requestedLimitBytes: number;
@@ -331,7 +331,7 @@ export async function createWorkspaceExpandRequest(input: {
       {
         method: 'POST',
         body: JSON.stringify({
-          jiuwenclaw_id: input.jiuwenclawId,
+          cluster_id: input.clusterId,
           group_id: input.groupId,
           bot_id: input.botId,
           requested_limit_bytes: input.requestedLimitBytes,
@@ -459,6 +459,8 @@ export async function downloadWorkspaceEntry(
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
+  // 目录大小未知时后端返回 null；Number(null) 是 0，必须与真正的 0 字节区分开。
+  if (bytes == null) return '—';
   const n = Number(bytes);
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return `${Math.round(n)} B`;

@@ -58,10 +58,9 @@ export interface PluginCapabilityRef {
   displayDescription: LocalizedText;
 }
 
-export interface MemoryPluginAccess {
-  mode: 'http';
-  managed_http: ManagedMemoryHttpStatus;
-}
+export type MemoryPluginAccess =
+  | { mode: 'http'; managed_http: ManagedMemoryHttpStatus }
+  | { mode: 'local'; configured: boolean; supported: boolean; managed_http?: never };
 
 export type ManagedMemoryHttpStatus = { running: false } | { running: true; base_url: string };
 

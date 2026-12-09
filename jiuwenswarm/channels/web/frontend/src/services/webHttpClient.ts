@@ -193,6 +193,7 @@ const ROUTES: Record<string, RouteRow> = {
   'cron.job.preview': { verb: 'POST', path: '/cron/jobs/{id}/actions/preview', kind: 'unary' },
   'cron.job.run_now': { verb: 'POST', path: '/cron/jobs/{id}/actions/run-now', kind: 'unary' },
   'skills.list': { verb: 'GET', path: '/skills', kind: 'unary' },
+  'skills.list_page': { verb: 'GET', path: '/skills/query', kind: 'unary' },
   'agent_templates.list': { verb: 'GET', path: '/agent-templates', kind: 'unary' },
   'agent_templates.show': { verb: 'GET', path: '/agent-templates/{id}', kind: 'unary' },
   'agent_templates.file.list': { verb: 'GET', path: '/agent-templates/{id}/files', kind: 'unary' },
@@ -214,6 +215,7 @@ const ROUTES: Record<string, RouteRow> = {
   'skills.get': { verb: 'GET', path: '/skills/{name}', kind: 'unary' },
   'skills.install': { verb: 'POST', path: '/skills/actions/install', kind: 'unary' },
   'skills.uninstall': { verb: 'POST', path: '/skills/actions/uninstall', kind: 'unary' },
+  'skills.uninstall_batch': { verb: 'POST', path: '/skills/actions/uninstall-batch', kind: 'unary' },
   'skills.toggle': { verb: 'POST', path: '/skills/actions/toggle', kind: 'unary' },
   'skills.import_local': { verb: 'POST', path: '/skills/actions/import-local', kind: 'unary' },
   'skills.import_upload': { verb: 'POST', path: '/skills/actions/import-upload', kind: 'unary' },
@@ -609,10 +611,14 @@ export function sseFrameToWsEvent(frame: SseFrame): WsEvent | null {
     payload,
     isEnterprise() ? frame.id : undefined
   );
+  // Lifecycle consumers attribute rounds from the payload. Only fill a missing
+  // status identity: question/control request IDs have a separate meaning.
+  const statusNeedsRequestId = eventName === 'chat.processing_status' && requestId &&
+    !(typeof payload.request_id === 'string' && payload.request_id.trim());
   return {
     type: 'event',
     event: eventName,
-    payload,
+    payload: statusNeedsRequestId ? { ...payload, request_id: requestId } : payload,
     ...(requestId ? { request_id: requestId } : {}),
   };
 }
@@ -823,6 +829,10 @@ export class WebHttpClient {
 
     const requestId = this.generateRequestId();
     options.onRequestId?.(requestId);
+    const snapshotSessionId = method === 'session.get_metadata' ? pickHeaderString(params?.session_id) : undefined;
+    const snapshotRuntime = snapshotSessionId ? useChatStore.getState().getRuntime(snapshotSessionId) : undefined;
+    const snapshotRevision = snapshotRuntime?.turnRevision ?? 0;
+    const snapshotSettlement = snapshotRuntime?.interruptSettledEpoch ?? null;
     const requestParams = withSwarmChatSurface(method, withExpertUiLanguage(method, params));
     let assembled;
     try {
@@ -909,6 +919,14 @@ export class WebHttpClient {
       if (assembled.jsonBody) {
         headers['Content-Type'] = 'application/json';
       }
+      if (method === 'history.get' || method === 'session.get_metadata' || method === 'chat.interrupt') {
+        console.info('[WebHttpClient] request.sent', JSON.stringify({
+          transport: 'http', session_id: chatSessionId, request_id: requestId, method,
+          cursor: params?.cursor, has_resume: Boolean(params?.runtime_resume),
+          target_request_id: params?.target_request_id, target_team_id: params?.target_team_id,
+          intent: params?.intent,
+        }));
+      }
       const response = await this.authenticatedFetch(appendQuery(assembled.url, assembled.query), {
         method: assembled.verb,
         headers,
@@ -971,6 +989,19 @@ export class WebHttpClient {
       // 不会进入 pumpSse，必须在这里卸下，否则后续 abortSseInflight 会把
       // 该 id 永久留在 sseSuperseded。
       this.sseInflight.delete(requestId);
+      const canPublishSnapshot = !controller.signal.aborted && this.state === 'ready';
+      if (snapshotSessionId && canPublishSnapshot && isRecord(payload)) {
+        if (isRecord(payload.runtime)) {
+          this.dispatchEvent({
+            type: 'event', event: 'runtime.snapshot',
+            payload: {
+              ...payload.runtime, session_id: snapshotSessionId,
+              runtime_recovery_revision: snapshotRevision,
+              runtime_recovery_settlement: snapshotSettlement,
+            },
+          });
+        }
+      }
       if (method === 'chat.interrupt') {
         const event = interruptUnaryToEvents(payload, requestId);
         if (event && chatSessionId && this.pendingInterrupts.get(chatSessionId) === requestId) {
@@ -1194,6 +1225,27 @@ export class WebHttpClient {
               void this.interruptChat(sessionId);
             }, 0);
           }
+          // 回复流已接通后又异常断开时补一条错误气泡。刷新/关页不提示；
+          // 尚未 runtime.accepted 时由 sendMessage 的失败分支提示，避免两条。
+          // 已有 chat.error 时不再补。必须先于 processing_status(false)，
+          // 这样收尾不会清掉本轮失败标记。
+          if (
+            !sawChatError &&
+            !shouldSkipEnterpriseAutoInterrupt() &&
+            !this.runtimeAckPending.has(requestId)
+          ) {
+            this.dispatchEvent({
+              type: 'event',
+              event: 'chat.error',
+              request_id: requestId,
+              payload: {
+                session_id: sessionId,
+                request_id: requestId,
+                error: i18n.t('network.connectionClosed'),
+                code: 'HTTP_ABNORMAL_EOF',
+              },
+            });
+          }
           this.dispatchEvent({
             type: 'event',
             event: 'chat.processing_status',
@@ -1378,6 +1430,7 @@ export class WebHttpClient {
       getGatewayHttpBase(),
       `/sessions/${encodeURIComponent(sessionId)}/live`,
     );
+    let connectedOnce = false;
     while (!controller.signal.aborted && generation === this.sessionLiveGeneration) {
       const requestId = this.generateRequestId();
       let latestProcessing: boolean | null = null;
@@ -1395,6 +1448,13 @@ export class WebHttpClient {
           throw new Error('session live failed');
         }
         setTeamSessionLive(sessionId, true);
+        if (connectedOnce) {
+          // Live SSE reconnects independently of the control connection. Read
+          // the current execution so a missed start cannot leave it behind the
+          // previous round's settlement barrier. Never resubmit chat input.
+          void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
+        }
+        connectedOnce = true;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1427,6 +1487,22 @@ export class WebHttpClient {
         turnOffLiveLamp(sessionId);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 1000));
+    }
+  }
+
+  private async recoverSessionLive(
+    sessionId: string,
+    controller: AbortController,
+    generation: number,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
+      const metadata = await this.request<Record<string, unknown>>(
+        'session.get_metadata', { session_id: sessionId }, { signal: controller.signal },
+      );
+      const runtime = isRecord(metadata) ? metadata.runtime : undefined;
+      if (!isRecord(runtime) || runtime.recovery_pending !== true) return;
+      if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 300));
     }
   }
 

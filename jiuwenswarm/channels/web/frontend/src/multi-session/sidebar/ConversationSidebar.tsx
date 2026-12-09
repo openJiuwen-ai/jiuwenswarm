@@ -231,7 +231,7 @@ function ConversationListItem({
     },
   };
   const sessionProcessing = session.is_processing === true;
-  const errorMessage = getSessionErrorMessage(runtime, sessionProcessing);
+  const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
   const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
   let status: React.ReactNode;

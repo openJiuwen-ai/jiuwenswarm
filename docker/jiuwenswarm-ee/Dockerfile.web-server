@@ -8,6 +8,8 @@ ARG PIP_EXTRA_ARGS="-i https://mirrors.aliyun.com/pypi/simple/"
 # 改这里对企业版构建无效，勿改（发版值以流水线参数为准）。
 ARG AGENT_PROTOCOL_REPOS=https://gitcode.com/openJiuwen/agent-protocol.git
 ARG AGENT_PROTOCOL_COMMIT
+ARG AGENT_RUNTIME_REPOS=https://gitcode.com/openJiuwen/agent-runtime.git
+ARG AGENT_RUNTIME_BRANCH=develop
 
 # Match the OpenShift Python images: SCC may assign the runtime UID.
 RUN groupadd --gid 1000 app \
@@ -25,6 +27,8 @@ RUN python3 -m venv /opt/venv \
         -r /tmp/requirements-web-server.txt ${PIP_EXTRA_ARGS} \
     && /opt/venv/bin/python -m pip install --no-cache-dir --no-deps \
         "openjiuwen-e2a @ git+${AGENT_PROTOCOL_REPOS}@${AGENT_PROTOCOL_COMMIT}#subdirectory=openjiuwen-e2a" ${PIP_EXTRA_ARGS} \
+    && /opt/venv/bin/python -m pip install --no-cache-dir \
+        "openjiuwen-runtime-foundation @ git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=foundation" ${PIP_EXTRA_ARGS} \
     && rm /tmp/requirements-web-server.txt
 
 COPY --chown=1000:0 LICENSE OPEN_SOURCE_SOFTWARE_NOTICE.md ./

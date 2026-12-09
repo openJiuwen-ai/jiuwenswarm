@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import { mergeTeamTaskProgress } from './teamTaskNormalize';
+import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
 import i18n from '../i18n';
 import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
 import {
@@ -41,7 +42,7 @@ import {
   type TeamConnectionPresentation,
 } from '../features/teamConnectionPresentation';
 import { isAgentGroupSelected } from '../features/agentManagement/port';
-import { isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
+import { isPtcAgentMode, isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
 import {
   applyWorkflowUpdate as applyWorkflowUpdateImpl,
   reassembleAgentFieldParts,
@@ -51,6 +52,7 @@ import {
 } from '../components/teamArea/workflowTypes';
 import { requestAgentDetail, requestPhaseAgents } from '../services/webClient';
 import type { TeamBootstrapMode, TeamDispatchMode } from '../features/teamDispatch/featureConfig';
+import type { TeamLeaderHarness } from '../features/teamDispatch/leaderHarness';
 import { mergeTaskTimeline, type TeamTaskTimelineEntry } from '../components/teamArea/groupChatTimeline';
 import {
   normalizeTeamLeaderIdentity,
@@ -65,6 +67,26 @@ const LEGACY_MODEL_STORAGE_KEY = 'jiuwenclaw_last_legacy_model';
 const AGENT_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_selection';
 const AGENT_GROUP_SELECTION_STORAGE_KEY = 'jiuwenclaw_agent_group_selection';
 const TRANSIENT_NEW_CONVERSATION_ID = 'new';
+
+/**
+ * Enterprise config.get boolean contract parsers (shared with the regression
+ * tests — do not re-implement the parsing inline).
+ *
+ * The enterprise config panel serializes booleans as "true"/"false" strings
+ * (the `_bool_text` shape), so a strict `!== false` comparison silently
+ * treats the string "false" as allowed.
+ */
+
+/** Enterprise gate: missing key (community) allows; string "false" denies. */
+export function parseSwarmflowGate(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() !== 'false';
+}
+
+/** Landing-page default: only an explicitly delivered "true" mirrors as on. */
+export function parseSwarmflowDefaultEnabled(value: unknown): boolean {
+  return String(value ?? '').trim().toLowerCase() === 'true';
+}
+
 
 function loadLastModelSelection(): ModelSelection | null {
   if (typeof localStorage === 'undefined') return null;
@@ -396,6 +418,7 @@ const DEFAULT_MODE: AgentMode = 'agent';
 export function normalizeAgentMode(mode: unknown): AgentMode {
   if (typeof mode !== 'string') return DEFAULT_MODE;
   if (isTeamAgentMode(mode)) return 'team';
+  if (isPtcAgentMode(mode)) return 'ptc';
   // 后端 session.mode 可能是新命名 `agent.{work|code}.plan`，先剥掉 plan 后缀
   // 再归一化（旧 `team.plan.*` / `team.code.*` 已被上面的 isTeamAgentMode 拦截）。
   const normalized = stripPlanSuffix(mode.trim().toLowerCase());
@@ -471,47 +494,13 @@ export function resolveConfiguredModelName(
   )?.model_name ?? null;
 }
 
-const FINAL_EVENT_DUPLICATE_WINDOW_MS = 60_000;
-
-function normalizeExecutionContent(content?: string): string {
-  return (content || '').replace(/\s+/g, ' ').trim();
-}
-
-function isDuplicateFinalExecutionEvent(
-  existing: TeamMemberExecutionEvent,
-  next: TeamMemberExecutionEvent
-): boolean {
-  if (existing.kind !== 'final' || next.kind !== 'final') {
-    return false;
-  }
-  if (existing.member_id !== next.member_id) {
-    return false;
-  }
-  if (!normalizeExecutionContent(existing.content)) {
-    return false;
-  }
-  if (normalizeExecutionContent(existing.content) !== normalizeExecutionContent(next.content)) {
-    return false;
-  }
-  return Math.abs((existing.timestamp || 0) - (next.timestamp || 0)) <= FINAL_EVENT_DUPLICATE_WINDOW_MS;
-}
-
 function dedupeTeamMemberExecutionEvents(
   events: TeamMemberExecutionEvent[]
 ): TeamMemberExecutionEvent[] {
-  const deduped: TeamMemberExecutionEvent[] = [];
-  for (const event of events) {
-    const duplicateIndex = deduped.findIndex((item) => isDuplicateFinalExecutionEvent(item, event));
-    if (duplicateIndex >= 0) {
-      deduped[duplicateIndex] = {
-        ...deduped[duplicateIndex],
-        ...event,
-        id: deduped[duplicateIndex].id,
-        timestamp: Math.min(deduped[duplicateIndex].timestamp || event.timestamp, event.timestamp),
-      };
-      continue;
-    }
-    deduped.push(event);
+  // 列表是“新事件在前”；倒序逐条并入，保留与实时追加一致的去重规则。
+  let deduped: TeamMemberExecutionEvent[] = [];
+  for (const event of [...events].reverse()) {
+    deduped = upsertTeamMemberExecutionEvent(deduped, event, Number.MAX_SAFE_INTEGER);
   }
   return deduped;
 }
@@ -598,7 +587,7 @@ export interface TeamTask {
 // The store then preserves the task's existing status instead of resetting it.
 export type TeamTaskUpsert = Omit<TeamTask, 'status'> & { status?: TeamTaskStatus };
 
-interface TeamMember {
+export interface TeamMember {
   id: string;
   member_id: string;
   status: string;
@@ -661,6 +650,8 @@ export interface TeamMemberExecutionEvent {
   tool_arguments?: unknown;
   tool_success?: boolean;
   tool_output?: unknown;
+  /** 来自重连/刷新后的重放帧（runtime_event.replayed），时间不可作为事实来源。 */
+  replayed?: boolean;
   files?: Array<{
     name: string;
     size?: number;
@@ -728,6 +719,11 @@ export interface SessionRuntime {
   enabledPlugins: string[];
   draftDisabledPlugins: string[];
   enabledMcps: string[];
+  /**
+   * 已经做过默认打开决定的预置连接器。在这份名单里的保持用户留下的开关；
+   * 不在名单里的新预置连接器仍默认打开。
+   */
+  appliedPresetMcps: string[];
   /** 是否已从后端快照恢复，或已由用户在本地明确修改。 */
   extensionsHydrated: boolean;
   /** 本会话是否启用 swarmflow（会话级，随 chat.send 下发） */
@@ -736,8 +732,17 @@ export interface SessionRuntime {
   swarmflowBudget: number | null;
   /** 企业 swarmflow token 上限（快照；用户预算只能在此范围内收紧，留空=不设上限） */
   swarmflowBudgetCap: number | null;
-  /** 企业是否允许使用 swarmflow（门禁快照；false 时禁用启用入口） */
+  /** 企业是否允许使用 swarmflow（门禁快照；false 时隐藏启用入口） */
   swarmflowAllowed: boolean;
+  /**
+   * 用户是否对 swarmflow 开关表态过（会话级）。
+   * undefined = 未表态：chat.send 省略 enable_swarmflow，后端按 会话持久化 >
+   * 企业 default_enabled > config.yaml 兜底（企业 default_enabled 由此生效）；
+   * true = 表态过：chat.send 携带 enable_swarmflow=Boolean(enableSwarmflow)，
+   * 用户显式开/关都优先后端档位。
+   * 不变量：enableSwarmflow === true ⇒ swarmflowTouched === true。
+   */
+  swarmflowTouched?: boolean;
   /**
    * 本会话 team 成员是否使用独立 Git 身份（会话级，code 模式随 chat.send 下发）。
    * undefined = 用户未拨过：不随请求发送，后端沿用已提交的会话设置。
@@ -753,9 +758,19 @@ export interface SessionRuntime {
    * undefined = 用户未拨过：子开关默认关闭（Leader 自己 build_team）。团队建好后不可再改。
    */
   teamBootstrapMode?: TeamBootstrapMode;
+  /**
+   * 本会话团队是否允许人类成员加入（HITT，会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 用户未拨过：开关默认打开。团队建好后不可再改。
+   */
+  teamEnableHitt?: boolean;
+  /**
+   * 本会话团队 Leader 运行的 harness（会话级，随 chat.send 下发并持久化到会话 metadata）。
+   * undefined = 未选过：取配置文件的 leader.cli_agent。团队建好后不可再改。
+   */
+  teamLeaderHarness?: TeamLeaderHarness;
   /** SwarmFlow 工作流运行列表（树视图渲染） */
   workflowRuns: WorkflowRun[];
-  /** Cosmetic task estimates, scoped to this conversation and never persisted. */
+  /** Cosmetic task estimates, scoped to this conversation; sessionStorage mirrors them for a tab refresh. */
   taskProgressEstimates: Record<string, number>;
 }
 
@@ -818,6 +833,7 @@ function createEmptyRuntime(
     enabledPlugins: [],
     draftDisabledPlugins: [],
     enabledMcps: [],
+    appliedPresetMcps: [],
     extensionsHydrated: false,
     enableSwarmflow: false,
     swarmflowBudget: null,
@@ -844,6 +860,21 @@ interface SessionState {
   availableModelGroups: ModelGroup[];
   /** 后端配置的默认模型 ID，供集群模式和新建会话取用，不受任何会话手动切换模型影响 */
   defaultModelName: string | null;
+
+  /**
+   * 企业 swarmflow 门禁的全局信号（config.get 的 swarmflow_allowed）。
+   * null = 信号未获取（个人版 payload 不产键 / fetchConfig 未完成）——此时
+   * 欢迎页 runtime 保持默认放行；false = 企业 fail-closed，欢迎页 runtime
+   * 创建即隐藏开关（欢迎页 runtime 会被反复 remove/ensure，不能只写一次）。
+   */
+  swarmflowGate: boolean | null;
+  /**
+   * 企业 default_enabled 的全局镜像（config.get 的 swarmflow_default_enabled）。
+   * true = 管理面显式「新会话默认开」：欢迎页 runtime 创建即镜像 enableSwarmflow=true
+   * （不置 touched——用户未表态，chat.send 省略字段，后端 default_enabled 档照常
+   * 生效，UI 只是镜像）。false/null = 未下发或未获取，开关维持默认关。
+   */
+  swarmflowDefaultEnabled: boolean;
 
   // B 类 session 级字段
   runtimes: Record<string, SessionRuntime>;
@@ -923,16 +954,27 @@ interface SessionState {
   /** 本会话启用插件：清空 */
   clearEnabledPlugins: (sessionId: string) => void;
   setDraftPluginEnabled: (pluginId: string, enabled: boolean) => void;
-  /** 本会话启用MCP：追加（去重） */
-  addEnabledMcp: (sessionId: string, mcpName: string) => void;
+  /** 本会话启用MCP：追加（去重）。hydrate 为 false 时不把会话标成已确定装备。 */
+  addEnabledMcp: (sessionId: string, mcpName: string, options?: { hydrate?: boolean }) => void;
   /** 本会话启用MCP：移除指定项 */
   removeEnabledMcp: (sessionId: string, mcpName: string) => void;
   /** 本会话启用MCP：清空 */
   clearEnabledMcps: (sessionId: string) => void;
+  /**
+   * 全局默认装备预勾选：无快照的新会话首次打开扩展面板时，用全局
+   * 默认 MCP 集整体初始化 enabledMcps 并标记 hydrated——之后首条消息会带显式数组
+   * （语义与后端第三级回填等价，所见即所发）。只在未 hydrate 的会话上调用：已 hydrate
+   * 说明后端快照已恢复或用户已手动改过，整体替换会覆盖用户选择。
+   * 企业预置连接器会以 hydrate:false 先写入 enabledMcps；预填时保留这些已打开的预置。
+   * 没有预置时结果与只写默认集相同。
+   */
+  prefillDefaultMcps: (sessionId: string, mcpNames: string[]) => void;
+  /** 记下这个预置连接器已经做过默认打开决定，之后不再自动打开。 */
+  markPresetMcpApplied: (sessionId: string, mcpName: string) => void;
   /** 用后端的会话级装备快照恢复插件/MCP选择。 */
   restoreSessionEquipment: (
     sessionId: string,
-    equipment: { plugin_names?: string[]; mcp?: string[] },
+    equipment: { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] },
   ) => void;
   addTeamMember: (sessionId: string, member: TeamMember) => void;
   updateTeamMemberStatus: (sessionId: string, memberId: string, newStatus: string, timestamp?: number) => void;
@@ -960,9 +1002,17 @@ interface SessionState {
   /** 增量合并一条 workflow 更新到 workflowRuns */
   applyWorkflowUpdate: (sessionId: string, workflow: WorkflowRun) => void;
   /** 设置/关闭用户配置 enableSwarmflow 与预算 swarmflowBudget（配置态，非视图态） */
-  setSwarmflowActive: (sessionId: string, active: boolean, budget?: number | null) => void;
+  setSwarmflowActive: (
+    sessionId: string,
+    active: boolean,
+    budget?: number | null,
+    touched?: boolean,
+  ) => void;
+  setSwarmflowTouched: (sessionId: string, touched: boolean) => void;
   /** 设置本会话的企业 swarmflow 门禁快照（false 时禁用启用入口） */
   setSwarmflowAllowed: (sessionId: string, allowed: boolean) => void;
+  setSwarmflowGate: (allowed: boolean) => void;
+  setSwarmflowDefaultEnabled: (enabled: boolean) => void;
   /** 设置本会话的企业 swarmflow 预算上限快照（null=不设上限） */
   setSwarmflowBudgetCap: (sessionId: string, cap: number | null) => void;
   setIndependentGitIdentity: (sessionId: string, enabled: boolean) => void;
@@ -970,6 +1020,8 @@ interface SessionState {
   setTeamDispatchMode: (sessionId: string, mode: TeamDispatchMode) => void;
   /** 设置本会话团队的建队方式（调度模式子开关；显式值，随 chat.send 下发并持久化到会话 metadata） */
   setTeamBootstrapMode: (sessionId: string, mode: TeamBootstrapMode) => void;
+  setTeamLeaderHarness: (sessionId: string, harness: TeamLeaderHarness) => void;
+  setTeamEnableHitt: (sessionId: string, enabled: boolean) => void;
   /** 懒加载 phase 完整 agents（command.workflows get_phase） */
   loadPhaseAgents: (
     sessionId: string,
@@ -1000,6 +1052,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   chatAvailableModels: [],
   availableModelGroups: [],
   defaultModelName: null,
+  // 企业 swarmflow 门禁的全局信号（config.get 下发）：null = 未获取（个人版
+  // payload 不产键 / 启动早期）。欢迎页 runtime 重建时按它收敛 swarmflowAllowed。
+  swarmflowGate: null,
+  // 企业 default_enabled 的全局镜像：true 时欢迎页 runtime 创建即开（见上）。
+  swarmflowDefaultEnabled: false,
+
   runtimes: {},
 
   ensureRuntime: (sessionId) => {
@@ -1007,6 +1065,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const existing = state.runtimes[sessionId];
     if (existing) return existing;
     const runtime = createEmptyRuntime(sessionId, state.chatAvailableModels, state.availableModelGroups);
+    // 欢迎页 runtime 的门禁对齐全局信号：欢迎页 runtime 会被反复
+    // remove/ensure（建会话后 removeRuntime('new')、回欢迎页再建），默认
+    // swarmflowAllowed=true 会让企业 fail-closed 的欢迎页开关重新出现——
+    // fetchConfig 只在启动时写一次，必须在这里按最新全局信号收敛。
+    // null = 信号未获取（个人版 / fetchConfig 未完成），保持默认放行。
+    if (sessionId === TRANSIENT_NEW_CONVERSATION_ID && state.swarmflowGate === false) {
+      runtime.swarmflowAllowed = false;
+    }
+    // 企业 default_enabled=true 的镜像：欢迎页 runtime 创建即开（UI 与后端
+    // 生效缺省一致）。不置 touched——用户未表态，chat.send 仍省略字段，
+    // 后端 default_enabled 档照常生效；用户拨关即固化（touched=true）。
+    if (
+      sessionId === TRANSIENT_NEW_CONVERSATION_ID
+      && runtime.swarmflowAllowed !== false
+      && state.swarmflowDefaultEnabled
+    ) {
+      runtime.enableSwarmflow = true;
+    }
     set((state) => ({
       runtimes: { ...state.runtimes, [sessionId]: runtime },
     }));
@@ -1989,19 +2065,28 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
-  addEnabledMcp: (sessionId, mcpName) => {
+  addEnabledMcp: (sessionId, mcpName, options) => {
     const normalized = mcpName.trim();
     if (!normalized) return;
+    const hydrate = options?.hydrate !== false;
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
-      if (runtime.enabledMcps.includes(normalized)) return state;
+      if (runtime.enabledMcps.includes(normalized)) {
+        if (!hydrate || runtime.extensionsHydrated) return state;
+        return {
+          runtimes: {
+            ...state.runtimes,
+            [sessionId]: { ...runtime, extensionsHydrated: true },
+          },
+        };
+      }
       return {
         runtimes: {
           ...state.runtimes,
           [sessionId]: {
             ...runtime,
             enabledMcps: [...runtime.enabledMcps, normalized],
-            extensionsHydrated: true,
+            extensionsHydrated: hydrate ? true : runtime.extensionsHydrated,
           },
         },
       };
@@ -2028,6 +2113,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  prefillDefaultMcps: (sessionId, mcpNames) => {
+    const names = Array.from(
+      new Set(mcpNames.map((n) => n.trim()).filter((n) => n.length > 0)),
+    );
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      // 已 hydrate 的会话不动：后端快照恢复或用户手动修改都优先于全局默认。
+      if (runtime.extensionsHydrated) return state;
+      // 用户手动修改都会把 hydrate 置位，所以未 hydrate 时已有的名字只可能来自企业预置
+      // 连接器的默认打开（addEnabledMcp hydrate:false）。默认集仍是初始选择；已打开的
+      // 预置另保留。没有预置时与直接赋默认集相同。空默认集由调用方拦截——空默认集不预填
+      // （保持省略字段 → 后端回填在发送时活读取默认，晚于面板打开的新增默认仍能生效）。
+      const applied = new Set(runtime.appliedPresetMcps ?? []);
+      const presetKept = runtime.enabledMcps.filter((name) => applied.has(name));
+      const enabledMcps = Array.from(new Set([...names, ...presetKept]));
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: {
+            ...runtime,
+            enabledMcps,
+            extensionsHydrated: true,
+          },
+        },
+      };
+    });
+  },
+
   clearEnabledMcps: (sessionId) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
@@ -2041,6 +2154,22 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
   },
 
+  markPresetMcpApplied: (sessionId, mcpName) => {
+    const normalized = mcpName.trim();
+    if (!normalized) return;
+    set((state) => {
+      const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const applied = runtime.appliedPresetMcps ?? [];
+      if (applied.includes(normalized)) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...runtime, appliedPresetMcps: [...applied, normalized] },
+        },
+      };
+    });
+  },
+
   restoreSessionEquipment: (sessionId, equipment) => {
     const normalize = (values: string[] | undefined) => Array.from(new Set(
       (Array.isArray(values) ? values : [])
@@ -2049,15 +2178,24 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     ));
     set((state) => {
       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+      const next = {
+        ...runtime,
+        enabledPlugins: normalize(equipment.plugin_names),
+        enabledMcps: normalize(equipment.mcp),
+        extensionsHydrated: true,
+      };
+      if (Object.prototype.hasOwnProperty.call(equipment, 'preset_mcp_applied')) {
+        // 关闭预置只先记在内存里。后端还没这条决定时快照是 []，直接覆盖会让
+        // 随后的默认打开把刚关掉的预置重新打开。已决定的名字两边都保留。
+        next.appliedPresetMcps = normalize([
+          ...(runtime.appliedPresetMcps ?? []),
+          ...(Array.isArray(equipment.preset_mcp_applied) ? equipment.preset_mcp_applied : []),
+        ]);
+      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: {
-            ...runtime,
-            enabledPlugins: normalize(equipment.plugin_names),
-            enabledMcps: normalize(equipment.mcp),
-            extensionsHydrated: true,
-          },
+          [sessionId]: next,
         },
       };
     });
@@ -2235,47 +2373,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
-      const eventPatch = Object.fromEntries(
-        Object.entries(event).filter(([, value]) => value !== undefined)
-      ) as TeamMemberExecutionEvent;
-      const duplicateIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => isDuplicateFinalExecutionEvent(item, eventPatch)
-      );
-      if (duplicateIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[duplicateIndex] = {
-          ...updatedEvents[duplicateIndex],
-          ...eventPatch,
-          id: updatedEvents[duplicateIndex].id,
-          timestamp: Math.min(updatedEvents[duplicateIndex].timestamp || eventPatch.timestamp, eventPatch.timestamp),
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
-      const existingIndex = runtime.teamMemberExecutionEvents.findIndex(
-        (item) => item.id === event.id
-      );
-      if (existingIndex >= 0) {
-        const updatedEvents = [...runtime.teamMemberExecutionEvents];
-        updatedEvents[existingIndex] = {
-          ...updatedEvents[existingIndex],
-          ...eventPatch,
-        };
-        return {
-          runtimes: {
-            ...state.runtimes,
-            [sessionId]: { ...runtime, teamMemberExecutionEvents: updatedEvents },
-          },
-        };
-      }
       return {
         runtimes: {
           ...state.runtimes,
-          [sessionId]: { ...runtime, teamMemberExecutionEvents: [eventPatch, ...runtime.teamMemberExecutionEvents].slice(0, 300) },
+          [sessionId]: {
+            ...runtime,
+            teamMemberExecutionEvents: upsertTeamMemberExecutionEvent(runtime.teamMemberExecutionEvents, event),
+          },
         },
       };
     });
@@ -2404,7 +2508,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     get().applyWorkflowUpdate(sessionId, { ...existing, phases: updatedPhases });
   },
 
-  setSwarmflowActive: (sessionId, active, budget) => {
+  setSwarmflowActive: (sessionId, active, budget, touched) => {
     set((state) => {
       const rt = state.runtimes[sessionId];
       if (!rt) return state;
@@ -2428,10 +2532,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ...rt,
             enableSwarmflow: active,
             swarmflowBudget: nextBudget,
+            // touched === undefined → 内部复位（恢复清除/互斥关/切模式），表态
+            // 记录不变；显式传值 = 用户直接拨动，覆盖表态标记。
+            ...(touched !== undefined ? { swarmflowTouched: touched } : {}),
           },
         },
       };
     });
+  },
+
+  setSwarmflowTouched: (sessionId, touched) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, swarmflowTouched: touched },
+        },
+      };
+    });
+  },
+
+  setSwarmflowGate: (allowed) => {
+    set(() => ({ swarmflowGate: allowed }));
+  },
+
+  setSwarmflowDefaultEnabled: (enabled) => {
+    set(() => ({ swarmflowDefaultEnabled: enabled }));
   },
 
   setSwarmflowAllowed: (sessionId, allowed) => {
@@ -2491,6 +2619,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         runtimes: {
           ...state.runtimes,
           [sessionId]: { ...rt, teamBootstrapMode: mode },
+        },
+      };
+    });
+  },
+
+  setTeamLeaderHarness: (sessionId, harness) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamLeaderHarness: harness },
+        },
+      };
+    });
+  },
+
+  setTeamEnableHitt: (sessionId, enabled) => {
+    set((state) => {
+      const rt = state.runtimes[sessionId];
+      if (!rt) return state;
+      return {
+        runtimes: {
+          ...state.runtimes,
+          [sessionId]: { ...rt, teamEnableHitt: enabled },
         },
       };
     });

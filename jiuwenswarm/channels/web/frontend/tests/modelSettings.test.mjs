@@ -1030,7 +1030,13 @@ test('model Settings sources use the required RPCs without hardcoded vendor opti
   assert.match(page, /formatModelSelectionReferenceScopes|extractModelSelectionReferences/);
   assert.match(page, /request\('models\.delete', \{ model_id: confirmation\.model\.model_id \}/);
   assert.doesNotMatch(page, /models\.replace_all/);
-  assert.match(page, /const refreshedPayload = await request\('models\.list'\)/);
+  // Post-save refreshes share loadModels' latest-wins guard via one helper;
+  // all four save paths must go through it instead of bare models.list calls.
+  assert.match(
+    page,
+    /const refreshCatalogAfterSave = useCallback[\s\S]*?const payload = await request\('models\.list'\);[\s\S]*?if \(currentRequestId !== modelsRequestId\.current\) return;/,
+  );
+  assert.equal((page.match(/await refreshCatalogAfterSave\(\)/g) ?? []).length, 4);
   assert.match(page, /setAvailableModels\(parsed\.models, parsed\.activeModel\)/);
   assert.match(page, /const reloadModels = useCallback[\s\S]*await loadModels\(\)/);
   assert.match(page, /title=\{t\('settingsPanel\.models\.customModels'\)\}/);

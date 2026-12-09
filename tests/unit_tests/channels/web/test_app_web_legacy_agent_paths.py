@@ -216,11 +216,20 @@ def test_legacy_agent_file_api_works_without_compat_link(_web_server: int) -> No
 
 
 def test_legacy_agent_path_cannot_escape_with_dotdot(_web_server: int) -> None:
-    status, _ = _get(
+    """``..`` 逃逸在路径解析阶段就被拒绝。
+
+    合并 develop 的路径穿越加固后，``_resolve_project_path`` 内部发现落点跳出
+    ``project_root`` 即抛 ``forbidden_path``；由于 ``_BadRequestError`` 是
+    ``ValueError`` 子类，会被同一函数的兜底分支规整为 ``invalid_path``，最终由
+    ``_BadRequestError`` 统一映射为 400（原先由调用方白名单判定给出 403）。
+    无论哪种状态码，响应里都不会带出文件内容。
+    """
+    status, body = _get(
         _web_server,
         f"/file-api/file-content?path={quote('agent/../../secret.txt')}",
     )
-    assert status == 403
+    assert status == 400
+    assert "invalid_path" in body
 
 
 def test_real_legacy_agent_dir_is_not_silently_rewritten(

@@ -558,3 +558,57 @@ async def test_public_mailbox_envelope_expands_group_member_mention_and_rejects_
     bad_ctx = AgentCallbackContext(agent=None, inputs=UserMessageInputs(parts=[inbound("m-spoofed", sender="writer")]))
     await turns.bind_consumed_group_turn(bad_ctx, source, "session", "business", GROUP)
     assert bad_ctx.extra[turns.TURN_KEY].route == "unknown"
+
+
+async def _delegated_rail(tmp_path, monkeypatch):
+    """A proxy whose first consumed group message was handed to its private team."""
+    from openjiuwen.core.foundation.tool import ToolOutput
+
+    source = backend(tmp_path, [row("a", ["business"]), row("b", ["business"])])
+    monkeypatch.setattr(policy, "read_group", lambda _: {**GROUP, "team_name": "outer-team"})
+    monkeypatch.setattr(policy, "get_team_backend", lambda _: source)
+    rail = policy.GroupTaskPolicyRail(SimpleNamespace(session_id="session", member_name="business"))
+    ctx = AgentCallbackContext(agent=None, inputs=UserMessageInputs(parts=[notice("a")]))
+    await rail.on_user_message(ctx)
+    first = ctx.extra[turns.TURN_KEY]
+    assert first.client_message_id == "client-a"
+    ctx.inputs = SimpleNamespace(tool_name="run_team", tool_result=ToolOutput(
+        success=True, data={"execution_id": "e1", "accepted": True, "posted_to_group": False}))
+    await rail.after_tool_call(ctx)
+    assert rail._delegated and rail._organization_decision
+    return rail, ctx, first
+
+
+async def _reply_rejection(rail, ctx):
+    ctx.extra.pop("_skip_tool", None)
+    ctx.inputs = SimpleNamespace(tool_name="group_send_message", tool_result=None, tool_call=SimpleNamespace(
+        id="c1", name="group_send_message", arguments={"content": "2 + 2 = 4"}))
+    await rail.before_tool_call(ctx)
+    rejected = ctx.extra.get("_skip_tool") and ctx.inputs.tool_result["error"]
+    await rail.on_tool_exception(ctx)
+    return rejected
+
+
+@pytest.mark.asyncio
+async def test_next_consumed_group_message_resets_per_message_policy_flags(tmp_path, monkeypatch):
+    rail, ctx, first = await _delegated_rail(tmp_path, monkeypatch)
+    # A second group message steered into the same invocation is a new turn.
+    ctx.inputs = UserMessageInputs(parts=[notice("b")], source="steering")
+    await rail.on_user_message(ctx)
+    assert ctx.extra[turns.TURN_KEY] is not first
+    assert ctx.extra[turns.TURN_KEY].client_message_id == "client-b"
+    assert not rail._delegated
+    assert not rail._organization_decision
+    assert not await _reply_rejection(rail, ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["resume", "steering"])
+async def test_same_message_inputs_keep_per_message_policy_flags(tmp_path, monkeypatch, source):
+    rail, ctx, first = await _delegated_rail(tmp_path, monkeypatch)
+    # Interrupt answers and internal reminders belong to the message already being handled.
+    ctx.inputs = UserMessageInputs(parts=["approved, continue"], source=source)
+    await rail.on_user_message(ctx)
+    assert ctx.extra[turns.TURN_KEY] is first
+    assert rail._delegated and rail._organization_decision
+    assert await _reply_rejection(rail, ctx) == policy._DELEGATED_REPLY_ERROR

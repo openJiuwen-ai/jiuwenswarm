@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -507,6 +508,39 @@ def _file_not_found_error(
     )
 
 
+def _git_unavailable_error(project: Project, project_dir: str) -> GitError | None:
+    """Check Git availability after a command failed with an ambiguous exit code."""
+    command = "git --version"
+    try:
+        result = _run_git(["--version"], cwd=project_dir)
+    except FileNotFoundError:
+        return _file_not_found_error(project, project_dir, command=command)
+    except subprocess.TimeoutExpired:
+        return _make_repo_error(
+            "GIT_COMMAND_TIMEOUT",
+            "git command timed out",
+            project,
+            command=command,
+            retryable=True,
+        )
+    if result.returncode == 0:
+        return None
+    hint = "请确认 Git 已安装且可正常运行，然后重试"
+    if sys.platform == "darwin":
+        hint = "请检查 Git 和 Xcode Command Line Tools 配置。若未安装命令行工具，可运行 xcode-select --install"
+    return _make_repo_error(
+        "GIT_NOT_FOUND",
+        "git executable is unavailable",
+        project,
+        command=command,
+        exit_code=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        hint=hint,
+        retryable=True,
+    )
+
+
 def _git_to_repo_status(
     project: Project,
     *,
@@ -567,6 +601,9 @@ def _git_to_repo_status(
         dubious_error = _dubious_ownership_error_if_needed(project, project_dir, cp)
         if dubious_error is not None:
             return _err_status(dubious_error)
+        availability_error = _git_unavailable_error(project, project_dir)
+        if availability_error is not None:
+            return _err_status(availability_error)
         return _err_status(
             _make_repo_error(
                 "NOT_GIT_REPOSITORY",
@@ -823,6 +860,9 @@ def _validate_branch_name(branch: str, project: Project) -> str:
             )
         ) from exc
     if cp.returncode != 0:
+        availability_error = _git_unavailable_error(project, project_dir)
+        if availability_error is not None:
+            raise GitOperationError(availability_error)
         raise GitOperationError(
             _make_repo_error(
                 "BRANCH_INVALID",
@@ -859,7 +899,7 @@ class ProjectGitService:
         规则:
           - work_mode="work": 不执行 Git 探测,返回 ``status="disabled"``
           - work_mode="code":
-            - git 可执行文件缺失 → ``status="git_missing"``
+            - git 缺失或无法运行 → ``status="git_missing"``
             - 目录不存在 → ``status="error"``(error.code=PROJECT_DIR_MISSING)
             - 已是 Git 仓库 → ``status="ready"``,不执行 ``git init``
             - 目录非空但不是 Git 仓库 → 不自动 init,返回 ``status="not_git"``
@@ -929,6 +969,10 @@ class ProjectGitService:
         dubious_error = _dubious_ownership_error_if_needed(project, project_dir, cp)
         if dubious_error is not None:
             return GitProbeResult(status="error", error=dubious_error)
+        availability_error = _git_unavailable_error(project, project_dir)
+        if availability_error is not None:
+            status = "git_missing" if availability_error.code == "GIT_NOT_FOUND" else "error"
+            return GitProbeResult(status=status, error=availability_error)
         try:
             entries = list(Path(project_dir).iterdir())
         except OSError:
@@ -944,7 +988,7 @@ class ProjectGitService:
                     initialized_by_jiuwenswarm=True,
                 )
             return GitProbeResult(
-                status="error",
+                status="git_missing" if init_result.error.code == "GIT_NOT_FOUND" else "error",
                 repo_root=init_result.repo_root,
                 error=init_result.error,
             )

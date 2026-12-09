@@ -88,6 +88,8 @@ from jiuwenswarm.server.handlers.session import (
     handle_session_archive,
     handle_session_archived_list,
     handle_session_delete,
+    handle_session_equipment_defaults_get,
+    handle_session_equipment_defaults_set,
     handle_session_input_intent,
     handle_session_list,
     handle_session_message_continue_queued,
@@ -244,6 +246,8 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SESSION_REWIND_AND_RESTORE: handle_session_rewind,
     ReqMethod.SESSION_REWIND_COMPACT: handle_session_rewind,
     ReqMethod.SESSION_REWIND_CONTEXT: handle_session_rewind_context,
+    ReqMethod.SESSION_EQUIPMENT_DEFAULTS_GET: handle_session_equipment_defaults_get,
+    ReqMethod.SESSION_EQUIPMENT_DEFAULTS_SET: handle_session_equipment_defaults_set,
     ReqMethod.HISTORY_GET: handle_history_get,
     ReqMethod.HISTORY_APPEND_RECORD: handle_history_append_record,
     ReqMethod.TEAM_TEMPLATES_LIST: handle_team_templates_list,
@@ -316,6 +320,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     # 凡 pod_rest_map.REST_ROUTES 中的 skills.* 都必须登记，否则企业版
     # Gateway→Pod HTTP 会直接回 HTTP_METHOD_NOT_HANDLED（例如 skills.toggle）。
     ReqMethod.SKILLS_LIST: handle_skills_request,
+    ReqMethod.SKILLS_LIST_PAGE: handle_skills_request,
     ReqMethod.SKILLS_INSTALLED: handle_skills_request,
     ReqMethod.SKILLS_GET: handle_skills_request,
     ReqMethod.SKILLS_FILES_LIST: handle_skills_request,
@@ -326,6 +331,7 @@ HANDLERS: dict[ReqMethod, Handler] = {
     ReqMethod.SKILLS_IMPORT_LOCAL: handle_skills_request,
     ReqMethod.SKILLS_IMPORT_UPLOAD: handle_skills_request,
     ReqMethod.SKILLS_UNINSTALL: handle_skills_request,
+    ReqMethod.SKILLS_UNINSTALL_BATCH: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_LIST: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_ADD: handle_skills_request,
     ReqMethod.SKILLS_MARKETPLACE_REMOVE: handle_skills_request,

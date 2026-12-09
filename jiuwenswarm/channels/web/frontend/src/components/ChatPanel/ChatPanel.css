@@ -1652,7 +1652,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 1 1 0;
+  /* Keep a content-based basis so the group shrinks proportionally instead of
+     collapsing to zero and painting its controls over the action row. */
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -1701,6 +1703,13 @@
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+
+/* The picker lives in the composer action row with fixed-size action buttons.
+   Without a max-width its content-sized trigger cannot ellipsize, so a long
+   model name overflows the row and flex-shrinks the send button (#7349). */
+.chat-model-selector .chat-mode-select {
+  max-width: 100%;
 }
 
 .chat-model-selector__error {
@@ -1971,6 +1980,46 @@
 
 .chat-mode-select__option--disabled .chat-mode-select__icon {
   color: var(--color-text-placeholder);
+}
+
+/* 集群模式「+」菜单的 Leader harness 分段选择（Jiuwen / Claude / Codex） */
+.chat-leader-harness {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgba(var(--color-text-primary-rgb), 0.06);
+}
+
+.chat-leader-harness__item {
+  padding: 2px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.chat-leader-harness__item:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}
+
+.chat-leader-harness__item.is-active {
+  background: var(--color-surface-card);
+  color: var(--color-text-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.chat-leader-harness__item:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.chat-leader-harness__item.is-active:disabled {
+  opacity: 0.8;
 }
 
 /* "+"菜单里计划模式/追求目标两行跟上面几项之间的小灰色分隔线 */
@@ -4247,6 +4296,8 @@
 }
 
 .chat-input-btn {
+  /* Keep the action hit targets intact when the model label needs to shrink. */
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4353,6 +4404,7 @@
 
 @container (max-width: 300px) {
   .chat-input-toolbar {
+    flex-wrap: wrap;
     gap: 8px;
     padding-inline: 12px;
   }
@@ -4368,7 +4420,15 @@
 
   .chat-input-toolbar-left {
     flex: 0 1 auto;
+    flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .chat-input-actions {
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-inline-start: auto;
   }
 
   .chat-mode-select__trigger {

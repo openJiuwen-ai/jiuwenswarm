@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, TYPE_CHECKING
 import logging
 from typing import Any
 from typing import Optional
@@ -10,6 +10,9 @@ import asyncio
 import sys
 import time
 from weakref import WeakValueDictionary
+
+if TYPE_CHECKING:
+    from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
 
 from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 
@@ -167,7 +170,10 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         # MCP Apps: patch MCPTool.invoke before any request can create MCP
         # tools (openjiuwen binds invoke per instance at construction).
         from jiuwenswarm.server.runtime.mcp.apps import apply_mcp_apps_patch
+        from jiuwenswarm.server.runtime.mcp.stdio_ownership import install_stdio_ownership_tracking
+
         apply_mcp_apps_patch()
+        install_stdio_ownership_tracking()
         self._host = host
         self._port = port
         self._server: Any = None
@@ -226,7 +232,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._adapter_registry = LazyAdapterRegistry(self)
         self._tokenizer_service_instance = None
         self._jiuwenmate_web_instance = None
-        self._ensure_app_services().adapter_registry = self._adapter_registry
+        app_services = self._ensure_app_services()
+        app_services.adapter_registry = self._adapter_registry
+        app_services.asset_publish = self._publish_asset
         # Tokenizer downloads are best-effort background work. Context creation
         # is local-only and falls back to string length while these tasks run.
         self._tokenizer_warmup_tasks: set[asyncio.Task] = set()
@@ -257,6 +265,9 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
         self._sandbox_start_task: asyncio.Task[None] | None = None
         # checkpointer 后台预热任务 (start() 里 fire-and-forget, stop() 时 cancel)
         self._checkpointer_warmup_task: Optional[asyncio.Task] = None
+        # 首次 /v1/search 的索引冷启动一次, 放在启动后台而不是首条用户消息里
+        self._memory_warmup_task: Optional[asyncio.Task] = None
+        self._team_recovery_service: TeamRecoveryService | None = None
         self._team_session_reconcile_task: Optional[asyncio.Task] = None
         # MCP 连接缓存预热任务 (同上, 建 Runner.resource_mgr 供首轮对话命中)
         self._mcp_prewarm_task: Optional[asyncio.Task] = None
@@ -648,15 +659,53 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 # Optional imports, downloads and recovery may start only after
                 # the required Runtime/Heartbeat initialization succeeded.
                 preparation.mark_minimum_ready()
+
+                from jiuwenswarm.server.runtime.managed_memory_http import (
+                    warm_bundled_memory_http,
+                )
+
+                async def _warm_memory_after_start() -> None:
+                    # Memory startup is optional; warm the index only once the
+                    # HTTP listener task has settled.
+                    try:
+                        await asyncio.shield(memory_start)
+                    except Exception:  # noqa: BLE001 - memory startup is optional
+                        # CancelledError derives from BaseException, so outer
+                        # cancellation still propagates instead of being caught.
+                        return
+                    await warm_bundled_memory_http()
+
+                self._memory_warmup_task = asyncio.create_task(
+                    _warm_memory_after_start(), name="memory-http-warmup",
+                )
+
                 from jiuwenswarm.enterprise.team.session_cleanup import (
                     bind_startup_sweep,
                     run_startup_sweep,
+                    wait_for_startup_sweep,
                 )
 
                 self._team_session_reconcile_task = asyncio.create_task(
                     run_startup_sweep(), name="team-session-reconcile",
                 )
                 bind_startup_sweep(self._team_session_reconcile_task)
+                from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+                    publish_team_recovery,
+                    recover_interrupted_team,
+                )
+                from jiuwenswarm.server.runtime.team_recovery import TeamRecoveryService
+
+                async def restore_team(session_id: str, record: dict[str, Any]) -> None:
+                    await wait_for_startup_sweep()
+                    await self._runtime.recover_team_execution(
+                        session_id,
+                        record["recipe"]["channel_id"],
+                        f"recovery-{record['token']}",
+                        lambda generation: recover_interrupted_team(session_id, record, generation=generation),
+                    )
+
+                self._team_recovery_service = TeamRecoveryService(restore_team, publish_team_recovery)
+                self._team_recovery_service.start()
                 return
 
         self._checkpointer_warmup_task = asyncio.create_task(
@@ -1050,7 +1099,22 @@ class WorkerExecutionHost(ExecutionRequests, ManagementFacade):
                 pass
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[AgentWebSocketServer] checkpointer warmup stop failed: %s", exc)
+        memory_warmup = getattr(self, "_memory_warmup_task", None)
+        self._memory_warmup_task = None
+        if memory_warmup is not None:
+            if not memory_warmup.done():
+                memory_warmup.cancel()
+            try:
+                await memory_warmup
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[AgentWebSocketServer] memory warm-up stop failed: %s", exc)
         close_client_attachments()
+        recovery = getattr(self, "_team_recovery_service", None)
+        if recovery is not None:
+            await recovery.close()
+            self._team_recovery_service = None
         await self._stop_recommendation_host()
         from jiuwenswarm.server.runtime.memory_portal import close_memory_portal_services
 

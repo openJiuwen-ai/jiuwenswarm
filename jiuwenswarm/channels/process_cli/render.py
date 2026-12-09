@@ -11,7 +11,7 @@ from typing import Any, TextIO
 
 from jiuwenswarm.channels.process_cli.ui import HumanRunUI
 from jiuwenswarm.common.model_error_messages import humanize_model_error
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 
 _HUMAN_ERROR_TRANSLATIONS = {
     "process CLI execution timed out": "进程式 CLI 执行超时",
@@ -108,12 +108,7 @@ class EventRenderer:
         self.failed = (
             self.failed
             or not event.ok
-            or event.event_type
-            in {
-                "chat.error",
-                "runtime.error",
-                "team.error",
-            }
+            or event.event_type in TERMINAL_ERROR_EVENT_TYPES
         )
         if self.output_format == "jsonl":
             self.stdout.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
@@ -196,11 +191,7 @@ class EventRenderer:
                 self._human_ui.begin_assistant()
                 label = "工具" if event_type == "chat.tool_call" else "工具结果"
                 self._human_ui.tool(label, text or str(payload))
-        elif not event.ok or event_type in {
-            "chat.error",
-            "runtime.error",
-            "team.error",
-        }:
+        elif not event.ok or event_type in TERMINAL_ERROR_EVENT_TYPES:
             message = str(text or payload.get("error") or payload)
             self._human_ui.failed(
                 _human_error_summary(message)

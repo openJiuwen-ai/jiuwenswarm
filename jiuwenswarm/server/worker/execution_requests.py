@@ -42,8 +42,8 @@ from jiuwenswarm.server.interrupt_intent import (
 from jiuwenswarm.common.request_ext import lift_from_metadata
 from jiuwenswarm.common.request_ext import reset_ext
 from jiuwenswarm.runtime.client_tools import ClientToolAnswerMismatch
-from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS
-from jiuwenswarm.runtime.session.model import AnswerInFlightError
+from jiuwenswarm.runtime.interaction import USER_INTERACTION_EVENTS, expired_permission_card_payload
+from jiuwenswarm.runtime.session.model import AnswerInFlightError, NoControlTargetError
 from jiuwenswarm.server.client_attachments import CLIENT_ATTACH_REQ_METHODS
 from jiuwenswarm.server.client_attachments import handle_client_attach_request
 from jiuwenswarm.server.middleware.chat import should_trigger_before_chat_request
@@ -1189,6 +1189,15 @@ class ExecutionRequests:
                             "is_stream": request.is_stream,
                         },
                     ),
+                )
+                return
+            if self._is_expired_web_permission_answer(request, e):
+                await self._send_runtime_event(
+                    ws, RuntimeEvent(
+                        request_id=request.request_id, channel_id=request.channel_id,
+                        session_id=request.session_id, payload=expired_permission_card_payload(),
+                        is_complete=True, ok=False,
+                    ), send_lock, streaming=True, sequence=0,
                 )
                 return
             logger.exception(
@@ -2962,6 +2971,25 @@ class ExecutionRequests:
     def _is_team_metadata_mode(metadata: dict[str, Any]) -> bool:
         return is_team_mode(metadata.get("mode"))
 
+    @staticmethod
+    def _is_expired_web_permission_answer(request: AgentRequest, error: Exception) -> bool:
+        if not isinstance(error, NoControlTargetError) or isinstance(error, AnswerInFlightError):
+            return False
+        if request.channel_id != "web" or not request.is_stream or request.req_method is not ReqMethod.CHAT_SEND:
+            return False
+        params = request.params or {}
+        answers = params.get("answers")
+        if params.get("source") != "permission_interrupt":
+            return False
+        if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
+            return False
+        card_id = answers[0].get("card_id")
+        return (
+            isinstance(card_id, str) and 0 < len(card_id.strip()) <= 512
+            and card_id == params.get("request_id")
+            and resolve_request_runtime_mode(request).canonical_mode in {"agent.work.normal", "agent.code.normal"}
+        )
+
     def _send_error_response(
         self,
         ws: Any,
@@ -3210,6 +3238,7 @@ class ExecutionRequests:
                     ).strip(),
                     model_name=str(params.get("model_name") or "").strip(),
                     model_selection=params.get("model_selection"),
+                    model_mode=params.get("model_mode"),
                     moa_enabled=params.get("moa_enabled"),
                     cron_id=str(params.get("cron_id") or "").strip(),
                     client_app=str(params.get("client_app") or "").strip(),

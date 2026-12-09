@@ -84,8 +84,9 @@ class MemoryPortalService:
             self._configuration = configuration
 
     def _uses_managed_http(self, config: dict[str, Any]) -> bool:
-        return self._managed_open is not None and not (
-            get_jiuwen_builtin_mode(config) == "http" and get_jiuwen_builtin_config(config).get("base_url")
+        mode = get_jiuwen_builtin_mode(config)
+        return self._managed_open is not None and mode != "local" and not (
+            mode == "http" and get_jiuwen_builtin_config(config).get("base_url")
         )
 
     async def close(self) -> None:
@@ -133,6 +134,11 @@ class MemoryPortalService:
                     has_credentials = bool(parsed.username or parsed.password)
                     if parsed.scheme not in ("http", "https") or not parsed.hostname or has_credentials:
                         raise ValueError("invalid portal URL")
+                    if managed_open is not None:
+                        if parsed.path != "/portal/" or parsed.query:
+                            raise ValueError("invalid managed Portal path")
+                        # The Web process resolves the current loopback listener privately.
+                        url = parsed._replace(scheme="", netloc="").geturl()
                     return {**result, "status": "ready", "url": url}
         except (ImportError, AttributeError):
             return {**result, "status": "unavailable", "code": "dependency_unavailable"}

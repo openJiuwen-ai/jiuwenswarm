@@ -241,7 +241,12 @@ class ChatSendParams(TypedDict, total=False):
     """Whether Swarmflow is enabled for this session's Team mode.
 
     When True, the server activates the swarmflow orchestration loop for the
-    session; when False or absent, swarmflow stays off.
+    session; when False, it stays off for the request. Omit the field when the
+    user never expressed a preference: the server then falls back to the
+    session's persisted choice > the enterprise ``default_enabled`` >
+    ``config.yaml`` ``enable_swarmflow``. Always sending an explicit ``False``
+    occupies the request-params tier and permanently defeats the enterprise
+    default.
     """
 
     swarmflow_budget: NotRequired[int]
@@ -272,4 +277,24 @@ class ChatSendParams(TypedDict, total=False):
     mode must be scheduled). Fixed once the session's team is built, like
     ``team_dispatch_mode``; absent keeps the session's persisted value (first
     request falls back to the team config's ``bootstrap_mode``).
+    """
+
+    team_leader_harness: NotRequired[Literal["jiuwen", "claude", "codex"]]
+    """Session-level harness the Team leader runs on (``LeaderSpec.cli_agent``).
+
+    ``"jiuwen"`` is the native DeepAgent leader; ``"claude"`` / ``"codex"``
+    run the leader on that third-party harness, which must be enabled under
+    the team's ``external_cli_agents``. Fixed once the session's team is
+    built: a later different value is ignored and the leader keeps its
+    harness. Absent keeps the session's persisted value (first request falls
+    back to the team config's ``leader.cli_agent``).
+    """
+
+    team_enable_hitt: NotRequired[bool]
+    """Session-level Human-in-the-Team switch (``TeamAgentSpec.enable_hitt``).
+
+    True opens the HITT capability ceiling so the leader may bring human
+    members into the team; False forbids it. Fixed once the session's team is
+    built, like ``team_dispatch_mode``; absent keeps the session's persisted
+    value (first request falls back to the team config's ``enable_hitt``).
     """

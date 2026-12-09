@@ -10,6 +10,21 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from jiuwenswarm.enterprise.edition import is_enterprise
+
+
+def http_mtls_required() -> bool:
+    if os.getenv("JIUWENSWARM_LINK_MTLS_MODE", "").strip() != "enforce":
+        return False
+    if is_enterprise():
+        return True
+    if os.getenv("JIUWENSWARM_EDITION", "").strip().lower() == "personal":
+        return False
+    raise RuntimeError(
+        "JIUWENSWARM_LINK_MTLS_MODE=enforce requires an explicit "
+        "JIUWENSWARM_EDITION of enterprise or personal"
+    )
+
 
 def _as_bool(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
@@ -28,9 +43,13 @@ def _as_bool(value: Any, default: bool) -> bool:
 def ws_server_config() -> dict:
     """读 WebSocket 门的配置。读不到就当没写，门保持打开。"""
     try:
-        from jiuwenswarm.common.config import get_config
+        from jiuwenswarm.common.config import get_config, get_config_without_symphony
 
-        section = get_config().get("ws_server")
+        section = get_config_without_symphony().get("ws_server")
+        if not resolve_websocket_enabled(env={}, config_section=section):
+            # The full configuration used to fail open on validation errors.
+            # Retain that behavior before a file setting can disable listening.
+            section = get_config().get("ws_server")
     except Exception:
         return {}
     return section if isinstance(section, dict) else {}

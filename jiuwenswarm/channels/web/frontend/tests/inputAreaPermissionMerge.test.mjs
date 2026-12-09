@@ -165,13 +165,15 @@ after(async () => {
 
 const { InputArea } =
   await import('../node_modules/.cache/input-area-permission-merge/components/ChatPanel/InputArea.js');
-const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamSelectorStore } =
+const { useChatStore, useSessionStore, useWorkspaceStore, usePlanStore, useTeamSelectorStore, parseSwarmflowGate, parseSwarmflowDefaultEnabled } =
   await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/input-area-permission-merge/i18n/index.js');
 const { setTeamOrganizationUiEnabled } = await import('../node_modules/.cache/input-area-permission-merge/features/teamOrganization/featureConfig.js');
 const { isMultiModelCollaborationEnabled, setMultiModelCollaborationEnabled } =
   await import('../node_modules/.cache/input-area-permission-merge/features/multiModelCollaboration/featureConfig.js');
 const { webClient } = await import('../node_modules/.cache/input-area-permission-merge/services/webClient.js');
+const { clearAttachmentDrafts } =
+  await import('../node_modules/.cache/input-area-permission-merge/features/sessionAssets/attachmentDraftRegistry.js');
 const { useGoalStore } = await import('../node_modules/.cache/input-area-permission-merge/stores/index.js');
 const { beginPromptSubmit, endPromptSubmit, isPromptSubmitInFlight, queueActionAfterModeCommit } =
   await import('../node_modules/.cache/input-area-permission-merge/features/sessionMode/modeSwitchGate.js');
@@ -1295,8 +1297,44 @@ for (const mode of ['agent', 'auto_harness']) {
   });
 }
 
-test('team hides the permission selector without overwriting the persisted profile', async () => {
-  await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId }) => {
+for (const workMode of ['work', 'code']) {
+  test(`new autonomous ${workMode} Team offers all three profiles`, async () => {
+    await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+        useSessionStore.getState().setTeamEnableHitt(sessionId, false);
+      });
+      await render();
+      const trigger = byId('chat-panel-permission-selector-trigger');
+      assert.equal(trigger.dataset.variant, 'automatic');
+      assert.equal(trigger.disabled, false);
+      await click(trigger);
+      const options = [...document.querySelectorAll('[data-testid="chat-panel-permission-selector-option"]')];
+      assert.deepEqual(options.map((option) => option.dataset.variant), ['default', 'automatic', 'full_access']);
+      assert.deepEqual(saved, []);
+    });
+  });
+  test(`historical autonomous ${workMode} Team hides the global profile`, async () => {
+    await mount({ mode: 'team' }, async ({ saved, sessionId, props, render }) => {
+      await act(async () => {
+        useWorkspaceStore.setState({ workMode });
+        useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      });
+      for (const profile of ['default', 'automatic', 'full_access']) {
+        props.permissionProfile = profile;
+        await render();
+        assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
+      }
+      assert.deepEqual(saved, []);
+    });
+  });
+}
+
+test('scheduled team hides the permission selector without overwriting the persisted profile', async () => {
+  await mount({ mode: 'team', profile: 'automatic' }, async ({ saved, sessionId, render }) => {
+    await act(async () => useSessionStore.getState().setTeamDispatchMode(sessionId, 'scheduled'));
+    await render();
     assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-trigger"]'), null);
     await act(async () => useSessionStore.getState().setMode(sessionId, 'agent'));
     assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
@@ -1464,6 +1502,127 @@ test('composer exposes Full-duplex only when idle with no text or attachments', 
   });
 });
 
+function delayDesignModelValidation(t) {
+  const { availableModels, chatAvailableModels, defaultModelName, modelsLoaded } = useSessionStore.getState();
+  const modelPreferences = [
+    'jiuwenclaw_selected_model', 'jiuwenclaw_last_model_selection', 'jiuwenclaw_last_legacy_model',
+  ].map(key => [key, localStorage.getItem(key)]);
+  t.after(() => {
+    useSessionStore.setState({ availableModels, chatAvailableModels, defaultModelName, modelsLoaded });
+    for (const [key, value] of modelPreferences) {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+  });
+  const generationModels = Promise.withResolvers();
+  const request = webClient.request.bind(webClient);
+  t.mock.method(webClient, 'request', (method, ...args) => {
+    if (method === 'models.list') return Promise.resolve({ models: [{ model_name: 'chat' }] });
+    if (method === 'multimodal.models.list') return generationModels.promise;
+    return request(method, ...args);
+  });
+  return (available = true) => generationModels.resolve({ models: available ? [
+    { protocol: 'modelark', capabilities: ['visual_gen', 'video_gen'] },
+  ] : [] });
+}
+
+for (const outcome of ['ready', 'missing model', 'changed session', 'replaced draft']) {
+  test(`design landing protects the prompt during model validation: ${outcome}`, async t => {
+    const finishValidation = delayDesignModelValidation(t);
+    await mount({ sessionId: 'new' }, async ({ props, render }) => {
+      const sent = [];
+      props.onSubmit = content => sent.push(content);
+      await render();
+      await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+      await typeInput('first prompt');
+      await click(byId('chat-panel-input-send'));
+      const chat = useChatStore.getState();
+      const other = 'design-validation-other-session';
+      if (outcome === 'changed session') {
+        chat.ensureRuntime(other);
+        t.after(() => chat.removeRuntime(other));
+        await act(async () => {
+          chat.setInputValue(other, 'a different draft');
+          chat.setActiveSessionId(other);
+        });
+      } else {
+        assert.equal(byId('chat-panel-input').getAttribute('contenteditable'), 'false');
+        assert.equal(byId('chat-panel-input-send').dataset.variant, 'submitting');
+        assert.equal(byId('chat-panel-input').textContent, 'first prompt');
+        await click(byId('chat-panel-input-send'));
+        if (outcome === 'replaced draft') {
+          await act(async () => {
+            chat.setInputValue('new', 'a replacement draft');
+            window.dispatchEvent(new CustomEvent('chat-input-sync', {
+              detail: { sessionId: 'new', value: 'a replacement draft' },
+            }));
+          });
+        }
+      }
+      await act(async () => finishValidation(outcome !== 'missing model'));
+      assert.deepEqual(sent, outcome === 'ready' ? ['first prompt'] : []);
+      const expected = {
+        ready: '',
+        'missing model': 'first prompt',
+        'changed session': 'a different draft',
+        'replaced draft': 'a replacement draft',
+      }[outcome];
+      assert.equal(byId('chat-panel-input').textContent, expected);
+      assert.equal(chat.getRuntime(outcome === 'changed session' ? other : 'new').inputValue, expected);
+      assert.equal(byId('chat-panel-input').getAttribute('contenteditable'), 'true');
+    });
+  });
+}
+
+for (const change of ['added', 'removed', 'replaced', 'cleared externally', 'unchanged']) {
+  test(`design landing protects attachments during model validation: ${change}`, async t => {
+    const finishValidation = delayDesignModelValidation(t);
+    await mount({ sessionId: 'new' }, async ({ props, render }) => {
+      const sent = [];
+      props.onSubmit = (text, media) => sent.push({
+        text, files: media.map(item => Buffer.from(item.base64Data, 'base64').toString()),
+      });
+      await render();
+      await act(async () => useWorkspaceStore.setState({ workMode: 'design' }));
+      await typeInput('design prompt');
+      const input = byId('chat-panel-input-file-input');
+      function chooseFile(content) {
+        const file = new dom.window.File([content], 'reference.txt', { type: 'text/plain' });
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      }
+      async function waitForFile() {
+        for (let i = 0; i < 50 && !document.querySelector('[data-testid="chat-panel-input-attachment-rename"]'); i++) {
+          await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+        }
+        assert.ok(byId('chat-panel-input-attachment-rename'));
+      }
+      if (change !== 'added') {
+        await act(async () => chooseFile('original'));
+        await waitForFile();
+      }
+      await click(byId('chat-panel-input-send'));
+      assert.deepEqual(sent, []);
+      await act(async () => {
+        if (change === 'removed' || change === 'replaced') byId('chat-panel-input-attachment-remove').click();
+        if (change === 'added' || change === 'replaced') chooseFile('updated');
+        if (change === 'cleared externally') clearAttachmentDrafts('new');
+        finishValidation();
+      });
+      if (change !== 'unchanged') {
+        assert.deepEqual(sent, []);
+        assert.equal(byId('chat-panel-input').textContent, 'design prompt');
+        if (change === 'added' || change === 'replaced') await waitForFile();
+        else assert.equal(document.querySelector('[data-testid="chat-panel-input-attachment-card"]'), null);
+        await click(byId('chat-panel-input-send'));
+      }
+      const files = { added: ['updated'], replaced: ['updated'], unchanged: ['original'] };
+      assert.deepEqual(sent, [{ text: 'design prompt', files: files[change] ?? [] }]);
+      assert.equal(byId('chat-panel-input').textContent, '');
+    });
+  });
+}
+
 test('design landing plus menu only offers file attachment', async () => {
   await mount({ sessionId: 'new' }, async () => {
     await act(async () => {
@@ -1486,6 +1645,67 @@ test('work landing plus menu still offers more than file attachment', async () =
     await click(byId('chat-panel-input-attach-trigger'));
     assert.ok(document.querySelector('[data-testid="chat-panel-input-attach-menu-file"]'));
     assert.ok(document.querySelector('[data-testid="chat-panel-input-attach-menu-agent"]'));
+  });
+});
+
+test('enterprise swarmflow gate hides the attach menu entry when denied', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.ok(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]'),
+      'default allowed (community / undelivered snapshot) keeps the entry rendered',
+    );
+    await act(async () => {
+      useSessionStore.getState().setSwarmflowAllowed(sessionId, false);
+    });
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]'),
+      null,
+      'enterprise gate denied (allowed=false) hides the whole entry, not just greys it',
+    );
+    await click(byId('chat-panel-input-attach-trigger'));
+    await click(byId('chat-panel-input-attach-trigger'));
+    assert.ok(document.querySelector('[data-testid="chat-panel-input-attach-menu-file"]'), 'the rest of the menu stays intact');
+    assert.equal(
+      document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]'),
+      null,
+    );
+  });
+});
+
+test('touching the swarmflow toggle marks the session as expressed', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    const main = document.querySelector(
+      '[data-testid="chat-panel-input-attach-menu-swarmflow"] .chat-mode-select__option-main',
+    );
+    assert.ok(main, 'swarmflow menu entry is rendered');
+    await act(async () => main.click());
+    const rt = useSessionStore.getState().getRuntime(sessionId);
+    assert.equal(rt.enableSwarmflow, true);
+    // 表态标记：此后 chat.send 携带 enable_swarmflow 显式值。
+    assert.equal(rt.swarmflowTouched, true);
+  });
+});
+
+test('plan mutual exclusion turns swarmflow off while keeping the touched mark', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    // 预置「用户已表态开」：拨开 swarmflow（touched=true）。
+    await act(async () => {
+      useSessionStore.getState().setSwarmflowActive(sessionId, true, undefined, true);
+    });
+    await click(byId('chat-panel-input-attach-trigger'));
+    const planMain = document.querySelector(
+      '[data-testid="chat-panel-input-attach-menu-plan"] .chat-mode-select__option-main',
+    );
+    assert.ok(planMain, 'plan menu entry is rendered');
+    await act(async () => planMain.click());
+    const rt = useSessionStore.getState().getRuntime(sessionId);
+    // Plan 与 Swarmflow 互斥：拨计划连带关 swarmflow。这是用户可见的开关状态
+    // 变化，touched 保持 true —— chat.send 继续携带显式 false 固化该表态，
+    // 企业 default_enabled 不会把它悄悄翻回去。
+    assert.equal(rt.enableSwarmflow, false);
+    assert.equal(rt.swarmflowTouched, true);
   });
 });
 
@@ -2033,4 +2253,92 @@ test('a mode switch is refused from the moment a prompt is submitted', async () 
   } finally {
     chat.removeRuntime(sessionId);
   }
+});
+
+test('new-conversation runtime converges to the global swarmflow gate on rebuild', async () => {
+  // 欢迎页 runtime（id='new'）被反复 remove/ensure（建会话后回欢迎页），全局
+  // gate 必须在每次创建时收敛，否则企业 fail-closed 的开关会随重建重新出现。
+  const NEW = 'new';
+  useSessionStore.getState().removeRuntime(NEW);
+  useSessionStore.getState().setSwarmflowGate(false);
+  const first = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(first.swarmflowAllowed, false);
+  useSessionStore.getState().removeRuntime(NEW);
+  const rebuilt = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(rebuilt.swarmflowAllowed, false, 'rebuilt welcome runtime stays gated');
+  // gate 未获取（个人版 / fetchConfig 未完成）保持默认放行。
+  useSessionStore.getState().setSwarmflowGate(null);
+  useSessionStore.getState().removeRuntime(NEW);
+  const ungated = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(ungated.swarmflowAllowed, true);
+  // 已存在 runtime 不被 ensureRuntime 重写（恢复链路快照优先）。
+  useSessionStore.getState().setSwarmflowGate(false);
+  useSessionStore.getState().setSwarmflowAllowed(NEW, true);
+  const existing = useSessionStore.getState().ensureRuntime(NEW);
+  assert.equal(existing.swarmflowAllowed, true);
+  useSessionStore.getState().setSwarmflowGate(null);
+});
+
+test('string-valued config gate ("false") parses and converges the welcome runtime', async () => {
+  // enterprise 面板契约布尔是 "true"/"false" 字符串（_bool_text 形态）。
+  // 断言直接锁定 sessionStore 导出的共享解析函数（App.fetchConfig 同源），
+  // 不在测试内旁路自实现解析——未来改回严格 boolean 比较会被这里拦截。
+  assert.equal(parseSwarmflowGate(undefined), true, 'missing key (community) allows');
+  assert.equal(parseSwarmflowGate('false'), false, 'string false denies');
+  assert.equal(parseSwarmflowGate(' true '), true, 'whitespace/case tolerant');
+  assert.equal(parseSwarmflowGate(false), false, 'boolean false also denies');
+  assert.equal(parseSwarmflowDefaultEnabled('true'), true);
+  assert.equal(parseSwarmflowDefaultEnabled(undefined), false);
+  useSessionStore.getState().setSwarmflowGate(parseSwarmflowGate('false'));
+  useSessionStore.getState().removeRuntime('new');
+  const rt = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(rt.swarmflowAllowed, false, 'welcome runtime converges on string-valued gate');
+  useSessionStore.getState().setSwarmflowGate(null);
+});
+
+test('enterprise default_enabled mirrors the welcome toggle on (untouched)', async () => {
+  // 镜像态：enableSwarmflow=true 但不置 touched——chat.send 省略字段，
+  // 后端 default_enabled 档照常生效；用户拨关才固化（touched=true）。
+  useSessionStore.getState().setSwarmflowGate(true);
+  useSessionStore.getState().setSwarmflowDefaultEnabled(true);
+  useSessionStore.getState().removeRuntime('new');
+  const rt = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(rt.swarmflowAllowed, true);
+  assert.equal(rt.enableSwarmflow, true, 'default_enabled=true mirrors the toggle on');
+  assert.equal(rt.swarmflowTouched, undefined, 'mirror state is not a user expression');
+  // 门禁关时镜像不生效（gate 优先）。
+  useSessionStore.getState().setSwarmflowGate(false);
+  useSessionStore.getState().removeRuntime('new');
+  const gated = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(gated.swarmflowAllowed, false);
+  assert.equal(gated.enableSwarmflow, false, 'denied gate keeps the toggle off');
+  // 未下发 default_enabled：维持默认关。
+  useSessionStore.getState().setSwarmflowGate(true);
+  useSessionStore.getState().setSwarmflowDefaultEnabled(false);
+  useSessionStore.getState().removeRuntime('new');
+  const off = useSessionStore.getState().ensureRuntime('new');
+  assert.equal(off.enableSwarmflow, false);
+  useSessionStore.getState().setSwarmflowGate(null);
+});
+
+test('HITT retains ordinary approval and the global automatic preference until explicitly disabled', async () => {
+  await mount({ mode: 'team', profile: 'automatic', sessionId: 'new' }, async ({ saved, sessionId, render }) => {
+    await act(async () => {
+      useSessionStore.getState().setTeamDispatchMode(sessionId, 'autonomous');
+      useSessionStore.getState().setTeamEnableHitt(sessionId, true);
+    });
+    await render();
+    const trigger = byId('chat-panel-permission-selector-trigger');
+    assert.equal(trigger.dataset.variant, 'default');
+    assert.equal(trigger.title, i18n.t('chat.config.permission.teamHittFallback'));
+    await click(trigger);
+    assert.equal(document.querySelector('[data-testid="chat-panel-permission-selector-option"][data-variant="automatic"]'), null);
+    await click(byId('chat-panel-permission-selector-option', 'default'));
+    assert.deepEqual(saved, []);
+    assert.equal(useSessionStore.getState().runtimes[sessionId].teamEnableHitt, true);
+    await act(async () => useSessionStore.getState().setTeamEnableHitt(sessionId, false));
+    await render();
+    assert.equal(byId('chat-panel-permission-selector-trigger').dataset.variant, 'automatic');
+    assert.deepEqual(saved, []);
+  });
 });

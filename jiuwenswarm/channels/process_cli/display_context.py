@@ -63,7 +63,7 @@ def _dotenv_values(config_file: Path) -> dict[str, str | None]:
 
         return {
             str(key): value
-            for key, value in dotenv_values(env_file).items()
+            for key, value in dotenv_values(env_file, encoding="utf-8-sig").items()
             if key is not None
         }
     except Exception:  # noqa: BLE001 - display metadata is best effort

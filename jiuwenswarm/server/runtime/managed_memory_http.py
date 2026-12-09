@@ -1,8 +1,10 @@
 """The personal edition's local, authenticated Agent Memory HTTP listener."""
 
+import asyncio
 import logging
 import os
 import sqlite3
+import time
 from collections.abc import Iterable
 from concurrent.futures import Future
 from contextlib import closing
@@ -18,6 +20,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from jiuwenswarm.common.config import get_config
+from jiuwenswarm.common.memory_portal_endpoint import PortalEndpoint, publish_portal_endpoint
 from jiuwenswarm.common.utils import get_agent_root_dir
 from jiuwenswarm.enterprise import is_enterprise
 
@@ -27,6 +30,8 @@ _MAX_CONNECTIONS = 32
 _READ_TIMEOUT = 5.0
 _SHUTDOWN_TIMEOUT = 5.0
 _REVOCATION_DB = "pending-revocations.sqlite3"
+_WRITE_TICKET_HEADER = "X-Jiuwen-Memory-Write-Ticket"
+_SCOPED_WRITE_PATHS = {"/v1/add", "/v1/batch_add", "/v1/edit_md_file"}
 
 
 def _memory_root() -> Path:
@@ -38,12 +43,93 @@ def _memory_identity(options: dict[str, Any]) -> tuple[str, str]:
     return str(options.get("identity_org") or "local"), "developer" if user == "__default__" else user
 
 
+@dataclass(eq=False)
+class _WriteTicket:
+    scope: tuple[str, ...]
+    path: str
+    token: str = field(default_factory=lambda: token_urlsafe(24), repr=False)
+    completed: Future[None] = field(default_factory=Future, repr=False)
+    claimed: bool = False
+
+
+class _ScopedWrites:
+    """Coordinate admission across plugin instances and HTTP handler threads."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._active: dict[tuple[str, ...], _WriteTicket] = {}
+        self._tickets: dict[str, _WriteTicket] = {}
+
+    async def reserve(self, scope: tuple[str, ...], path: str) -> _WriteTicket:
+        while True:
+            with self._lock:
+                active = self._active.get(scope)
+                if active is None:
+                    ticket = _WriteTicket(scope, path)
+                    self._active[scope] = ticket
+                    self._tickets[ticket.token] = ticket
+                    return ticket
+            await asyncio.shield(asyncio.wrap_future(active.completed))
+
+    def claim(self, token: str, path: str) -> _WriteTicket | None:
+        with self._lock:
+            ticket = self._tickets.get(token)
+            if ticket is None or ticket.claimed or path != ticket.path:
+                return None
+            ticket.claimed = True
+            return ticket
+
+    def finish(self, ticket: _WriteTicket, *, server: bool = False) -> None:
+        with self._lock:
+            if self._active.get(ticket.scope) is not ticket or (ticket.claimed and not server):
+                return
+            del self._active[ticket.scope]
+            del self._tickets[ticket.token]
+        ticket.completed.set_result(None)
+
+
+class _ScopedWriteClient:
+    def __init__(self, client: httpx.AsyncClient, writes: _ScopedWrites) -> None:
+        self._client = client
+        self._writes = writes
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def coordinates_with(self, writes: _ScopedWrites) -> bool:
+        return self._writes is writes
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        base = self._client.base_url
+        target = base.join(url)
+        if (target.scheme, target.host, target.port) != (base.scheme, base.host, base.port):
+            return await self._client.post(url, **kwargs)
+        payload = kwargs.get("json")
+        if target.path not in _SCOPED_WRITE_PATHS or not isinstance(payload, dict):
+            return await self._client.post(url, **kwargs)
+        scope_container = payload.get("context") if target.path == "/v1/edit_md_file" else payload
+        scope = scope_container.get("scope") if isinstance(scope_container, dict) else None
+        if not isinstance(scope, dict):
+            return await self._client.post(url, **kwargs)
+        identity = tuple(str(scope.get(field) or "") for field in ("org", "space", "user", "agent", "session"))
+        ticket = await self._writes.reserve(identity, target.path)
+        try:
+            headers = httpx.Headers(kwargs.get("headers"))
+            headers[_WRITE_TICKET_HEADER] = ticket.token
+            kwargs["headers"] = headers
+            return await self._client.post(url, **kwargs)
+        finally:
+            # If the listener claimed the request, only its handler can release the write.
+            self._writes.finish(ticket)
+
+
 class _MemoryHTTPServer(ThreadingHTTPServer):
     """Bound connection handling and track workers independently of server_close."""
 
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], handler: Any) -> None:
+        self.writes = _ScopedWrites()
         self._idle = Condition()
         self._connections: set[socket] = set()
         self._management_calls = 0
@@ -116,18 +202,33 @@ def _memory_security(key: str, org: str, user: str) -> Any:
 
 def _listener_handler(server: Any, org: str, user: str) -> Any:
     handler = server.handler_cls()
-    if server.authenticator.mode() != "trusted":
-        return handler
+    trusted = server.authenticator.mode() == "trusted"
 
     class LocalMemoryHandler(handler):
+        def do_post(self) -> None:
+            token = self.headers.get(_WRITE_TICKET_HEADER)
+            if token is None:
+                super().do_POST()
+                return
+            ticket = self.server.writes.claim(token, urlsplit(self.path).path)
+            if ticket is None:
+                self.send_error(409, "Memory write is no longer admitted")
+                return
+            try:
+                super().do_POST()
+            finally:
+                self.server.writes.finish(ticket, server=True)
+
         def parse_request(self) -> bool:
             parsed = super().parse_request()
-            if parsed and self.command == "POST":
+            if trusted and parsed and self.command == "POST":
                 for name, value in (("X-Org-Id", org), ("X-Principal-Type", "user"), ("X-Principal-Id", user)):
                     del self.headers[name]
                     self.headers[name] = value
             return parsed
 
+    # BaseHTTPRequestHandler dispatches POST to this exact attribute name.
+    setattr(LocalMemoryHandler, "do_POST", LocalMemoryHandler.do_post)
     return LocalMemoryHandler
 
 
@@ -242,6 +343,14 @@ def _initial_model_defaults(server: Any, settings: dict[str, Any], org: str, use
     return {}
 
 
+def _try_publish_portal_endpoint(port: int) -> PortalEndpoint | None:
+    try:
+        return publish_portal_endpoint(port)
+    except OSError as exc:
+        logger.warning("Memory Portal endpoint registration failed (%s)", type(exc).__name__)
+        return None
+
+
 @dataclass(frozen=True)
 class _Listener:
     server: Any
@@ -269,6 +378,7 @@ class ManagedMemoryHttp:
         self._pending_model: tuple[_Listener, dict[str, Any]] | None = None
         self._model_worker: Thread | None = None
         self._listener: _Listener | None = None
+        self._portal_endpoint: PortalEndpoint | None = None
         self._closing: Future[None] | None = None
 
     def status(self) -> dict[str, Any]:
@@ -280,6 +390,16 @@ class ManagedMemoryHttp:
     def owns_url(self, url: str) -> bool:
         return self.status().get("base_url") == url
 
+    def coordinate_writes(self, base_url: str, client: httpx.AsyncClient | _ScopedWriteClient) -> _ScopedWriteClient:
+        listener = self._listener
+        if listener is None or listener.url != base_url or not listener.thread.is_alive():
+            raise RuntimeError("Built-in memory HTTP listener changed during provider initialization")
+        if isinstance(client, _ScopedWriteClient):
+            if not client.coordinates_with(listener.httpd.writes):
+                raise RuntimeError("Built-in memory HTTP listener was replaced")
+            return client
+        return _ScopedWriteClient(client, listener.httpd.writes)
+
     def connection_options(self) -> dict[str, str]:
         listener = self._listener
         if listener is None or not listener.thread.is_alive():
@@ -290,6 +410,19 @@ class ManagedMemoryHttp:
             "identity_org": listener.identity_org,
             "identity_user": listener.identity_user,
         }
+
+    def ensure_portal_endpoint(self, base_url: str, api_key: str) -> None:
+        """Retry discovery for the expected live listener, serialized with stop."""
+        with self._lock:
+            listener = self._listener
+            if listener is None or not listener.thread.is_alive():
+                raise ValueError("Built-in memory HTTP service is not running")
+            if listener.url != base_url or listener.api_key != api_key:
+                raise ValueError("Built-in memory HTTP service has changed")
+            if self._portal_endpoint is None:
+                self._portal_endpoint = _try_publish_portal_endpoint(listener.httpd.server_port)
+            if self._portal_endpoint is None:
+                raise ValueError("Memory Portal endpoint is unavailable")
 
     def collective_owner(self) -> tuple[str, str, str] | None:
         """Resolve the personal listener's identity without exposing its token."""
@@ -462,6 +595,7 @@ class ManagedMemoryHttp:
         org, user = _memory_identity(options)
         server = _build_server(host_config, options, root, key)
         httpd = None
+        thread = None
         try:
             inherits = _inherits_default_model(options)
             published_defaults = _initial_model_defaults(
@@ -472,10 +606,14 @@ class ManagedMemoryHttp:
             httpd = _MemoryHTTPServer((_HOST, 0), _listener_handler(server, org, user))
             thread = Thread(target=httpd.serve_forever, name="managed-memory-http", daemon=True)
             thread.start()
+            self._portal_endpoint = _try_publish_portal_endpoint(httpd.server_port)
             return _Listener(server, httpd, thread, key, org, user, inherits,
                              published_defaults)
         except BaseException:
             if httpd is not None:
+                if thread is not None and thread.is_alive():
+                    httpd.shutdown()
+                    thread.join()
                 httpd.server_close()
             server.close()
             raise
@@ -483,6 +621,12 @@ class ManagedMemoryHttp:
     def _stop_locked(self) -> None:
         listener = self._listener
         if listener is not None:
+            if self._portal_endpoint is not None:
+                try:
+                    self._portal_endpoint.remove()
+                except OSError as exc:
+                    logger.warning("Memory Portal endpoint cleanup failed (%s)", type(exc).__name__)
+            self._portal_endpoint = None
             shutdown_future: Future[None] = Future()
             Thread(target=self._close_listener, args=(listener, shutdown_future),
                    name="managed-memory-http-close", daemon=True).start()
@@ -558,6 +702,7 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
 
     options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
     base_url = options["base_url"]
+    await asyncio.to_thread(managed_memory_http.ensure_portal_endpoint, base_url, options["api_key"])
     agent = str(options.get("agent_id") or "main_agent")
     session = str(options.get("session_id") or "")
     async with httpx.AsyncClient(trust_env=False) as client:
@@ -574,11 +719,132 @@ async def open_bundled_memory_portal(host: dict[str, Any]) -> tuple[str, str]:
     return agent, url
 
 
+def _bundled_local_access(host: dict[str, Any]) -> dict[str, Any] | None:
+    """Describe the Local configuration without starting the service."""
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        local_memory_install_id,
+        supports_local_memory,
+    )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        merge_memory_plugin_config,
+        plugin_uses_local_memory,
+    )
+
+    package, overrides = _bundled_memory_plugin_settings(host)
+    settings = merge_memory_plugin_config(host, package, overrides)
+    if not plugin_uses_local_memory(settings):
+        return None
+    return {
+        "mode": "local",
+        "configured": bool(local_memory_install_id(settings)),
+        "supported": supports_local_memory(),
+    }
+
+
+def bundled_memory_uses_local(host: dict[str, Any]) -> bool:
+    """Check the same connection settings that the bundled plugin resolves."""
+    return _bundled_local_access(host) is not None
+
+
+def bundled_memory_available(host: dict[str, Any]) -> bool:
+    """Check whether to mount memory without starting the Local service."""
+    local = _bundled_local_access(host)
+    if local is not None:
+        return local["configured"] and local["supported"]
+    return managed_memory_http.status()["running"]
+
+
+def bundled_memory_unavailable_reason(host: dict[str, Any]) -> str:
+    """Explain why the bundled memory plugin will not mount on this turn."""
+    local = _bundled_local_access(host)
+    if local is None:
+        return "the built-in memory HTTP service is not running"
+    if not local["configured"]:
+        return (
+            "memory.builtin.jiuwen.install_id is not configured; "
+            "run jiuwen-memory connect jiuwenswarm"
+        )
+    return "the installed jiuwenmemory package does not support Swarm Local memory"
+
+
 def start_bundled_memory_http() -> None:
-    """Start the personal edition listener with host-side model configuration."""
+    """Start the personal edition listener for legacy connections."""
     if not is_enterprise():
-        managed_memory_http.start(*bundled_memory_http_config())
+        host, options = bundled_memory_http_config()
+        if not bundled_memory_uses_local(host):
+            managed_memory_http.start(host, options)
+
+
+async def warm_bundled_memory_http() -> None:
+    """Run one read-only query so the first user turn avoids cold index cost.
+
+    The first ``/v1/search`` after the listener starts pays the backend's
+    index/model warm-up (~500ms live). The warm pool already prepares the
+    default Web session at startup; issue the same read before a user asks so
+    that cost stays off the request path. Any failure is non-fatal: the real
+    request still performs its own prefetch.
+    """
+    if is_enterprise():
+        return
+    from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
+        build_jiuwen_memory_provider,
+        memory_provider_identity,
+    )
+    from jiuwenswarm.agents.harness.common.memory.plugin import (
+        memory_plugin_default_enabled,
+        mutable_config,
+        resolve_memory_plugin_options,
+    )
+
+    if not memory_plugin_default_enabled():
+        return
+    host = get_config()
+    provider = None
+    try:
+        options = resolve_memory_plugin_options(host, *_bundled_memory_plugin_settings(host))
+        # Mirror the plugin Rail: select the builtin jiuwen memory and point it at the live listener.
+        config = mutable_config(host)
+        builtin = config.setdefault("memory", {}).setdefault("builtin", {})
+        builtin["provider"] = "jiuwen"
+        builtin["jiuwen"] = mutable_config(options)
+        provider = build_jiuwen_memory_provider(config)
+    except Exception as exc:  # noqa: BLE001 - warm-up is best effort
+        logger.debug("Managed memory warm-up skipped: %s", type(exc).__name__)
+        return
+    identity = memory_provider_identity(config)
+    started = time.perf_counter()
+    try:
+        await provider.initialize(
+            user_id=identity["user_id"],
+            scope_id=identity["scope_id"],
+            session_id=identity["session_id"],
+        )
+        await provider.prefetch(
+            "*",
+            user_id=identity["user_id"],
+            scope_id=identity["scope_id"],
+            agent_id=identity["agent_id"],
+            session_id=identity["session_id"],
+            project="default",
+        )
+        logger.info(
+            "Managed memory warm-up finished: duration_ms=%.1f",
+            (time.perf_counter() - started) * 1000,
+        )
+    except Exception as exc:  # noqa: BLE001 - a warm-up must never block startup
+        logger.debug("Managed memory warm-up failed: %s", type(exc).__name__)
+    finally:
+        try:
+            await provider.shutdown()
+        except Exception:  # noqa: BLE001 - cleanup must stay best effort
+            logger.debug("Managed memory warm-up shutdown failed", exc_info=True)
 
 
 def public_memory_plugin_settings() -> dict[str, Any]:
+    try:
+        local = _bundled_local_access(get_config())
+        if local is not None:
+            return local
+    except ValueError:
+        logger.debug("Cannot resolve memory plugin settings for the status card")
     return {"mode": "http", "managed_http": managed_memory_http.status()}

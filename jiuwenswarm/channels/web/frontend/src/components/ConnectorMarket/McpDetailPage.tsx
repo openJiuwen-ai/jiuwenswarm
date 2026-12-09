@@ -15,6 +15,11 @@ import { CliAuthModal } from './CliAuthModal';
 import { ConfirmDialog } from './ConfirmDialog';
 import { IconAvatar } from './Buttons';
 import { canCancelConnect, deriveCardState, deriveMcpAvailability } from './mcpState';
+import {
+  getEquipmentDefaults,
+  setEquipmentDefaults,
+  type EquipmentDefaultsView,
+} from '../../services/equipmentDefaultsApi';
 import type {
   ConnectorConnectResponse,
   ConnectorIntegrationType,
@@ -125,11 +130,17 @@ export function McpDetailPage({
     return resolveDetailConnector(name, lists);
   });
   // Cache by runtime name + sourceId (enterprise multi-source); see detailCacheKey.
+  // Preset show is unscoped: loadDetail writes the bare name. Reading with the
+  // catalogue source id looks up a different slot, so the tools never render
+  // and the page falls back to the list card ("Enterprise preset MCP").
   const runtimeName = connector?.runtimePackageName ?? name;
   const catalogSourceId = useConnectorStore((s) => s.catalogSourceId);
-  const detailSourceId = connector?.sourceId || catalogSourceId || undefined;
+  const presetDetail = isEnterprise() && connector?.source === 'preset';
+  const detailSourceId = presetDetail
+    ? undefined
+    : connector?.sourceId || catalogSourceId || undefined;
   const detail = useConnectorStore(
-    (s) => s.detailCache[detailCacheKey(runtimeName, connector?.sourceId || s.catalogSourceId)],
+    (s) => s.detailCache[detailCacheKey(runtimeName, detailSourceId)],
   );
   const tools = detail?.tools;
   // mcp.show 一次性带回的预置技能（name+description），之前只用了同批返回的 tools，这份完全
@@ -146,9 +157,43 @@ export function McpDetailPage({
   const [installing, setInstalling] = useState(false);
   const [tokenTarget, setTokenTarget] = useState<ConnectorConnectResponse | null>(null);
   const [authTarget, setAuthTarget] = useState<ConnectorConnectResponse | null>(null);
-  const [confirmUnbind, setConfirmUnbind] = useState(false);
+  // 确认弹窗的语义（'unbind'=解绑 / 'delete'=彻底删除）在打开那一刻定格，弹窗四项内容只读这个
+  // 快照，不读实时 isDeleteMode——disconnect 一发出 busyMap 就置位，cardState 翻成 'connecting'，
+  // linked 随之为 false，自定义 MCP 的 isDeleteMode 在请求飞行中就会翻转；弹窗若读实时值，解绑
+  // 过程中会变成"彻底删除"文案且按钮 busy 不可点、完成后又自动消失（issue #7472，2026-12-08 修）。
+  // onConfirm 也随快照定格：飞行中若仍挂实时派生，弹窗里的确认动作会在用户不知情下从解绑变成真删除。
+  const [confirmUnbindMode, setConfirmUnbindMode] = useState<'unbind' | 'delete' | null>(null);
+  // 下方弹窗 JSX 的四项内容统一用这个快照判定，避免散写 `confirmUnbindMode === 'delete'`。
+  const isDeleteConfirm = confirmUnbindMode === 'delete';
   const [busy, setBusy] = useState(false);
   const confirmActionRef = useRef(false);
+  // One fresh mcp.show per preset open. A previous visit can cache tools: []
+  // from before the server learned how to list preset tools; the short-circuit
+  // in loadDetail would keep that empty card until a full reload.
+  const presetRefreshKey = useRef<string | null>(null);
+
+  // 全局默认装备开关的视图数据。defaults 为 null（get 未返回）时开关置灰且不参与
+  // 切换——PUT 语义要求"完整期望清单"，读不到现有清单时盲开会把其他默认项清掉，
+  // 宁可禁用也不盲写。get 失败时整块隐藏（网关未放行 RPC 时即此态），不展示禁用的
+  // 错误态。挂载时读一次即可：runtime 集是用户标记（不随本页连接状态即时变化），
+  // 断连后仍显示开启 + unavailable 提示，重进详情页自然刷新。
+  const [defaultsView, setDefaultsView] = useState<EquipmentDefaultsView | null>(null);
+  const [defaultsLoadFailed, setDefaultsLoadFailed] = useState(false);
+  const [defaultsBusy, setDefaultsBusy] = useState(false);
+  const [defaultsError, setDefaultsError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getEquipmentDefaults()
+      .then((view) => {
+        if (!cancelled) setDefaultsView(view);
+      })
+      .catch(() => {
+        if (!cancelled) setDefaultsLoadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 卡片统一状态机（见 mcpState.ts）。busy 用 busyMap[name]。
   const detailBusyKind = busyMap[name] ?? busyMap[runtimeName];
@@ -161,6 +206,28 @@ export function McpDetailPage({
   const { installed, linked } = connector
     ? deriveMcpAvailability(connector.installed, cardState)
     : { installed: false, linked: false };
+
+  // 快照与实时状态不一致时自动关窗（PR #11933 检视意见）：弹窗打开期间连接态可能被后台
+  // 刷新/其他端改写（多窗口同开、stdio 进程掉线等），确认动作的前提已不成立——
+  // mode='unbind' 但实时已断开时，点确认会在 handleUnbind 的 !linked 守卫处静默无操作、
+  // 弹窗滞留；customize 的 mode='delete' 前提是"已断联"，实时已重连则前提消失，继续确认
+  // 会删掉一个已连接的连接器。hub 不参与 linked 互斥：hub 恒为卸载语义（isDeleteMode 与
+  // linked 无关，见下方 isDeleteMode 注释），已连接的 hub 连接器走"卸载"是设计内路径，
+  // 且详情页 uninstallPackage 是全目录唯一入口——不限定 customize 会把弹窗在打开瞬间关死，
+  // 整条 hub 卸载路径失效（PR #11933 二次检视意见，High Priority）。
+  // source 判断用 connector?.source 而非下方局部变量 isCustomize：那个 const 声明在
+  // `if (!connector) return null` 之后，而 hooks 必须全部位于 early return 之前。
+  // 飞行中（busy）不介入：disconnect 自己会把 linked 翻成 false，此刻关窗等于把原 bug
+  // 换成"弹窗中途消失"；飞行结束由 handleUnbind/handleDelete 的 finally 正常关窗。
+  // 关窗后页面立即渲染断联/重连 banner，状态变化自解释，无需额外提示。
+  useEffect(() => {
+    if (!confirmUnbindMode || busy) return;
+    if (confirmUnbindMode === 'unbind' && !linked) setConfirmUnbindMode(null);
+    // hub 恒为卸载语义，连接态打开删除弹窗是正常路径，不按 linked 关窗。
+    if (confirmUnbindMode === 'delete' && linked && connector?.source === 'customize') {
+      setConfirmUnbindMode(null);
+    }
+  }, [confirmUnbindMode, busy, linked, connector?.source]);
 
   // 2026-08-19 修根因：之前这个 effect 只依赖 [name, loadDetail]，"连接MCP"成功后
   // connectorStore.connect() 会 invalidateDetail(name) 清掉这份缓存（这一步本身是对的——连接后
@@ -175,13 +242,19 @@ export function McpDetailPage({
     if (!connector) return;
     // mcp.show 一次性带回 skills+tools（见文档 §5.2）；未安装 Hub 也走远程 get_detail。
     // 当前 source 的 cache key 有值时 loadDetail 自己的守卫会短路，不会产生多余请求。
+    const sourceId = presetDetail ? undefined : detailSourceId;
+    if (connector.source === 'hub' && !connector.installed && !sourceId) return;
+    const showId =
+      connector.source === 'hub' && !connector.installed
+        ? connector.hubAssetId || connector.id
+        : runtimeName;
+    if (presetDetail) {
+      if (presetRefreshKey.current === runtimeName) return;
+      presetRefreshKey.current = runtimeName;
+      loadDetail(runtimeName, { sourceId, id: showId, refresh: true });
+      return;
+    }
     if (!detail) {
-      const sourceId = connector.source === 'preset' ? undefined : detailSourceId;
-      if (connector.source === 'hub' && !connector.installed && !sourceId) return;
-      const showId =
-        connector.source === 'hub' && !connector.installed
-          ? connector.hubAssetId || connector.id
-          : runtimeName;
       loadDetail(runtimeName, { sourceId, id: showId });
     }
   }, [
@@ -193,6 +266,7 @@ export function McpDetailPage({
     connector?.id,
     catalogSourceId,
     detailSourceId,
+    presetDetail,
     runtimeName,
     detail,
     loadDetail,
@@ -237,6 +311,42 @@ export function McpDetailPage({
       },
     });
   }
+
+  // ---- 全局默认装备开关的派生与切换 -----------------------------
+  // connector.name 就是 state.json / defaults RPC 使用的运行时名（与扩展面板勾选、
+  // chat.send mcp 字段同一标识，见 ExtensionPickerPanel 的 enabledMcps 用法）。早捕获
+  // 成常量供闭包使用——`if (!connector) return null` 的窄化不会带进嵌套函数（同上）。
+  const connectorName = connector.name;
+  const runtimeDefaults = defaultsView?.runtime ?? [];
+  const isDefaultOn = runtimeDefaults.includes(connectorName);
+  const defaultsUnavailable = isDefaultOn
+    ? (defaultsView?.unavailable ?? []).includes(connectorName)
+    : false;
+  const defaultSwitchDisabled = !linked || defaultsBusy || !defaultsView;
+  const defaultSwitchTitle = !linked
+    ? t('connectorMarket.detail.defaultSwitch.disabledDisconnected')
+    : undefined;
+
+  async function handleToggleDefault(next: boolean) {
+    if (!defaultsView || defaultsBusy) return;
+    const nextList = next
+      ? Array.from(new Set([...runtimeDefaults, connectorName]))
+      : runtimeDefaults.filter((n) => n !== connectorName);
+    setDefaultsBusy(true);
+    setDefaultsError(null);
+    try {
+      // set 是 PUT 语义：传完整期望清单。响应与 GET 同源（写后由后端按落盘
+      // 状态组装，含 unavailable），整体替换本地视图即可。
+      const resp = await setEquipmentDefaults(nextList);
+      setDefaultsView(resp);
+    } catch (err) {
+      // 后端校验（未连接等）错误原样透出，hint 区红字显示；视图保持旧值不动。
+      setDefaultsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDefaultsBusy(false);
+    }
+  }
+  // ---------------------------------------------------------------------------
 
   async function handleInstall() {
     setInstalling(true);
@@ -292,7 +402,7 @@ export function McpDetailPage({
     } finally {
       confirmActionRef.current = false;
       setBusy(false);
-      setConfirmUnbind(false);
+      setConfirmUnbindMode(null);
     }
     if (!isCustomize) {
       onBack();
@@ -314,7 +424,7 @@ export function McpDetailPage({
     } finally {
       confirmActionRef.current = false;
       setBusy(false);
-      setConfirmUnbind(false);
+      setConfirmUnbindMode(null);
     }
     if (ok) {
       onBack();
@@ -400,7 +510,7 @@ export function McpDetailPage({
                 <button
                   type="button"
                   className="detail-action"
-                  onClick={() => setConfirmUnbind(true)}
+                  onClick={() => setConfirmUnbindMode(isDeleteMode ? 'delete' : 'unbind')}
                   disabled={busy || installing || cardState === 'connecting' || (!isDeleteMode && !linked)}
                   data-testid="connector-market-mcp-detail-unbind"
                 >
@@ -481,23 +591,64 @@ export function McpDetailPage({
           </div>
         )}
 
-        {confirmUnbind && (
-          // 2026-08-19：isDeleteMode 时这个弹窗要换成"彻底删除"的文案/确认动作（mcp.delete_
-          // custom，走 handleDelete），不能沿用 disconnect 那套"保留定义可重连"的措辞——两个操作
-          // 后端语义完全不同，混着说会误导用户以为删除也能重连。
+        {/* 全局默认装备复选框（社区对齐形态：每个 MCP 一个
+            "默认使用"复选框）。勾选=新会话默认勾选此连接器（state.json
+            is_default），取消=恢复逐会话手动选择。断连/达上限时置灰；清单读取
+            失败时整块隐藏；被标记但断连的项保持勾选态并提示"新会话会跳过"。 */}
+        {!defaultsLoadFailed && (
+          <div
+            className="flex items-center justify-between gap-3 rounded-lg bg-secondary px-3 py-2 text-[13px]"
+            data-testid="connector-market-mcp-detail-default-row"
+          >
+            <label
+              className="flex shrink-0 cursor-pointer items-center gap-2 font-medium"
+              title={defaultSwitchTitle}
+              data-testid="connector-market-mcp-detail-default-label"
+            >
+              <input
+                type="checkbox"
+                checked={isDefaultOn}
+                onChange={(e) => handleToggleDefault(e.target.checked)}
+                disabled={defaultSwitchDisabled}
+                className="h-3.5 w-3.5 rounded border-border"
+                data-testid="connector-market-mcp-detail-default-checkbox"
+              />
+              {t('connectorMarket.detail.defaultSwitch.label')}
+            </label>
+            <span
+              className={defaultsError ? 'text-danger' : 'text-text-muted'}
+              data-testid="connector-market-mcp-detail-default-hint"
+            >
+              {defaultsError
+                ? defaultsError
+                : defaultsUnavailable
+                  ? t('connectorMarket.detail.defaultSwitch.unavailableHint')
+                  : t('connectorMarket.detail.defaultSwitch.hint')}
+            </span>
+          </div>
+        )}
+
+        {confirmUnbindMode && (
+          // 2026-08-19：删除语义的弹窗要换成"彻底删除"的文案/确认动作（mcp.delete_custom，走
+          // handleDelete），不能沿用 disconnect 那套"保留定义可重连"的措辞——两个操作后端语义
+          // 完全不同，混着说会误导用户以为删除也能重连。
+          // 2026-12-08：四项全部读打开时刻定格的 confirmUnbindMode（isDeleteConfirm），不再读实时
+          // isDeleteMode——解绑飞行中它翻转时弹窗文案与动作保持不变，理由见 state 声明处注释。
           <ConfirmDialog
             title={
-              isDeleteMode
+              isDeleteConfirm
                 ? t('connectorMarket.confirmDeleteMcp.title', { name: connector.displayName })
                 : t('connectorMarket.confirmUnbind.title', { name: connector.displayName })
             }
             message={
-              isDeleteMode ? t('connectorMarket.confirmDeleteMcp.message') : t('connectorMarket.confirmUnbind.message')
+              isDeleteConfirm
+                ? t('connectorMarket.confirmDeleteMcp.message')
+                : t('connectorMarket.confirmUnbind.message')
             }
-            confirmLabel={isDeleteMode ? t('connectorMarket.card.uninstall') : t('connectorMarket.card.unbind')}
+            confirmLabel={isDeleteConfirm ? t('connectorMarket.card.uninstall') : t('connectorMarket.card.unbind')}
             busy={busy}
-            onCancel={() => setConfirmUnbind(false)}
-            onConfirm={isDeleteMode ? handleDelete : handleUnbind}
+            onCancel={() => setConfirmUnbindMode(null)}
+            onConfirm={isDeleteConfirm ? handleDelete : handleUnbind}
           />
         )}
 

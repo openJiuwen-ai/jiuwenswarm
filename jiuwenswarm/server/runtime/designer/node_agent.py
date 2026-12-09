@@ -1498,7 +1498,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         description: str,
         input_params: dict[str, Any],
         func: Any,
-        properties: dict[str, Any] | None = None,
+        call_timeout: float | None = None,
     ) -> Any:
         async def wrapped(**kwargs: Any) -> Any:
             from jiuwenswarm.server.runtime.designer.trajectory import get_trajectory
@@ -1546,8 +1546,9 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             name=name,
             description=description,
             input_params=input_params,
-            properties=properties or {},
         )
+        if call_timeout is not None:
+            card.call_timeout = call_timeout
         return LocalFunction(card=card, func=wrapped)
 
     def _payload(**kwargs: Any) -> dict[str, Any]:
@@ -1846,7 +1847,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["prompt"],
                 },
                 call_video_model,
-                properties={"resilience": {"timeout_s": video_tool_timeout_seconds()}},
+                call_timeout=video_tool_timeout_seconds(),
             )
         )
     if "call_music_model" in wanted:
@@ -1879,7 +1880,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["instructions"],
                 },
                 call_music_model,
-                properties={"resilience": {"timeout_s": music_tool_timeout_seconds()}},
+                call_timeout=music_tool_timeout_seconds(),
             )
         )
     if "ffmpeg_compose" in wanted:

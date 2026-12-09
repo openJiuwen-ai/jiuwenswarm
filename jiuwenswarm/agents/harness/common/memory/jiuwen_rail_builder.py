@@ -55,9 +55,13 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from importlib.util import find_spec
 from copy import deepcopy
 from dataclasses import dataclass, field
+from inspect import signature
 from pathlib import Path
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -80,6 +84,48 @@ _DOCUMENT_TOOLS = {"agent_memory_read_md_file", "agent_memory_edit_md_file"}
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
     "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
 }
+# Several SDK Rails ask the same provider to prefetch for one user message.
+# Keep their shared result only for the current turn so a memory write can
+# invalidate it before the next message is assembled.
+_PREFETCH_DEDUPE_TTL_SECONDS = 2.0
+_PREFETCH_DEDUPE_MAX_ENTRIES = 32
+
+
+class _PrefetchDedupe:
+    """Short-lived cache for an identical memory prefetch within one turn."""
+
+    __slots__ = ("_ttl", "_max_entries", "_entries")
+
+    def __init__(
+        self,
+        ttl: float = _PREFETCH_DEDUPE_TTL_SECONDS,
+        max_entries: int = _PREFETCH_DEDUPE_MAX_ENTRIES,
+    ) -> None:
+        self._ttl = max(0.0, float(ttl))
+        self._max_entries = max(1, int(max_entries))
+        self._entries: dict[tuple[str, ...], tuple[float, str]] = {}
+
+    def lookup(self, key: tuple[str, ...]) -> tuple[bool, str]:
+        """Return ``(hit, value)``; an empty prefetch result is a valid hit."""
+        entry = self._entries.get(key)
+        if entry is None:
+            return False, ""
+        stored_at, value = entry
+        if time.monotonic() - stored_at > self._ttl:
+            self._entries.pop(key, None)
+            return False, ""
+        return True, value
+
+    def store(self, key: tuple[str, ...], value: str) -> None:
+        self._entries[key] = (time.monotonic(), value)
+        overflow = len(self._entries) - self._max_entries
+        if overflow > 0:
+            oldest = sorted(self._entries, key=lambda item: self._entries[item][0])[:overflow]
+            for item in oldest:
+                self._entries.pop(item, None)
+
+    def clear(self) -> None:
+        self._entries.clear()
 
 
 def get_builtin_memory_provider(config: Optional[Dict[str, Any]] = None) -> str:
@@ -103,19 +149,44 @@ def get_jiuwen_builtin_config(config: Optional[Dict[str, Any]] = None) -> Dict[s
 
 
 def get_jiuwen_builtin_mode(config: Optional[Dict[str, Any]] = None) -> str:
-    """Return `memory.builtin.jiuwen.mode` — 'sdk' (default) or 'http'.
+    """Resolve the built-in provider connection from the host configuration."""
+    return resolve_jiuwen_memory_mode(get_jiuwen_builtin_config(config))
 
-    `JIUWEN_MEMORY_MODE` env var overrides an unset config value (same
-    variable name as the external path's mode switch — same semantics).
-    Unknown values degrade to 'sdk' with a warning.
-    """
-    j = get_jiuwen_builtin_config(config)
-    mode = str(j.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "") or "").strip().lower()
-    if mode in ("http", "sdk"):
+
+def resolve_jiuwen_memory_mode(settings: Mapping[str, Any]) -> str:
+    """Resolve Local, explicit mode, legacy URL, then the SDK default."""
+    if settings.get("connection") == "local":
+        return "local"
+    mode = str(settings.get("mode") or os.environ.get("JIUWEN_MEMORY_MODE", "")).strip().lower()
+    if mode in {"local", "http", "sdk"}:
         return mode
     if mode:
         logger.warning("[JiuwenRailBuilder] unknown jiuwen mode %r, falling back to sdk", mode)
+    elif str(settings.get("base_url") or os.environ.get("JIUWEN_MEMORY_BASE_URL", "")).strip():
+        return "http"
     return "sdk"
+
+
+def local_memory_install_id(settings: Mapping[str, Any]) -> str:
+    """Read the installation ID required to use the Local transport."""
+    install_id = settings.get("install_id")
+    return install_id.strip() if isinstance(install_id, str) else ""
+
+
+LOCAL_MEMORY_DEPENDENCY_ERROR = "The installed jiuwenmemory package does not support Swarm Local memory"
+
+
+def supports_local_memory() -> bool:
+    """Check the installed adapter and service capabilities without starting memory."""
+    try:
+        from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
+
+        return (
+            callable(getattr(AgentMemoryMemoryProvider, "local_collective_membership", None))
+            and find_spec("jiuwen_memory_entry.local") is not None
+        )
+    except ImportError:
+        return False
 
 
 def resolve_jiuwen_http_api_key(settings: Mapping[str, Any]) -> str:
@@ -518,14 +589,14 @@ def _work_memory_spec(settings: Mapping[str, Any], project: str) -> MemoryRailSp
                 else:
                     self._sync_consecutive_failures = 0
 
-        async def drain_pending_syncs(self) -> None:
+        async def drain_pending_syncs(self, *, timeout: float = 10.0) -> None:
             self._closing = True
             tasks = tuple(self._pending_syncs)
             if not tasks:
                 return
             try:
                 await asyncio.wait_for(
-                    asyncio.shield(asyncio.gather(*tasks, return_exceptions=True)), timeout=10.0,
+                    asyncio.shield(asyncio.gather(*tasks, return_exceptions=True)), timeout=timeout,
                 )
             except asyncio.TimeoutError:
                 logger.warning(
@@ -611,7 +682,15 @@ def load_memory_config() -> Dict[str, Any]:
 
 def memory_connection_options(config, *, sdk_media_globals=None, security_provider_factory=None):
     settings = get_jiuwen_builtin_config(config)
-    if get_jiuwen_builtin_mode(config) == "http":
+    mode = get_jiuwen_builtin_mode(config)
+    if mode == "local":
+        install_id = local_memory_install_id(settings)
+        if not install_id:
+            raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
+        if not supports_local_memory():
+            raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
+        return {"connection": "local", "install_id": install_id, "local_scene": True}, None
+    if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
 
         options = _http_memory_options(settings)
@@ -687,6 +766,41 @@ def _normalize_legacy_tool_error(result: str) -> str:
     return result
 
 
+def _managed_http_client(options: dict[str, Any], coordinates: dict[str, str]) -> Any:
+    from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import _HttpClient
+
+    from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+    base_url = options["base_url"]
+
+    class ManagedHttpClient(_HttpClient):
+        """Wrap the transport where the adapter creates it, before the first request."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._transport: Any = None
+            super().__init__(*args, **kwargs)
+
+        @property
+        def _http(self) -> Any:
+            return self._transport
+
+        @_http.setter
+        def _http(self, transport: Any) -> None:
+            # Keep the transport available for shutdown if the listener has changed.
+            self._transport = transport
+            if transport is not None:
+                self._transport = managed_memory_http.coordinate_writes(base_url, transport)
+
+    kwargs = {key: options[key] for key in ("api_key", "identity_org", "identity_user") if key in options}
+    if "managed_http" in signature(_HttpClient).parameters:
+        kwargs["managed_http"] = True
+    client = ManagedHttpClient(base_url, **kwargs)
+    bind_coordinates = getattr(client, "bind_collective_coordinates", None)
+    if coordinates.get("team") and callable(bind_coordinates):
+        bind_coordinates(coordinates)
+    return client
+
+
 def _instantiate_memory_provider(
     config: dict[str, Any] | None, *, options: dict[str, Any], markdown_root: str | None,
     scene: str, provider_options: dict[str, Any], agent_id: str, space: str | None = None,
@@ -702,13 +816,70 @@ def _instantiate_memory_provider(
     scope = get_jiuwen_memory_scope(config)
     default_project = provider_options.get("project", _DEFAULT_PROJECT) if scene == "code" else _DEFAULT_PROJECT
 
+    local_turn: ContextVar[tuple[str, str] | None] = ContextVar("swarm_memory_turn", default=None)
+
     class SwarmMemoryProvider(AgentMemoryMemoryProvider):
         """Apply Swarm's default project across the JiuwenMemory provider API."""
+
+        def _local_turn_kwargs(self, kwargs: dict[str, Any]) -> None:
+            turn = local_turn.get()
+            if turn is not None:
+                kwargs["host_session_id"], kwargs["event_id"] = turn
+
+        def _memory_turn(self, ctx: Any) -> tuple[str, str] | None:
+            return ctx.extra.get(f"swarm_memory_turn:{id(self)}")
+
+        @staticmethod
+        def _host_session_id(ctx: Any) -> str:
+            from openjiuwen.core.session import get_current_session
+
+            session = getattr(ctx, "session", None) or get_current_session()
+            get_session_id = getattr(session, "get_session_id", None)
+            session_id = get_session_id() if callable(get_session_id) else None
+            return str(session_id or getattr(ctx.inputs, "conversation_id", None) or "")
+
+        def enter_memory_turn(self, ctx: Any, *, create: bool = False) -> None:
+            key = f"swarm_memory_turn:{id(self)}"
+            turn = self._memory_turn(ctx)
+            if turn is None and create:
+                session_id = self._host_session_id(ctx)
+                if session_id:
+                    turn = (session_id, uuid4().hex)
+                    ctx.extra[key] = turn
+            local_turn.set(turn)
+
+        @contextmanager
+        def memory_model_turn(self, ctx: Any) -> Iterator[None]:
+            # Bridged model callbacks have their own ctx and inherit the outer task's context.
+            turn = self._memory_turn(ctx)
+            current = local_turn.get()
+            if turn is None and current is not None and current[0] == self._host_session_id(ctx):
+                turn = current
+            token = local_turn.set(turn)
+            try:
+                yield
+            finally:
+                local_turn.reset(token)
+
+        def leave_memory_turn(self, ctx: Any) -> None:
+            ctx.extra.pop(f"swarm_memory_turn:{id(self)}", None)
+            local_turn.set(None)
+
+        def _ensure_client(self) -> Any:
+            if self._client is None and options.get("managed_http"):
+                coordinates = provider_options.get("collective_coordinates") or {}
+                self._client = _managed_http_client(options, coordinates)
+            return super()._ensure_client()
 
         async def initialize(self, **kwargs: Any) -> None:
             if markdown_root:
                 _archive_stock_memory_template(markdown_root)
-            await super().initialize(**kwargs)
+            try:
+                await super().initialize(**kwargs)
+            except (AttributeError, RuntimeError):
+                if options.get("managed_http"):
+                    await self.shutdown()
+                raise
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)
@@ -740,25 +911,113 @@ def _instantiate_memory_provider(
                     )
             return schemas
 
+        def _prefetch_dedupe(self) -> _PrefetchDedupe:
+            cache = getattr(self, "_swarm_prefetch_dedupe", None)
+            if cache is None:
+                cache = _PrefetchDedupe()
+                self._swarm_prefetch_dedupe = cache
+            return cache
+
+        def _prefetch_generation(self) -> int:
+            generation = getattr(self, "_swarm_prefetch_generation", 0)
+            return generation if isinstance(generation, int) else 0
+
+        @staticmethod
+        def _prefetch_key(
+            generation: int, query: str, kwargs: dict[str, Any],
+        ) -> tuple[str, ...] | None:
+            # Every kwarg can change the recall path (``background`` skips the
+            # project supplement, ``top_k`` changes the hit list, ``scope``
+            # selects another tenant). Serialize them all instead of guessing.
+            try:
+                extra = json.dumps(kwargs, ensure_ascii=False, sort_keys=True, default=repr)
+            except (TypeError, ValueError):
+                return None
+            if len(extra) > 2048:
+                return None
+            return (str(generation), str(query), extra)
+
+        def _invalidate_prefetch(self) -> None:
+            # A write started before an in-flight prefetch must prevent that
+            # prefetch from repopulating the cache after it returns.
+            self._swarm_prefetch_generation = self._prefetch_generation() + 1
+            cache = getattr(self, "_swarm_prefetch_dedupe", None)
+            if cache is not None:
+                cache.clear()
+
         async def prefetch(self, query: str, **kwargs: Any) -> str:
+            if options.get("connection") == "local":
+                self._local_turn_kwargs(kwargs)
             kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
-            return await super().prefetch(query, **kwargs)
+            generation = self._prefetch_generation()
+            cache = self._prefetch_dedupe()
+            key = self._prefetch_key(generation, query, kwargs)
+            if key is not None:
+                hit, value = cache.lookup(key)
+                if hit:
+                    return value
+            result = await super().prefetch(query, **kwargs)
+            if key is not None and self._prefetch_generation() == generation:
+                cache.store(key, result)
+            if scene == "team":
+                event_id = str(kwargs.get("event_id", ""))
+                logger.info(
+                    "[TeamMemoryTrace] recall_done connection=%s session_id=%s turn_id=%s "
+                    "project=%s context_present=%s",
+                    "local" if options.get("connection") == "local" else "http",
+                    kwargs.get("host_session_id") or kwargs.get("session_id") or "",
+                    event_id[:8], kwargs.get("project") or "", bool(result and result.strip()),
+                )
+            return result
 
         async def sync_turn(self, user_msg: str, assistant_msg: str, **kwargs: Any) -> dict | None:
-            if scene == "team":
-                from .forbidden import contains_forbidden_memory_content
-                sources = kwargs.get("sources") or [
-                    {"id": role, "role": role, "text": text}
-                    for role, text in (("user", user_msg), ("assistant", assistant_msg)) if text.strip()
-                ]
-                source_text = "\n".join(
-                    item["text"] for item in sources if isinstance(item, dict) and isinstance(item.get("text"), str)
+            try:
+                if options.get("connection") == "local":
+                    self._local_turn_kwargs(kwargs)
+                if scene == "team":
+                    from .forbidden import contains_forbidden_memory_content
+                    sources = kwargs.get("sources") or [
+                        {"id": role, "role": role, "text": text}
+                        for role, text in (("user", user_msg), ("assistant", assistant_msg)) if text.strip()
+                    ]
+                    source_text = "\n".join(
+                        item["text"] for item in sources if isinstance(item, dict) and isinstance(item.get("text"), str)
+                    )
+                    if contains_forbidden_memory_content("\n".join((user_msg, assistant_msg, source_text))):
+                        logger.info(
+                            "[TeamMemoryTrace] sync_skipped reason=sensitive_content session_id=%s "
+                            "turn_id=%s source_count=%s",
+                            kwargs.get("host_session_id") or kwargs.get("session_id") or "",
+                            str(kwargs.get("event_id", ""))[:8], len(sources),
+                        )
+                        return None
+                    kwargs["sources"] = sources
+                kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
+                if scene != "team":
+                    return await super().sync_turn(user_msg, assistant_msg, **kwargs)
+                roles = sorted({
+                    source.get("role") for source in sources
+                    if isinstance(source, dict) and isinstance(source.get("role"), str)
+                })
+                logger.info(
+                    "[TeamMemoryTrace] sync_submit connection=%s session_id=%s turn_id=%s "
+                    "project=%s source_count=%s source_roles=%s has_user_source=%s",
+                    "local" if options.get("connection") == "local" else "http",
+                    kwargs.get("host_session_id") or kwargs.get("session_id") or "",
+                    str(kwargs.get("event_id", ""))[:8], kwargs.get("project") or "",
+                    len(sources), roles, any(role == "user" for role in roles),
                 )
-                if contains_forbidden_memory_content("\n".join((user_msg, assistant_msg, source_text))):
-                    return None
-                kwargs["sources"] = sources
-            kwargs["project"] = default_project if scene == "code" else kwargs.get("project") or default_project
-            return await super().sync_turn(user_msg, assistant_msg, **kwargs)
+                result = await super().sync_turn(user_msg, assistant_msg, **kwargs)
+                logger.info(
+                    "[TeamMemoryTrace] sync_result session_id=%s turn_id=%s status=%s stored=%s",
+                    kwargs.get("host_session_id") or kwargs.get("session_id") or "",
+                    str(kwargs.get("event_id", ""))[:8],
+                    result.get("status", "") if isinstance(result, dict) else "",
+                    result.get("stored", "") if isinstance(result, dict) else "",
+                )
+                return result
+            finally:
+                self._invalidate_prefetch()
 
         async def open_portal(self) -> str | None:
             if not memory_config.is_memory_portal_enabled():
@@ -766,17 +1025,31 @@ def _instantiate_memory_provider(
             return await super().open_portal()
 
         async def handle_tool_call(self, tool_name: str, args: dict) -> str:
-            if tool_name in {"team_memory_write", "team_memory_edit"}:
-                from .forbidden import contains_forbidden_memory_content
-                text = args.get("content", "") if tool_name.endswith("write") else args.get("new_text", "")
-                if contains_forbidden_memory_content(text):
-                    return json.dumps({"success": False, "error": "Sensitive memory content blocked"})
-            project = args.get("project")
-            legacy_document = tool_name in _DOCUMENT_TOOLS and project == ""
-            missing_project = not project and not legacy_document
-            if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
-                args = {**args, "project": default_project}
-            return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
+            try:
+                if tool_name in {"team_memory_write", "team_memory_edit"}:
+                    from .forbidden import contains_forbidden_memory_content
+                    text = args.get("content", "") if tool_name.endswith("write") else args.get("new_text", "")
+                    if contains_forbidden_memory_content(text):
+                        return json.dumps({"success": False, "error": "Sensitive memory content blocked"})
+                project = args.get("project")
+                legacy_document = tool_name in _DOCUMENT_TOOLS and project == ""
+                missing_project = not project and not legacy_document
+                if tool_name in _PROJECT_TOOLS and (scene == "code" or missing_project):
+                    args = {**args, "project": default_project}
+                if options.get("connection") == "local" and tool_name == "agent_memory_continuity_task":
+                    from openjiuwen.core.session import get_current_session
+
+                    session = get_current_session()
+                    turn = local_turn.get()
+                    session_id = session.get_session_id() if session is not None else (
+                        turn[0] if turn is not None else None
+                    )
+                    result = await super().handle_tool_call(tool_name, args, host_session_id=session_id)
+                    return _normalize_legacy_tool_error(result)
+                return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
+            finally:
+                self._invalidate_prefetch()
+
 
     return SwarmMemoryProvider(
         **options, user_id=scope["user"], agent_id=agent_id, space=scope["space"] if space is None else space,
@@ -798,6 +1071,32 @@ def build_jiuwen_memory_provider(config: dict[str, Any], agent_name: str | None 
     if not provider.is_available():
         raise RuntimeError("Memory provider is unavailable")
     return provider
+
+
+def _with_local_memory_turn(base: type) -> type:
+    """Carry the callback's identifiers into tool calls and queued write tasks."""
+
+    class LocalMemoryRail(base):
+        async def before_invoke(self, ctx: Any) -> None:
+            self._provider.enter_memory_turn(ctx, create=True)
+            try:
+                await super().before_invoke(ctx)
+            except BaseException:
+                self._provider.leave_memory_turn(ctx)
+                raise
+
+        async def before_model_call(self, ctx: Any) -> None:
+            with self._provider.memory_model_turn(ctx):
+                await super().before_model_call(ctx)
+
+        async def after_invoke(self, ctx: Any) -> None:
+            self._provider.enter_memory_turn(ctx)
+            try:
+                await super().after_invoke(ctx)
+            finally:
+                self._provider.leave_memory_turn(ctx)
+
+    return LocalMemoryRail
 
 
 def build_jiuwen_memory_rail(
@@ -867,6 +1166,8 @@ def build_jiuwen_memory_rail(
             )
             return None
         rail_class = wrap_rail_class(spec.rail_factory) if wrap_rail_class is not None else spec.rail_factory
+        if mode == "local":
+            rail_class = _with_local_memory_turn(rail_class)
         rail = rail_class(
             provider,
             user_id=user_id,
@@ -924,7 +1225,9 @@ def jiuwen_builtin_config_fingerprint(
         scope["space"],
         str(bool(j.get("session_end_extract", False))),
     ]
-    if mode == "sdk":
+    if mode == "local":
+        parts += [str(j.get("install_id") or ""), str(j.get("project") or "")]
+    elif mode == "sdk":
         sdk_dict = _custom_sdk_config_dict(j)
         if sdk_dict:
             try:
