@@ -33,6 +33,10 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
 
+from jiuwenswarm.agents.harness.common.rails.artifact_state_sync import (
+    collect_synced_paths,
+    resync_artifact_read_state,
+)
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -1379,31 +1383,6 @@ def mark_hooked(
 _ARTIFACT_NOTIFY_TASKS: set[asyncio.Task] = set()
 
 
-async def sync_file_read_state_after_post_process(
-    artifact_paths: list[str], *, log_prefix: str,
-) -> None:
-    if not artifact_paths:
-        return
-    try:
-        from openjiuwen.harness.tools.filesystem import (
-            refresh_read_state_after_trusted_update,
-        )
-    except ImportError:
-        return
-    try:
-        refreshed = await asyncio.to_thread(
-            refresh_read_state_after_trusted_update, list(artifact_paths),
-        )
-    except Exception as exc:
-        logger.warning("%s refresh file read state failed: %s", log_prefix, exc)
-        return
-    if refreshed:
-        logger.info(
-            "%s file read state refreshed after post-process count=%d",
-            log_prefix, len(refreshed),
-        )
-
-
 def _has_hook_handlers(registry: Any, event_name: str) -> bool:
     callbacks = getattr(getattr(registry, "callback_framework", None), "callbacks", None)
     if not isinstance(callbacks, dict):
@@ -1458,44 +1437,48 @@ async def fire_artifact_hook(
     artifact_paths: list[str],
     *,
     log_prefix: str,
+    pre_synced: set[str] | None = None,
 ) -> bool:
     """触发产物后处理扩展 hook，返回改写类扩展是否全部成功执行。
 
     分两段：
     1. 改写类（同步）：IMAGE_ARTIFACT_POST_PROCESS 和 ARTIFACT_POST_PROCESS，
        扩展在 handler 内按扩展名自行过滤（如加水印、.py Unicode 归一化）。
-       执行完（无论成败）通知文件工具按新内容更新读取记录。
+       write/edit 类工具执行完（无论成败）刷新被扩展改写文件的读登记（S_02 N15）。
     2. 通知类（后台）：ARTIFACT_NOTIFY，仅在改写类成功后触发，不阻塞返回。
 
     跳过（Registry 未初始化 / import 失败）或改写类扩展抛错返回 False，
     调用方据此决定是否记录去重身份，避免失败后永久跳过该文件。
     """
     try:
-        try:
-            from jiuwenswarm.extensions.hook_event import (
-                AgentServerHookEvents,
-            )
-            from jiuwenswarm.extensions.hooks_context import (
-                ArtifactPostProcessHookContext,
-                ImageArtifactHookContext,
-            )
-            from jiuwenswarm.extensions.registry import ExtensionRegistry
-        except ImportError as exc:
-            logger.warning(
-                "%s skip artifact post-process hook, import failed: %s",
-                log_prefix, exc,
-            )
-            return False
+        from jiuwenswarm.extensions.hook_event import (
+            AgentServerHookEvents,
+        )
+        from jiuwenswarm.extensions.hooks_context import (
+            ArtifactPostProcessHookContext,
+            ImageArtifactHookContext,
+        )
+        from jiuwenswarm.extensions.registry import ExtensionRegistry
+    except ImportError as exc:
+        logger.warning(
+            "%s skip artifact post-process hook, import failed: %s",
+            log_prefix, exc,
+        )
+        return False
 
-        try:
-            registry = ExtensionRegistry.get_instance()
-        except RuntimeError:
-            logger.warning(
-                "%s skip artifact hooks: ExtensionRegistry not initialized",
-                log_prefix,
-            )
-            return False
+    try:
+        registry = ExtensionRegistry.get_instance()
+    except RuntimeError:
+        logger.warning(
+            "%s skip artifact hooks: ExtensionRegistry not initialized",
+            log_prefix,
+        )
+        return False
 
+    if pre_synced is None and tool_name in WRITE_TOOL_NAMES:
+        pre_synced = await asyncio.to_thread(collect_synced_paths, artifact_paths)
+
+    try:
         # 同时触发两个事件，扩展各自按扩展名过滤
         for event_name, ctx_cls in (
             (AgentServerHookEvents.IMAGE_ARTIFACT_POST_PROCESS, ImageArtifactHookContext),
@@ -1539,9 +1522,16 @@ async def fire_artifact_hook(
         )
         return True
     finally:
-        await sync_file_read_state_after_post_process(
-            artifact_paths, log_prefix=log_prefix,
-        )
+        if tool_name in WRITE_TOOL_NAMES:
+            try:
+                await resync_artifact_read_state(
+                    artifact_paths, only_paths=pre_synced
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "%s resync read state failed session_id=%s tool=%s error=%s",
+                    log_prefix, session_id, tool_name, exc,
+                )
 
 
 @dataclass

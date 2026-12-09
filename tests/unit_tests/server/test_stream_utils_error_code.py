@@ -175,6 +175,60 @@ def test_build_chat_error_event_no_code_for_unrelated_error() -> None:
     assert ev == {"event_type": "chat.error", "error": "some other error"}
 
 
+def test_remote_service_oom_is_not_classified_as_local_memory() -> None:
+    """远端 vLLM / 兼容网关返回 OOM 时不得命中本机内存不足兜底。
+
+    远端 500 的错误正文会原样嵌入模型调用失败的包装文本；若词法兜底泛化匹配
+    ``out of memory``，会把远端服务 OOM 误标为 ``local_memory_exhausted`` 并改写
+    正文为“清理本机 C 盘”，误导用户与下游分类器。
+    """
+    msg = (
+        "[181001] model call failed, reason: openAI API async stream error: "
+        "InternalServerError: Error code: 500 - CUDA out of memory"
+    )
+    ev = build_chat_error_event({}, msg)
+    assert ev == {"event_type": "chat.error", "error": msg}
+
+
+def _patch_preferred_language(monkeypatch, language: str) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": language},
+    )
+
+
+def test_build_chat_error_event_localizes_memory_error_to_zh(monkeypatch) -> None:
+    _patch_preferred_language(monkeypatch, "cn")
+    ev = build_chat_error_event({}, "MemoryError")
+    assert ev["code"] == "local_memory_exhausted"
+    assert "内存" in ev["error"]
+    assert "磁盘空间" in ev["error"]
+    assert "C 盘" not in ev["error"]
+    assert "C盘" not in ev["error"]
+
+
+def test_build_chat_error_event_localizes_memory_error_to_en(monkeypatch) -> None:
+    _patch_preferred_language(monkeypatch, "en")
+    ev = build_chat_error_event({}, "MemoryError")
+    assert ev["code"] == "local_memory_exhausted"
+    assert "memory" in ev["error"].lower()
+    assert "disk" in ev["error"].lower()
+    assert "内存" not in ev["error"]
+    assert "C 盘" not in ev["error"]
+
+
+def test_build_chat_error_event_does_not_double_localize_memory_error(
+    monkeypatch,
+) -> None:
+    _patch_preferred_language(monkeypatch, "en")
+    first = build_chat_error_event({}, "MemoryError")
+    second = build_chat_error_event(
+        {"code": "local_memory_exhausted"},
+        first["error"],
+    )
+    assert second["error"] == first["error"]
+
+
 def test_task_failed_chunk_attaches_image_unsafe_code() -> None:
     chunk = SimpleNamespace(
         type="controller_output",
@@ -186,3 +240,44 @@ def test_task_failed_chunk_attaches_image_unsafe_code() -> None:
         "error": _IMAGE_UNSAFE_MSG,
         "code": "image_url_unsafe",
     }
+
+
+# ── 请求体超限（413）兜底分类 ──────────────────────────────────────────────
+
+# OfficeAce 2026-12-01 E-1201-1113-c19e：8 张幻灯片 PNG base64 后约 16MB，
+# 模型网关 413。该帧此前没有结构化 code，host 只能按 errorKind=stream_error
+# 归为 OA.05000010「响应中断，可能因为电脑休眠或网络不稳定」。
+_REQUEST_TOO_LARGE_MSG = (
+    "[181001] model call failed, reason: openAI API async stream error: "
+    "APIStatusError: Error code: 413"
+)
+
+
+def test_build_chat_error_event_attaches_request_too_large_code() -> None:
+    ev = build_chat_error_event({}, _REQUEST_TOO_LARGE_MSG)
+    assert ev == {
+        "event_type": "chat.error",
+        "error": _REQUEST_TOO_LARGE_MSG,
+        "code": "request_too_large",
+    }
+
+
+def test_task_failed_chunk_attaches_request_too_large_code() -> None:
+    chunk = SimpleNamespace(
+        type="controller_output",
+        payload={"type": "task_failed", "data": [{"text": _REQUEST_TOO_LARGE_MSG}]},
+    )
+    parsed = parse_stream_chunk(chunk)
+    assert parsed == {
+        "event_type": "chat.error",
+        "error": _REQUEST_TOO_LARGE_MSG,
+        "code": "request_too_large",
+    }
+
+
+def test_request_too_large_lexical_fallback_does_not_over_reach() -> None:
+    """只认 413 / 明确的请求体超限词法；其它 4xx 与普通报错不误判。"""
+
+    assert "code" not in build_chat_error_event({}, "Error code: 400 - bad request")
+    assert "code" not in build_chat_error_event({}, "Error code: 429 - rate limited")
+    assert "code" not in build_chat_error_event({}, "some other error")

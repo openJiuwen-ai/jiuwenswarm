@@ -163,6 +163,7 @@ skill_turbo/
   `react.disabled_tools` 含 `skill_acceleration_exec` 时 rail 仍建但不注入指南。
 - **请求级**：每次 `skill_acceleration_exec` 调用新建实例；请求上下文经模块级 ContextVar 传递
   （`_current_request_metadata` / `_skill_turbo_resume_answers` 等，见 [[S_09]] 10 通道表）。
+- **批次初始化缓存**：同次批次通过 PlanNode 运行时绑定共享 `batch_runtime_cache`，所有退出路径清空，恢复重新创建；不进入 inputs/台账/断点。见 [[S_04]]、[[S_13]]。
 - **跨请求**：HITL 断点 / 节点产物经 checkpointer 持久化（隔离键）；类级扫描缓存
   跨实例共享；内置 `_scan_cache` 按 mtime 失效，外部 `_external_scan_cache` 按有序来源、逐文件元数据及 TTL 失效；IO 失败禁止恢复旧注册。
 - **部署顺序**：① agent-core → ② 技能源（技能侧仓）→ ③ jiuwenswarm（回滚逆序；错序后果见 [[S_09]]）。

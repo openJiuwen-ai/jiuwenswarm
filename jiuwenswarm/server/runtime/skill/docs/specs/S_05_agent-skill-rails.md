@@ -7,12 +7,12 @@
 | 类型 | spec |
 | 编号 / slug | S_05 / agent-skill-rails |
 | 关联模块 | jiuwenswarm/agents/harness/common/rails/skill_*.py + runtime_prompt_rail.py + subagent_skill_authorization_rail.py + rails/permissions/skill_authorization/（file_store + runtime）；flash/prompt/content/{tools,persona}.py |
-| 最近一次修订日期 | 2026-12-01 |
-| 关联 feature | B_02_skill-state-storage-failure-degradation.md、B_03_skill-install-state-and-runtime-paths.md、B_04_code-adapter-missing-skill-rails.md（bugfix 归档） |
+| 最近一次修订日期 | 2026-12-03 |
+| 关联 feature | B_02_skill-state-storage-failure-degradation.md、B_03_skill-install-state-and-runtime-paths.md、B_04_code-adapter-missing-skill-rails.md（bugfix 归档）、server `docs/features/F_07_skill-tool-sandbox-unification.md`（沙箱技能经 skill_tool 加载：provider 注入、闸门远端分支、可见性例外） |
 
 ## 范围 / 边界
 
-swarm 侧 7 个技能 rail 的**运行时行为契约**：priority、挂载条件、状态读写、与其他组件的交互。core 侧原语（`SkillUseRail` 目录扫描 / skills 段注入 / `skill_tool` 工具、`SkillAuthorizationRail` 裁决骨架、Grant / Manifest / 审批卡数据模型）在 **agent-core 仓**，本 spec 只描述协作边界与 swarm 侧差异；装配入口（interface_deep / flash / code / swarm providers）的完整顺序表也在此收敛。工具（`SkillToolkit` / `SkillRetrievalToolkit`）见 [[S_06]]。
+swarm 侧 8 个技能 rail 的**运行时行为契约**：priority、挂载条件、状态读写、与其他组件的交互。core 侧原语（`SkillUseRail` 目录扫描 / skills 段注入 / `skill_tool` 工具、`SkillAuthorizationRail` 裁决骨架、Grant / Manifest / 审批卡数据模型）在 **agent-core 仓**，本 spec 只描述协作边界与 swarm 侧差异；装配入口（interface_deep / flash / code / swarm providers）的完整顺序表也在此收敛。工具（`SkillToolkit` / `SkillRetrievalToolkit`）见 [[S_06]]。
 
 ## 装配全景
 
@@ -20,9 +20,10 @@ rail 回调框架按 **priority 数值大者先执行**。技能链装配点与�
 
 | Rail | priority | 挂载条件 / 装配点（interface_deep / interface_code） |
 |---|---|---|
-| `SkillUseRail`（core） | 95 | `_build_skill_rail`；skill_mode 检索开启时强制 `auto_list` |
+| `SkillUseRail`（core） | 95 | `_build_skill_rail`；skill_mode 检索开启时强制 `auto_list`；注册了沙箱技能元数据时经 `remote_skills.build_skill_meta_provider` 注入 `skill_meta_provider`（agent-core 不支持时不传，保持纯扫盘）；flash 适配器以类属性 `_remote_skill_provider_enabled = False` 关闭注入。远端技能在名单过滤之前合并，同样受启用 / 停用名单约束（按技能名匹配） |
 | `SkillAuthorizationRail`（swarm 子类） | 95（继承 core） | `_build_skill_authorization_rail`，**须在 `_permission_rail` 之后构建**（复用其 engine） |
 | `SkillRetrievalPromptRail` | `SkillUseRail.priority - 1`（= 94，**动态推导**） | `_build_skill_retrieval_prompt_rail`；`is_skill_retrieval_enabled()` 门控 |
+| `RemoteSkillReadOnlyPromptRail` | 7 | `_build_remote_skill_read_only_prompt_rail`；deep（全部模式）与 code 装配，子代理经继承生效，flash 不装配；没有声明为只读的沙箱技能时空转 |
 | `SkillSleepRail` | 26 | `_build_skill_sleep_rail`，**agent 模式始终挂载**（是否跑休眠周期由 per-skill 配置在 runner 内裁决）；**code 模式不挂**——`_reconcile_evolution_rails` 每次 reload 主动停用演进链 |
 | `SkillActiveStateRail` | 25 | `_build_skill_active_state_rail`；**code 与 agent 一致固定挂载**（`interface_code._build_agent_rails` insert(1)） |
 | `SkillProtocolPromptRail` | 8 | `_build_skill_protocol_prompt_rail`，**仅 `mode.startswith("agent")`** |
@@ -90,12 +91,24 @@ rail 回调框架按 **priority 数值大者先执行**。技能链装配点与�
 swarm 子类只做四件事：
 - `inherit_to_subagents = False`（类属性）：子代理收到**自己的委托门禁**（绑定父会话，见下节），不继承主门禁——授权不可继承的代码强制点。
 - `resolve_scope(ctx)`：把 core 的 `_resolve_scope` 公开为 `(session_id, agent_scope_id)`，供宿主 permission rail 集成。
-- `set_sessions_root(path)`：装配层每请求传入**可信租户会话根**（supervisor / checkpoint 任务间携带租户身份）。
+- `set_sessions_root(path)`：装配层每请求传入**可信租户会话根**（supervisor / checkpoint 任务间携带租户身份）。刷新点契约（B_05）：rail 的 root 是**构造期快照**，无租户绑定的后台构造（prewarm/reload）会按 `workspace_dir` 推算兜底路径（`interface_deep._build_skill_active_state_rail`）；deep 在 `_apply_runtime_config_stages`、code 在 `_update_runtime_config_with_path_context`（`_refresh_skill_rail_sessions_root`）每请求刷新，两条技能 rail（active_state / authorization）都在刷新名单里——新增宿主装配点必须自带同样的刷新，否则激活写入在错根下静默丢失、SKILL_GATE 读侧恒 None。
 - `_bind_session_files(ctx)`：每次工具调用前后 `bind_session_file_context(scope[0], root)`，使 core 骨架的 Manifest / Grant 落到正确的会话文件（`FileSkillGrantStore`）；`sync_feature_state` 在策略中途被关闭时退休持久化 Grant；文件锁 / IO 异常抛 `AbortError`。
 
 装配要点：engine 复用 `_permission_rail._engine`；`skill_resolver` 用 core `build_skill_registry_resolver` **延迟**读最新 `SkillUseRail.skills_meta`（防热更新拿到旧实例）+ `_skill_installation_snapshot()`（SkillManager 安装账本校准 source / version 身份）；`prebuilt_dirs_provider` / `builtin_dirs_provider` 注入 trust 判定目录快照（prebuilt/builtin 目录 → `SkillTrustLevel.BUILTIN`）。
 
+远端（沙箱）技能（server 模块 `docs/features/F_07_skill-tool-sandbox-unification.md`）：装配时经 `remote_skills.build_remote_skill_detector` 注入 `remote_skill_detector`（延迟读 `SkillUseRail.skills_meta`；agent-core 不支持时不传）。配置后，闸门对远端技能的根加载按"无声明"显式放行并记录日志（`reason=remote_skill_no_overlay`），不解析 Manifest、不建立 Grant——远端技能本期不携带权限声明，后续工具调用照常经过通用权限裁决。未配置探测器时闸门同样按"无声明"放行，但走的是解析器返回"无法解析"的分支（日志 `reason=manifest_unresolved`），并会执行加载前的身份校准：core 的 `build_skill_registry_resolver` 对 `remote` 条目一律返回 `None`，沙箱路径在任何配置组合下都不会被当作脑侧路径读取，也不会回落到同名的本地目录。
+
 **`FileSkillGrantStore`**（agents/harness/common/rails/permissions/skill_authorization/file_store.py）：Grant / 审批上下文 / 活跃技能状态 / **scope 熔断标记（invalidated 列表）**四合一落 session 目录；`operate` + portalocker 文件锁、原子替换。是 core 默认 `SkillGrantStore` 的文件化实现。熔断面 API：`invalidate_scope`（写入端 = core 骨架任务终止路径 + swarm `revoke_deactivated_main_skill`）、`is_scope_invalidated`（只读探测）、`revive_scope` / `update_active_skill_state(revive_main=)`（同事务解熔断，见上文活跃状态节）。
+
+## RemoteSkillReadOnlyPromptRail — 只读的沙箱技能目录提示
+
+**职责**：每次模型调用前读取声明为只读的沙箱技能（扩展经 `SkillMeta.read_only` 声明），在系统提示词中注入 `remote_skill_read_only` 段（段位 46，紧随 `skill_protocol` 的 45）：列出只读目录，说明不得在其中新增、修改或删除内容，需要变更时告知用户。文案由平台维护（中英文各一版），扩展只声明"是否只读"这一事实。
+
+**为什么是声明式**：只读与否取决于启动器的挂载方式，由了解挂载的扩展声明最准确；标记与技能路径放在一起，避免清单与提示词两处表述不一致。本地上传的技能不经过 `SkillMeta`，仍然可以修改和优化重写。
+
+**数据来源**：rail 只持有一个返回只读条目的回调（装配层注入 `remote_skills.list_read_only_skill_meta`），不直接读取注册表。该回调只在 agent-core 支持远端技能时返回条目。
+
+**边界**：没有只读的沙箱技能时，rail 移除已有段落，不产生任何内容；回调或渲染失败只告警，不拦模型调用（fail-open）。热重载更换 builder 后，下一轮注入落到新 builder 上。
 
 ## SubagentSkillAuthorizationRail — 子代理委托授权
 
@@ -113,7 +126,7 @@ swarm 子类只做四件事：
 
 **作用域恒为「主会话 session_id + 子 Agent scope id」**——ContextVar 未命中时回落 rail 注入的主会话 id，**绝不回落子 Agent 复合 session**（防 Grant 命名空间错位）。
 
-装配：`subagent_executor/authorization.py` 的 `install_subagent_authorization_wiring` **包装父 Agent 的 `create_subagent`**（不改 agent-core）：仅当父授权 Context 为 main scope（杜绝授权继承）且开关开启时，`build_subagent_authorization_rails` 挂 `(SubagentSkillAuthorizationRail, SubagentPermissionRail)` 对；子 Agent 生命周期 finally 上 `cleanup_skill_authorization_scope`（清 scope 下全部 Grant 与待决审批）。engine 未注入时按策略评估失败处理（fail-closed）。
+装配：`subagent_executor/authorization.py` 的 `install_subagent_authorization_wiring` **包装父 Agent 的 `create_subagent`**（不改 agent-core）：仅当父授权 Context 为 main scope（杜绝授权继承）且开关开启时，`build_subagent_authorization_rails` 挂 `(SubagentSkillAuthorizationRail, SubagentPermissionRail)` 对；子 Agent 生命周期 finally 上 `cleanup_skill_authorization_scope`（清 scope 下全部 Grant 与待决审批）。engine 未注入时按策略评估失败处理（fail-closed）。子代理经 `create_subagent` 继承父的 `SkillUseRail`（同一个实例），远端（沙箱）技能因此对子代理同样可见；子代理闸门在父存在 `SkillUseRail` 时同样注入 `remote_skill_detector`（读父的技能列表）。探测器由 server 装配层构造（`interface_deep.py` 把 `remote_skills.build_remote_skill_detector` 经 `remote_skill_detector_builder` 传给 `install_subagent_authorization_wiring`），harness 层不反向依赖 server 层。
 
 ## SkillSleepRail — 使用计数与休眠训练触发
 
@@ -169,8 +182,9 @@ swarm 子类只做四件事：
 - **N5（usage ≠ load）**：只有工作工具成功调用才计数；任务内去重；HITL 暂停跨 invoke 存活；放弃任务下轮补计。
 - **N6（热重载原位更新）**：技能链 rail 热重载一律原位更新（update_* 方法），**不重建实例**——重建会脱离 agent rail 注册链并丢失动态加载技能；`skill_envs` 空占位不清空已有凭据。
 - **N7（检索隐藏单窗口）**：list_skill / skills 段的隐藏只在单次模型调用窗口内生效，调用结束立即恢复。
-- **N8（可见性统一来源）**：`_visible_skill_names_for_list_skill` 实时扫描 + enabled / disabled / 企业过滤，同时喂检索 prompt rail 与检索 toolkit——prompt、工具、SkillUseRail 三方必须看到同一技能视图。
+- **N8（可见性统一来源）**：`_visible_skill_names_for_list_skill` 实时扫描 + enabled / disabled / 企业过滤，同时喂检索 prompt rail 与检索 toolkit——prompt、工具、SkillUseRail 三方必须看到同一技能视图。远端（沙箱）技能是有意的例外：它只存在于 `SkillUseRail` 的技能列表（经 provider 注入），不在 `_visible_skill_names_for_list_skill` 的本地扫描范围内，因此不进入树检索视图；启用检索时，远端技能需要经 `skill_tool` 直接按名称加载。
 - **N9（熔断-复活原子性）**：main scope 熔断后的复活只能由**全新的显式 skill_tool 激活**触发，且解熔断必须与激活持久化在**同一事务**内完成（`update_active_skill_state(revive_main=True)`）；完成类更新永不复活；复活标记按 tool_call_id 绑定。任何"提前解熔断 / 空解除（listing、被拒调用）/ 事后补解除"的实现都违反原子性并重新打开迟到回调窗口。
+- **N10（只读提示词只依据声明）**：`RemoteSkillReadOnlyPromptRail` 只依据 `SkillMeta.read_only` 生成提示词，文案由平台维护；没有声明为只读的沙箱技能时不产生任何段落，提示词与没有这项能力时一致。
 
 ## 修改检查单
 

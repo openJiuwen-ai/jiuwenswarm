@@ -46,23 +46,58 @@ logger = logging.getLogger(__name__)
 
 MAX_FILES_PER_CALL = 10
 
+# 单次 ``file_paths`` 调用最多附带的图片张数（超出部分只返回文字说明）。
+#
+# 为什么比 MAX_FILES_PER_CALL 小：一次 read_file 附带的图片会全部进入下一次模型请求，
+# 而发送侧窗口只保留最近 ``react.multimodal_image_max_count``（默认 8）张。超出的图会
+# 立刻被预算淘汰，模型看不到却又要逐张重读，每读进一张新图再挤掉一张旧的。
+# 名额对齐窗口上限后，模型一次读到的图在窗口里都能看到。
+READ_FILE_MAX_IMAGES_PER_CALL = 8
+
 
 FLASH_READ_DESCRIPTION: Dict[str, str] = {
     "cn": (
         "增强版文件读取工具，支持文本、图片、PDF、Jupyter Notebook "
         "及 Office 文档（.docx/.xlsx/.pptx）。"
-        "支持通过 file_paths 参数传入多个文件路径并行读取，"
-        "适用于批量查看源码、配置文件等场景（最多 10 个文件）。"
+        "除逐文件读取外，支持两种批量读取：\n"
+        "- file_paths：一次传入多个路径并行读取（最多 10 个），各文件从头读取，"
+        "不应用 offset/limit/pages\n"
+        "- 可在同一条消息中发起多个 read_file 调用。每个调用可指定 file_path 和适用的 "
+        "offset、limit 或 pages，结果按调用分别返回。"
+        "不同文件可并行读取，同一路径的调用按发出顺序执行。\n"
+        f"单次 file_paths 调用最多附带 {READ_FILE_MAX_IMAGES_PER_CALL} 张图片。"
+        "同一次模型请求中的图片共享张数和字节预算。"
         "工具被限制在工作空间沙箱内，无法访问工作区外文件，"
         "属于只读文件操作工具。"
     ),
     "en": (
         "Enhanced file reader for text, images, PDFs, Jupyter notebooks, "
         "and Office documents (.docx/.xlsx/.pptx). "
-        "Supports parallel reading of multiple files via the file_paths parameter "
-        "(up to 10 files per call). "
+        "Besides one file at a time, two batch forms are supported:\n"
+        "- file_paths: several paths read in parallel in one call (up to 10); every file "
+        "is read from the start, with offset/limit/pages not applied\n"
+        "- You can issue multiple read_file calls in one message. Each call can specify its "
+        "own file_path and the applicable offset, limit, or pages. Results are returned per call. "
+        "Different files can be read concurrently, and calls for the same path run in the order they were issued.\n"
+        f"One file_paths call can attach up to {READ_FILE_MAX_IMAGES_PER_CALL} images. "
+        "Images in the same model request share a count and byte budget. "
         "Restricted to the workspace sandbox; cannot access files outside the workspace. "
         "Read-only file operation."
+    ),
+}
+
+# 图片超出单次名额时追加在结果里的提示：与工具描述一样按会话语言输出。
+# 模型读的是这条文本，中文会话里夹英文提示会让它把"分批读取"当成别的要求；
+# 与 ``FLASH_READ_DESCRIPTION`` 同源分语言，避免两处文案各自漂移。
+_IMAGE_DEFERRED_NOTE: dict[str, str] = {
+    "cn": (
+        "图片字节未随本次调用发送：这次 read_file 已附带上限 {limit} 张图片。"
+        "请用单独一次 read_file 读取 {name}。"
+    ),
+    "en": (
+        "Image bytes are not attached: this read_file call already attached "
+        "the maximum of {limit} images. "
+        "Read {name} in a separate read_file call."
     ),
 }
 
@@ -80,9 +115,10 @@ def get_flash_read_input_params(language: str = "cn") -> Dict[str, Any]:
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Multiple file paths to read in parallel (up to 10). "
-                        "Use this instead of file_path for batch reading. "
-                        "offset/limit/pages do not apply in multi-file mode."
+                        "Multiple file paths read in parallel (up to 10); every file "
+                        "is read from the start, and offset/limit/pages do not apply "
+                        "in multi-file mode. "
+                        f"At most {READ_FILE_MAX_IMAGES_PER_CALL} images are attached per call."
                     ),
                 },
                 "offset": {
@@ -110,8 +146,9 @@ def get_flash_read_input_params(language: str = "cn") -> Dict[str, Any]:
                 "type": "array",
                 "items": {"type": "string"},
                 "description": (
-                    "多个文件路径列表，并行读取（最多 10 个）。"
-                    "传入此参数时 offset/limit/pages 不生效"
+                    "多个文件路径列表，并行读取（最多 10 个）；"
+                    "各文件都从头读取，传入此参数时 offset/limit/pages 不生效；"
+                    f"其中图片单次最多附带 {READ_FILE_MAX_IMAGES_PER_CALL} 张。"
                 ),
             },
             "offset": {
@@ -133,6 +170,13 @@ def get_flash_read_input_params(language: str = "cn") -> Dict[str, Any]:
 class FlashReadFileTool(ReadFileTool):
     """ReadFileTool with parallel multi-file reading support."""
 
+    # 单图发送上限：收紧 agent-core 的 3.6MB 默认值。
+    #
+    # agent-core 的缩小链路只在图片"超过单图上限"时才压缩，且 PNG 不在 JPEG 质量阶梯
+    # 内——超尺寸的调色板 PNG 会被缩小后重新编码成真彩 PNG，体积反而膨胀。上限降到
+    # 1MB 后这类图会走 JPEG 分支，多页文档渲染出的页面图才不会把请求体撑大。
+    READ_IMAGE_MAX_BYTES = 1_000_000
+
     def __init__(
         self,
         operation: Any,
@@ -151,6 +195,9 @@ class FlashReadFileTool(ReadFileTool):
             ),
         )
         lang = language or "cn"
+        # 供 ``_image_deferred_result`` 等结果文案选语言；工具卡描述一次性写入 card，
+        # 但工具结果每轮都要现拼，不能只靠 card 的语言。
+        self._language = lang
         self.card.description = FLASH_READ_DESCRIPTION.get(
             lang, FLASH_READ_DESCRIPTION["cn"]
         )
@@ -393,33 +440,71 @@ class FlashReadFileTool(ReadFileTool):
                 )
                 failed += 1
             elif isinstance(result, dict):
-                files_data.append(result)
                 if result.get("error"):
                     failed += 1
                 else:
                     succeeded += 1
                 if result.get("multimodal"):
-                    multimodal_all.extend(result["multimodal"])
+                    if len(multimodal_all) < READ_FILE_MAX_IMAGES_PER_CALL:
+                        multimodal_all.extend(result["multimodal"])
+                        files_data.append(result)
+                        continue
+                    # 图片名额已满：保留路径与尺寸等文字信息，像素不进入上下文。
+                    # 模型据此知道这张图还没看到，可以发起下一次 read_file。
+                    files_data.append(
+                        self._image_deferred_result(result, file_paths[i])
+                    )
+                    continue
+                files_data.append(result)
 
         # 全部失败时补汇总 error：ToolOutput 约定 success=False 时 error 非空，
         # 逐文件详情仍在 data.files 里。
+        deferred_count = sum(
+            1 for item in files_data if item.get("image_deferred")
+        )
         error_msg = (
             f"All {len(file_paths)} files failed to read (see per-file errors in data.files)"
             if succeeded == 0
             else None
         )
+        data = {
+            "files": files_data,
+            "total": len(file_paths),
+            "succeeded": succeeded,
+            "failed": failed,
+            "parallel_read": True,
+            "multimodal": multimodal_all,
+        }
+        if deferred_count:
+            data["images_deferred"] = deferred_count
+            data["max_images_per_call"] = READ_FILE_MAX_IMAGES_PER_CALL
         return ToolOutput(
             success=succeeded > 0,
-            data={
-                "files": files_data,
-                "total": len(file_paths),
-                "succeeded": succeeded,
-                "failed": failed,
-                "parallel_read": True,
-                "multimodal": multimodal_all,
-            },
+            data=data,
             error=error_msg,
         )
+
+    def _image_deferred_result(
+        self, result: Dict[str, Any], file_path: str
+    ) -> Dict[str, Any]:
+        """图片超出单次调用名额：去掉像素，保留文字描述并提示分批读取。
+
+        提示按会话语言输出（``self._language``，见 ``_IMAGE_DEFERRED_NOTE``）；
+        非实例方法拿不到语言，所以这里不能是 ``@staticmethod``。
+        """
+
+        deferred = dict(result)
+        deferred["multimodal"] = []
+        content = str(result.get("content") or "")
+        template = _IMAGE_DEFERRED_NOTE.get(
+            self._language, _IMAGE_DEFERRED_NOTE["cn"]
+        )
+        note = template.format(
+            limit=READ_FILE_MAX_IMAGES_PER_CALL, name=os.path.basename(file_path)
+        )
+        deferred["content"] = f"{content}\n{note}" if content else note
+        deferred["image_deferred"] = True
+        return deferred
 
     # ------------------------------------------------------------------
     # invoke / stream

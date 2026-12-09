@@ -365,6 +365,32 @@ def _build_skill_protocol_prompt_rail() -> Any | None:
         return None
 
 
+def _build_remote_skill_read_only_prompt_rail() -> Any | None:
+    """构建 RemoteSkillReadOnlyPromptRail：提示声明为只读的沙箱技能目录（F_07）。
+
+    只读条目来自扩展注册的 SkillMeta（read_only=True）。没有只读的沙箱技能时 rail 空转
+    （零影响）；构建失败 warning + None，不阻断 agent 构建。
+    """
+    try:
+        from jiuwenswarm.agents.harness.common.rails.skill_read_only_prompt_rail import (
+            RemoteSkillReadOnlyPromptRail,
+        )
+        from jiuwenswarm.server.runtime.skill.remote_skills import (
+            list_read_only_skill_meta,
+        )
+
+        rail = RemoteSkillReadOnlyPromptRail(
+            read_only_entries_provider=list_read_only_skill_meta,
+        )
+        logger.info("[JiuWenSwarmDeepAdapter] RemoteSkillReadOnlyPromptRail create success")
+        return rail
+    except Exception as exc:
+        logger.warning(
+            "[JiuWenSwarmDeepAdapter] RemoteSkillReadOnlyPromptRail create failed: %s", exc
+        )
+        return None
+
+
 def _suspend_subagent_permission_rails(subagent: Any) -> Callable[[], None]:
     """临时禁用 fallback 子代理继承的权限审批 rail，返回恢复函数。
 

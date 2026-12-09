@@ -6,9 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from jiuwenswarm.agents.harness.team.team_memory_scope import (
+    TeamMemoryLifecycleError,
+    shared_team_memory_lifecycle,
+)
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.e2a.constants import (
     E2A_CANCEL_SOURCE_CLIENT_DISCONNECT,
@@ -26,6 +32,7 @@ from jiuwenswarm.server.handlers._shared import (
     _plan_active_sessions,
     _plan_exited_sessions,
     _request_query_text,
+    _request_user_id,
     _session_team_binding_lock,
     _sessions_dir_for_request,
     _uses_tenant_pool,
@@ -472,6 +479,24 @@ def _apply_open_library_on_generated_entity(team_name: str) -> dict[str, Any] | 
     return snapshot
 
 
+def _backfill_bound_team_owner(
+    session_id: str, *, team_name: str, user_id: str, sessions_root: Path,
+) -> None:
+    from jiuwenswarm.server.runtime.session.session_metadata import backfill_team_session_user_id
+
+    try:
+        with shared_team_memory_lifecycle(team_name, exclusive=True):
+            backfill_team_session_user_id(
+                session_id, team_name=team_name, user_id=user_id, sessions_root=sessions_root,
+            )
+    except (OSError, ValueError, TeamMemoryLifecycleError):
+        logger.warning(
+            "[AgentWebSocketServer] failed to backfill team session owner: session_id=%s",
+            session_id,
+            exc_info=True,
+        )
+
+
 # chat.send 的自动 team 绑定 + Swarm Skill 会话策略（需求 v2）
 async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any | None:
     """Ensure team binding before team chat; enforce Swarm XOR / open-library SOP.
@@ -568,6 +593,16 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
                 skill_ids=skill_ids, metadata=metadata,
             )
 
+    user_id = _request_user_id(request)
+    if existing_team_name and user_id and not str(metadata.get("user_id") or "").strip():
+        await asyncio.to_thread(
+            _backfill_bound_team_owner,
+            session_id,
+            team_name=existing_team_name,
+            user_id=user_id,
+            sessions_root=sessions_root,
+        )
+
     # Resume continues an existing runtime; policy above still applies.
     if request.req_method != ReqMethod.CHAT_SEND:
         if existing_team_name:
@@ -598,7 +633,7 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
     if swarm_ids:
         inject_swarm_sop_into_params(params, swarm_ids[0])
 
-    async with _session_team_binding_lock(session_id):
+    async with _session_team_binding_lock(session_id), AsyncExitStack() as lifecycle:
         metadata = get_session_metadata(
             session_id,
             cache_bust=True,
@@ -621,7 +656,10 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
                 inject_swarm_sop_into_params(params, swarm_ids[0])
             return existing_team_name
 
-        from jiuwenswarm.server.runtime.team_binding_store import get_team_binding_store
+        from jiuwenswarm.server.runtime.team_binding_store import (
+            TeamSessionBindingError,
+            get_team_binding_store,
+        )
         from jiuwenswarm.server.runtime.team_entity_store import get_team_entity_store
 
         binding, _template = await _create_generated_team_binding(
@@ -630,6 +668,18 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
         )
         binding_store = get_team_binding_store()
         entity_store = get_team_entity_store()
+        try:
+            lifecycle.enter_context(shared_team_memory_lifecycle(binding.team_name, exclusive=True))
+        except TeamMemoryLifecycleError as exc:
+            raise TeamSessionBindingError(
+                str(exc), code="CONFLICT", reason="TEAM_SESSION_BINDING_BUSY",
+            ) from exc
+        current_binding = binding_store.get(binding.team_name)
+        if current_binding is None or current_binding.created_at != binding.created_at:
+            raise TeamSessionBindingError(
+                "The generated team changed before binding. Retry the request.",
+                code="CONFLICT", reason="TEAM_SESSION_BINDING_CONFLICT",
+            )
         try:
             open_library_snapshot: dict[str, Any] | None = None
             # Only Swarm open-library path is session_generated / temporary.
@@ -645,6 +695,7 @@ async def _ensure_auto_team_binding_for_chat(ctx, request: AgentRequest) -> Any 
             )
             update_session_metadata(
                 session_id=session_id,
+                user_id=_request_user_id(request),
                 channel_id=request.channel_id or None,
                 user_content=query,
                 mode=canonical_mode,

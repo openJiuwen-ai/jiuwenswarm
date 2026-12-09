@@ -22,6 +22,7 @@ from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail imp
     is_plan_approval_message,
     strip_inline_plan_approval_choices,
 )
+from jiuwenswarm.agents.harness.common.rails.todo_close_gate import todo_close_nudge_feedback
 from jiuwenswarm.common.utils import logger
 from jiuwenswarm.edition import is_enterprise
 
@@ -986,6 +987,12 @@ def build_permission_rail(
         async def _permission_scene_hook(
             inp: PermissionSceneHookInput,
         ) -> tuple[str, ...] | None:
+            if inp.normalized_tool_name == "todo_modify":
+                nudge_result = todo_close_nudge_feedback(inp.ctx)
+                if nudge_result is not None:
+                    # 内部续跑提示没有待办写操作，直接拒绝工具体并带回提示。
+                    return ("reject", nudge_result)
+
             from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import (
                 TOOL_PERMISSION_CONTEXT,
                 check_avatar_permission,

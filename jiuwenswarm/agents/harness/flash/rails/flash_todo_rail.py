@@ -7,12 +7,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+import re
+import time
+from collections.abc import Sequence
+from typing import Any, NamedTuple
 
 from openjiuwen.core.foundation.llm import ToolMessage
+from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.session.stream import OutputSchema
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.prompts.sections import SectionName
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.schema.task import TodoStatus
@@ -28,12 +33,16 @@ from jiuwenswarm.agents.harness.common.rails.task_execution_rail import (
 )
 from jiuwenswarm.agents.harness.common.rails.todo_close_gate import TodoCloseGate
 from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped
-from jiuwenswarm.agents.harness.common.tools.todo_resume import is_persistent_todo
+from jiuwenswarm.agents.harness.common.tools.todo_resume import (
+    is_persistent_todo,
+    is_resume_user_query,
+)
 from jiuwenswarm.agents.harness.flash.prompt.content.todo import (
     _TODO_DISCIPLINE_CN,
     _TODO_DISCIPLINE_EN,
     _TODO_SECTION_PRIORITY,
 )
+from jiuwenswarm.agents.harness.flash.skill_selection.query import retrieval_text
 from jiuwenswarm.agents.harness.flash.tools.flash_todo import (
     _UNIFIED_TODO_NAME,
     UnifiedTodoTool,
@@ -95,6 +104,14 @@ def _has_no_cache_hit(response: Any) -> bool:
         return False
 
 
+def _is_resume_turn(inputs: Any) -> bool:
+    """本轮请求是否在延续已有任务：交互应答（卡片 / 权限确认后的恢复）或「继续」类消息。"""
+    query = getattr(inputs, "query", None)
+    if isinstance(query, InteractiveInput):
+        return True
+    return is_resume_user_query(retrieval_text(query).strip())
+
+
 def is_canned_model_refusal(response: Any) -> bool:
     """True for the short gateway stub: canned text, no reasoning, no cache hit."""
     if response is None:
@@ -141,7 +158,13 @@ class FlashTodoRail(DeepAgentRail):
     priority = 90
     inherit_to_subagents = False
 
-    def __init__(self, disabled_tools: list[str] | set[str] | None = None) -> None:
+    def __init__(
+        self,
+        disabled_tools: list[str] | set[str] | None = None,
+        *,
+        step_warning_rounds: int = 3,
+        stale_work_tool_threshold: int = 12,
+    ) -> None:
         super().__init__()
         self.system_prompt_builder = None
         self._tools: list = []
@@ -154,6 +177,12 @@ class FlashTodoRail(DeepAgentRail):
         self._unfinished_todos: list[tuple[str, dict[str, Any]]] = []
         self._todo_revision = -1
         self._warned_unknown_iteration = False
+        # 步骤声明守卫：同一对（进行中项, 声明序号）最多连续注入几轮；连续多少次
+        # 非 todo 工具调用没有 todo 更新视为陈旧。只提醒不写状态，阈值不进配置。
+        self._step_warning_rounds_max = max(1, step_warning_rounds)
+        self._stale_work_tool_threshold = max(1, stale_work_tool_threshold)
+        self._reset_step_guard()
+        self._reset_task_segments()
 
     def init(self, agent) -> None:
         from openjiuwen.harness.tools import (
@@ -258,6 +287,16 @@ class FlashTodoRail(DeepAgentRail):
         self._open_todos = []
         self._unfinished_todos = []
         self._todo_revision = -1
+        self._reset_step_guard()
+        # 任务段按请求（前端任务栈按流）计数，跨请求不沿用。
+        self._reset_task_segments()
+        # 只有续跑类请求（卡片作答 / 权限确认后的恢复 / 「继续」类消息）才把上一轮留下的
+        # 任务当作当前工作：新问题不重开旧任务卡，也不因旧任务被催办。
+        self._resume_turn = _is_resume_turn(getattr(ctx, "inputs", None))
+        if self._resume_turn and getattr(ctx, "session", None) is not None:
+            # 续跑请求一开始就读取未完成清单：模型首轮直接用文字收尾时也要能催办，
+            # 不能等到首个工作工具或步骤声明之后。
+            await self._ensure_rows_loaded(ctx.session)
 
     async def before_model_call(self, ctx) -> None:
         # 每轮从 ctx.agent 现取活 builder（评审 D3）：热重载重建 builder 时用旧实例会把
@@ -268,6 +307,7 @@ class FlashTodoRail(DeepAgentRail):
         self._inject_todo_section()
         if self._waiting_or_stopped(ctx):
             return
+        self._inject_step_warning()
         can_nudge = self._can_nudge(ctx)
         await self._close_gate.arm(ctx.session, can_nudge=can_nudge)
         # 待办 hold 会吞掉整段正文。它没挂上时（不能催办，或催办已经用过），
@@ -302,6 +342,8 @@ class FlashTodoRail(DeepAgentRail):
         finally:
             await self._close_gate.finish(ctx.session, dropped=dropped)
             await self._refusal_scrub.finish(ctx.session, dropped=False)
+        if not dropped and ctx.session is not None:
+            await self._track_step_declaration(ctx)
         response = getattr(ctx.inputs, "response", None)
         if dropped or ctx.session is None:
             return
@@ -340,7 +382,14 @@ class FlashTodoRail(DeepAgentRail):
 
     async def after_tool_call(self, ctx) -> None:
         if not isinstance(ctx.inputs, ToolCallInputs) or ctx.inputs.tool_name != _UNIFIED_TODO_NAME:
+            if isinstance(ctx.inputs, ToolCallInputs):
+                # 首个工作工具补发任务段 start（create 轮自动置进行中的首项、续跑会话都走这里）。
+                self._work_tool_seen = True
+                await self._lazy_start_open_tasks(ctx)
+                self._track_work_tool()
             return
+        # 模型碰了 todo（含失败的调用）：陈旧计数从零开始。
+        self._work_tool_streak = 0
         if is_todo_close_nudge(ctx.inputs.tool_call):
             return
         if _todo_action(ctx.inputs.tool_args) not in ("create", "modify"):
@@ -364,12 +413,507 @@ class FlashTodoRail(DeepAgentRail):
             rows = [{"id": item.id, "content": item.content,
                      "status": getattr(item.status, "value", item.status),
                      "meta_data": getattr(item, "meta_data", None)} for item in items]
+        prev_rows = list(self._todo_rows) if self._rows_loaded else None
+        is_create = _todo_action(ctx.inputs.tool_args) == "create"
+        await self._apply_rows(ctx.session, rows, prev_rows, defer_start=is_create)
+        if is_create and self._work_tool_seen:
+            # create 与首个工作工具同批调用，工作工具可能先结束：那时列表还没加载，懒启动
+            # 无事可做。工作已经发生，这里立即补发 start，不必等下一个工作工具。
+            await self._lazy_start_open_tasks(ctx)
+
+    async def _apply_rows(
+        self,
+        session: Any,
+        rows: list[dict[str, Any]],
+        prev_rows: list[dict[str, Any]] | None,
+        *,
+        defer_start: bool = False,
+    ) -> None:
+        """用一份新快照刷新跟踪状态并映射任务段事件（todo 工具回执与守卫自动纠正共用）。"""
+        self._todo_rows = rows
+        self._rows_loaded = True
+        await self._emit_task_transitions(session, rows, prev_rows, defer_start=defer_start)
         self._open_todos = [(row["id"], {"content": row.get("content", "")})
                             for row in rows if row.get("status") == "in_progress"]
+        self._refresh_unfinished(rows)
+        if self._consistent_open_id and all(
+            todo_id != self._consistent_open_id for todo_id, _ in self._open_todos
+        ):
+            # 进行中的任务换了：上一任务的「声明一致」说明不了当前任务的状态。
+            self._forget_declaration_verdict()
+
+    # ── 步骤声明守卫（S_05 N22）：检测 + 自动纠正，失败退回提醒 ──────────────
+    def _reset_step_guard(self) -> None:
+        self._todo_rows: list[dict[str, Any]] = []
+        self._rows_loaded = False
+        self._pending_step_warning: str | None = None
+        self._pending_warning_key: tuple[str, Any] | None = None
+        self._step_warning_rounds = 0
+        self._step_warned: set[tuple[str, int]] = set()
+        # 「最近一次声明与任务卡一致」只对该次声明对应的任务有效；换任务或本轮没有
+        # 声明即失效，否则旧的 True 会一直挡住陈旧兜底。
+        self._last_declaration_consistent: bool | None = None
+        self._consistent_open_id: str | None = None
+        self._work_tool_streak = 0
+        self._stale_warned: set[str] = set()
+        self._resume_turn = False
+
+    # ── 任务段事件（S_05 N23）：task.start / task.complete / task.update ──────
+    # relay-claw 把正文归进任务卡要两个条件同时成立：task.start 打开任务段，且
+    # task.update 快照里有进行中项（否则它会剥掉正文上的任务上下文）。这里只把
+    # 任务状态映射成事件，不改写任务文件；TaskPlan 同步与推进提醒仍不启用。
+    def _reset_task_segments(self) -> None:
+        self._task_started: set[str] = set()
+        self._task_started_at: dict[str, float] = {}
+        self._task_closed: set[str] = set()
+        # 本请求是否已向前端发过任务快照（todo 回执、自动切换或续跑懒启动任一处）。
+        self._task_update_emitted = False
+        # 本请求是否已有工作工具结束：决定 create 回调要不要立即打开首个任务段。
+        self._work_tool_seen = False
+
+    async def _ensure_rows_loaded(self, session: Any) -> bool:
+        """本 invoke 首次需要任务列表时读一次；没有列表或读取失败返回 False。"""
+        if not self._todo_rows and not self._rows_loaded:
+            if not self._resume_turn:
+                # 新一轮请求不主动读取上一轮留下的任务列表：旧任务不重开任务段、不催办，
+                # 也不参与步骤声明比对；模型在本轮调用 todo 工具后再按回执处理。
+                return False
+            self._rows_loaded = True
+            items = await self._load_todo_items(session)
+            if items is None:
+                return False
+            self._todo_rows = [
+                {"id": item.id, "content": item.content,
+                 "status": str(getattr(item.status, "value", item.status) or ""),
+                 "meta_data": getattr(item, "meta_data", None)}
+                for item in items
+            ]
+            # 续跑：磁盘上已有的未完成项同样进入收尾催办，不要求本请求先碰过 todo 工具。
+            self._refresh_unfinished(self._todo_rows)
+        return bool(self._todo_rows)
+
+    def _refresh_unfinished(self, rows: list[dict[str, Any]]) -> None:
+        """未完成的普通任务：收尾催办与「本轮仍未完成的待办」后缀都以它为准。"""
         self._unfinished_todos = [
             (row["id"], {"content": row.get("content", ""), "status": row["status"]})
             for row in rows if row.get("status") in ("pending", "in_progress") and not is_persistent_todo(row)
         ]
+
+    async def _lazy_start_open_tasks(self, ctx) -> None:
+        """工作工具调用后，为本 invoke 还没打开的进行中项补发 task.start。
+
+        create 轮工具自动置进行中的首项不在这里之外的任何地方立即发 start：
+        「只建待办 + 回复用户」时正文必须留在主气泡（与 deep 的懒启动一致）。
+        """
+        session = ctx.session
+        if session is None:
+            return
+        await self._ensure_rows_loaded(session)
+        rows = self._todo_rows
+        for index, row in enumerate(rows):
+            if self._segment_needs_start(row):
+                await self._emit_task_start(session, row, index, len(rows))
+        if not self._task_update_emitted and rows:
+            # 本请求还没发过任务快照（续跑时列表可能已被步骤声明检查加载）：
+            # 正文归属还要求快照里有进行中项，这里补发同一份。
+            await self._emit_task_update(session, rows)
+
+    def _segment_needs_start(self, row: dict[str, Any]) -> bool:
+        """进行中的普通任务，且这一段在本请求里还没打开（已收口后被改回进行中除外）。"""
+        todo_id = str(row.get("id", ""))
+        if _row_status(row) != "in_progress" or is_persistent_todo(row):
+            return False
+        return todo_id not in self._task_started or todo_id in self._task_closed
+
+    async def _start_if_newly_in_progress(
+        self,
+        session: Any,
+        row: dict[str, Any],
+        index: int,
+        total: int,
+        prev: list[dict[str, Any]] | None,
+        was: str | None,
+    ) -> None:
+        """只在快照里「看到它从未进行中变成进行中」时发 start。
+
+        本 invoke 首份快照里已在进行中的项没有前一状态可比，交给工作工具后的
+        懒启动，避免建完待办就把正文吞进任务段。
+        """
+        if prev is None or was == "in_progress":
+            return
+        if self._segment_needs_start(row):
+            await self._emit_task_start(session, row, index, total)
+
+    async def _emit_task_transitions(
+        self,
+        session: Any,
+        rows: list[dict[str, Any]],
+        prev: list[dict[str, Any]] | None,
+        *,
+        defer_start: bool,
+    ) -> None:
+        """按前后两份快照映射状态转换；prev 为 None 表示本 invoke 此前没有快照。"""
+        if session is None:
+            return
+        total = len(rows)
+        prev_status = {str(r.get("id", "")): _row_status(r) for r in prev or []}
+        seen: set[str] = set()
+        # 先关后开：已结束项的 complete 全部先于新进行中项的 start，与它们在列表里的
+        # 先后无关，前端任务栈才能按约定换段。
+        for index, row in enumerate(rows):
+            if not self._is_tracked_task(row):
+                continue
+            todo_id = str(row.get("id", ""))
+            seen.add(todo_id)
+            status = _row_status(row)
+            was = prev_status.get(todo_id)
+            if status in ("completed", "cancelled"):
+                await self._close_task(session, row, index, total, was, status)
+            elif status == "pending" and was == "in_progress":
+                # 已开始的任务退回待办（如自动切换时让位）：关闭它的任务段，但不记作完成。
+                await self._emit_task_complete(session, row, "skipped")
+        # 被删除的进行中项不在新快照里，已打开的任务段同样要收口。
+        for row in prev or []:
+            todo_id = str(row.get("id", ""))
+            if todo_id in self._task_started and todo_id not in seen and todo_id not in self._task_closed:
+                await self._emit_task_complete(session, row, "skipped")
+        if not defer_start:
+            for index, row in enumerate(rows):
+                if _row_status(row) == "in_progress" and self._is_tracked_task(row):
+                    await self._start_if_newly_in_progress(
+                        session, row, index, total, prev, prev_status.get(str(row.get("id", ""))),
+                    )
+        await self._emit_task_update(session, rows)
+
+    @staticmethod
+    def _is_tracked_task(row: dict[str, Any]) -> bool:
+        """参与任务段与守卫判定的只有带 id 的普通任务，持久提醒项不算。"""
+        return bool(str(row.get("id", ""))) and not is_persistent_todo(row)
+
+    async def _close_task(
+        self,
+        session: Any,
+        row: dict[str, Any],
+        index: int,
+        total: int,
+        prev_status: str | None,
+        status: str,
+    ) -> None:
+        todo_id = str(row.get("id", ""))
+        if todo_id in self._task_closed:
+            # 已收口的项在后续快照里仍是已结束状态，不重复发 complete（时长也会算错）。
+            return
+        if todo_id not in self._task_started:
+            if prev_status == "pending":
+                # 待办直接结束：先补 start 再 complete，否则前端看不到这一段。
+                await self._emit_task_start(session, row, index, total)
+            elif prev_status != "in_progress":
+                # 本次请求开始前就已结束的项，没有需要关闭的任务段。
+                return
+        await self._emit_task_complete(
+            session, row, "succeeded" if status == "completed" else "skipped",
+        )
+
+    async def _emit_task_start(
+        self, session: Any, row: dict[str, Any], index: int, total: int,
+    ) -> None:
+        todo_id = str(row.get("id", ""))
+        content = str(row.get("content", "") or "")
+        self._task_started.add(todo_id)
+        self._task_closed.discard(todo_id)
+        # 重新打开（完成后又置回进行中）按新的一段计时。
+        started_at = time.time()
+        self._task_started_at[todo_id] = started_at
+        logger.info("[FlashTodoRail] task.start: todo:%s - %s", todo_id, content)
+        await self._write_control(session, "task.start", {
+            "task_id": f"todo:{todo_id}",
+            "task_content": content,
+            "task_index": index,
+            "total_tasks": total,
+            "timestamp": started_at,
+            "source": "todo",
+        })
+
+    async def _emit_task_complete(
+        self, session: Any, row: dict[str, Any], status: str,
+    ) -> None:
+        todo_id = str(row.get("id", ""))
+        content = str(row.get("content", "") or "")
+        started_at = self._task_started_at.get(todo_id)
+        duration_ms = int((time.time() - started_at) * 1000) if started_at else 0
+        self._task_closed.add(todo_id)
+        logger.info(
+            "[FlashTodoRail] task.complete: todo:%s - %s (%dms)", todo_id, status, duration_ms,
+        )
+        await self._write_control(session, "task.complete", {
+            "task_id": f"todo:{todo_id}",
+            "task_content": content,
+            "status": status,
+            "duration_ms": duration_ms,
+            "error": None,
+            "timestamp": time.time(),
+            "source": "todo",
+        })
+
+    async def _emit_task_update(self, session: Any, rows: list[dict[str, Any]]) -> None:
+        """全量任务快照；前端据此判定「有进行中任务」，正文才会归进任务段。"""
+        tasks: list[dict[str, Any]] = []
+        counts = {"completed": 0, "in_progress": 0, "pending": 0}
+        for index, row in enumerate(rows):
+            if is_persistent_todo(row):
+                continue
+            status = _row_status(row)
+            counts[status] = counts.get(status, 0) + 1
+            tasks.append({
+                "task_id": f"todo:{row.get('id', '')}",
+                "task_content": str(row.get("content", "") or ""),
+                "task_index": index,
+                "source": "todo",
+                "status": status,
+            })
+        await self._write_control(session, "task.update", {
+            "tasks": tasks,
+            "total_tasks": len(tasks),
+            "completed_tasks": counts["completed"],
+            "in_progress_tasks": counts["in_progress"],
+            "pending_tasks": counts["pending"],
+            "timestamp": time.time(),
+            "source": "todo",
+        })
+        self._task_update_emitted = True
+
+    def _guard_language(self) -> str:
+        language = getattr(self.system_prompt_builder, "language", None) or "cn"
+        return "cn" if language in ("cn", "zh") else "en"
+
+    def _remember_declaration_verdict(self, open_id: str) -> None:
+        """记下一次「声明与任务卡一致」：只对这次对应的任务有效，并视为一次进展。"""
+        self._last_declaration_consistent = True
+        self._consistent_open_id = open_id
+        self._work_tool_streak = 0
+
+    def _forget_declaration_verdict(self) -> None:
+        self._last_declaration_consistent = None
+        self._consistent_open_id = None
+
+    async def _track_step_declaration(self, ctx) -> None:
+        """把本轮回复里的步骤声明与任务卡进行中项比对，不一致时挂起纠偏提醒。"""
+        response = getattr(ctx.inputs, "response", None)
+        parsed = parse_step_declaration(
+            getattr(response, "content", None), self._guard_language(),
+        )
+        if parsed is None:
+            # 本轮没有步骤声明：无法判定，之前的「一致」不能继续沿用。
+            self._forget_declaration_verdict()
+            return
+        index, declared_name = parsed
+        if index is None:
+            # 未带序号同样无法判定；陈旧兜底按「声明未对应到进行中项」处理。
+            self._forget_declaration_verdict()
+            return
+        # 续跑场景：本 invoke 还没碰过 todo，先读一次列表再比对。
+        if not await self._ensure_rows_loaded(ctx.session):
+            return
+        if not self._todo_rows:
+            return
+        verdict = resolve_step_declaration(
+            self._todo_rows, index, self._guard_language(), declared_name,
+        )
+        if verdict.warning is None:
+            if verdict.consistent:
+                self._remember_declaration_verdict(verdict.open_key)
+                self._clear_step_warning()
+            return
+        self._last_declaration_consistent = False
+        target = self._todo_row_at(verdict.target_index)
+        previous = [
+            row for row in self._todo_rows
+            if _row_status(row) == "in_progress" and not is_persistent_todo(row)
+        ]
+        if (self._can_auto_advance(target)
+                and await self._auto_advance_declaration(ctx.session, verdict.target_index)):
+            # 模型已声明在做这一项：状态与任务段同步切过去，后续正文归进正确的任务卡。
+            self._remember_declaration_verdict(str(target.get("id", "")))
+            self._clear_step_warning()
+            self._arm_advance_notice(verdict.target_index, target, previous)
+            return
+        # 去重与注入前复核都按解析后的任务身份：名称把序号纠正到别处后，再按原始序号复核
+        # 会把别的任务当成声明目标，误判为「已经一致」而丢掉提醒。
+        key = (verdict.open_key, verdict.target_index or index)
+        if key in self._step_warned:
+            return
+        self._step_warned.add(key)
+        self._pending_step_warning = verdict.warning
+        self._pending_warning_key = key
+        self._step_warning_rounds = 0
+        logger.info(
+            "[FlashTodoRail] step guard mismatch: open=%s declared_index=%s target_index=%s",
+            verdict.open_key or "<none>",
+            index,
+            verdict.target_index,
+        )
+
+    def _todo_row_at(self, index: int | None) -> dict[str, Any] | None:
+        if index is None or not 1 <= index <= len(self._todo_rows):
+            return None
+        return self._todo_rows[index - 1]
+
+    @staticmethod
+    def _can_auto_advance(row: dict[str, Any] | None) -> bool:
+        """只有普通待办项能由声明切换。
+
+        持久提醒不是执行步骤：把它置为进行中，修改引擎还会顺手清掉它的保护标记。
+        """
+        return row is not None and _row_status(row) == "pending" and not is_persistent_todo(row)
+
+    async def _auto_advance_declaration(self, session: Any, index: int) -> bool:
+        """按模型的步骤声明落实切换：原进行中项退回 pending、第 index 项置 in_progress。
+
+        「开始另一项」不等于「上一项已完成」：退回待办保留它的未完成状态，是否完成
+        仍由模型明确操作。只落实模型已经声明的切换，不按顺序推进。修改引擎缺失、
+        调用异常或回执里没有可用快照时返回 False，由调用方退回「只提醒」；已结束
+        的声明项不走这里。
+        """
+        modify = self.engines.get("modify")
+        if modify is None or session is None:
+            return False
+        if not self._auto_advance_allowed(index):
+            return False
+        prev_rows = list(self._todo_rows)
+        updates = [
+            {"id": str(row.get("id", "")), "status": "pending"}
+            for row in prev_rows
+            if _row_status(row) == "in_progress" and not is_persistent_todo(row)
+        ]
+        updates.append({"id": str(prev_rows[index - 1].get("id", "")), "status": "in_progress"})
+        try:
+            result = await modify.invoke({"action": "update", "todos": updates}, session=session)
+        except Exception as exc:
+            logger.warning("[FlashTodoRail] step guard auto-advance failed: %s", exc)
+            return False
+        snapshot = snapshot_from_result(result)
+        if snapshot is None or snapshot.revision < self._todo_revision:
+            logger.info("[FlashTodoRail] step guard auto-advance skipped: no committed snapshot")
+            return False
+        self._todo_revision = snapshot.revision
+        logger.info("[FlashTodoRail] step guard auto-advance: -> item %s", index)
+        await self._apply_rows(session, snapshot.todos, prev_rows)
+        await self._publish_todo_updated(session, result)
+        return True
+
+    def _auto_advance_allowed(self, index: int) -> bool:
+        """统一 todo 工具可用，且声明序号能对上当前任务列表。"""
+        if _UNIFIED_TODO_NAME in self._disabled_tools:
+            return False
+        return 1 <= index <= len(self._todo_rows)
+
+    def _track_work_tool(self) -> None:
+        """进行中项连续多次工作工具调用没有 todo 更新，且声明无法对应到它 → 陈旧提醒。"""
+        self._work_tool_streak += 1
+        if self._pending_step_warning is not None or self._last_declaration_consistent:
+            return
+        if self._work_tool_streak < self._stale_work_tool_threshold:
+            return
+        for todo_id, meta in self._open_work_items():
+            if todo_id in self._stale_warned:
+                continue
+            self._stale_warned.add(todo_id)
+            self._pending_step_warning = _step_warning_text(
+                self._guard_language(),
+                "stale",
+                open=str(meta.get("content", "") or ""),
+                streak=self._work_tool_streak,
+            )
+            self._pending_warning_key = (_STALE_WARNING_KEY, todo_id)
+            logger.info(
+                "[FlashTodoRail] step guard stale: task_id=%s streak=%s",
+                todo_id,
+                self._work_tool_streak,
+            )
+            return
+
+    def _clear_step_warning(self) -> None:
+        self._pending_step_warning = None
+        self._pending_warning_key = None
+        self._step_warning_rounds = 0
+
+    def _open_work_items(self) -> list[tuple[str, dict[str, Any]]]:
+        """最新快照里进行中的普通任务，供陈旧提醒使用（持久提醒项不是执行步骤）。
+
+        `_open_todos` 保持原样：它只记录经 todo 回执确认的进行中项，拒答时取消的仍是这一批，
+        不因续跑懒加载而扩大；收尾催办看的未完成清单在懒加载后另行刷新（`_refresh_unfinished`）。
+        """
+        return [
+            (str(row.get("id", "")), {"content": str(row.get("content", "") or "")})
+            for row in self._todo_rows
+            if _row_status(row) == "in_progress" and not is_persistent_todo(row)
+        ]
+
+    def _arm_advance_notice(
+        self,
+        index: int,
+        declared: dict[str, Any],
+        previous: list[dict[str, Any]],
+    ) -> None:
+        """自动切换后提醒一次：上一项只是退回待办，是否完成仍由模型判定。"""
+        if not previous:
+            return
+        separator = "、" if self._guard_language() == "cn" else ", "
+        names = separator.join(str(row.get("content", "") or "") for row in previous)
+        self._pending_step_warning = _step_warning_text(
+            self._guard_language(), "advance",
+            index=index, declared=str(declared.get("content", "") or ""), previous=names,
+        )
+        self._pending_warning_key = (
+            _ADVANCE_NOTICE_KEY, tuple(str(row.get("id", "")) for row in previous),
+        )
+
+    def _warning_still_valid(self, key: tuple[str, Any]) -> bool:
+        """注入前按最新任务卡复核：上一轮工具调用可能已经把状态改对了。"""
+        if key[0] == _STALE_WARNING_KEY:
+            return key[1] in {todo_id for todo_id, _ in self._open_work_items()}
+        if key[0] == _ADVANCE_NOTICE_KEY:
+            # 上一项已不再是待办（模型已标完成或取消）时，这条提醒没有必要再注入。
+            pending_ids = {
+                str(row.get("id", "")) for row in self._todo_rows if _row_status(row) == "pending"
+            }
+            return any(todo_id in pending_ids for todo_id in key[1])
+        if not self._todo_rows:
+            return True
+        return not resolve_step_declaration(
+            self._todo_rows, int(key[1]), self._guard_language(),
+        ).consistent
+
+    def _inject_step_warning(self) -> None:
+        """把纠偏提醒追加到 430 todo 段末尾；430 段每轮由本 rail 重渲染，提醒随轮次消失。"""
+        builder = self.system_prompt_builder
+        if self._pending_step_warning is None or builder is None or not self._tools:
+            return
+        if _UNIFIED_TODO_NAME in self._disabled_tools:
+            return
+        key = self._pending_warning_key
+        if key is None or not self._warning_still_valid(key):
+            self._clear_step_warning()
+            return
+        section = builder.get_section(SectionName.TODO)
+        if section is None or not isinstance(section.content, dict):
+            return
+        content = {
+            lang: f"{text}\n\n{self._pending_step_warning}"
+            for lang, text in section.content.items()
+        }
+        builder.add_section(PromptSection(
+            name=section.name,
+            content=content,
+            priority=section.priority,
+            category=getattr(section, "category", None),
+        ))
+        if key[0] in (_STALE_WARNING_KEY, _ADVANCE_NOTICE_KEY):
+            self._clear_step_warning()
+            return
+        self._step_warning_rounds += 1
+        if self._step_warning_rounds >= self._step_warning_rounds_max:
+            self._clear_step_warning()
 
     def _replace_canned_refusal(self, ctx) -> bool:
         response = getattr(ctx.inputs, "response", None)
@@ -389,21 +933,21 @@ class FlashTodoRail(DeepAgentRail):
         return True
 
     async def _close_open_task_segment(self, session: Any) -> None:
-        if session is None or not self._open_todos:
+        if session is None:
+            return
+        if not self._open_todos:
+            # 续跑会话的任务段由懒启动打开，没有经 todo 回执确认的进行中项可取消：只关
+            # 闭任务段、不改写任务文件，停止提示才不会被收进任务卡。
+            await self._close_lazy_task_segments(session)
             return
         open_todos = list(self._open_todos)
         result = await self._persist_cancel_open_todos(session, open_todos)
         if result is None:
             return
         self._open_todos = []
-        rows = await self._refusal_todo_rows(session, result)
-        if rows is not None:
-            payload = {"todos": rows}
-            meta = getattr(rows, "todo_meta", None)
-            if meta is not None:
-                payload["todo_meta"] = meta
-            await self._write_control(session, "todo.updated", payload)
+        await self._publish_todo_updated(session, result)
         for todo_id, meta in open_todos:
+            self._task_closed.add(todo_id)
             await self._write_control(session, "task.complete", {
                 "task_id": f"todo:{todo_id}",
                 "task_content": str(meta.get("content") or ""),
@@ -411,6 +955,28 @@ class FlashTodoRail(DeepAgentRail):
                 "duration_ms": 0,
                 "source": "todo",
             })
+
+    async def _close_lazy_task_segments(self, session: Any) -> None:
+        """关闭懒启动打开、本请求尚未收口的任务段（只发事件，不改任务状态）。"""
+        for row in self._todo_rows:
+            todo_id = str(row.get("id", ""))
+            if todo_id in self._task_started and todo_id not in self._task_closed:
+                await self._emit_task_complete(session, row, "skipped")
+
+    async def _publish_todo_updated(self, session: Any, result: Any) -> None:
+        """用修改引擎回执里的已提交快照补发 todo.updated。
+
+        不经工具调用流程的写入（拒答取消、守卫自动切换）不会触发流式 rail 的
+        todo.updated，而部分前端渠道的任务列表只认这个事件。
+        """
+        rows = await self._refusal_todo_rows(session, result)
+        if rows is None:
+            return
+        payload = {"todos": rows}
+        meta = getattr(rows, "todo_meta", None)
+        if meta is not None:
+            payload["todo_meta"] = meta
+        await self._write_control(session, "todo.updated", payload)
 
     async def _persist_cancel_open_todos(self, session: Any, open_todos: list) -> dict[str, Any] | None:
         modify = self.engines.get("modify")
@@ -526,6 +1092,294 @@ class FlashTodoRail(DeepAgentRail):
     def update_disabled_tools(self, disabled_tools: list[str] | set[str] | None) -> None:
         """刷新保留实例的禁用工具配置，供后续 reload 接线使用。"""
         self._disabled_tools = set(disabled_tools or [])
+
+
+# ── 步骤声明守卫的纯函数（S_05 N22）────────────────────────────────────────
+# 工具调用不带任务号，判断「模型在做哪一项」只能靠它按规则 1 输出的
+# `[当前步骤: <序号> <名称>]`（序号 = todo 列表位置）。声明与进行中项不一致时
+# 下一轮追加纠偏提醒；状态仍由模型经 todo(action=modify) 落实，这里不写 todo.json。
+# 括号同时接受英文 [] 与中文【】：真机上两种写法都出现过，只是写法差异不应导致漏判。
+_STEP_DECL_INDEXED = {
+    "cn": re.compile(r"[\[【]当前步骤\s*[:：]\s*#?\s*(\d{1,2})(?:\s*/\s*\d{1,2})?\s+([^\]\】\n]+)[\]】]"),
+    "en": re.compile(
+        r"[\[【]Current\s+Step\s*[:：]\s*#?\s*(\d{1,2})(?:\s*/\s*\d{1,2})?\s+([^\]\】\n]+)[\]】]",
+        re.IGNORECASE,
+    ),
+}
+_STEP_DECL_PLAIN = {
+    "cn": re.compile(r"[\[【]当前步骤\s*[:：]\s*([^\]\】\n]+)[\]】]"),
+    "en": re.compile(r"[\[【]Current\s+Step\s*[:：]\s*([^\]\】\n]+)[\]】]", re.IGNORECASE),
+}
+_STALE_WARNING_KEY = "__stale__"
+_ADVANCE_NOTICE_KEY = "__advance__"
+_STATUS_LABEL = {
+    "cn": {"pending": "待办", "in_progress": "进行中", "completed": "已完成", "cancelled": "已取消"},
+    "en": {"pending": "pending", "in_progress": "in_progress",
+           "completed": "completed", "cancelled": "cancelled"},
+}
+_STEP_WARNING_TEMPLATES = {
+    "cn": {
+        "declared_pending": (
+            "⚠ 当前步骤与任务卡不一致：你声明的是第 {index} 项「{declared}」（待办），{open_state}。"
+            "若第 {index} 项已开始执行，本轮必须在该项工作工具的同一次调用里附带 "
+            "todo(action=\"modify\", modify_action=\"update\")，{fix}。"
+            "{stay}"
+        ),
+        "declared_done": (
+            "⚠ 当前步骤声明有误：你声明的是第 {index} 项「{declared}」，但它的状态是{status}；"
+            "{open_state}。请核对当前步骤的序号，下次声明改回正在执行的步骤。"
+        ),
+        "declared_unresolved": (
+            "⚠ 无法确定你声明的步骤对应哪一项：第 {index} 项是「{row}」，"
+            "而你声明的是「{declared}」，名称相近的任务不止一项；{open_state}。"
+            "序号是步骤在完整任务列表中的位置（含已完成的项）。"
+            "请核对后按 [当前步骤: <序号> <步骤名称>] 重新声明，任务状态暂不改动。"
+        ),
+        "declared_reminder": (
+            "⚠ 第 {index} 项「{declared}」是保存的提醒，不是执行步骤，不能作为当前步骤；"
+            "{open_state}。请核对当前步骤的序号，下次声明改回正在执行的步骤。"
+        ),
+        "stale": (
+            "⚠ 任务卡状态可能已过期：「{open}」已连续 {streak} 次工具调用没有更新，"
+            "且近期没有对应到它的步骤声明。请核对：若已开始其它步骤，在该步骤工作工具的"
+            "同一次调用里附带 todo(action=\"modify\") 更新状态；若仍在执行「{open}」，"
+            "无需改动状态，继续执行。"
+        ),
+        "advance": (
+            "已按你的步骤声明切换到第 {index} 项「{declared}」，上一项「{previous}」退回待办。"
+            "若「{previous}」确已完成，请在下一次 todo(action=\"modify\", modify_action=\"update\") "
+            "里把它标为 completed；尚未完成则保持待办，不要提前标完成。"
+        ),
+    },
+    "en": {
+        "declared_pending": (
+            "⚠ Current step disagrees with the task card: you declared item {index} "
+            "\"{declared}\" (pending), {open_state}. If you have started item {index}, this turn's "
+            "work tool call MUST be accompanied by todo(action=\"modify\", modify_action=\"update\") "
+            "{fix}. {stay}"
+        ),
+        "declared_done": (
+            "⚠ Current step declaration is wrong: you declared item {index} \"{declared}\", "
+            "but it is already {status}; {open_state}. Check the item index and declare the step "
+            "you are actually executing next time."
+        ),
+        "declared_unresolved": (
+            "⚠ Cannot tell which task the declared step refers to: item {index} is \"{row}\", "
+            "while you declared \"{declared}\", and more than one task has a similar name; "
+            "{open_state}. The index is the step's position in the full task list (completed items "
+            "included). Check it and declare again as [Current Step: <index> <step name>]. "
+            "Task status is left unchanged for now."
+        ),
+        "declared_reminder": (
+            "⚠ Item {index} \"{declared}\" is a saved reminder, not an execution step, so it "
+            "cannot be the current step; {open_state}. Check the item index and declare the step "
+            "you are actually executing next time."
+        ),
+        "stale": (
+            "⚠ The task card may be stale: \"{open}\" has had {streak} tool calls in a row without "
+            "a status update, and recent step declarations did not map to it. Check: if you have "
+            "started another step, update the status in the same call as that step's work tool via "
+            "todo(action=\"modify\"); if you are still executing \"{open}\", leave the status as is "
+            "and continue."
+        ),
+        "advance": (
+            "Switched to item {index} \"{declared}\" as declared; the previous item \"{previous}\" "
+            "is back to pending. If \"{previous}\" is fully done, mark it completed in your next "
+            "todo(action=\"modify\", modify_action=\"update\"); if not, leave it pending and do not "
+            "mark unfinished work completed."
+        ),
+    },
+}
+
+
+class StepVerdict(NamedTuple):
+    open_key: str  # 首个进行中项 id；没有进行中项时为空串
+    consistent: bool
+    warning: str | None  # 序号越界等无法判定时为 None
+    target_index: int | None = None  # 声明确认指向的项在完整列表中的位置；名称有歧义时为 None
+
+
+# 模型看到的 todo(action=list) 不含已结束项，它按那份列表数出的序号会与完整列表错位。
+# 步骤名称用来纠正这种错位，但不能用来否定声明：模型经常改写步骤名称（「阶段3 — P1 封面
+# 构图」对应的其实是「逐页构建幻灯片」），名称对不上本身说明不了什么。所以只有名称完整对应
+# （文字相互包含）另一项时才按名称定位；仅有一段连续相同的不算，名称有歧义时也不猜。
+_DECL_NAME_STRONG_RUN = 4
+_DECL_NAME_WORD_RUN = 2
+_NAME_EXACT = 2  # 文字相互包含
+_NAME_PARTIAL = 1  # 有一段连续相同
+_NAME_NONE = 0
+_LATIN_WORDS = re.compile(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}")
+_ENGLISH_STOPWORDS = frozenset(
+    "the and for with from that this these those into onto page by of to in on at is are a an as".split()
+)
+_STEP_NAME_NOISE = re.compile(r"[\s，。、；：:;,.!?！？（）()【】\[\]「」‘’“”\"'《》<>·—\-_/\\|]+")
+
+
+def _normalize_step_name(text: str) -> str:
+    return _STEP_NAME_NOISE.sub("", text).lower()
+
+
+def _longest_common_run(left: Sequence[Any], right: Sequence[Any]) -> int:
+    """两个序列里最长的连续相同片段长度（字符序列或单词序列）。"""
+    best = 0
+    row = [0] * (len(right) + 1)
+    for left_pos, left_item in enumerate(left, 1):
+        diagonal = 0
+        for right_pos, right_item in enumerate(right, 1):
+            above = row[right_pos]
+            row[right_pos] = diagonal + 1 if left_item == right_item else 0
+            best = max(best, row[right_pos])
+            diagonal = above
+    return best
+
+
+def _step_name_words(text: str) -> list[str]:
+    return [
+        word for word in re.findall(r"[a-z0-9]+", text.lower())
+        if len(word) >= 3 and word not in _ENGLISH_STOPWORDS
+    ]
+
+
+def _name_match_score(row: dict[str, Any], name: str) -> int:
+    """声明的步骤名称与任务的匹配程度：2 文字相互包含，1 有一段连续相同，0 无关。"""
+    declared = _normalize_step_name(name)
+    raw = f"{row.get('content', '')} {row.get('activeForm', '')}"
+    content = _normalize_step_name(raw)
+    if not declared or not content:
+        return _NAME_NONE
+    if _LATIN_WORDS.search(name):
+        # 英文任务名里「the deck」这类片段到处都有：按去掉虚词后的单词比较。
+        declared_words = _step_name_words(name)
+        content_words = _step_name_words(raw)
+        if not declared_words or not content_words:
+            return _NAME_NONE
+        if " ".join(declared_words) in " ".join(content_words):
+            return _NAME_EXACT
+        run = _longest_common_run(declared_words, content_words)
+        return _NAME_PARTIAL if run >= _DECL_NAME_WORD_RUN else _NAME_NONE
+    if declared in content or content in declared:
+        return _NAME_EXACT
+    run = _longest_common_run(declared, content)
+    return _NAME_PARTIAL if run >= _DECL_NAME_STRONG_RUN else _NAME_NONE
+
+
+def _resolve_declared_row(rows: list[dict[str, Any]], index: int, name: str) -> int | None:
+    """声明确认指向的项在完整列表中的位置；名称有歧义、序号对应的项也对不上时返回 None。
+
+    默认按序号。名称完整对应另一项时以那一项为准（模型看到的 todo(action=list) 不含已结束
+    项，它数出的序号会错位）；只有一段连续相同的不算，相近的任务名（「逐页构建封面」与
+    「逐页构建内页」）会因此误判。名称同时完整对应多项、序号对应的项又对不上时不猜。
+    """
+    index_score = _name_match_score(rows[index - 1], name)
+    exact = [
+        position for position, row in enumerate(rows, 1)
+        if position != index and _name_match_score(row, name) == _NAME_EXACT
+    ]
+    if index_score == _NAME_EXACT:
+        return index
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        return index if index_score else None
+    # 只与另一项局部同名（「逐页构建内页」对「逐页构建封面」）不能说明模型在做那一项：
+    # 模型经常改写步骤名称，这时序号往往是对的，保留序号。
+    return index
+
+
+def parse_step_declaration(text: str | None, language: str) -> tuple[int | None, str] | None:
+    """解析回复里的步骤声明，返回 (序号, 步骤名称)；未带序号时序号为 None；无声明返回 None。"""
+    if not text:
+        return None
+    match = _STEP_DECL_INDEXED[language].search(text)
+    if match:
+        return int(match.group(1)), match.group(2).strip()
+    match = _STEP_DECL_PLAIN[language].search(text)
+    if match:
+        return None, match.group(1).strip()
+    return None
+
+
+def _step_warning_text(language: str, kind: str, **fields: Any) -> str:
+    return _STEP_WARNING_TEMPLATES[language][kind].format(**fields)
+
+
+def resolve_step_declaration(
+    rows: list[dict[str, Any]], index: int, language: str, name: str = "",
+) -> StepVerdict:
+    """声明序号对应的项是否就是进行中项；不一致时给出纠偏文案。
+
+    `name` 是声明里的步骤名称。模型看到的 todo(action=list) 不含已结束项，序号可能与完整
+    列表错位：名称明确指向另一项普通任务时按名称定位（`target_index`），否则仍按序号。
+    """
+    open_rows = [
+        row for row in rows
+        if str(row.get("status", "") or "").lower() == "in_progress" and not is_persistent_todo(row)
+    ]
+    open_contents = [str(row.get("content", "") or "") for row in open_rows]
+    open_key = str(open_rows[0].get("id", "")) if open_rows else ""
+    if not 1 <= index <= len(rows):
+        return StepVerdict(open_key, False, None)
+    target_index = _resolve_declared_row(rows, index, name)
+    row = rows[target_index - 1] if target_index else rows[index - 1]
+    if str(row.get("id", "")) == open_key:
+        return StepVerdict(open_key, True, None, target_index or index)
+    declared = str(row.get("content", "") or "")
+    open_content = open_contents[0] if open_contents else ""
+    if language == "cn":
+        open_state = (
+            f"任务卡进行中的是「{open_content}」" if open_content
+            else "任务卡当前没有任何进行中的项"
+        )
+    else:
+        open_state = (
+            f"the task card shows \"{open_content}\" as in progress" if open_content
+            else "the task card currently has no item in progress"
+        )
+    status = str(row.get("status", "") or "").lower()
+    if target_index is None:
+        # 名称同时对应多项、序号对应的项也对不上：不自动改状态，只请模型重新声明。
+        warning = _step_warning_text(
+            language, "declared_unresolved", index=index, declared=name or declared,
+            row=str(rows[index - 1].get("content", "") or ""), open_state=open_state,
+        )
+    elif is_persistent_todo(row):
+        # 提醒不是执行步骤：不把它置为进行中（修改引擎会顺手清掉它的保护标记）。
+        warning = _step_warning_text(
+            language, "declared_reminder", index=target_index, declared=declared,
+            open_state=open_state,
+        )
+    elif status in ("completed", "cancelled"):
+        warning = _step_warning_text(
+            language, "declared_done", index=target_index, declared=declared,
+            status=_STATUS_LABEL[language].get(status, status), open_state=open_state,
+        )
+    else:
+        if language == "cn":
+            fix = (
+                f"把「{open_content}」标 completed、第 {target_index} 项置 in_progress"
+                if open_content
+                else f"把第 {target_index} 项置 in_progress"
+            )
+            stay = f"若仍在执行「{open_content}」，无需更新状态，下次声明改回它的序号。" if open_content else ""
+        else:
+            fix = (
+                f"marking \"{open_content}\" completed and item {target_index} in_progress"
+                if open_content
+                else f"setting item {target_index} to in_progress"
+            )
+            stay = (
+                f"If you are still executing \"{open_content}\", do not update the status; "
+                f"declare its index next time." if open_content else ""
+            )
+        warning = _step_warning_text(
+            language, "declared_pending", index=target_index, declared=declared,
+            open_state=open_state, fix=fix, stay=stay,
+        )
+    return StepVerdict(open_key, False, warning, target_index)
+
+
+def _row_status(row: dict[str, Any]) -> str:
+    return str(row.get("status", "") or "").lower()
 
 
 def _todo_action(tool_args: Any) -> str:

@@ -383,6 +383,7 @@
     "previewFailed": "文件预览加载失败",
     "docxPreviewFailed": "Word 文档预览加载失败",
     "presentationPreviewFailed": "PowerPoint 演示文稿预览加载失败",
+    "presentationLoadFailed": "PowerPoint 演示文稿下载失败，无法预览",
     "presentationResourceLimitExceeded": "PowerPoint 演示文稿内容规模超过浏览器预览上限，请下载后查看",
     "presentationTooLarge": "超过 {{size}} 的 PowerPoint 演示文稿无法在浏览器中预览，请下载后查看",
     "presentationSlides": "幻灯片",
@@ -1533,32 +1534,110 @@
       "saveFailed": "保存脱敏配置失败"
     },
     "groups": {
-      "modelDefault": { "label": "默认模型（主对话）", "hint": "主对话模型服务与鉴权参数" },
-      "modelVideo": { "label": "视频模型", "hint": "视频理解（可选）" },
-      "modelAudio": { "label": "音频模型", "hint": "语音识别（可选）" },
-      "modelVision": { "label": "视觉模型", "hint": "图像理解（可选）" },
-      "model": { "label": "模型配置", "hint": "模型服务与鉴权参数" },
-      "embed": { "label": "Embed配置", "hint": "Embed 服务与鉴权参数" },
-      "thirdParty": { "label": "第三方服务配置", "hint": "API Key 配置" },
-      "freeSearch": { "label": "免费搜索引擎配置", "hint": "控制免费搜索引擎启用" },
-      "evolution": { "label": "自演进配置", "hint": "Skills 在线自演进参数" },
-      "agents": { "label": "多Agent配置", "hint": "仅供集群模式使用，且必须添加Team" },
-      "team": { "label": "Team配置", "hint": "多智能体团队配置" },
-      "contextEngine": { "label": "上下文压缩", "hint": "控制对话上下文是否启用压缩" },
-      "kvCacheAffinity": { "label": "算力亲和", "hint": "控制 Ascend KV Cache 亲和能力" },
-      "permissions": { "label": "工具安全护栏", "hint": "控制工具调用时的权限检查" },
-      "sandbox": { "label": "沙箱", "hint": "打开后命令在沙箱里执行，默认关闭" },
-      "a2ui": { "label": "A2UI", "hint": "开启或关闭生成式界面渲染与 A2UI 运行时提示词" },
-      "trajectoryUi": { "label": "轨迹界面", "hint": "在单 Agent 和集群模式中显示对话与轨迹切换，并启用轨迹观测数据链路" },
-      "diagnosis": { "label": "轨迹诊断", "hint": "开启后可在「一键定位」对会话进行自动问题分析；在线诊断依赖轨迹界面已开启，离线模式仅需上传/导入日志" },
-      "rsi": { "label": "启用 RSI", "hint": "显示侧边栏「RSI」入口，可创建并查看 Harness 优化和产物优化（论文、程序）的 RSI 任务；关闭后隐藏该入口。" },
-      "swarmflow": { "label": "SwarmFlow", "hint": "控制 Team 模式是否启用 SwarmFlow 流程视图与监控" },
-      "symphony": { "label": "技能交响乐", "hint": "控制技能交响乐" },
-      "skillRetrieval": { "label": "技能交响乐", "hint": "控制技能交响乐" },
-      "memory": { "label": "记忆系统敏感信息过滤", "hint": "配置禁止写入记忆的敏感信息类型" },
-      "email": { "label": "邮箱配置", "hint": "邮件账号与令牌参数" },
-      "other": { "label": "其他配置", "hint": "未归类的扩展参数" },
-      "proactive": { "label": "主动推荐", "hint": "自动分析用户需求，主动提供建议；调度频率请在定时任务面板调整" }
+      "modelDefault": {
+        "label": "默认模型（主对话）",
+        "hint": "主对话模型服务与鉴权参数"
+      },
+      "modelVideo": {
+        "label": "视频模型",
+        "hint": "视频理解（可选）"
+      },
+      "modelAudio": {
+        "label": "音频模型",
+        "hint": "语音识别（可选）"
+      },
+      "modelVision": {
+        "label": "视觉模型",
+        "hint": "图像理解（可选）"
+      },
+      "model": {
+        "label": "模型配置",
+        "hint": "模型服务与鉴权参数"
+      },
+      "embed": {
+        "label": "Embed配置",
+        "hint": "Embed 服务与鉴权参数"
+      },
+      "thirdParty": {
+        "label": "第三方服务配置",
+        "hint": "API Key 配置"
+      },
+      "freeSearch": {
+        "label": "免费搜索引擎配置",
+        "hint": "控制免费搜索引擎启用"
+      },
+      "evolution": {
+        "label": "自演进配置",
+        "hint": "Skills 在线自演进参数"
+      },
+      "agents": {
+        "label": "多Agent配置",
+        "hint": "仅供集群模式使用，且必须添加Team"
+      },
+      "team": {
+        "label": "Team配置",
+        "hint": "多智能体团队配置"
+      },
+      "contextEngine": {
+        "label": "上下文压缩",
+        "hint": "控制对话上下文是否启用压缩"
+      },
+      "kvCacheAffinity": {
+        "label": "算力亲和",
+        "hint": "控制 Ascend KV Cache 亲和能力"
+      },
+      "permissions": {
+        "label": "工具安全护栏",
+        "hint": "控制工具调用时的权限检查"
+      },
+      "sandbox": {
+        "label": "沙箱",
+        "hint": "打开后命令在沙箱里执行，默认关闭"
+      },
+      "a2ui": {
+        "label": "A2UI",
+        "hint": "开启或关闭生成式界面渲染与 A2UI 运行时提示词"
+      },
+      "trajectoryUi": {
+        "label": "轨迹界面",
+        "hint": "在单 Agent 和集群模式中显示对话与轨迹切换，并启用轨迹观测数据链路"
+      },
+      "diagnosis": {
+        "label": "轨迹诊断",
+        "hint": "开启后可在「一键定位」对会话进行自动问题分析；在线诊断依赖轨迹界面已开启，离线模式仅需上传/导入日志"
+      },
+      "rsi": {
+        "label": "启用 RSI",
+        "hint": "显示侧边栏「RSI」入口，可创建并查看 Harness 优化和产物优化（论文、程序）的 RSI 任务；关闭后隐藏该入口。"
+      },
+      "swarmflow": {
+        "label": "SwarmFlow",
+        "hint": "控制 Team 模式是否启用 SwarmFlow 流程视图与监控"
+      },
+      "symphony": {
+        "label": "技能交响乐",
+        "hint": "控制技能交响乐"
+      },
+      "skillRetrieval": {
+        "label": "技能交响乐",
+        "hint": "控制技能交响乐"
+      },
+      "memory": {
+        "label": "记忆系统敏感信息过滤",
+        "hint": "配置禁止写入记忆的敏感信息类型"
+      },
+      "email": {
+        "label": "邮箱配置",
+        "hint": "邮件账号与令牌参数"
+      },
+      "other": {
+        "label": "其他配置",
+        "hint": "未归类的扩展参数"
+      },
+      "proactive": {
+        "label": "主动推荐",
+        "hint": "自动分析用户需求，主动提供建议；调度频率请在定时任务面板调整"
+      }
     },
     "booleanLabels": {
       "evolutionEnabled": "启用 Skills 自演进",
@@ -3751,6 +3830,10 @@
       "artifactTypeLabel": "产物类型",
       "subtypePaper": "论文",
       "subtypeProgram": "程序",
+      "subtypePpt": "PPT",
+      "pptHint": "只对话并生成 Brief，不进入优化。",
+      "pptStart": "开始对话",
+      "pptModelLabel": "对话模型",
       "optimizerModelLabel": "优化模型",
       "evaluationMethodLabel": "评测方法",
       "evaluationMethodAgent": "Agent评测",
@@ -3763,6 +3846,9 @@
       "datasetFieldTipTitle": "评测集字段格式",
       "browse": "浏览",
       "maxIterationsLabel": "最大迭代轮次",
+      "maxRuntimeLabel": "最大时间限制",
+      "maxRuntimeUnit": "小时",
+      "maxRuntimeTip": "仅统计有效执行时间；等待用户确认期间不计入。支持小数，如 0.1 表示 6 分钟。默认 12 小时。",
       "searchWidthLabel": "最大搜索宽度",
       "optimizationInstructionLabel": "优化指令（可选，优化指令和论文必须上传一个）",
       "optimizationInstructionPlaceholder": "优化指令与产物至少上传一个",
@@ -3794,7 +3880,45 @@
         "optimizerRequired": "请选择优化模型",
         "testerRequired": "请选择测试模型",
         "paperOrInstruction": "优化指令和论文至少上传一个",
-        "programRequired": "请选择程序文件"
+        "programRequired": "请选择程序文件",
+        "presentationOrInstruction": "优化指令和基线 PPTX 至少上传一个",
+        "maxRuntimeInvalid": "最大时间限制须为 0.1–72 小时的正数（支持小数）",
+        "maxIterationsInvalid": "最大迭代轮次须为不小于 1 的整数"
+      },
+      "subtypePresentation": "演示文稿",
+      "presentationInstructionLabel": "优化指令（可选，优化指令和基线 PPTX 必须上传一个）",
+      "presentationInstructionPlaceholder": "描述演示文稿优化目标，或上传基线 PPTX",
+      "clearPath": "清除",
+      "presentationPptxLabel": "基线 PPTX（可选，优化指令和基线 PPTX 必须上传一个）",
+      "presentationPptxPlaceholder": "选择本地 .pptx 文件",
+      "presentationTemplateLabel": "模板（可选，PPT 或 HTML，用于版式和视觉）",
+      "presentationTemplatePlaceholder": "选择本地模板 .pptx 或 .html 文件",
+      "presentationMaterialsLabel": "原材料（可选，PDF、Word 或图片所在文件夹）",
+      "presentationMaterialsPlaceholder": "选择原材料文件夹",
+      "presentationInfoBar": "演示文稿优化将以 PPTX 为产物。可提供优化指令、基线 PPTX，或两者都提供；模板 PPTX 与相关材料文件夹可选。创建后先进入意图洞察确认需求，再进入 PPT 工作台预览与迭代。"
+    },
+    "pptChat": {
+      "title": "PPT Brief",
+      "back": "返回",
+      "empty": "可以只写主题，也可以附上素材、模板，或选择一份要修改的 pptx。新建的 Brief 确认后会开始生成初稿。",
+      "placeholder": "例如：给销售团队做一份新品发布，大约 10 页",
+      "send": "发送",
+      "waiting": "正在整理 Brief…",
+      "drafting": "正在根据 Brief 生成初稿…",
+      "editing": "正在根据 Brief 编辑…",
+      "draftReady": "初稿已生成",
+      "draftFailed": "初稿没有生成",
+      "addMaterial": "添加素材",
+      "addTemplateFile": "模板文件",
+      "addTemplateDir": "模板目录",
+      "addEditFile": "修改文件",
+      "removeFile": "移除",
+      "pickFailed": "没有拿到本机路径",
+      "kind": {
+        "material": "素材",
+        "template-file": "模板文件",
+        "template-dir": "模板目录",
+        "edit-file": "修改文件"
       }
     },
     "configDialog": {
@@ -3821,6 +3945,7 @@
       "viewArtifact": "查看产物",
       "baselineScore": "基线分数",
       "usage": "用量（token）",
+      "runtime": "运行时长",
       "iterations": "迭代轮次",
       "evalCount": "组合评测",
       "pruned": "剪枝",
@@ -3867,6 +3992,7 @@
       "tagType": "类型",
       "tagStatus": "状态",
       "tagMaxIterations": "最大迭代轮次",
+      "tagMaxRuntime": "最大时间限制",
       "tagMaxSearchWidth": "最大搜索宽度",
       "tagCreatedAt": "创建时间",
       "expandView": "放大查看",
@@ -3913,6 +4039,79 @@
       "candidateDone": "候选 {{index}}/{{total}} 生成完成",
       "candidateError": "候选 {{index}}/{{total}} 生成失败",
       "scoreSuffix": " · 得分 {{score}}"
+    },
+    "pptCompare": {
+      "title": "对比版本",
+      "close": "关闭",
+      "before": "较早版本",
+      "after": "较新版本",
+      "new": "新增问题",
+      "resolved": "已解决问题",
+      "reopened": "重新打开",
+      "summary": "问题变化摘要",
+      "baselineOpen": "基线 {{version}} 未解决",
+      "targetOpen": "{{version}} 剩余未解决",
+      "openDelta": "未解决问题净变化",
+      "unavailable": "暂无数据",
+      "overview": "从 {{before}} 到 {{after}}，共记录新增 {{new_count}} 个问题、解决 {{resolved_count}} 个、重开 {{reopened_count}} 个。",
+      "excerpts": "查看评估原文节选",
+      "generateSummary": "生成 AI 摘要",
+      "generatingSummary": "正在生成 AI 摘要…",
+      "modelSource": "AI 摘要 · 根据所选版本区间的代表性评估记录整理",
+      "new_issues": "新增问题摘要",
+      "resolved_issues": "已解决问题摘要",
+      "noSummaryEvidence": "暂无足够的评估记录可供概括。",
+      "summaryFailed": "摘要生成失败。请确认任务的优化模型可用后重试。",
+      "noTracking": "暂无可用的问题追踪数据。",
+      "partial": "部分轮次缺少追踪数据或评估覆盖不完整，统计仅包含已记录的变动。",
+      "previewUnavailable": "此版本暂无可预览的 PPT。",
+      "loadError": "加载对比失败，请重新打开对比或选择其他版本。",
+      "loading": "正在加载版本…"
+    },
+    "pptWorkbench": {
+      "slides": "幻灯片",
+      "versions": "版本",
+      "processTree": "过程树",
+      "pageOf": "第 {{current}} / {{total}} 页",
+      "acceptSlide": "确认本页",
+      "accepted": "已确认",
+      "slideFeedback": "本页反馈",
+      "globalFeedback": "全局反馈",
+      "pageIssues": "本页问题",
+      "pageFeedback": "本页反馈",
+      "scores": "评分",
+      "scoreContent": "内容完整度",
+      "scoreVisual": "视觉一致性",
+      "scoreStory": "叙事节奏",
+      "scoreInstruction": "指令遵循",
+      "scoreQuality": "演示质量",
+      "noIssues": "本页暂无问题",
+      "noSlideFeedback": "暂无本页反馈",
+      "noGlobalFeedback": "暂无全局反馈",
+      "slideFeedbackInput": "本页反馈内容",
+      "slideFeedbackPlaceholder": "例如：请加强本页结论句、减少文字密度",
+      "globalFeedbackInput": "全局反馈内容",
+      "globalFeedbackPlaceholder": "例如：统一图表配色、调整整体叙事节奏",
+      "submitFeedback": "提交反馈",
+      "feedbackSubmitted": "反馈已提交",
+      "renderPending": "幻灯片渲染中…",
+      "renderFailed": "渲染失败",
+      "retryRender": "重试渲染",
+      "mockPreviewHint": "预览示意（无远端图片时用标题占位）",
+      "processTreeSoon": "过程树入口将在后续版本接入",
+      "feedbackSoon": "反馈联调将在 P1 接入",
+      "openIssueCount": "未关闭问题 {{count}}",
+      "downloadPptx": "下载 PPTX",
+      "openFullscreen": "打开",
+      "closeFullscreen": "关闭",
+      "totalScore": "总分",
+      "briefConfirmTitle": "确认优化目标",
+      "briefConfirmHint": "生成前需要补充一点 Brief 信息，确认后将继续生成演示文稿。",
+      "briefAnswerLabel": "你的回答",
+      "briefAnswerPlaceholder": "例如：面向旅游推介会，突出景点与行程建议",
+      "briefConfirmSubmit": "确认并继续",
+      "briefSubmitting": "提交中…",
+      "briefSubmitted": "已确认，继续生成中"
     }
   },
   "swarmflow": {

@@ -29,11 +29,19 @@ from jiuwenswarm.server.runtime.skill_turbo.rails.permission_rail import (
 )
 
 from ..tools.todo_arguments import TodoArgumentError
+from ..tools.web_arguments import WebFlashArgumentError
 from .skill_install import FlashSkillSearchTool, save_state, state_for
 from .tool_policy_projection import is_projected, project_operations
 
 _PENDING = "__flash_permission_pending__"
 _INVALID_TODO_ARGUMENTS = "flash:invalid_todo_arguments"
+_INVALID_WEB_ARGUMENTS = "flash:invalid_web_arguments"
+# (tool, matched_rule) pairs that mean "the model's arguments cannot be acted
+# on"; they are reported as [INVALID_ARGUMENT], never as a permission denial.
+_ARGUMENT_ERRORS = {
+    "todo": _INVALID_TODO_ARGUMENTS,
+    "web_flash": _INVALID_WEB_ARGUMENTS,
+}
 logger = logging.getLogger(__name__)
 
 
@@ -94,6 +102,12 @@ class FlashPermissionRail(SkillTurboPermissionRail):
             if outer.permission == PermissionLevel.DENY:
                 return outer
             return PermissionResult(PermissionLevel.DENY, _INVALID_TODO_ARGUMENTS, str(exc))
+        except WebFlashArgumentError as exc:
+            # No policy was consulted: the arguments describe no executable
+            # action. Keep a real outer deny (it is the stronger decision).
+            if outer.permission == PermissionLevel.DENY:
+                return outer
+            return PermissionResult(PermissionLevel.DENY, _INVALID_WEB_ARGUMENTS, str(exc))
         except (TypeError, ValueError, KeyError):
             return PermissionResult(
                 PermissionLevel.DENY,
@@ -138,9 +152,10 @@ class FlashPermissionRail(SkillTurboPermissionRail):
         return super()._apply_decision(ctx, tool_call, tool_name, decision)
 
     def _reject_projected_call(self, ctx, tool_call, result, permission_message):
-        if tool_call.name == "todo" and result.matched_rule == _INVALID_TODO_ARGUMENTS:
+        if result.matched_rule and result.matched_rule == _ARGUMENT_ERRORS.get(tool_call.name):
             logger.info(
-                "flash.todo.invalid_arguments session_id=%s tool_call_id=%s reason=%s",
+                "flash.invalid_arguments tool=%s session_id=%s tool_call_id=%s reason=%s",
+                tool_call.name,
                 self._resolve_session_id(ctx), tool_call.id, result.reason,
             )
             return RejectResult(

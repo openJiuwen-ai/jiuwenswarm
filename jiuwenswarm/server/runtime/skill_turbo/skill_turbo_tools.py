@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import time
 from contextvars import ContextVar, Token
@@ -303,6 +304,30 @@ _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT = {
         "skill_acceleration_exec again. If a todo is still in_progress, call "
         "todo_modify on the next turn to mark that step completed, then send "
         "the final reply."
+    ),
+}
+
+_PPT_BATCH_COMPLETED_HINT = {
+    "cn": (
+        "\n\n[SYSTEM] 本次 PPT 任务已结束，文件已成功发送。请基于已有产物摘要与检查记录收尾。"
+        "交付总结由系统发送，无需复述。"
+        "不再读取或扫描 PPT、大纲，不再执行检查或补修脚本，不重新发送文件，"
+        "也不要通过 invoke_tool 等入口重调发送工具。"
+        "已知未完成项如实说明，不在本轮自动补修；"
+        "不得把 partial、密度告警或失败页表述为全部通过。"
+        "不再调用 skill_acceleration_exec / skill_tool。"
+        "若仅剩当前任务的待办标记，按现有规则完成该标记后结束。"
+    ),
+    "en": (
+        "\n\n[SYSTEM] This PPT task has ended and the file has been sent. "
+        "Close out using the existing artifact summary and check records. "
+        "The system sends the delivery summary; do not repeat it. "
+        "Do not reopen or scan the PPT or outline, run checks or repair scripts, or resend the file. "
+        "Do not invoke the sender indirectly through invoke_tool or another entry point. "
+        "Disclose known unfinished items without automatically repairing them this turn; "
+        "do not describe partial quality, density warnings or failed pages as fully passed. "
+        "Do not call skill_acceleration_exec or skill_tool again. "
+        "If only the current task's todo remains, complete that marker under the existing rules, then finish."
     ),
 }
 
@@ -1167,6 +1192,27 @@ def _wrap_segment_result(result, holder):
     if summary and evidence.get('new_delivery') is True and evidence.get('status') == 'sent':
         pending = {'summary': summary, 'delivery_confirmed': True, 'delivery_evidence': correlation}
         set_pending_ppt_delivery_summary(pending)
+        if result.get('task_progress', {}).get('task_complete') is True:
+            facts = result.get('facts', {})
+            completed = {'success': True, 'status': result['status'], 'delivery_confirmed': True,
+                         'task_progress': result['task_progress']}
+            completed.update({key: facts[key] for key in ('delivery_status', 'pages_status', 'page_count_exported')
+                              if key in facts})
+            if isinstance(facts.get('page_errors'), list):
+                completed['page_error_count'] = len(facts['page_errors'])
+            lang = _resolve_stop_hint_language()
+            other_todos = get_skill_turbo_outer_todo_pending()
+            hint = (_PPT_DELIVERY_SUMMARY_CONTINUE_HINT[lang].format(
+                next_summary=other_todos.get('next_summary') or '见待办列表')
+                if other_todos and other_todos.get('count') else _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT[lang])
+            if result.get('mode') == 'batch' and not (other_todos and other_todos.get('count')):
+                hint = _PPT_BATCH_COMPLETED_HINT[lang]
+            display_parts = (
+                _build_artifact_summary({owner: entry}),
+                json.dumps(completed, ensure_ascii=False),
+                hint,
+            )
+            result['display'] = '\n\n'.join(part for part in display_parts if part)
     return result
 
 
@@ -1716,14 +1762,28 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
         # 过程输出已通过 write_stream 实时推给前端。交付失败时不得返回 success，
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
         release_checkpoint = True
+        from .execution_contract import finish_call
+        full_policy = inputs.get('execution_contract')
+        for entry in (skill_turbo_inst.artifact_holder or {}).values():
+            handoff = entry.get('info', {}).get('standard_handoff') if isinstance(entry, dict) else None
+            if isinstance(handoff, dict) and handoff.get('status') == 'blocked' and handoff.get('reason'):
+                clear_pending_ppt_delivery_summary()
+                blocked_result = {
+                    'success': False,
+                    'status': 'blocked',
+                    'error': str(handoff['reason']),
+                    'standard_handoff': copy.deepcopy(handoff),
+                    'display': json.dumps(
+                        {'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False,
+                    ),
+                }
+                return await finish_call(blocked_result, full_policy)
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
         if ppt_fail:
             return _wrap_skill_turbo_result(
                 {"success": False, "error": ppt_fail},
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
-        from .execution_contract import finish_call
-        full_policy = inputs.get('execution_contract')
         completed = await finish_call({"success": True, "status": "ok",
             "result": "流程执行结束" if full_policy else "任务已完成",
             'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]

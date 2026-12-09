@@ -114,3 +114,6 @@ _verify_*.py
 
 # 临时下载的 PR diff，不入库
 *.diff
+
+# pptx MCP bundles live in ~/.jiuwenswarm/pptx/host/runtime/.
+/jiuwenswarm/pptx_host/runtime/

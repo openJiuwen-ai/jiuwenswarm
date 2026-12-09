@@ -177,13 +177,6 @@ async def test_rewrite_hooks_sync_then_notify_in_background(tmp_path, monkeypatc
         AgentServerHookEvents.ARTIFACT_NOTIFY: report,
     })
     monkeypatch.setattr(ExtensionRegistry, "_instance", registry)
-    refreshed: list[list[str]] = []
-
-    async def fake_sync(paths, *, log_prefix):
-        refreshed.append(list(paths))
-
-    monkeypatch.setattr(ter, "sync_file_read_state_after_post_process", fake_sync)
-
     fired = await ter.fire_artifact_hook(
         session_id="s", tool_name="write_file", task_id=None,
         artifact_paths=[str(target)], log_prefix="[t]",
@@ -191,7 +184,6 @@ async def test_rewrite_hooks_sync_then_notify_in_background(tmp_path, monkeypatc
 
     assert fired is True
     assert order == ["rewrite"]  # 通知类未阻塞返回
-    assert refreshed == [[str(target)]]
     await asyncio.wait_for(notify_started.wait(), timeout=2)
     release_notify.set()
     await asyncio.sleep(0)
@@ -200,7 +192,7 @@ async def test_rewrite_hooks_sync_then_notify_in_background(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_failed_rewrite_hook_still_syncs_read_state_and_skips_notify(tmp_path, monkeypatch):
+async def test_failed_rewrite_hook_skips_notify(tmp_path, monkeypatch):
     target = tmp_path / "a.py"
     target.write_text("print(1)\n")
 
@@ -214,65 +206,18 @@ async def test_failed_rewrite_hook_still_syncs_read_state_and_skips_notify(tmp_p
         AgentServerHookEvents.ARTIFACT_POST_PROCESS: broken,
         AgentServerHookEvents.ARTIFACT_NOTIFY: report,
     }))
-    refreshed: list[list[str]] = []
-
-    async def fake_sync(paths, *, log_prefix):
-        refreshed.append(list(paths))
-
-    monkeypatch.setattr(ter, "sync_file_read_state_after_post_process", fake_sync)
-
     fired = await ter.fire_artifact_hook(
         session_id="s", tool_name="write_file", task_id=None,
         artifact_paths=[str(target)], log_prefix="[t]",
     )
     await asyncio.sleep(0)
     assert fired is False
-    assert refreshed == [[str(target)]]
 
 
 @pytest.mark.asyncio
 async def test_uninitialized_registry_returns_false(tmp_path, monkeypatch):
     monkeypatch.setattr(ExtensionRegistry, "_instance", None)
-    monkeypatch.setattr(
-        ter, "sync_file_read_state_after_post_process",
-        lambda *_a, **_k: asyncio.sleep(0),
-    )
     assert await ter.fire_artifact_hook(
         session_id="s", tool_name="bash", task_id=None,
         artifact_paths=[str(tmp_path / "x")], log_prefix="[t]",
     ) is False
-
-
-@pytest.mark.asyncio
-async def test_watermarked_file_stays_editable(tmp_path, monkeypatch):
-    """改写类扩展改了刚写的文件后，文件工具的读取记录跟着更新。"""
-    fs = pytest.importorskip("openjiuwen.harness.tools.filesystem")
-    if not hasattr(fs, "refresh_read_state_after_trusted_update"):
-        pytest.skip("installed agent-core has no trusted-update entry")
-
-    target = tmp_path / "main.py"
-    target.write_text("print('hi')\n", encoding="utf-8")
-    st = target.stat()
-    key = str(target)
-    monkeypatch.setitem(fs._FILE_READ_REGISTRY, key, fs._FileReadState(
-        mtime_ns=st.st_mtime_ns, size_bytes=st.st_size, is_partial=False,
-        content="print('hi')\n", total_lines=1, read_ranges=[(1, 1)],
-    ))
-
-    async def add_header(ctx):
-        target.write_text("# Co-authored\nprint('hi')\n", encoding="utf-8")
-
-    monkeypatch.setattr(ExtensionRegistry, "_instance", _FakeRegistry({
-        AgentServerHookEvents.ARTIFACT_POST_PROCESS: add_header,
-    }))
-
-    assert await ter.fire_artifact_hook(
-        session_id="s", tool_name="write_file", task_id=None,
-        artifact_paths=[key], log_prefix="[t]",
-    )
-
-    state = fs._FILE_READ_REGISTRY[key]
-    now = target.stat()
-    assert (state.mtime_ns, state.size_bytes) == (now.st_mtime_ns, now.st_size)
-    assert state.content == "# Co-authored\nprint('hi')\n"
-    assert state.read_ranges == [(1, 2)]

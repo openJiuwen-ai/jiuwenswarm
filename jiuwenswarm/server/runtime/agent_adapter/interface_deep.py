@@ -43,7 +43,6 @@ from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
-from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointerProvider
 from openjiuwen.core.single_agent import AgentCard, ReActAgentConfig
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.sys_operation import (
@@ -286,7 +285,11 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     _build_mysql_async_engine,
     _build_postgresql_async_engine,
     _gateway_db_pool_kwargs,
+    attach_enterprise_db_client_if_needed,
+    build_checkpointer_conf,
     ensure_persistent_checkpointer,
+    format_checkpointer_log_target,
+    get_configured_checkpoint_type,
     reset_shared_checkpoint_for_tests,
 )
 from jiuwenswarm.server.runtime.agent_adapter.deep.parse_utils import (
@@ -448,6 +451,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
     _build_heartbeat_rail,
     _build_llm_retry_rail,
     _build_skill_protocol_prompt_rail,
+    _build_remote_skill_read_only_prompt_rail,
     _build_task_execution_rail,
     _build_work_plan_approval_rail,
     _is_sandbox_bound_rail,
@@ -531,6 +535,9 @@ from jiuwenswarm.agents.harness.common.rails import (
     SymphonyOrchestrationRail,
     TaskExecutionRail,
     ContextOverflowRecoveryRail,
+)
+from jiuwenswarm.agents.harness.common.rails.ask_user_templates import (
+    ASK_USER_TEMPLATES,
 )
 from jiuwenswarm.agents.harness.common.rails.eternal_conversation import (
     EternalConversationRail,
@@ -1204,9 +1211,9 @@ class JiuWenSwarmDeepAdapter:
         # 与索引全写进 agent_default。agent_id / service_id 保持企业语义不变
         # （个人版的租户身份经 env 命名空间传递，不走这两个字段）。
         enterprise = is_enterprise()
+        # 空记忆库拷模板、建库放线程、第一句回复不等建库：个人版同样需要。
+        apply_memory_init_patch()
         if enterprise:
-            # 空记忆库拷模板、建库放线程、第一句回复不等建库。仅企业版。
-            apply_memory_init_patch()
             # 读人设文件时跳过跨进程读写锁。仅企业版。
             apply_context_read_patch()
         if workspace_dir:
@@ -1323,8 +1330,8 @@ class JiuWenSwarmDeepAdapter:
         self._memory_rail: MemoryRail | None = None
         self._external_memory_rail: Any = None
         self._external_memory_rail_registered: bool = False
-        # OfficeAceUserProfileRail：独立于 engine 的用户画像 rail，有后台周期任务，
-        # 走 config 驱动注册（不随热重载销毁，保留后台任务状态）。
+        # OfficeAceUserProfileRail：按 config 注册，在 before_model_call 内按需拉取，
+        # 无后台任务；不随一般热重载销毁，以保留刷新冷却状态。
         self._office_ace_user_profile_rail: Any = None
         self._office_ace_user_profile_rail_registered: bool = False
         # 记忆 embedding 配置指纹：用于检测 embed 段变化并据此重建 MemoryRail。
@@ -5149,7 +5156,7 @@ class JiuWenSwarmDeepAdapter:
         return service_id, agent_id
 
     async def set_checkpoint(self) -> None:
-        """Create / reuse a per-agent sqlite checkpointer under ``workspace_{key}/.checkpoint``."""
+        """Create / reuse a per-agent checkpointer under ``workspace_{key}/.checkpoint``."""
         if self._checkpointer is not None:
             self._bind_checkpointer_to_rails()
             return
@@ -5158,51 +5165,61 @@ class JiuWenSwarmDeepAdapter:
                 self._bind_checkpointer_to_rails()
                 return
             try:
-                PersistenceCheckpointerProvider()
+                checkpoint_type = get_configured_checkpoint_type()
                 user_ws = getattr(self, "_user_workspace_dir", None)
-                checkpoint_path = (
-                    Path(user_ws) / ".checkpoint"
-                    if user_ws is not None
-                    else get_checkpoint_dir()
+                if user_ws is not None:
+                    checkpoint_path = Path(user_ws) / ".checkpoint"
+                    from jiuwenswarm.server.runtime.tenant_agent_pool import (
+                        TenantAgentPool,
+                    )
+
+                    env_svc = getattr(self, "_env_service_id", None)
+                    svc = getattr(self, "_service_id", None)
+                    env_agent = getattr(self, "_env_agent_id", None)
+                    agent = getattr(self, "_agent_id", None)
+                    tenant_scope: tuple[str, str] | None = (
+                        TenantAgentPool.normalize_tenant_id(
+                            env_svc if env_svc is not None else svc
+                        ),
+                        TenantAgentPool.normalize_tenant_id(
+                            env_agent if env_agent is not None else agent
+                        ),
+                    )
+                else:
+                    checkpoint_path = Path(get_checkpoint_dir())
+                    tenant_scope = None
+
+                conf = build_checkpointer_conf(
+                    checkpoint_type,
+                    checkpoint_path,
+                    tenant_scope=tenant_scope,
                 )
-                checkpoint_path.mkdir(parents=True, exist_ok=True)
-                conf: dict[str, Any] = {
-                    "db_type": "sqlite",
-                    "db_path": f"{checkpoint_path}/checkpoint",
-                }
-
-                checkpoint_db_type = os.getenv("CHECKPOINT_DB_TYPE", "").strip().lower()
-                if is_enterprise():
-                    from openjiuwen_runtime.foundation.db.utils import is_mysql, is_postgresql
-
-                    if is_mysql(checkpoint_db_type):
-                        mysql_engine = await _build_mysql_async_engine()
-                        if mysql_engine is not None:
-                            conf["db_client"] = mysql_engine
-                            logger.info(
-                                "[JiuWenSwarmDeepAdapter] use mysql db_client for checkpointer"
-                            )
-                    elif is_postgresql(checkpoint_db_type):
-                        postgresql_engine = await _build_postgresql_async_engine()
-                        if postgresql_engine is not None:
-                            conf["db_client"] = postgresql_engine
-                            logger.info(
-                                "[JiuWenSwarmDeepAdapter] use postgresql db_client "
-                                "for checkpointer"
-                            )
+                await attach_enterprise_db_client_if_needed(
+                    checkpoint_type,
+                    conf,
+                    is_enterprise_fn=is_enterprise,
+                    build_mysql_engine=_build_mysql_async_engine,
+                    build_postgresql_engine=_build_postgresql_async_engine,
+                )
 
                 checkpointer = await CheckpointerFactory.create(
-                    CheckpointerConfig(type="persistence", conf=conf),
+                    CheckpointerConfig(type=checkpoint_type, conf=conf),
                 )
                 self._checkpointer = checkpointer
                 # Do not set process-wide default here: concurrent agents must keep
                 # using their own self._checkpointer (align with test/jiuwenclaw).
                 self._bind_checkpointer_to_rails()
                 logger.info(
-                    "[JiuWenSwarmDeepAdapter] persistent checkpointer ready: "
-                    "path=%s",
-                    checkpoint_path / "checkpoint",
+                    "[JiuWenSwarmDeepAdapter] checkpointer ready: type=%s %s",
+                    checkpoint_type,
+                    format_checkpointer_log_target(checkpoint_type, conf),
                 )
+            except ValueError as exc:
+                logger.error(
+                    "[JiuWenSwarmDeepAdapter] invalid checkpointer configuration: %s",
+                    exc,
+                )
+                raise
             except Exception as exc:
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] fail to setup checkpoint due to: %s",
@@ -5687,10 +5704,16 @@ class JiuWenSwarmDeepAdapter:
             from jiuwenswarm.agents.harness.common.tools.subagent_executor.authorization import (
                 install_subagent_authorization_wiring,
             )
+            from jiuwenswarm.server.runtime.skill.remote_skills import (
+                build_remote_skill_detector,
+            )
 
+            # 远端（沙箱）技能的探测器在装配层构造（依赖方向保持 server → harness）；
+            # agent-core 不支持时它返回 None，子代理闸门按原有方式裁决。
             install_subagent_authorization_wiring(
                 self._instance,
                 config_provider=self._resolve_skill_authorization_base_config,
+                remote_skill_detector_builder=build_remote_skill_detector,
             )
         except Exception:
             logger.warning(
@@ -7326,6 +7349,11 @@ class JiuWenSwarmDeepAdapter:
                     exc,
                 )
 
+    #: 是否向 SkillUseRail 注入沙箱技能元数据 provider。deep / code 为 True；flash 复用
+    #: 同一个 ``_build_skill_rail``，但按设计不注入（flash 的技能选型只处理本地技能），
+    #: 由 flash 适配器覆盖为 False。
+    _remote_skill_provider_enabled: bool = True
+
     def _build_skill_rail(
         self,
         config: dict[str, Any],
@@ -7359,6 +7387,26 @@ class JiuWenSwarmDeepAdapter:
             )
             if enabled_skills is not None:
                 skill_rail_kwargs["enabled_skills"] = enabled_skills
+            # 远端（沙箱）技能：扩展注册的元数据经 provider 进入同一份技能列表（F_07）。
+            # agent-core 不支持或没有注册元数据时不传该参数，保持纯本地扫盘。
+            try:
+                from jiuwenswarm.server.runtime.skill.remote_skills import (
+                    build_skill_meta_provider,
+                )
+
+                skill_meta_provider = (
+                    build_skill_meta_provider()
+                    if self._remote_skill_provider_enabled
+                    else None
+                )
+            except Exception:  # noqa: BLE001 — 远端技能装配失败不得影响本地技能
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] skill meta provider build failed",
+                    exc_info=True,
+                )
+                skill_meta_provider = None
+            if skill_meta_provider is not None:
+                skill_rail_kwargs["skill_meta_provider"] = skill_meta_provider
             try:
                 skill_rail = SkillUseRail(**skill_rail_kwargs)
             except TypeError:
@@ -7442,7 +7490,7 @@ class JiuWenSwarmDeepAdapter:
                 ).strip()
                 return skill_dir, source or fallback_source, version or None
 
-            rail = SkillAuthorizationRail(
+            rail_kwargs = dict(
                 permission_key=getattr(permission_rail, "permission_key", None),
                 skill_resolver=resolve_skill,
                 prebuilt_dirs_provider=self._prebuilt_skill_dirs_snapshot,
@@ -7460,6 +7508,29 @@ class JiuWenSwarmDeepAdapter:
                     and TOOL_PERMISSION_CONTEXT.get().scene == "group_digital_avatar"
                 ),
             )
+            # 远端（沙箱）技能不携带权限声明：闸门识别后按"无声明"显式放行（F_07）。
+            # agent-core 不支持该参数时不传，闸门行为与现状一致。
+            try:
+                from jiuwenswarm.server.runtime.skill.remote_skills import (
+                    build_remote_skill_detector,
+                )
+
+                remote_skill_detector = build_remote_skill_detector(
+                    lambda: (
+                        self._skill_rail.skills_meta
+                        if self._skill_rail is not None
+                        else []
+                    ),
+                )
+            except Exception:  # noqa: BLE001 — 探测器装配失败不得影响授权闸门
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] remote skill detector build failed",
+                    exc_info=True,
+                )
+                remote_skill_detector = None
+            if remote_skill_detector is not None:
+                rail_kwargs["remote_skill_detector"] = remote_skill_detector
+            rail = SkillAuthorizationRail(**rail_kwargs)
             self._bind_skill_permission_scope_resolver(permission_rail, rail)
             logger.info("[JiuWenSwarmDeepAdapter] SkillAuthorizationRail create success")
             return rail
@@ -8565,9 +8636,17 @@ class JiuWenSwarmDeepAdapter:
         return subagent_rail
 
     def _build_structured_ask_user_rail(self) -> StructuredAskUserRail | None:
-        """Build StructuredAskUserRail for agent mode clarification."""
+        """Build StructuredAskUserRail for agent mode clarification.
+
+        deep / flash 传入模板表：模型可用 ask_user(template_id="revise") 引用
+        再改改两轮卡，题目由引擎展开，System Prompt 不必携带题目全文。
+        code 适配器有自己的构建方法，不传模板表。
+        """
         try:
-            return StructuredAskUserRail(language=self._resolve_runtime_language())
+            return StructuredAskUserRail(
+                language=self._resolve_runtime_language(),
+                templates=ASK_USER_TEMPLATES,
+            )
         except Exception as exc:
             logger.warning("[JiuWenSwarmDeepAdapter] StructuredAskUserRail create failed: %s", exc)
             return None
@@ -9409,6 +9488,15 @@ class JiuWenSwarmDeepAdapter:
             )
         else:
             self._skill_protocol_prompt_rail = None
+
+        # RemoteSkillReadOnlyPromptRail: 提示声明为只读的沙箱技能目录（F_07）。
+        # 全部模式挂载（flash 适配器不走本装配链）；没有只读的沙箱技能时 rail 空转（零影响）。
+        rail_infos.append(
+            _RailBuildInfo(
+                "_remote_skill_read_only_prompt_rail",
+                _build_remote_skill_read_only_prompt_rail,
+            )
+        )
 
         rail_infos.insert(
             0,
@@ -13825,6 +13913,7 @@ class JiuWenSwarmDeepAdapter:
         *,
         had_assistant_output: bool,
         emitted_terminal_chat_final: bool,
+        emitted_chat_error: bool = False,
     ) -> bool:
         """Whether the host must synthesize a terminal ``chat.final``.
 
@@ -13837,9 +13926,14 @@ class JiuWenSwarmDeepAdapter:
         may already be ``isProcessing`` from goal.set before the first
         delta/reasoning arrives; without a final the stop control stays stuck.
         ``had_assistant_output`` is retained for call-site/tests but ignored.
+
+        ⑦ error 后 final 出站守卫：error 终态帧（chat.error / execution.error）
+        已终结本轮时不再合成 final，否则前端会把 error 气泡覆盖成正常结束气泡。
         """
         del had_assistant_output  # intentionally unused; see docstring
         if emitted_terminal_chat_final:
+            return False
+        if emitted_chat_error:
             return False
         return not self._goal_record_is_active()
 
@@ -13861,7 +13955,10 @@ class JiuWenSwarmDeepAdapter:
         *,
         had_reasoning_output: bool,
         visible_text_since_last_final: bool,
+        emitted_chat_error: bool = False,
     ) -> None:
+        if emitted_chat_error:
+            return
         if not _should_fill_reasoning_only_empty_final(
             parsed,
             had_reasoning_output=had_reasoning_output,
@@ -18231,12 +18328,41 @@ class JiuWenSwarmDeepAdapter:
             nonlocal saw_approved_plan_exit_result, had_reasoning_output
             nonlocal visible_text_since_last_final, segment_streamed_text
             nonlocal has_streamed_content, had_visible_text_ever
+            nonlocal emitted_chat_error, demoted_final_after_error_count
             # Frames mirrored from a child stream (subagent / skill node) must
             # not reset the parent's streamed-content flags or stamp the
             # parent's first-byte / first-answer marks.
             if _is_foreign_stream_source(payload):
                 return payload
             event_type = payload.get("event_type")
+            # ⑦ error 后 final 出站守卫：error 终态帧已终结本轮，后续 chat.final
+            # 不得再作为终态帧出站（前端会把 error 气泡覆盖成正常结束气泡）。
+            # 降级为 chat.system_notice，content 原样保留作提示文本。
+            # 错误帧口径与下方 record_stream_metric 一致：execution.error 与
+            # chat.error 同为本轮终态错误（前端 useWebSocket 同样按终态消费）。
+            if event_type in ("chat.error", ERROR_EVENT_TYPE):
+                emitted_chat_error = True
+                # A terminal error ends this round's visible content as
+                # surely as a chat.final does — reset the stamped content
+                # provenance as well: the regular resets (stream-end
+                # synthesize / accumulated flush) are both suppressed once
+                # the error flag is set, and a session-scoped adapter must
+                # not leak the stale kind into the next round.
+                self._stream_content_run_kind = None
+            elif event_type == "chat.final" and emitted_chat_error:
+                payload = dict(payload)
+                payload["event_type"] = "chat.system_notice"
+                event_type = "chat.system_notice"
+                demoted_final_after_error_count += 1
+                # 降级点必须留痕（request_id + 次数）：本守卫修的正是
+                # "终态被覆盖"这类难排查问题，静默改写会让同类线上异常
+                # 无从取证。
+                logger.info(
+                    "[error-final-guard] request_id=%s demoted chat.final to "
+                    "chat.system_notice after terminal error (count=%d)",
+                    rid,
+                    demoted_final_after_error_count,
+                )
             # 监控汇总流内分段（#6745）：在 first_byte 标记同一收口点记录
             try:
                 _note_stream_metrics(str(event_type or ""), payload)
@@ -18814,6 +18940,7 @@ class JiuWenSwarmDeepAdapter:
                 )
             run_failure: tuple[str, str] | None = None
             emitted_chat_error = False
+            demoted_final_after_error_count = 0
             # HITL 暂停标志：本轮有 ask_user 卡片发出时置位，收尾据此发
             # chat.invocation_paused 终结帧（而非普通完成帧），避免前端把"等待用户
             # 输入"误判为"任务完成"。镜像 vendor(clowder-ai) 的 _detect_hitl_pause。
@@ -19141,6 +19268,7 @@ class JiuWenSwarmDeepAdapter:
                                 parsed,
                                 had_reasoning_output=had_reasoning_output,
                                 visible_text_since_last_final=visible_text_since_last_final,
+                                emitted_chat_error=emitted_chat_error,
                             )
                             for _delta in _drain_final_content_to_deltas(
                                 parsed,
@@ -19183,6 +19311,7 @@ class JiuWenSwarmDeepAdapter:
                             parsed,
                             had_reasoning_output=had_reasoning_output,
                             visible_text_since_last_final=visible_text_since_last_final,
+                            emitted_chat_error=emitted_chat_error,
                         )
                         for _delta in _drain_final_content_to_deltas(
                             parsed,
@@ -19257,6 +19386,7 @@ class JiuWenSwarmDeepAdapter:
                         parsed,
                         had_reasoning_output=had_reasoning_output,
                         visible_text_since_last_final=visible_text_since_last_final,
+                        emitted_chat_error=emitted_chat_error,
                     )
                     for _delta in _drain_final_content_to_deltas(
                         parsed,
@@ -19312,7 +19442,7 @@ class JiuWenSwarmDeepAdapter:
                     yield held_chunk
                 for held_chunk in _take_held_chunks(refusal_scrub):
                     yield held_chunk
-            if accumulated_text and not suppress_stream_after_hitl:
+            if accumulated_text and not suppress_stream_after_hitl and not emitted_chat_error:
                 # Same rule as _adapt_goal_intermediate_final: demote host
                 # flush only when the flushed text belonged to a goal round.
                 if self._should_demote_goal_intermediate_final():
@@ -19351,6 +19481,7 @@ class JiuWenSwarmDeepAdapter:
             if not suppress_stream_after_hitl and self._should_emit_stream_end_chat_final(
                 had_assistant_output=had_assistant_output,
                 emitted_terminal_chat_final=emitted_terminal_chat_final,
+                emitted_chat_error=emitted_chat_error,
             ):
                 self._stream_content_run_kind = None
                 fallback_content = ""
@@ -19367,6 +19498,7 @@ class JiuWenSwarmDeepAdapter:
                     had_reasoning_output=had_reasoning_output,
                     fallback_content=fallback_content,
                     reasoning_only_fallback=self._reasoning_only_empty_reply_fallback(),
+                    emitted_chat_error=emitted_chat_error,
                 )
                 if str(fallback_content or "").strip():
                     for _delta in _iter_delta_for_unstreamed_final(

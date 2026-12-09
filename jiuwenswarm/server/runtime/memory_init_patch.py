@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 import tempfile
@@ -37,13 +36,11 @@ __all__ = [
 ]
 
 _PATCHED = False
-_META_KEY = "memory_index_meta_v1"
 
 _original_initialize: Optional[Callable] = None
 _original_open_database: Optional[Callable] = None
 _original_ensure_schema: Optional[Callable] = None
 _original_load_vector: Optional[Callable] = None
-_original_needs_rebuild: Optional[Callable] = None
 _original_init_manager: Optional[Callable] = None
 
 _template_lock = threading.Lock()
@@ -187,7 +184,8 @@ def _seed_empty_db(manager: MemoryIndexManager, db_path: str) -> None:
     manager.db = _original_open_database(db_path)
     try:
         _original_ensure_schema(manager)
-        asyncio.run(_original_load_vector(manager))
+        # 新 agent-core 的向量扩展加载是同步函数，此处已在线程内，直接调用。
+        _original_load_vector(manager)
     except Exception:
         db = manager.db
         manager.db = None
@@ -218,41 +216,11 @@ def _ensure_schema_once(self: MemoryIndexManager) -> None:
     _original_ensure_schema(self)
 
 
-async def _load_vector_off_loop(self: MemoryIndexManager) -> None:
+def _load_vector_once(self: MemoryIndexManager) -> None:
+    """模板库已提前加载过扩展时跳过重复加载（新 agent-core 在 DB worker 内同步调用）。"""
     if self.db_path in _skip_vector_paths:
         return
-
-    def _run() -> None:
-        asyncio.run(_original_load_vector(self))
-
-    await asyncio.to_thread(_run)
-
-
-async def _needs_rebuild_none_safe(self: MemoryIndexManager) -> bool:
-    """没配向量模型时，上游会读 provider.id 然后报错。这里改成按「没有模型」比较。"""
-    if self.provider is not None:
-        return await _original_needs_rebuild(self)
-    try:
-        cursor = self.db.execute(
-            "SELECT value FROM meta WHERE key = ?",
-            (_META_KEY,),
-        )
-        row = cursor.fetchone()
-        if not row:
-            return False
-        meta = json.loads(row["value"])
-    except Exception as exc:
-        logger.warning("Failed to check meta for rebuild: %s", exc)
-        return False
-    provider_changed = meta.get("provider") is not None
-    model_changed = meta.get("model") is not None
-    if provider_changed or model_changed:
-        return True
-    key_changed = meta.get("providerKey") != self.provider_key
-    chunk_changed = meta.get("chunkTokens") != self.settings.chunking.get("tokens")
-    if key_changed or chunk_changed:
-        return True
-    return False
+    _original_load_vector(self)
 
 
 def _drop_leftover_conn(manager: MemoryIndexManager, db_path: str) -> None:
@@ -299,7 +267,7 @@ def apply_memory_init_patch() -> None:
     global _PATCHED
     global _original_initialize, _original_open_database
     global _original_ensure_schema, _original_load_vector
-    global _original_needs_rebuild, _original_init_manager
+    global _original_init_manager
     if _PATCHED:
         return
 
@@ -310,20 +278,12 @@ def apply_memory_init_patch() -> None:
     _original_open_database = getattr(memory_manager_mod, "_open_database")
     _original_ensure_schema = getattr(MemoryIndexManager, "_ensure_schema")
     _original_load_vector = getattr(MemoryIndexManager, "_load_vector_extension")
-    _original_needs_rebuild = getattr(
-        MemoryIndexManager, "_needs_rebuild_on_config_change"
-    )
     _original_init_manager = getattr(MemoryRail, "_init_memory_manager")
 
     setattr(memory_manager_mod, "_open_database", _open_database_reuse)
     setattr(MemoryIndexManager, "initialize", _initialize_from_template)
     setattr(MemoryIndexManager, "_ensure_schema", _ensure_schema_once)
-    setattr(MemoryIndexManager, "_load_vector_extension", _load_vector_off_loop)
-    setattr(
-        MemoryIndexManager,
-        "_needs_rebuild_on_config_change",
-        _needs_rebuild_none_safe,
-    )
+    setattr(MemoryIndexManager, "_load_vector_extension", _load_vector_once)
     setattr(MemoryRail, "_init_memory_manager", _defer_memory_index)
     _PATCHED = True
     logger.info(
@@ -338,7 +298,7 @@ def remove_memory_init_patch() -> None:
     global _PATCHED
     global _original_initialize, _original_open_database
     global _original_ensure_schema, _original_load_vector
-    global _original_needs_rebuild, _original_init_manager
+    global _original_init_manager
     global _cached_template
     if not _PATCHED:
         return
@@ -350,17 +310,11 @@ def remove_memory_init_patch() -> None:
     setattr(MemoryIndexManager, "initialize", _original_initialize)
     setattr(MemoryIndexManager, "_ensure_schema", _original_ensure_schema)
     setattr(MemoryIndexManager, "_load_vector_extension", _original_load_vector)
-    setattr(
-        MemoryIndexManager,
-        "_needs_rebuild_on_config_change",
-        _original_needs_rebuild,
-    )
     setattr(MemoryRail, "_init_memory_manager", _original_init_manager)
     _original_initialize = None
     _original_open_database = None
     _original_ensure_schema = None
     _original_load_vector = None
-    _original_needs_rebuild = None
     _original_init_manager = None
     _cached_template = None
     _skip_schema_paths.clear()

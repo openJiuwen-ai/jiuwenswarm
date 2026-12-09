@@ -388,3 +388,43 @@ def test_runtime_refresh_removes_patch_after_xiaoyi_claw_is_disabled(
         oai_mod.OpenAIModelClient._response_assembly_patch_applied  # pylint: disable=protected-access
         is False
     )
+
+
+def test_stream_bare_memory_error_gets_non_empty_message(
+    monkeypatch: pytest.MonkeyPatch,
+    fresh_patch_state: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """裸 MemoryError() 经过 MaaS 补丁层时保留异常类型并补全非空异常文本。"""
+
+    async def _raise_stream(self: Any, *args: Any, **kwargs: Any):
+        if False:
+            yield "unreachable"
+        raise MemoryError()
+
+    async def _raise_invoke(self: Any, *args: Any, **kwargs: Any):
+        raise MemoryError()
+
+    monkeypatch.setattr(oai_mod.OpenAIModelClient, "stream", _raise_stream)
+    monkeypatch.setattr(oai_mod.OpenAIModelClient, "invoke", _raise_invoke)
+    patch_mod.apply_huawei_maas_span_id_patch()
+
+    client = SimpleNamespace(
+        model_client_config=SimpleNamespace(api_base="https://modelarts-maas.cn/v1", stream_idle_timeout=60),
+        model_config=SimpleNamespace(model_name="glm-5.3"),
+    )
+    caplog.set_level(logging.INFO, logger="jiuwenswarm.llm_sse_patch")
+    secret = [{"role": "user", "content": "sensitive-chapter-body"}]
+
+    async def _consume_stream() -> None:
+        async for _chunk in oai_mod.OpenAIModelClient.stream(client, messages=secret, model="glm-5.3"):
+            pass
+
+    for coro in (_consume_stream(), oai_mod.OpenAIModelClient.invoke(client, messages=secret, model="glm-5.3")):
+        with pytest.raises(MemoryError) as exc_info:
+            asyncio.run(coro)
+        assert "MemoryError" in str(exc_info.value)
+
+    end_line = next(r.getMessage() for r in caplog.records if "[MODEL_HTTP] end" in r.getMessage())
+    assert "status=error" in end_line and "exc=MemoryError" in end_line
+    assert all("sensitive-chapter-body" not in r.getMessage() for r in caplog.records)

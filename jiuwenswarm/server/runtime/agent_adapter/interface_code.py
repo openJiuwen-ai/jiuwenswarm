@@ -50,7 +50,10 @@ from jiuwenswarm.server.runtime.agent_adapter.statusline_setup_agent import (
 
 from jiuwenswarm.edition import is_enterprise
 from jiuwenswarm.common.config import get_sandbox_runtime
-from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import _build_llm_retry_rail
+from jiuwenswarm.server.runtime.agent_adapter.deep.rail_factory import (
+    _build_llm_retry_rail,
+    _build_remote_skill_read_only_prompt_rail,
+)
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
     _AGENT_CARD_ID,
@@ -750,6 +753,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 },
             ),
             _RailBuildInfo("_skill_retrieval_prompt_rail", self._build_skill_retrieval_prompt_rail),
+            # RemoteSkillReadOnlyPromptRail: 提示声明为只读的沙箱技能目录（F_07），
+            # 与 deep 侧同款；没有只读的沙箱技能时 rail 空转（零影响）。
+            _RailBuildInfo(
+                "_remote_skill_read_only_prompt_rail",
+                _build_remote_skill_read_only_prompt_rail,
+            ),
             _RailBuildInfo("_stream_event_rail", self._build_stream_event_rail),
             _RailBuildInfo(
                 "_coding_artifact_post_process_rail",
@@ -1019,7 +1028,10 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
     def _build_structured_ask_user_rail(self) -> StructuredAskUserRail | None:
         """构建 StructuredAskUserRail."""
         try:
-            return StructuredAskUserRail(language=self._resolve_runtime_language())
+            return StructuredAskUserRail(
+                language=self._resolve_runtime_language(),
+                continue_after_skip=True,
+            )
         except Exception as exc:
             logger.warning("[JiuwenSwarmCodeAdapter] StructuredAskUserRail create failed: %s", exc)
             return None
@@ -1515,6 +1527,28 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         finally:
             reset_path_session_id(token)
 
+    def _refresh_skill_rail_sessions_root(self) -> None:
+        """每请求把可信租户 sessions root 刷进技能 rail。
+
+        BUG20261202429073：skill rail 的 sessions root 是构造期快照，而后台
+        构造（prewarm/reload）没有租户绑定，root 落到 workspace_dir 推算的
+        默认路径。请求的 tenant 绑定活不过 supervisor round task，必须在请求
+        阶段刷新：错根会让 after_tool_call 的激活写入在
+        ``session_directory(...).is_dir()`` 处按「会话不存在」静默丢弃
+        （activated 日志照打），门控 get_session_active_skill 经 context var
+        读同一错根恒得 None → SKILL_GATE 拦截死循环（内存视图 source_skill
+        正常、落盘恒空）。与 deep 的 _apply_runtime_config_stages 每请求
+        刷新对齐；getattr(None 跳过) 兼容 rail 尚未装配的窗口（code 不装配
+        _skill_authorization_rail，保持跳过即可）。
+        """
+        from jiuwenswarm.common.utils import get_agent_sessions_dir
+
+        sessions_root = get_agent_sessions_dir()
+        for rail_name in ("_skill_active_state_rail", "_skill_authorization_rail"):
+            rail = getattr(self, rail_name, None)
+            if rail is not None:
+                rail.set_sessions_root(sessions_root)
+
     async def _update_runtime_config_with_path_context(
         self,
         runtime_config: "JiuWenSwarmDeepAdapter._RuntimeConfig",
@@ -1522,6 +1556,12 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         """Code 模式 runtime config: ProjectMemoryRail 语言同步 + rail 模式切换."""
         if self._instance is None:
             raise RuntimeError("JiuwenSwarmCodeAdapter 未初始化，请先调用 create_instance()")
+
+        # BUG20261202429073：技能 rail 的构造期 root 快照可能来自无租户绑定的
+        # 后台构造，错根使激活写入被静默丢弃、SKILL_GATE 读侧恒 None。与 deep
+        # 的 _apply_runtime_config_stages 对齐：每请求先刷新可信租户会话根
+        # （详见 _refresh_skill_rail_sessions_root）。
+        self._refresh_skill_rail_sessions_root()
 
         runtime_paths = resolve_runtime_workspace_paths(
             internal_workspace_dir=self._agent_workspace_dir,

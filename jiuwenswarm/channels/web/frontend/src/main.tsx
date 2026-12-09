@@ -6,6 +6,10 @@ import { injectStyles } from '@a2ui/react/styles';
 import App from './App.tsx'
 import { EnterpriseEntry } from './EnterpriseEntry.tsx'
 import { dispatchA2UIAction } from './features/a2ui/actionBridge';
+import {
+  isPptFullscreenWindowRequest,
+  PptFullscreenWindow,
+} from './features/rsi/components/presentation/PptFullscreenWindow';
 import { installDesktopLocalFilesBridge } from './features/workspace/localFilePicker';
 import './styles/foundation.css'
 import './styles/themes/default/light.css'
@@ -83,10 +87,16 @@ function handleA2UIAction(message: A2UIClientEventMessage) {
   void dispatchA2UIAction(message);
 }
 
+const pptFullscreenWindow = typeof window !== 'undefined' && isPptFullscreenWindowRequest();
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <EnterpriseEntry>
-    <A2UIProvider onAction={handleA2UIAction}>
-      <App />
-    </A2UIProvider>
+    {pptFullscreenWindow ? (
+      <PptFullscreenWindow />
+    ) : (
+      <A2UIProvider onAction={handleA2UIAction}>
+        <App />
+      </A2UIProvider>
+    )}
   </EnterpriseEntry>,
 )

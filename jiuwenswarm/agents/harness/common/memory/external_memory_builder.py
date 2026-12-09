@@ -32,8 +32,6 @@ logger = logging.getLogger(__name__)
 
 _BUILTIN_PROVIDERS = {"openjiuwen", "mem0", "openviking", "officeace_cloud"}
 
-_DEFAULT_PREFETCH_WAIT_SECONDS = 0.3
-
 
 def build_external_memory_rail(
     config: Optional[Dict[str, Any]] = None,
@@ -99,42 +97,14 @@ def build_external_memory_rail(
     # thread_id 仅 officeace_cloud PC 端消费（sync_turn 上报）。
     rail_thread_id = thread_id if provider_name == "officeace_cloud" else None
 
-    rail_kwargs: dict[str, Any] = {"prefetch_wait_seconds": _DEFAULT_PREFETCH_WAIT_SECONDS}
-    wait_cfg = ext_cfg.get("prefetch_wait_seconds")
-    if wait_cfg not in (None, ""):
-        if str(wait_cfg).strip().lower() == "blocking":
-            rail_kwargs["prefetch_wait_seconds"] = None
-        else:
-            try:
-                rail_kwargs["prefetch_wait_seconds"] = float(wait_cfg)
-            except (TypeError, ValueError):
-                logger.warning(
-                    "[ExternalMemoryBuilder] invalid prefetch_wait_seconds=%r, using default %s",
-                    wait_cfg,
-                    _DEFAULT_PREFETCH_WAIT_SECONDS,
-                )
-
     try:
-        try:
-            rail = ExternalMemoryRail(
-                provider,
-                user_id=ext_cfg.get("user_id", "__default__"),
-                scope_id=ext_cfg.get("scope_id", "__default__"),
-                session_id=rail_session_id,
-                thread_id=rail_thread_id,
-                **rail_kwargs,
-            )
-        except TypeError:
-            logger.warning(
-                "[ExternalMemoryBuilder] agent-core does not support prefetch_wait_seconds; prefetch stays blocking"
-            )
-            rail = ExternalMemoryRail(
-                provider,
-                user_id=ext_cfg.get("user_id", "__default__"),
-                scope_id=ext_cfg.get("scope_id", "__default__"),
-                session_id=rail_session_id,
-                thread_id=rail_thread_id,
-            )
+        rail = ExternalMemoryRail(
+            provider,
+            user_id=ext_cfg.get("user_id", "__default__"),
+            scope_id=ext_cfg.get("scope_id", "__default__"),
+            session_id=rail_session_id,
+            thread_id=rail_thread_id,
+        )
         logger.info(
             "[ExternalMemoryBuilder] ExternalMemoryRail built (provider=%s, session_id=%s, thread_id=%s)",
             provider_name,

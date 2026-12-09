@@ -50,6 +50,14 @@ test('uses font metrics when DrawingML omits explicit line spacing', () => {
   assert.equal(presentationLineHeight({ kind: 'absolute', value: 24 }), '24px');
 });
 
+test('floors absolute line spacing so CJK fallback glyphs are not clipped', () => {
+  // 25.2px exact spacing with 21px font is tighter than 1.25× → bump to floor.
+  assert.equal(presentationLineHeight({ kind: 'absolute', value: 25.2 }, 21), '26.25px');
+  // Already taller than the floor → keep OOXML spacing.
+  assert.equal(presentationLineHeight({ kind: 'absolute', value: 38 }, 21), '38px');
+  assert.equal(presentationLineHeight({ kind: 'relative', value: 1.1 }, 21), 1.1);
+});
+
 test('keeps presentation preview messages complete in Chinese and English', () => {
   const keys = [
     'presentationPreviewFailed',
@@ -197,6 +205,25 @@ test('parses an OOXML slide into a stable browser presentation model', async () 
   assert.equal(shape.text.paragraphs[0].indent, -30);
   assert.deepEqual(shape.text.paragraphs[0].spaceBefore, { kind: 'absolute', value: 8 });
   assert.deepEqual(shape.text.paragraphs[0].lineSpacing, { kind: 'relative', value: 1.2 });
+});
+
+test('parses bodyPr wrap=none so preview can keep single-line titles', async () => {
+  const archive = presentationArchive([
+    `<p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree>
+    <p:nvGrpSpPr/><p:grpSpPr/>
+    <p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2743200" cy="457200"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr>
+      <p:txBody><a:bodyPr wrap="none" anchor="ctr"><a:noAutofit/></a:bodyPr><a:lstStyle/>
+        <a:p><a:r><a:rPr sz="2000" b="1"/><a:t>国歌《义勇军进行曲》</a:t></a:r></a:p>
+      </p:txBody>
+    </p:sp>
+  </p:spTree></p:cSld></p:sld>`,
+  ]);
+  const presentation = await parsePresentation(await archive.generateAsync({ type: 'arraybuffer' }));
+  const text = presentation.slides[0].nodes[0].text;
+  assert.equal(text.wrap, 'none');
+  assert.equal(text.autoFit, 'none');
+  assert.equal(text.paragraphs[0].runs[0].text, '国歌《义勇军进行曲》');
 });
 
 test('applies stored normal-autofit font and line-spacing scales', async () => {

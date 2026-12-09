@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
 from openjiuwen.agent_teams.schema.deep_agent_spec import DeepAgentSpec, RailSpec
 from openjiuwen.agent_teams.workflow.backends._member_spec import derive_member_spec
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ModelCallInputs
@@ -18,9 +17,11 @@ from jiuwenswarm.agents.swarm import register_swarm_providers
 from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
 
-
 _RETRY_PROVIDER = "swarm.team_member_llm_retry"
 _STREAM_404 = "openAI API async stream error: NotFoundError: Error code: 404"
+_PLATFORM_BASE = (
+    "https://modelgw-0008.officeace.cn-southwest-2.huaweicloud-agentarts.com/v2"
+)
 
 
 def _retry_spec(
@@ -35,9 +36,14 @@ def _retry_spec(
 
 def _build_rail(settings: dict[str, Any]):
     register_swarm_providers()
-    return _retry_spec(settings).build(
+    rail = _retry_spec(settings).build(
         language="cn", context=SwarmBuildContext(session_id="s1", mode="team")
     )
+    # The generic 401 contract below is the third-party-key contract. Pin a
+    # non-platform endpoint so the result never depends on API_BASE exported by
+    # the test runner (platform MaaS 401s are retried as auth_transient).
+    rail.api_base = "https://api.openai.com/v1"
+    return rail
 
 
 def _ctx(message: str = _STREAM_404) -> AgentCallbackContext:
@@ -46,6 +52,24 @@ def _ctx(message: str = _STREAM_404) -> AgentCallbackContext:
         inputs=ModelCallInputs(messages=[], tools=None, model_context=None),
         exception=RuntimeError(message),
     )
+
+
+def test_member_rail_resolves_platform_base_from_track_b_overlay() -> None:
+    """Swarm assembly must resolve the model endpoint from the Track B tip."""
+    from jiuwenswarm.common.local_env_config import (
+        bind_task_env_overlay,
+        reset_task_env_overlay,
+    )
+
+    token = bind_task_env_overlay({"API_BASE": _PLATFORM_BASE})
+    try:
+        register_swarm_providers()
+        rail = _retry_spec({}).build(
+            language="cn", context=SwarmBuildContext(session_id="s1", mode="team")
+        )
+        assert rail._is_platform_gateway() is True
+    finally:
+        reset_task_env_overlay(token)
 
 
 @pytest.mark.parametrize("mode", ["team", "code.team", "team.plan"])

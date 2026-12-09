@@ -1,6 +1,6 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""UserProfileFetcher — 周期拉取云端用户画像概览，原子写本地缓存。
+"""UserProfileFetcher — 按需拉取云端用户画像概览，原子写本地缓存。
 
 部署形态分流（OFFICE_ACE_DEPLOYMENT）：
 * cloud：``GET {endpoint}/v1/core/internal/spaces/{space_id}/memory-user-profile/{actor_id}``
@@ -11,20 +11,27 @@
 两端响应体一致（``{revision, content, updated_at}``），无 ETag——每次返回最新画像或 404。
 
 降级契约（对齐设计文档"任何失败均不阻断对话"）：
-* 网络错误 / 5xx → 指数退避 ≤3 次，静默依赖本地缓存（可能略旧）
-* 业务态（画像未生成 / 凭据无效 / 未开启画像）→ 静默不注入，不计失败
-* 内容 >256KB → 拒绝写，用旧缓存或跳过
+* 200 空正文 / 404 → 按正常同步周期复查；保留旧缓存，无缓存则不注入
+* 400/401/403 等异常响应 → 失败冷却 30 秒；保留旧缓存或跳过
+* 网络异常 → 指数退避、最多 3 次尝试；失败或超时后冷却 30 秒并降级
+* 内容 >256KB → 拒绝写，失败冷却 30 秒，用旧缓存或跳过
+
+模型调用前的等待：有旧缓存时直接用，刷新在后台完成；没有缓存时最多等 1 秒，
+等不到就本次不注入，拉取继续在后台进行，之后的调用使用结果。
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from time import monotonic
+from typing import Literal, Optional
+from weakref import WeakValueDictionary
 
 import httpx
 
@@ -34,10 +41,32 @@ logger = logging.getLogger(__name__)
 
 # 设计文档约束：画像大小硬上限 256KB
 _MAX_CONTENT_BYTES = 256 * 1024
+_FAILURE_RETRY_SECONDS = 30.0
+# 没有本地缓存时，模型调用前最多等待一次拉取的时间
+_COLD_WAIT_SECONDS = 1.0
 
-# 拉取失败（网络错误 / 5xx / 超时）后的重试间隔：首次 30s，逐次翻倍，
-# 上限为 fetch_interval。避免离线时每轮都等到超时。
-_FAILURE_RETRY_BASE_SECONDS = 30.0
+
+@dataclass(frozen=True)
+class _FetchOutcome:
+    """单次检查的局部结果，避免公开 fetch_once 并发调用污染冷却分类。"""
+
+    kind: Literal["ok", "empty", "not_found", "error"]
+    content: str | None = None
+
+
+@dataclass
+class _ProfileRefreshState:
+    """同一事件循环、画像身份的在途拉取与冷却；随最后一个 fetcher 释放。"""
+
+    task: asyncio.Task | None = None
+    wait_until: float = 0.0
+    # 上次拉取超过等待上限且未成功：恢复前只在后台重试，不再让模型调用等待
+    slow: bool = False
+    next_fetch_at: float = 0.0
+    content: str | None = None
+
+
+_refresh_states: WeakValueDictionary[tuple, _ProfileRefreshState] = WeakValueDictionary()
 
 
 @dataclass
@@ -52,8 +81,6 @@ class UserProfileConfig:
     max_chars: int = 8000
     timeout_seconds: float = 15.0
     space_id: str = ""
-    background_refresh: bool = True
-    first_wait_seconds: float = 0.2
 
 
 def _default_cache_dir(user_id: str) -> Path:
@@ -75,16 +102,15 @@ def _default_cache_dir(user_id: str) -> Path:
 
 
 class UserProfileFetcher:
-    """周期拉取云端用户画像概览，原子写本地缓存。
+    """按需拉取云端用户画像概览，原子写本地缓存。
 
     缓存文件（默认）：
       * ``~/.office-claw/users/<userId>/user-profile.md`` — 概览正文
 
     新鲜度判定读缓存文件 mtime（距上次写 < fetch_interval 即新鲜），无需 meta 边车文件。
 
-    线程安全：``read_cache`` 同步读，``fetch_once`` 异步写。后台周期任务
-    与 ``before_model_call`` 的同步拉取可能并发写同一文件；原子写（tmp→rename）
-    保证读者只会看到完整旧文件或完整新文件，不会读到半截内容。
+    ``fetch_if_needed`` 合并同一画像身份的并发请求；空结果沿用同步周期，
+    失败短暂冷却。无后台周期任务。写缓存仍使用 tmp→rename。
     """
 
     def __init__(
@@ -94,8 +120,9 @@ class UserProfileFetcher:
     ) -> None:
         self.config = config
         self._cache_dir = cache_dir or _default_cache_dir(config.user_id)
-        self._next_attempt_at: Optional[float] = None
-        self._consecutive_failures = 0
+        # 缓存目录生命周期内不变；只做一次字符串规范化，不逐轮解析文件系统。
+        self._cache_identity = os.path.normcase(os.path.abspath(self.cache_path))
+        self._refresh_state: _ProfileRefreshState | None = None
 
     # ------------------------------------------------------------------
     # Paths
@@ -113,6 +140,70 @@ class UserProfileFetcher:
     # Public API
     # ------------------------------------------------------------------
 
+    async def fetch_if_needed(self) -> Optional[str]:
+        """新鲜缓存直接用；过期缓存先用旧内容并后台刷新；冷缓存限时等待。
+
+        空响应/404 保留既有旧画像降级语义，不用空文件覆盖旧画像。
+        身份、部署接口、凭据或缓存目录变化会选择新的刷新状态。
+        """
+        key = (
+            asyncio.get_running_loop(),
+            self._build_url(),
+            self.config.user_id,
+            self.config.space_id,
+            self._cache_identity,
+            hashlib.sha256(self.config.api_key.encode()).digest(),
+        )
+        state = _refresh_states.get(key)
+        if state is None:
+            state = _ProfileRefreshState()
+            _refresh_states[key] = state
+        self._refresh_state = state
+
+        # 重读文件：另一个 Agent 或 relay 同步可能已经更新。
+        content = self.read_cache()
+        if content is not None and self.is_cache_fresh():
+            return content
+        if state.content is not None:
+            content = state.content
+
+        task = state.task
+        if task is None or task.done():
+            if monotonic() < state.next_fetch_at:
+                return content
+            task = state.task = asyncio.create_task(self._refresh(state))
+            state.wait_until = monotonic() + (0.0 if state.slow else _COLD_WAIT_SECONDS)
+        if content is not None:
+            return content
+
+        # 同一次拉取的所有等待者共用一个截止时间；取消等待不取消拉取。
+        remaining = state.wait_until - monotonic()
+        if remaining > 0:
+            await asyncio.wait({task}, timeout=remaining)
+            if not task.done():
+                state.slow = True
+        return state.content if state.content is not None else self.read_cache()
+
+    async def _refresh(self, state: _ProfileRefreshState) -> None:
+        """执行一次共享拉取并记录冷却。"""
+        outcome = _FetchOutcome("error")
+        try:
+            outcome = await asyncio.wait_for(
+                self._fetch_outcome(), timeout=self.config.timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            logger.info("[UserProfileFetcher] fetch timed out (user=%s)", self.config.user_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[UserProfileFetcher] refresh failed (user=%s): %s", self.config.user_id, exc)
+        finally:
+            # 包含超时/取消；下一轮不能立即重复失败请求。
+            failed = outcome.kind == "error"
+            state.content = outcome.content
+            state.slow = state.slow and failed
+            state.next_fetch_at = monotonic() + (
+                _FAILURE_RETRY_SECONDS if failed else self._interval_seconds()
+            )
+
     async def fetch_once(self) -> Optional[str]:
         """拉取一次。成功返回画像正文（字符串）；失败返回 None。
 
@@ -125,9 +216,13 @@ class UserProfileFetcher:
           * pc：GET /v1/appapi/memory/user-profile
             （chat-service-app-api-memory.yaml，X-Chat-User-Id 头鉴权）
         """
+        outcome = await self._fetch_outcome()
+        return outcome.content
+
+    async def _fetch_outcome(self) -> _FetchOutcome:
+        """执行一次检查并返回结构化结果，不通过实例可变字段传递状态。"""
         if not self._is_configured():
-            self.note_no_content()
-            return None
+            return _FetchOutcome("error")
 
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
@@ -140,71 +235,49 @@ class UserProfileFetcher:
 
         url = self._build_url()
         last_err: Optional[str] = None
-        # 指数退避：1s, 2s, 4s（仅对网络/5xx 类错误重试）
+        # 网络异常最多 3 次尝试，间隔 1s、2s；HTTP 状态交给响应处理器。
         backoff = 1.0
-        async with httpx.AsyncClient(
-            trust_env=False,
-            verify=False,
-            timeout=self.config.timeout_seconds,
-        ) as client:
-            for attempt in range(3):
-                try:
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(
+                    trust_env=False,
+                    verify=False,
+                    timeout=self.config.timeout_seconds,
+                ) as client:
                     resp = await client.get(url, headers=headers)
-                    return self._handle_response(resp)
-                except httpx.HTTPError as exc:
-                    last_err = f"network: {exc}"
-                    logger.debug(
-                        "[UserProfileFetcher] fetch attempt %d failed: %s",
-                        attempt + 1,
-                        exc,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    last_err = f"unexpected: {exc}"
-                    logger.debug(
-                        "[UserProfileFetcher] fetch attempt %d error: %s",
-                        attempt + 1,
-                        exc,
-                    )
-                if attempt < 2:
-                    await asyncio.sleep(backoff)
-                    backoff *= 2
+                return self._handle_response(resp)
+            except httpx.HTTPError as exc:
+                last_err = f"network: {exc}"
+                logger.debug(
+                    "[UserProfileFetcher] fetch attempt %d failed: %s",
+                    attempt + 1,
+                    exc,
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_err = f"unexpected: {exc}"
+                logger.debug(
+                    "[UserProfileFetcher] fetch attempt %d error: %s",
+                    attempt + 1,
+                    exc,
+                )
+            if attempt < 2:
+                await asyncio.sleep(backoff)
+                backoff *= 2
 
         logger.info(
             "[UserProfileFetcher] fetch failed after retries (user=%s): %s",
             self.config.user_id,
             last_err,
         )
-        self.note_failure()
-        return None
-
-    def refresh_due(self) -> bool:
-        if self.is_cache_fresh():
-            return False
-        return self._next_attempt_at is None or time.monotonic() >= self._next_attempt_at
-
-    def note_no_content(self) -> None:
-        self._consecutive_failures = 0
-        self._next_attempt_at = time.monotonic() + self._interval_seconds()
-
-    def note_failure(self) -> None:
-        self._consecutive_failures += 1
-        delay = _FAILURE_RETRY_BASE_SECONDS * (2 ** (self._consecutive_failures - 1))
-        self._next_attempt_at = time.monotonic() + min(delay, self._interval_seconds())
-
-    def _note_success(self) -> None:
-        self._consecutive_failures = 0
-        self._next_attempt_at = None
-
-    def _interval_seconds(self) -> float:
-        return max(float(self.config.fetch_interval_minutes) * 60.0, 1.0)
+        return _FetchOutcome("error")
 
     def read_cache(self) -> Optional[str]:
-        """同步读缓存文件。不存在/读失败返回 None。"""
+        """同步读缓存文件；空串是有效缓存，不存在/读失败才返回 None。"""
         try:
             if not self.cache_path.exists():
                 return None
             content = self.cache_path.read_text(encoding="utf-8")
-            return content or None
+            return content
         except OSError as exc:
             logger.debug(
                 "[UserProfileFetcher] read cache failed (user=%s): %s",
@@ -229,11 +302,15 @@ class UserProfileFetcher:
             )
             return False
         elapsed = time.time() - mtime
-        return elapsed < self.config.fetch_interval_minutes * 60
+        return elapsed < self._interval_seconds()
 
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _interval_seconds(self) -> int:
+        """文件新鲜度与正常检查冷却共用同一个周期下限。"""
+        return max(1, int(self.config.fetch_interval_minutes)) * 60
 
     def _is_configured(self) -> bool:
         # cloud 端 internal 接口还需 space_id（path 参数）
@@ -266,21 +343,21 @@ class UserProfileFetcher:
     def _handle_response(
         self,
         resp: httpx.Response,
-    ) -> Optional[str]:
-        """处理 D2 响应。返回画像正文或 None。"""
+    ) -> _FetchOutcome:
+        """处理 D2 响应，明确区分正文、空结果、画像不存在与失败。"""
         # 业务态错误码：画像不存在 / 未开启画像 / 凭据无效
         # 这些是正常业务状态，不计失败，静默不注入
         #   403 = 鉴权失败/未开启画像功能
         #   404 = 画像不存在
         if resp.status_code in (400, 401, 403, 404):
+            # 只有明确的“画像不存在”按正常同步周期检查；鉴权等失败短暂冷却。
             logger.info(
                 "[UserProfileFetcher] business status %d (user=%s): %s",
                 resp.status_code,
                 self.config.user_id,
                 self._safe_body_snippet(resp),
             )
-            self.note_no_content()
-            return None
+            return _FetchOutcome("not_found" if resp.status_code == 404 else "error")
 
         if resp.status_code != 200:
             logger.info(
@@ -288,14 +365,12 @@ class UserProfileFetcher:
                 resp.status_code,
                 self.config.user_id,
             )
-            self.note_failure()
-            return None
+            return _FetchOutcome("error")
 
         # 200：解析响应体
         body = self._parse_overview_body(resp)
         if body is None:
-            self.note_no_content()
-            return None
+            return _FetchOutcome("error")
 
         # 大小硬校验（256KB）
         body_bytes = body.encode("utf-8")
@@ -306,17 +381,20 @@ class UserProfileFetcher:
                 _MAX_CONTENT_BYTES,
                 self.config.user_id,
             )
-            self.note_no_content()
-            return None
+            return _FetchOutcome("error")
 
-        self._note_success()
+        if not body.strip():
+            # 已成功检查但暂无画像；不覆盖旧文件，保留既有降级行为。
+            logger.info("[UserProfileFetcher] profile empty (user=%s)", self.config.user_id)
+            return _FetchOutcome("empty")
+
         self._write_cache_atomic(body)
         logger.info(
             "[UserProfileFetcher] fetched ok (user=%s, %d chars)",
             self.config.user_id,
             len(body),
         )
-        return body
+        return _FetchOutcome("ok", body)
 
     def _parse_overview_body(self, resp: httpx.Response) -> Optional[str]:
         """从 D2 响应解析画像正文。
@@ -331,14 +409,14 @@ class UserProfileFetcher:
         except ValueError:
             # 非 JSON：响应体作为 markdown 正文（兼容兜底）
             text = resp.text
-            return text.strip() or None
+            return text.strip()
 
         if not isinstance(data, dict):
             return None
         content = data.get("content")
-        if not isinstance(content, str) or not content.strip():
+        if not isinstance(content, str):
             logger.info(
-                "[UserProfileFetcher] empty/missing 'content' field (user=%s)",
+                "[UserProfileFetcher] invalid/missing 'content' field (user=%s)",
                 self.config.user_id,
             )
             return None
