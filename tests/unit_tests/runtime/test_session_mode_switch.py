@@ -1122,3 +1122,81 @@ def test_a_session_created_by_a_request_still_records_its_owner(mode_session, se
         assert stored["user_id"] == "user-2"
     finally:
         session_metadata.remove_session_metadata_cache("fresh-session")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("smart", [False, True])
+async def test_team_plan_mode_commit_requires_current_approval_proof(mode_session, session_channel, monkeypatch, smart):
+    from jiuwenswarm.runtime import team_plan_admission
+
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    original = lifecycle.raw_metadata("one-session")
+    target = "team.code.plan"
+    clock = iter([None, None, 2])
+    monkeypatch.setattr(runtime, "_team_plan_generation", lambda _sid: next(clock))
+    lookup = AsyncMock(side_effect=(
+        team_plan_admission.TeamPlanAdmissionError("Finish Team Smart approvals before entering Plan.")
+        if smart else None
+    ))
+    monkeypatch.setattr(team_plan_admission, "_check_approval_mode", lookup)
+    monkeypatch.setattr(team_plan_admission, "get_existing_team_manager", lambda: None)
+
+    async def prepare():
+        return await runtime.prepare_team_plan_switch(
+            session_id="one-session", target_mode=target, channel_id=session_channel, user_id="user-1",
+        )
+
+    if smart:
+        with pytest.raises(SessionModeSwitchError, match="Smart approvals"):
+            await prepare()
+    else:
+        proof = await prepare()
+        with pytest.raises(SessionModeSwitchError, match="ownership or mode changed"):
+            runtime.switch_session_mode(
+                session_id="one-session", target_mode=target, expected_mode=original["mode"],
+                channel_id=session_channel, user_id="user-1", recheck_team_plan=proof,
+            )
+    lookup.assert_awaited_once()
+    assert lifecycle.raw_metadata("one-session") == original
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_team_plan_rechecks_at_actual_non_web_execution_before_writes(
+    mode_session, monkeypatch, streaming,
+):
+    from jiuwenswarm.runtime import team_plan_admission
+
+    runtime = AgentRuntime(agent_manager=AsyncMock(), initializer=AsyncMock())
+    request = AgentRequest(
+        request_id="plan-work", channel_id="tui", session_id="one-session",
+        req_method=ReqMethod.CHAT_SEND, is_stream=streaming,
+        params={"mode": "team.code.plan", "query": "Plan the next change"},
+    )
+    generation = 1
+    original_metadata = lifecycle.raw_metadata("one-session")
+    monkeypatch.setattr(runtime, "_team_plan_generation", lambda _sid: generation)
+    monkeypatch.setattr(team_plan_admission, "get_existing_team_manager", lambda: None)
+    get_manager = AsyncMock(side_effect=AssertionError("Team Plan reached execution"))
+    monkeypatch.setattr(runtime, "_get_request_manager", get_manager)
+
+    async def change_generation(*_):
+        nonlocal generation
+        generation += 1
+
+    monkeypatch.setattr(team_plan_admission, "_check_approval_mode", change_generation)
+    if streaming:
+        events = [event async for event in runtime._stream_started(
+            request, trigger_hook=False, on_control_event=None, background=False,
+            on_agent_ready=None, agent_execution=None,
+        )]
+    else:
+        events = await runtime._invoke_started(
+            request, trigger_hook=False, on_control_event=None, agent_execution=None,
+        )
+    assert len(events) == 1 and events[0].event_type == "runtime.error"
+    assert "ownership or mode changed" in str(events[0].payload)
+    assert generation == 2
+    assert lifecycle.raw_metadata("one-session") == original_metadata
+    get_manager.assert_not_called()

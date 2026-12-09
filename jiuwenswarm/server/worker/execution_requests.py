@@ -4545,12 +4545,20 @@ class ExecutionRequests:
                 async with self._mode_request_lock(session_id):
                     runtime = self._execution_runtime()
                     await runtime.start()
+                    from agent_gateway.common.mode_matrix import is_team_plan_mode
+
+                    plan_proof = {}
+                    if is_team_plan_mode(mode):
+                        plan_proof["recheck_team_plan"] = await runtime.prepare_team_plan_switch(
+                            session_id=session_id, target_mode=mode, channel_id=request.channel_id, user_id=user_id,
+                        )
                     payload = runtime.switch_session_mode(
                         session_id=session_id,
                         target_mode=mode,
                         expected_mode=expected_mode,
                         channel_id=request.channel_id,
                         user_id=user_id,
+                        **plan_proof,
                     )
             else:
                 async with self._mode_request_lock(session_id):
