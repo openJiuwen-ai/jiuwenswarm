@@ -20,6 +20,7 @@ from typing import Any, Callable, TypeAlias
 
 import openjiuwen.symphony as core_symphony  # type: ignore[import-untyped]
 
+from jiuwenswarm.common.i18n import t
 from jiuwenswarm.common.legacy_graph_migration import is_legacy_skill_graph
 from jiuwenswarm.common.model_error_messages import user_facing_model_error
 from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
@@ -99,28 +100,32 @@ def _candidate_question(
     *,
     request_id: str,
     display_name: str | None = None,
+    language: str | None = None,
 ) -> dict[str, Any]:
+    if language is None:
+        language = resolve_preferred_language()
     structure = (
         "\n".join(
             f"`{source}` → `{target}`"
             for source, target, _relation in candidate.structure
         )
-        or "根据任务需要组合使用"
+        or t("symphony.skillpack_offer.structure_fallback", language=language)
     )
-    package_name = display_name or candidate.name or "组合技能包"
-    applicability = candidate.applicability or "适合需要多个技能配合完成的类似任务。"
+    package_name = display_name or candidate.name or t("symphony.skillpack_offer.default_name", language=language)
+    applicability = candidate.applicability or t(
+        "symphony.skillpack_offer.default_applicability", language=language,
+    )
     question = "\n".join(
         (
-            "系统发现这套能力组合在类似任务中表现稳定，可以保存为技能包，"
-            "以后遇到类似任务时直接使用。",
+            t("symphony.skillpack_offer.intro", language=language),
             "",
-            "**技能包名称**",
+            f"**{t('symphony.skillpack_offer.name_heading', language=language)}**",
             package_name,
             "",
-            "**适用场景**",
+            f"**{t('symphony.skillpack_offer.applicability_heading', language=language)}**",
             applicability,
             "",
-            "**包含的技能及执行顺序**",
+            f"**{t('symphony.skillpack_offer.structure_heading', language=language)}**",
             structure,
         )
     )
@@ -129,18 +134,18 @@ def _candidate_question(
         "request_id": request_id,
         "questions": [
             {
-                "header": "发现可复用的技能包",
+                "header": t("symphony.skillpack_offer.header", language=language),
                 "question": question,
                 "options": [
                     {
-                        "label": "创建技能包",
+                        "label": t("symphony.skillpack_offer.install_label", language=language),
                         "value": "install",
-                        "description": "保存这套能力组合，供以后直接使用。",
+                        "description": t("symphony.skillpack_offer.install_description", language=language),
                     },
                     {
-                        "label": "暂不创建",
+                        "label": t("symphony.skillpack_offer.defer_label", language=language),
                         "value": "defer",
-                        "description": "保留这条推荐，本次不创建技能包。",
+                        "description": t("symphony.skillpack_offer.defer_description", language=language),
                     },
                 ],
                 "multi_select": False,
@@ -898,17 +903,24 @@ class SwarmSymphonyService:
             if notification_key in self._notified_candidates and not force:
                 return
             request_id = request_id_override or experience_request_id(*key)
+            language = resolve_preferred_language()
             payload = _candidate_question(
                 candidate, request_id=request_id,
                 display_name=str(preview.get("name") or "") if preview is not None else None,
+                language=language,
             )
             if preview is not None:
                 payload["skillpack_candidate"] = preview
                 payload["questions"][0]["question"] += (
-                    "\n\n**检查结果**\n已通过本地评审，成员均为可用的普通 Skill。"
-                    "\n\n**风险与权限**\n安装只保存组合说明；使用时仍需遵守每个成员的权限和副作用确认。"
+                    f"\n\n**{t('symphony.skillpack_offer.review_heading', language=language)}**\n"
+                    f"{t('symphony.skillpack_offer.review_body', language=language)}"
+                    f"\n\n**{t('symphony.skillpack_offer.risk_heading', language=language)}**\n"
+                    f"{t('symphony.skillpack_offer.risk_body', language=language)}"
                 )
-                payload["questions"][0]["question"] += "\n\n**执行说明**\n" + str(preview.get("execution_process") or "")
+                payload["questions"][0]["question"] += (
+                    f"\n\n**{t('symphony.skillpack_offer.execution_heading', language=language)}**\n"
+                    + str(preview.get("execution_process") or "")
+                )
             from jiuwenswarm.runtime.host_services import RuntimeHostPushTransport
             from jiuwenswarm.server.runtime.agent_adapter.evolution_helpers import (
                 EvolutionPushContext,
