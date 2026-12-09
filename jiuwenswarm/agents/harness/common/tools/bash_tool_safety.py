@@ -24,6 +24,16 @@ def _pre_execute_shell_command(command: str) -> str | None:
     from jiuwenswarm.agents.harness.common.tools.command_tools import (
         _enforce_tui_spawn_budget,
     )
+    from jiuwenswarm.agents.harness.common.tools.self_termination_guard import (
+        detect_self_termination,
+    )
+
+    # Self-termination first: killing our own process tree is unrecoverable
+    # (the tool result never reaches the model, the request cannot be resumed),
+    # so it must outrank the rate-limit check that only paces callers.
+    self_kill = detect_self_termination(command)
+    if self_kill:
+        return f"[ERROR]: {self_kill}"
 
     spawn_block = _enforce_tui_spawn_budget(command, resolve_shell_session_id() or "")
     if spawn_block:

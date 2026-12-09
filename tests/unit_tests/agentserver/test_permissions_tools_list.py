@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -218,6 +219,8 @@ async def test_permissions_tools_list_handler_uses_runtime_catalog_without_reloa
     from jiuwenswarm.server.context import AgentServerServices, RequestContext
     from jiuwenswarm.server.transports.sink import WSSink
 
+    monkeypatch.setattr(permissions_handlers, "_tools_catalog_cache", OrderedDict())
+
     class _FakeWS:
         async def send(self, payload):
             sent.append(payload)
@@ -233,3 +236,132 @@ async def test_permissions_tools_list_handler_uses_runtime_catalog_without_reloa
     assert catalog_calls == [[swarm]]
     assert sent
     reload_agents_config.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_permissions_tools_list_handler_awaits_cached_manager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tenant-pool path must await the async cache read, never block the loop."""
+    from jiuwenswarm.server.handlers import permissions as permissions_handlers
+    from jiuwenswarm.server.context import AgentServerServices, RequestContext
+    from jiuwenswarm.server.transports.sink import WSSink
+
+    swarm = object()
+    manager = SimpleNamespace(
+        iter_jiuwenswarm_instances=lambda: [swarm],
+        reload_agents_config=AsyncMock(),
+    )
+    get_cached_agent_manager = AsyncMock(return_value=manager)
+    pool = SimpleNamespace(get_cached_agent_manager=get_cached_agent_manager)
+
+    monkeypatch.setattr(
+        permissions_handlers.TenantAgentPool,
+        "peek_instance",
+        staticmethod(lambda: pool),
+    )
+    monkeypatch.setattr(
+        permissions_handlers.TenantAgentPool,
+        "extract_ids",
+        staticmethod(lambda request: ("office-excel", "default", "ws")),
+    )
+    monkeypatch.setattr(permissions_handlers, "_uses_tenant_pool", lambda request: True)
+    monkeypatch.setattr(permissions_handlers, "_tools_catalog_cache", OrderedDict())
+    monkeypatch.setattr(
+        config,
+        "get_config",
+        lambda: {"permissions": {"defaults": "ask", "tools": {}}},
+    )
+    monkeypatch.setattr(
+        config,
+        "_effective_permissions",
+        lambda: {"defaults": "ask", "tools": {}},
+    )
+    monkeypatch.setattr(
+        tool_catalog,
+        "collect_tools_catalog_from_swarms",
+        lambda swarms: {"bash": {"name": "bash", "description": "Run shell."}},
+    )
+
+    sent: list[dict] = []
+    server = object.__new__(AgentWebSocketServer)
+    server._agent_manager = SimpleNamespace()
+
+    class _FakeWS:
+        async def send(self, payload):
+            sent.append(payload)
+
+    request = AgentRequest(
+        request_id="list-handler-tenant-1",
+        channel_id="officeclaw",
+        session_id="default",
+        req_method=ReqMethod.PERMISSIONS_TOOLS_LIST,
+        params={},
+    )
+    ctx = RequestContext(
+        request=request,
+        sink=WSSink(_FakeWS(), asyncio.Lock()),
+        services=AgentServerServices(server),
+        connection_id="test",
+    )
+    await permissions_handlers.handle_permissions_config(ctx)
+
+    get_cached_agent_manager.assert_awaited_once_with("office-excel", "default", "ws")
+    assert sent
+
+
+@pytest.mark.anyio
+async def test_tools_catalog_cache_evicts_oldest_entry_not_whole_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over capacity, evict the oldest entry by insertion order, not clear()."""
+    from jiuwenswarm.server.handlers import permissions as permissions_handlers
+
+    cache: OrderedDict = OrderedDict()
+    for index in range(permissions_handlers._TOOLS_CATALOG_CACHE_MAX_ENTRIES):
+        cache[("tenant", f"agent-{index}", "default", "ws")] = (1e12, {})
+    monkeypatch.setattr(permissions_handlers, "_tools_catalog_cache", cache)
+    monkeypatch.setattr(permissions_handlers, "_uses_tenant_pool", lambda request: False)
+    monkeypatch.setattr(
+        tool_catalog,
+        "collect_tools_catalog_from_swarms",
+        lambda swarms: {"bash": {"name": "bash", "description": "Run shell."}},
+    )
+
+    manager = SimpleNamespace(iter_jiuwenswarm_instances=lambda: [object()])
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(),
+        services=SimpleNamespace(agent_manager=manager),
+    )
+    catalog = await permissions_handlers._collect_runtime_tools_catalog(ctx, ctx.request)
+
+    oldest = ("tenant", "agent-0", "default", "ws")
+    second = ("tenant", "agent-1", "default", "ws")
+    assert catalog == {"bash": {"name": "bash", "description": "Run shell."}}
+    assert oldest not in cache
+    assert second in cache
+    assert ("single",) in cache
+    assert len(cache) == permissions_handlers._TOOLS_CATALOG_CACHE_MAX_ENTRIES
+
+
+@pytest.mark.anyio
+async def test_empty_catalog_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty catalog (agent not ready) must not occupy a TTL window."""
+    from jiuwenswarm.server.handlers import permissions as permissions_handlers
+
+    cache: OrderedDict = OrderedDict()
+    monkeypatch.setattr(permissions_handlers, "_tools_catalog_cache", cache)
+    monkeypatch.setattr(permissions_handlers, "_uses_tenant_pool", lambda request: False)
+    monkeypatch.setattr(tool_catalog, "collect_tools_catalog_from_swarms", lambda swarms: {})
+
+    manager = SimpleNamespace(iter_jiuwenswarm_instances=lambda: [object()])
+    ctx = SimpleNamespace(
+        request=SimpleNamespace(),
+        services=SimpleNamespace(agent_manager=manager),
+    )
+    catalog = await permissions_handlers._collect_runtime_tools_catalog(ctx, ctx.request)
+
+    assert catalog == {}
+    assert cache == OrderedDict()

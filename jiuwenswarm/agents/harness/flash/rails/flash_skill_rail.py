@@ -14,7 +14,8 @@
 740 数据源 = manifest.yaml 的 ``default_enabled: true`` 条目（部署侧 relay 技能仓，
 只读、不改 relay）。manifest 缺失/解析失败时回退到实际已加载且允许执行的技能
 （``fallback_skills_provider``），并把 manifest 未覆盖的本地技能合并进清单，避免私有
-技能随接管消失；两者皆空时才提示走 ``search_skill`` 检索。
+技能随接管消失；两者皆空时按 ``search_skill`` 工具的实际可见性（``react.disabled_tools``）
+决定是否提示走 ``search_skill`` 检索（不可见时提示改用基础工具完成，避免引导到不在工具面的工具）。
 
 750 加速通道（skill_turbo_guide）由 FlashTurboPromptRail 注入、FlashSectionOrderRail
 收口到 750；shared ``skill_protocol`` 段在 flash 技能域接管成功后被收口器剥除
@@ -239,6 +240,26 @@ _OVERVIEW_EN = (
     "description; otherwise complete the task with base tools."
 )
 
+# search_skill 不可见时的技能总则：去掉 search_skill 引导（本地检索 search_installed_skills
+# 由 skill_selection 模块单独注入，本段不否定任何检索能力）。
+_OVERVIEW_CN_NO_SEARCH = """# 技能总则
+技能是针对特定领域任务的可复用流程包（SKILL.md + 资源）。本系统通过技能目录发现并加载技能。
+- 存在方式：下方「技能清单」列出当前已启用的技能；清单未列出的技能不常驻。
+- 发现路径：任务匹配清单中某个技能的描述时加载它；清单中的技能按需加载。
+- 触发语义：仅在任务确实匹配技能描述时加载；不相关的任务不加载技能，直接用基础工具完成。"""
+
+_OVERVIEW_EN_NO_SEARCH = (
+    "# Skill Overview\n"
+    "A skill is a reusable procedure package (SKILL.md + resources) for a "
+    "specific domain task.\n"
+    "- Existence: the catalog below lists currently enabled skills; skills not "
+    "listed are not resident.\n"
+    "- Discovery: load a skill when the task matches its description; load listed "
+    "skills on demand.\n"
+    "- Triggering: load a skill only when the task genuinely matches its "
+    "description; otherwise complete the task with base tools."
+)
+
 _LOADING_CN = """# 技能加载
 - 加载入口统一为 skill_tool（skill_name + SKILL.md 路径）。禁止用 read_file 直接读 SKILL.md 来加载技能——那会绕过授权、凭证注入与防过期治理链。
 - 部分技能有强约束前置条件（例如 xlsx-craft 要求任何 Excel 任务第一步必须先加载）。命中这类技能时，严格按 SKILL.md 里的前置条件执行，不得跳过。
@@ -313,6 +334,23 @@ class FlashSkillRail(DeepAgentRail):
         self._enabled_cache: Optional[tuple[tuple[int, int], list[tuple[str, str]]]] = None
         self._warned_extract_miss = False
         self._warned_discipline_miss = False
+
+    def _search_skill_visible(self) -> bool:
+        """search_skill 是否对模型可见（未在 react.disabled_tools 黑名单）。
+
+        提示词里的 search_skill 引导应跟随 search_skill 工具的实际可见性，而不是
+        flash.skill_selection.enabled——那个开关管的是 search_installed_skills
+        本地检索，与 search_skill 是两个不同的工具。
+        """
+        provider = self._disabled_tools_provider
+        if provider is None:
+            return False
+        try:
+            disabled = set(provider() or [])
+            return "search_skill" not in disabled
+        except Exception as exc:
+            logger.warning("[FlashSkillRail] disabled_tools provider failed: %s", exc)
+            return False
 
     def _enabled_by_config(self) -> bool:
         """每轮现读 flash.skill_catalog.enabled（热重载同步）。provider 缺省时默认启用。"""
@@ -412,9 +450,13 @@ class FlashSkillRail(DeepAgentRail):
                 execution_rules is not None,
             )
 
+        if self._search_skill_visible():
+            overview = _OVERVIEW_CN if language == "cn" else _OVERVIEW_EN
+        else:
+            overview = _OVERVIEW_CN_NO_SEARCH if language == "cn" else _OVERVIEW_EN_NO_SEARCH
         builder.add_section(PromptSection(
             name=_SECTION_OVERVIEW,
-            content={language: _OVERVIEW_CN if language == "cn" else _OVERVIEW_EN},
+            content={language: overview},
             priority=_PRIORITY_OVERVIEW,
         ))
         builder.add_section(PromptSection(
@@ -534,23 +576,42 @@ class FlashSkillRail(DeepAgentRail):
             else "# Skill Catalog\n\nEnabled skills (name + one-line description). "
             "Load a skill's SKILL.md through skill_tool when you need it.\n"
         )
+        search_on = self._search_skill_visible()
         if enabled is None:
-            note = (
-                "当前技能清单不可用（manifest.yaml 缺失或解析失败）。"
-                "需要用技能时，先用 search_skill 检索，再经 skill_tool 加载。"
-                if language == "cn"
-                else "The skill catalog is unavailable (manifest.yaml missing or unparsable). "
-                "To use a skill, search with search_skill first, then load it via skill_tool."
-            )
+            if language == "cn":
+                note = (
+                    "当前技能清单不可用（manifest.yaml 缺失或解析失败）。"
+                    "需要用技能时，先用 search_skill 检索，再经 skill_tool 加载。"
+                    if search_on
+                    else "当前技能清单不可用（manifest.yaml 缺失或解析失败）。"
+                    "请用基础工具完成当前任务。"
+                )
+            else:
+                note = (
+                    "The skill catalog is unavailable (manifest.yaml missing or unparsable). "
+                    "To use a skill, search with search_skill first, then load it via skill_tool."
+                    if search_on
+                    else "The skill catalog is unavailable (manifest.yaml missing or unparsable). "
+                    "Complete the task with base tools."
+                )
             return header + note
         if not enabled:
-            note = (
-                "当前没有默认启用的技能（manifest.yaml 中 default_enabled 均为关闭）。"
-                "需要用技能时，先用 search_skill 检索，再经 skill_tool 加载。"
-                if language == "cn"
-                else "No skills are enabled by default (all default_enabled entries are off). "
-                "To use a skill, search with search_skill first, then load it via skill_tool."
-            )
+            if language == "cn":
+                note = (
+                    "当前没有默认启用的技能（manifest.yaml 中 default_enabled 均为关闭）。"
+                    "需要用技能时，先用 search_skill 检索，再经 skill_tool 加载。"
+                    if search_on
+                    else "当前没有默认启用的技能（manifest.yaml 中 default_enabled 均为关闭）。"
+                    "请用基础工具完成当前任务。"
+                )
+            else:
+                note = (
+                    "No skills are enabled by default (all default_enabled entries are off). "
+                    "To use a skill, search with search_skill first, then load it via skill_tool."
+                    if search_on
+                    else "No skills are enabled by default (all default_enabled entries are off). "
+                    "Complete the task with base tools."
+                )
             return header + note
         shown = enabled[: self._max_entries]
         hidden = len(enabled) - len(shown)
@@ -559,11 +620,21 @@ class FlashSkillRail(DeepAgentRail):
             desc = _catalog_excerpt(description, self._description_max_length) if description else ""
             lines.append(f"- {name}: {desc}" if desc else f"- {name}")
         if hidden > 0:
-            tail = (
-                f"\n其余 {hidden} 个技能未列出，需要时用 search_skill 检索。"
-                if language == "cn"
-                else f"\nThe other {hidden} skills are not listed; use search_skill to find them."
-            )
+            if search_on:
+                tail = (
+                    f"\n其余 {hidden} 个技能未列出，需要时用 search_skill 检索。"
+                    if language == "cn"
+                    else f"\nThe other {hidden} skills are not listed; use search_skill to find them."
+                )
+            else:
+                tail = (
+                    f"\n以下仅展示前 {self._max_entries} 条，其余 {hidden} 个未列出。"
+                    if language == "cn"
+                    else (
+                        f"\nOnly the first {self._max_entries} skills are shown; "
+                        f"the other {hidden} are not listed."
+                    )
+                )
             lines.append(tail)
         return "\n".join(lines)
 

@@ -104,6 +104,24 @@ async def test_three_fresh_instances_commit_and_consume_actual_upstream(batch_fi
     assert all(frame.payload.get('batch_id') == result['batch_id'] for frame in frames if frame.payload)
 
 
+@pytest.mark.parametrize('status,error', [
+    ('failed', 'Expecting value: line 1 column 1 (char 0)'),
+    ('failed', 'completed_artifacts_invalid_repair_or_force'),
+])
+async def test_batch_promotes_stopped_stage_error_without_losing_progress(batch_fixture, status, error):
+    batch_fixture.control['outline'] = {'status': status, 'result': {'error': error}}
+    result, _ = await batch_fixture.run()
+    assert result['status'] == status and result['success'] is False
+    assert result.get('error') == error
+    assert result['stopped_result']['error'] == error
+    assert result['stopped_at'] == 'outline' and result['stop_reason'] == 'step_failed'
+    assert result['results'][0]['accelerator'] == 'prep' and result['results'][0]['status'] == 'ok'
+    assert result['facts']['prep_fact'] == 'prep-ready'
+    assert result['resume_remaining'] == ['generate']
+    assert result['delivery_confirmed'] is False
+    assert not batch_fixture.calls['generate']
+
+
 @pytest.mark.parametrize('value,schema', [
     (0, {'type': 'integer', 'minimum': 0}),
     (False, {'type': 'boolean'}),
@@ -367,6 +385,7 @@ async def test_deleted_completed_artifact_does_not_silently_rerun(batch_fixture)
     Path(first['artifacts'][0]['path']).unlink()
     result, _ = await batch_fixture.run([{'id':'prep'}])
     assert result['status'] == 'blocked' and batch_fixture.calls['prep'] == 1, result
+    assert result.get('error') == result['stopped_result']['error'] == 'completed_artifacts_invalid_repair_or_force'
 
 @pytest.mark.parametrize('mode', ['before', 'drop', 'after', 'confirm'])
 async def test_initial_identity_requires_confirmed_save(batch_fixture, mode):

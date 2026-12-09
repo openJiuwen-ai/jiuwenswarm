@@ -110,6 +110,7 @@ _BASH_CN = """# bash 纪律
   - heredoc（<<EOF）仅在 bash/Git Bash 中使用，cmd/PowerShell 不支持
   - PowerShell cmdlet 不要包在 bash 里执行
   - Windows 下严禁使用多行引号命令（如多行 python -c），必须改用脚本文件执行（防止被 cmd 静默截断为空返回）
+- 列出/查找文件用 glob 工具（如 `glob(pattern: **/*.xlsx)`）
 """
 
 _BASH_EN = """# bash Discipline
@@ -122,6 +123,7 @@ _BASH_EN = """# bash Discipline
   - heredoc (<<EOF) only in bash/Git Bash; cmd/PowerShell do not support it
   - Do not wrap PowerShell cmdlets inside bash
   - On Windows, never use multi-line quoted commands (e.g. multi-line python -c); use a script file instead (prevents silent truncation to an empty result by cmd)
+- Use the glob tool (e.g. `glob(pattern: **/*.xlsx)`) to list/find files
 """
 
 _RESULT_BASE_CN = """# 工具结果与专用路由

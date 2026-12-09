@@ -392,27 +392,23 @@ def _clone_tool_call_with_id(tool_call: Any, new_id: str) -> Any:
 
 def _resume_input(ctx: AgentCallbackContext, tool_call_id: str) -> Any:
     value = getattr(ctx, "extra", {}).get(RESUME_USER_INPUT_KEY)
+    session = getattr(ctx, "session", None)
+    workflow_id = _workflow_id(session, tool_call_id)
+    state = _load_states(session).get(workflow_id, {})
+    waiting = state.get("phase") in {"wait_feedback", "wait_outline"}
+    # handler 会重放整个中断批次；只有一份答复并不代表它属于本工具。
+    # 恢复时调用 id 可以回到 workflow id，但答复仍须绑定当前代际的卡片。
+    expected_id = (
+        f"{workflow_id}_interaction_{int(state.get('revision') or 0)}"
+        if waiting else tool_call_id
+    )
     if isinstance(value, InteractiveInput):
-        user_inputs = value.user_inputs
-        if tool_call_id in user_inputs:
-            return user_inputs[tool_call_id]
-        # 键断裂兜底：作答可能挂在历史卡片 id 下（如优雅停止前子进程
-        # 下发的 ask_user 卡）。恢复会话时 pending 中断调用通常只有本
-        # 工具一个；若作答恰好唯一则取之，避免确认丢失被误判为无效
-        # 结果（"AskUser response must be an object"）。
-        if len(user_inputs) == 1:
-            only_key = next(iter(user_inputs))
-            logger.warning(
-                "[deepresearch_execution_rail] resume key mismatch: "
-                "expected=%s got=%s; using the only user input",
-                tool_call_id,
-                only_key,
-            )
-            return user_inputs[only_key]
-        return None
-    if isinstance(value, Mapping) and tool_call_id in value:
-        return value[tool_call_id]
-    return value
+        return value.user_inputs.get(expected_id)
+    if isinstance(value, Mapping) and expected_id in value:
+        return value[expected_id]
+    # 等待中的卡片不接收无归属的裸答案；旧卡丢失绑定时重挂当前卡，
+    # 保留原研究 checkpoint，而不是凭形状/唯一条目猜测来源。
+    return None if waiting else value
 
 
 def _result_payload(value: Any) -> dict[str, Any] | None:
