@@ -4052,6 +4052,8 @@
         "unknown": "Failed at: unknown stage"
       },
       "failureCode": "Error code {{code}}",
+      "failureFileUnknown": "The content processor did not identify a specific file for this failure.",
+      "quarantinedFiles": "Files awaiting a retry (including earlier runs)",
       "failureCounts": "Scanned {{total}} · succeeded {{completed}} · failed {{failed}}",
       "failureOmitted": "{{count}} more failed items are not shown; check the run log for details",
       "stateWaiting": "Waiting",

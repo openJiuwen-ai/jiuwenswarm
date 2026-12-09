@@ -4050,6 +4050,8 @@
       },
       "failureCode": "错误码 {{code}}",
       "failureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 失败 {{failed}} 项",
+      "failureFileUnknown": "本次内容处理失败，采集记录未指出具体文件。",
+      "quarantinedFiles": "待重试文件（含此前采集记录）",
       "failureOmitted": "另有 {{count}} 条失败项未展示，可查看运行日志了解详情",
       "stateWaiting": "等待采集",
       "stateStopped": "已停止",
