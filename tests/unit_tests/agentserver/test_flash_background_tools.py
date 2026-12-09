@@ -51,7 +51,7 @@ class SDK:
             return "cancelled"
         return "not_found"
 
-    def set_background_turn_wakeup_callback(self, callback, *, require_request_id=False):
+    def set_background_turn_wakeup_callback(self, callback, *, require_request_id=False, require_tool_admission=False):
         self.wake = callback
         self.explicit = require_request_id
 
@@ -318,3 +318,35 @@ async def test_flash_stream_entry_negotiates_before_its_first_tool(bound, monkey
     with bind_background_transport(ctx):
         assert len([c async for c in child.process_message_stream_impl(ctx.request, {})]) == 1
     await child._background_host.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root_final", [False, True])
+async def test_only_root_termination_can_ack_background_delivery(bound, root_final):
+    ctx, host, owner = bound
+    rid = "bgturn_" + "b" * 32
+    host.candidate = host.attached_id = rid
+    request = replace(ctx.request, request_id=rid)
+    frames = []
+
+    async def stream(req):
+        for payload in [
+            {"event_type": "chat.background_tool_notification", "id": "job", "content": "completed",
+             "notifications": [{"task_id": "job"}]},
+            {"event_type": "chat.error", "stream_source_id": "child", "error": "child failed"},
+        ]:
+            yield AgentResponseChunk(req.request_id, req.channel_id, payload)
+        if root_final:
+            yield AgentResponseChunk(req.request_id, req.channel_id, {"event_type": "chat.final", "content": "root"})
+
+    async def send(frame, complete):
+        frames.append(frame)
+        return True
+
+    owner.process_message_stream = stream
+    await host._drain(owner, request, send)
+    assert host.acknowledge(rid) is root_final
+    if root_final:
+        assert frames[-1]["content"] == "root" and frames[-1]["error"] is None
+    else:
+        assert frames[-1]["started"] and host.pinned

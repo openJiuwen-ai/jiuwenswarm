@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_02 / history-persistence |
 | 关联模块 | `jiuwenswarm/server/runtime/session/session_history.py`（1,701 行，含内联 tool_stats 模块） |
-| 最近一次修订日期 | 2026-10-22 |
+| 最近一次修订日期 | 2026-12-09 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -83,7 +83,10 @@ tool_stats 增量统计模块。
   该段 try/except 包裹——**metadata 失败不回滚 history 写入**（两类持久化
   解耦）。契约细则归 [[S_03]]。
 - **N9 一致性读取点**：任何"读 history 必须看到最新"的路径先调
-  `flush_session_history`（:1266）——冲本 session 缓冲 + `_WRITE_QUEUE.join()`。
+  `flush_session_history` 默认冲本 session 缓冲并等待 `_WRITE_QUEUE.join()`。
+  Flash 汇报轮可在开始时用 `watch_background_history` 跟踪目标会话和数据根，确认时以
+  `session_only=True` 等待该会话的相关批次。完成确认或终止宿主时解除跟踪。
+  已有后台写入仍按原顺序执行。[按轮历史确认](../bugfix/B_02_background-history-confirmation.md)
   整文件重写类操作（`write_history_records` :690 / `truncate_history_records`
   :1474）必须**先排空写队列、再在 `_FILE_LOCK` 内重写**——绕开队列直接改文件
   会与后台 writer 竞争造成丢写。

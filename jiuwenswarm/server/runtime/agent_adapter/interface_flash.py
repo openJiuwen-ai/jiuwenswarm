@@ -130,6 +130,7 @@ from jiuwenswarm.agents.harness.flash import (
     SlimSkillToolkit,
     SlimSysOperationRail,
 )
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.common.config import (
     coerce_config_bool,
     get_evolution_review_trigger_enabled,
@@ -495,24 +496,30 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
             if self._is_session_scoped_adapter:
                 from jiuwenswarm.server.runtime.agent_adapter.background_tools import FlashBackgroundHost
                 await FlashBackgroundHost.bind(self, request)
-            stream = super().process_message_stream_impl(request, inputs)
             host = getattr(self, "_background_host", None)
-            resuming = host is not None and host.owns_resume(request)
-            if resuming:
-                request.background_turn_id = host.candidate
-            output = host.observe_resume(request, stream) if resuming else stream
+            if host and request.req_method != ReqMethod.BACKGROUND_TURN_ATTACH:
+                inputs = dict(inputs)
+                admitted = host.admits_request(request)
+                inputs["_background_tools_admitted"] = admitted
+                inputs.pop("_background_resume_sources", None)
+                inputs.pop("_background_origin_invocation", None)
+                if admitted:
+                    inputs["_background_origin_invocation"] = (request.params or {}).get("invocation_id")
+                    if request.background_turn_id:
+                        sources = tuple((n["task_id"], n["origin_request_id"], n["tool_call_id"],
+                                         n.get("origin_invocation_id")) for n in host.notices)
+                        inputs["_background_resume_sources"] = (host.session_id, host.candidate, sources)
+            stream = super().process_message_stream_impl(request, inputs)
             try:
-                async for chunk in output:
+                async for chunk in stream:
                     payload = chunk.payload or {}
                     if host and payload.get("event_type") == "chat.background_tool_notification":
                         if request.background_turn_id:
                             host.record_notices(request.request_id, payload)
                         elif host.matches(request):
-                            host.remember_in_turn(request.request_id, payload)
+                            host.remember_in_turn(request.request_id, payload, (request.params or {}).get("invocation_id"))
                     yield chunk
             finally:
-                if output is not stream:
-                    await output.aclose()
                 await stream.aclose()
 
     async def process_message_impl(self, request, inputs):

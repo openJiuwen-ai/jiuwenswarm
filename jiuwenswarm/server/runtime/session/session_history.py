@@ -20,7 +20,26 @@ from jiuwenswarm.common.utils import get_agent_sessions_dir, is_valid_session_id
 
 logger = logging.getLogger(__name__)
 _FILE_LOCK = threading.Lock()
-_WRITE_QUEUE: queue.Queue[tuple[str, list[dict[str, Any]], str | None]] = queue.Queue(maxsize=20000)
+
+
+@dataclass
+class _WriteFence:
+    pending: int = 0
+    condition: threading.Condition = field(default_factory=threading.Condition)
+
+
+_WRITE_QUEUE: queue.Queue[tuple[str, list[dict[str, Any]], str | None, _WriteFence | None]] = queue.Queue(maxsize=20000)
+_background_writers: dict[tuple[str, str | None], _WriteFence] = {}
+
+
+def watch_background_history(session_id: str, root: str) -> None:
+    _background_writers[(session_id, root)] = _WriteFence()
+
+
+def unwatch_background_history(session_id: str, root: str) -> None:
+    _background_writers.pop((session_id, root), None)
+
+
 _WORKER_STARTED = False
 _WORKER_LOCK = threading.Lock()
 _SUBAGENT_WRITE_QUEUE: queue.Queue[
@@ -167,6 +186,8 @@ def _has_persistable_assistant_payload(
         return isinstance(payload.get("context_window"), dict) and isinstance(
             payload.get("parts"), dict
         )
+    if et == "chat.final" and payload.get("background_terminal") is True and payload.get("background_turn_id"):
+        return True
     if et == "chat.file" and payload.get("files"):
         return True
     if et == "chat.tool_call" and (payload.get("tool_call") or payload.get("tool_calls")):
@@ -863,7 +884,14 @@ def _batch_write_items(session_id: str, items: list[dict], sessions_root: str | 
     else:
         _ensure_worker_started()
         try:
-            _WRITE_QUEUE.put_nowait((session_id, items, sessions_root))
+            fence = _background_writers.get((session_id, sessions_root))
+            entry = (session_id, items, sessions_root, fence)
+            if fence is None:
+                _WRITE_QUEUE.put_nowait(entry)
+            else:
+                with fence.condition:
+                    _WRITE_QUEUE.put_nowait(entry)
+                    fence.pending += 1
             return
         except queue.Full:
             pass
@@ -976,12 +1004,17 @@ def _ensure_worker_started() -> None:
 
         def _worker() -> None:
             while True:
-                sid, items, sessions_root = _WRITE_QUEUE.get()
+                sid, items, sessions_root, fence = _WRITE_QUEUE.get()
                 try:
                     _batch_write_items(sid, items, sessions_root)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("history 异步写入失败: %s", exc)
                 finally:
+                    if fence is not None:
+                        with fence.condition:
+                            fence.pending -= 1
+                            if not fence.pending:
+                                fence.condition.notify_all()
                     _WRITE_QUEUE.task_done()
 
         t = threading.Thread(target=_worker, name="session-history-writer", daemon=True)
@@ -1263,7 +1296,7 @@ def _periodic_flush() -> None:
             logger.warning("history 暂留超时落盘失败 sid=%s: %s", sid, exc)
 
 
-def flush_session_history(session_id: str, sessions_root: str | None = None) -> None:
+def flush_session_history(session_id: str, sessions_root: str | None = None, *, session_only: bool = False) -> None:
     """Flush in-memory merge buffers for one session, then drain the async writer."""
     sid = (session_id or "default").strip() or "default"
     _flush_buffer(sid, sessions_root)
@@ -1272,7 +1305,13 @@ def flush_session_history(session_id: str, sessions_root: str | None = None) -> 
     if pending is not None:
         root = sessions_root if sessions_root is not None else pending.sessions_root
         _batch_write_items(sid, [pending.item] + list(pending.pending_queue.values()), root)
-    _WRITE_QUEUE.join()
+    if session_only:
+        fence = _background_writers.get((sid, sessions_root))
+        if fence is not None:
+            with fence.condition:
+                fence.condition.wait_for(lambda: not fence.pending)
+    else:
+        _WRITE_QUEUE.join()
 
 
 def enrich_history_messages_session_id(

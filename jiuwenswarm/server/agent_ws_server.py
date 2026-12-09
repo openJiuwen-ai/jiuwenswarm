@@ -1540,10 +1540,15 @@ class AgentWebSocketServer:
 
         # 发送 connection.ack 事件，通知 Gateway 服务端已就绪
         try:
+            try:
+                import openjiuwen
+                capable = getattr(openjiuwen, "SUPPORTS_REQUEST_SCOPED_BACKGROUND_TOOLS", False)
+            except ImportError:
+                capable = False
             ack_frame = {
                 "type": "event",
                 "event": "connection.ack",
-                "payload": {"status": "ready", "capabilities": {"flash_background_tools": 1}},
+                "payload": {"status": "ready", "capabilities": {"flash_background_tools": 1} if capable else {}},
             }
             await send_wire_payload(ws, ack_frame)
             logger.info("[AgentWebSocketServer] 已发送 connection.ack: %s", remote)
