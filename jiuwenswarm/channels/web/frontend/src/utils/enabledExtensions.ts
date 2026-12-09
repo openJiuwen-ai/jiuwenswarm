@@ -94,6 +94,42 @@ export function restoreSessionEquipment(
   }
 }
 
+type DraftMcpChoice = {
+  enabledMcps?: readonly string[];
+  appliedPresetMcps?: readonly string[];
+  extensionsHydrated?: boolean;
+};
+
+/**
+ * Move the welcome-page connector choice onto the real session.
+ *
+ * Call `before-restore` first so a create-time snapshot cannot default-on a
+ * preset the draft already decided. Call `after-restore` so an explicit
+ * decision, including turning every preset off, is what chat.send sends.
+ * A draft that was never toggled still copies its current names. A draft
+ * that was toggled sends that list even when it is empty.
+ */
+export function carryDraftMcpChoice(
+  sessionId: string,
+  draft: DraftMcpChoice | null | undefined,
+  phase: 'before-restore' | 'after-restore',
+): void {
+  const store = useSessionStore.getState();
+  for (const name of draft?.appliedPresetMcps ?? []) {
+    store.markPresetMcpApplied(sessionId, name);
+  }
+  if (phase === 'before-restore' || !draft?.extensionsHydrated) {
+    if (phase === 'after-restore') {
+      for (const name of draft?.enabledMcps ?? []) store.addEnabledMcp(sessionId, name);
+    }
+    return;
+  }
+  const kept = (draft.enabledMcps ?? []).map((name) => name.trim()).filter(Boolean);
+  store.markExtensionsHydrated(sessionId);
+  store.clearEnabledMcps(sessionId);
+  for (const name of kept) store.addEnabledMcp(sessionId, name);
+}
+
 export function buildExtensionSendPayload(
   sessionId: string,
 ): { plugin_names?: string[]; mcp?: string[]; preset_mcp_applied?: string[] } {

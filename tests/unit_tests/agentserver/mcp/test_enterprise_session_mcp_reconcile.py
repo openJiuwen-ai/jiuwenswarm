@@ -158,13 +158,20 @@ async def test_enterprise_explicit_empty_mcp_disables_presets(enterprise):
 
 
 @pytest.mark.asyncio
-async def test_register_failure_aborts_when_connector_is_enabled(enterprise):
-    """An enabled connector that cannot register stops this turn."""
+async def test_enabled_enterprise_preset_failure_notifies_and_continues(
+    enterprise, monkeypatch: pytest.MonkeyPatch,
+):
+    """An enabled enterprise preset that cannot register is skipped; the turn continues."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_mcp_server_config",
+        lambda name: None,
+    )
     child = _child([{"name": "preset-mcp-demo", "enabled": True}])
     adapter = object.__new__(JiuWenSwarmDeepAdapter)
     adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
     request = SimpleNamespace(
         channel_id="web",
+        request_id="req-preset",
         params={"mcp": ["preset-mcp-demo", "harmonyos-mcp"]},
     )
 
@@ -174,12 +181,11 @@ async def test_register_failure_aborts_when_connector_is_enabled(enterprise):
 
     child.register_mcp_by_name.side_effect = register
 
-    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: preset-mcp-demo"):
-        await adapter.reconcile_session_mcp(
-            "session-a",
-            ["preset-mcp-demo", "harmonyos-mcp"],
-            execution_request=request,
-        )
+    await adapter.reconcile_session_mcp(
+        "session-a",
+        ["preset-mcp-demo", "harmonyos-mcp"],
+        execution_request=request,
+    )
 
     assert child._session_selected_mcp == {"harmonyos-mcp"}
     assert {call.args[0] for call in child.register_mcp_by_name.await_args_list} == {
@@ -188,6 +194,41 @@ async def test_register_failure_aborts_when_connector_is_enabled(enterprise):
     }
     child.discard_transient_skill_retrieval_session_profile.assert_called_once_with()
     child.unregister_mcp_by_name.assert_not_awaited()
+    assert adapter.pop_skipped_mcp_notice("other-request") is None
+    notice = adapter.pop_skipped_mcp_notice("req-preset")
+    assert notice["notice_type"] == "enterprise_mcp_skipped"
+    assert notice["event_type"] == "chat.notice"
+    assert "preset-mcp-demo" in notice["content"]
+    assert "暂不可用" in notice["content"]
+    assert adapter.pop_skipped_mcp_notice("req-preset") is None
+
+
+@pytest.mark.asyncio
+async def test_local_same_name_entry_still_raises(enterprise, monkeypatch: pytest.MonkeyPatch):
+    """A local config entry with the same name still stops the turn."""
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.get_mcp_server_config",
+        lambda name: {"name": name} if name == "preset-mcp-demo" else None,
+    )
+    child = _child([{"name": "preset-mcp-demo", "enabled": True}])
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._get_or_create_session_adapter = AsyncMock(return_value=child)
+    request = SimpleNamespace(
+        channel_id="web",
+        request_id="req-local",
+        params={"mcp": ["preset-mcp-demo"]},
+    )
+    child.register_mcp_by_name.side_effect = RuntimeError("connection refused")
+
+    with pytest.raises(RuntimeError, match="Requested MCP capability unavailable: preset-mcp-demo"):
+        await adapter.reconcile_session_mcp(
+            "session-a",
+            ["preset-mcp-demo"],
+            execution_request=request,
+        )
+
+    assert child._session_selected_mcp == set()
+    assert adapter.pop_skipped_mcp_notice("req-local") is None
 
 
 @pytest.mark.asyncio

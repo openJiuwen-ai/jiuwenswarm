@@ -3032,6 +3032,9 @@ class JiuWenSwarmDeepAdapter:
         # reconcile. Until then the child is speculative/unused and may be
         # replaced when the first chat reveals different frozen MCP inputs.
         self._session_mcp_reconcile_started: bool = False
+        # Per-request hints when an enterprise preset MCP is skipped. The stream
+        # path pops one entry and sends it as chat.notice.
+        self._pending_skipped_mcp_notices: dict[str, dict[str, Any]] = {}
         self._auto_harness_service: Optional[AutoHarnessService] = None
         self._dreaming_started = False
         self._dreaming_mode: str = "agent"
@@ -6676,9 +6679,11 @@ class JiuWenSwarmDeepAdapter:
         unregister; cli/skill-only forms surface via ``_skill_scan_dirs``
         (filtered by the live selection after cold-start assembly), picked up
         by the refresh_skill_rails on change. A requested name that fails to
-        register is left out of the live set and raised, so this chat.send
-        stops. Removing a name that is no longer needed only logs and
-        continues. Because reconcile can be the first session-child
+        register is left out of the live set. An enterprise preset with no
+        local config entry is skipped and surfaced as ``chat.notice`` so the
+        turn continues. Any other failure is raised and stops this chat.send.
+        Removing a name that is no longer needed only logs and continues.
+        Because reconcile can be the first session-child
         creation point, it also forwards the current request's disk-history
         boundary into context warmup.
 
@@ -6688,6 +6693,7 @@ class JiuWenSwarmDeepAdapter:
         (default-on). When ``mcp`` is present (including ``[]``), the explicit
         list wins so the session ``+`` panel can disable presets.
         """
+        self._drop_skipped_mcp_notice(getattr(execution_request, "request_id", None), session_id)
         if (
             runtime_binding is not None
             and (
@@ -6722,6 +6728,9 @@ class JiuWenSwarmDeepAdapter:
         from jiuwenswarm.enterprise.config.config_provider import (
             ConfigSource, resolve_config_source,
         )
+        # 非企业请求不会进入下面的分支，但失败分流要读这个变量，
+        # 因此必须在分支外先置空，避免 UnboundLocalError。
+        enterprise_names: set[str] | None = None
         if execution_request is not None and resolve_config_source() == ConfigSource.ENTERPRISE:
             enterprise_names = await child.load_enterprise_mcp_names(execution_request)
             exec_params = (
@@ -6760,6 +6769,7 @@ class JiuWenSwarmDeepAdapter:
         )
         changed = False
         failed_names: set[str] = set()
+        skipped_names: set[str] = set()
         # Add: in needed but not yet self-loaded.
         for name in needed_set - selected:
             try:
@@ -6767,6 +6777,19 @@ class JiuWenSwarmDeepAdapter:
                 selected.add(name)
                 changed = True
             except Exception as exc:  # noqa: BLE001
+                if (
+                    enterprise_names is not None
+                    and name in enterprise_names
+                    and get_mcp_server_config(name) is None
+                ):
+                    # 企业模板 MCP 不可达：跳过该工具，保留健康工具继续回答。
+                    # 本地同名条目优先——上一条件不成立时仍按原规则抛错。
+                    skipped_names.add(name)
+                    logger.warning(
+                        "Enterprise MCP '%s' unavailable; skipping for this turn: %s",
+                        name, mask_sensitive(str(exc) or repr(exc)),
+                    )
+                    continue
                 failed_names.add(name)
                 logger.error(
                     "[JiuWenSwarmDeepAdapter] reconcile add '%s' failed: %s",
@@ -6806,22 +6829,94 @@ class JiuWenSwarmDeepAdapter:
                     "[JiuWenSwarmDeepAdapter] refresh_skill_rails after "
                     "reconcile failed: %s", exc,
                 )
-        if failed_names:
+        if failed_names or skipped_names:
             # A construction-time MCP hint may put unavailable bundled Skills in
             # the immutable appendix. Keep the live-session freeze, but do not
             # persist that optimistic snapshot after a transient registration
             # failure. A restored profile remains the authoritative state.
+            # Unregister failures above stay non-fatal: turning a connector off
+            # must not block the chat.
+            child.discard_transient_skill_retrieval_session_profile()
+        if failed_names:
             # The failed name stays out of ``selected``. The session asked for
             # this connector, so surface the same error the connect path used
-            # and stop this turn. Unregister failures above stay non-fatal:
-            # turning a connector off must not block the chat.
-            child.discard_transient_skill_retrieval_session_profile()
+            # and stop this turn.
             skipped = ", ".join(sorted(failed_names))
             logger.error(
                 "[JiuWenSwarmDeepAdapter] reconcile skipped unavailable MCP: %s",
                 skipped,
             )
             raise RuntimeError(f"Requested MCP capability unavailable: {skipped}")
+        if skipped_names:
+            logger.warning(
+                "Enterprise MCP unavailable; continuing chat session_id=%s request_id=%s mcp_names=%s",
+                session_id, getattr(execution_request, "request_id", None), sorted(skipped_names),
+            )
+            self._stash_skipped_mcp_notice(session_id, execution_request, skipped_names)
+
+    def pop_skipped_mcp_notice(self, request_id: str | None = None) -> dict[str, Any] | None:
+        """Return this request's skip hint, then clear it."""
+        notices = getattr(self, "_pending_skipped_mcp_notices", None)
+        if not isinstance(notices, dict):
+            return None
+        notice = notices.pop(self._skipped_mcp_notice_key(request_id, None), None)
+        return notice if isinstance(notice, dict) else None
+
+    def _drop_skipped_mcp_notice(self, request_id: str | None, session_id: str | None) -> None:
+        notices = getattr(self, "_pending_skipped_mcp_notices", None)
+        if isinstance(notices, dict):
+            notices.pop(self._skipped_mcp_notice_key(request_id, session_id), None)
+
+    @staticmethod
+    def _skipped_mcp_notice_key(request_id: str | None, session_id: str | None) -> str:
+        return str(request_id or session_id or "")
+
+    def _stash_skipped_mcp_notice(
+        self,
+        session_id: str | None,
+        execution_request: AgentRequest | None,
+        skipped_names: set[str],
+    ) -> None:
+        """Remember a user-facing hint when an enterprise preset MCP is skipped.
+
+        ``reconcile_session_mcp`` still returns None. Notices are kept per
+        request so overlapping turns do not replace each other. The stream
+        path pops this payload and sends it as ``chat.notice``.
+        """
+        names = [str(name) for name in sorted(skipped_names) if str(name).strip()]
+        if not names:
+            return
+        request_id = getattr(execution_request, "request_id", None)
+        notices = getattr(self, "_pending_skipped_mcp_notices", None)
+        if not isinstance(notices, dict):
+            notices = {}
+            self._pending_skipped_mcp_notices = notices
+        while len(notices) >= 32:
+            notices.pop(next(iter(notices)))
+        english = False
+        try:
+            language = str(self._resolve_configured_prompt_language() or "").lower()
+            english = language.startswith("en")
+        except Exception:
+            english = False
+        joined = ", ".join(names) if english else "、".join(names)
+        if english:
+            content = (
+                f"Preset connector {joined} is unavailable. Please turn it off. "
+                "It was skipped for this turn and the conversation will continue."
+            )
+        else:
+            content = f"预置连接器 {joined} 暂不可用，请关闭。本轮已跳过，对话将继续。"
+        notices[self._skipped_mcp_notice_key(request_id, session_id)] = {
+            "event_type": "chat.notice",
+            "notice_type": "enterprise_mcp_skipped",
+            "level": "warning",
+            "content": content,
+            "mcp_names": names,
+            "request_id": request_id,
+            "session_id": session_id,
+            "timestamp": time.time() * 1000,
+        }
 
     def _start_mcp_prewarm(self) -> None:
         """后台预热 connected MCP 的进程级连接缓存（仅 web root adapter）。
