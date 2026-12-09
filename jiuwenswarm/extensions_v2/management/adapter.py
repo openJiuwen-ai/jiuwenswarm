@@ -1033,7 +1033,10 @@ def _parse_request(method: object, params: object) -> _Request:
             "page", "page_size", "sort_by", "order", "refresh", "installed",
         }
         if set(params) - allowed:
-            raise ValueError("catalog accepts scope/filter, source, category, query, page, page_size, sort, order, refresh and installed")
+            raise ValueError(
+                "catalog accepts scope/filter, source, category, "
+                "query, page, page_size, sort, order, refresh and installed"
+            )
         scope = _catalog_scope(params)
         sources = _catalog_sources(params.get("source"))
         category = _catalog_text(params.get("category"), "category")

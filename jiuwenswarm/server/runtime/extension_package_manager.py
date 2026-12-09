@@ -1448,9 +1448,7 @@ def _read_marketplace(kind: str, *, agent_workspace: Path | None = None) -> list
 
 def _current_time_ms() -> int:
     """Current Unix time in milliseconds."""
-    from time import time
-
-    return int(time() * 1000)
+    return int(time.time() * 1000)
 
 
 def _marketplace_update_time(record: dict, update_time: int | None) -> int:
@@ -2787,7 +2785,10 @@ def _finalize_equipment_list(
         str(params.get("order") or "desc"),
     )
     page_result = paginate(ordered, params.get("page"), params.get("page_size"))
-    if page_result.page is None or sources or category or installed is not None:
+    has_no_page = page_result.page is None
+    has_filter = sources or category or installed is not None
+
+    if has_no_page or has_filter:
         resolved_total = len(ordered)
     else:
         resolved_total = max(
@@ -3181,9 +3182,11 @@ def _omit_enterprise_hidden_cards(cards: list[dict]) -> list[dict]:
 
 def _filter_allowed_cards(kind: str, cards: list[dict]) -> list[dict]:
     """企业版按允许名单收目录。保留 Hub 缓存标记。"""
-    from jiuwenswarm.enterprise.capabilities.experts.request_packages import filter_cards
+    from jiuwenswarm.enterprise.capabilities.experts.request_packages import (
+        filter_cards as filter_allowed_cards,
+    )
 
-    filtered = filter_cards(kind, list(cards))
+    filtered = filter_allowed_cards(kind, list(cards))
     cache = getattr(cards, "cache", None)
     if cache is None:
         return filtered
@@ -4901,7 +4904,6 @@ def _plugin_display_name_conflict(value: Any, *, exclude_id: str = "") -> bool:
 
 def _connector_installed(name: str) -> bool:
     from jiuwenswarm.server.runtime.mcp.registry import resolve_package
-    from jiuwenswarm.server.runtime.mcp.state_store import get_mcp_record
 
     return resolve_package(name) is not None or get_mcp_record(name) is not None
 

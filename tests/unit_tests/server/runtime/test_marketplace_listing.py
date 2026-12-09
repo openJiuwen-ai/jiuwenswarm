@@ -11,6 +11,7 @@ import pytest
 from jiuwenswarm.server.runtime.marketplace.listing import (
     build_category_facets,
     filter_cards,
+    normalize_timestamp,
     paginate,
     resolve_category,
     sort_cards,
@@ -19,6 +20,24 @@ from jiuwenswarm.server.runtime.marketplace.listing import (
 
 def _card(name: str, **extra):
     return {"package_name": name, "id": name, "display_name": name, **extra}
+
+
+def test_normalize_timestamp_rejects_non_finite_floats() -> None:
+    # json.load accepts NaN/Infinity; one bad manifest must not fail the catalogue.
+    assert normalize_timestamp(float("nan")) == 0
+    assert normalize_timestamp(float("inf")) == 0
+    assert normalize_timestamp(float("-inf")) == 0
+    assert normalize_timestamp(1.7e18) == 1_700_000_000_000
+
+
+def test_normalize_timestamp_parses_numeric_and_iso_strings() -> None:
+    # Numeric strings use the numeric magnitude rules, not the mtime fallback.
+    assert normalize_timestamp("1734000000") == 1_734_000_000_000
+    assert normalize_timestamp("1734000000000") == 1_734_000_000_000
+    assert normalize_timestamp("1734000000000000000") == 1_734_000_000_000
+    assert normalize_timestamp("2024-01-01T00:00:00Z") == 1_704_067_200_000
+    assert normalize_timestamp("2024-01-01T08:00:00+08:00") == 1_704_067_200_000
+    assert normalize_timestamp("not-a-time") == 0
 
 
 def test_paginate_returns_page_metadata_and_caps_page_size() -> None:

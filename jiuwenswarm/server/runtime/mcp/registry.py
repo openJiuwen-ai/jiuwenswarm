@@ -170,6 +170,11 @@ def _local_packages_dir() -> Path:
     return _mcp_root() / _LOCAL_PACKAGES_SUBDIR
 
 
+def local_packages_dir() -> Path:
+    """Return the directory holding user-imported MCP packages."""
+    return _local_packages_dir()
+
+
 def _package_roots() -> tuple[Path, Path, Path]:
     return _packages_dir(), _hub_packages_dir(), _local_packages_dir()
 

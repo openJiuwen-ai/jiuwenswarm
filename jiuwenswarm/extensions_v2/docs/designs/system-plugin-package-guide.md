@@ -54,6 +54,7 @@ example.fs-probe/
       "en": "Scans the session workspace and reads or writes files."
     },
     "tags": [{ "zh": "文件系统", "en": "Filesystem" }],
+    "category": "Software Development",
     "avatar": "assets/avatar.png",
     "details": {
       "zh": "## 用法\n安装后在右侧面板点击扫描。",
@@ -107,6 +108,7 @@ example.fs-probe/
 | `name` | `{zh, en}`，缺省回退包 ID |
 | `description` | `{zh, en}`，一句话说明能力范围 |
 | `tags` | 双语文本数组，2～4 个为宜 |
+| `category` | 可选分类标签，用于市场分类筛选与 facet；缺省为空并归入“其他”。建议使用与 Hub 一致的英文标签，例如 `Software Development` |
 | `avatar` | 包内相对路径，推荐 `assets/avatar.png`；本地加载支持 png、svg、jpg、jpeg、webp，发布到 SkillHub 时仅 PNG 会生成市场图标，≤ 1 MB |
 | `details` | `{zh, en}` Markdown，补充用法与配置说明 |
 | `events` | `[{name, description}]`，列出插件注册的事件 |

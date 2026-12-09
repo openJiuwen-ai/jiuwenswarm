@@ -10,9 +10,11 @@ implementation serves both catalogues.
 from __future__ import annotations
 
 import locale
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
+
 
 # Chinese display names should sort by pinyin, not Unicode codepoint. The OS
 # collation gives that where a zh locale is available; fall back to the user
@@ -89,23 +91,39 @@ def normalize_timestamp(value: Any) -> int:
     if isinstance(value, bool) or value is None:
         return 0
     if isinstance(value, (int, float)):
-        number = int(value)
-        if number <= 0:
-            return 0
-        if number < 10**12:
-            return number * 1000
-        if number > 10**15:
-            return number // 1_000_000
-        return number
+        return _normalize_time_value(value)
     if isinstance(value, str):
         text = value.strip()
         if not text:
             return 0
+        # Numeric strings follow the numeric magnitude rules; ISO strings do not.
+        try:
+            return _normalize_time_value(int(text))
+        except ValueError:
+            try:
+                return _normalize_time_value(float(text))
+            except ValueError:
+                pass
         try:
             return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
         except ValueError:
             return 0
     return 0
+
+
+def _normalize_time_value(value: int | float) -> int:
+    """Normalize seconds, milliseconds or nanoseconds to Unix milliseconds."""
+    # json.load accepts NaN/Infinity; int() would raise and fail the whole catalogue.
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0
+    number = int(value)
+    if number <= 0:
+        return 0
+    if number < 10**12:
+        return number * 1000
+    if number > 10**15:
+        return number // 1_000_000
+    return number
 
 
 def _first(card: Mapping[str, Any], *keys: str) -> Any:

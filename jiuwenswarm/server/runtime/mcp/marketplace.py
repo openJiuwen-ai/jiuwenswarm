@@ -966,7 +966,7 @@ def import_local_mcp(path: str) -> dict[str, str]:
     The package is validated with the same manifest loader used at runtime;
     import only writes files and a registered state record, never connects.
     """
-    from jiuwenswarm.common.mcp_package_manifest import McpPackageError, load_mcp_package
+    from jiuwenswarm.common.mcp_package_manifest import McpPackageError
     from jiuwenswarm.server.runtime.extension_package_manager import (
         _copytree_without_symlinks,
         _extract_archive,
@@ -974,7 +974,6 @@ def import_local_mcp(path: str) -> dict[str, str]:
         _resolve_import_source_path,
         reject_package_name,
     )
-    from jiuwenswarm.server.runtime.mcp import registry
     from jiuwenswarm.server.runtime.mcp.state_store import (
         get_mcp_record,
         upsert_mcp_record,
@@ -1003,7 +1002,7 @@ def import_local_mcp(path: str) -> dict[str, str]:
             raise ValueError(str(exc)) from exc
         if registry.resolve_package(package_id) is not None or get_mcp_record(package_id) is not None:
             raise ValueError(f"MCP package '{package_id}' already exists")
-        dest = registry._local_packages_dir() / package_id
+        dest = registry.local_packages_dir() / package_id
         if dest.exists():
             raise ValueError(f"MCP package directory already exists: {package_id}")
         dest.parent.mkdir(parents=True, exist_ok=True)
