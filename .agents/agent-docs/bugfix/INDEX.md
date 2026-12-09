@@ -628,6 +628,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261201_1510_free-model-quota-label](jiuwenswarm/channels/web/B_20261201_1510_free-model-quota-label.md) | B | 免费模型额度标签写明为剩余额度 | weixin_44262710 | 无独立 D：仅修正现有免费模型卡片的额度文案歧义，不涉及新契约，无独立设计。 |
+| [B_20261207_1055_models-group-default-feedback](jiuwenswarm/channels/web/frontend/B_20261207_1055_models-group-default-feedback.md) | B | 模型组设为默认保存失败静默吞与保存后目录刷新竞态 | gunner_beat | 无独立 D：对既有模型设置保存链路的局部缺陷修复（失败反馈就近可见 + 刷新守卫对齐 loadModels 既有模式），无跨模块契约变化，无独立设计。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-workspace"></a>
 
