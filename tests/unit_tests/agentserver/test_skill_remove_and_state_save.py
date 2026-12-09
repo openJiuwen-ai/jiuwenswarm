@@ -1,4 +1,4 @@
-﻿"""Regression tests for #8020.
+"""Regression tests for #8020.
 
 Three write paths used to report success while the underlying delete or
 persist actually failed:
@@ -237,16 +237,20 @@ def test_prebuilt_sync_marks_item_failed_when_removal_raises(
         SkillPrebuiltSyncResult,
     )
 
-    monkeypatch.setattr(
-        manager,
-        "remove_skill_installation_entity",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            SkillEntityRemoveError("directory locked")
-        ),
+    workspace = manager._skills_dir.parent
+    _write_skill(workspace, "prebuilt-z")
+    manager.record_skill_installation(
+        name="prebuilt-z",
+        source_type="prebuilt",
+        origin="builtin:prebuilt-z",
     )
+    # The real ``remove_skill_installation_entity`` must raise because the
+    # directory copy cannot be removed.  Stubbing the entity method itself
+    # would hide a regression that turns the raise back into ``False``.
+    monkeypatch.setattr(manager, "_remove_skill_copies", lambda _p: False)
 
     sync = SkillPrebuiltSynchronizer(
-        manager._skills_dir.parent,
+        workspace,
         service_id="svc",
         agent_id="agent",
         skill_manager=manager,
@@ -260,4 +264,235 @@ def test_prebuilt_sync_marks_item_failed_when_removal_raises(
     ))
 
     assert [item.get("skill_name") for item in result.failed] == ["prebuilt-z"]
+    assert result.failed[0]["error_code"] == "remove_failed"
     assert result.succeeded == []
+
+
+# --------------------------------------------------------------------------- #
+# 4. rollback and retry after persistence failures
+# --------------------------------------------------------------------------- #
+
+
+def test_marketplace_remove_does_not_delete_unregistered_cache(
+    manager: SkillManager,
+) -> None:
+    """An unregistered name must not remove a same-named cache directory."""
+    cache_dir = manager._marketplace_dir / "ghost"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    marker = cache_dir / "repo"
+    marker.mkdir()
+
+    result = asyncio.run(
+        manager.handle_skills_marketplace_remove(
+            {"name": "ghost", "remove_cache": True}
+        )
+    )
+
+    assert result["success"] is False
+    assert "不存在" in result["detail"]
+    assert marker.is_dir()
+
+
+def test_marketplace_remove_rolls_back_and_can_retry(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed ledger write must keep the record available for a retry."""
+    asyncio.run(manager.handle_skills_marketplace_add(
+        {"name": "mkt", "url": "https://example.invalid/mkt.git"},
+    ))
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    result = asyncio.run(
+        manager.handle_skills_marketplace_remove(
+            {"name": "mkt", "remove_cache": False}
+        )
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == ERROR_SKILL_STATE_SAVE_FAILED
+    assert [m["name"] for m in manager._get_marketplaces()] == ["mkt"]
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    retry = asyncio.run(
+        manager.handle_skills_marketplace_remove(
+            {"name": "mkt", "remove_cache": False}
+        )
+    )
+
+    assert retry["success"] is True
+    assert manager._get_marketplaces() == []
+
+
+def test_marketplace_add_rolls_back_and_can_retry(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed add must not leave a record that blocks the retry."""
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    result = asyncio.run(manager.handle_skills_marketplace_add(
+        {"name": "mkt", "url": "https://example.invalid/mkt.git"},
+    ))
+
+    assert result["success"] is False
+    assert result["error_code"] == ERROR_SKILL_STATE_SAVE_FAILED
+    assert manager._get_marketplaces() == []
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    retry = asyncio.run(manager.handle_skills_marketplace_add(
+        {"name": "mkt", "url": "https://example.invalid/mkt.git"},
+    ))
+
+    assert retry["success"] is True
+    assert [m["name"] for m in manager._get_marketplaces()] == ["mkt"]
+
+
+def test_set_skill_enabled_rolls_back_on_save_failure(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed toggle must not change the in-memory enabled flag."""
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    assert manager.set_skill_enabled("demo", False) is False
+    assert manager.get_skill_enabled("demo") is True
+    assert "demo" not in manager._state.get("skill_configs", {})
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    assert manager.set_skill_enabled("demo", False) is True
+    assert manager.get_skill_enabled("demo") is False
+
+
+def test_remove_skill_installation_rolls_back_on_save_failure(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed ledger write must leave the record available for a retry."""
+    manager.record_skill_installation(
+        name="demo",
+        source_type="user",
+        origin="local:demo",
+    )
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    assert manager.remove_skill_installation(
+        name="demo",
+        origin="local:demo",
+        expected_source_type="user",
+    ) is False
+    assert any(
+        record.get("name") == "demo"
+        for record in manager.list_skill_installations()
+    )
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    assert manager.remove_skill_installation(
+        name="demo",
+        origin="local:demo",
+        expected_source_type="user",
+    ) is True
+    assert manager.list_skill_installations() == []
+
+
+def test_remove_skill_installation_entity_raises_when_ledger_save_fails(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed directory must not outlive a failed ledger write."""
+    workspace = manager._skills_dir.parent
+    _write_skill(workspace, "prebuilt-ledger")
+    manager.record_skill_installation(
+        name="prebuilt-ledger",
+        source_type="prebuilt",
+        origin="builtin:prebuilt-ledger",
+    )
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    with pytest.raises(SkillEntityRemoveError):
+        manager.remove_skill_installation_entity(
+            name="prebuilt-ledger",
+            origin="builtin:prebuilt-ledger",
+            expected_source_type="prebuilt",
+        )
+
+    assert not (workspace / "skills" / "prebuilt-ledger").exists()
+    assert any(
+        record.get("name") == "prebuilt-ledger"
+        for record in manager.list_skill_installations()
+    )
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    assert manager.remove_skill_installation_entity(
+        name="prebuilt-ledger",
+        origin="builtin:prebuilt-ledger",
+        expected_source_type="prebuilt",
+    ) is True
+    assert manager.list_skill_installations() == []
+
+
+def test_plugin_disable_reports_save_failure_instead_of_missing(
+    manager: SkillManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save failure for an existing plugin must not say "not found"."""
+    manager.record_skill_installation(
+        name="plugin-a",
+        source_type="user",
+        origin="local:plugin-a",
+    )
+    original_replace = sm.os.replace
+    monkeypatch.setattr(
+        sm.os,
+        "replace",
+        lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+
+    result = asyncio.run(manager.handle_plugins_disable({"name": "plugin-a"}))
+
+    assert result["success"] is False
+    assert result["error_code"] == ERROR_SKILL_STATE_SAVE_FAILED
+    assert "未找到插件" not in result["detail"]
+    record = next(
+        item for item in manager.list_skill_installations()
+        if item.get("name") == "plugin-a"
+    )
+    assert record.get("enabled") is True
+
+    monkeypatch.setattr(sm.os, "replace", original_replace)
+    retry = asyncio.run(manager.handle_plugins_disable({"name": "plugin-a"}))
+    assert retry["success"] is True
+    record = next(
+        item for item in manager.list_skill_installations()
+        if item.get("name") == "plugin-a"
+    )
+    assert record.get("enabled") is False
+
+
+def test_plugin_enable_missing_still_reports_not_found(
+    manager: SkillManager,
+) -> None:
+    result = asyncio.run(manager.handle_plugins_enable({"name": "missing"}))
+
+    assert result["success"] is False
+    assert "未找到插件" in result["detail"]
+    assert "error_code" not in result
