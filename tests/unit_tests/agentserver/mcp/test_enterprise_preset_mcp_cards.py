@@ -143,3 +143,65 @@ async def test_preset_show_tool_list_timeout_leaves_tools_empty(monkeypatch):
     assert card is not None
     await _attach_preset_connector_tools(card, entity)
     assert card["tools"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_path", ["cancel", "timeout"])
+async def test_dynamic_preset_detail_scopes_registration_to_each_connection(monkeypatch, exit_path):
+    from jiuwenswarm.common import mcp_dynamic_token_patch as auth
+    from jiuwenswarm.server.runtime.mcp import marketplace
+
+    chat_id = "existing-chat-connection"
+    entity = {"mcp_entry": {
+        "name": "preset", "transport": "http", "server_id": chat_id,
+        "url": "https://example.test/mcp", "dynamic_token_url": "https://example.test/token",
+    }}
+    first_connected = asyncio.Event()
+    both_connected = asyncio.Event()
+    release_second = asyncio.Event()
+    ids = []
+
+    async def fetch(entry):
+        server_id = entry["server_id"]
+        ids.append(server_id)
+        assert server_id != chat_id and auth.is_dynamic_token_server(server_id)
+        if len(ids) == 1:
+            first_connected.set()
+            await asyncio.Event().wait()
+        else:
+            both_connected.set()
+            await release_second.wait()
+        return [{"name": "echo"}]
+
+    monkeypatch.setattr("jiuwenswarm.common.mcp_config.fetch_mcp_tools_via_temp_connection", fetch)
+    monkeypatch.setattr(auth, "apply_mcp_dynamic_token_patch", lambda: True)
+    auth.mark_dynamic_token_server(chat_id, entity["mcp_entry"]["dynamic_token_url"])
+    first_card, second_card = {}, {}
+    tasks = []
+    try:
+        if exit_path == "timeout":
+            monkeypatch.setattr(marketplace, "_PRESET_TOOL_LIST_TIMEOUT_S", 0.1)
+        tasks.append(asyncio.create_task(_attach_preset_connector_tools(first_card, entity)))
+        await asyncio.wait_for(first_connected.wait(), 3)
+        monkeypatch.setattr(marketplace, "_PRESET_TOOL_LIST_TIMEOUT_S", 5)
+        tasks.append(asyncio.create_task(_attach_preset_connector_tools(second_card, entity)))
+        await asyncio.wait_for(both_connected.wait(), 3)
+        assert len(set(ids)) == 2
+        if exit_path == "cancel":
+            tasks[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[0]
+        else:
+            await tasks[0]
+        assert not auth.is_dynamic_token_server(ids[0])
+        assert auth.is_dynamic_token_server(ids[1]) and auth.is_dynamic_token_server(chat_id)
+        release_second.set()
+        await tasks[1]
+        assert second_card["tools"][0]["name"] == "echo"
+        assert not auth.is_dynamic_token_server(ids[1])
+        assert entity["mcp_entry"]["server_id"] == chat_id
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        auth.unmark_dynamic_token_server(chat_id)
