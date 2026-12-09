@@ -15,7 +15,7 @@ from openjiuwen.core.events import Event, EventHandlerOpsBuilder, SessionContext
 
 from jiuwenswarm.common import utils
 from jiuwenswarm.extensions_v2 import assembly
-from jiuwenswarm.extensions_v2.handler_ops.session_ops import session_messages
+from jiuwenswarm.extensions_v2.handler_ops.session_ops import session_history as history_op
 from jiuwenswarm.extensions_v2.webui.models import RenderTarget, UiActionInput
 from jiuwenswarm.server.runtime.session import lifecycle, project_store, session_history, session_metadata
 from jiuwenswarm.server.runtime.session.history_io import run_history_io
@@ -27,6 +27,7 @@ from jiuwenswarm.server.runtime.session.history_context import (
     history_context_scope,
     platform_history_context,
 )
+from jiuwenswarm.server.runtime.session import session_history_ops
 from jiuwenswarm.server.runtime.session.session_history_ops import SessionHistoryError
 from .management.support import write_package
 
@@ -53,8 +54,10 @@ class Extension:
             if request.get("message") is not None:
                 receipt = await ops.session.append(request["message"])
             messages = await ops.session.messages()
+            page = await ops.session.history(limit=request["limit"], cursor=request["cursor"])
             core = await next_handler(event)
-            return {"receipt": receipt, "messages": messages, "accepted": core.accepted if hasattr(core, "accepted") else core["accepted"]}
+            return {"receipt": receipt, "messages": messages, "page": page,
+                    "accepted": core.accepted if hasattr(core, "accepted") else core["accepted"]}
         except Exception as error:
             return {"error": getattr(error, "code", type(error).__name__)}
 
@@ -140,16 +143,9 @@ async def _query(history_host, *, sid="hist-a", message=None, limit=50, cursor=N
     if message is not None:
         payload["message"] = message
     event = Event("ui.ready", UiActionInput("ui.ready", RenderTarget(sid, "chat.header"), payload))
-    result = await host.bus.trigger(event, SessionContext(sid))
-    if isinstance(result, dict) and "error" not in result:
-        # Persistence/cursor assertions use the unchanged private platform page
-        # reader. The real user package above uses the new public array Ops.
-        ops = EventHandlerOpsBuilder().build(session_context=SessionContext(sid))
-        try:
-            result["page"] = await session_messages(ops, limit, cursor)
-        except SessionHistoryError as error:
-            return {"error": error.code}
-    return result
+    # The real user package reads both the array view (session.messages) and
+    # the page (session.history) through its own Ops.
+    return await host.bus.trigger(event, SessionContext(sid))
 
 
 def _message(content="hello", identifier="note", role="assistant"):
@@ -311,6 +307,242 @@ async def test_platform_cursor_is_bound_to_session_and_replacement_invalidates_i
     assert (await _query(history_host, cursor=cursor))["error"] == "SNAPSHOT_CHANGED"
 
 
+def _write_rows(sessions: Path, rows: list[dict], sid="hist-a"):
+    path = sessions / sid / "history.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_history_page_keeps_turn_rows_and_hides_bookkeeping(history_host):
+    _, sessions = history_host
+    _write_rows(sessions, [
+        {"id": "p1", "role": "user", "content": "", "request_id": "r1", "mode": "agent.work.normal",
+         "channel_id": "web", "timestamp": 1},
+        {"id": "mode", "event_type": "session.mode_changed", "request_id": "", "channel_id": "web",
+         "previous_mode": "agent.work.normal", "mode": "team.work.normal", "timestamp": 2},
+        {"id": "p2", "role": "user", "content": "build it", "request_id": "r2", "mode": "team.work.normal",
+         "channel_id": "web", "timestamp": 3},
+        {"id": "im", "role": "user", "content": "from chat", "request_id": "r3", "mode": "team.work.normal",
+         "channel_id": "feishu", "timestamp": 4},
+        {"id": "lead", "role": "leader", "event_type": "chat.final", "content": "done", "request_id": "r2",
+         "team_id": "team-1", "team_name": "Team", "timestamp": 5},
+        {"id": "done", "event_type": "chat.request_completed", "request_id": "r2", "timestamp": 6},
+    ])
+    page = (await _query(history_host))["page"]
+    assert [row["id"] for row in page["messages"]] == ["lead", "p2", "p1"]
+    assert page["messages"][2]["content"] == ""
+    assert page["has_more"] is False and page["revision"] == 0
+
+
+@pytest.mark.asyncio
+async def test_history_revision_is_read_before_the_page_and_rises_on_rewind(history_host):
+    _, sessions = history_host
+    _seed(sessions, count=4)
+    first = (await _query(history_host, limit=2))["page"]
+    assert first["revision"] == 0 and first["has_more"] is True
+    await asyncio.to_thread(session_history.truncate_history_records, session_id="hist-a", cut_index=2)
+    assert (await _query(history_host, cursor=first["next_cursor"]))["error"] == "SNAPSHOT_CHANGED"
+    fresh = (await _query(history_host))["page"]
+    assert fresh["revision"] == 1
+    assert [row["content"] for row in fresh["messages"]] == ["seed-1", "seed-0"]
+
+
+@pytest.mark.asyncio
+async def test_history_refuses_web_artifact_cursors(history_host):
+    _, sessions = history_host
+    _seed(sessions)
+    # Well-formed artifact cursors page one externalized record of the Web
+    # history view; they are not cursors of this transcript.
+    cursor = "history-artifact:v1:" + "0" * 64 + ":0"
+    assert (await _query(history_host, cursor=cursor))["error"] == "INVALID_CURSOR"
+
+
+async def _page(sid="hist-a", limit=50, cursor=None, **options):
+    """Read one session.history page the way the Op does, off the event loop."""
+
+    def read():
+        return session_history_ops.read_session_history(sid, limit, cursor, **options)
+
+    return await asyncio.to_thread(read)
+
+
+async def _page_error(**request) -> str:
+    with pytest.raises(SessionHistoryError) as error:
+        await _page(**request)
+    return error.value.code
+
+
+def _contents(page) -> list:
+    return [row["content"] for row in page["messages"]]
+
+
+@pytest.mark.asyncio
+async def test_first_page_converts_a_legacy_history_json(history_host):
+    _, sessions = history_host
+    rows = [{"id": f"old-{i}", "role": "user", "content": f"old-{i}", "timestamp": i} for i in range(3)]
+    legacy = sessions / "hist-a" / "history.json"
+    legacy.write_text(json.dumps(rows), encoding="utf-8")
+    first = await _page(limit=2)
+    assert _contents(first) == ["old-2", "old-1"]
+    assert _rows(sessions) == rows
+    assert json.loads(legacy.read_text(encoding="utf-8")) == rows
+    assert _contents(await _page(limit=2, cursor=first["next_cursor"])) == ["old-0"]
+
+
+@pytest.mark.asyncio
+async def test_first_page_refuses_a_damaged_legacy_history_json(history_host):
+    _, sessions = history_host
+    legacy = sessions / "hist-a" / "history.json"
+    damaged = '[{"id": "old-0", "role": "user", "content": "old-0"'
+    legacy.write_text(damaged, encoding="utf-8")
+    assert await _page_error() == "HISTORY_RESTORE_FAILED"
+    # No empty history.jsonl hides the old transcript from later readers and writers.
+    assert not (sessions / "hist-a" / "history.jsonl").exists()
+    assert legacy.read_text(encoding="utf-8") == damaged
+    assert await _page_error() == "HISTORY_RESTORE_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_first_page_conversion_waits_on_the_enqueue_lock_before_the_session(history_host, monkeypatch):
+    """The cursor reader converts under the enqueue lock and FILE_LOCK, then takes the session.
+
+    The strict conversion must queue on the enqueue lock first, or the two cross.
+    """
+    _, sessions = history_host
+    rows = [{"id": f"old-{i}", "role": "user", "content": f"old-{i}", "timestamp": i} for i in range(2)]
+    (sessions / "hist-a" / "history.json").write_text(json.dumps(rows), encoding="utf-8")
+    real_lock = lifecycle.resource_lock
+    held = []
+
+    def observed_lock(kind, resource_id, **kwargs):
+        if kind == "session":
+            held.append((session_history._QUEUE_ENQUEUE_LOCK.locked(), session_history.FILE_LOCK.locked()))
+        return real_lock(kind, resource_id, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "resource_lock", observed_lock)
+    assert _contents(await _page()) == ["old-1", "old-0"]
+    assert held[0] == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_first_page_scan_leaves_the_write_queue_open(history_host, monkeypatch):
+    _, sessions = history_host
+    _seed(sessions)
+    real_scan = session_history._iter_reverse_jsonl_lines
+    queue_open = []
+
+    def observed_scan(*args, **kwargs):
+        lock = session_history._QUEUE_ENQUEUE_LOCK
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        # Queued writes still land after the scan, outside this snapshot.
+        queue_open.append((acquired, session_history.FILE_LOCK.locked()))
+        yield from real_scan(*args, **kwargs)
+
+    monkeypatch.setattr(session_history, "_iter_reverse_jsonl_lines", observed_scan)
+    assert _contents(await _page()) == ["seed-2", "seed-1", "seed-0"]
+    assert queue_open == [(True, True)]
+
+
+def _rewind_after_read(monkeypatch):
+    """Make the next page reads replace the history right after the real read."""
+    real_read = session_history_ops.read_history_cursor_page
+
+    def read_then_rewind(session_id, **kwargs):
+        page = real_read(session_id, **kwargs)
+        session_history.truncate_history_records(session_id=session_id, cut_index=2)
+        return page
+
+    monkeypatch.setattr(session_history_ops, "read_history_cursor_page", read_then_rewind)
+    return real_read
+
+
+@pytest.mark.asyncio
+async def test_first_page_revision_is_never_newer_than_its_rows(history_host, monkeypatch):
+    _, sessions = history_host
+    _seed(sessions, count=4)
+    real_read = _rewind_after_read(monkeypatch)
+    page = await _page()
+    # A rewind landed after the rows were read: the page keeps the revision of its rows.
+    assert _contents(page) == ["seed-3", "seed-2", "seed-1", "seed-0"]
+    assert page["revision"] == 0
+    monkeypatch.setattr(session_history_ops, "read_history_cursor_page", real_read)
+    fresh = await _page()
+    assert _contents(fresh) == ["seed-1", "seed-0"] and fresh["revision"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cursor_page_is_refused_when_the_revision_moves_during_its_read(history_host, monkeypatch):
+    _, sessions = history_host
+    _seed(sessions, count=4)
+    first = await _page(limit=1)
+    _rewind_after_read(monkeypatch)
+    assert await _page_error(limit=1, cursor=first["next_cursor"]) == "SNAPSHOT_CHANGED"
+
+
+@pytest.mark.asyncio
+async def test_history_cursor_carries_the_revision_of_its_read(history_host, monkeypatch):
+    _, sessions = history_host
+    _seed(sessions)
+    first = await _page(limit=1)
+    revision, inner = first["next_cursor"].split(".", 1)
+    assert revision == "0"
+    assert _contents(await _page(limit=1, cursor=f"0.{inner}")) == ["seed-1"]
+    # Same file, other revision: refused before the file is read.
+    real_read = session_history_ops.read_history_cursor_page
+    reads = []
+
+    def counted_read(*args, **kwargs):
+        reads.append(kwargs.get("cursor"))
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(session_history_ops, "read_history_cursor_page", counted_read)
+    assert await _page_error(limit=1, cursor=f"1.{inner}") == "SNAPSHOT_CHANGED"
+    assert reads == []
+    for malformed in (inner, f"00.{inner}", f"-1.{inner}", f"x.{inner}", f".{inner}", "0.",
+                      f"0.{inner}.0", f"0.{inner}=", f" 0.{inner}", "1" * 19 + f".{inner}"):
+        assert await _page_error(limit=1, cursor=malformed) == "INVALID_CURSOR", malformed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["dev", "ino", "end", "pos"])
+async def test_history_cursor_with_an_infinite_field_is_invalid(history_host, field):
+    _, sessions = history_host
+    _seed(sessions)
+    revision, inner = (await _page(limit=1))["next_cursor"].split(".", 1)
+    payload = session_history._decode_history_cursor(inner)
+    payload[field] = float("inf")  # JSON Infinity: valid to the decoder, refused by int()
+    forged = session_history._encode_history_cursor(payload)
+    assert await _page_error(limit=1, cursor=f"{revision}.{forged}") == "INVALID_CURSOR"
+
+
+TEAM_ROWS = [
+    {"id": "ask", "role": "user", "content": "plan it", "request_id": "r1", "mode": "team.work.normal",
+     "channel_id": "web", "timestamp": 1},
+    {"id": "all", "event_type": "team.message", "request_id": "r1", "content": "to everyone",
+     "event": {"type": "team.message.broadcast", "from_member": "lead"}, "timestamp": 2},
+    {"id": "p2p", "event_type": "team.message", "request_id": "r1", "content": "just you",
+     "event": {"type": "team.message.p2p", "from_member": "lead", "to_member": "dev"}, "timestamp": 3},
+    {"id": "outer", "event_type": "team.message", "request_id": "r1", "content": "outer type",
+     "type": "team.message.p2p", "timestamp": 4},
+    {"id": "lead", "role": "leader", "event_type": "chat.final", "content": "done", "request_id": "r1",
+     "timestamp": 5},
+]
+
+
+@pytest.mark.asyncio
+async def test_history_page_hides_direct_team_messages_under_the_hide_dm_policy(history_host):
+    _, sessions = history_host
+    _write_rows(sessions, TEAM_ROWS)
+    assert [row["id"] for row in (await _page())["messages"]] == ["lead", "outer", "p2p", "all", "ask"]
+    hidden = await _page(hide_team_dm=True)
+    assert [row["id"] for row in hidden["messages"]] == ["lead", "all", "ask"]
+    # Hidden rows do not count against the page size.
+    first = await _page(limit=2, hide_team_dm=True)
+    assert [row["id"] for row in first["messages"]] == ["lead", "all"] and first["has_more"] is True
+
+
 @pytest.mark.asyncio
 async def test_concurrent_sessions_and_packages_have_distinct_append_identities(history_host, tmp_path):
     host, sessions = history_host
@@ -340,23 +572,25 @@ async def test_invalid_user_message_is_rejected_before_writing(history_host, mes
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [0, 101, True, 2.5, "5"])
-async def test_private_platform_page_limit_is_explicit(history_host, limit):
+async def test_history_page_limit_is_explicit(history_host, limit):
     assert (await _query(history_host, limit=limit))["error"] == "INVALID_MESSAGE_LIMIT"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cursor", ["", "malformed", 3, True])
-async def test_private_platform_cursor_is_explicit(history_host, cursor):
+async def test_history_cursor_is_explicit(history_host, cursor):
     assert (await _query(history_host, cursor=cursor))["error"] == "INVALID_CURSOR"
 
 
 @pytest.mark.asyncio
 async def test_read_requires_session_but_does_not_invent_missing_history(history_host):
     _, sessions = history_host
-    with pytest.raises(RuntimeError, match="requires SessionContext"):
-        await session_messages(EventHandlerOpsBuilder().build())
+    with pytest.raises(RuntimeError, match="session.history requires SessionContext"):
+        await history_op(EventHandlerOpsBuilder().build())
     result = await _query(history_host, sid="new-session")
-    assert result["page"] == {"messages": [], "next_cursor": None, "has_more": False, "snapshot_id": None}
+    assert result["page"] == {
+        "messages": [], "next_cursor": None, "has_more": False, "snapshot_id": None, "revision": 0,
+    }
     assert not (sessions / "new-session").exists()
     assert (await _query(history_host, sid="new-session", message=_message()))["error"] == "SESSION_NOT_FOUND"
 

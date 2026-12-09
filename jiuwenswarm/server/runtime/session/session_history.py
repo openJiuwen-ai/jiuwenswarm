@@ -1336,6 +1336,13 @@ def read_history_cursor_page(
                 normalized_session_id,
                 subagent_id=normalized_subagent_id,
             )
+            if queue_guard is not None:
+                # Every write queued before this read has landed, and the writer
+                # needs FILE_LOCK for the next one. New writes may queue while the
+                # snapshot is scanned; holding the enqueue lock through the scan
+                # would block every caller that queues a write, the event loop too.
+                queue_guard.release()
+                queue_guard = None
             if not path.exists():
                 return {
                     "messages": [],
@@ -1358,7 +1365,8 @@ def read_history_cursor_page(
                     expected_inode = int(cursor_payload["ino"])
                     snapshot_end = int(cursor_payload["end"])
                     start_position = int(cursor_payload["pos"])
-                except (KeyError, TypeError, ValueError) as exc:
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    # OverflowError: JSON allows Infinity, which int() refuses.
                     raise InvalidHistoryCursor("history cursor fields are invalid") from exc
                 if (
                     device != expected_device
@@ -1483,6 +1491,42 @@ def get_history_revision(session_id: str) -> int:
     from jiuwenswarm.server.runtime.session import lifecycle as lc
 
     return int(lc.state("session", session_id).get("history_revision", 0))
+
+
+def convert_legacy_history(session_id: str) -> None:
+    """Convert a main history kept only as ``history.json``, as the next write would.
+
+    The cursor reader converts such a file itself, but leniently: a file it
+    cannot parse reads as empty and leaves an empty ``history.jsonl`` that
+    hides the old transcript from every later reader and writer. This runs the
+    writers' strict conversion instead, so a file that cannot be converted
+    stays as it is and the call raises. It takes the locks in the queued
+    writers' order (the enqueue lock, the session, then ``FILE_LOCK``): the
+    cursor reader converts under the enqueue lock and ``FILE_LOCK`` before it
+    takes the session, so both conversions wait on the enqueue lock first.
+
+    Does nothing in the legacy JSON write mode, when ``history.jsonl`` exists,
+    or when the session has no history.
+
+    Args:
+        session_id: A validated session id.
+
+    Raises:
+        HistoryReplayError: The legacy file cannot be converted; ``code`` says why.
+        LifecycleError: The session refuses the conversion.
+        OSError: The session lock could not be taken.
+    """
+    from jiuwenswarm.server.runtime.session import lifecycle as lc
+
+    def pending() -> bool:
+        return (not _history_jsonl_file(session_id, create=False).exists()
+                and _history_file(session_id, create=False).exists())
+
+    if use_legacy_history_json() or not pending():
+        return
+    with _QUEUE_ENQUEUE_LOCK, lc.resource_lock("session", session_id), FILE_LOCK:
+        if pending():
+            _ensure_jsonl_bootstrap(session_id)
 
 
 def _replace_main_history_locked(session_id: str, path: Path, records: list[dict[str, Any]]) -> None:

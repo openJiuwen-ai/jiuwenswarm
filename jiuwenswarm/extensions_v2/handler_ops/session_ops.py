@@ -1,9 +1,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Bound-session catalog: read-only event proxies plus existing append/file Ops.
+"""Bound-session catalog: read-only event proxies plus append, history and file Ops.
 
 The older direct reader functions remain storage-level compatibility helpers;
-they are not the methods registered in the public Handler Ops catalog.
+they are not the methods registered in the public Handler Ops catalog. The
+paged transcript reader is registered as ``session.history``.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from jiuwenswarm.server.runtime.session.session_repo import read_session_repo
 from jiuwenswarm.server.runtime.session.session_history_ops import (
     SessionHistoryError,
     prepare_extension_append,
-    read_session_messages,
+    read_session_history,
 )
 from jiuwenswarm.server.runtime.session.session_statistics import (
     SESSION_USAGE_INFO_KEY,
@@ -123,19 +124,37 @@ async def session_repo(ops: EventHandlerOps) -> dict[str, object] | None:
     return await asyncio.to_thread(read_session_repo, cwd)
 
 
-async def session_messages(
+async def session_history(
     ops: EventHandlerOps,
     limit: int = 50,
     cursor: str | None = None,
+    *,
+    hide_team_dm: bool = False,
 ) -> dict[str, object]:
-    """Read a fixed newest-first page from the bound main transcript.
+    """Read one newest-first page of the bound session's main transcript.
+
+    Args:
+        ops: Ops of the calling Handler; the page comes from its bound session.
+        limit: Rows per page, 1 to 100.
+        cursor: ``next_cursor`` of an earlier page of the same read, or None
+            for the newest page.
+        hide_team_dm: Bound by the host from the team ``hide_dm`` policy, not
+            by the caller: leave out Team messages that are not broadcasts.
+
+    Returns:
+        ``messages``, ``next_cursor``, ``has_more``, ``snapshot_id`` and
+        ``revision``, as described by ``read_session_history``.
 
     Raises:
         RuntimeError: No session is bound to this invocation.
-        SessionHistoryError: Invalid parameters, cursor, snapshot or file I/O.
+        SessionHistoryError: Invalid parameters or cursor, a changed snapshot,
+            unsupported storage, a failed legacy conversion or file I/O;
+            ``code`` names the failure.
     """
-    context = _require_session(ops, "session.messages")
-    return await asyncio.to_thread(read_session_messages, context.session_id, limit, cursor)
+    context = _require_session(ops, "session.history")
+    return await asyncio.to_thread(
+        partial(read_session_history, hide_team_dm=hide_team_dm), context.session_id, limit, cursor,
+    )
 
 
 async def session_append(
@@ -193,6 +212,7 @@ async def session_ops_build(
     next_handler: EventNext,
     *,
     bus: ExtensionEventBus | None = None,
+    hide_team_dm: bool = False,
 ) -> EventHandlerOpsBuilder:
     """Contribute the session namespace to the host's shared Ops catalog."""
     del ops
@@ -206,6 +226,12 @@ async def session_ops_build(
         builder.add_method("session", event_type.split(".", 1)[1], session_query_method(bus, event_type))
     builder.add_method("session", "state", session_query_method(bus, "session.state"))
     builder.add_method("session", "append", partial(session_append, bus=bus))
+
+    async def history(ops: EventHandlerOps, limit: int = 50, cursor: str | None = None) -> dict[str, object]:
+        # A closure, not a partial: a caller cannot pass hide_team_dm itself.
+        return await session_history(ops, limit, cursor, hide_team_dm=hide_team_dm)
+
+    builder.add_method("session", "history", history)
     return builder
 
 
@@ -229,8 +255,13 @@ def register_session_ops(
     file_service: SessionFileService | None = None,
     compact_service=None,
     authorization_service=None,
+    hide_team_dm: bool = False,
 ) -> None:
-    """Register session capabilities before Registry initializes Ops once."""
+    """Register session capabilities before Registry initializes Ops once.
+
+    ``hide_team_dm`` is the host's ``hide_dm`` plugin-query policy:
+    ``session.history`` then leaves out Team messages that are not broadcasts.
+    """
 
     async def files(ops: EventHandlerOps, *, expanded_paths: list[str] | None = None) -> dict[str, Any]:
         context = _require_session(ops, "session.files")
@@ -258,7 +289,7 @@ def register_session_ops(
         ops: EventHandlerOps | None,
         next_handler: EventNext,
     ) -> EventHandlerOpsBuilder:
-        builder = await session_ops_build(event, ops, next_handler, bus=bus)
+        builder = await session_ops_build(event, ops, next_handler, bus=bus, hide_team_dm=hide_team_dm)
         builder.add_method("session", "files", files)
         builder.add_method("session", "read_file", read_file)
         from jiuwenswarm.extensions_v2.handler_ops.session_authorize import add_session_authorize_method

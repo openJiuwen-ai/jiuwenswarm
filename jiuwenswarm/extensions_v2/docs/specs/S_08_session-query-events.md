@@ -1,6 +1,6 @@
 # 会话查询事件公共协议
 
-最近修订 2026-12-07。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。
+最近修订 2026-12-09。主责模块为 event_types/session_queries.py、query_dispatch.py、handler_ops/session_queries.py、event_handlers/session_queries.py。逐项特性与历史验证入口见第 7 节。新增 session.state 的输入、视图和默认读取独立定义在 event_types/session_state.py 与 S_22，复用本公共查询链；原七项的返回契约不变。
 
 ## 1. 能力、粒度与调用位置
 
@@ -54,7 +54,7 @@ USER 可在 next 前后增加操作、返回合法替代值或明确拒绝；BUI
 - cwd/root：[S_03](S_03_session-workspace-ops.md)
 - model：[S_04](S_04_session-model-ops.md)，返回字符串或 None
 - repo：[S_05](S_05_session-repo-ops.md)，返回 root/remote/internal/name
-- messages：[S_06](S_06_session-history-ops.md)，无参数数组；产品分页服务保留在内部
+- messages：[S_06](S_06_session-history-ops.md)，无参数数组；分页读取原始历史行使用直接方法 `session.history`，它不是查询事件，见 [S_06 第 6 节](S_06_session-history-ops.md#6-sessionhistory-分页读取)
 - turns/usage：[S_07](S_07_session-usage-ops.md)，usage 对齐 context/rateLimits/可选 cost
 - state：[S_22](../../../../.agents/agent-docs/specs/jiuwenswarm/extensions_v2/S_22_session-state.md)，已有会话当前宿主运行快照；不是状态变更通知
 
@@ -69,7 +69,7 @@ Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，
 | root | 方法返回类型保持；内部现在派发 session.root。改写查询值不会改变平台项目绑定或文件访问根。 |
 | model | 旧 info['model_name'] / info.get('provider') 等访问改为直接消费字符串；需要模型配置详情的业务应使用自己已有的配置能力，不从名称反推供应商、凭据或激活状态。 |
 | repo | repo_root 改为 root；移除 branch/head/detached 访问。注意 linked worktree 的 root 现在对齐 Claude 的主工作树根；当前执行目录仍由 cwd() 给出。平台内部原 Git 身份读取服务保留。 |
-| messages | 删除 limit/cursor 参数和 page 包装；page['messages'][0]['content'] 改为 messages[-1]['text']。只需少量条目时在返回数组切片；产品原分页服务保留在平台内部，不额外暴露分页 Ops。 |
+| messages | 删除 limit/cursor 参数和 page 包装；page['messages'][0]['content'] 改为 messages[-1]['text']。只需少量条目时在返回数组切片。需要原始历史行或分页时改用 `ops.session.history(limit, cursor)`：2026-12-09 起公开的直接方法，不触发查询事件，见 S_06 第 6 节。 |
 | turns | 返回类型和默认口径保持；现在会派发 session.turns。不要再把累计收到的通知数当作权威轮次。 |
 | usage | 删除 breakdown=True/False；无明细用 usage()，需要已有分类用 breakdown='summary'。旧 context.context_window.input_tokens 改成 context.tokens，limit_tokens 改成 window，occupancy_rate 改成 percent（百分比单位）。旧 turn 不再是公开结果，单轮消耗仍可从现有用量通知的输入字段获取。 |
 
@@ -79,7 +79,7 @@ Team 会话的主 Agent 窗口用量通过现有 `session.usage` 查询提供，
 
 平台启动时先登记七项事件及唯一默认 CORE，再登记共享 BUILTIN 和 Ops Build Handler；现有 ops.build 创建一次方法目录。每个实际 Handler 的 Ops 由该目录及当次可信会话、包身份构造，业务调用不重新触发 ops.build，也不提前计算全部查询结果。
 
-实际读取由 server/runtime/session/query_views.py、query_repo.py、query_messages.py 和既有平台服务承担。query_dispatch.py 负责可信绑定、调用来源、重入保护、trigger 和解包；event_types/session_queries.py 只定义、校验和注册查询，不承载业务触发。平台内部的分页、模型详情、Git 分支/HEAD 和用量存储服务继续由原流程使用；旧直接读取帮助函数不作为当前公开查询 Ops 登记。
+实际读取由 server/runtime/session/query_views.py、query_repo.py、query_messages.py 和既有平台服务承担。query_dispatch.py 负责可信绑定、调用来源、重入保护、trigger 和解包；event_types/session_queries.py 只定义、校验和注册查询，不承载业务触发。平台内部的分页、模型详情、Git 分支/HEAD 和用量存储服务继续由原流程使用；旧直接读取帮助函数不作为公开查询 Ops 登记。分页读取另以直接方法 `session.history` 登记，不触发查询事件，见 S_06 第 6 节。
 
 用户包卸载/重载只撤销自己的 Hook，不撤销平台事件、默认 CORE 或共享 Ops。用户自有参数与缓存由插件管理；查询结果不写入 SessionContext，也不自动渲染。默认查询不发模型请求；显式 full 用量明细按专项规约拒绝，不悄悄降级或测量。其他已绑定可信上下文的业务 Handler 同样可以调用，不以 notify_context_usage 为前置。
 

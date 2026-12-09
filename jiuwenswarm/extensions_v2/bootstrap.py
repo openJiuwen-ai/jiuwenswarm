@@ -71,10 +71,30 @@ def register_handlers(
 
     webui.register_handlers(bus)
     register_session_query_handlers(bus)
+    hide_dm = _resolve_team_hide_dm()
     register_session_ops(bus, file_service=file_service, compact_service=compact_service,
-                         authorization_service=authorization_service)
+                         authorization_service=authorization_service, hide_team_dm=hide_dm)
     register_authorization_lifecycle_handlers(bus, authorization_service)
-    _register_team_ops(bus)
+    _register_team_ops(bus, hide_dm=hide_dm)
+
+
+def _resolve_team_hide_dm() -> bool:
+    """Read the host's ``hide_dm`` plugin-query policy once at assembly.
+
+    One value serves both plugin surfaces that can return Team direct
+    messages: ``ops.team`` queries and ``ops.session.history``. Config
+    changes need a restart. Soft-gated like the team events: without the
+    team config loader (agent-core too old) nothing is hidden, which was
+    the behavior before the policy existed.
+    """
+    try:
+        from jiuwenswarm.agents.harness.team.config_loader import resolve_team_hide_dm
+    except ImportError as exc:
+        logger.warning("[ExtensionsV2] team hide_dm policy unavailable (agent-core too old): %s", exc)
+        return False
+    hide_dm = resolve_team_hide_dm()
+    logger.info("[ExtensionsV2] plugin query visibility: hide_dm=%s (config changes need a restart)", hide_dm)
+    return hide_dm
 
 
 def _register_team_event_types(bus: ExtensionEventBus) -> None:
@@ -93,27 +113,24 @@ def _register_team_event_types(bus: ExtensionEventBus) -> None:
     register_team_event_types(bus)
 
 
-def _register_team_ops(bus: ExtensionEventBus) -> None:
+def _register_team_ops(bus: ExtensionEventBus, *, hide_dm: bool = False) -> None:
     """Contribute the read-only ``ops.team`` namespace during ``ops.build``.
 
     The resolver answers from the team database via the host's shared
     singleton factory: ``ops.build`` runs at process start, long before
     any team exists, and teams stay queryable after they stop. Same
-    soft-gate as the team events. ``hide_dm`` forwards the host's
-    configured visibility policy for the ops query surface — evaluated
-    once here, config changes need a restart. It is an independent
-    YAML-only source: it does not track the per-run ``/hide_dm`` chat
-    directive that drives the monitor surface.
+    soft-gate as the team events. ``hide_dm`` is the host's configured
+    visibility policy for plugin queries, resolved once by
+    :func:`_resolve_team_hide_dm` and shared with ``ops.session.history``.
+    It is an independent YAML-only source: it does not track the per-run
+    ``/hide_dm`` chat directive that drives the monitor surface.
     """
     try:
         from openjiuwen.agent_teams.extensions.resolver import DatabaseResolver
         from openjiuwen.extensions.ops_build_handlers import team as team_ops
-        from jiuwenswarm.agents.harness.team.config_loader import resolve_team_hide_dm
     except ImportError as exc:
         logger.warning("[ExtensionsV2] team ops unavailable (agent-core too old): %s", exc)
         return
-    hide_dm = resolve_team_hide_dm()
-    logger.info("[ExtensionsV2] team ops visibility: hide_dm=%s (config changes need a restart)", hide_dm)
     team_ops.register(
         bus,
         DatabaseResolver(_team_db_factory, hide_dm=hide_dm),

@@ -4,13 +4,13 @@
 | --- | --- |
 | 编号 | F_18 / session-messages |
 | 归档日期 | 2026-10-29 |
-| 后续修订 | 2026-10-31，拆分独立查询特性、按事件命名；本次以 session.append 的七章结构补齐字段、接入实例与函数链，契约不变；2026-11-02，按原 session.append 对象示例、字段表及业务 Handler 写法统一说明，契约不变；同日补充查询结果的资料来源、读取函数、复用与新增边界及缺失处理，契约不变；同日统一目录编号、验收标识和引用，契约不变 |
+| 后续修订 | 2026-10-31，拆分独立查询特性、按事件命名；本次以 session.append 的七章结构补齐字段、接入实例与函数链，契约不变；2026-11-02，按原 session.append 对象示例、字段表及业务 Handler 写法统一说明，契约不变；同日补充查询结果的资料来源、读取函数、复用与新增边界及缺失处理，契约不变；同日统一目录编号、验收标识和引用，契约不变；2026-12-09，S_06 第 6 节以直接方法 `ops.session.history(limit, cursor)` 公开分页读取原始历史行，撤销迁移时“分页服务保留在平台内部”的决定，本特性的 messages 契约不变 |
 | 关联计划 | [EXTV2-22 / 七项只读查询事件化](../designs/extensions-v2-development-plan.md#extv2-22-七项只读查询事件化) |
 | 主责规约 | [S_08 查询公共协议](../specs/S_08_session-query-events.md)、[S_06](../specs/S_06_session-history-ops.md) |
 
 ## 1. 范围、状态与依据
 
-最近修订 2026-11-02。本文仅维护 `ops.session.messages()` 与同名查询事件 `session.messages` 的使用说明、接入和验证边界；一个方法与一个查询事件组成一项特性。开发状态、负责人和交付统一见[开发计划 EXTV2-22](../designs/extensions-v2-development-plan.md#extv2-22-七项只读查询事件化)，交付 [PR !100](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/100)。
+最近修订 2026-12-09。本文仅维护 `ops.session.messages()` 与同名查询事件 `session.messages` 的使用说明、接入和验证边界；一个方法与一个查询事件组成一项特性。开发状态、负责人和交付统一见[开发计划 EXTV2-22](../designs/extensions-v2-development-plan.md#extv2-22-七项只读查询事件化)，交付 [PR !100](https://gitcode.com/huenrui_/jiuwenswarm/merge_requests/100)。
 
 公共协议主责为 [S_08](../specs/S_08_session-query-events.md)，专项字段主责为 [S_06_session-history-ops.md](../specs/S_06_session-history-ops.md)；下文表格解释怎样填写、怎样消费，不另立契约。共享实现和既有验收记录见[查询协议与特性索引](../specs/S_08_session-query-events.md#7-特性与验收索引)。
 
@@ -217,7 +217,7 @@ texts = [message["text"] for message in recent]
 
 ### 4.2 旧 Handler / 返回值迁移
 
-删除 limit/cursor 参数和 page 包装；page['messages'][0]['content'] 改为 messages[-1]['text']。只需少量条目时在返回数组切片；产品原分页服务保留在平台内部，不作为新的第八个 Ops 暴露。
+删除 limit/cursor 参数和 page 包装；page['messages'][0]['content'] 改为 messages[-1]['text']。只需少量条目时在返回数组切片。迁移时曾决定产品原分页服务保留在平台内部、不作为新的第八个 Ops 暴露；2026-12-09 起改为以直接方法 `ops.session.history(limit, cursor)` 公开，它不触发查询事件，见 [S_06 第 6 节](../specs/S_06_session-history-ops.md#6-sessionhistory-分页读取)。
 
 本次文档结构与说明调整不改变上述兼容边界。执行目录、模型、Git、历史和用量事实仍由平台服务维护；对返回视图的改写不成为另一项平台操作的可信输入。
 
