@@ -1,6 +1,6 @@
 import { generateUuidV4 } from '../../utils/uuid';
 import { colleaguePortrait, customAvatarHue } from '../jiuwenmate/colleaguePortraits';
-import { Fragment, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AtSign, Bot, ChevronLeft, Folder, MessagesSquare, PencilLine, Plus, Search, Send, Settings, UserMinus, UserRound, X,
 } from 'lucide-react';
@@ -162,6 +162,15 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
   const historyStart = useRef<number | null>(null);
   const historyTotal = useRef<number | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const nextMentionCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    // Restore the caret after React commits the controlled draft value.
+    const caret = nextMentionCaret.current;
+    if (caret === null) return;
+    nextMentionCaret.current = null;
+    textarea.current?.focus();
+    textarea.current?.setSelectionRange(caret, caret);
+  }, [input, mentionMenu]);
   const scroll = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const knownMessages = useRef(new Set<string>());
@@ -441,11 +450,15 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
 
   function mention(memberName: string) {
     const member = group?.members.find((item) => item.member_name === memberName);
-    if (!member) return;
-    setInput((value) => `${value.replace(/@$/, '')}@${member.display_name || member.member_name} `);
+    const composer = textarea.current;
+    if (!member || !composer) return;
+    const { selectionStart, selectionEnd } = composer;
+    const start = input[selectionStart - 1] === '@' ? selectionStart - 1 : selectionStart;
+    const insertion = `@${member.display_name || member.member_name} `;
+    nextMentionCaret.current = start + insertion.length;
+    setInput(input.slice(0, start) + insertion + input.slice(selectionEnd));
     setMentions((value) => [...new Set([...value, member.member_name])]);
     setMentionMenu(false);
-    textarea.current?.focus();
   }
 
   function quoteFile(reference: string) {
@@ -690,9 +703,10 @@ export function GroupChatWorkspace({ groupId, directory, onBack }: {
               aria-controls={mentionMenu ? 'group-chat-mention-list' : undefined}
               aria-activedescendant={mentionMenu ? `group-chat-mention-${mentionIndex}` : undefined}
               onChange={(event) => {
-                setInput(event.target.value);
+                const { value, selectionStart, selectionEnd } = event.currentTarget;
+                setInput(value);
                 setMentionIndex(0);
-                setMentionMenu(event.target.value.endsWith('@'));
+                setMentionMenu(selectionStart === selectionEnd && value[selectionStart - 1] === '@');
               }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
