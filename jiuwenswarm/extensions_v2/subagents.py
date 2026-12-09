@@ -14,9 +14,9 @@ from openjiuwen.harness.rails.subagent import SubagentRail
 from openjiuwen.harness.schema.config import SubAgentConfig
 from openjiuwen.harness.schema.extension_spec import PluginSpec, PromptSectionSpec
 
-from .event_types.matching import match_pattern_subset
-
 from jiuwenswarm.agents.harness.common.rails.subagent_tool_activity_rail import SubagentToolActivityRail
+
+from .event_types.matching import match_pattern_subset
 
 SUBAGENT_CONTRIBUTIONS = "agent.subagents.collect"
 logger = logging.getLogger(__name__)
@@ -94,6 +94,13 @@ class PluginSubagentRail(AgentRail):
         binding = self.binding_for(name)
         return binding is not None and binding.contribution.managed_cancellation
 
+    async def detach_package(self, package_id: str) -> None:
+        """Unload the package from this agent and update its dispatch routes."""
+        async with self._lock:
+            if package_id in self._bindings:
+                await self._detach(package_id)
+                self._refresh_dispatch()
+
     async def before_invoke(self, ctx):
         if self.agent is None or ctx.agent is not self.agent or ctx.session is None:
             return
@@ -162,11 +169,11 @@ class PluginSubagentRail(AgentRail):
 
     def _refresh_dispatch(self):
         rails = self.agent.find_rails_by_type((SubagentRail,))
-        names = {
-            item.config.agent_card.name
-            for binding in self._bindings.values()
-            if (item := binding.contribution).synchronous and item.config is not None
-        }
+        names = set()
+        for binding in self._bindings.values():
+            item = binding.contribution
+            if item.synchronous and item.config is not None:
+                names.add(item.config.agent_card.name)
         # Update the synchronous route independently of an optional runtime-spawn route.
         for rail in rails:
             if names or self._synchronous_names:
@@ -180,10 +187,7 @@ class PluginSubagentRail(AgentRail):
 async def detach_plugin_subagents(package_id: str) -> None:
     """Remove a package's live contributions before the installed files are released."""
     for rail in tuple(_ACTIVE_RAILS):
-        async with rail._lock:
-            if package_id in rail._bindings:
-                await rail._detach(package_id)
-                rail._refresh_dispatch()
+        await rail.detach_package(package_id)
 
 
 def contribution_binding(agent, name: str) -> _Binding | None:
@@ -192,6 +196,7 @@ def contribution_binding(agent, name: str) -> _Binding | None:
     if find_rails is None:
         return None
     for rail in find_rails((PluginSubagentRail,)):
-        if binding := rail.binding_for(name):
+        binding = rail.binding_for(name)
+        if binding is not None:
             return binding
     return None

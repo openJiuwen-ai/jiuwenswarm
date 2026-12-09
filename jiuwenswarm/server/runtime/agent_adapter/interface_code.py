@@ -14,8 +14,6 @@ Code 模式独占逻辑全部收敛于此：
 
 from __future__ import annotations
 
-from jiuwenswarm.extensions_v2.subagents import PluginSubagentRail
-
 import asyncio
 import logging
 import os
@@ -123,6 +121,7 @@ from jiuwenswarm.common.tool_ownership import (
 from jiuwenswarm.common.utils import (
     get_agent_workspace_dir,
 )
+from jiuwenswarm.extensions_v2.subagents import PluginSubagentRail
 from jiuwenswarm.server.runtime.agent_adapter.code_agent_rail import CodeAgentRail
 from jiuwenswarm.server.runtime.agent_adapter.code_graph_flags import (
     CodeGraphFlags,

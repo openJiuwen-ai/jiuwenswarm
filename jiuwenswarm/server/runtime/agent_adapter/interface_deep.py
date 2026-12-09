@@ -8,8 +8,6 @@
 
 from __future__ import annotations
 
-from jiuwenswarm.extensions_v2.subagents import PluginSubagentRail
-
 from shutil import copytree
 from shutil import ignore_patterns
 from tempfile import TemporaryDirectory
@@ -489,6 +487,7 @@ from jiuwenswarm.agents.harness.common.tools.pptx_tools import read_pptx
 from jiuwenswarm.agents.harness.common.tools.spreadsheet_tools import read_spreadsheet
 from jiuwenswarm.agents.harness.common.tools.acp_output_tools import get_tools as get_acp_output_tools
 from jiuwenswarm.agents.harness.common.tools.acp_chat import acp_chat
+from jiuwenswarm.extensions_v2.subagents import PluginSubagentRail
 from jiuwenswarm.common.config import (
     get_config,
     get_available_models,
