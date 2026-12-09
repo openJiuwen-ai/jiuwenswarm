@@ -1833,6 +1833,8 @@ class RuntimeSupervisor:
                     await self._forward_wire(message, route=route)
                 elif not self._queue_forward(message, route):
                     await self._ack_delivery(message, False)
+            elif message.pop("_http_push_delivered", False):
+                await self._ack_delivery(message, True)
             else:
                 await self._ack_delivery(message, False)
             return
@@ -1930,9 +1932,10 @@ class RuntimeSupervisor:
                          request_id, route_key, message.get("sequence"))
             return None
         route = self._routes.get(route_key)
+        server_push = _is_server_push(payload)
         if route is not None:
             ws, send_lock = route
-        elif _is_server_push(payload) or payload.get("is_stream"):
+        elif server_push or payload.get("is_stream"):
             ws, send_lock = self._gateway_ws, self._gateway_lock
             from e2a.constants import E2A_WIRE_SERVER_PUSH_KEY
 
@@ -1947,12 +1950,45 @@ class RuntimeSupervisor:
             )
             return None
         if self._forwarder is None or ws is None or send_lock is None:
+            if server_push:
+                # 企业版没有常驻 WebSocket。事后推送改走本进程的 SSE 环。
+                # 调用方看到这个标记后按已送达回执，不再走 WebSocket 转发。
+                if self._publish_http_server_push(message["payload"], request_id):
+                    message["_http_push_delivered"] = True
+                return None
             logger.warning(
                 "[Supervisor] dropped worker wire; no Gateway connection request_id=%s",
                 request_id,
             )
             return None
         return ws, send_lock
+
+    @staticmethod
+    def _publish_http_server_push(payload: dict[str, Any], request_id: str) -> bool:
+        """把事后推送放进 Front 的 HttpPushHub。没有 SSE 订阅者时不算送达。"""
+        from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
+
+        try:
+            delivered = get_http_push_hub().publish(payload)
+        except Exception:
+            logger.warning(
+                "[Supervisor] dropped worker wire; HTTP push failed request_id=%s",
+                request_id,
+                exc_info=True,
+            )
+            return False
+        if delivered <= 0:
+            logger.warning(
+                "[Supervisor] dropped worker wire; no HTTP push subscriber request_id=%s",
+                request_id,
+            )
+            return False
+        logger.info(
+            "[Supervisor] wire_delivered via=http_push request_id=%s subscribers=%s",
+            request_id,
+            delivered,
+        )
+        return True
 
     async def _forward_wire(
         self, message: dict[str, Any], *, route: _GatewayRoute

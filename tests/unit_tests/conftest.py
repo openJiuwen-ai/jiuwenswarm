@@ -165,6 +165,19 @@ def _restore_inmemory_checkpointer():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _ensure_open_process_kernel():
+    """xdist 同 worker 上若有用例关掉全局 process_kernel，后续 session_paths/canonical_path 会连环 Kernel is closed。
+
+    与 checkpointer 隔离同理：每个用例开始前若发现已关闭则换一个新的 ResourceKernel。
+    """
+    from jiuwenswarm.runtime import kernel as kernel_module
+
+    if getattr(kernel_module._PROCESS_KERNEL, "_closed", False):
+        kernel_module._PROCESS_KERNEL = kernel_module.ResourceKernel()
+    yield
+
+
 def pytest_runtest_setup(item) -> None:
     path = getattr(item, "path", None) or getattr(item, "fspath", None)
     p = str(path) if path is not None else ""

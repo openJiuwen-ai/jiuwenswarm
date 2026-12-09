@@ -6224,6 +6224,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     chat={(
                       <ChatPanel
                         promptSuggestionBox={promptSuggestionBox}
+                        topicRecommendationEnabled={normalizeConfigBoolean(
+                          serverConfig?.topic_recommendation_enabled,
+                        )}
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}

@@ -42,14 +42,18 @@ _A2UI_DATA_BLOCKLIST = frozenset(
 
 
 def resolve_a2ui_config_row(enterprise: Any | None) -> dict[str, Any] | None:
-    """取出企业生效快照上首个启用的 A2UI 模板行。"""
+    """取出 A2UI 单值槽位的唯一模板行。
+
+    管理面 ``template_ref.a2ui`` 至多一条引用；加载侧也会截断多余 id。
+    若快照仍出现多行，只认第 0 行；该行 ``enabled=False`` 则视为无模板。
+    """
     entities = getattr(enterprise, "a2ui", None) if enterprise is not None else None
     if not entities:
         return None
     if isinstance(entities, (list, tuple)) and len(entities) > 1:
         logger.warning(
-            "[enterprise_a2ui_config] multiple a2ui templates configured, "
-            "only the first one takes effect: ids=%s",
+            "[enterprise_a2ui_config] single-value a2ui slot has multiple "
+            "templates, only the first one takes effect: ids=%s",
             [
                 entity.get("template_id")
                 for entity in entities

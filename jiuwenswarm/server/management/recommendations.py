@@ -25,12 +25,36 @@ class RecommendationsManagement:
         host = self.host
         params = dict(request.params) if isinstance(request.params, dict) else {}
         action = str(params.get("action") or "")
-        result = await host._recommendation_host_instance().handle(
-            action=action,
-            params=params,
-            session_id=str(request.session_id or ""),
-            request_id=str(request.request_id or ""),
-        )
+        # 企业版：RPC（欢迎页 topic_starters.get 等）也要挂上模板合并后的开关，
+        # 否则 is_topic_recommendation_enabled 仍读进程 yaml 的 null 默认值。
+        recommendation_turn = None
+        try:
+            from jiuwenswarm.enterprise import is_enterprise
+            if is_enterprise():
+                from jiuwenswarm.common.config import get_config
+                from jiuwenswarm.common.recommendation_config_source import (
+                    begin_recommendation_snapshot,
+                )
+                from jiuwenswarm.enterprise.config.config_provider import (
+                    resolve_agent_config,
+                )
+
+                resolved = await resolve_agent_config(get_config() or {}, request=request)
+                recommendation_turn = begin_recommendation_snapshot(
+                    resolved.config if isinstance(resolved.config, dict) else None
+                )
+            result = await host._recommendation_host_instance().handle(
+                action=action,
+                params=params,
+                session_id=str(request.session_id or ""),
+                request_id=str(request.request_id or ""),
+            )
+        finally:
+            if recommendation_turn is not None:
+                from jiuwenswarm.common.recommendation_config_source import (
+                    end_recommendation_snapshot,
+                )
+                end_recommendation_snapshot(recommendation_turn)
         if result.ok:
             resp = AgentResponse(
                 request_id=request.request_id,

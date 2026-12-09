@@ -149,6 +149,12 @@ export interface ChatHistoryPagerProps {
 
 interface ChatPanelProps {
   promptSuggestionBox: PromptSuggestionBox;
+  /**
+   * Enterprise: follow Manager recommendation template via config.get
+   * (`topic_recommendation_enabled`). Personal: omitted / ignored — welcome
+   * topic shell stays available; personalized generation still waits on RPC.
+   */
+  topicRecommendationEnabled?: boolean;
   onOpenGeneralSettings?: () => void;
   onSendMessage: (
     content: string,
@@ -1189,6 +1195,7 @@ const WELCOME_BUBBLE_HIDE_DELAY = 3000;
  */
 export const ChatPanel = React.memo(function ChatPanel({
   promptSuggestionBox,
+  topicRecommendationEnabled,
   onOpenGeneralSettings,
   onSendMessage,
   onEnsureSession,
@@ -1369,8 +1376,11 @@ export const ChatPanel = React.memo(function ChatPanel({
   const [pageVisible, setPageVisible] = useState(() => document.visibilityState === 'visible');
   const readyWhileHiddenRef = useRef(false);
   const [topicStarterErrorKey, setTopicStarterErrorKey] = useState<string | null>(null);
-  // Disabled still shows packaged cold-start cards; personalized generation waits on the switch.
-  const topicStartersEnabled = !isEnterprise();
+  // Personal: welcome topic shell stays on; personalized generation waits on the switch/RPC.
+  // Enterprise: follow Manager recommendation template (`topic_recommendation_enabled`).
+  const topicStartersEnabled = isEnterprise()
+    ? Boolean(topicRecommendationEnabled)
+    : true;
   const visibleTopicSlate = topicStartersEnabled && dynamicSlate?.visitId === topicStarterVisitId
     ? dynamicSlate.slate : null;
   const visibleTopicSlateId = visibleTopicSlate?.slateId;
