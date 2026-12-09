@@ -169,7 +169,7 @@ const plugin = {
 };
 
 function resetState({ installed = false, connected = false } = {}) {
-  const calls = { install: [], connect: [], use: [], detail: [], systemInstall: [] };
+  const calls = { install: [], connect: [], use: [], detail: [], systemInstall: [], systemToggle: [], systemUninstall: [], agentUninstall: [] };
   globalThis.connectorToastCalls = [];
   globalThis.pluginActionState = {
     packages: [plugin], localPackages: [plugin],
@@ -180,6 +180,7 @@ function resetState({ installed = false, connected = false } = {}) {
     detailCache: { [plugin.id]: { ...plugin, installed } },
     loadDetail: async () => true,
     install: async id => { calls.install.push(id); return { status: 'installed' }; },
+    uninstallMany: async ids => { calls.agentUninstall.push(...ids); return ids.map(id => ({ id, ok: true })); },
     discardImported: async () => {},
     clearInstallPending() {},
   };
@@ -190,14 +191,28 @@ function resetState({ installed = false, connected = false } = {}) {
   globalThis.connectorActionState = {
     connectors: [connector], builtinConnectors: [], myConnectors: [connector], busyMap: {},
     connect: async name => { calls.connect.push(name); return null; },
+    connectMany: async names => names.map(id => ({ id, ok: true })),
+    disconnectMany: async names => names.map(id => ({ id, ok: true })),
+    uninstallPackages: async ids => ids.map(id => ({ id, ok: true })),
   };
   globalThis.systemPluginActionState = {
     catalog: [], mine: [], detailCache: {}, busyIds: {}, installingIds: {}, loading: false,
+    listMeta: {
+      catalog: { total: 0, page: 1, pageSize: 30, hasMore: false, degraded: false, truncated: false, categories: [] },
+      mine: { total: 0, page: 1, pageSize: 30, hasMore: false, degraded: false, truncated: false, categories: [] },
+    },
+    loadCatalog: async () => true,
+    loadMine: async () => true,
     loadDetail: async () => true,
     install: async id => { calls.systemInstall.push(id); return { ok: true }; },
     uninstall: async () => ({ ok: true }),
+    uninstallMany: async ids => { calls.systemUninstall.push(...ids); return ids.map(id => ({ id, ok: true })); },
     reload: async () => ({ ok: true }),
     setEnabled: async () => ({ ok: true }),
+    setEnabledMany: async (ids, enable) => {
+      calls.systemToggle.push([ids, enable]);
+      return ids.map(id => ({ id, ok: true }));
+    },
   };
   globalThis.systemPluginActionApi = {
     catalog: async () => globalThis.systemPluginActionState.mine,
@@ -295,7 +310,7 @@ test('my installed disconnected MCP retains the connect action', async () => {
 });
 
 for (const [surface, props] of [
-  ['my extensions', calls => marketProps(calls)],
+  ['my extensions', calls => marketProps(calls, 'my', 'plugin', 'system')],
   ['plugin marketplace', calls => marketProps(calls, 'plugin', 'plugin', 'system')],
 ]) {
   test(`${surface} system plugin toggles do not replace the card action with installing copy`, async () => {
@@ -318,6 +333,207 @@ for (const [surface, props] of [
     });
   });
 }
+
+test('my extension plugin tabs keep agent and system lists separate', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState({ installed: true });
+  globalThis.systemPluginActionState.mine = [{
+    id: 'token-weather', packageId: 'token-weather', version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: 'Token 天气', en: 'Token Weather' },
+    displayDescription: { zh: '系统插件', en: 'System plugin' },
+    tags: [], avatar: null, installed: true, active: true, enabled: true,
+    source: 'hub', origin: 'hub',
+  }];
+
+  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'agent'), async host => {
+    assert.match(host.textContent, /本地插件/);
+    assert.doesNotMatch(host.textContent, /Token 天气/);
+    assert.equal(host.querySelector('[data-testid="connector-market-system-plugin-enabled"]'), null);
+
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-card-select"]').click());
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-enable"]'), null);
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-disable"]'), null);
+    assert.ok(host.querySelector('[data-testid="connector-market-batch-delete"]'));
+  });
+
+  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
+    assert.match(host.textContent, /Token 天气/);
+    assert.doesNotMatch(host.textContent, /本地插件/);
+    assert.ok(host.querySelector('[data-testid="connector-market-system-plugin-enabled"]'));
+  });
+});
+
+test('my extension second-level tabs split plugins into agent and system', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  const changes = [];
+  await render(MarketplacePage, {
+    ...marketProps(calls),
+    onMyKindChange: kind => changes.push(['my', kind]),
+    onPluginKindChange: kind => changes.push(['plugin', kind]),
+  }, async host => {
+    const tabs = [...host.querySelectorAll('[data-testid="connector-market-my-kind-tab"]')];
+    assert.deepEqual(tabs.map(tab => tab.textContent), ['Agent插件', '系统插件', '连接器']);
+    assert.deepEqual(tabs.map(tab => tab.getAttribute('data-variant')), ['agent', 'system', 'mcp']);
+    assert.equal(host.querySelector('[data-testid="connector-market-plugin-kind-tabs"]'), null);
+
+    await act(async () => tabs[1].click());
+    assert.deepEqual(changes, [['my', 'plugin'], ['plugin', 'system']]);
+  });
+});
+
+test('my system plugin list hides ranking sorts and forwards the source filter', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  const seen = [];
+  globalThis.systemPluginActionState.mine = [{
+    id: 'token-weather', packageId: 'token-weather', version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: 'Token 天气', en: 'Token Weather' },
+    displayDescription: { zh: '系统插件', en: 'System plugin' },
+    tags: [], avatar: null, installed: true, active: true, enabled: true,
+    source: 'hub', origin: 'hub',
+  }];
+  globalThis.systemPluginActionState.loadMine = async options => {
+    seen.push(options?.params);
+    return true;
+  };
+
+  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
+    assert.equal(seen.at(-1).sort_by, 'update_time');
+    assert.equal(seen.at(-1).order, 'desc');
+    assert.equal(seen.at(-1).source, undefined);
+
+    await act(async () => host.querySelector('[data-testid="marketplace-sort-filter"]').click());
+    const sortOptions = [...host.querySelectorAll('[data-testid="marketplace-sort-filter-option"]')];
+    assert.deepEqual(
+      sortOptions.map(option => option.textContent),
+      ['最近更新', '最早更新', '名称 A-Z', '名称 Z-A'],
+    );
+    await act(async () => sortOptions[2].click());
+    assert.equal(seen.at(-1).sort_by, 'name');
+    assert.equal(seen.at(-1).order, 'asc');
+
+    await act(async () => host.querySelector('[data-testid="marketplace-source-filter-mine"]').click());
+    await act(async () => host.querySelector(
+      '[data-testid="marketplace-source-filter-mine-option"][data-variant="local"]',
+    ).click());
+    assert.deepEqual(seen.at(-1).source, ['local']);
+  });
+});
+
+test('market list offers hot and download ranking sorts', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  await render(MarketplacePage, marketProps(calls, 'plugin'), async host => {
+    await act(async () => host.querySelector('[data-testid="marketplace-sort-filter"]').click());
+    const sortOptions = [...host.querySelectorAll('[data-testid="marketplace-sort-filter-option"]')];
+    assert.deepEqual(
+      sortOptions.map(option => option.textContent),
+      ['热门推荐', '最多下载', '最近更新', '最早更新', '名称 A-Z', '名称 Z-A'],
+    );
+  });
+});
+
+test('switching tabs restores the default sort like the source filter', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  const seen = [];
+  globalThis.pluginActionState.listMeta = {
+    packages: { total: 0, page: 1, pageSize: 20, hasMore: false, categories: [] },
+    mine: { total: 0, page: 1, pageSize: 20, hasMore: false, categories: [] },
+  };
+  globalThis.pluginActionState.listParams = { packages: {}, mine: {} };
+  globalThis.pluginActionState.loadList = async (filter, options) => {
+    seen.push({ list: 'plugin', ...options?.params });
+    return true;
+  };
+  globalThis.systemPluginActionState.loadMine = async options => {
+    seen.push({ list: 'system-mine', ...options?.params });
+    return true;
+  };
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    const props = marketProps(calls, 'plugin', 'plugin', 'agent');
+    await act(async () => root.render(React.createElement(MarketplacePage, props)));
+    await act(async () => host.querySelector('[data-testid="marketplace-sort-filter"]').click());
+    const earliest = [...host.querySelectorAll('[data-testid="marketplace-sort-filter-option"]')]
+      .find(option => option.textContent === '最早更新');
+    await act(async () => earliest.click());
+    assert.deepEqual(
+      { sort_by: seen.at(-1).sort_by, order: seen.at(-1).order },
+      { sort_by: 'update_time', order: 'asc' },
+    );
+
+    await act(async () => root.render(React.createElement(MarketplacePage, {
+      ...props, topTab: 'my', myKind: 'plugin', pluginKind: 'system',
+    })));
+    assert.deepEqual(
+      { list: seen.at(-1).list, sort_by: seen.at(-1).sort_by, order: seen.at(-1).order },
+      { list: 'system-mine', sort_by: 'update_time', order: 'desc' },
+    );
+
+    await act(async () => root.render(React.createElement(MarketplacePage, props)));
+    assert.deepEqual(
+      { list: seen.at(-1).list, sort_by: seen.at(-1).sort_by, order: seen.at(-1).order },
+      { list: 'plugin', sort_by: 'hot_score', order: 'desc' },
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('my system plugin batch enables and uninstalls all versions with explicit copy', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  globalThis.systemPluginActionState.mine = [{
+    id: 'token-weather', packageId: 'token-weather', version: '1.0.0', installedVersion: '1.0.0',
+    displayName: { zh: 'Token 天气', en: 'Token Weather' },
+    displayDescription: { zh: '系统插件', en: 'System plugin' },
+    tags: [], avatar: null, installed: true, active: true, enabled: true,
+    source: 'hub', origin: 'hub',
+  }];
+
+  await render(MarketplacePage, marketProps(calls, 'my', 'plugin', 'system'), async host => {
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-card-select"]').click());
+
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-enable"]').click());
+    let dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    assert.match(dialog.textContent, /启用所选项目/);
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+    assert.deepEqual(calls.systemToggle, [[['token-weather'], true]]);
+
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-card-select"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-delete"]').click());
+    dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    assert.match(dialog.textContent, /全部已安装版本/);
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+    assert.deepEqual(calls.systemUninstall, ['token-weather']);
+  });
+});
+
+test('my MCP batch actions use connection semantics', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  await render(MarketplacePage, marketProps(calls, 'my', 'mcp'), async host => {
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-manage"]').click());
+    await act(async () => host.querySelector('[data-testid="connector-market-card-select"]').click());
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-enable"]').textContent, '连接');
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-disable"]').textContent, '断开');
+
+    await act(async () => host.querySelector('[data-testid="connector-market-batch-enable"]').click());
+    const dialog = document.querySelector('[data-testid="connector-market-confirm-dialog"]');
+    assert.match(dialog.textContent, /连接所选连接器/);
+    await act(async () => dialog.querySelector('[data-testid="connector-market-confirm-ok"]').click());
+    assert.equal(host.querySelector('[data-testid="connector-market-batch-bar"]'), null);
+  });
+});
 
 test('system plugin marketplace install confirms when another plugin is enabled', async () => {
   await i18next.changeLanguage('zh');
