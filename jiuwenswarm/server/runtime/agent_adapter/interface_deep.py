@@ -18842,10 +18842,13 @@ class JiuWenSwarmDeepAdapter:
             return None
 
         try:
+            from jiuwenswarm.common.todo_snapshot import todo_storage_lock
+
             deep_config = self._instance.deep_config
             tool = TodoWriteTool(
                 workspace=deep_config.workspace.get_node_path(WorkspaceNode.TODO),
                 operation=getattr(deep_config, "sys_operation", None),
+                storage_lock=todo_storage_lock,
             )
             updated_todos = await tool.cancel_pending(session_id)
             if updated_todos and self._stream_event_rail is not None:
@@ -22275,7 +22278,12 @@ class JiuWenSwarmDeepAdapter:
 
                 if chunk_type == "todo.updated":
                     todos = payload.get("todos", []) if isinstance(payload, dict) else []
-                    return {"event_type": "todo.updated", "todos": todos}
+                    projected = {"event_type": "todo.updated", "todos": todos}
+                    if isinstance(payload, dict):
+                        session_id = payload.get("session_id")
+                        if isinstance(session_id, str) and session_id.strip():
+                            projected["session_id"] = session_id.strip()
+                    return projected
 
                 if chunk_type == "context.usage":
                     usage_payload = normalize_context_usage_payload(payload)
