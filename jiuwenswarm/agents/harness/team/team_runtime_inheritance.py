@@ -614,11 +614,33 @@ def _build_context_processor_rail(config: dict[str, Any] | None) -> ContextProce
     into all three passive compressor configs so leader / teammates compress
     with ``auto_compression.model_name`` (empty → the member's own main model)
     instead of silently falling back to the main model.
+
+    ``history_flush`` MUST stay wired to ``flush_history_writes_async``, exactly as
+    the main-agent builder does. Without it ``ContextProcessorRail.init`` never
+    calls ``context_engine.set_history_flush``, so both durability hooks for
+    passive compression silently no-op:
+
+    * ``SessionModelContext.get_context_window`` skips ``save_contexts`` +
+      ``_last_committed_history_timestamp`` + ``commit`` right after a passive
+      compression completes;
+    * ``ContextProcessorRail.after_react_iteration`` skips its iteration
+      checkpoint.
+
+    The compressed window then survives only in memory until the round-end
+    ``save_contexts`` + ``commit``. A cancel / stream_error / restart in between
+    makes rewind fall back to the pre-compression baseline (or replay
+    ``history.jsonl`` raw messages), so the compression has to run again. Omitting
+    this parameter is a silent assembly drift — ``tests/unit_tests/agents/harness/
+    test_team_context_processor_rail.py`` locks it against the main-agent builder.
     """
     try:
         from typing import List, Tuple
 
         from openjiuwen.harness.prompts import resolve_language
+
+        from jiuwenswarm.server.runtime.session.session_history import (
+            flush_history_writes_async,
+        )
 
         user_processors: List[Tuple[str, dict]] = []
         ctx_cfg: dict[str, Any] = {}
@@ -667,10 +689,11 @@ def _build_context_processor_rail(config: dict[str, Any] | None) -> ContextProce
         rail = ContextProcessorRail(
             processors=user_processors if user_processors else None,
             preset=True,
+            history_flush=flush_history_writes_async,
         )
         logger.info(
             "[TeamRuntime] ContextProcessorRail created (preset=True), "
-            "user_processors=%s auto_compression=%s",
+            "user_processors=%s auto_compression=%s history_flush=enabled",
             [p[0] for p in user_processors] if user_processors else "none",
             "enabled" if auto_compression_cfg is not None else "disabled",
         )
