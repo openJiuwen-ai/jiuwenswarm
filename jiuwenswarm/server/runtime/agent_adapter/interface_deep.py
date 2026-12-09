@@ -42,7 +42,6 @@ from openjiuwen.core.foundation.tool import ToolCard, McpServerConfig
 from openjiuwen.core.common.logging import server_logger
 from openjiuwen.core.runner import Runner
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
-from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
 from openjiuwen.core.single_agent import AgentCard, ReActAgentConfig
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.core.sys_operation import (
@@ -287,6 +286,7 @@ from jiuwenswarm.server.runtime.agent_adapter.deep.checkpoint_db import (
     _gateway_db_pool_kwargs,
     attach_enterprise_db_client_if_needed,
     build_checkpointer_conf,
+    create_or_reuse_checkpointer,
     ensure_persistent_checkpointer,
     format_checkpointer_log_target,
     get_configured_checkpoint_type,
@@ -5202,12 +5202,14 @@ class JiuWenSwarmDeepAdapter:
                     build_postgresql_engine=_build_postgresql_async_engine,
                 )
 
-                checkpointer = await CheckpointerFactory.create(
-                    CheckpointerConfig(type=checkpoint_type, conf=conf),
+                checkpointer = await create_or_reuse_checkpointer(
+                    checkpoint_type,
+                    conf,
                 )
                 self._checkpointer = checkpointer
-                # Do not set process-wide default here: concurrent agents must keep
-                # using their own self._checkpointer (align with test/jiuwenclaw).
+                # Do not set process-wide default here: distinct directories keep
+                # independent instances, while same-root jsonl entries reuse one
+                # instance via create_or_reuse_checkpointer().
                 self._bind_checkpointer_to_rails()
                 logger.info(
                     "[JiuWenSwarmDeepAdapter] checkpointer ready: type=%s %s",
