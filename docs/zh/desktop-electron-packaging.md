@@ -53,6 +53,12 @@ Electron 启动时 `findAvailablePorts()` 按组扫描（最多 20 组），整�
 入口：`scripts/build-electron-exe.ps1`（macOS 对应 `build-electron-exe.sh`）。
 快捷方式：`jiuwenswarm/channels/desktop/electron/package.json` 的 `electron:build*` 脚本。
 
+Windows EXE 和 macOS DMG 的内置后端使用 `pyproject.toml` 和 `uv.lock` 锁定的 `openjiuwen` Git 提交。
+本次验证的提交与 PyPI 发行件都标为 `0.1.22`。使用 PyPI 的 `openjiuwen==0.1.22` 时，默认创建的两个浏览器成员会注册相同的工具 ID。[已验证的 SDK 提交](https://gitcode.com/openJiuwen/agent-core/commit/388467b6cfdb6e358ecae7240b78cb87220b58b2)
+
+改用 PyPI 出包时，选择包含成员工具隔离修复的确切发行版本，用该发行件验证两个成员的工具 ID 各自独立，再更新依赖声明和锁文件并重建后端。
+Windows 使用 `-ReuseBackend` 时，确认复用的后端也由已验证的 SDK 构建。[上游修复与回归用例](https://github.com/openJiuwen-ai/agent-core/pull/3487)
+
 三种构建模式：
 - 正式：`.\scripts\build-electron-exe.ps1`
 - 测试：`-Test`（写入 `.test` 标记 → 打包版开放 F12 DevTools）
@@ -60,7 +66,7 @@ Electron 启动时 `findAvailablePorts()` 按组扫描（最多 20 组），整�
 
 流程：
 
-1. `uv sync --extra dev --extra claude --extra codex`（FrontendOnly 跳过）
+1. `uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc`（FrontendOnly 跳过）
 2. 前端 `vite build`（`ELECTRON=true` → `base: './'`；`$env:ELECTRON` 用 try/finally 恢复避免污染 shell）
 3. electron 目录 `npm install`（Electron runtime 来自 `node_modules/electron/dist`）
 4. `build_config.py --sync --emit-json` 读取 **dist 目录名 / exe 名 / 版本号**（当前 `workswarm` / `workswarm.exe` / pyproject 版本，单一来源，不写死；`--sync` 对齐 build-exe.ps1，否则 pyproject 改版本后 spec 漂移守卫会硬失败）→ PyInstaller 打后端 → 冻结 exe 自检 A2UI bundle（同 build-exe.ps1）
