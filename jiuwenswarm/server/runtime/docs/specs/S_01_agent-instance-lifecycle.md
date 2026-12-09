@@ -6,8 +6,8 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_01 / agent-instance-lifecycle |
-| 关联模块 | `jiuwenswarm/server/runtime/agent_manager.py`、`tenant_agent_pool.py`、`tenant_catalog_registry.py`、`session_owner_routing.py`、`runtime_scope.py`、`tenant_context.py` |
-| 最近一次修订日期 | 2026-11-09 |
+| 关联模块 | `jiuwenswarm/server/runtime/agent_manager.py`、`tenant_agent_pool.py`、`tenant_catalog_registry.py`、`session_owner_routing.py`、`runtime_scope.py`、`tenant_context.py`、`agent_adapter/interface_deep.py` |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -25,6 +25,7 @@ JiuWenSwarm 门面实例的缓存 / 借用 / 退休 / 重建**。即：
   `recreate_agent`；会话 id 分配。
 - 隔离原语：`RuntimeScopeKey`（进程级注册表隔离键）、`tenant_context.py`
   （workspace ContextVar 绑定）、`session_owner_routing.py`（owner 身份回绑）。
+- 请求资源边界：adapter 流结束前释放本请求的 MCP 注册，再向调用方宣布暂停或完成。
 
 ### 本规约不管什么
 
@@ -90,6 +91,12 @@ JiuWenSwarm 门面实例的缓存 / 借用 / 退休 / 重建**。即：
   `RuntimeScopeKey`，不许自拼 tuple。
 - **N12 workspace_key 禁 `__`**：`bind_workspace_key` 对含 `__` 的值抛
   ValueError（目录名安全）。
+- **N13 流终态在请求资源释放之后**：`process_message_stream_impl` 只在委托流与
+  请求清理正常结束后发送本 `request_id` 的 `is_complete=True` 帧；包括
+  `chat.invocation_paused`。普通进度、问答卡和其它请求的帧继续即时转发。清理失败
+  或取消时，不发送暂存的成功帧。消费者 `aclose()` 必须同步关闭委托流，再清理
+  request-scoped MCP，不能依赖生成器垃圾回收。空闲会话回收在该边界后执行，其维护
+  异常不能覆盖当前请求的结果。继承该入口的 Flash/Code 同遵此约束。
 
 ## 接口契约
 
@@ -136,6 +143,10 @@ JiuWenSwarm 门面实例的缓存 / 借用 / 退休 / 重建**。即：
   （sync_agents_configs.py）→ diff → removed: `_evict_manager_cache`；added/updated:
   `replace_active_env` → `_ensure_agent_manager` → `apply_sync_config`（[[S_03]]）→
   `registry.upsert`。
+- **P6 adapter 流收尾**：`JiuWenSwarmDeepAdapter.process_message_stream_impl`
+  session 子流与插话绑定收尾 → 父 `_process_message_stream_impl` 暂存当前请求终态 →
+  `cleanup_request_scoped_office_claw_mcp` → 发出暂存终态 → 空闲 adapter 回收。
+  本请求执行/清理异常向上抛出，不发送暂存成功帧；无关回收异常只记录日志。
 
 ## 修改检查单
 
@@ -145,6 +156,8 @@ JiuWenSwarm 门面实例的缓存 / 借用 / 退休 / 重建**。即：
   判定一起改**，并核对 interface_deep 的 `guard_stale_interrupt_response` 终态卡拒绝。
 - 给 TenantAgentPool 缓存加淘汰策略 → 先评估 N7（HITL 暂停存活）与
   `_refresh_agent_manager_cache` touch 路径。
+- 改流式转发或请求清理 → 验证 N13 的暂停、完成、异常、取消及 `aclose()` 顺序，
+  并检查网关把暂停转为非 final 事件后的下游判定。
 - 新增进程级租户池 → 挂进 `_evict_manager_cache`（N8）并用 `RuntimeScopeKey`（N11）。
 
 ## 与其它 spec 的关系

@@ -58,11 +58,6 @@ async def test_flash_reuses_request_lifecycle(name, monkeypatch, request):
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Delegated stream closure does not synchronously release request-scoped MCP resources",
-)
 async def test_flash_stream_aclose_releases_registration():
     parent = JiuwenSwarmFlashAdapter()
     parent._is_session_scoped_adapter = False

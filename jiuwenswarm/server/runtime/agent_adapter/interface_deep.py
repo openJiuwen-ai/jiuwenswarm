@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, aclosing, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -17594,12 +17594,27 @@ class JiuWenSwarmDeepAdapter:
             if getattr(self, "_steering_control", None) is None:
                 self._steering_control = SteeringSession(self._resolve_steering_runtime)
             binding = self._steering_control.bind_request(request)
+        terminal_chunks: list[AgentResponseChunk] = []
         try:
-            async for chunk in self._process_message_stream_impl(request, inputs):
-                yield chunk
+            async with aclosing(self._process_message_stream_impl(request, inputs)) as stream:
+                async for chunk in stream:
+                    # A session child must finish its steering scope before a
+                    # pause/final. The parent separately waits for request MCP
+                    # cleanup, then forwards the boundary before idle eviction.
+                    if (
+                        self._is_session_scoped_adapter
+                        and chunk.is_complete
+                        and chunk.request_id == request.request_id
+                    ):
+                        terminal_chunks.append(chunk)
+                    else:
+                        yield chunk
         finally:
             if binding is not None:
                 await self._steering_control.finish_request(binding)
+        # Cleanup errors and cancellation propagate without a success boundary.
+        for chunk in terminal_chunks:
+            yield chunk
 
     async def _process_message_stream_impl(
         self, request: AgentRequest, inputs: dict[str, Any]
@@ -17709,43 +17724,62 @@ class JiuWenSwarmDeepAdapter:
             )
 
             request_mcp = None
+            terminal_chunks: list[AgentResponseChunk] = []
             try:
-                # Session preparation can yield while cancellation begins.
-                stopping_error = await get_team_stopping_error(request, inputs.get("query"))
-                if stopping_error is not None:
-                    yield AgentResponseChunk(
-                        request_id=request.request_id, channel_id=request.channel_id,
-                        payload=stopping_error, is_complete=True, metadata=request.metadata or {},
-                    )
-                    return
-                if not is_team_control_continuation(request, inputs.get("query")):
-                    try:
-                        request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
-                    except McpRegistryChatError as mcp_err:
-                        yield AgentResponseChunk(
-                            request_id=request.request_id,
-                            channel_id=request.channel_id,
-                            payload={"event_type": "chat.error", "error": str(mcp_err)},
-                            is_complete=True,
-                            metadata=request.metadata or {},
-                        )
-                        return
-                with bind_active_office_claw_mcp_tools(
-                    request_mcp.tool_ids if request_mcp is not None else ()
-                ):
-                    async for chunk in session_adapter.process_message_stream_impl(request, inputs):
-                        yield chunk
-                return
-            finally:
-                _LLM_TRACE_SESSION_ID.reset(_early_trace_sid)
-                reset_log_session_id(_early_log_sid)
-                _LLM_TRACE_REQUEST_ID.reset(_early_trace_rid)
-                _LLM_TRACE_ITERATION.reset(_early_trace_iter)
-                _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
                 try:
-                    await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                    # Session preparation can yield while cancellation begins.
+                    stopping_error = await get_team_stopping_error(request, inputs.get("query"))
+                    if stopping_error is not None:
+                        terminal_chunks.append(AgentResponseChunk(
+                            request_id=request.request_id, channel_id=request.channel_id,
+                            payload=stopping_error, is_complete=True, metadata=request.metadata or {},
+                        ))
+                    else:
+                        try:
+                            if not is_team_control_continuation(request, inputs.get("query")):
+                                request_mcp = await session_adapter.register_request_scoped_office_claw_mcp(request)
+                        except McpRegistryChatError as mcp_err:
+                            terminal_chunks.append(AgentResponseChunk(
+                                request_id=request.request_id,
+                                channel_id=request.channel_id,
+                                payload={"event_type": "chat.error", "error": str(mcp_err)},
+                                is_complete=True,
+                                metadata=request.metadata or {},
+                            ))
+                        else:
+                            with bind_active_office_claw_mcp_tools(
+                                request_mcp.tool_ids if request_mcp is not None else ()
+                            ):
+                                async with aclosing(
+                                    session_adapter.process_message_stream_impl(request, inputs)
+                                ) as stream:
+                                    async for chunk in stream:
+                                        if chunk.is_complete and chunk.request_id == request.request_id:
+                                            terminal_chunks.append(chunk)
+                                        else:
+                                            yield chunk
                 finally:
+                    _LLM_TRACE_SESSION_ID.reset(_early_trace_sid)
+                    reset_log_session_id(_early_log_sid)
+                    _LLM_TRACE_REQUEST_ID.reset(_early_trace_rid)
+                    _LLM_TRACE_ITERATION.reset(_early_trace_iter)
+                    _LLM_TRACE_MODEL_NAME.reset(_early_trace_model)
+                    await session_adapter.cleanup_request_scoped_office_claw_mcp(request_mcp)
+                # The child has finished its steering scope and this request's
+                # MCP resources are released. Unrelated idle-session maintenance
+                # must not delay or invalidate the current request's boundary.
+                for chunk in terminal_chunks:
+                    yield chunk
+            finally:
+                try:
                     await self._evict_idle_session_adapters()
+                except Exception:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] idle session eviction failed after request: request_id=%s",
+                        request.request_id,
+                        exc_info=True,
+                    )
+            return
 
         if self._deepresearch_rewrite_tx_uncertain:
             yield AgentResponseChunk(
