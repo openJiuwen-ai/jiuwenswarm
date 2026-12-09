@@ -162,3 +162,4 @@
 
 | `features/groupChat` | `group-chat` | 群聊创建、成员、公开消息、任务卡片与产物 |
 | `features/webui/presentation` | `webui-presentation` | 应用形态宿主; 悬浮启动器与关闭; 悬浮/桌面容器控制 |
+| `features/toolRevert` | `tool-revert` | 工具撤销抽屉(按轮列出操作);撤销单确认框;撤销结果 |
