@@ -131,7 +131,7 @@ def get_office_ace_user_profile_config(
       external memory 已开启（engine ∈ {external, both} 且 provider 非空）
       AND provider == "officeace_cloud"
       AND endpoint/api_key/user_id 齐全
-    任一不满足 → ``enabled`` 为 False（rail/后台拉取不挂载，零残留）。
+    任一不满足 → ``enabled`` 为 False（不挂载画像 rail，不触发按需拉取）。
 
     user_id 复用上层 ``memory.external.user_id``（不在此段单独配置）。
 

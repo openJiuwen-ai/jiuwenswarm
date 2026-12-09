@@ -355,10 +355,10 @@ memory:
   #   pc  ：用下方 OFFICE_ACE_USER_PROFILE_* 专用凭证。
   office_ace_user_profile:
     # 启用条件由 external memory 开关 + provider=officeace_cloud 隐含控制，无独立 enabled 段。
-    # endpoint/api_key/user_id 任一为空 → rail/后台拉取不挂载（零残留）。
+    # endpoint/api_key/user_id 任一为空 → 不挂载画像 rail，不触发按需拉取。
     endpoint: ${OFFICE_ACE_USER_PROFILE_ENDPOINT:-}
     api_key: ${OFFICE_ACE_USER_PROFILE_API_KEY:-}
-    fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 后台周期拉取间隔（分钟）
+    fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 缓存新鲜度及空结果/404 检查周期（分钟，下限 1；无后台任务）
     max_chars: ${OFFICE_ACE_USER_PROFILE_MAX_CHARS:-8000}                    # 注入 prompt 的最大字符数
     timeout_seconds: ${OFFICE_ACE_USER_PROFILE_TIMEOUT:-15}                 # 单次拉取超时（秒）
 

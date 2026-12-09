@@ -1330,8 +1330,8 @@ class JiuWenSwarmDeepAdapter:
         self._memory_rail: MemoryRail | None = None
         self._external_memory_rail: Any = None
         self._external_memory_rail_registered: bool = False
-        # OfficeAceUserProfileRail：独立于 engine 的用户画像 rail，有后台周期任务，
-        # 走 config 驱动注册（不随热重载销毁，保留后台任务状态）。
+        # OfficeAceUserProfileRail：按 config 注册，在 before_model_call 内按需拉取，
+        # 无后台任务；不随一般热重载销毁，以保留刷新冷却状态。
         self._office_ace_user_profile_rail: Any = None
         self._office_ace_user_profile_rail_registered: bool = False
         # 记忆 embedding 配置指纹：用于检测 embed 段变化并据此重建 MemoryRail。
