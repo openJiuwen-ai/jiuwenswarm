@@ -181,6 +181,24 @@ test('interrupt and answer put session_id in path', () => {
   assert.deepEqual(answer.jsonBody, { request_id: 'q1', answers: { a: 1 } });
 });
 
+test('swarmflow run controls assemble the gateway REST routes', () => {
+  // 详情面板任务进度的暂停/恢复/停止走企业 HTTP 传输；缺行会在客户端直接
+  // METHOD_NOT_FOUND（兜底文案"请求失败"），请求根本到不了网关。
+  for (const action of ['pause', 'resume', 'stop']) {
+    const assembled = assembleWebRest(
+      `swarmflow.${action}`,
+      { session_id: 'sid', run_id: 'wf_1' },
+      BASE
+    );
+    assert.ok(assembled, `swarmflow.${action} must map to an enterprise HTTP route`);
+    assert.equal(assembled.verb, 'POST');
+    assert.equal(assembled.kind, 'unary');
+    assert.equal(assembled.url, `/api/v1/sessions/sid/swarmflow/actions/${action}`);
+    // session_id 由路径消费，剩余的 run_id 进 JSON body（网关 WS handler 的 params 形态）。
+    assert.deepEqual(assembled.jsonBody, { run_id: 'wf_1' });
+  }
+});
+
 test('missing path placeholder throws, no half url', () => {
   assert.throws(
     () => assembleWebRest('chat.interrupt', { intent: 'cancel' }, BASE),
