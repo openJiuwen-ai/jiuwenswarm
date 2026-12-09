@@ -6,8 +6,8 @@ server/agents 侧消费方经本路径取用（拍板 #10 方向：母仓反向�
 gateway 仓）；B3 拆仓时随 shim 收敛退役。
 """
 
-from gateway.auth.remote_config import *  # noqa: F401,F403
-from gateway.auth.remote_config import (  # noqa: F401
+from agent_gateway.auth.remote_config import *  # noqa: F401,F403
+from agent_gateway.auth.remote_config import (  # noqa: F401
     Any,
     CONFIG_URL_ENV,
     DEFAULT_CONFIG_URL,
@@ -21,7 +21,6 @@ from gateway.auth.remote_config import (  # noqa: F401
     _DISABLED_VALUES,
     _RETRY_AFTER_FAILURE_S,
     _RETRY_BACKOFF_MAX_S,
-    _RETRY_JITTER,
     _VERSION_KEY,
     _as_str_set,
     _background_refreshing,
@@ -50,7 +49,6 @@ from gateway.auth.remote_config import (  # noqa: F401
     logging,
     os,
     parse_config,
-    random,
     re,
     requests_request,
     set_config_for_test,

@@ -25,7 +25,7 @@
 
 export type ConnectorIntegrationType = 'stdio-mcp' | 'cli' | 'remote-mcp' | 'skill-only';
 export type ConnectorConnectionState = 'connected' | 'disconnected' | 'connecting' | 'error';
-export type ConnectorSource = 'built_in' | 'customize' | 'hub';
+export type ConnectorSource = 'built_in' | 'customize' | 'hub' | 'preset';
 // connectorStore.busyMap 的取值——per-name 进行中的重操作种类（原来只是个 boolean，卡片一律显示
 // "连接中"，2026-08-11 用户发现点"解绑"卡片却显示"连接中"才暴露这个问题：busy 态需要知道具体
 // 是哪种操作才能给出准确文案，见 mcpState.ts busyLabelKey）。
@@ -51,8 +51,15 @@ export interface ConnectorSummary {
   icon?: string | null;
   // "我的"vs"广场"归属的唯一依据，见文件头注释。
   source: ConnectorSource;
+  /** Hub / multi-source catalogue id; absent for built_in / customize. */
+  sourceId?: string;
   installed: boolean;
+  /** Catalogue / remote latest version (enterprise SPI list keeps this when installed). */
   version?: string;
+  /** Local ledger version when installed (enterprise SPI list). */
+  installedVersion?: string;
+  /** True when installed_version differs from version (enterprise SPI list). */
+  hasUpdate?: boolean;
   tags?: string[];
 }
 
@@ -96,6 +103,10 @@ export interface ConnectorDetail extends ConnectorSummary {
   url?: string;
   headers?: Record<string, string>;
   timeoutS?: number;
+  /** Runtime extension: Keycloak token endpoint for X-Actor-Token. */
+  dynamicTokenUrl?: string;
+  sslVerify?: boolean;
+  serverTlsVerify?: boolean;
 }
 
 export type ConnectorConnectResponseType =
@@ -124,6 +135,8 @@ export interface ConnectorConnectResponse {
   code?: string;
   runtime?: string;
   installCmd?: string;
+  /** MCP_HTTP_ERROR 的服务端状态码。 */
+  status?: string;
   item?: Record<string, unknown>;
   installedSkills?: string[];
   serverIdScope?: string;

@@ -54,7 +54,8 @@ def _drain_write() -> None:
         sm._METADATA_QUEUE.task_done()
 
 
-def test_owner_stop_persists_without_changing_session_activity_or_other_metadata():
+def test_owner_stop_persists_without_changing_session_activity_or_other_metadata(caplog):
+    caplog.set_level("DEBUG", logger=sm.__name__)
     from jiuwenswarm.server.runtime.organization_execution import owner_is_stopped, set_owner_stopped
 
     sm.update_session_metadata(
@@ -70,6 +71,11 @@ def test_owner_stop_persists_without_changing_session_activity_or_other_metadata
     assert stored["title"] == "original"
     set_owner_stopped("owner-stop", False)
     assert not owner_is_stopped("owner-stop", "owner")
+    assert "[Runtime] metadata_submitted" in caplog.text
+    assert "[Runtime] metadata_committed" in caplog.text
+    assert "organization_owner_stopped" in caplog.text
+    assert "sync=True" in caplog.text
+    assert "original" not in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["sync", "queued", "full"])

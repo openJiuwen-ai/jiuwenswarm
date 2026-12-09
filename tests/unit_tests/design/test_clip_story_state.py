@@ -20,23 +20,21 @@ from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
     narrative_from_wan_prompt,
 )
 from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import apply_wan_call_locks
-from jiuwenswarm.server.runtime.designer.pipeline.wan_reference_binding import (
-    build_wan_reference_binding,
-)
 
 
 def test_child_walk_away_is_finished_event_not_replayed() -> None:
     chars = [{"id": "char_child", "name": "Child"}, {"id": "char_dad", "name": "Dad"}]
     events = extract_finished_events(
-        "Dad sits by the window. Child walked away from the table.",
+        "",
         characters=chars,
         on_screen=["char_child", "char_dad"],
         clip_index=1,
+        source={"end_state": {"exited": ["char_child"]}},
     )
     kinds = {e["type"] for e in events}
     assert "exit" in kinds
     child_exit = next(e for e in events if e.get("character_id") == "char_child")
-    assert "walk" in child_exit["already_done"].lower() or "left" in child_exit["already_done"].lower()
+    assert "left" in child_exit["already_done"].lower()
     assert not any(e.get("character_id") == "char_dad" and e["type"] == "exit" for e in events)
 
 
@@ -45,6 +43,7 @@ def test_seat_hold_and_exit_stamp_onto_next_clip() -> None:
     src = {
         "setting_id": "set_1",
         "on_screen": ["char_dad", "char_child"],
+        "end_state": {"exited": ["char_child"], "pose": "dad at the window"},
         "blocking": {
             "landmark": "window",
             "positions": [
@@ -142,12 +141,10 @@ def test_wan_api_clause_does_not_paste_prior_prompt_marker() -> None:
         clip_index=2,
     )
     assert marker not in wan
-    assert "from Image" in wan or "from image" in wan.lower() or "Image 1 is" in wan
+    assert wan == "character1 sits with the family at the table in the last reference."
     assert "do not" not in wan.lower()
     assert "R2V CAST LOCK" not in wan
     assert "animate ONLY people already in Image 1" not in wan
-    bind = build_wan_reference_binding(cfg=c2, graph=graph, prior_last_frame=True, prior_last_frame_count=1)
-    assert "NOT attached" in bind or "not attached" in bind.lower()
     clause = handoff_clause_for_prompt(
         [{"clip_index": 1, "clip_action": "child walked away", "wan_prompt": marker * 8}],
         this_clip_index=2,
@@ -289,10 +286,6 @@ async def test_clip_execute_does_not_attach_prior_last_frame(
         "jiuwenswarm.server.runtime.designer.handlers.clip.generate_clip_video",
         fake_generate,
     )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff.extract_last_frame",
-        lambda *a, **k: None,
-    )
     clip = next(n for n in graph["nodes"] if n["id"] == "n_clip_2")
     await ClipNodeHandler().execute(clip, ctx)
     refs = [Path(x).resolve() for x in (seen.get("reference_images") or [])]
@@ -403,11 +396,8 @@ async def test_first_clip_uses_character_specs_and_scene_spec_not_first_frame(
         "jiuwenswarm.server.runtime.designer.handlers.clip.generate_clip_video",
         fake_generate,
     )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff.extract_last_frame",
-        lambda *a, **k: None,
-    )
     clip = next(n for n in graph["nodes"] if n["id"] == "n_clip_1")
+    clip["config"]["prompt"] = "Dad reads by the window."
     await ClipNodeHandler().execute(clip, ctx)
     refs = [Path(x).resolve() for x in (seen.get("reference_images") or [])]
     assert seen.get("first_frame") in (None, "")
@@ -561,74 +551,6 @@ def test_regenerate_packet_keeps_prompt_and_upstream_image(tmp_path: Path) -> No
     assert packet["upstream"][0]["prompt"].startswith("ONE person")
 
 
-def test_director_rewrites_lock_essay_into_image_binding() -> None:
-    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
-        director_approve_video_prompt,
-    )
-
-    essay = (
-        "STYLE LOCK (film-wide, non-negotiable): photoreal cinematic — never cartoon restyle.\n"
-        "FORBID: no morphing, no extras. The Teenage Son does not appear.\n"
-        "The Mother nods once while the Young Child leans forward.\n"
-        'The Father says: "You shall write them on the doorposts of your house and on your gates."'
-    )
-    cfg = {
-        "cast_names": ["Mother", "Young Child"],
-        "on_screen": ["Mother", "Young Child"],
-        "offscreen": ["Father", "Teenage Son"],
-        "clip_action": "The Mother nods once while the Young Child leans forward.",
-        "camera": "slow pan right",
-        "costume_lock": "Mother: dusty rose blouse; Young Child: pale yellow sweater",
-        "speech_by_character": {
-            "Father": "You shall write them on the doorposts of your house and on your gates.",
-        },
-        "previous_clip_wan_prompt": (
-            "The scene is as in Image 3: the warm dining room. "
-            "Mother from Image 1, wearing dusty rose, seated near the table screen-left "
-            "in the scene from Image 3, is listening. "
-            "Young Child from Image 2, wearing pale yellow, seated near the table screen-right "
-            "in the scene from Image 3, is leaning forward."
-        ),
-        "previous_clip_action": "The Mother listens while the Young Child leans forward.",
-        "seat_anchors": {
-            "Mother": {"pose": "seated", "landmark": "table", "screen": "screen-left"},
-            "Young Child": {"pose": "seated", "landmark": "table", "screen": "screen-right"},
-        },
-        "scene_specs": {
-            "place": "the warm dining room",
-            "lighting": "warm golden-hour from the window",
-            "objects": ["wooden table", "Bible"],
-        },
-        "style_lock": {"look": "photoreal cinematic"},
-    }
-    approved, notes = director_approve_video_prompt(essay, cfg=cfg, graph={})
-    assert "director_rewrote" in notes
-    low = approved.lower()
-    assert "mother from image 1" in low or "from image 1" in low
-    assert "young child from image 2" in low or "from image 2" in low
-    assert "scene is as in image 3" in low or "in the scene from image 3" in low
-    assert "wearing" in low
-    # Silent offscreen omitted; speaking offscreen may be heard — exited never named.
-    assert "teenage son" not in low
-    assert (
-        "continue after" in low
-        or "same setting" in low
-        or "same placement" in low
-        or "continues" in low
-        or "scene is as in image" in low
-        or "in the scene from image" in low
-    )
-    assert "seated" in low or "near the table" in low or "screen-left" in low
-    assert "scene description" in low or "golden-hour" in low or "warm" in low
-    assert "nods once" in approved or "leans forward" in approved.lower()
-    assert "doorposts" in approved
-    assert "FORBID" not in approved
-    assert "do not" not in approved.lower()
-    assert "STYLE LOCK" not in approved
-    assert "On screen:" not in approved
-    assert "for example" not in low
-
-
 def test_compose_weaves_language_and_time_of_day() -> None:
     from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
         compose_practice_prompt,
@@ -666,6 +588,37 @@ def test_compose_weaves_language_and_time_of_day() -> None:
     assert "night" in filled.lower()
     assert "LANGUAGE LOCK" not in filled
     assert "TIME OF DAY LOCK" not in filled
+
+
+def _scored_graph() -> dict:
+    return {
+        "nodes": [
+            {"id": "n_clip_1", "type": "video", "config": {"pipeline": "clip"}},
+            {"id": "n_music", "type": "audio", "config": {"pipeline": "music"}},
+            {"id": "n_compose", "type": "video", "config": {"pipeline": "compose"}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "n_clip_1", "target": "n_compose"},
+            {"id": "e2", "source": "n_music", "target": "n_compose"},
+        ],
+    }
+
+
+def test_clip_prompt_leaves_the_score_to_a_music_node_feeding_compose() -> None:
+    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+        compose_practice_prompt,
+    )
+
+    cfg = {
+        "cast_names": ["Alex"],
+        "on_screen": ["Alex"],
+        "clip_action": "Alex pours coffee.",
+        "bgm_lock": {"instruments": "solo piano and strings", "mood": "warm morning"},
+    }
+    # A clip never scores the film, with or without a music node feeding compose.
+    for graph in ({}, _scored_graph()):
+        prompt = compose_practice_prompt(cfg=cfg, graph=graph, action=cfg["clip_action"])
+        assert "solo piano and strings" not in prompt
 
 
 def test_compose_keeps_prior_prompt_continuity() -> None:

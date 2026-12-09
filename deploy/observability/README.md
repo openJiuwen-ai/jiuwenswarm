@@ -51,7 +51,7 @@ later with `upload_traces_to_langfuse.py`.
 编辑 `~/.jiuwenswarm/config/config.yaml`:
 
 ```yaml
-team_observability:
+observability:
   enabled: true
   exporter: "file"
   # traces_dir 留空则默认写入 ~/.jiuwenswarm/.trace
@@ -144,10 +144,10 @@ docker-compose down -v
 
 ## Enable in Jiuwenswarm
 
-编辑 `~/.jiuwenswarm/config/config.yaml`，将 `team_observability.enabled` 设为 `true`，重启即可。
+编辑 `~/.jiuwenswarm/config/config.yaml`，将 `observability.enabled` 设为 `true`，下一次 Agent、Team 或 Code 请求同步时应用到共享导出策略。若同时修改 exporter 类型、endpoint 或凭据，需重启以重建 provider。
 
 ```yaml
-team_observability:
+observability:
   enabled: true
   endpoint: http://localhost:4317
 ```
@@ -159,7 +159,7 @@ team_observability:
 Application sends traces to local Collector. Auth is handled by Collector.
 
 ```yaml
-team_observability:
+observability:
   enabled: true
   exporter: "otlp_grpc"
   endpoint: "http://localhost:4317"
@@ -171,7 +171,7 @@ team_observability:
 Application sends traces directly to Langfuse Cloud (bypasses local Collector).
 
 ```yaml
-team_observability:
+observability:
   enabled: true
   exporter: "otlp_http"
   endpoint: "https://cloud.langfuse.com/api/public/otel/v1/traces"
@@ -182,7 +182,7 @@ team_observability:
 ### Method 3: Console Output (Debug)
 
 ```yaml
-team_observability:
+observability:
   enabled: true
   exporter: "console"
 ```
@@ -191,10 +191,12 @@ Traces printed as JSON to console.
 
 ## Configuration Reference
 
+All fields live under the top-level `observability` section. The `enabled` switch controls export for Team, Agent and Code in the same process; UI, evolution and plugins can still request span capture when export is disabled. Legacy `team_observability` / `agent_observability` sections, and the earlier `observability.team.enabled` / `observability.agent.enabled` switches, are migrated into the single `observability.enabled` switch automatically on upgrade (false only when every legacy switch was false).
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | True | Enable/disable observability |
-| `service_name` | str | "openjiuwen-agent-teams" | OTel resource service name |
+| `enabled` | bool | true | Enable tracing (shared by Team and single-agent / coding-agent) |
+| `service_name` | str | "jiuwenswarm" | OTel resource service name |
 | `exporter` | str | "otlp_grpc" | Exporter type: `otlp_grpc`, `otlp_http`, `console`, `file` |
 | `endpoint` | str | "http://localhost:4317" | OTLP endpoint URL |
 | `traces_dir` | str | "~/.jiuwenswarm/.trace" | Output dir for the `file` exporter (empty → default) |

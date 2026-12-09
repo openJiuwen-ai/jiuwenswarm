@@ -10,22 +10,10 @@ function normalizeBase(input: string): string {
   return input.replace(/\/+$/, "");
 }
 
-export function getApiPrefix(): string {
-  return normalizeBase(import.meta.env?.VITE_API_PREFIX || '');
-}
-
-export function resolveApiUrl(path: string): string {
-  if (!path || /^(https?:|\/\/|data:|blob:)/i.test(path)) return path;
-  const prefix = getApiPrefix();
-  if (!prefix) return path;
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  return cleanPath === prefix || cleanPath.startsWith(`${prefix}/`) ? cleanPath : `${prefix}${cleanPath}`;
-}
-
 export function getApiBase(): string {
   const desktopApiBase = typeof window !== 'undefined' ? window.jiuwenDesktop?.apiBase : undefined;
   if (desktopApiBase) return normalizeBase(desktopApiBase);
-  const raw = import.meta.env.VITE_API_BASE as string | undefined;
+  const raw = import.meta.env?.VITE_API_BASE as string | undefined;
   if (!raw) return "";
   return normalizeBase(raw);
 }
@@ -33,11 +21,11 @@ export function getApiBase(): string {
 export function getWsBase(): string {
   const desktopWsBase = typeof window !== 'undefined' ? window.jiuwenDesktop?.wsBase : undefined;
   if (desktopWsBase) return normalizeBase(desktopWsBase);
-  const raw = import.meta.env.VITE_WS_BASE as string | undefined;
+  const raw = import.meta.env?.VITE_WS_BASE as string | undefined;
   if (raw) return normalizeBase(raw);
   const apiBase = getApiBase();
-  if (!apiBase) return "";
-  return apiBase.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+  if (apiBase) return apiBase.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+  return "";
 }
 
 export type WebTransport = "websocket" | "http";
@@ -61,12 +49,14 @@ function parseWebTransportToken(raw: string): WebTransport | null {
  * 未指定时企业版默认 http，个人版默认 websocket。
  */
 export function getWebTransport(): WebTransport {
-  const injected = parseWebTransportToken(String(window.__JIUWEN_WEB_TRANSPORT__ ?? ""));
+  const injected = typeof window === 'undefined'
+    ? null
+    : parseWebTransportToken(String(window.__JIUWEN_WEB_TRANSPORT__ ?? ""));
   if (injected) {
     return injected;
   }
   const fromEnv = parseWebTransportToken(
-    String(import.meta.env.VITE_WEB_TRANSPORT ?? import.meta.env.VITE_TRANSPORT ?? ""),
+    String(import.meta.env?.VITE_WEB_TRANSPORT ?? import.meta.env?.VITE_TRANSPORT ?? ""),
   );
   if (fromEnv) {
     return fromEnv;
@@ -77,11 +67,11 @@ export function getWebTransport(): WebTransport {
 /**
  * 浏览器访问 Gateway `/api` 的根路径。
  * 个人版页面与 Gateway 同源，用 `/api`。
- * 企业版页面从管理端打开，用 `/gateway-api`，管理端再改写成 Gateway 的 `/api`。
+ * Enterprise uses `/gateway-api` on its dedicated user origin, forwarded by Nginx and the user backend.
  * 桌面端或显式绝对地址时，根是该地址下的 `/api`。
  */
 export function getGatewayApiRoot(): string {
-  const raw = import.meta.env.VITE_GATEWAY_HTTP_BASE ?? import.meta.env.VITE_WEB_HTTP_BASE;
+  const raw = import.meta.env?.VITE_GATEWAY_HTTP_BASE ?? import.meta.env?.VITE_WEB_HTTP_BASE;
   if (raw) {
     const normalized = normalizeBase(raw);
     if (normalized.endsWith("/api/v1") || normalized.endsWith("/v1")) {

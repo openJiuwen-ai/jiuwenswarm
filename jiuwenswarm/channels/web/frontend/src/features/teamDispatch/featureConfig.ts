@@ -63,6 +63,33 @@ export function normalizeTeamBootstrapMode(value: unknown): TeamBootstrapMode | 
 }
 
 /**
+ * 会话实际生效的人类成员（HITT）开关，对应后端 TeamAgentSpec.enable_hitt：
+ * 未拨过即打开，与团队配置 enable_hitt 的默认值一致。
+ */
+export function resolveTeamEnableHitt(sessionValue: boolean | undefined): boolean {
+  return sessionValue ?? true;
+}
+
+export function normalizeTeamEnableHitt(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
+ * Restore the dispatch mode from metadata.
+ *
+ * Older builds could persist bootstrap_mode but lose dispatch_mode when the
+ * two async metadata writes raced. bootstrap_mode is only valid for scheduled
+ * dispatch, so its presence is enough to recover the session after refresh.
+ */
+export function resolveRestoredTeamDispatchMode(
+  dispatchMode: unknown,
+  bootstrapMode: unknown,
+): TeamDispatchMode | undefined {
+  return normalizeTeamDispatchMode(dispatchMode)
+    ?? (normalizeTeamBootstrapMode(bootstrapMode) ? 'scheduled' : undefined);
+}
+
+/**
  * 欢迎页的调度模式在建会话时落成显式值，使首条 chat.send 带上 team_dispatch_mode 并由后端持久化。
  * 实验开关打开时团队配置为 scheduled，因此用户没拨过开关也要显式下发 autonomous，保证开关默认关闭；
  * 实验开关关闭且用户没拨过开关时返回 undefined：不下发，后端沿用团队配置。
@@ -79,6 +106,14 @@ export function resolveNewSessionDispatchMode(
  * 保证子开关默认关闭且不被团队配置里的 framework 静默接管）；非 scheduled 时不下发——
  * 后端会拒绝 framework + 非 scheduled 的组合，这里从源头避免发出它。
  */
+/**
+ * 建会话时落成的 HITT 开关：总是显式下发，使开关展示的值就是团队实际生效的值，
+ * 不被团队配置静默改写。
+ */
+export function resolveNewSessionEnableHitt(pendingValue: boolean | undefined): boolean {
+  return resolveTeamEnableHitt(pendingValue);
+}
+
 export function resolveNewSessionBootstrapMode(
   dispatchMode: TeamDispatchMode | undefined,
   pendingMode: TeamBootstrapMode | undefined,

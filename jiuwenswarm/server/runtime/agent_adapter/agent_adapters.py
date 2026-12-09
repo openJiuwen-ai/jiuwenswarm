@@ -13,6 +13,7 @@ import logging
 import os
 from typing import Any, AsyncIterator, Protocol, runtime_checkable
 
+from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,10 @@ class AgentAdapter(Protocol):
     The Facade (JiuWenSwarm) depends only on this interface; individual
     adapter modules implement it without any coupling to each other.
     """
+
+    def get_session_workspace_paths(self, session_id: str) -> RuntimeWorkspacePaths | None:
+        """Return an existing session's bound paths without creating runtime."""
+        ...
 
     async def create_instance(self, config: dict[str, Any] | None = None, *,
                               mode: str = "claw", sub_mode: str = None) -> None:
@@ -129,12 +134,18 @@ def resolve_sdk_choice() -> str:
     return _DEFAULT_SDK
 
 
-def create_adapter(sdk: str | None = None, *, mode: str = "agent") -> AgentAdapter:
+def create_adapter(
+    sdk: str | None = None,
+    *,
+    mode: str = "agent",
+    sub_mode: str | None = None,
+) -> AgentAdapter:
     """Factory function to create SDK adapter instance.
 
     Args:
         sdk: SDK name, if None will resolve from environment.
-        mode: Instance mode, "agent" (default) or "code".
+        mode: Instance mode, "agent" (default), "code", or "ptc".
+        sub_mode: Sub-mode used when ``mode == "ptc"`` to select Work vs Code base adapter.
 
     Returns:
         AgentAdapter instance for the specified SDK and mode.
@@ -146,7 +157,13 @@ def create_adapter(sdk: str | None = None, *, mode: str = "agent") -> AgentAdapt
     sdk_name = sdk or resolve_sdk_choice()
 
     if sdk_name == "harness":
-        if mode == "code":
+        if mode == "minimal":
+            from jiuwenswarm.server.runtime.agent_adapter.interface_minimal import MinimalAdapter
+            return MinimalAdapter()
+        use_code_adapter = mode == "code" or (
+            mode == "ptc" and str(sub_mode or "").strip().lower() in {"code", "code.plan"}
+        )
+        if use_code_adapter:
             from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
             return JiuwenSwarmCodeAdapter()
         from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter

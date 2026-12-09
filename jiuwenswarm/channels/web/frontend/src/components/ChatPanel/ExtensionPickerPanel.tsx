@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
+import { isEnterprise } from '../../edition';
 import { useChatStore, useSessionStore } from '../../stores';
 import { useConnectorStore } from '../../stores/connectorStore';
 import { usePluginPackageStore } from '../../stores/pluginPackageStore';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { localizedText } from '../../types/pluginPackage';
 import type { ConnectorConnectResponse } from '../../types/connector';
 import { getSkillAvatar } from '../../utils/skillAvatar';
@@ -16,9 +18,15 @@ import { CliAuthModal } from '../ConnectorMarket/CliAuthModal';
 import { requestManageView } from '../ConnectorMarket';
 import { usePendingConnectorFlow, PendingConnectorModals } from '../ConnectorMarket/usePendingConnectorFlow';
 import { Switch } from '../Switch';
-import { Tabs } from '../ui';
-import { resolvePluginPickerIdentifiers } from '../../features/equipmentMarketplace';
+import { Tabs, toast } from '../ui';
+import {
+  isPluginBlockedInWorkMode,
+  isPresetConnectorSource,
+  resolvePluginPickerIdentifiers,
+} from '../../features/equipmentMarketplace';
 import { pruneEnabledExtensions } from '../../utils/enabledExtensions';
+import { getEquipmentDefaults } from '../../services/equipmentDefaultsApi';
+import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import PlusIcon from '../../assets/agent-management/agent-plus.svg?react';
 import { PickerSearchInput } from './PickerSearchInput';
 
@@ -35,20 +43,31 @@ interface ExtensionPickerPanelProps {
   panelRef: RefObject<HTMLDivElement>;
   /** 一级"+"菜单展开方向：up 时面板与触发项底边齐平向上生长（见 PickerPanel direction） */
   direction?: 'up' | 'down';
+  teamMemoryOnly?: boolean;
 }
 
 /**
  * "+"菜单"扩展"项的二级面板：插件/MCP 两个 tab + 搜索 + 列表，已连接/已安装显示会话内开关
  * （切换 sessionStore.enabledPlugins/enabledMcps，不随 chat.send 清空，见该 store 头部注释），
  * 未连接/未安装显示连接icon（点击走 mcp.connect 三态流程或 plugin_packages.install）。
+ * 企业版隐藏插件页签，只保留连接器（与连接器广场对齐）。
  * 渲染在"+"菜单内部，与智能体/技能面板同款定位（见 ChatPanel.css .chat-agent-picker 规则）。
  */
-export function ExtensionPickerPanel({ onClose, panelRef, direction }: ExtensionPickerPanelProps) {
+export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryOnly = false }: ExtensionPickerPanelProps) {
   const { t, i18n } = useTranslation();
+  const enterprise = isEnterprise();
   const activeSessionId = useChatStore((s) => s.activeSessionId);
+  const workMode = useWorkspaceStore((s) => s.workMode);
   const enabledPlugins = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledPlugins ?? []);
+  const draftMode = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.mode);
+  const draftDisabledPlugins = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.draftDisabledPlugins);
+  const extensionsHydrated = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.extensionsHydrated);
+  const showDefaultSelection = workMode !== 'design' && (teamMemoryOnly
+    ? activeSessionId === NEW_CONVERSATION_ID || !extensionsHydrated
+    : activeSessionId === NEW_CONVERSATION_ID && draftMode === 'agent');
   const enabledMcps = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledMcps ?? []);
-  const [tab, setTab] = useState<'plugin' | 'mcp'>('plugin');
+  const [selectedTab, setTab] = useState<'plugin' | 'mcp'>(enterprise ? 'mcp' : 'plugin');
+  const tab = teamMemoryOnly ? 'plugin' : selectedTab;
   const [searchQuery, setSearchQuery] = useState('');
 
   const packages = usePluginPackageStore((s) => s.localPackages);
@@ -73,6 +92,31 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
   const loadConnectorList = useConnectorStore((s) => s.loadList);
   const connectMcp = useConnectorStore((s) => s.connect);
 
+  // 无快照新会话的默认装备预勾选：仅在会话未 hydrate 时触发一次——
+  // 已 hydrate 说明后端快照已恢复（App.tsx restoreSessionEquipment）或用户已手动改过，
+  // 默认集不得覆盖；团队模式不适用（装备走 team spec 级，后端 restore 对 team 直接跳过，
+  // 这里保持一致）。预填即 hydrate：首条消息带显式默认数组，所见即所发。默认集为空或
+  // 读取失败时不动——保持省略字段，后端回填在发送时兜底（活读取，晚于面板打开
+  // 的新增默认仍能生效），行为与旧前端完全一致。
+  const runtimeMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.mode ?? '');
+  useEffect(() => {
+    const sid = activeSessionId;
+    if (!sid || extensionsHydrated || runtimeMode.startsWith('team')) return;
+    let cancelled = false;
+    getEquipmentDefaults()
+      .then((view) => {
+        if (cancelled || !view.mcp?.length) return;
+        useSessionStore.getState().prefillDefaultMcps(sid, view.mcp);
+      })
+      .catch(() => {
+        // 默认装备读取失败不影响面板正常使用；后端回填兜底仍然有效。
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionId, extensionsHydrated, runtimeMode]);
+
   const [tokenTarget, setTokenTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
   const [authTarget, setAuthTarget] = useState<{ name: string; response: ConnectorConnectResponse } | null>(null);
 
@@ -84,7 +128,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
       const id = connectingPluginIdRef.current;
       connectingPluginIdRef.current = null;
       if (id) {
-        clearInstallPending(id);
+        clearInstallPending(id, true);
         void installPlugin(id);
       }
     },
@@ -125,8 +169,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
   // 才用非静默调用走正常的 loading 态，避免用户盯着一片空白却看不出到底是"真没数据"还是"正在
   // 加载中"。
   useEffect(() => {
-    void loadPluginList('mine', { silent: packages.length > 0 });
-    void loadConnectorList('local', { silent: myConnectors.length > 0 });
+    if (!enterprise) {
+      void loadPluginList('mine', { silent: packages.length > 0 });
+    }
+    if (!teamMemoryOnly) void loadConnectorList('local', { silent: myConnectors.length > 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -138,7 +184,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
   useEffect(() => {
     if (!activeSessionId) return;
     pruneEnabledExtensions(activeSessionId);
-  }, [activeSessionId, installedMap, pluginConnectionStateMap, myConnectors]);
+  }, [activeSessionId, installedMap, pluginConnectionStateMap, myConnectors, workMode, enabledPlugins]);
 
   useEffect(() => {
     // 授权/连接弹窗（ConnectTokenModal/CliAuthModal，含 pluginInstallFlow/pluginReconnectFlow
@@ -158,9 +204,9 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
 
   const filteredPlugins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return packages;
-    return packages.filter((p) => localizedText(p.displayName, i18n.language).toLowerCase().includes(q));
-  }, [packages, searchQuery, i18n.language]);
+    return packages.filter((p) => (!teamMemoryOnly || p.id === 'agent-memory-plugin')
+      && (!q || localizedText(p.displayName, i18n.language).toLowerCase().includes(q)));
+  }, [packages, searchQuery, i18n.language, teamMemoryOnly]);
 
   const filteredMcps = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -176,11 +222,32 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
   // 用户反馈：最后一条 MCP 顶出弹出框外——根因是之前用 minHeight 只兜底"不小于"，条目一多没有
   // 封顶）。两个 tab 都没数据时 itemCount 是 0，PickerPanel 不写显式高度，退回空态自然撑满。
 
-  function handleTogglePlugin(id: string) {
+  function handleTogglePlugin(id: string, isEnabled: boolean) {
     const sid = useChatStore.getState().activeSessionId;
     if (!sid) return;
     const store = useSessionStore.getState();
-    if (enabledPlugins.includes(id)) store.removeEnabledPlugin(sid, id);
+    if (isPluginBlockedInWorkMode(id, useWorkspaceStore.getState().workMode)) {
+      store.removeEnabledPlugin(sid, id);
+      toast.open({
+        id: 'ttse-work-mode-notice',
+        content: (
+          <Trans
+            i18nKey="chat.ttseWorkModeNotice"
+            components={{ strong: <strong data-testid="chat-panel-ttse-work-mode-setting" /> }}
+          />
+        ),
+        variant: 'info',
+        duration: 6,
+        closable: true,
+        testId: 'chat-panel-ttse-work-mode-notice',
+      });
+      return;
+    }
+    if (sid === NEW_CONVERSATION_ID) store.setDraftPluginEnabled(id, !isEnabled);
+    else if (isEnabled && teamMemoryOnly && !extensionsHydrated) {
+      // An older Team session can inherit the default before it has an equipment snapshot.
+      store.restoreSessionEquipment(sid, { plugin_names: [], mcp: enabledMcps });
+    } else if (isEnabled) store.removeEnabledPlugin(sid, id);
     else store.addEnabledPlugin(sid, id);
   }
 
@@ -188,6 +255,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
     const sid = useChatStore.getState().activeSessionId;
     if (!sid) return;
     const store = useSessionStore.getState();
+    const preset = isEnterprise() && isPresetConnectorSource(
+      myConnectors.find((connector) => connector.name === name)?.source,
+    );
+    if (preset) store.markPresetMcpApplied(sid, name);
     if (enabledMcps.includes(name)) store.removeEnabledMcp(sid, name);
     else store.addEnabledMcp(sid, name);
   }
@@ -241,21 +312,34 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
         direction={direction}
         testId="chat-panel-extension-picker-panel"
         rowHeight={LIST_ROW_HEIGHT}
-        itemCount={Math.max(filteredPlugins.length, filteredMcps.length)}
+        itemCount={teamMemoryOnly ? filteredPlugins.length : Math.max(filteredPlugins.length, filteredMcps.length)}
         tabs={
-          <Tabs
-            role="tablist"
-            wrapperTestId="chat-panel-extension-picker-tabs"
-            itemTestId="chat-panel-extension-picker-tab"
-            bordered
-            className="mb-4 text-sm"
-            value={tab}
-            onChange={setTab}
-            items={[
-              { value: 'plugin', label: t('connectorMarket.tabs.plugin') },
-              { value: 'mcp', label: t('connectorMarket.tabs.mcp') },
-            ]}
-          />
+          teamMemoryOnly ? undefined : enterprise ? (
+            <Tabs
+              role="tablist"
+              wrapperTestId="chat-panel-extension-picker-tabs"
+              itemTestId="chat-panel-extension-picker-tab"
+              bordered
+              className="mb-4 text-sm"
+              value="mcp"
+              onChange={() => setTab('mcp')}
+              items={[{ value: 'mcp', label: t('connectorMarket.tabs.mcp') }]}
+            />
+          ) : (
+            <Tabs
+              role="tablist"
+              wrapperTestId="chat-panel-extension-picker-tabs"
+              itemTestId="chat-panel-extension-picker-tab"
+              bordered
+              className="mb-4 text-sm"
+              value={tab}
+              onChange={setTab}
+              items={[
+                { value: 'plugin', label: t('connectorMarket.tabs.plugin') },
+                { value: 'mcp', label: t('connectorMarket.tabs.mcp') },
+              ]}
+            />
+          )
         }
         search={
           <PickerSearchInput
@@ -295,7 +379,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
             const avatar = getSkillAvatar(label);
             const installed = installedMap[marketplaceId];
             const linked = (pluginConnectionStateMap[marketplaceId] ?? 'disconnected') === 'connected';
-            const isEnabled = enabledPlugins.includes(sessionPluginName);
+            const selectedByDefault = showDefaultSelection && pkg.defaultEnabled === true && pkg.installed
+              && pkg.connectionState === 'connected' && !draftDisabledPlugins?.includes(sessionPluginName);
+            const isEnabled = !isPluginBlockedInWorkMode(sessionPluginName, workMode)
+              && (enabledPlugins.includes(sessionPluginName) || selectedByDefault);
             const isConnectingThis =
               connectingPluginIdRef.current === marketplaceId &&
               (pluginInstallFlow.active || pluginReconnectFlow.active);
@@ -318,7 +405,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
                 {busy ? (
                   <Loader2 className="chat-extension-picker__spinner" size={16} />
                 ) : installed && linked ? (
-                  <Switch checked={isEnabled} onChange={() => handleTogglePlugin(sessionPluginName)} />
+                  <Switch checked={isEnabled} onChange={() => handleTogglePlugin(sessionPluginName, isEnabled)} />
                 ) : installed ? (
                   <ConnectButton
                     label={t('chat.extensionConnect')}
@@ -349,7 +436,10 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
           tab === 'mcp' &&
           filteredMcps.map((connector) => {
             const avatar = getSkillAvatar(connector.displayName);
-            const linked = connector.connectionState === 'connected';
+            // Preset chrome is enterprise-only; personal edition UI stays unchanged.
+            const isPreset = isEnterprise() && isPresetConnectorSource(connector.source);
+            // Presets are template-delivered: always session-togglable, never Connect CTA.
+            const linked = isPreset || connector.connectionState === 'connected';
             const isEnabled = enabledMcps.includes(connector.name);
             const busy = Boolean(busyMap[connector.name]);
             return (
@@ -358,6 +448,7 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
                 className="chat-skill-select__item chat-extension-picker__item"
                 data-testid="chat-panel-extension-picker-item"
                 data-variant={connector.name}
+                data-source={connector.source}
               >
                 <EntityAvatar
                   iconUrl={connector.icon ?? undefined}
@@ -365,7 +456,14 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction }: Extension
                   className="chat-skill-select__avatar"
                 />
                 <ItemDescCell text={connector.description ?? undefined} handlers={tooltipHandlers}>
-                  <div className="chat-skill-select__item-name">{connector.displayName}</div>
+                  <div className="chat-skill-select__item-name">
+                    {connector.displayName}
+                    {isPreset ? (
+                      <span className="chat-extension-picker__preset-tag">
+                        {t('connectorMarket.filters.preset', { defaultValue: '预置' })}
+                      </span>
+                    ) : null}
+                  </div>
                 </ItemDescCell>
                 {busy ? (
                   <Loader2 className="chat-extension-picker__spinner" size={16} />

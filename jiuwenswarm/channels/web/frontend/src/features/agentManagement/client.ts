@@ -2,6 +2,7 @@ import { withCatalogCache, type CatalogCacheMetadata } from '../catalogCache';
 import { isEnterprise } from '../../edition';
 import { connectorApi } from '../../services/connectorApi';
 import { webRequest } from '../../services/webClient';
+import { installSkillWithPlan } from '../../components/SkillPanel/SkillPackInstallPlan';
 import { requestEquipmentList } from '../equipmentListRequest';
 import {
   AgentInstallPendingError,
@@ -180,7 +181,7 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
             webRequest,
             'agent_templates.list',
             params,
-            !options.query,
+            { preferCache: !options.query },
           );
         const payload = isEnterprise()
           ? await retryWhilePodStarting(loadCatalog, { onWaiting: options.onPodStarting })
@@ -297,6 +298,8 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
             source: item.source,
             runtimePackageName,
             ...(item.hubAssetId ? { hubAssetId: item.hubAssetId } : {}),
+            ...(item.sourceId ? { sourceId: item.sourceId } : {}),
+            ...(item.version ? { version: item.version } : {}),
             installed: item.installed,
             icon: item.icon,
           };
@@ -321,11 +324,14 @@ export function createLiveAgentManagementClient(): AgentManagementClient {
       try {
         const hubAssetId = option.hubAssetId?.trim();
         if (option.source === 'teamskillshub' && hubAssetId) {
-          const payload = await webRequest<{ success?: boolean; detail?: string }>(
+          const payload = await installSkillWithPlan<{ success?: boolean; detail?: string; cancelled?: boolean }>(
             'skills.teamskillshub.install',
             { asset_id: hubAssetId, force: false, display_name: option.name },
             { timeoutMs: 180000 },
           );
+          if (payload.cancelled) {
+            throw new AgentManagementError('', 'skill_install_cancelled', false);
+          }
           if (payload?.success === false) {
             throw new AgentManagementError(
               payload.detail || 'Team skill installation failed',

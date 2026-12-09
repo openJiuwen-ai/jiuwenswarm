@@ -94,13 +94,36 @@ test('Design creation failure clears the composer busy state without creating an
   assert.deepEqual(calls.ordinary, []);
 });
 
-test('enterprise does not enter Design creation even with a stale design workspace value', async () => {
+test('enterprise first send reports ordinary session creation through failure even in a stale Design workspace', async () => {
   const { calls, context } = designFixture(true);
+  const progress = [];
+  const restored = [];
+  const errors = [];
+  let rejectCreation;
   context.isConversationModelGroupBlocked = () => false;
   context.isMultiModelCollaborationEnabled = () => false;
-  await (await callback('handleSendMessage', context))('ordinary enterprise chat');
-  assert.deepEqual(calls.design, []);
+  context.setStartingFirstConversation = (pending) => progress.push(pending);
+  context.restoreUnsentInput = (...args) => restored.push(args);
+  context.isWorkspaceQuotaError = () => false;
+  context.setCreateErrorNotice = (error) => errors.push(error);
+  context.createConversationSession = (_request, params) => {
+    calls.ordinary.push(params);
+    return new Promise((_resolve, reject) => { rejectCreation = reject; });
+  };
+
+  const send = await callback('handleSendMessage', context);
+  const pending = send('ordinary enterprise chat');
+  assert.deepEqual(progress, [true]);
+  await send('duplicate');
   assert.equal(calls.ordinary.length, 1);
+  assert.deepEqual(calls.design, []);
+
+  rejectCreation(new Error('session.create failed'));
+  await pending;
+  assert.deepEqual(progress, [true, false]);
+  assert.deepEqual(restored, [['new', 'ordinary enterprise chat']]);
+  assert.equal(errors.length, 1);
+  assert.equal(context.creatingSessionRef.current, false);
 });
 
 test('Team attachment waits for connection and restored Team metadata', async () => {
@@ -281,4 +304,20 @@ test('share export and recovery share the same known-error mapping with a safe f
   assert.equal(keyFor(new Error('unknown')), 'share.exportFailed');
   assert.equal(keyFor(new Error('toString')), 'share.exportFailed');
   assert.equal(keyFor(null), 'share.exportFailed');
+});
+
+
+test('personal and cluster shells both mount the shared login dialog', () => {
+  const personalBranch = findNode(node => ts.isIfStatement(node)
+    && node.expression.getText(tree) === 'isJiuwenMate');
+  const shells = [personalBranch.thenStatement, tree];
+  for (const shell of shells) {
+    let dialogs = 0;
+    function visit(node) {
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === 'LoginDialog') dialogs += 1;
+      ts.forEachChild(node, visit);
+    }
+    visit(shell);
+    assert.equal(dialogs, shell === tree ? 2 : 1);
+  }
 });

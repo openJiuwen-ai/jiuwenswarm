@@ -12,7 +12,6 @@ import pytest
 from openjiuwen.core.foundation.llm import AssistantMessage, ToolCall
 from openjiuwen.core.session.interaction.interactive_input import InteractiveInput
 from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
-from openjiuwen.harness.schema.task import TodoItem, TodoStatus
 
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY, ToolInterruptEntry, ToolInterruptionState
 from openjiuwen.harness.schema.interaction import SendInputRequest
@@ -42,6 +41,18 @@ from jiuwenswarm.server.runtime.agent_adapter.permission_dispatch import (
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_voice_context_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Permission fixtures have no persisted speech or real history cursor.
+
+    Voice import and restore validation run in the shared conversation tests;
+    these tests exercise only interruption and permission dispatch ownership.
+    """
+    from jiuwenswarm.server.runtime.session import conversation_context
+
+    monkeypatch.setattr(conversation_context, "sync_conversation_context", AsyncMock())
 
 
 def _build_cancel_request(session_id: str = "tui_sess_1") -> AgentRequest:
@@ -316,53 +327,31 @@ def test_nonpermission_resume_dispatch_rejects_live_permission_scope() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cancel_pending_todos_uses_public_tool_api(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Cancel unfinished todos through TodoModifyTool.invoke, not its internals."""
-    from jiuwenswarm.agents.harness.common.tools.todo_compat import (
-        CompatibleTodoModifyTool,
-    )
+async def test_cancel_pending_todos_updates_shared_storage(tmp_path) -> None:
+    from openjiuwen.harness.tools.todo import TodoWriteTool
 
-    todos = [
-        TodoItem(id="pending", status=TodoStatus.PENDING),
-        TodoItem(id="running", status=TodoStatus.IN_PROGRESS),
-        TodoItem(id="done", status=TodoStatus.COMPLETED),
-    ]
-    todo_tool = CompatibleTodoModifyTool(operation=MagicMock())
-    todo_tool.load_todos = AsyncMock(return_value=todos)
-    todo_tool.save_todos = AsyncMock()
-    todo_tool.invoke = AsyncMock(wraps=todo_tool.invoke)
-
-    resource_mgr = MagicMock()
-    resource_mgr.get_tool.return_value = todo_tool
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.agent_adapter.interface_deep.Runner.resource_mgr",
-        resource_mgr,
-    )
-
-    ability_manager = MagicMock()
-    ability_manager.get.return_value = MagicMock(id="todo_modify")
-    instance = MagicMock(ability_manager=ability_manager, card=None)
-    formatted_todos = [{"id": "pending", "status": "cancelled"}]
+    session_id = "session-1"
+    session = MagicMock()
+    session.get_session_id.return_value = session_id
+    tool = TodoWriteTool(tmp_path)
+    snapshot = await tool.invoke({"todos": [
+        {"id": "pending", "content": "Pending task", "status": "pending"},
+        {"id": "running", "content": "Running task", "status": "in_progress"},
+        {"id": "done", "content": "Completed task", "status": "completed"},
+    ]}, session=session)
+    instance = MagicMock()
+    instance.deep_config.workspace.get_node_path.return_value = tmp_path
+    instance.deep_config.sys_operation = tool.operation
     rail = MagicMock()
-    rail._format_todos_for_frontend.return_value = formatted_todos
+    formatted = [{"id": "pending", "status": "cancelled"}]
+    rail._format_todos_for_frontend.return_value = formatted
     adapter = _make_adapter(_instance=instance, _stream_event_rail=rail)
 
-    result = await adapter._cancel_pending_todos("session-1")
-
-    todo_tool.invoke.assert_awaited_once()
-    invoke_args, invoke_kwargs = todo_tool.invoke.await_args
-    assert invoke_args == ({"action": "cancel", "ids": ["pending", "running"]},)
-    assert invoke_kwargs["session"].get_session_id() == "session-1"
-    todo_tool.save_todos.assert_awaited_once_with("session-1", todos)
-    assert [todo.status for todo in todos] == [
-        TodoStatus.CANCELLED,
-        TodoStatus.CANCELLED,
-        TodoStatus.COMPLETED,
-    ]
-    rail._format_todos_for_frontend.assert_called_once_with(todos)
-    assert result == formatted_todos
+    assert await adapter._cancel_pending_todos(session_id) == formatted
+    updated = await tool.load_snapshot(session_id)
+    assert updated["revision"] != snapshot["revision"]
+    assert [todo["status"] for todo in updated["todos"]] == ["cancelled", "cancelled", "completed"]
+    instance.ability_manager.get.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -585,7 +574,7 @@ async def test_unconfirmed_interaction_cancel_quarantines_inflight_permission() 
     )
     answer = InteractiveInput()
     answer.update(
-        card.key.invocation_id,
+        card.key.tool_call_id,
         {
             "approved": True,
             "auto_confirm": False,
@@ -701,7 +690,7 @@ async def test_fresh_cutover_consumes_admitted_answer_before_late_callback() -> 
     )
     incoming = InteractiveInput()
     incoming.update(
-        pending.key.invocation_id,
+        pending.key.tool_call_id,
         {"approved": True, "auto_confirm": False, "feedback": ""},
     )
     answer = queue.reserve_answer("sess-race", incoming)
@@ -851,7 +840,7 @@ async def test_permission_resume_waits_for_fresh_cutover_mutex() -> None:
     )
     resume_input = InteractiveInput()
     resume_input.update(
-        pending.key.invocation_id,
+        pending.key.tool_call_id,
         {"approved": True, "auto_confirm": False, "feedback": ""},
     )
     resume_request = AgentRequest(
@@ -921,7 +910,7 @@ def test_callback_claim_retires_accepted_handoff_after_request_finalizes() -> No
     )
     incoming = InteractiveInput()
     incoming.update(
-        pending.key.invocation_id,
+        pending.key.tool_call_id,
         {"approved": True, "auto_confirm": False, "feedback": ""},
     )
     answer = queue.reserve_answer("sess-claimed-handoff", incoming)
@@ -980,7 +969,7 @@ async def test_permission_resume_preaccept_failure_restores_exact_pending_card(
     )
     incoming = InteractiveInput()
     incoming.update(
-        pending.key.invocation_id,
+        pending.key.tool_call_id,
         {"approved": True, "auto_confirm": False, "feedback": ""},
     )
     answer = queue.reserve_answer("sess-preaccept", incoming)
@@ -1217,23 +1206,43 @@ async def test_interaction_cancel_skips_pause_when_no_goal() -> None:
 
 
 @pytest.mark.asyncio
-async def test_interaction_cancel_stops_scheduler_task_before_cancel_round() -> None:
+@pytest.mark.parametrize("channel,managed_cua,resumed", [
+    ("tui", False, False), ("video_tool", False, False),
+    ("video_tool", True, False), ("video_tool", True, True),
+])
+async def test_interaction_cancel_stops_scheduler_task_before_cancel_round(channel, managed_cua, resumed, monkeypatch) -> None:
     """A synchronous task_tool subagent must not block the interrupt response."""
+    from jiuwenswarm.server.runtime.video_task import execution
+    monkeypatch.setattr(execution, "close_task_output", AsyncMock())
     child_started = asyncio.Event()
     child_cancelled = asyncio.Event()
 
     async def _run_child() -> None:
+        from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
+            bind_managed_task_request,
+            register_cua_execution,
+            reset_managed_task_request,
+            unregister_cua_execution,
+        )
+
+        token = bind_managed_task_request("managed-cancel-test")
+        execution = register_cua_execution(
+            parent_session_id="sess-task-tool", sub_session_id="cua-child"
+        ) if managed_cua else None
         child_started.set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             child_cancelled.set()
             raise
+        finally:
+            unregister_cua_execution(execution)
+            reset_managed_task_request(token)
 
     child_task = asyncio.create_task(_run_child())
     await child_started.wait()
 
-    scheduler = SimpleNamespace(_running_tasks={"round-task": (None, child_task)})
+    scheduler = SimpleNamespace(_running_tasks={} if resumed else {"round-task": (None, child_task)})
     instance = MagicMock()
     instance._interaction_started = True
     instance._loop_controller = SimpleNamespace(_task_scheduler=scheduler)
@@ -1252,15 +1261,25 @@ async def test_interaction_cancel_stops_scheduler_task_before_cancel_round() -> 
         _active_session_ids={"sess-task-tool": 1},
         _stream_event_rail=rail,
         _instance=instance,
+        _voice_agent_task_rail=SimpleNamespace(managed_tasks={
+            "sess-task-tool": SimpleNamespace(request_id="managed-cancel-test", native_executions=set()),
+        }),
     )
     adapter._cancel_pending_todos = AsyncMock(return_value=None)
     adapter._cancel_session_agent_tasks = AsyncMock(return_value=0)
 
     try:
+        request = _build_cancel_request("sess-task-tool")
+        request.channel_id = channel
+        if channel == "video_tool":
+            request.params["managed_task_request"] = "managed-cancel-test"
         response = await asyncio.wait_for(
-            adapter.process_interrupt(_build_cancel_request("sess-task-tool")),
+            adapter.process_interrupt(request),
             timeout=0.5,
         )
+        assert child_cancelled.is_set(), "Cancellation must reach execution before test cleanup"
+        repeated = await adapter.process_interrupt(request)
+        assert repeated.payload["success"] is True
     finally:
         if not child_task.done():
             child_task.cancel()
@@ -1268,7 +1287,8 @@ async def test_interaction_cancel_stops_scheduler_task_before_cancel_round() -> 
 
     assert child_task.cancelled()
     adapter._cancel_session_agent_tasks.assert_not_awaited()
-    instance.cancel_round.assert_awaited_once_with(reason="user_cancel")
+    assert instance.cancel_round.await_count == 2
+    instance.cancel_round.assert_awaited_with(reason="user_cancel")
     assert response.payload["event_type"] == "chat.interrupt_result"
     assert response.payload["success"] is True
 
@@ -1408,6 +1428,7 @@ def test_reset_runtime_cron_context_resets_shell_session(
         "_CRON_TOOL_BOUND",
         "_CRON_TOOL_MODE",
         "_CRON_TOOL_METADATA",
+        "_CRON_TOOL_HAS_PERSISTED_ID",
         "_CRON_TOOL_SESSION_ID",
         "_CRON_TOOL_CHANNEL_ID",
         "_CRON_TOOL_USER_ID",
@@ -1422,6 +1443,7 @@ def test_reset_runtime_cron_context_resets_shell_session(
         interface_deep._RuntimeCronContextTokens(
             channel=MagicMock(),
             session=MagicMock(),
+            has_persisted_id=MagicMock(),
             metadata=MagicMock(),
             mode=MagicMock(),
             bound=MagicMock(),
@@ -1542,7 +1564,7 @@ def test_permission_resume_dispatch_reuses_frozen_root_context() -> None:
     )
     incoming = InteractiveInput()
     incoming.update(
-        card.key.invocation_id,
+        card.key.tool_call_id,
         {"approved": True, "auto_confirm": False, "feedback": ""},
     )
     answer = queue.reserve_answer("root-session", incoming)
@@ -1570,3 +1592,66 @@ def test_permission_resume_dispatch_reuses_frozen_root_context() -> None:
     )
 
     assert prepared["run"]["context"]["extra"][ROOT_CONTEXT_KEY] == context.to_mapping()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer", ["stream", "interrupt"])
+async def test_todo_consumers_use_the_configured_filesystem(tmp_path, consumer):
+    import hashlib
+    import json
+
+    from openjiuwen.core.common.exception.codes import StatusCode
+    from openjiuwen.core.sys_operation import OperationMode
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+
+    workspace = tmp_path / "provider-only-todos"
+    session_id = "session-1"
+    remote_path = f"{workspace.as_posix()}/{session_id}/todo.json"
+    storage = {"content": json.dumps([
+        {"id": "pending", "content": "Pending task", "status": "pending"},
+        {"id": "done", "content": "Completed task", "status": "completed"},
+    ]).encode("utf-8")}
+
+    async def read_file(path, *, mode):
+        assert path == remote_path and mode == "bytes"
+        return SimpleNamespace(
+            code=StatusCode.SUCCESS.code, data=SimpleNamespace(content=storage["content"]),
+        )
+
+    async def write_file(path, data, *, mode, prepend_newline, options):
+        assert path == remote_path and mode == "bytes" and not prepend_newline
+        assert options == {"expected_content_sha256": hashlib.sha256(storage["content"]).hexdigest()}
+        storage["content"] = data
+        return SimpleNamespace(code=StatusCode.SUCCESS.code)
+
+    fs = SimpleNamespace(
+        supports_conditional_write=True,
+        read_file=AsyncMock(side_effect=read_file), write_file=AsyncMock(side_effect=write_file),
+    )
+    operation = SimpleNamespace(mode=OperationMode.SANDBOX, fs=lambda: fs)
+    instance = SimpleNamespace(
+        card=SimpleNamespace(id="main-agent"),
+        deep_config=SimpleNamespace(
+            workspace=SimpleNamespace(get_node_path=lambda _node: workspace),
+            language="en", sys_operation=operation,
+        ),
+    )
+    assert not workspace.exists()
+    rail = JiuSwarmStreamEventRail()
+    if consumer == "stream":
+        rail._deep_agent = instance
+        session = SimpleNamespace(write_stream=AsyncMock())
+        await rail._emit_todo_updated(session, session_id)
+        todos = session.write_stream.await_args.args[0].payload["todos"]
+        assert [todo["status"] for todo in todos] == ["pending", "completed"]
+        assert rail._get_todo_tool().fs is fs
+        fs.write_file.assert_not_awaited()
+    else:
+        adapter = _make_adapter(_instance=instance, _stream_event_rail=rail)
+        todos = await adapter._cancel_pending_todos(session_id)
+        assert todos is not None
+        assert [todo["status"] for todo in todos] == ["cancelled", "completed"]
+        assert [todo["status"] for todo in json.loads(storage["content"])] == ["cancelled", "completed"]
+        fs.write_file.assert_awaited_once()
+    assert fs.read_file.await_count >= 1
+    assert not workspace.exists()

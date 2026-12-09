@@ -3,6 +3,45 @@ import test from 'node:test';
 
 import { useChatStore } from '../node_modules/.cache/chat-store-streaming/chatStore.mjs';
 
+test('MoA operations clear at turn, pause and history-reset boundaries without leaking into messages', () => {
+  const sessionId = 'moa-store-lifecycle';
+  const store = useChatStore.getState();
+  const start = () => {
+    store.setProcessing(sessionId, false);
+    store.setProcessing(sessionId, true);
+    store.setActiveExecutionId(sessionId, 'moa-execution');
+    store.updateMoaStatus(sessionId, {
+      operation_id: 'reference', phase: 'reference', status: 'started', execution_id: 'moa-execution',
+    });
+    assert.equal(store.getRuntime(sessionId).moaOperations.reference.status, 'started');
+  };
+  store.ensureRuntime(sessionId);
+  try {
+    start();
+    store.replaceHistoryMessages(sessionId, []);
+    assert.equal(store.getRuntime(sessionId).moaOperations.reference.status, 'started', 'live progress survives history loading');
+    store.setPaused(sessionId, true);
+    assert.deepEqual(store.getRuntime(sessionId).moaOperations, {});
+    store.setPaused(sessionId, false);
+    start();
+    store.clearCurrentTurnData(sessionId);
+    assert.deepEqual(store.getRuntime(sessionId).moaOperations, {});
+    start();
+    store.setExecutionError(sessionId, 'failed');
+    assert.deepEqual(store.getRuntime(sessionId).moaOperations, {});
+    start();
+    store.clearMessages(sessionId);
+    assert.deepEqual(store.getRuntime(sessionId).moaOperations, {});
+    start();
+    store.setProcessing(sessionId, false);
+    store.setProcessing(sessionId, true);
+    assert.deepEqual(store.getRuntime(sessionId).moaOperations, {});
+    assert.deepEqual(store.getRuntime(sessionId).messages, []);
+  } finally {
+    store.removeRuntime(sessionId);
+  }
+});
+
 test('setThinking does not notify subscribers when the value is unchanged', () => {
   const sessionId = 'streaming-thinking-noop';
   useChatStore.getState().ensureRuntime(sessionId);
@@ -300,6 +339,46 @@ test('answered ask_user questions are dropped and never re-enqueued from runtime
       useChatStore.getState().getRuntime(sessionId).pendingQuestions.map((item) => item.request_id),
       ['call-live'],
     );
+  } finally {
+    store.removeRuntime(sessionId);
+  }
+});
+
+test('a pending mode switch blocks queue claims and steer claims until it settles', () => {
+  const sessionId = 'mode-switch-pending-claims';
+  const store = useChatStore.getState();
+  store.ensureRuntime(sessionId);
+  try {
+    store.addToTaskQueue(sessionId, 'first');
+    store.addToTaskQueue(sessionId, 'second');
+    const [first, second] = store.getRuntime(sessionId).taskQueue;
+    store.setModeSwitchPending(sessionId, true);
+    assert.equal(store.getRuntime(sessionId).modeSwitchPending, true);
+    assert.equal(store.claimQueuedTask(sessionId), undefined);
+    assert.equal(store.claimQueuedTask(sessionId, first.id), undefined);
+    assert.equal(store.claimTaskInput(sessionId, second.id), undefined);
+    assert.deepEqual(store.getRuntime(sessionId).taskQueue.map((task) => task.status), ['queued', 'queued']);
+
+    // A history reset while the switch is pending keeps the hold.
+    store.clearMessages(sessionId);
+    assert.equal(store.getRuntime(sessionId).modeSwitchPending, true);
+
+    store.setModeSwitchPending(sessionId, false);
+    store.addToTaskQueue(sessionId, 'third');
+    assert.equal(store.claimQueuedTask(sessionId)?.content, 'third');
+  } finally {
+    store.removeRuntime(sessionId);
+  }
+});
+
+test('a pending mode switch is recorded even before the Session runtime exists', () => {
+  const sessionId = 'mode-switch-pending-without-runtime';
+  const store = useChatStore.getState();
+  try {
+    store.setModeSwitchPending(sessionId, false);
+    assert.equal(store.getRuntime(sessionId), undefined, 'clearing must not create a runtime');
+    store.setModeSwitchPending(sessionId, true);
+    assert.equal(store.getRuntime(sessionId)?.modeSwitchPending, true);
   } finally {
     store.removeRuntime(sessionId);
   }

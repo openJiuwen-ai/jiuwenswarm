@@ -13,12 +13,17 @@ import os
 import time
 from typing import Any, Callable
 
-from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
-from jiuwenswarm.common.schema.message import ReqMethod
-from gateway.common.work_mode import (
+from agent_gateway.common.work_mode import (
     DEFAULT_WEB_WORK_MODE,
     is_default_project_id,
 )
+
+from jiuwenswarm.runtime.project_activity import (
+    project_busy_sessions as _project_busy_sessions,  # noqa: F401 - compatibility export
+    project_conversation_state as _project_conversation_state,
+)
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.base import (
     GatewayAdapter,
     build_error_response,
@@ -104,6 +109,11 @@ def _create_project(
         return None, "project_dir must be an absolute path", "BAD_REQUEST"
     if project_dir and not os.path.isdir(project_dir):
         return None, "project directory does not exist", "PROJECT_DIR_MISSING"
+    if project_dir:
+        try:
+            project_dir = str(project_store.resolve_project_dir(project_dir))
+        except ValueError as exc:
+            return None, str(exc), "BAD_REQUEST"
 
     work_mode, mode_error = resolve_request_work_mode(params, channel_id)
     if mode_error is not None:
@@ -171,34 +181,6 @@ def _count_project_conversations(project_id: str) -> int:
     return _project_conversation_state(project_id)[0]
 
 
-def _project_conversation_state(
-    project_id: str, runtime: Any = None, *, ignore_heartbeats: bool = False,
-) -> tuple[int, list[str]]:
-    """Count Web conversations and check all channels for running sessions.
-
-    与会话删除/归档共用 Runtime 的执行判定：空闲团队和常驻响应流不算 busy。
-
-    ``ignore_heartbeats`` 把后台 Heartbeat 执行排除在读之外,回答"停掉心跳后
-    本会话是否仍在跑"。预检用它,避免把即将被停掉的心跳读成阻塞项。
-    """
-    count = 0
-    busy: list[str] = []
-    for session in collect_all_sessions_metadata():
-        session_id = str(session.get("session_id") or "")
-        if session.get("cron_id") or session_id.startswith("cron_"):
-            continue
-        if str(session.get("project_id") or "") != project_id:
-            continue
-        if session.get("channel_id") == "web":
-            count += 1
-        if runtime is None:
-            continue
-        if not session_id or not runtime.is_session_running(
-            session_id, ignore_heartbeats=ignore_heartbeats
-        ):
-            continue
-        busy.append(session_id)
-    return count, busy
 
 
 def _project_running_sessions(project_id: str, runtime: Any) -> list[str]:
@@ -1415,8 +1397,22 @@ class ProjectAdapter(GatewayAdapter):
                 params, request.channel_id,
             )
         if method == ReqMethod.PROJECT_LIFECYCLE:
-            from jiuwenswarm.server.runtime.session.lifecycle import project_admission_snapshot
+            from jiuwenswarm.server.runtime.session.lifecycle import (
+                events_feed,
+                inventory_feed,
+                project_admission_snapshot,
+            )
 
+            # 与 WS ``_handle_lifecycle_request`` 同契约：events / inventory
+            # 无 project_id；单项目准入才走 project_admission_snapshot。
+            if params.get("events"):
+                return await _run_threaded(
+                    request, "project.lifecycle", events_feed, result_mode="plain",
+                )
+            if params.get("inventory"):
+                return await _run_threaded(
+                    request, "project.lifecycle", inventory_feed, result_mode="plain",
+                )
             return await _run_threaded(
                 request, "project.lifecycle", project_admission_snapshot,
                 str(params.get("project_id") or ""),

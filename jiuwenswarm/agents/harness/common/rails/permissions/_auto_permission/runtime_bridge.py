@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping, MutableMapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.single_agent.interrupt.exception import ToolInterruptException
-from openjiuwen.core.single_agent.interrupt.response import InterruptRequest
+from openjiuwen.core.single_agent.interrupt.response import InterruptKind, InterruptRequest
 from openjiuwen.harness.rails.interrupt.confirm_rail import ConfirmPayload
 
 from jiuwenswarm.agents.harness.common.rails.permissions._auto_permission.models import (
-    PermissionInterruptRequest,
     ToolInvocation,
     logger,
 )
@@ -38,8 +37,12 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts imp
 from jiuwenswarm.agents.harness.common.rails.permissions.audit import (
     emit_permission_audit,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.persistent_audit import (
+    LocalAuditDetails,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_decision import ASK_LEVEL
 from jiuwenswarm.agents.harness.common.rails.permissions.openjiuwen_contract import (
+    build_denied_permission_response,
     build_manual_approval_required_response,
     classify_permission_result,
 )
@@ -55,6 +58,9 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     tool_invocation_key_from_context,
 )
 
+if TYPE_CHECKING:
+    from jiuwenswarm.agents.harness.common.rails.permissions.auto_reviewer import ReviewerRecommendation
+
 
 class AutoPermissionRuntimeBridgeMixin:
     """Phase 8c runtime bridge behavior."""
@@ -65,6 +71,14 @@ class AutoPermissionRuntimeBridgeMixin:
             persistent_writer=self.persistent_audit_writer,
             **kwargs,
         )
+
+    def _local_audit_details(
+        self, context: Any | None, recommendation: ReviewerRecommendation | None = None,
+    ) -> LocalAuditDetails | None:
+        if self.persistent_audit_writer is None:
+            return None
+        key = tool_invocation_key_from_context(context)
+        return LocalAuditDetails(key.invocation_id, recommendation) if key is not None else None
 
     def _emit_permission_result_observation(
         self,
@@ -80,6 +94,7 @@ class AutoPermissionRuntimeBridgeMixin:
         outcome = _permission_terminal_outcome(result)
         source = _permission_terminal_decision_source(decision_source)
         try:
+            local_details = self._local_audit_details(context)
             if outcome is None:
                 self._emit_audit(
                     facts,
@@ -92,6 +107,7 @@ class AutoPermissionRuntimeBridgeMixin:
                         "authorization_stage": "manual_approval",
                         "stage_outcome": "manual_wait",
                     },
+                    local_details=local_details,
                 )
                 return
             extra = {
@@ -108,6 +124,7 @@ class AutoPermissionRuntimeBridgeMixin:
                 reason="permission_terminal",
                 degraded=False,
                 extra=extra,
+                local_details=local_details,
             )
         except Exception:  # noqa: BLE001 - observation must not affect authorization
             logger.exception(
@@ -121,6 +138,11 @@ class AutoPermissionRuntimeBridgeMixin:
         result: Any,
     ) -> Any:
         result_class = classify_permission_result(result)
+        from jiuwenswarm.runtime.client_tools import supports_host_approval
+        if result_class == "interrupt" and not supports_host_approval(invocation.ctx, self.base_rail):
+            result = build_denied_permission_response("This channel has no human approval interface.")
+            self._skip_runtime_tool(invocation, result)
+            return result
         is_runtime_context = _is_openjiuwen_runtime_context(invocation.ctx)
         if (
             is_runtime_context
@@ -249,24 +271,20 @@ class AutoPermissionRuntimeBridgeMixin:
         extra_fields = _permission_interrupt_extra_fields(result)
         auto_manual = extra_fields.pop("auto_permission_manual", False) is True
         invocation_key = extra_fields.get("tool_invocation_key")
-        request_metadata = (
-            {
-                "resume_user_input_key": ROOT_PERMISSION_QUEUE_USER_INPUT_KEY,
-                "tool_invocation_key": dict(invocation_key),
-            }
-            if isinstance(invocation_key, Mapping)
-            else {}
-        )
+        request_metadata = dict(extra_fields)
+        request_metadata["resume_user_input_key"] = ROOT_PERMISSION_QUEUE_USER_INPUT_KEY
+        if isinstance(invocation_key, Mapping):
+            request_metadata["tool_invocation_key"] = dict(invocation_key)
         if auto_manual:
             request_metadata["auto_permission_manual"] = True
-        request = PermissionInterruptRequest(
+        request = InterruptRequest(
+            interrupt_kind=InterruptKind.PERMISSION,
             message=_permission_interrupt_message(result),
             payload_schema=ConfirmPayload.to_schema(),
             auto_confirm_key=(
                 "" if auto_manual else self._runtime_auto_confirm_key(invocation)
             ),
             metadata=request_metadata,
-            **extra_fields,
         )
 
         bind_request = getattr(self.base_rail, "bind_approval_request", None)

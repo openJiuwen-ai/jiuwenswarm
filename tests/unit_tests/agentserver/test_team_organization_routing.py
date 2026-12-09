@@ -7,12 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
 from jiuwenswarm.server import agent_ws_server
-from gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
+from jiuwenswarm.server.worker import execution_requests as requests_owner
+from jiuwenswarm.server.management import teams as teams_owner
+from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
     HOST_USER_ORIGIN_EXTERNAL,
     HOST_USER_ORIGIN_INTERNAL,
@@ -66,9 +69,10 @@ async def test_expert_input_origin_is_classified_at_host_ingress(monkeypatch, ch
     from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
 
     server = object.__new__(AgentWebSocketServer)
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda *args: backend("org"))
-    monkeypatch.setattr(agent_ws_server, "append_history_record", lambda **kwargs: None)
+    monkeypatch.setattr(teams_owner, "append_history_record", lambda **kwargs: None)
     run = AsyncMock(return_value=True)
     monkeypatch.setattr(JiuwenExpertTeamLauncher, "run_organization_turn", run)
     req = request()
@@ -91,7 +95,7 @@ async def test_expert_input_origin_is_classified_at_host_ingress(monkeypatch, ch
 async def test_cancel_isolated_from_owner(monkeypatch, organization, allowed):
     server = object.__new__(AgentWebSocketServer)
     monkeypatch.setattr(
-        agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"}
+        teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"}
     )
     monkeypatch.setattr(
         server,
@@ -126,7 +130,8 @@ async def test_cancel_isolated_from_owner(monkeypatch, organization, allowed):
 @pytest.mark.parametrize("persisted_org,allowed", [("org", True), ("foreign", False), (None, False)])
 async def test_cancel_recovered_expert_without_owner_runtime(monkeypatch, persisted_org, allowed):
     server = object.__new__(AgentWebSocketServer)
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda sid, team: backend("org") if team == "expert" else None)
     lookup = AsyncMock(return_value=(object(), SimpleNamespace(organization_id=persisted_org)) if persisted_org else None)
     monkeypatch.setattr(server, "_load_persisted_organization", lookup)
@@ -177,7 +182,8 @@ async def test_expert_stream_uses_runtime_event_adapter(monkeypatch):
 
 
 def test_regular_stream_key_is_unchanged(monkeypatch):
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     assert AgentWebSocketServer._organization_stream_key(request(team="")) == "session"
     assert AgentWebSocketServer._organization_stream_key(request(ReqMethod.TEAM_LIST)) == "session"
     assert (
@@ -190,7 +196,8 @@ def test_regular_stream_key_is_unchanged(monkeypatch):
 async def test_real_expert_stream_is_registered_cancelled_and_explicitly_settled(monkeypatch):
     server = object.__new__(AgentWebSocketServer)
     server._session_stream_tasks = {}
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda *_: backend("org"))
     monkeypatch.setattr(agent_ws_server.AgentRuntime, "uses_session_runtime", lambda _: True)
     monkeypatch.setattr(server, "_finalize_session_message_resume", AsyncMock())
@@ -247,7 +254,8 @@ async def test_real_expert_stream_is_registered_cancelled_and_explicitly_settled
 @pytest.mark.asyncio
 async def test_cancel_lookup_error_returns_failed_interrupt_response(monkeypatch):
     server = object.__new__(AgentWebSocketServer)
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda sid, team: backend("org") if team == "expert" else None)
     monkeypatch.setattr(server, "_load_persisted_organization", AsyncMock(side_effect=RuntimeError("db unavailable")))
     response = await server._cancel_targeted_expert(request(ReqMethod.CHAT_CANCEL))
@@ -262,7 +270,8 @@ async def test_cancel_lookup_error_returns_failed_interrupt_response(monkeypatch
 @pytest.mark.parametrize("intent", ["cancel", "pause", "resume", "supplement"])
 async def test_non_expert_interrupt_uses_session_runtime(monkeypatch, mode, team, intent):
     server = object.__new__(AgentWebSocketServer)
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     cancel = AsyncMock(return_value=SimpleNamespace(ok=True))
     targeted = AsyncMock()
     monkeypatch.setattr(server, "_cancel_targeted_expert", targeted)
@@ -284,7 +293,8 @@ async def test_owner_unknown_cancel_never_degrades_to_session_level(monkeypatch)
     一起取消——这正是本 MR 要修的行为。
     """
     server = object.__new__(AgentWebSocketServer)
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {})
     cancel = AsyncMock(return_value=SimpleNamespace(ok=True))
     targeted = AsyncMock(return_value=SimpleNamespace(ok=False))
     monkeypatch.setattr(server, "_cancel_targeted_expert", targeted)
@@ -299,7 +309,8 @@ async def test_owner_unknown_cancel_never_degrades_to_session_level(monkeypatch)
 
 def test_cancel_predicate_is_lenient_where_the_send_predicate_is_strict(monkeypatch):
     """两个判定的唯一差异就是 owner 未知时的兜底方向，别把它们合并成一个。"""
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {})
     cancel_req = request(ReqMethod.CHAT_CANCEL)
     send_req = request(ReqMethod.CHAT_SEND)
     assert AgentWebSocketServer._is_targeted_expert_cancel_request(cancel_req)
@@ -310,8 +321,6 @@ def test_cancel_predicate_is_lenient_where_the_send_predicate_is_strict(monkeypa
 
 @pytest.mark.asyncio
 async def test_team_list_defaults_to_owner_even_when_expert_is_running(monkeypatch):
-    from jiuwenswarm.server import agent_ws_server
-
     server = object.__new__(AgentWebSocketServer)
     sent = []
 
@@ -358,7 +367,8 @@ async def test_team_list_marks_assembling_team_owner_before_metadata_persisted(m
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.team.get_team_manager", lambda channel_id: manager
     )
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {})
     monkeypatch.setattr("openjiuwen.core.runner.runner.GLOBAL_RUNNER", None)
 
     teams = await server._team_list_entries("session", "web")
@@ -381,7 +391,7 @@ async def test_team_list_metadata_owner_wins_over_live_marker(monkeypatch):
         "jiuwenswarm.agents.harness.team.get_team_manager", lambda channel_id: manager
     )
     monkeypatch.setattr(
-        agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner-team"}
+        teams_owner, "get_session_metadata", lambda _: {"team_name": "owner-team"}
     )
     monkeypatch.setattr("openjiuwen.core.runner.runner.GLOBAL_RUNNER", None)
 
@@ -400,7 +410,8 @@ async def test_team_list_without_owner_binding_marks_no_owner(monkeypatch):
         "jiuwenswarm.agents.harness.team.get_team_manager",
         lambda channel_id: team_manager_marker(),
     )
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {})
     monkeypatch.setattr("openjiuwen.core.runner.runner.GLOBAL_RUNNER", None)
 
     async def teams_for_session(session_id):
@@ -439,7 +450,8 @@ async def test_team_list_returns_expert_snapshot_from_spec_without_package(monke
         "jiuwenswarm.agents.harness.team.get_team_manager",
         lambda _: team_manager_marker(),
     )
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     entry = SimpleNamespace(
         team_name="expert", state=SimpleNamespace(value="paused"),
         agent=SimpleNamespace(
@@ -462,6 +474,133 @@ async def test_team_list_returns_expert_snapshot_from_spec_without_package(monke
     assert "team_group_identity" not in next(team for team in teams if team["is_owner"])
 
 
+@pytest.fixture
+def owner_identity_server(monkeypatch):
+    server = object.__new__(AgentWebSocketServer)
+    metadata = {}
+    live_teams = []
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager", lambda _: team_manager_marker()
+    )
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda sid: metadata.get(sid, {}))
+    pool = SimpleNamespace(teams_for_session=AsyncMock(return_value=live_teams))
+    monkeypatch.setattr(
+        "openjiuwen.core.runner.runner.GLOBAL_RUNNER",
+        SimpleNamespace(_team_runtime_manager=SimpleNamespace(pool=pool)),
+    )
+    return server, metadata, live_teams
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("assembling", [False, True])
+async def test_team_list_restores_owner_identity_from_session(
+    owner_identity_server, pooled, assembling, monkeypatch,
+):
+    server, metadata, live_teams = owner_identity_server
+    identity = {
+        "id": "business-asset", "name": "business-planning",
+        "display_name": "Business planning team", "avatar": "http://localhost/business.png",
+    }
+    metadata["session"] = {
+        "team_name": "owner", "agent_group_name": identity["name"], "team_group_identity": identity,
+    }
+    if assembling:
+        metadata["session"].pop("team_name")
+        monkeypatch.setattr(
+            "jiuwenswarm.agents.harness.team.get_team_manager",
+            lambda _: team_manager_marker(
+                snapshot={"session": {"team_name": "owner", "state": "pending"}},
+                pending={"session": "owner"},
+            ),
+        )
+    if pooled:
+        live_teams.append(SimpleNamespace(
+            team_name="owner", state=SimpleNamespace(value="running" if assembling else "paused"),
+            agent=SimpleNamespace(
+                card=SimpleNamespace(name="Team Leader"), team_backend=backend("org"),
+                spec=SimpleNamespace(metadata={"agent_group_name": identity["name"]}),
+            ),
+        ))
+
+    teams = await server._team_list_entries("session", "web")
+
+    assert len(teams) == 1
+    assert teams[0]["team_group_identity"] == identity
+    assert teams[0]["is_owner"] is True
+    assert teams[0]["agent_group_name"] == identity["name"]
+    if pooled:
+        assert teams[0]["display_name"] == "Team Leader"
+        assert teams[0]["state"] == ("running" if assembling else "paused")
+        assert teams[0]["source"] == "pool"
+        assert teams[0]["organization_id"] == "org"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live_snapshot", ["valid", "missing", "invalid", "wrong-package"])
+async def test_team_list_owner_identity_preserves_current_binding(owner_identity_server, live_snapshot):
+    server, metadata, live_teams = owner_identity_server
+    saved = {"id": "saved", "name": "business-planning", "display_name": "Saved business", "avatar": ""}
+    current = {**saved, "id": "current", "display_name": "Current business"}
+    snapshots = {
+        "valid": current, "missing": None, "invalid": {"name": "business-planning"},
+        "wrong-package": {**saved, "name": "old-package"},
+    }
+    metadata["session"] = {"team_name": "owner", "agent_group_name": saved["name"], "team_group_identity": saved}
+    live_teams.append(SimpleNamespace(
+        team_name="owner", state=SimpleNamespace(value="paused"),
+        agent=SimpleNamespace(spec=SimpleNamespace(metadata={
+            "agent_group_name": saved["name"], "team_group_identity": snapshots[live_snapshot],
+        })),
+    ))
+
+    teams = await server._team_list_entries("session", "web")
+
+    assert teams[0]["team_group_identity"] == (current if live_snapshot == "valid" else saved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_group", ["business-planning", "new-package"])
+async def test_team_list_rejects_stale_owner_identity(owner_identity_server, runtime_group):
+    server, metadata, live_teams = owner_identity_server
+    metadata["session"] = {
+        "team_name": "owner", "agent_group_name": "business-planning",
+        "team_group_identity": {
+            "id": "old", "name": "old-package" if runtime_group == "business-planning" else "business-planning",
+            "display_name": "Old team",
+        },
+    }
+    live_teams.append(SimpleNamespace(
+        team_name="owner", state=SimpleNamespace(value="paused"),
+        agent=SimpleNamespace(spec=SimpleNamespace(metadata={"agent_group_name": runtime_group})),
+    ))
+
+    teams = await server._team_list_entries("session", "web")
+
+    assert teams[0]["agent_group_name"] == runtime_group
+    assert "team_group_identity" not in teams[0]
+
+
+@pytest.mark.asyncio
+async def test_team_list_owner_identity_is_scoped_to_session_and_team(owner_identity_server):
+    server, metadata, live_teams = owner_identity_server
+    identity = {"id": "business", "name": "business-planning", "display_name": "Business team", "avatar": ""}
+    metadata["session"] = {"team_name": "owner", "agent_group_name": identity["name"], "team_group_identity": identity}
+    metadata["another"] = {"team_name": "another-owner"}
+    for name in ("expert", "summary"):
+        live_teams.append(SimpleNamespace(
+            team_name=name, state=SimpleNamespace(value="paused"),
+            agent=SimpleNamespace(spec=SimpleNamespace(metadata={})),
+        ))
+
+    teams = {team["team_id"]: team for team in await server._team_list_entries("session", "web")}
+    other_teams = {team["team_id"]: team for team in await server._team_list_entries("another", "web")}
+
+    assert teams["owner"]["team_group_identity"] == identity
+    assert all("team_group_identity" not in teams[name] for name in ("expert", "summary"))
+    assert "team_group_identity" not in other_teams["another-owner"]
+
+
 
 @pytest.mark.asyncio
 async def test_team_list_merges_history_without_downgrading_live_team(monkeypatch):
@@ -469,7 +608,8 @@ async def test_team_list_merges_history_without_downgrading_live_team(monkeypatc
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.team.get_team_manager", lambda _: team_manager_marker()
     )
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     live = SimpleNamespace(
         team_name="expert", state=SimpleNamespace(value="running"),
         agent=SimpleNamespace(
@@ -505,7 +645,8 @@ async def test_history_failure_keeps_live_team_list(monkeypatch):
     monkeypatch.setattr(
         "jiuwenswarm.agents.harness.team.get_team_manager", lambda _: team_manager_marker()
     )
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr("openjiuwen.core.runner.runner.GLOBAL_RUNNER", None)
     monkeypatch.setattr(server, "_load_persisted_organization", AsyncMock(side_effect=OSError("unavailable")))
     teams = await server._team_list_entries("session", "web")
@@ -520,10 +661,11 @@ async def test_optional_history_failure_preserves_all_members(monkeypatch, stage
     import builtins
 
     warnings = Mock(wraps=agent_ws_server.logger.warning)
-    monkeypatch.setattr(agent_ws_server.logger, "warning", warnings)
+    monkeypatch.setattr(teams_owner.logger, "warning", warnings)
     server = object.__new__(AgentWebSocketServer)
     monkeypatch.setattr("jiuwenswarm.agents.harness.team.get_team_manager", lambda _: team_manager_marker())
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr("openjiuwen.core.runner.runner.GLOBAL_RUNNER", None)
     names = ("owner", "expert", "summary")
     organization = SimpleNamespace(
@@ -576,7 +718,8 @@ async def test_cold_expert_request_recovers_target_without_running_owner(monkeyp
     server = object.__new__(AgentWebSocketServer)
     organization = SimpleNamespace(organization_id="org")
     db = object()
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda *args: None)
     history_lookup = AsyncMock(return_value=(db, organization))
     monkeypatch.setattr(server, "_load_persisted_organization", history_lookup)
@@ -584,7 +727,7 @@ async def test_cold_expert_request_recovers_target_without_running_owner(monkeyp
     run = AsyncMock(return_value=True)
     monkeypatch.setattr(JiuwenExpertTeamLauncher, "restore", restore)
     monkeypatch.setattr(JiuwenExpertTeamLauncher, "run_organization_turn", run)
-    monkeypatch.setattr(agent_ws_server, "append_history_record", lambda **kwargs: None)
+    monkeypatch.setattr(teams_owner, "append_history_record", lambda **kwargs: None)
     chunks = [chunk async for chunk in server._targeted_expert_response_stream(request())]
     history_lookup.assert_awaited_once_with("session", "expert")
     restore.assert_awaited_once_with(
@@ -599,7 +742,8 @@ async def test_cold_expert_recovery_error_returns_terminal_status(monkeypatch):
     from jiuwenswarm.agents.harness.team.expert_org.launcher import JiuwenExpertTeamLauncher
 
     server = object.__new__(AgentWebSocketServer)
-    monkeypatch.setattr(agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
+    monkeypatch.setattr(requests_owner, "get_session_metadata", lambda _: {"team_name": "owner"})
     monkeypatch.setattr(server, "_resolve_team_backend", lambda *args: None)
     monkeypatch.setattr(server, "_load_persisted_organization", AsyncMock(return_value=(object(), SimpleNamespace(organization_id="org"))))
     monkeypatch.setattr(JiuwenExpertTeamLauncher, "restore", AsyncMock(side_effect=ValueError("package unavailable")))
@@ -610,6 +754,64 @@ async def test_cold_expert_recovery_error_returns_terminal_status(monkeypatch):
     assert chunks[-1].payload["is_processing"] is False
     assert chunks[-1].payload["success"] is False
     run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_team_list_marks_group_organization_owner(monkeypatch):
+    server = object.__new__(AgentWebSocketServer)
+    manager = team_manager_marker(
+        snapshot={"session": {"team_name": "jiuwen-group", "state": "active"}},
+        active="jiuwen-group",
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager", lambda channel_id: manager
+    )
+    monkeypatch.setattr(
+        agent_ws_server,
+        "get_session_metadata",
+        lambda _: {"team_name": "jiuwen-group"},
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.group_service.read_group",
+        lambda group_id: {
+            "organization_teams": [
+                {"team_id": "org-expert-owner", "role": "owner"},
+                {"team_id": "org-expert-member", "role": "member"},
+            ]
+        },
+    )
+
+    async def teams_for_session(session_id):
+        return [
+            SimpleNamespace(
+                team_name=name,
+                state=SimpleNamespace(value="paused"),
+                agent=SimpleNamespace(
+                    team_backend=SimpleNamespace(is_leader=True, leader_member_name="leader"),
+                    card=SimpleNamespace(name=name),
+                    spec=SimpleNamespace(metadata={}),
+                ),
+                current_session_id=session_id,
+            )
+            for name in ("org-expert-owner", "org-expert-member")
+        ]
+
+    monkeypatch.setattr(
+        "openjiuwen.core.runner.runner.GLOBAL_RUNNER",
+        SimpleNamespace(
+            _team_runtime_manager=SimpleNamespace(
+                pool=SimpleNamespace(teams_for_session=teams_for_session)
+            )
+        ),
+    )
+
+    teams = await server._team_list_entries("session", "web")
+
+    assert {team["team_id"]: team["is_owner"] for team in teams} == {
+        "org-expert-owner": True,
+        "org-expert-member": False,
+        "jiuwen-group": False,
+    }
 
 
 @pytest.mark.asyncio
@@ -670,13 +872,13 @@ async def test_direct_expert_failure_persists_error_once(monkeypatch, succeeded)
     server = object.__new__(AgentWebSocketServer)
     history = []
     monkeypatch.setattr(
-        agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"}
+        teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"}
     )
     monkeypatch.setattr(
         server, "_resolve_team_backend", lambda sid, team: backend("org")
     )
     monkeypatch.setattr(
-        agent_ws_server,
+        teams_owner,
         "append_history_record",
         lambda **kwargs: history.append(kwargs),
     )
@@ -715,13 +917,13 @@ async def test_denied_expert_request_does_not_write_history(monkeypatch):
     server = object.__new__(AgentWebSocketServer)
     history = []
     monkeypatch.setattr(
-        agent_ws_server, "get_session_metadata", lambda _: {"team_name": "owner"}
+        teams_owner, "get_session_metadata", lambda _: {"team_name": "owner"}
     )
     monkeypatch.setattr(
         server, "_resolve_team_backend", lambda sid, team: backend(team)
     )
     monkeypatch.setattr(
-        agent_ws_server,
+        teams_owner,
         "append_history_record",
         lambda **kwargs: history.append(kwargs),
     )
@@ -730,3 +932,32 @@ async def test_denied_expert_request_does_not_write_history(monkeypatch):
     ]
     assert history == []
     assert chunks[0].payload["event_type"] == "chat.error"
+
+
+@pytest.mark.asyncio
+async def test_team_list_reads_session_metadata_without_cache(monkeypatch):
+    from jiuwenswarm.server.handlers import organization
+
+    seen = {}
+
+    def fake_meta(session_id, cache_bust=False, **kwargs):
+        seen["cache_bust"] = cache_bust
+        seen["session_id"] = session_id
+        return {"team_name": "owned-team"}
+
+    class _Manager:
+        def get_runtime_team_snapshot(self):
+            return {}
+
+        def get_active_team_name(self, _session_id):
+            return None
+
+    monkeypatch.setattr(organization, "get_session_metadata", fake_meta)
+    monkeypatch.setattr(
+        "jiuwenswarm.agents.harness.team.get_team_manager",
+        lambda _channel_id: _Manager(),
+    )
+    entries = await organization._team_list_entries("sess-owner", "web")
+    assert seen == {"cache_bust": True, "session_id": "sess-owner"}
+    assert entries[0]["team_id"] == "owned-team"
+    assert entries[0]["is_owner"] is True

@@ -21,9 +21,11 @@ from jiuwenswarm.agents.harness.common.rails.permissions.auto_reviewer import (
     build_reviewer_action_view,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.root_context import (
+    AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED,
     OriginalUserIntentEvidence,
     current_root_decision_context,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.tool_permission_context import PUBLIC_HTTPS_FETCH_CONTEXT_ATTR
 from jiuwenswarm.agents.harness.common.rails.permissions.tool_decision_facts import (
     DecisionRoute,
     ToolDecisionFacts,
@@ -57,6 +59,20 @@ class AutoPermissionReviewerExecutionMixin:
         runtime_ctx: Any | None = None,
     ) -> PermissionHandlingResult:
         recent_url_sources = self._recent_url_sources(session_id)
+        guarded_fetch = False
+        tool_call = getattr(getattr(runtime_ctx, "inputs", None), "tool_call", None)
+        actual_tool_name = getattr(tool_call, "name", None)
+        if (
+            recent_url_sources
+            and actual_tool_name == "mcp_fetch_webpage"
+            and getattr(runtime_ctx, PUBLIC_HTTPS_FETCH_CONTEXT_ATTR, False) is True
+        ):
+            from jiuwenswarm.agents.harness.common.rails.permissions.tool_binding import resolve_tool_binding
+            from jiuwenswarm.agents.harness.common.tools.web_fetch_tools import mcp_fetch_webpage
+
+            guarded_fetch = resolve_tool_binding(
+                runtime_ctx.agent, actual_tool_name, type(mcp_fetch_webpage),
+            ) is mcp_fetch_webpage
         route = self._reviewer_route(
             facts,
             policy_level=policy_level,
@@ -64,6 +80,7 @@ class AutoPermissionReviewerExecutionMixin:
             original_user_intent=original_user_intent,
             domain_route=domain_route,
             recent_url_sources=recent_url_sources,
+            guarded_fetch=guarded_fetch,
         )
         if route.is_hard_block:
             metadata = {
@@ -112,6 +129,8 @@ class AutoPermissionReviewerExecutionMixin:
                 manual_handoff = (
                     auto_review_block_reason,
                     "intent_contract",
+                    "The team resumed without its complete prior authorization context. Please confirm this operation."
+                    if auto_review_block_reason == AUTO_REVIEW_BLOCK_HISTORY_NOT_RECOVERED else
                     "The trusted user-intent window exceeds the automatic "
                     "review capacity; review this invocation manually.",
                 )
@@ -227,8 +246,14 @@ class AutoPermissionReviewerExecutionMixin:
             no_auto_allow_reason=route.no_auto_allow_reason,
             original_user_intent=original_user_intent,
             domain_route=domain_route,
+            request_channel=channel_kind if runtime_ctx is not None else "",
+            session_write_evidence=(
+                self.session_artifact_paths.evidence(facts, root_session_id=session_id)
+                if self.session_artifact_paths is not None else ()
+            ),
         )
         assessment = await self.auto_reviewer.assess(request)
+        local_details = self._local_audit_details(runtime_ctx, assessment.recommendation)
         audit_extra = {
             "action_summary": _reviewer_action_summary(facts),
             "channel_kind": channel_kind,
@@ -281,6 +306,7 @@ class AutoPermissionReviewerExecutionMixin:
                         request_id=request_id,
                         tool_call_id=tool_call_id,
                         channel_kind=channel_kind,
+                        local_details=local_details,
                     ),
                     "send_file_authorization",
                 )
@@ -297,6 +323,7 @@ class AutoPermissionReviewerExecutionMixin:
                 reason="reviewer_allow_once",
                 degraded=False,
                 extra=audit_extra,
+                local_details=local_details,
             )
             decision_source = (
                 "manual_approval"
@@ -309,6 +336,7 @@ class AutoPermissionReviewerExecutionMixin:
                 facts,
                 channel_kind=channel_kind,
                 audit_extra=audit_extra,
+                local_details=local_details,
             )
             return PermissionHandlingResult(
                 True,
@@ -334,6 +362,7 @@ class AutoPermissionReviewerExecutionMixin:
                         request_id=request_id,
                         tool_call_id=tool_call_id,
                         channel_kind=channel_kind,
+                        local_details=local_details,
                     ),
                     "send_file_authorization",
                 )
@@ -350,6 +379,7 @@ class AutoPermissionReviewerExecutionMixin:
                 reason="user_allow_once_after_reviewer_manual",
                 degraded=False,
                 extra=audit_extra,
+                local_details=local_details,
             )
             return PermissionHandlingResult(True, None, "manual_approval")
         manual_metadata = {
@@ -384,6 +414,7 @@ class AutoPermissionReviewerExecutionMixin:
                 request_id=request_id,
                 tool_call_id=tool_call_id,
                 channel_kind=channel_kind,
+                local_details=local_details,
             ),
             "auto_reviewer",
         )

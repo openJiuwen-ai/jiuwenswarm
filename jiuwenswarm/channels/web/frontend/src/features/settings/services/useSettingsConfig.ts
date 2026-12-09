@@ -1,3 +1,5 @@
+import { applyMemorySnapshot, getMemoryRevision, isMemoryEnabled, setMemoryEnabled } from '../../memory/featureConfig';
+import { parseKVCacheAffinityStatus } from './kvCacheAffinityStatus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyMultiModelCollaborationSnapshot,
@@ -6,6 +8,7 @@ import {
   setMultiModelCollaborationEnabled,
 } from '../../multiModelCollaboration/featureConfig';
 import { setTeamScheduledDispatchEnabled } from '../../teamDispatch/featureConfig';
+import { getTeamLeaderHarnessConfig, setTeamLeaderHarnessConfig } from '../../teamDispatch/leaderHarness';
 import { setComfyuiWorkflowEnabled } from '../../designer/comfyuiFeatureConfig';
 import { setTeamOrganizationUiEnabled } from '../../teamOrganization/featureConfig';
 import { buildConfigSavePayload, parseConfigBoolean, SETTINGS_CONFIG_CHANGED_EVENT } from './settingsContract';
@@ -27,12 +30,15 @@ export function useSettingsConfig() {
     const id = ++requestId.current;
     const revisionAtLoad = saveRevision.current;
     const featureRevisionAtLoad = getMultiModelCollaborationRevision();
+    const memoryRevisionAtLoad = getMemoryRevision();
     if (!silent) setLoading(true);
     setError(null);
     try {
       const next = await request<Record<string, unknown>>('config.get');
       if (id === requestId.current) {
         const visible = { ...(next ?? {}) };
+        const affinity = parseKVCacheAffinityStatus(visible.kv_cache_affinity_status);
+        visible.kv_cache_affinity_enabled = String(affinity?.enabled ?? false);
         delete visible.moa_jev_api_key;
         delete visible.moa_jev_api_key_clear;
         // A reconnect read that began before a save must not overwrite the confirmed write.
@@ -42,10 +48,14 @@ export function useSettingsConfig() {
         if (!applyMultiModelCollaborationSnapshot(visible.multi_model_collaboration_enabled, featureRevisionAtLoad)) {
           visible.multi_model_collaboration_enabled = isMultiModelCollaborationEnabled();
         }
+        if (!applyMemorySnapshot(visible.memory_portal_enabled, memoryRevisionAtLoad)) {
+          visible.memory_portal_enabled = isMemoryEnabled();
+        }
         setConfig(visible);
         setTeamOrganizationUiEnabled(visible.team_organization_ui_enabled);
         setComfyuiWorkflowEnabled(visible.comfyui_workflow_enabled);
         setTeamScheduledDispatchEnabled(visible.team_scheduled_dispatch_enabled);
+        setTeamLeaderHarnessConfig(visible);
       }
     } catch (loadError) {
       if (id === requestId.current) setError(loadError instanceof Error ? loadError.message : String(loadError));
@@ -70,8 +80,9 @@ export function useSettingsConfig() {
     async (updates: Record<string, string>, operation: string) => {
       const payload = buildConfigSavePayload(updates);
       const result = await saveQueue.enqueue(operation, () =>
-        request('config.save_all', payload, { timeoutMs: 600_000 }),
+        request<{ kv_cache_affinity_status?: unknown }>('config.save_all', payload, { timeoutMs: 600_000 }),
       );
+      if ('memory_portal_enabled' in payload.config) setMemoryEnabled(payload.config.memory_portal_enabled);
       if ('team_organization_ui_enabled' in payload.config) {
         setTeamOrganizationUiEnabled(payload.config.team_organization_ui_enabled);
       }
@@ -80,6 +91,20 @@ export function useSettingsConfig() {
       }
       if ('team_scheduled_dispatch_enabled' in payload.config) {
         setTeamScheduledDispatchEnabled(payload.config.team_scheduled_dispatch_enabled);
+      }
+      if (
+        'external_cli_agent_claude_enabled' in payload.config
+        || 'external_cli_agent_codex_enabled' in payload.config
+      ) {
+        // 外部智能体开关决定 Leader 选择器里 Claude / Codex 是否可选。
+        const leaderHarness = getTeamLeaderHarnessConfig();
+        setTeamLeaderHarnessConfig({
+          team_leader_harness: leaderHarness.defaultHarness,
+          external_cli_agent_claude_enabled:
+            payload.config.external_cli_agent_claude_enabled ?? leaderHarness.available.claude,
+          external_cli_agent_codex_enabled:
+            payload.config.external_cli_agent_codex_enabled ?? leaderHarness.available.codex,
+        });
       }
       if ('multi_model_collaboration_enabled' in payload.config) {
         setMultiModelCollaborationEnabled(payload.config.multi_model_collaboration_enabled);
@@ -94,11 +119,18 @@ export function useSettingsConfig() {
         visibleUpdates.moa_jev_api_key_configured = 'false';
         visibleUpdates.moa_jev_enabled = 'false';
       }
+      const status = parseKVCacheAffinityStatus(result?.kv_cache_affinity_status);
+      const serverUpdates: Record<string, unknown> = status ? {
+        kv_cache_affinity_enabled: String(status.enabled),
+        kv_cache_affinity_can_enable: status.can_enable,
+        kv_cache_affinity_status: status,
+      } : {};
       const revision = ++saveRevision.current;
-      for (const [key, value] of Object.entries(visibleUpdates)) {
+      for (const [key, value] of Object.entries({ ...visibleUpdates, ...serverUpdates })) {
         confirmedUpdates.current.set(key, { revision, value });
       }
-      setConfig((current) => ({ ...current, ...visibleUpdates }));
+      setConfig((current) => ({ ...current, ...visibleUpdates, ...serverUpdates }));
+      window.dispatchEvent(new window.Event(SETTINGS_CONFIG_CHANGED_EVENT));
       return result;
     },
     [onRecommendationEnabledChange, request, saveQueue],

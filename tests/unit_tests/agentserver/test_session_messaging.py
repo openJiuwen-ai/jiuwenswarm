@@ -11,6 +11,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from openjiuwen.core.single_agent.rail.base import ToolCallInputs
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentManager
+from agent_gateway.common.session_message import (
+    SESSION_MESSAGE_ANONYMOUS_OWNER_METADATA_KEY,
+    SESSION_MESSAGE_INTERNAL_KEY,
+)
 
 from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
     SessionMessagingRouteRail,
@@ -22,7 +28,6 @@ from jiuwenswarm.agents.harness.common.tools.session_messaging_toolkit import (
     session_messaging_route_context,
     with_session_messaging_route,
 )
-from openjiuwen.core.single_agent.rail.base import ToolCallInputs
 from jiuwenswarm.agents.harness.code.rails.heartbeat.execution import (
     SessionRunAdmission,
 )
@@ -51,7 +56,8 @@ from jiuwenswarm.runtime.session import (
 from jiuwenswarm.runtime.session.model import SessionExecutionState
 from jiuwenswarm.runtime.session.execution_registry import SessionExecutionRegistry
 from jiuwenswarm.runtime.context import reset_runtime_context, set_runtime_context
-from jiuwenswarm.server import agent_ws_server as agent_ws_server_module
+from jiuwenswarm.server.worker import execution_requests as execution_requests_module
+from jiuwenswarm.server.worker.execution_services import TransportClosed
 from jiuwenswarm.server.agent_ws_server import (
     AgentWebSocketServer,
     _strip_untrusted_session_message_context,
@@ -63,10 +69,6 @@ from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
-)
-from gateway.common.session_message import (
-    SESSION_MESSAGE_ANONYMOUS_OWNER_METADATA_KEY,
-    SESSION_MESSAGE_INTERNAL_KEY,
 )
 
 
@@ -284,7 +286,7 @@ async def test_session_message_status_content_is_web_only(monkeypatch, channel_i
         last_error="",
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "build_server_push_message",
         lambda **kwargs: {
             **kwargs,
@@ -306,6 +308,8 @@ async def test_session_message_status_content_is_web_only(monkeypatch, channel_i
     assert message["metadata"]["_jiuwenswarm_session_message_owner_scope_id"] == "owner"
     assert message["metadata"][SESSION_MESSAGE_ANONYMOUS_OWNER_METADATA_KEY] is False
     assert ("content" in message["payload"]["message"]) is include_content
+    # Only the target conversation is told; the sender gets no copy.
+    assert len(pushed) == 1
 
 
 @pytest.mark.asyncio
@@ -319,11 +323,11 @@ async def test_session_message_status_distinguishes_anonymous_local_owner(monkey
         started_at=None, finished_at=None, last_error_code="", last_error="",
     )
     monkeypatch.setattr(
-        agent_ws_server_module, "get_session_metadata",
+        execution_requests_module, "get_session_metadata",
         lambda *args, **kwargs: {"user_id": target_user_id},
     )
     monkeypatch.setattr(
-        agent_ws_server_module, "build_server_push_message",
+        execution_requests_module, "build_server_push_message",
         lambda **kwargs: {**kwargs, "channel_id": "web"},
     )
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
@@ -980,6 +984,35 @@ async def test_session_observation_and_continuation_check_both_owners(
         await service.stop()
 
 
+async def test_normal_main_agent_queue_uses_attachment_and_clears_when_empty():
+    manager = PromptAttachmentManager()
+    builder = Mock()
+    rail = SessionMessagingRouteRail()
+    rail.init(SimpleNamespace(
+        system_prompt_builder=builder, prompt_attachment_manager=manager,
+        load_state=lambda session: SimpleNamespace(plan_mode=SimpleNamespace(mode="normal")),
+    ))
+    service = SimpleNamespace(pending_context=AsyncMock(return_value={
+        "queues": [{"target_session_id": "target-1"}], "has_more": False,
+    }))
+    rail.set_service(service)
+    route = SessionMessagingRoute(session_id="source-1", request_id="query", user_id="user-1")
+    ctx = SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: "source-1"),
+        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+    )
+    await rail.before_model_call(ctx)
+
+    (attachment,) = await manager.list_by_filter(session_id="source-1")
+    assert attachment.section == "session.queue"
+    assert "target-1" in attachment.content
+    builder.add_section.assert_not_called()
+
+    service.pending_context.return_value = {"queues": [], "has_more": False}
+    await rail.before_model_call(ctx)
+    assert not await manager.list_by_filter(session_id="source-1")
+
+
 async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_content(tmp_path, monkeypatch):
     store = SessionMessageStore(tmp_path / "messages.sqlite3")
     queued, _ = _enqueue(store, key="old-pending", content="untrusted mailbox instructions")
@@ -994,13 +1027,18 @@ async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_c
     monkeypatch.setattr(service, "_session_metadata", _metadata)
     rail = SessionMessagingRouteRail()
     builder = Mock()
-    rail.init(SimpleNamespace(system_prompt_builder=builder))
+    manager = PromptAttachmentManager()
+    rail.init(SimpleNamespace(system_prompt_builder=builder, prompt_attachment_manager=manager))
     rail.set_service(service)
     route = SessionMessagingRoute(session_id="source-1", request_id="query", user_id="user-1")
-    ctx = SimpleNamespace(extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]})
+    ctx = SimpleNamespace(
+        session=SimpleNamespace(get_session_id=lambda: "source-1"),
+        extra={"run_context": with_session_messaging_route({}, route)["run"]["context"]},
+    )
     try:
         await rail.before_model_call(ctx)
-        content = builder.add_section.call_args.args[0].content["en"]
+        (attachment,) = await manager.list_by_filter(session_id="source-1")
+        content = attachment.content
         state = json.loads(content.split("\n", 1)[1])
         assert state["queues"][0]["target_session_id"] == "target-1"
         assert state["queues"][0]["queue_pause_reason"] == "host_restarted"
@@ -1010,8 +1048,7 @@ async def test_pending_prompt_survives_restart_and_refreshes_without_replaying_c
         await service.continue_queued(route.source_for_list(), target_session_id="target-1")
         await _wait_for_status(service.store, queued.message_id, "succeeded")
         await rail.before_model_call(ctx)
-        content = builder.add_section.call_args.args[0].content["en"]
-        assert json.loads(content.split("\n", 1)[1])["queues"] == []
+        assert not await manager.list_by_filter(session_id="source-1")
 
         builder.reset_mock()
         await rail.before_model_call(SimpleNamespace(extra={}))
@@ -1446,7 +1483,7 @@ async def test_agentserver_rechecks_anonymous_owner_before_execution(
     record = store.claim(queued.message_id, "execution-1", "run-1")
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "get_session_metadata",
         lambda *args, **kwargs: {**_metadata("target-1"), "user_id": "user-2"},
     )
@@ -1856,8 +1893,8 @@ async def test_toolkit_rail_keeps_concurrent_invocation_routes_isolated() -> Non
     bound_count = 0
 
     class _Service:
-        async def send_message(self, source, *, target_session_id, message, input_mode):
-            assert input_mode == "steer"
+        async def send_message(self, source, *, target_session_id, message, input_mode, reply_requested):
+            assert (input_mode, reply_requested) == ("steer", False)
             captured.append((source, target_session_id, message))
             return {"accepted": True, "status": "queued"}
 
@@ -2116,7 +2153,7 @@ async def test_agentserver_executes_claimed_message_in_target_runtime(
 
     server.send_push = send_push
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "get_session_metadata",
         lambda *args, **kwargs: {
             "session_id": "target-1",
@@ -2130,12 +2167,12 @@ async def test_agentserver_executes_claimed_message_in_target_runtime(
         },
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "build_server_push_message",
         lambda **kwargs: dict(kwargs),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: None,
     )
@@ -2215,17 +2252,17 @@ async def test_agentserver_persists_question_correlation_before_push(
 
     server.send_push = send_push
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "get_session_metadata",
         lambda *a, **k: _metadata("target-1"),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "build_server_push_message",
         lambda **kwargs: dict(kwargs),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *a, **k: None,
     )
@@ -2247,6 +2284,61 @@ async def test_agentserver_persists_question_correlation_before_push(
     assert ordering[2][1]["payload"]["event_type"] == "chat.ask_user_question"
     assert ordering[2][1]["payload"]["request_id"] == "tool-call-1"
     assert ordering[2][1]["payload"]["turn_request_id"] == "execution-1"
+
+
+@pytest.mark.asyncio
+async def test_a_message_paused_by_client_tools_and_questions_waits_on_the_whole_pause(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+    queued, _ = _enqueue(store, key="execute-mixed")
+    record = store.claim(queued.message_id, "execution-1", "run-1")
+    correlations = []
+    pause = [
+        ("chat.ask_user_question", "ask-1", "ask_user_interrupt"),
+        ("chat.client_tool_request", "read-1", "client_tool_interrupt"),
+        ("chat.client_tool_request", "read-2", "client_tool_interrupt"),
+        ("chat.ask_user_question", "bash-1", "permission_interrupt"),
+    ]
+
+    class _Runtime:
+        agent_manager = object()
+
+        def stream(self, request, **kwargs):
+            async def events():
+                for index, (event_type, request_id, source) in enumerate(pause):
+                    yield RuntimeEvent(
+                        request_id=request.request_id, channel_id=request.channel_id,
+                        session_id=request.session_id,
+                        payload={"event_type": event_type, "request_id": request_id, "source": source},
+                        is_complete=index == len(pause) - 1,
+                    )
+
+            return events()
+
+    class _Service:
+        async def mark_waiting(self, message_id, **kwargs):
+            correlations.append(("mark", kwargs["interrupt_request_id"]))
+            return True
+
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    server._runtime = _Runtime()
+    server._agent_manager = server._runtime.agent_manager
+    server._session_message_service = _Service()
+
+    async def send_push(message):
+        return True
+
+    server.send_push = send_push
+    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
+    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+
+    result = await server.execute_internal_session_message(record)
+
+    assert result.status == "waiting_user"
+    # An answer to any interaction of the pause finds the message (resumed_interactions).
+    assert correlations == [("mark", "ask-1")]
 
 
 @pytest.mark.asyncio
@@ -2287,11 +2379,11 @@ async def test_failed_session_question_releases_runtime_wait(
     )
     server.send_push = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        agent_ws_server_module, "get_session_metadata",
+        execution_requests_module, "get_session_metadata",
         lambda *a, **k: _metadata("target-1"),
     )
     monkeypatch.setattr(
-        agent_ws_server_module, "build_server_push_message",
+        execution_requests_module, "build_server_push_message",
         lambda **kwargs: dict(kwargs),
     )
     def complete_history(*args, **kwargs):
@@ -2300,7 +2392,7 @@ async def test_failed_session_question_releases_runtime_wait(
         return None
 
     monkeypatch.setattr(
-        agent_ws_server_module, "enqueue_history_request_completion", complete_history
+        execution_requests_module, "enqueue_history_request_completion", complete_history
     )
 
     if history_failure:
@@ -2374,7 +2466,7 @@ async def test_agentserver_failure_after_repeated_question_closes_message(
         0, result=True
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *a, **k: None,
     )
@@ -2439,9 +2531,9 @@ async def test_resume_turn_persists_each_repeated_question_correlation(
     server._session_message_service = service
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
-    server.send_runtime_event = _send_runtime_event_ok
+    server._send_runtime_event = _send_runtime_event_ok
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: None,
     )
@@ -2479,7 +2571,7 @@ async def test_a_question_is_correlated_by_its_request_id_alone(tmp_path, monkey
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
     server._send_runtime_event = lambda *args, **kwargs: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(agent_ws_server_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
 
     await server._handle_stream_impl(object(), request, asyncio.Lock())
 
@@ -2522,9 +2614,9 @@ async def test_a_first_turn_question_is_correlated_by_its_request_id_alone(
         return True
 
     server.send_push = send_push
-    monkeypatch.setattr(agent_ws_server_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(agent_ws_server_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(agent_ws_server_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
+    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
 
     result = await server.execute_internal_session_message(record)
 
@@ -2569,9 +2661,9 @@ async def test_stream_delivery_abort_marks_resumed_message_unknown(
     server._session_message_service = service
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
-    server.send_runtime_event = _send_runtime_event_fail
+    server._send_runtime_event = _send_runtime_event_fail
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: None,
     )
@@ -2616,21 +2708,21 @@ async def test_unary_disconnect_marks_resumed_message_unknown(
                 )
             ]
 
-    async def disconnect(*args: object, **kwargs: object) -> bool:
-        raise agent_ws_server_module.WebSocketConnectionClosed(None, None)
+    async def disconnect(*args, **kwargs):
+        raise TransportClosed("sink closed")
 
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     server._session_message_service = service
     server._execution_runtime = lambda: _Runtime()
-    server.send_runtime_event = disconnect
+    server._send_runtime_event = disconnect
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: None,
     )
 
-    with pytest.raises(agent_ws_server_module.WebSocketConnectionClosed):
-        await handle_unary(build_ws_request_context(server, _stub_ws(), request, asyncio.Lock()))
+    with pytest.raises(TransportClosed):
+        await server._handle_unary_impl(object(), request, asyncio.Lock())
 
     failed_delivery = store.get(waiting.message_id)
     assert failed_delivery.status == "unknown"
@@ -2676,9 +2768,9 @@ async def test_repeated_question_persistence_failure_marks_message_unknown(
     server._session_message_service = service
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
-    server.send_runtime_event = _send_runtime_event_ok
+    server._send_runtime_event = _send_runtime_event_ok
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: None,
     )
@@ -2723,12 +2815,12 @@ async def test_history_barrier_timeout_marks_resumed_message_unknown(
         raise TimeoutError("history writer timed out")
 
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: object(),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "wait_for_history_receipt",
         timeout_receipt,
     )
@@ -2779,9 +2871,9 @@ async def test_agentserver_treats_error_events_as_failed(
     server._runtime = _Runtime()
     server._agent_manager = server._runtime.agent_manager
     server.send_push = lambda message: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(agent_ws_server_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(agent_ws_server_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(agent_ws_server_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
+    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
 
     result = await server.execute_internal_session_message(record)
 
@@ -2822,9 +2914,9 @@ async def test_agentserver_does_not_treat_runtime_accepted_as_completion(
     server._runtime = _Runtime()
     server._agent_manager = server._runtime.agent_manager
     server.send_push = lambda message: asyncio.sleep(0, result=True)
-    monkeypatch.setattr(agent_ws_server_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
-    monkeypatch.setattr(agent_ws_server_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(agent_ws_server_module, "enqueue_history_request_completion", lambda *a, **k: None)
+    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
+    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
 
     result = await server.execute_internal_session_message(record)
 
@@ -2866,17 +2958,17 @@ async def test_agentserver_acceptance_followed_by_final_is_success(
     server._agent_manager = server._runtime.agent_manager
     server.send_push = lambda message: asyncio.sleep(0, result=True)
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "get_session_metadata",
         lambda *a, **k: _metadata("target-1"),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "build_server_push_message",
         lambda **kwargs: dict(kwargs),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *a, **k: None,
     )
@@ -2938,7 +3030,7 @@ async def test_team_input_acceptance_delivers_without_closing_team_processing(
     server.send_push = AsyncMock(return_value=True)
     completion = Mock(return_value=None)
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "get_session_metadata",
         lambda *args, **kwargs: {
             **_metadata("target-1"),
@@ -2946,12 +3038,12 @@ async def test_team_input_acceptance_delivers_without_closing_team_processing(
         },
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "build_server_push_message",
         lambda **kwargs: dict(kwargs),
     )
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         completion,
     )
@@ -3019,9 +3111,9 @@ async def test_resumed_runtime_accepted_without_final_is_unknown(
     server._session_message_service = service
     server._session_stream_tasks = {}
     server._execution_runtime = lambda: _Runtime()
-    server.send_runtime_event = _send_runtime_event_ok
+    server._send_runtime_event = _send_runtime_event_ok
     monkeypatch.setattr(
-        agent_ws_server_module,
+        execution_requests_module,
         "enqueue_history_request_completion",
         lambda *args, **kwargs: None,
     )
@@ -3992,9 +4084,9 @@ async def test_cross_session_steer_runtime_receipt_is_not_task_completion(tmp_pa
     server._execution_runtime = lambda: Runtime()
     server.send_push = AsyncMock()
     completion = Mock(return_value=None)
-    monkeypatch.setattr(agent_ws_server_module, 'get_session_metadata', lambda *a, **k: _metadata('target-1'))
-    monkeypatch.setattr(agent_ws_server_module, 'build_server_push_message', lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(agent_ws_server_module, 'enqueue_history_request_completion', completion)
+    monkeypatch.setattr(execution_requests_module, 'get_session_metadata', lambda *a, **k: _metadata('target-1'))
+    monkeypatch.setattr(execution_requests_module, 'build_server_push_message', lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, 'enqueue_history_request_completion', completion)
     result = await server.execute_internal_session_message(record)
     assert result.status == expected
     if disposition != 'chat':
@@ -4088,9 +4180,9 @@ async def test_mailbox_task_does_not_overwrite_incoming_steer_author(tmp_path, m
     server = AgentWebSocketServer.__new__(AgentWebSocketServer)
     server._execution_runtime = lambda: Runtime()
     server.send_push = AsyncMock()
-    monkeypatch.setattr(agent_ws_server_module, 'get_session_metadata', lambda *a, **k: _metadata('target-1'))
-    monkeypatch.setattr(agent_ws_server_module, 'build_server_push_message', lambda **kwargs: dict(kwargs))
-    monkeypatch.setattr(agent_ws_server_module, 'enqueue_history_request_completion', lambda *a, **k: None)
+    monkeypatch.setattr(execution_requests_module, 'get_session_metadata', lambda *a, **k: _metadata('target-1'))
+    monkeypatch.setattr(execution_requests_module, 'build_server_push_message', lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, 'enqueue_history_request_completion', lambda *a, **k: None)
     result = await server.execute_internal_session_message(record)
     assert result.status == 'succeeded'
     pushed = [call.args[0]['payload'] for call in server.send_push.call_args_list]
@@ -4264,3 +4356,131 @@ async def test_target_delete_lock_wait_is_bounded(
     finally:
         service._target_state_lock.release()
         await service.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_a_resumed_mailbox_turn_that_asks_its_client_again_moves_the_correlation(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    store = SessionMessageStore(tmp_path / "client-again.sqlite3")
+    service = SessionMessageService(store=store, admission=_RecordingAdmission(),
+                                    execute=lambda record: asyncio.sleep(0), available=False)
+    await service.start()
+    waiting, _ = _enqueue(store, key="client-again")
+    store.claim(waiting.message_id, "execution-1", "run-1")
+    store.mark_waiting(waiting.message_id, interrupt_request_id="read-1",
+                       interrupt_source="client_tool_interrupt")
+    request = AgentRequest(
+        request_id="resume-1", channel_id="web", session_id="target-1", req_method=ReqMethod.CHAT_SEND,
+        is_stream=streaming,
+        params={"source": "client_tool_interrupt",
+                "answers": [{"interrupt_id": "intr-read-1", "request_id": "read-1", "result": {"text": "one"}}]},
+    )
+    # The resumed turn pauses again: a client tool call, then a question of the same pause.
+    pause = [("chat.client_tool_request", "write-2", "client_tool_interrupt"),
+             ("chat.ask_user_question", "bash-3", "permission_interrupt")]
+
+    def _events(request):
+        return [RuntimeEvent(request_id=request.request_id, channel_id=request.channel_id,
+                             session_id=request.session_id,
+                             payload={"event_type": event_type, "request_id": rid, "source": source},
+                             is_complete=index == len(pause) - 1)
+                for index, (event_type, rid, source) in enumerate(pause)]
+
+    class _Runtime:
+        @staticmethod
+        def resumed_interactions(request):
+            return frozenset({"read-1"})  # the pause the client's answer resumes
+
+        def stream(self, request, **kwargs):
+            async def events():
+                for event in _events(request):
+                    yield event
+
+            return events()
+
+        async def invoke(self, request, **kwargs):
+            return _events(request)
+
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    server._session_message_service = service
+    server._session_stream_tasks = {}
+    server._execution_runtime = lambda: _Runtime()
+    server._send_runtime_event = lambda *args, **kwargs: asyncio.sleep(0, result=True)
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+
+    if streaming:
+        await server._handle_stream_impl(object(), request, asyncio.Lock())
+    else:
+        await server._handle_unary_impl(object(), request, asyncio.Lock())
+
+    # The next answer, to either interaction of the new pause, finds the message.
+    moved = store.waiting_for_pause("target-1", {"write-2", "bash-3"})
+    assert moved is not None and moved.message_id == waiting.message_id
+    await service.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["chat.ask_user_question", "chat.client_tool_request"])
+async def test_a_first_turn_interaction_without_a_request_id_fails_the_message(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, event_type: str
+) -> None:
+    store = SessionMessageStore(tmp_path / "messages.sqlite3")
+    queued, _ = _enqueue(store, key="uncorrelated")
+    record = store.claim(queued.message_id, "execution-1", "run-1")
+    marked = []
+
+    class _Runtime:
+        agent_manager = object()
+
+        def stream(self, request, **kwargs):
+            async def events():
+                yield RuntimeEvent(request_id=request.request_id, channel_id=request.channel_id,
+                                   session_id=request.session_id,
+                                   payload={"event_type": event_type, "source": "ask_user_interrupt"},
+                                   is_complete=True)
+
+            return events()
+
+    class _Service:
+        async def mark_waiting(self, message_id, **kwargs):
+            marked.append(kwargs)
+            return True
+
+    server = AgentWebSocketServer.__new__(AgentWebSocketServer)
+    server._runtime = _Runtime()
+    server._agent_manager = server._runtime.agent_manager
+    server._session_message_service = _Service()
+
+    async def send_push(message):
+        return True
+
+    server.send_push = send_push
+    monkeypatch.setattr(execution_requests_module, "get_session_metadata", lambda *a, **k: _metadata("target-1"))
+    monkeypatch.setattr(execution_requests_module, "build_server_push_message", lambda **kwargs: dict(kwargs))
+    monkeypatch.setattr(execution_requests_module, "enqueue_history_request_completion", lambda *a, **k: None)
+
+    result = await server.execute_internal_session_message(record)
+
+    assert result.status == "failed" and "uncorrelated" in result.error
+    assert marked == []
+
+
+@pytest.mark.asyncio
+async def test_send_message_without_input_mode_uses_the_documented_default():
+    # The tool layer fills an omitted optional field from the schema; without a default it
+    # passes None, which the service rejects as an unsupported input_mode.
+    toolkit = SessionMessagingToolkit()
+    received = {}
+
+    async def send_message(target_session_id, message, input_mode="steer", expect_reply=False):
+        received["input_mode"] = input_mode
+        received["expect_reply"] = expect_reply
+        return {"ok": True}
+
+    toolkit.send_message = send_message
+    tool = next(tool for tool in toolkit.get_tools() if tool.card.name == "session_send_message")
+    await tool.invoke({"target_session_id": "target-1", "message": "count the slides"})
+    assert received["input_mode"] == "steer"
+    assert received["expect_reply"] is False

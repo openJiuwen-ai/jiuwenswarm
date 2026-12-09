@@ -37,6 +37,7 @@ globalThis.document = bootstrapDom.window.document;
 const {
   ChatTimelineList, MessageItem, useChatStore, useSessionStore, useTeamSelectorStore,
   applyTeamSnapshotToSession, setTeamOrganizationUiEnabled,
+  humanMemberDeliveries, withArtifactReferences,
 } = await import('../node_modules/.cache/organization-leader-identity/identity.mjs');
 
 async function withOrganizationIdentity(run) {
@@ -100,6 +101,46 @@ const summaryMessage = {
   timestamp: '2026-10-26T08:40:00Z',
 };
 
+test('human deliveries render one addressed message per human and omit AI recipients', async () => {
+  await withOrganizationIdentity(async ({ root }) => {
+    const members = [{ member_id: 'reader', mode: 'human' }, { member_id: 'reviewer', role: 'human_agent' }, { member_id: 'designer', mode: 'teammate' }];
+    const call = { member_id: 'writer', kind: 'tool_call', timestamp: 1, tool_name: 'send_message', tool_call_id: 'group',
+      tool_arguments: { targets: ['reader', 'designer', 'reviewer'], content: 'Please review the shared report' } };
+    const result = { member_id: 'writer', kind: 'tool_result', timestamp: 2, tool_call_id: 'group', tool_success: true };
+    const messages = humanMemberDeliveries([call, result], members);
+    await act(async () => root.render(createElement(A2UIProvider, null,
+      messages.map(message => createElement(MessageItem, { key: message.id, message, hideMeta: true, showAvatar: false })),
+    )));
+    assert.deepEqual([...document.querySelectorAll('[data-testid="chat-panel-human-delivery-recipient"]')]
+      .map(element => element.dataset.variant), ['reader', 'reviewer']);
+    const visible = [...document.querySelectorAll('[data-testid="chat-panel-team-leader-message-plain"]')];
+    assert.equal(visible.length, 2);
+    assert.ok(visible.every(element => element.textContent.includes('Please review the shared report')));
+    assert.equal(document.body.textContent.includes('designer'), false);
+  });
+});
+
+test('path-derived file cards render only in enterprise while ordinary personal file cards remain', async () => {
+  await withOrganizationIdentity(async ({ root }) => {
+    const path = '/home/app/team-workspace/artifacts/report.md';
+    const render = async message => act(async () => root.render(createElement(A2UIProvider, null,
+      createElement(MessageItem, { key: message.id, message, hideMeta: true, showAvatar: false }),
+    )));
+    const raw = { id: 'personal-path', role: 'assistant', timestamp: '2026-11-27T00:00:00Z', content: path };
+    window.__JIUWENSWARM_EDITION__ = 'personal';
+    await render(withArtifactReferences(raw));
+    assert.equal(document.querySelector('[data-testid="chat-panel-file-download-btn"]'), null);
+    assert.ok(document.body.textContent.includes(path));
+    await render(withArtifactReferences({ ...raw, id: 'personal-file', fileItems: [{
+      name: 'report.md', path, size: 0, mime_type: 'text/markdown', download_url: '/file-api/download?token=real', download_token: 'real',
+    }] }));
+    assert.ok(document.querySelector('[data-testid="chat-panel-file-download-btn"]'));
+    window.__JIUWENSWARM_EDITION__ = 'enterprise';
+    await render(withArtifactReferences({ ...raw, id: 'enterprise-path' }));
+    assert.ok(document.querySelector('[data-testid="chat-panel-file-download-btn"]'));
+  });
+});
+
 for (const surface of ['timeline', 'message', 'tools']) {
   test(`organization ${surface} uses its own identity across switching and restored snapshots`, async () => {
     await withOrganizationIdentity(async ({ root, sessionId, select }) => {
@@ -154,3 +195,71 @@ for (const surface of ['timeline', 'message', 'tools']) {
     });
   });
 }
+
+test('reply actions copy and read the visible reply text', async (t) => {
+  await withOrganizationIdentity(async ({ root }) => {
+    const text = 'A reply about the team.leader: prefix';
+    const button = (action) => document.querySelector(`[data-testid="chat-panel-message-${action}-btn"]`);
+    let copied;
+    let spoken;
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: window.navigator });
+    Object.defineProperty(window.navigator, 'clipboard', { value: {
+      writeText: async value => { copied = value; },
+    } });
+    window.speechSynthesis = {
+      getVoices: () => [],
+      cancel() {},
+      speak: utterance => { spoken = utterance.text; },
+    };
+    const previousUtterance = globalThis.SpeechSynthesisUtterance;
+    globalThis.SpeechSynthesisUtterance = class { constructor(value) { this.text = value; } };
+    t.after(() => {
+      if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+      else delete globalThis.navigator;
+      if (previousUtterance) globalThis.SpeechSynthesisUtterance = previousUtterance;
+      else delete globalThis.SpeechSynthesisUtterance;
+    });
+
+    async function render(message, props = {}) {
+      const item = createElement(MessageItem, {
+        key: message.id,
+        message: { ...summaryMessage, ...message },
+        onForkFromMessage: async () => {},
+        ...props,
+      });
+      await act(async () => root.render(createElement(A2UIProvider, null, item)));
+    }
+
+    const messages = [
+      { id: 'regular', role: 'assistant', content: text },
+      { id: 'team-leader-final', content: `team.leader:${JSON.stringify({ content: text })}` },
+      { id: 'team-member-writer@1', content: text },
+      { id: 'event', content: `team.event:${JSON.stringify({
+        event: { type: 'team.message.p2p', from_member: 'writer', to_member: 'user', content: text },
+      })}` },
+    ];
+    for (const message of messages) {
+      await render(message);
+      copied = undefined;
+      spoken = undefined;
+      assert.ok(button('copy'), message.id);
+      assert.ok(button('tts'), message.id);
+      await act(async () => button('copy').click());
+      await act(async () => button('tts').click());
+      assert.equal(copied, text);
+      assert.equal(spoken, text);
+      assert.equal(Boolean(button('fork')), message.role === 'assistant');
+    }
+
+    for (const [message, props] of [
+      [{ ...messages[1], isStreaming: true }, {}],
+      [messages[2], { hideMeta: true }],
+      [{ ...messages[1], content: '' }, {}],
+    ]) {
+      await render(message, props);
+      assert.equal(button('copy'), null);
+      assert.equal(button('tts'), null);
+    }
+  });
+});

@@ -1,3 +1,4 @@
+import { gatewayFetch } from '../../services/gatewayFetch';
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type UIEvent as ReactUIEvent } from 'react';
 import { AlertCircle, ChevronDown, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -73,7 +74,7 @@ export function SpreadsheetPreview({ url, title, size }: { url: string; title: s
       worker.terminate();
     };
 
-    void fetch(url, { cache: 'no-store', signal: abortController.signal })
+    void gatewayFetch(url, { cache: 'no-store', signal: abortController.signal })
       .then(async response => {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
         const contentLength = Number(response.headers.get('content-length'));
@@ -509,7 +510,7 @@ function drawingStyle(anchor: SpreadsheetDrawingAnchor, rowOffsets: Float64Array
   return { left, top, width, height };
 }
 
-function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style: CSSProperties }) {
+export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style: CSSProperties }) {
   const width = Math.max(240, Number(style.width) || 240);
   const height = Math.max(160, Number(style.height) || 160);
   const series = chart.series.filter(item => item.values.length > 0);
@@ -680,7 +681,8 @@ function ChartMarks({
     return (
       <>
         {item.values.map((value, index) => {
-          const next = angle + (Math.max(0, value) / Math.max(total, 1)) * Math.PI * 2;
+          const fraction = total > 0 ? Math.max(0, value) / total : 0;
+          const next = angle + fraction * Math.PI * 2;
           const path = sectorPath(centerX, centerY, radius, angle, next);
           angle = next;
           return <path key={index} d={path} fill={colors[index % colors.length]} stroke="#FFFFFF" />;
@@ -731,8 +733,14 @@ function niceTickStep(value: number): number {
 }
 
 function sectorPath(centerX: number, centerY: number, radius: number, start: number, end: number): string {
+  if (start === end) return `M ${centerX} ${centerY} Z`;
   const startX = centerX + radius * Math.cos(start);
   const startY = centerY + radius * Math.sin(start);
+  if (end - start >= 2 * Math.PI) {
+    // SVG omits a single arc whose endpoints coincide. Two semicircles form the disk.
+    const arc = `A ${radius} ${radius} 0 0 1`;
+    return `M ${startX} ${startY} ${arc} ${2 * centerX - startX} ${2 * centerY - startY} ${arc} ${startX} ${startY} Z`;
+  }
   const endX = centerX + radius * Math.cos(end);
   const endY = centerY + radius * Math.sin(end);
   return `M ${centerX} ${centerY} L ${startX} ${startY} A ${radius} ${radius} 0 ${end - start > Math.PI ? 1 : 0} 1 ${endX} ${endY} Z`;

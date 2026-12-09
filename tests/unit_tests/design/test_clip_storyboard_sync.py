@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from jiuwenswarm.server.runtime.designer.handlers.clip import (
-    _looks_like_contaminated_prompt,
     build_clip_prompt,
     edge_text_inputs,
 )
@@ -16,7 +15,6 @@ from jiuwenswarm.server.runtime.designer.handlers.text_nodes import (
     StoryboardNodeHandler,
     parse_storyboard_shots,
     render_storyboard_table,
-    sync_shot_nodes_from_storyboard_markdown,
 )
 from jiuwenswarm.server.runtime.designer.handlers.types import NodeExecutionContext
 
@@ -56,16 +54,7 @@ def _ctx(graph: dict) -> NodeExecutionContext:
     return NodeExecutionContext(graph=graph, run_id="run_test", node_id="n_clip_1", run={})
 
 
-def test_contaminated_filter_allows_scene_specs_and_long_text():
-    assert not _looks_like_contaminated_prompt(
-        "Film shot 1. Action: pastor speaks. SCENE SPECS scene=church; STAGING LOCK: left."
-    )
-    long_ok = "Action: pastor speaks from the pulpit while the congregation listens attentively. " * 20
-    assert not _looks_like_contaminated_prompt(long_ok)
-    assert _looks_like_contaminated_prompt("PREVIOUS CLIP HAD: something\nYOUR ASSIGNMENT: else")
-
-
-def test_storyboard_row_wins_over_stale_clip_action(tmp_path, monkeypatch):
+def test_authored_generate_prompt_is_preserved(tmp_path):
     graph = _graph_with_storyboard(
         tmp_path,
         {
@@ -75,13 +64,8 @@ def test_storyboard_row_wins_over_stale_clip_action(tmp_path, monkeypatch):
             },
         },
     )
-    monkeypatch.setattr(
-        "jiuwenswarm.server.runtime.designer.handlers.clip.collect_clip_scene_image",
-        lambda *a, **k: None,
-    )
     prompt = build_clip_prompt(graph, graph["nodes"][1], _ctx(graph))
-    assert "beach sunset" not in prompt.lower()
-    assert "pastor speaks from pulpit" in prompt.lower()
+    assert prompt == graph["nodes"][1]["config"]["generate"]["prompt"]
 
 
 def test_clip_reads_only_its_own_row_from_the_edge(tmp_path):
@@ -94,8 +78,8 @@ def test_clip_reads_only_its_own_row_from_the_edge(tmp_path):
 def test_clip_without_storyboard_edge_does_not_read_the_storyboard(tmp_path):
     graph = _graph_with_storyboard(tmp_path, {})
     graph["edges"] = []
-    prompt = build_clip_prompt(graph, graph["nodes"][1], _ctx(graph))
-    assert "Pastor speaks from pulpit" not in prompt
+    with pytest.raises(ValueError, match="prompt or storyboard action required"):
+        build_clip_prompt(graph, graph["nodes"][1], _ctx(graph))
 
 
 def test_storyboard_is_not_a_connected_text_payload_for_clips(tmp_path):
@@ -104,41 +88,6 @@ def test_storyboard_is_not_a_connected_text_payload_for_clips(tmp_path):
     ctx = _ctx(graph)
     assert [label for label, _ in edge_text_inputs(ctx, node)] == ["Storyboard"]
     assert edge_text_inputs(ctx, node, exclude_roles=frozenset({"storyboard"})) == []
-
-
-def test_sync_shot_nodes_from_storyboard_markdown():
-    graph = {
-        "nodes": [
-            {
-                "id": "n_clip_1",
-                "type": "video",
-                "config": {
-                    "role": "clip",
-                    "pipeline": "clip",
-                    "clip_index": 1,
-                    "clip_action": "stale",
-                    "generate": {"prompt": "old"},
-                },
-            },
-            {
-                "id": "n_clip_2",
-                "type": "image",
-                "config": {
-                    "role": "frame",
-                    "pipeline": "frame",
-                    "clip_index": 2,
-                    "clip_action": "stale",
-                },
-            },
-        ]
-    }
-    notes = sync_shot_nodes_from_storyboard_markdown(graph, _sb_md())
-    assert notes
-    c1 = graph["nodes"][0]["config"]
-    f2 = graph["nodes"][1]["config"]
-    assert c1["clip_action"] == "Pastor speaks from pulpit, congregation seated"
-    assert f2["clip_action"] == "Woman wipes tears, nods"
-    assert "Action:" in (c1.get("generate") or {}).get("prompt", "")
 
 
 def test_parse_reads_every_row_of_the_table():
@@ -240,18 +189,3 @@ def test_clip_prompt_leads_with_storyboard_beat(tmp_path):
     assert "primary start blocking" not in prompt.lower()
 
 
-def test_last_frame_clause_does_not_override_storyboard_plot():
-    from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-        last_frame_continuity_clause,
-    )
-
-    text = last_frame_continuity_clause(
-        used=True,
-        chain=[
-            {"path": "/tmp/a.jpg", "clip_index": 1, "action": "walked to the door"},
-        ],
-    )
-    low = text.lower()
-    assert "storyboard shot" in low
-    assert "continue from this pose" not in low
-    assert "primary start blocking" not in low

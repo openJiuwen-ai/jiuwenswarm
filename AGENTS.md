@@ -49,26 +49,41 @@ PR 面向 `develop`，遵循 `.gitcode/` 模板，说明问题、变更与测试
 
 检视人、合并人分派及飞书通知由根目录的 `CODEREVIEWER`、`COMMITTER`、`USER.json` 配置，格式与约束见 `.claude/rules/ownership-files.md`。
 
+## 国际化
+
+强制范围内的终端用户可见文案须 zh+en，与实现同变更集交付。两套栈是前后端分工，不是二选一：
+
+- **Web UI**：label / tip / placeholder / toast / 错误 / a11y 等走 `react-i18next`；同 PR 更新 `jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json` 与 `en.json`。细则见前端 `AGENTS.md`。
+- **Web 业务 RPC / `chat.error` 等经前端渲染的报错**：异常携带 `detail_key`（可选 `detail_params`），在用户边界透传。不要在抛异常处调用 `t()`（无请求语言上下文）。`detail_params` 只作诊断，不把绝对路径或凭据拼进展示文案。前端细则见 `channels/web/frontend/AGENTS.md`。
+- **AgentServer 工具回显 / 中断 / 团队等用户可见句**：`from jiuwenswarm.common.i18n import t`，并传入解析后的 `language=`（或该调用点既有约定）；企业入口用 `resolve_preferred_language()`，开源与其它入口按现有调用链解析。同 PR 更新 `jiuwenswarm/common/i18n/catalog/zh.yaml` 与 `en.yaml`。
+- **插件 / 市场展示字段**：双语对象含 `zh` 与 `en`，前端用既有 `localizedText`。
+
+本仓当前强制范围是 Web UI、AgentServer catalog 与插件双语字段。TUI / IM / Desktop 若新增终端用户可见句，原则同上，但不假装本批规则已覆盖其资源栈。
+
+不强制走双语栈：品牌 / 产品专有名、协议与哨兵字面量、面向模型的 prompt / tool description、内部日志与诊断串、测试夹具、非展示常量。
+
+验证：触及前端 locale / 相关 UI 时可跑 `npm run test:i18n-locales`（仅重复键与少数 OWNED 前缀对称，不能证明全仓双语齐全；同 PR 改两侧 JSON 仍是义务）；触及 catalog / `t()` 时跑 `tests/unit_tests/common/test_i18n_*.py`。
+
 ## 运行时数据位置
 
 排查某个 session 的行为（轨迹、工具调用、团队状态）时直接到这些位置取数，不要在源码或家目录里反复搜索。
 
-- **数据根 `<root>`**：环境变量 `JIUWENSWARM_DATA_DIR`；未设置时为 `JIUWENSWARM_HOME`（默认用户家目录）下的 `.jiuwenswarm`。取值函数集中在 `jiuwenswarm/common/utils.py`（`get_user_workspace_dir()` / `get_agent_root_dir()` / `get_agent_sessions_dir()` / `get_runtime_state_path()` 等），新增路径一律走这些函数。
-- **会话轨迹** `<root>/agent/sessions/<session_id>/`：
+- **数据根 `<root>`**：环境变量 `JIUWENSWARM_DATA_DIR`；未设置时为 `JIUWENSWARM_HOME`（默认用户家目录）下的 `.jiuwenswarm`。数据按所有权分层：**用户业务数据收敛到 `<root>/profile/`（统一用户数据目录，企业版挂共享卷 PVC/NFS，跨 agent server 共活）**，系统数据（IPC/锁/config/缓存/本机安装物/登录态）保持数据根原位（企业版不挂私有卷：数据根本身为 Pod 本地存储，仅 profile/ 经共享卷挂载；系统态随 Pod 生命周期，不共享）。取值函数集中在 `jiuwenswarm/common/utils.py`（`get_user_workspace_dir()` / `get_profile_data_dir()` / `get_workspace_root_dir()` / `get_agent_root_dir()` / `get_agent_sessions_dir()` / `get_runtime_state_path()` 等），新增路径一律走这些函数——**用户业务数据走 `get_profile_data_dir()`（zone 级：.trace/application_plugins）或 `get_workspace_root_dir()`（工作空间根，agent 子树与 .agent_teams/.agent_history/runtime_state 隔离数据）派生（落共享卷），系统数据保持数据根原位**。归类铁律：登录态 `auth/` 属系统态（机器域凭据副本，"每台机器一把"），不因"用户登录产生"归业务。
+- **会话轨迹** `<root>/profile/agent/sessions/<session_id>/`（企业版租户在 `<root>/profile/profile_{tk}/agent/sessions/`）：
   - `metadata.json`：`mode`、`team_name`、`session_team_dispatch_mode`（autonomous / scheduled）、`model_selection`、`work_mode` 等会话级事实。
   - `history.jsonl`：每行一条事件。`chat.tool_call` 带 `tool_call.arguments` 与 `reasoning_content`；`chat.tool_result` 的 `rendered_result` 就是模型实际看到的工具返回文本；另有 `team.task`（看板事件）、`context.usage`、`chat.final`。
-  - 归档会话在 `<root>/agent/sessions_archived/`。
-- **会话运行态** `<root>/config/runtime_state/<session_id>.yaml`（当前模型、可用模型、语言、git 上下文），同目录 `<session_id>.<digest>.skill-retrieval.json` 是 skill 检索预算快照。
-- **团队数据** `<root>/.agent_teams/`：
+  - 归档会话在 `<root>/profile/agent/sessions_archived/`。
+- **会话运行态** `<root>/profile/runtime_state/<session_id>.yaml`（企业版租户在 `<root>/profile/profile_{tk}/runtime_state/`，随工作空间/租户隔离；当前模型、可用模型、语言、git 上下文；自 config/ 迁出），同目录 `<session_id>.<digest>.skill-retrieval.json` 是 skill 检索预算快照。
+- **团队数据** `<root>/profile/.agent_teams/`（企业版租户在 `<root>/profile/profile_{tk}/.agent_teams/`，按租户隔离）：
   - `team.db`：所有团队的成员名册、任务、消息（SQLite，由 agent-core `openjiuwen.agent_teams` 维护）。
-  - `<team_name>/`（web 会话默认 `jiuwen_team_<session_id>`）：`sessions/<session_id>/tasks/task-*.md` 任务正文；`team-workspace/prompts/` 是 `build_team` 时物化的全部系统提示词与工具描述（`system/`、`tool/<domain>/`、`tool/fragments/`、`tool/tool.param.<lang>.md`），**不按 dispatch_mode 过滤**，成员可用文件工具读到；`team-workspace/artifacts/` 交付物；`workspaces/<member>_workspace/` 成员私有工作区。
-- **日志** `<root>/agent/.logs/`：`agent_server.log`（agents / server）、`gateway.log`、`full.log`（汇总）、`context_usage.jsonl`，按时间轮转为 `*_YYYYMMDD_HHMMSS.log`；openjiuwen core 的日志在 `<root>/logs/jiuwen.log` 与 `jiuwen_details.log`。gateway 日志目录可由 `AGENTOS_GATEWAY_LOG_DIR` 单独指定。
-- **观测轨迹库**（`trajectory_ui.enabled` 开启时）：`<root>/.trace/` 下每 session 一个 SQLite，路径解析见 `jiuwenswarm/observability/config.py`。
+  - `<team_name>/`（web 会话默认 `jiuwen_team_<session_id>`）：`sessions/<session_id>/tasks/task-*.md` 任务正文；`team-workspace/prompts/` 是 `build_team` 时物化的全部系统提示词与工具描述（`infra/`、`tool/<domain>/`、`tool/fragments/`、`tool/tool.param.<lang>.md`），**不按 dispatch_mode 过滤**，成员可用文件工具读到；`team-workspace/artifacts/` 交付物；`workspaces/<member>_workspace/` 成员私有工作区。
+- **日志**（数据根 `logs/` 下，按组件分子目录；企业版容器打印 stdout 由客户采集留存，文件副本随 Pod 本地存储（随 Pod 生命周期，企业版由客户从 stdout 采集留存））：业务日志 `<root>/logs/agent/`：`agent_server.log`（agents / server）、`gateway.log`、`full.log`（汇总）、`context_usage.jsonl`；core 日志 `<root>/logs/core/jiuwen.log` 与 `jiuwen_details.log`；CLI 诊断 `<root>/logs/process_cli/`。gateway 日志目录可由 `AGENTOS_GATEWAY_LOG_DIR` 单独指定。
+- **观测轨迹库**（`trajectory_ui.enabled` 开启时）：`<root>/.trace/sessions/` 下每 session 一个 SQLite（+WAL/SHM，文件名 = 会话 ID 哈希；SQLite WAL 不上共享卷 → 留在数据根 Pod 本地存储，不迁移），路径解析见 `jiuwenswarm/observability/config.py`。
 
 快速定位一个 session 的全部落点：
 
 ```bash
-grep -rl "<session_id>" "<root>/agent/sessions" "<root>/config/runtime_state" "<root>/agent/.logs"
+grep -rl "<session_id>" "<root>/profile/agent/sessions" "<root>/profile/runtime_state" "<root>/logs/agent"
 ```
 
 ## 配置与智能体协作
@@ -77,6 +92,13 @@ grep -rl "<session_id>" "<root>/agent/sessions" "<root>/config/runtime_state" "<
 
 
 ## AI coding 流程与文档资产
+
+
+历史追溯优先复用已有 Git 版本与原路径，未入 Git 的原稿在授权清理前保留仓外备份；默认不把全文 history 快照、恢复 JSON 或 ZIP 备份带入提交。具体边界见 [历史证据与版本追溯](.agents/skills/jw-design/references/document-metadata.md#历史证据与版本追溯)。
+
+以下边界只区分实际 M/D/F/S/B/P 文档资产与技能维护：技能说明、模板和流程规范自身按普通文档维护，不因维护技能创建资产、取号、登记业务模块、建立关联或生命周期、生成迁移映射、强制保存原文或执行资产写入同步。任务明确要求保留证据时据实保留；模板实例化的实际文档仍遵循对应资产规则。
+
+仅维护已有文档的正文、命名、元信息、引用或索引，不因此补建业务 D/F/P 或进入业务方案设计。只读任务只检查和报告；检查失败先定位，不自动切换为写入或扩大授权。涉及产品行为时按其实际范围单独判断流程和验证。
 
 项目级技能位于 `.agents/skills/`，按当前任务阶段读取：
 
@@ -105,15 +127,15 @@ core 的底层设计/spec 继续在 core 维护，不因依赖关系复制到本
 | B | 故障现象、根因、修复决策与回归证据 | `bugfix/<module>/B_YYYYMMDD_HHMM_<slug>.md` |
 | S | 当前有效契约、接口、状态与不变量 | `specs/<module>/S_NN_<slug>.md`，沿用已有编号 |
 
-受管文档（含说明与生成索引）必须有 YAML frontmatter。author 使用创建时仓库有效的 Git user.name，author_email 使用对应 user.email；后续普通修改不覆盖原作者。
+受管文档（含说明与生成索引）必须有 YAML frontmatter。author 使用创建时仓库有效的 Git user.name，不记录作者邮箱；后续普通修改不覆盖原作者。
 不再使用 owner 字段；历史 owner 就是 author，迁移时优先将原值保留为 author，不丢失或用 Git 推断值覆盖。只有原 owner/author 均不存在且无法可靠追溯时才以 null 和 author_note 明示；模板占位在创建时由工具填入。
 F/B 必须显式声明 designs；有 D 填完整标识列表，无独立 D 填 [] 并写 design_note，历史待核实用 null 并说明。
 modules/files 记录实际模块和代码范围，不能用作者表示长期维护权或把历史设计当成当前实现事实。
-写作、修改、迁移文档后在本任务中自动执行：
+文档收尾按 [只读检查与必要同步](.agents/skills/jw-design/references/document-metadata.md#同步与索引)：只读任务只运行 `python -B .agents/skills/jw-design/scripts/sync_documents.py --check`；仅改正文或链接时检查通过即可。新建、改名、迁移、元数据或必要索引更新才在已有授权内执行下述写入同步，检查失败不自动扩大写入范围：
 
 ```bash
 python .agents/skills/jw-design/scripts/sync_documents.py --document <本次新建文档路径>
 ```
 
-执行 Python 前按本仓要求初始化环境；仅刷新索引时省略 --document。工具维护根总索引及 D/F/B/S 分类索引，F 平铺后通过作者、模块、文件和关联 D 定位，不手工改索引。
+执行 Python 前按本仓要求初始化环境；--document 只处理指定文档；批量维护用可重复的 --scope 指明文档根内的实际文件或子目录。省略两者时仅刷新索引，不清理或重署源文档作者。写入前阻断选中资料/实际输出的错误及本次新造成的引用问题；无关未改资料的既有断链仍由全仓 --check 报告。工具维护根总索引及 D/F/B/S 分类索引，F 平铺后通过作者、模块、文件和关联 D 定位，不手工改索引。
 这项同步是写作收尾，不安装 watcher/Git hook，不授权提交；检视阶段保持候选只读。转测资料继续由 jw-testing 独立管理，不进入正式索引。

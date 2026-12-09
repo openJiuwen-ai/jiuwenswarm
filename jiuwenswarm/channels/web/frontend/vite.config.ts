@@ -181,6 +181,15 @@ function resolveProjectRootDir(): string {
   return repoRoot
 }
 
+/** 前端 file-api 契约：agent/... → profile/agent（profile 契约，其余相对数据根） */
+function resolveFileApiPath(projectRootDir: string, relPath: string): string {
+  const normalized = relPath.replace(/\\/g, '/')
+  if (normalized === 'agent' || normalized.startsWith('agent/')) {
+    return path.resolve(projectRootDir, 'profile', normalized)
+  }
+  return path.resolve(projectRootDir, normalized)
+}
+
 const FILE_CONTENT_ENCODING_ALIASES: Record<string, string> = {
   utf8: 'utf-8',
   'utf_8': 'utf-8',
@@ -251,6 +260,26 @@ function downloadContentType(filePath: string): string {
   return DOWNLOAD_CONTENT_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream'
 }
 
+// Parse one HTTP byte range without accepting multipart ranges; mirrors the
+// gateway ``_parse_single_byte_range`` semantics for the dev middleware.
+function parseSingleByteRange(rangeHeader: string, fileSize: number): [number, number] | null {
+  if (fileSize <= 0 || !rangeHeader.startsWith('bytes=') || rangeHeader.includes(',')) return null
+  const value = rangeHeader.slice('bytes='.length)
+  const dash = value.indexOf('-')
+  if (dash < 0) return null
+  const startText = value.slice(0, dash)
+  const endText = value.slice(dash + 1)
+  if (!startText) {
+    if (!/^\d+$/.test(endText) || Number(endText) <= 0) return null
+    return [Math.max(0, fileSize - Number(endText)), fileSize - 1]
+  }
+  if (!/^\d+$/.test(startText) || (endText && !/^\d+$/.test(endText))) return null
+  const start = Number(startText)
+  if (start >= fileSize) return null
+  const end = endText ? Math.min(Number(endText), fileSize - 1) : fileSize - 1
+  return end >= start ? [start, end] : null
+}
+
 function handleFileStreamError(res: ServerResponse, error: NodeJS.ErrnoException): void {
   if (res.headersSent) {
     res.destroy(error)
@@ -266,6 +295,38 @@ function handleFileStreamError(res: ServerResponse, error: NodeJS.ErrnoException
   res.end(JSON.stringify({
     error: res.statusCode === 403 ? 'file_access_denied' : 'file_read_failed',
   }))
+}
+
+/** 从 multipart/form-data 请求体中取出 file 字段；找不到时返回 null。 */
+function readMultipartFileField(
+  body: Buffer,
+  contentType: string,
+): { buffer: Buffer; filename: string } | null {
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/)
+  if (!boundaryMatch) return null
+  const boundary = boundaryMatch[1] || boundaryMatch[2]
+  const boundaryBuf = Buffer.from(`--${boundary}`)
+  let start = body.indexOf(boundaryBuf)
+  if (start === -1) return null
+  start += boundaryBuf.length
+
+  while (start < body.length) {
+    const nextBoundary = body.indexOf(boundaryBuf, start)
+    if (nextBoundary === -1) break
+    const part = body.slice(start, nextBoundary)
+    start = nextBoundary + boundaryBuf.length
+    const headerEnd = part.indexOf('\r\n\r\n')
+    if (headerEnd === -1) continue
+    const header = part.slice(0, headerEnd).toString('utf-8')
+    const nameMatch = header.match(/name="([^"]+)"/)
+    if (!nameMatch || nameMatch[1] !== 'file') continue
+    const filenameMatch = header.match(/filename="([^"]+)"/)
+    return {
+      buffer: part.slice(headerEnd + 4, part.length - 2),
+      filename: filenameMatch ? filenameMatch[1] : 'upload.bin',
+    }
+  }
+  return null
 }
 
 function resolveFileDownloadSecret(): string | null {
@@ -306,10 +367,10 @@ function validateFileDownloadToken(token: string): { path: string } | null {
       const relativePath = String(payload.relative_path || '').trim()
       if (!name || !relativePath) return null
       const rootDir = resolveProjectRootDir()
-      const skillDir = path.resolve(rootDir, 'agent', 'workspace', 'skills', name)
+      const skillDir = path.resolve(rootDir, 'profile', 'agent', 'workspace', 'skills', name)
       const fullPath = path.resolve(skillDir, relativePath)
       // 安全检查：确保路径在 skills 目录下
-      const skillsRoot = path.resolve(rootDir, 'agent', 'workspace', 'skills')
+      const skillsRoot = path.resolve(rootDir, 'profile', 'agent', 'workspace', 'skills')
       const rel = path.relative(skillsRoot, fullPath)
       if (rel.startsWith('..') || path.isAbsolute(rel)) return null
       return { path: fullPath }
@@ -354,8 +415,7 @@ function devWsTrafficLogger(): Plugin {
     name: 'dev-ws-traffic-logger',
     configureServer(server) {
       const projectRootDir = resolveProjectRootDir()
-      const agentDir = path.resolve(projectRootDir, 'agent')
-      const logDir = path.resolve(agentDir, '.logs')
+      const logDir = path.resolve(projectRootDir, 'profile', 'agent', '.logs')
       const logFile = path.resolve(logDir, 'ws-dev.log')
       fs.mkdirSync(logDir, { recursive: true })
       // 每次前端 dev 服务启动时清空日志，避免历史数据干扰排查。
@@ -446,6 +506,8 @@ function devWsTrafficLogger(): Plugin {
 }
 
 const DESIGNER_UPLOAD_MAX_BYTES = 32 * 1024 * 1024
+const DESIGNER_VIDEO_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024
+const DESIGNER_UPLOAD_REQUEST_MAX_BYTES = DESIGNER_VIDEO_UPLOAD_MAX_BYTES + 64 * 1024
 
 interface MultipartFilePart {
   filename: string
@@ -493,10 +555,14 @@ function parseMultipartFiles(contentType: string, body: Buffer): MultipartFilePa
 function devFileContentApi(): Plugin {
   const projectRootDir = resolveProjectRootDir()
   const sourceRepoRootDir = path.resolve(__dirname, '../../../..')
-  const workspaceRootDir = path.resolve(projectRootDir, 'agent')
+  const workspaceRootDir = path.resolve(projectRootDir, 'profile', 'agent')
   const sessionsRootDir = path.resolve(workspaceRootDir, 'sessions')
-  const agentTeamsRootDir = path.resolve(projectRootDir, '.agent_teams')
-  const webLogsRootDir = path.resolve(workspaceRootDir, '.logs')
+  const agentTeamsRootDir = path.resolve(projectRootDir, 'profile', '.agent_teams')
+  // Team-organization summaries live here, outside .agent_teams. A group
+  // attachment points at this tree; rejecting it makes the chat card call an
+  // existing file expired.
+  const organizationsRootDir = path.resolve(projectRootDir, '.organizations')
+  const webLogsRootDir = path.resolve(projectRootDir, 'logs', 'agent')
   const autoHarnessDir = path.resolve(projectRootDir, 'auto-harness')
   // Projectless tasks (no bound project_dir) write generated media under
   // <Documents>/JiuwenSwarm/<date>/chat-<n>/outputs/ (see
@@ -658,10 +724,12 @@ function devFileContentApi(): Plugin {
     const inWebLogs = !relativeLogsPath.startsWith('..') && !path.isAbsolute(relativeLogsPath)
     const relativeAutoHarnessPath = path.relative(autoHarnessDir, targetPath)
     const inAutoHarness = !relativeAutoHarnessPath.startsWith('..') && !path.isAbsolute(relativeAutoHarnessPath)
+    const relativeOrganizationsPath = path.relative(organizationsRootDir, targetPath)
+    const inOrganizations = !relativeOrganizationsPath.startsWith('..') && !path.isAbsolute(relativeOrganizationsPath)
     const relativeProjectlessTasksPath = path.relative(projectlessTasksDir, targetPath)
     const inProjectlessTasks =
       !relativeProjectlessTasksPath.startsWith('..') && !path.isAbsolute(relativeProjectlessTasksPath)
-    return inWorkspace || inAgentTeams || inWebLogs || inAutoHarness || inProjectlessTasks
+    return inWorkspace || inAgentTeams || inWebLogs || inAutoHarness || inOrganizations || inProjectlessTasks
       || registeredProjectDirs().some((dir) => isInsideRoot(dir, targetPath))
   }
 
@@ -1293,7 +1361,7 @@ function devFileContentApi(): Plugin {
           return
         }
         try {
-          const fullDirPath = path.resolve(projectRootDir, dir)
+          const fullDirPath = resolveFileApiPath(projectRootDir, dir)
           if (!isPathUnderAllowedRoot(fullDirPath)) {
             res.statusCode = 403
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1342,7 +1410,7 @@ function devFileContentApi(): Plugin {
           return
         }
         try {
-          const fullDirPath = path.resolve(projectRootDir, dir)
+          const fullDirPath = resolveFileApiPath(projectRootDir, dir)
           if (!isPathUnderAllowedRoot(fullDirPath)) {
             res.statusCode = 403
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1495,7 +1563,7 @@ function devFileContentApi(): Plugin {
         }
 
         try {
-          const fullPath = path.resolve(projectRootDir, filePath)
+          const fullPath = resolveFileApiPath(projectRootDir, filePath)
           if (!isPathUnderAllowedRoot(fullPath)) {
             res.statusCode = 403
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1509,14 +1577,35 @@ function devFileContentApi(): Plugin {
             return
           }
 
-          res.statusCode = 200
-          res.setHeader('content-type', downloadContentType(fullPath))
-          res.setHeader('cache-control', 'no-store')
-          if (req.method === 'HEAD') {
+          // Browsers cannot seek media (designer video preview) unless the
+          // endpoint honors Range requests; answer 206/416 like app_web.
+          const fileSize = fs.statSync(fullPath).size
+          const rangeHeader = String(req.headers.range || '').trim()
+          const byteRange = rangeHeader ? parseSingleByteRange(rangeHeader, fileSize) : null
+          if (rangeHeader && byteRange === null) {
+            res.statusCode = 416
+            res.setHeader('content-range', `bytes */${fileSize}`)
+            res.setHeader('content-length', '0')
+            res.setHeader('accept-ranges', 'bytes')
+            res.setHeader('cache-control', 'no-store')
             res.end()
             return
           }
-          const fileStream = fs.createReadStream(fullPath)
+          const [start, end] = byteRange ?? [0, Math.max(fileSize - 1, 0)]
+          const contentLength = fileSize === 0 ? 0 : end - start + 1
+          res.statusCode = byteRange ? 206 : 200
+          res.setHeader('content-type', downloadContentType(fullPath))
+          res.setHeader('content-length', String(contentLength))
+          res.setHeader('accept-ranges', 'bytes')
+          res.setHeader('cache-control', 'no-store')
+          if (byteRange) {
+            res.setHeader('content-range', `bytes ${start}-${end}/${fileSize}`)
+          }
+          if (req.method === 'HEAD' || contentLength === 0) {
+            res.end()
+            return
+          }
+          const fileStream = fs.createReadStream(fullPath, { start, end })
           fileStream.once('error', (error) => {
             server.config.logger.error(`[file-api] Failed to read ${fullPath}: ${(error as Error).message}`)
             handleFileStreamError(res, error)
@@ -1543,15 +1632,20 @@ function devFileContentApi(): Plugin {
         req.on('end', () => {
           try {
             const body = Buffer.concat(chunks)
-            if (body.length > DESIGNER_UPLOAD_MAX_BYTES) {
+            const requestTooLarge = body.length > DESIGNER_UPLOAD_REQUEST_MAX_BYTES
+            const parts = !requestTooLarge && contentType.includes('multipart/form-data')
+              ? parseMultipartFiles(contentType, body)
+              : []
+            const partLimit = (part: MultipartFilePart) => (
+              part.mimeType.startsWith('video/') ? DESIGNER_VIDEO_UPLOAD_MAX_BYTES : DESIGNER_UPLOAD_MAX_BYTES
+            )
+            const tooLarge = requestTooLarge || parts.some((part) => part.data.length > partLimit(part))
+            if (tooLarge) {
               res.statusCode = 413
               res.setHeader('content-type', 'application/json; charset=utf-8')
               res.end(JSON.stringify({ error: 'file_too_large', files: [], errors: [{ error: 'file_too_large' }] }))
               return
             }
-            const parts = contentType.includes('multipart/form-data')
-              ? parseMultipartFiles(contentType, body)
-              : []
             if (parts.length === 0) {
               res.statusCode = 400
               res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1668,6 +1762,64 @@ function devFileContentApi(): Plugin {
         })
       })
 
+      // 资产包上传：接收 multipart 文件，保存到临时目录，返回文件路径
+      // （开发态替代 app_web.py 的 /file-api/assets/upload-temp，错误响应带契约码）。
+      // 前端拿到路径后再通过 RPC 调用 assets.import。
+      server.middlewares.use('/file-api/assets/upload-temp', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ code: 'ASSET_INVALID_PACKAGE', message: 'method_not_allowed', error: 'method_not_allowed' }))
+          return
+        }
+
+        const contentType = req.headers['content-type'] || ''
+        const chunks: Buffer[] = []
+
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          try {
+            const body = Buffer.concat(chunks)
+            let fileBuffer: Buffer | null = null
+            let filename = 'upload.zip'
+
+            if (contentType.includes('multipart/form-data')) {
+              const parsed = readMultipartFileField(body, contentType)
+              if (parsed) {
+                fileBuffer = parsed.buffer
+                filename = parsed.filename
+              }
+            } else {
+              fileBuffer = body
+              const url = new URL(req.url || '/file-api/assets/upload-temp', 'http://localhost')
+              const nameParam = url.searchParams.get('filename')
+              if (nameParam) filename = nameParam
+            }
+
+            if (!fileBuffer || fileBuffer.length === 0) {
+              res.statusCode = 400
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ code: 'ASSET_INVALID_PACKAGE', message: '缺少 file 字段', error: '缺少 file 字段' }))
+              return
+            }
+
+            const tmpDir = path.join(os.tmpdir(), 'jiuwenswarm_asset_upload')
+            fs.mkdirSync(tmpDir, { recursive: true })
+            const safeName = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_')
+            const tempPath = path.join(tmpDir, `${Date.now()}_${safeName}`)
+            fs.writeFileSync(tempPath, fileBuffer)
+
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ path: tempPath }))
+          } catch (error) {
+            res.statusCode = 500
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ code: 'INTERNAL_ERROR', message: (error as Error).message, error: (error as Error).message }))
+          }
+        })
+      })
+
       server.middlewares.use('/file-api/file-content', (req, res) => {
         if (req.method === 'GET') {
           const url = new URL(req.url || '/file-api/file-content', 'http://localhost')
@@ -1681,7 +1833,7 @@ function devFileContentApi(): Plugin {
           }
 
           try {
-            const fullPath = path.resolve(projectRootDir, filePath)
+            const fullPath = resolveFileApiPath(projectRootDir, filePath)
             if (!isPathUnderAllowedRoot(fullPath)) {
               res.statusCode = 403
               res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1814,11 +1966,12 @@ const webTarget = `http://127.0.0.1:${webPort}`
 // In Vite development, reuse the Python OAuth receiver instead of maintaining
 // a second in-memory handoff implementation.
 const hubOAuthBroker = process.env.JIUWENSWARM_HUB_OAUTH_BROKER_URL
+// Reuse the production Portal proxy when the frontend runs separately under Vite.
+const portalWebTarget = process.env.JIUWENSWARM_PORTAL_WEB_TARGET
 
 export default defineConfig({
-  // Keep assets relative for the Manager /chat/ mount. On nested SPA routes,
-  // app_web.py and nginx map prefixed assets URLs back to the dist assets directory.
-  base: './',
+  // Both Web editions use root URLs; Electron loads relative local assets.
+  base: process.env.ELECTRON === 'true' ? './' : '/',
   plugins: [suppressWsProxySocketErrors(), devWsTrafficLogger(), devFileContentApi(), react(), svgr()],
   build: {
     rollupOptions: {
@@ -1857,6 +2010,13 @@ export default defineConfig({
     port: frontendPort,
     strictPort: true,
     proxy: {
+      ...(portalWebTarget ? Object.fromEntries(['/portal', '/v1'].map((prefix) => [
+        prefix, { target: portalWebTarget, changeOrigin: false, proxyTimeout: 310_000 },
+      ])) : {}),
+      // Gateway platform routes: package assets, file imports and one-time exports (Gateway S_06, S_10).
+      ...Object.fromEntries(['/extension-assets', '/extension-uploads', '/extension-downloads'].map((prefix) => [
+        prefix, { target: webTarget, changeOrigin: true },
+      ])),
       ...(hubOAuthBroker ? {
         '/marketplace-oauth/hub': { target: hubOAuthBroker },
         '/oauth/hub': { target: hubOAuthBroker },

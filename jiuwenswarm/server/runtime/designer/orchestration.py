@@ -30,9 +30,17 @@ from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
     current_content_language,
     node_task,
 )
+from jiuwenswarm.server.runtime.designer.pipeline.reference_led import classified_image_slots
 from jiuwenswarm.server.runtime.designer.user_references import carry_user_references
 
 logger = logging.getLogger(__name__)
+
+_BGM_LOCK_RULE = (
+    "bgm_lock.user_request copies the user's own music words verbatim (empty when they "
+    "gave none). Expand vague style words into concrete English fields: style = genre, "
+    "instruments = lead + supporting instruments, tempo_bpm = a range such as 110-128 that "
+    "fits the energy, key = a tonal center. "
+)
 
 
 def _llm_character_card(
@@ -52,6 +60,13 @@ def _llm_character_card(
         "name": name,
         "description": str(raw.get("description") or name)[:600],
     }
+    from jiuwenswarm.server.runtime.designer.script_analysis import detect_cast_form
+
+    cast_form, group_size = detect_cast_form(name, card["description"], raw.get("role"))
+    if cast_form:
+        card["cast_form"] = cast_form
+    if group_size:
+        card["cast_group_size"] = group_size[:40]
     parts = normalize_clothing_parts(raw.get("clothing_parts"))
     if not parts:
         earlier = next(
@@ -62,6 +77,36 @@ def _llm_character_card(
     if parts:
         card["clothing_parts"] = parts
     return card
+
+
+def _merge_analysed_cast(
+    cards: list[dict[str, Any]],
+    analysed: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep every analysed character in the cast the Director authored.
+
+    The Director writes its own cast cards, and that list can be a strict subset
+    of ``script_analysis.characters``. A character it drops is still staged by
+    the storyboard, so the clip would be generated with no identity plate and
+    the face drifts between shots. Restore the missing ones from the analysis,
+    in analysis order, so every staged character keeps one spec.
+    """
+    merged = list(cards)
+    present: set[str] = set()
+    for card in merged:
+        for cid in card.get("character_ids") or [card.get("id")]:
+            token = str(cid or "").strip()
+            if token:
+                present.add(token)
+    for entry in analysed:
+        if not isinstance(entry, dict):
+            continue
+        cid = str(entry.get("id") or "").strip()
+        if not cid or cid in present:
+            continue
+        merged.append(_llm_character_card(entry, len(merged) + 1, analysed))
+        present.add(cid)
+    return merged
 
 
 def _language_rule() -> str:
@@ -259,6 +304,44 @@ def _spatial_geography_lock_patch(graph: DesignerExecutionGraph) -> list[str]:
         + "; ".join(f"{k}={v}" for k, v in lock.items() if str(v).strip())
     )[:500]
 
+    # The film-wide lock describes ONE setting. Never stamp it onto a node of
+    # a different setting — resolve per-setting first, then fall back to the
+    # node's own scene entry instead of leaking another setting's geography.
+    by_setting = (
+        meta.get("spatial_lock_by_setting")
+        if isinstance(meta.get("spatial_lock_by_setting"), dict)
+        else {}
+    )
+    scene_name_by_id = {
+        str(s.get("id") or "").strip(): str(s.get("name") or "").strip()
+        for s in (analysis.get("scenes") or [])
+        if isinstance(s, dict) and str(s.get("id") or "").strip()
+    }
+    scene_desc_by_id = {
+        str(s.get("id") or "").strip(): str(s.get("description") or "").strip()
+        for s in (analysis.get("scenes") or [])
+        if isinstance(s, dict) and str(s.get("id") or "").strip()
+    }
+    lock_setting_name = str(lock.get("setting") or "").strip().casefold()
+
+    def _lock_for(cfg: dict[str, Any]) -> dict[str, Any]:
+        sid = str(cfg.get("setting_id") or "").strip()
+        if sid and isinstance(by_setting.get(sid), dict):
+            return dict(by_setting[sid])
+        node_scene_name = scene_name_by_id.get(sid, "").casefold() if sid else ""
+        setting_known = bool(sid and node_scene_name and lock_setting_name)
+        if setting_known and node_scene_name != lock_setting_name:
+            derived = {
+                "setting": sid,
+                "architecture": scene_desc_by_id.get(sid) or "one coherent interior",
+            }
+            for key in ("static_rule", "crowd_rule"):
+                rule = lock.get(key)
+                if str(rule or "").strip():
+                    derived[key] = str(rule)
+            return derived
+        return lock
+
     ids = {
         str(item.get("id") or "")
         for item in (graph.get("nodes") or [])
@@ -272,7 +355,7 @@ def _spatial_geography_lock_patch(graph: DesignerExecutionGraph) -> list[str]:
         nid = str(node.get("id") or "")
         if role not in {"scene", "clip", "brief", "storyboard"}:
             continue
-        cfg["spatial_lock"] = lock
+        cfg["spatial_lock"] = _lock_for(cfg)
         is_sub_scene = role == "scene" and nid != "n_scene"
         if is_sub_scene and "n_scene" in ids and not cfg.get("master_scene_node_id"):
             cfg["master_scene_node_id"] = "n_scene"
@@ -662,9 +745,11 @@ def assign_audio_node_agents(graph: DesignerExecutionGraph) -> dict[str, Any]:
                 cfg["delegate"] = "agent"
                 cfg["director_task"] = (
                     cfg.get("director_task")
-                    or "Compose ONE non-vocal BGM bed from the Brief / bgm_lock for the "
-                    "full concatenated film. call_music_model. Never generate per-shot scores. "
-                    "Keep headroom so shot dialogue stays intelligible."
+                    or "Compose ONE BGM bed for the full concatenated film: expand the user's "
+                    "style words and bgm_lock into a concrete English sound spec (genre, lead and "
+                    "supporting instruments, key, texture, energy build) and pass it to "
+                    "call_music_model once. Film length, tempo and the setup/rise/climax/release "
+                    "timing at the clip cuts are added by the tool. Never generate per-shot scores."
                 )
                 cfg["placeholder_until_api"] = False
                 embedded_assigned.append(f"{nid}:music_agent")
@@ -674,7 +759,7 @@ def assign_audio_node_agents(graph: DesignerExecutionGraph) -> dict[str, Any]:
                 cfg["placeholder_until_api"] = True
                 cfg["director_task"] = (
                     "No music API yet. Output a silent/empty placeholder file only. "
-                    "Do not invent a score. When MUSIC_API_KEY / models.music is "
+                    "Do not invent a score. When the MUSIC_GEN_* slot is "
                     "configured, this node will call_music_model instead."
                 )
                 embedded_assigned.append(f"{nid}:music_placeholder")
@@ -740,7 +825,7 @@ def assign_audio_node_agents(graph: DesignerExecutionGraph) -> dict[str, Any]:
                 cfg["director_task"] = (
                     cfg.get("director_task")
                     or "Write concise spoken lines from brief/storyboard, then call_speech_model "
-                    "to synthesize TTS. Keep under 8s; sync to film beats. Skip if silent policy."
+                    "to synthesize TTS. Keep under 8s; sync to the film's shots. Skip if silent policy."
                 )
                 assigned.append(f"{nid}:speech_agent")
             else:
@@ -818,6 +903,92 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
     )
 
     return _shared_extract_json_object(text)
+
+
+_JSON_RETRY_RULE = (
+    " Your previous reply could not be parsed. Reply with exactly one JSON object: "
+    "no reasoning, no markdown fences, and every newline or quote inside a string escaped."
+)
+
+_SCENE_DECLARATION_RETRY_RULE = (
+    "\nThe previous reply placed shots in settings that scenes[] never declared with a "
+    "real place name. Declare every distinct setting in scenes[] (id, a 2-6 word place "
+    "name, description) and make every shot.setting_id match one of those ids."
+)
+
+
+def _execution_graph_named_scenes(
+    parsed: dict[str, Any], analysis: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Scenes known after the execution-graph reply, keyed by id.
+
+    The Director may rename or add places; its entries win over the earlier
+    analysis. A name equal to the id carries no place information — prefer the
+    description, then the name the earlier analysis already had (mirrors
+    ``_normalize_llm_analysis``).
+    """
+    from jiuwenswarm.server.runtime.designer.script_analysis import _scene_name_is_placeholder
+
+    merged: dict[str, dict[str, Any]] = {}
+    for source in (analysis.get("scenes"), parsed.get("scenes")):
+        if not isinstance(source, list):
+            continue
+        for i, sc in enumerate(source, start=1):
+            if not isinstance(sc, dict):
+                continue
+            sid = str(sc.get("id") or f"set_{i}").strip()
+            name = str(sc.get("name") or "").strip()
+            desc = str(sc.get("description") or "").strip()
+            if not name or _scene_name_is_placeholder(name, sid):
+                name = desc
+            existing = merged.get(sid)
+            if not name and existing and str(existing.get("name") or "").strip():
+                name = str(existing["name"])
+            entry = dict(sc)
+            entry["id"] = sid
+            entry["name"] = name
+            if desc:
+                entry["description"] = desc
+            merged[sid] = entry
+    return list(merged.values())
+
+
+def _shots_without_named_scene(parsed: dict[str, Any], scenes: list[dict[str, Any]]) -> list[str]:
+    """Sorted setting_ids the shots cite without a named scene; empty when all valid."""
+    named = {str(sc.get("id") or "") for sc in scenes if str(sc.get("name") or "").strip()}
+    missing: list[str] = []
+    shots = [s for s in (parsed.get("clips") or []) if isinstance(s, dict)]
+    for i, sh in enumerate(shots, start=1):
+        sid = str(sh.get("setting_id") or "").strip()
+        if not sid:
+            sid = next(iter(named)) if len(named) == 1 else f"set_{i}"
+        if sid not in named and sid not in missing:
+            missing.append(sid)
+    return sorted(missing)
+
+
+async def _model_json_object(
+    *, phase: str, prompt: str, system: str, max_tokens: int
+) -> dict[str, Any] | None:
+    """Ask the chat model for a JSON object, re-asking once when the reply does not parse."""
+    from jiuwenswarm.server.runtime.designer.model_tools import model_text_or_raise
+
+    for attempt in (1, 2):
+        result = await call_model_tool(
+            prompt=prompt,
+            system=system if attempt == 1 else system + _JSON_RETRY_RULE,
+            max_tokens=max_tokens,
+        )
+        parsed = _extract_json_object(model_text_or_raise(result))
+        if parsed is not None:
+            return parsed
+        logger.warning(
+            "Director %s reply was not a JSON object (attempt %d, finish=%s)",
+            phase,
+            attempt,
+            result.get("finish_reason"),
+        )
+    return None
 
 
 def validate_plan_occupancy(analysis: dict[str, Any]) -> dict[str, Any]:
@@ -954,110 +1125,112 @@ class Director:
         Chat credentials are gated at Enter/chat/Play entry — never demote to
         handler when the model is missing.
         """
-        from jiuwenswarm.server.runtime.designer.smart_graph import (
-            find_non_contributing_node_ids,
-        )
+        from jiuwenswarm.common.design_generation_selection import reuse_catalogue_snapshot
+        with reuse_catalogue_snapshot():
+            from jiuwenswarm.server.runtime.designer.smart_graph import (
+                find_non_contributing_node_ids,
+            )
 
-        notes: list[str] = []
-        onboarded: list[str] = []
-        notes.extend(note_user_canvas_edits(graph))
+            notes: list[str] = []
+            onboarded: list[str] = []
+            notes.extend(note_user_canvas_edits(graph))
 
-        from jiuwenswarm.server.runtime.designer.user_references import (
-            is_uploaded_media_node,
-        )
+            from jiuwenswarm.server.runtime.designer.user_references import (
+                is_uploaded_media_node,
+            )
 
-        for node in graph.get("nodes") or []:
-            if not isinstance(node, dict):
-                continue
-            cfg = dict(node.get("config") or {})
-            nid = str(node.get("id") or "")
-            # Uploaded references are routed by image classification, not by
-            # the "user drew this node, do not invent edges" rule.
-            if not nid or is_uploaded_media_node(node) or not cfg.get("user_added"):
-                continue
-            onboarded.append(nid)
-            if is_comfyui_node(node):
-                # Imported ComfyUI params go to vLLM-Omni verbatim; no agent rewrites them.
-                cfg["force_handler"] = True
-                cfg["skip_llm"] = True
-                cfg["delegate"] = "handler"
+            for node in graph.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                cfg = dict(node.get("config") or {})
+                nid = str(node.get("id") or "")
+                # Uploaded references are routed by image classification, not by
+                # the "user drew this node, do not invent edges" rule.
+                if not nid or is_uploaded_media_node(node) or not cfg.get("user_added"):
+                    continue
+                onboarded.append(nid)
+                if is_comfyui_node(node):
+                    # Imported ComfyUI params go to vLLM-Omni verbatim; no agent rewrites them.
+                    cfg["force_handler"] = True
+                    cfg["skip_llm"] = True
+                    cfg["delegate"] = "handler"
+                    node["config"] = cfg
+                    notes.append(f"comfyui:{nid}")
+                    continue
+                role = _role_key(node)
+                tools = _tools_for_node(node)
+                cfg["kind"] = "agent"
+                cfg["tools"] = tools
+                cfg["user_added"] = True
+                cfg.pop("force_handler", None)
+                cfg.pop("skip_llm", None)
+                cfg["delegate"] = "agent"
+                if not str(cfg.get("director_task") or "").strip():
+                    cfg["director_task"] = (
+                        f"User-added {role or node.get('type') or 'node'} agent. "
+                        f"Use tools {', '.join(tools)}. "
+                        "Respect film-wide style_lock, spatial_lock, and "
+                        "costume/identity locks. Use only the edges the user connected. "
+                        "Do not invent upstream or downstream links."
+                    )[:800]
+                notes.append(f"agent:{nid}")
+                notes.append(f"unwired_until_user:{nid}")
+
                 node["config"] = cfg
-                notes.append(f"comfyui:{nid}")
-                continue
-            role = _role_key(node)
-            tools = _tools_for_node(node)
-            cfg["kind"] = "agent"
-            cfg["tools"] = tools
-            cfg["user_added"] = True
-            cfg.pop("force_handler", None)
-            cfg.pop("skip_llm", None)
-            cfg["delegate"] = "agent"
-            if not str(cfg.get("director_task") or "").strip():
-                cfg["director_task"] = (
-                    f"User-added {role or node.get('type') or 'node'} agent. "
-                    f"Use tools {', '.join(tools)}. "
-                    "Respect film-wide style_lock, spatial_lock, and "
-                    "costume/identity locks. Use only the edges the user connected. "
-                    "Do not invent upstream or downstream links."
-                )[:800]
-            notes.append(f"agent:{nid}")
-            notes.append(f"unwired_until_user:{nid}")
 
-            node["config"] = cfg
+            # Director lock-gates every user-added media leaf.
+            lock_notes: list[str] = []
+            for node in graph.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+                if (
+                    not cfg.get("user_added")
+                    or is_uploaded_media_node(node)
+                    or is_comfyui_node(node)
+                ):
+                    continue
+                if _role_key(node) not in {
+                    "clip",
+                    "character",
+                    "scene",
+                    "image",
+                    "video",
+                }:
+                    continue
+                gate = self.review_leaf_media_prompt(graph, node)
+                if gate.get("patched"):
+                    lock_notes.append(f"locks:{node.get('id')}")
+                notes.extend(
+                    [f"mgr:{x}" for x in (gate.get("notes") or []) if isinstance(x, str)][:4]
+                )
 
-        # Director lock-gates every user-added media leaf.
-        lock_notes: list[str] = []
-        for node in graph.get("nodes") or []:
-            if not isinstance(node, dict):
-                continue
-            cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
-            if (
-                not cfg.get("user_added")
-                or is_uploaded_media_node(node)
-                or is_comfyui_node(node)
-            ):
-                continue
-            if _role_key(node) not in {
-                "clip",
-                "character",
-                "scene",
-                "image",
-                "video",
-            }:
-                continue
-            gate = self.review_leaf_media_prompt(graph, node)
-            if gate.get("patched"):
-                lock_notes.append(f"locks:{node.get('id')}")
-            notes.extend(
-                [f"mgr:{x}" for x in (gate.get("notes") or []) if isinstance(x, str)][:4]
-            )
-
-        user_added_ids: set[str] = set()
-        for n in graph.get("nodes") or []:
-            if isinstance(n, dict) and isinstance(n.get("config"), dict) and n["config"].get("user_added"):
-                user_added_ids.add(str(n.get("id") or ""))
-        orphans = [nid for nid in find_non_contributing_node_ids(graph) if nid in user_added_ids]
-        meta = dict(graph.get("metadata") or {})
-        if orphans:
-            meta["non_contributing_user_nodes"] = orphans
-            meta["contribution_warning"] = (
-                "User-added nodes do not feed the final shot/compose: "
-                + ", ".join(orphans)
-                + ". Connect them into the pipeline if you want them in the film."
-            )
-        elif onboarded:
-            meta.pop("non_contributing_user_nodes", None)
-            meta.pop("contribution_warning", None)
-        result = {
-            "ok": True,
-            "onboarded": onboarded,
-            "orphans": orphans,
-            "notes": notes[:80],
-            "lock_notes": lock_notes[:40],
-        }
-        meta["director_user_node_onboard"] = result
-        graph["metadata"] = meta
-        return result
+            user_added_ids: set[str] = set()
+            for n in graph.get("nodes") or []:
+                if isinstance(n, dict) and isinstance(n.get("config"), dict) and n["config"].get("user_added"):
+                    user_added_ids.add(str(n.get("id") or ""))
+            orphans = [nid for nid in find_non_contributing_node_ids(graph) if nid in user_added_ids]
+            meta = dict(graph.get("metadata") or {})
+            if orphans:
+                meta["non_contributing_user_nodes"] = orphans
+                meta["contribution_warning"] = (
+                    "User-added nodes do not feed the final shot/compose: "
+                    + ", ".join(orphans)
+                    + ". Connect them into the pipeline if you want them in the film."
+                )
+            elif onboarded:
+                meta.pop("non_contributing_user_nodes", None)
+                meta.pop("contribution_warning", None)
+            result = {
+                "ok": True,
+                "onboarded": onboarded,
+                "orphans": orphans,
+                "notes": notes[:80],
+                "lock_notes": lock_notes[:40],
+            }
+            meta["director_user_node_onboard"] = result
+            graph["metadata"] = meta
+            return result
 
     async def plan(
         self,
@@ -1243,7 +1416,7 @@ class Director:
                 "that share one look; list that character on every shot where they are visible, "
                 "scene geography (spatial lock), motion consistency, time-coherent continuity "
                 "(do not undo a completed shot on a later shot), "
-                "shot-view coverage for every named beat, audio policy, and one explicit "
+                "shot-view coverage for every named moment, audio policy, and one explicit "
                 "Visual Style section. Preserve the user's exact visual medium and rendering "
                 "details; use the provided style_lock when present. "
                 "Preserve all explicit people, places, brand facts, claims, and requested events; "
@@ -1291,6 +1464,7 @@ class Director:
                 code=LLM_API_ERROR,
             )
         from jiuwenswarm.server.runtime.designer.media_model_playbook import (
+            ensure_audio_statement,
             ensure_visual_style_statement,
             synchronize_graph_style_from_brief,
         )
@@ -1299,6 +1473,7 @@ class Director:
             brief_md,
             analysis.get("style_lock") if isinstance(analysis.get("style_lock"), dict) else {},
         )
+        brief_md = ensure_audio_statement(brief_md, meta.get("audio_plan"))
 
         stamped = False
         for node in graph.get("nodes") or []:
@@ -1361,7 +1536,7 @@ class Director:
                 "Different setting_id = DIFFERENT place (distinct architecture). "
                 "Group shots by setting_id. Shots are consecutive TIME windows that "
                 "concatenate to the film — each action is THAT window in FULL DETAIL "
-                "(blocking, speech, wardrobe, camera); do not paste the entire user "
+                "(blocking, speech, clothing, camera); do not paste the entire user "
                 "prompt into every shot; do not restage the whole story from a new "
                 "camera unless the user asked for same-moment coverage. "
                 "Materialize the Brief's entire narrative/content arc and timed shot plan into "
@@ -1370,11 +1545,11 @@ class Director:
                 "coverage used to consume runtime. Ensure the timelines span the requested "
                 "duration and preserve setup/hook, development, and payoff/CTA as applicable. "
                 "A shot duration already written in the approved brief is fixed: copy that "
-                "length exactly and do not shorten it. Character names, wardrobe, and body "
+                "length exactly and do not shorten it. Character names, clothing, and body "
                 "locks written there stay on those characters. Place names and geography "
                 "written there stay on those scenes. Continuity notes and per-shot story "
-                "beats written there stay in the shot; do not rename people, move the scene, "
-                "or replace the beat. "
+                "action written there stay in the shot; do not rename people, move the scene, "
+                "or replace the action. "
                 "Materialize the Brief's Script/speech plan as exact speech_by_character and "
                 "speech_line values so later clips can speak them. Speech is the default: "
                 "every shot where someone talks needs character_id→exact line in "
@@ -1395,22 +1570,28 @@ class Director:
                 "NO scene specs. Crowd/extras persist across same-setting shots "
                 "unless they exit. Each shot needs timeline, camera, action, "
                 "on_screen, offscreen, cast_actions, featured_cast_ids, setting_id, "
+                "crowd_spec {present,density,placement} decided from the shot's meaning "
+                "in any language (present=true when unnamed people are visible, false only "
+                "when you are confident the shot is empty of them, null when undetermined), "
                 "start_state {pose,seats,facing,on_screen,offscreen}, "
                 "end_state {pose,seats,facing,exited,speech_done,on_screen}, "
-                "continuity_lock, clip_prompt, exiting_character_ids, "
+                "continuity_lock, clip_prompt, exiting_character_ids (REQUIRED: name every "
+                "character whose body leaves this setting during the shot; an exit written only "
+                "in the action prose is lost downstream), "
                 "speech_by_character (map character_id→exact spoken line for this shot; "
                 "empty {} only when nobody speaks in this window), speech_line (joined fallback). "
                 "Same setting_id: next shot start_state MUST match prior end_state. "
                 "Exactly one shot has emotion=climax. Each shot includes irreversible "
                 "(what is newly true at the last frame) and cast_states "
                 "{id:{wardrobe,emotion,presence}}. Face stays the character sheet; "
-                "change wardrobe or emotion only when this shot's story changes them. "
+                "change clothing or emotion only when this shot's story changes them. "
                 "Shots are self-contained continuity windows — do not rely on prior "
                 "clip media. "
                 + "Film-wide locks: language_lock (e.g. en/zh — ALL dialogue in that "
-                "language), bgm_lock {mood,style,instruments,continuity,rule}, "
-                "include_speech, include_music. "
-                "Respond JSON only: "
+                "language), bgm_lock {user_request,mood,style,instruments,tempo_bpm,key,"
+                "continuity,rule}, include_speech, include_music. "
+                + _BGM_LOCK_RULE
+                + "Respond JSON only: "
                 '{"style_lock":{"look":"...","medium":"..."},'
                 '"characters":[{"id":"char_1","name":"...","description":"...",'
                 '"clothing_parts":{"top":"...","bottom":"...","outerwear":"","footwear":"...",'
@@ -1420,6 +1601,7 @@ class Director:
                 '"action":"...","on_screen":["char_1"],"offscreen":["char_2"],'
                 '"featured_cast_ids":["char_1"],"cast_actions":{"char_1":"..."},'
                 '"ensemble_cast_ids":["char_1","char_2"],"setting_id":"set_1",'
+                '"crowd_spec":{"present":true,"density":"a dozen","placement":"in_frame"},'
                 '"clip_strategy":"compose_from_character_specs",'
                 '"start_state":{"pose":"...","seats":{},"facing":"..."},'
                 '"end_state":{"pose":"...","exited":[],"speech_done":"..."},'
@@ -1427,8 +1609,9 @@ class Director:
                 '"exiting_character_ids":[],'
                 '"speech_by_character":{"char_1":"exact line"},"speech_line":"..."}],'
                 '"language_lock":"<spoken language code, e.g. zh or en>",'
-                '"bgm_lock":{"mood":"...","style":"...","instruments":"...",'
-                '"continuity":"same bed","rule":"non-vocal underscore"},'
+                '"bgm_lock":{"user_request":"<user\'s music words verbatim, or empty>",'
+                '"mood":"...","style":"...","instruments":"...","tempo_bpm":"110-128",'
+                '"key":"D minor","continuity":"same bed","rule":"non-vocal underscore"},'
                 '"include_speech":true,"include_music":true,'
                 '"notes":"...","target_clip_count":N}'
             ) + _language_rule() + POSITIVE_VISUAL_RULE
@@ -1442,7 +1625,7 @@ class Director:
                         "clips": shots,
                         "spatial_lock": meta.get("spatial_lock"),
                         "rule": (
-                            "Multi-shot storyboard required when multiple beats exist. "
+                            "Multi-shot storyboard required when multiple moments exist. "
                             "Write exact speech_by_character and speech_line on every shot "
                             "where someone talks, so later clips can speak those lines."
                         ),
@@ -1462,7 +1645,7 @@ class Director:
                         continue
                     cleaned_chars.append(_llm_character_card(raw, i, characters))
                 if cleaned_chars:
-                    characters = cleaned_chars
+                    characters = _merge_analysed_cast(cleaned_chars, list(analysis.get("characters") or []))
                     analysis["characters"] = characters
                     notes = "Director LLM authored cast + storyboard."
             llm_shots = parsed.get("clips") if isinstance(parsed.get("clips"), list) else []
@@ -1505,9 +1688,10 @@ class Director:
             if parsed.get("language_lock"):
                 analysis["language_lock"] = str(parsed.get("language_lock"))[:16]
                 audio["language_lock"] = analysis["language_lock"]
-            if isinstance(parsed.get("bgm_lock"), dict):
+            bgm_lock = parsed.get("bgm_lock")
+            if isinstance(bgm_lock, dict):
                 analysis["bgm_lock"] = {
-                    str(k): str(v)[:280] for k, v in parsed["bgm_lock"].items()
+                    str(k): str(v)[:280] for k, v in bgm_lock.items()
                 }
                 audio["bgm_lock"] = analysis["bgm_lock"]
             if "include_speech" in parsed:
@@ -1545,6 +1729,9 @@ class Director:
         analysis = ensure_audio_locks_on_analysis(analysis, user_prompt)
         analysis = apply_shot_scope(analysis, user_prompt)
         shots = list(analysis.get("clips") or shots)
+        # Crowd is setting-level state established by the storyboard's first
+        # shot of each setting; later shots inherit it in clip_policy. No
+        # separate per-shot decision pass runs here.
         if shots and not user_declined_speech(user_prompt):
             has_line = any(
                 is_spoken_line(str(s.get("speech_line") or ""))
@@ -1687,7 +1874,6 @@ class Director:
         from jiuwenswarm.server.runtime.designer.model_tools import (
             DesignerLlmError,
             LLM_API_ERROR,
-            model_text_or_raise,
         )
 
         meta = dict(graph.get("metadata") or {})
@@ -1696,23 +1882,10 @@ class Director:
             if isinstance(meta.get("script_analysis"), dict)
             else {}
         )
+        has_images = bool(classified_image_slots(analysis))
         shots = [s for s in (analysis.get("clips") or []) if isinstance(s, dict)]
         characters = list(analysis.get("characters") or [])
         user_prompt = str(graph.get("description") or meta.get("user_prompt") or "")
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            reference_led_active,
-        )
-
-        if reference_led_active(analysis):
-            ack = {
-                "ok": True,
-                "source": "reference_led",
-                "notes": "Reference-led graph kept.",
-                "shot_count": len(shots),
-            }
-            meta["director_graph_ack"] = ack
-            graph["metadata"] = meta
-            return dict(ack)
         approved_brief = str(meta.get("approved_brief") or "")[:12000]
         approved_sb = str(meta.get("approved_storyboard") or "")[:16000]
         source = "storyboard"
@@ -1729,7 +1902,10 @@ class Director:
                 "List that id in on_screen wherever they are visible. "
                 "NOT every character in every scene. "
                 + CLOTHING_PARTS_RULE
-                + "MUST include shots[] grouped by setting_id (distinct places). "
+                + "MUST include scenes[] — one entry per distinct setting_id: id, a "
+                "2-6 word place name, and a description. Every shot's setting_id "
+                "must appear in scenes[]. "
+                "MUST include shots[] grouped by setting_id (distinct places). "
                 "Shots are consecutive TIME windows that concatenate to the film. "
                 "Each shot.action is THAT window only — do not paste the user prompt "
                 "into every clip. Preserve every distinct narrative/content shot from the "
@@ -1740,21 +1916,22 @@ class Director:
                 "film, or no dialogue. "
                 "story window needs, with contiguous timelines. A duration the approved brief "
                 "already gave a shot stays that length. Keep the brief's character names and "
-                "wardrobe, place names, and continuity notes. Retain every storyboard "
+                "clothing, place names, and continuity notes. Retain every storyboard "
                 "clip that provides distinct content. "
                 "Keep every distinct shot. Do not drop shots to fit a fixed count. "
                 "One clip = one continuous shot of that window's length. New clip on hard cut, new setting, "
-                "wardrobe/prop change, or on-screen cast change. "
-                "Qwen image: lock identity+wardrobe for every visible person, including a "
+                "clothing/prop change, or on-screen cast change. "
+                "Qwen image: lock identity+clothing for every visible person, including a "
                 "shared-look group as one reference. One variable per new clip. "
                 "Honor explicit N-shot / N分镜 as a HARD ceiling. "
                 "First clip of each setting: compose_from_character_specs with on_screen + "
                 "cast_actions (composer decides who appears and what they are doing). "
                 "Later same setting: edit_prior_image (architecture locked). "
                 "offscreen stay out of frame. "
-                "Scene specs ARE required — environment-only Qwen images. "
+                "Generate environment-only scene specs for each declared place. "
                 "Each shot: clip_index, timeline, camera, action, on_screen, offscreen, "
                 "cast_actions, featured_cast_ids, ensemble_cast_ids, setting_id, "
+                "crowd_spec {present,density,placement}, "
                 "clip_prompt, exiting_character_ids, clip_strategy, "
                 "speech_by_character, speech_line. "
                 "Schema: "
@@ -1762,6 +1939,7 @@ class Director:
                 '"characters":[{"id":"char_1","name":"...","description":"...",'
                 '"clothing_parts":{"top":"...","bottom":"...","outerwear":"","footwear":"...",'
                 '"accessories":"","outfit":""}}],'
+                '"scenes":[{"id":"set_1","name":"2-6 word place label","description":"..."}],'
                 '"clips":[{"clip_index":1,"timeline":"<copy this shot timeline from the approved brief>",'
                 '"action":"...",'
                 '"speech_by_character":{"char_1":"exact line"},"speech_line":"..."}],'
@@ -1773,38 +1951,66 @@ class Director:
             )
 
             shot_ceiling = infer_shot_budget(user_prompt, analysis)
-            result = await call_model_tool(
-                prompt=json.dumps(
-                    {
-                        "user_prompt": user_prompt,
-                        "approved_brief": approved_brief,
-                        "approved_storyboard": approved_sb,
-                        "style_lock": analysis.get("style_lock"),
-                        "characters": characters,
-                        "current_shots": shots,
-                        "target_clip_count": shot_ceiling or analysis.get("target_clip_count"),
-                        "rule": (
-                            "Keep every distinct shot from the approved storyboard. "
-                            "Do not drop shots to fit a fixed count. Explicit N-shot / "
-                            "N分镜 from the user is the only ceiling. All character spec "
-                            "cards before clips; compose first clip per setting_id; "
-                            "edit_prior only within the same setting_id. Per-shot "
-                            "on_screen is authoritative for who appears — not every "
-                            "character spec in every clip."
-                        ),
-                    },
-                    ensure_ascii=False,
-                ),
-                system=system,
-                max_tokens=65536,
+            graph_prompt = json.dumps(
+                {
+                    "user_prompt": user_prompt,
+                    "approved_brief": approved_brief,
+                    "approved_storyboard": approved_sb,
+                    "style_lock": analysis.get("style_lock"),
+                    "characters": characters,
+                    "current_shots": shots,
+                    "target_clip_count": shot_ceiling or analysis.get("target_clip_count"),
+                    "rule": (
+                        "Keep every distinct shot from the approved storyboard. "
+                        "Do not drop shots to fit a fixed count. Explicit N-shot / "
+                        "N分镜 from the user is the only ceiling. All character spec "
+                        "cards before clips; compose first clip per setting_id; "
+                        "edit_prior only within the same setting_id. Per-shot "
+                        "on_screen is authoritative for who appears — not every "
+                        "character spec in every clip."
+                    ),
+                },
+                ensure_ascii=False,
             )
-            text = model_text_or_raise(result)
-            parsed = _extract_json_object(text)
-            if parsed is None:
+            if has_images:
+                system += (
+                    " When nobody appears in the approved storyboard, return characters: []. "
+                    "If the upload supplies the entire setting, scenes may be empty. "
+                    "Keep existing cast ids for the same people."
+                )
+            # Fail closed on undeclared settings: a shot in a scene-less setting
+            # has no named place to build the scene plate from, so re-ask once
+            # before failing the chain (mirrors script analysis strictness).
+            parsed: dict[str, Any] | None = None
+            for scene_attempt in (1, 2):
+                parsed = await _model_json_object(
+                    phase="execution graph",
+                    prompt=graph_prompt,
+                    system=system if scene_attempt == 1 else system + _SCENE_DECLARATION_RETRY_RULE,
+                    max_tokens=65536,
+                )
+                if parsed is None:
+                    raise DesignerLlmError(
+                        "Chat model did not return valid execution graph JSON.",
+                        code=LLM_API_ERROR,
+                    )
+                named_scenes = _execution_graph_named_scenes(parsed, analysis)
+                undeclared = _shots_without_named_scene(parsed, named_scenes)
+                if not undeclared or (has_images and not named_scenes):
+                    break
+                logger.info(
+                    "Director execution graph placed shots in undeclared settings %s (attempt %d)",
+                    ", ".join(undeclared),
+                    scene_attempt,
+                )
+            else:
                 raise DesignerLlmError(
-                    "Chat model did not return valid execution graph JSON.",
+                    "Chat model placed shots in settings it never declared as named "
+                    "scenes; please try again.",
                     code=LLM_API_ERROR,
                 )
+            if named_scenes:
+                analysis["scenes"] = named_scenes
             llm_chars = parsed.get("characters") if isinstance(parsed.get("characters"), list) else []
             cleaned_chars: list[dict[str, Any]] = []
             for i, raw in enumerate(llm_chars, start=1):
@@ -1813,13 +2019,13 @@ class Director:
                 cleaned_chars.append(
                     _llm_character_card(raw, i, list(analysis.get("characters") or []))
                 )
-            if not cleaned_chars:
+            if not cleaned_chars and (characters or not has_images):
                 raise DesignerLlmError(
                     "Chat model did not return usable characters while designing "
                     "the execution graph.",
                     code=LLM_API_ERROR,
                 )
-            characters = cleaned_chars
+            characters = _merge_analysed_cast(cleaned_chars, list(analysis.get("characters") or []))
             analysis["characters"] = characters
             analysis["source"] = "llm"
             source = "llm"
@@ -2094,6 +2300,19 @@ class Director:
             notes.append("inject_identity_character_specs")
             changed = True
 
+        # Group plate gate: a plate for a shared-look group must show distinct
+        # people, not one face cloned across the declared headcount.
+        if role == "character" and str(cfg.get("cast_form") or "").strip().lower() == "group":
+            low = prompt.lower()
+            if "distinct" not in low and "各不相同" not in prompt:
+                prompt += (
+                    "\nGROUP PLATE: draw the declared headcount as distinct people — "
+                    "varied faces, ages, and postures within one shared costume family; "
+                    "no two share the same face."
+                )
+                notes.append("inject_group_plate_variation")
+                changed = True
+
         # Prior clip: short consistency note only (never paste full prior generate.prompt).
         prior_clip_action = str(cfg.get("previous_clip_action") or "").strip()
         prior_prompt = str(cfg.get("previous_clip_prompt") or "").strip()
@@ -2243,10 +2462,14 @@ class Director:
                         cfg["crowd_lock"] = crowd
                     break
         if crowd and role != "clip" and "CROWD LOCK" not in prompt:
+            from jiuwenswarm.server.runtime.designer.pipeline.clip_policy import (
+                crowd_present_label,
+            )
+
             prompt = (
                 prompt
-                + f"\nCROWD LOCK: present={crowd.get('present')}; "
-                f"density={crowd.get('density')}. {str(crowd.get('rule') or '')[:280]}"
+                + f"\nCROWD LOCK: present={crowd_present_label(crowd.get('present'))}; "
+                f"density={crowd.get('density') or 'unspecified'}. {str(crowd.get('rule') or '')[:280]}"
             )
             notes.append("inject_crowd_lock")
             changed = True
@@ -2430,8 +2653,7 @@ class Director:
                     changed = True
             except Exception:  # noqa: BLE001
                 pass
-            # Character consistency / costume still injected below for the leaf;
-            # the video API body is rewritten by director_prepare_video_prompt.
+            # Character consistency / costume remain available to the leaf agent.
             prior_shots = collect_prior_clip_prompts(graph, clip_index=clip_index)
             if not prior_shots and str(cfg.get("previous_clip_action") or "").strip():
                 prior_shots = [
@@ -2446,25 +2668,17 @@ class Director:
                 ]
             try:
                 from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-                    apply_consistency_contract,
-                    prompt_violates_consistency,
+                    merge_storyboard_consistency,
                 )
 
-                cfg, prompt, cont_notes = apply_consistency_contract(
+                cfg, cont_notes = merge_storyboard_consistency(
                     cfg,
                     graph=graph if isinstance(graph, dict) else {},
-                    prompt=prompt,
                 )
                 for n in cont_notes:
                     if n and n not in notes:
                         notes.append(n)
                         changed = True
-                # Hard reject: blank contaminated draft so director rewrite uses
-                # this storyboard row + structured holds (not prior Wan prose).
-                if prompt_violates_consistency(prompt, cfg=cfg):
-                    prompt = ""
-                    notes.append("reject_continuity_violation_blank_prompt")
-                    changed = True
             except Exception:  # noqa: BLE001
                 pass
             # Keep prior_shots available for debug / regenerate packets only.
@@ -2510,11 +2724,11 @@ class Director:
                     prompt = (
                         prompt
                         + "\nCHARACTER CONSISTENCY LOCK: animate ONLY on-screen people from "
-                        "character specs bound as character1/character2… (attach order). "
-                        "The LAST reference is the Scene specs (environment) — not a person. "
+                        "the attached character spec sheets (identity references). "
+                        "The LAST attached reference is the Scene specs (environment) — not a person. "
                         f"Keep faces, body types, ages, and costumes"
                         f"{(' for ' + cast_who) if cast_who else ''}. "
-                        "Do not recast, redesign wardrobe, or invent unlabeled extras."
+                        "Do not recast, redesign clothing, or invent unlabeled extras."
                     )
                 else:
                     prompt = (
@@ -2522,7 +2736,7 @@ class Director:
                         + "\nCHARACTER CONSISTENCY LOCK: animate ONLY people already in Image 1 "
                         "(this shot's scene spec); keep the same faces, body types, ages, and "
                         f"costumes{(' for ' + cast_who) if cast_who else ''}. "
-                        "Do not recast, redesign wardrobe, or invent a different hero. "
+                        "Do not recast, redesign clothing, or invent a different hero. "
                         "IDENTITY character specs remain the face authority."
                     )
                 notes.append("inject_clip_character_consistency")
@@ -2615,8 +2829,13 @@ class Director:
                 include_speech=include_speech,
                 include_music=bool(flags.get("include_music")),
                 clip_embedded=bool(flags.get("clip_embedded")),
+                can_music=bool(routing.get("can_music")),
+                sfx=list(cfg.get("sfx") or []),
+                silent=str(flags.get("policy") or cfg.get("audio_policy") or "") == "silent",
             )
-            missing_lock = any(lock not in prompt for lock in ("LANGUAGE LOCK", "SPEECH LOCK", "BGM LOCK"))
+            missing_lock = any(
+                lock not in prompt for lock in ("LANGUAGE LOCK", "SPEECH LOCK", "BGM LOCK")
+            )
             if block and missing_lock:
                 # Replace soft fragments with full lock block once.
                 if "LANGUAGE LOCK" not in prompt:
@@ -2644,11 +2863,6 @@ class Director:
                         break
 
         if role == "clip":
-            from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
-                ensure_story_lock_coverage,
-                director_approve_video_prompt,
-            )
-
             # Stamp film-wide / shot ToD onto cfg before story-form coverage.
             if not isinstance(cfg.get("time_of_day_lock"), dict) or not (
                 cfg.get("time_of_day_lock") or {}
@@ -2701,33 +2915,6 @@ class Director:
                         cfg["time_of_day_lock"] = tod
                 except Exception:  # noqa: BLE001
                     pass
-
-            approved, reasons = director_approve_video_prompt(
-                prompt,
-                cfg=cfg,
-                graph=graph if isinstance(graph, dict) else {},
-                clip_index=clip_index,
-                action=str(cfg.get("clip_action") or ""),
-                camera=str(cfg.get("camera") or ""),
-            )
-            if approved != str(prompt or "").strip():
-                notes.append("director_rewrote_video_prompt")
-                prompt = approved
-                changed = True
-            cfg["director_video_prompt_notes"] = reasons
-            cfg["director_video_prompt_notes"] = reasons
-            cfg["director_video_prompt_approved"] = True
-            # After story-form rewrite: fill missing language / ToD / style as prose
-            # (never LOCK essays — those get scrubbed on the next pass).
-            covered, cov_notes = ensure_story_lock_coverage(
-                prompt,
-                cfg,
-                graph=graph if isinstance(graph, dict) else {},
-            )
-            if covered != str(prompt or "").strip():
-                prompt = covered
-                notes.extend(cov_notes or ["ensure_story_lock_coverage"])
-                changed = True
 
         # Always stamp Director lock gate; patched=True when prompt text changed.
         # Images + clips: positive practice prompts only (no LOCK essays on tool body).
@@ -2874,90 +3061,92 @@ class Director:
         }
 
     def validate_plan_structure(self, graph: DesignerExecutionGraph) -> dict[str, Any]:
-        meta = dict(graph.get("metadata") or {})
-        modality = meta.get("modality_plan")
-        if not isinstance(modality, dict) or not modality.get("global_rating_modality"):
-            modality = self.decide_capabilities(graph)
+        from jiuwenswarm.common.design_generation_selection import reuse_catalogue_snapshot
+        with reuse_catalogue_snapshot():
             meta = dict(graph.get("metadata") or {})
-        cast_notes = _cast_focus_alignment_patch(graph)
-        notes = _shot_distinctness_patch(graph)
-        consistency_notes = _spatial_continuity_patch(graph)
-        identity_notes = _identity_consistency_patch(graph)
-        spatial_notes = _spatial_geography_lock_patch(graph)
-        # Film-wide style/axis locks on every image + clip node.
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.axis_locks import (
-                apply_axis_locks_to_graph,
-            )
-
-            axis_notes = apply_axis_locks_to_graph(graph)
-        except Exception:  # noqa: BLE001
-            axis_notes = []
-        # User-added canvas nodes → LLM agents + tools + contribution wiring.
-        try:
-            user_onboard = self.onboard_user_added_nodes(graph)
-            axis_notes.extend(
-                [f"user:{x}" for x in (user_onboard.get("notes") or []) if isinstance(x, str)][:20]
-            )
-        except Exception:  # noqa: BLE001
-            pass
-        # Prune unused nodes + keep graph coherent for compose; stamp agents.
-        prune_notes = _director_prune_and_cohere(graph)
-        agent_notes = self._enforce_leaf_agents(graph)
-        # Re-apply audio agent policy after modality (backends may clear force_handler).
-        audio_assign = assign_audio_node_agents(graph)
-        # Second prune after audio assign (speech/music may be omitted).
-        prune_notes.extend(_director_prune_and_cohere(graph))
-        ensure_notes = self.ensure_agents_and_prune(graph)
-        rating_mod = str(
-            (modality or {}).get("global_rating_modality")
-            or meta.get("rating_modality")
-            or "text_only"
-        )
-        ack = {
-            "ok": True,
-            "patched": notes
-            + cast_notes
-            + consistency_notes
-            + identity_notes
-            + spatial_notes
-            + axis_notes
-            + prune_notes
-            + agent_notes
-            + list(ensure_notes.get("notes") or []),
-            "cast_focus_fixes": cast_notes,
-            "consistency_fixes": consistency_notes,
-            "identity_fixes": identity_notes,
-            "spatial_lock_fixes": spatial_notes,
-            "axis_lock_fixes": axis_notes,
-            "pruned_nodes": list(
-                dict.fromkeys(
-                    [x.split(":", 1)[-1] for x in prune_notes if x.startswith("pruned:")]
-                    + list(ensure_notes.get("pruned") or [])
+            modality = meta.get("modality_plan")
+            if not isinstance(modality, dict) or not modality.get("global_rating_modality"):
+                modality = self.decide_capabilities(graph)
+                meta = dict(graph.get("metadata") or {})
+            cast_notes = _cast_focus_alignment_patch(graph)
+            notes = _shot_distinctness_patch(graph)
+            consistency_notes = _spatial_continuity_patch(graph)
+            identity_notes = _identity_consistency_patch(graph)
+            spatial_notes = _spatial_geography_lock_patch(graph)
+            # Film-wide style/axis locks on every image + clip node.
+            try:
+                from jiuwenswarm.server.runtime.designer.pipeline.axis_locks import (
+                    apply_axis_locks_to_graph,
                 )
-            ),
-            "agent_enforcement": agent_notes,
-            "ensure_agents": ensure_notes,
-            "audio_assignment": audio_assign,
-            "rating_modality": rating_mod,
-            "can_vision": bool((modality or {}).get("can_vision")),
-            "can_video": bool((modality or {}).get("can_video")),
-            "can_speech": bool((modality or {}).get("can_speech")),
-            "can_music": bool((modality or {}).get("can_music")),
-            "notes": (
-                f"Director start validation: rating_modality={rating_mod}. "
-                f"Cast-focus={len(cast_notes)}. Consistency={len(consistency_notes)}. "
-                f"Identity={len(identity_notes)}. Spatial={len(spatial_notes)}. "
-                f"Prune/cohere={len(prune_notes)}. Agents={len(agent_notes)}. "
-                f"Ensure={len(ensure_notes.get('notes') or [])}. "
-                f"{str((modality or {}).get('reason') or '')[:400]}"
-            ),
-            "source": "structural",
-        }
-        meta = dict(graph.get("metadata") or {})
-        meta["director_plan_ack"] = ack
-        graph["metadata"] = meta
-        return ack
+
+                axis_notes = apply_axis_locks_to_graph(graph)
+            except Exception:  # noqa: BLE001
+                axis_notes = []
+            # User-added canvas nodes → LLM agents + tools + contribution wiring.
+            try:
+                user_onboard = self.onboard_user_added_nodes(graph)
+                axis_notes.extend(
+                    [f"user:{x}" for x in (user_onboard.get("notes") or []) if isinstance(x, str)][:20]
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            # Prune unused nodes + keep graph coherent for compose; stamp agents.
+            prune_notes = _director_prune_and_cohere(graph)
+            agent_notes = self._enforce_leaf_agents(graph)
+            # Re-apply audio agent policy after modality (backends may clear force_handler).
+            audio_assign = assign_audio_node_agents(graph)
+            # Second prune after audio assign (speech/music may be omitted).
+            prune_notes.extend(_director_prune_and_cohere(graph))
+            ensure_notes = self.ensure_agents_and_prune(graph)
+            rating_mod = str(
+                (modality or {}).get("global_rating_modality")
+                or meta.get("rating_modality")
+                or "text_only"
+            )
+            ack = {
+                "ok": True,
+                "patched": notes
+                + cast_notes
+                + consistency_notes
+                + identity_notes
+                + spatial_notes
+                + axis_notes
+                + prune_notes
+                + agent_notes
+                + list(ensure_notes.get("notes") or []),
+                "cast_focus_fixes": cast_notes,
+                "consistency_fixes": consistency_notes,
+                "identity_fixes": identity_notes,
+                "spatial_lock_fixes": spatial_notes,
+                "axis_lock_fixes": axis_notes,
+                "pruned_nodes": list(
+                    dict.fromkeys(
+                        [x.split(":", 1)[-1] for x in prune_notes if x.startswith("pruned:")]
+                        + list(ensure_notes.get("pruned") or [])
+                    )
+                ),
+                "agent_enforcement": agent_notes,
+                "ensure_agents": ensure_notes,
+                "audio_assignment": audio_assign,
+                "rating_modality": rating_mod,
+                "can_vision": bool((modality or {}).get("can_vision")),
+                "can_video": bool((modality or {}).get("can_video")),
+                "can_speech": bool((modality or {}).get("can_speech")),
+                "can_music": bool((modality or {}).get("can_music")),
+                "notes": (
+                    f"Director start validation: rating_modality={rating_mod}. "
+                    f"Cast-focus={len(cast_notes)}. Consistency={len(consistency_notes)}. "
+                    f"Identity={len(identity_notes)}. Spatial={len(spatial_notes)}. "
+                    f"Prune/cohere={len(prune_notes)}. Agents={len(agent_notes)}. "
+                    f"Ensure={len(ensure_notes.get('notes') or [])}. "
+                    f"{str((modality or {}).get('reason') or '')[:400]}"
+                ),
+                "source": "structural",
+            }
+            meta = dict(graph.get("metadata") or {})
+            meta["director_plan_ack"] = ack
+            graph["metadata"] = meta
+            return ack
 
     @staticmethod
     def ensure_agents_and_prune(graph: DesignerExecutionGraph) -> dict[str, Any]:
@@ -3094,44 +3283,47 @@ class Director:
     @staticmethod
     def _enforce_leaf_agents(graph: DesignerExecutionGraph) -> list[str]:
         """Every leaf is an LLM agent with tools (uploads stay force_handler)."""
-        notes: list[str] = []
-        for node in graph.get("nodes") or []:
-            if not isinstance(node, dict):
-                continue
-            cfg = dict(node.get("config") or {})
-            nid = str(node.get("id") or "")
-            if not nid:
-                continue
-            cfg["kind"] = "agent"
-            tools = _tools_for_node(node)
-            if list(cfg.get("tools") or []) != tools:
-                notes.append(f"tools:{nid}")
-            cfg["tools"] = tools
-            if cfg.get("force_handler"):
-                cfg["delegate"] = "handler"
-                cfg["skip_llm"] = True
-                notes.append(f"force_handler:{nid}")
-            else:
-                cfg.pop("force_handler", None)
-                cfg.pop("skip_llm", None)
-                cfg["delegate"] = "agent"
-            try:
-                role_key = _role_key(node)
-                if role_key in {"clip", "video", "scene", "character"}:
-                    from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
-                        media_prompt_limit_packet,
-                        resolve_prompt_limit,
-                    )
+        from jiuwenswarm.common.design_generation_selection import reuse_catalogue_snapshot
+        with reuse_catalogue_snapshot():
+            notes: list[str] = []
+            for node in graph.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                cfg = dict(node.get("config") or {})
+                nid = str(node.get("id") or "")
+                if not nid:
+                    continue
+                cfg["kind"] = "agent"
+                tools = _tools_for_node(node)
+                if list(cfg.get("tools") or []) != tools:
+                    notes.append(f"tools:{nid}")
+                cfg["tools"] = tools
+                if cfg.get("force_handler"):
+                    cfg["delegate"] = "handler"
+                    cfg["skip_llm"] = True
+                    notes.append(f"force_handler:{nid}")
+                else:
+                    cfg.pop("force_handler", None)
+                    cfg.pop("skip_llm", None)
+                    cfg["delegate"] = "agent"
+                try:
+                    role_key = _role_key(node)
+                    if role_key in {"clip", "video", "scene", "character"}:
+                        from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+                            media_prompt_limit_packet,
+                            resolve_prompt_limit,
+                        )
 
-                    kind = "video" if role_key in {"clip", "video"} else "image"
-                    lim = resolve_prompt_limit(kind)
-                    cfg["prompt_char_limit"] = lim.max_chars
-                    cfg["prompt_limit_guidance"] = lim.guidance()
-                    cfg.setdefault("media_prompt_limits", media_prompt_limit_packet())
-            except Exception:  # noqa: BLE001
-                pass
-            node["config"] = cfg
-        return notes
+                        kind = "video" if role_key in {"clip", "video"} else "image"
+                        lim = resolve_prompt_limit(kind)
+                        cfg["prompt_char_limit"] = lim.max_chars
+                        cfg["prompt_limit_guidance"] = lim.guidance()
+                        if "media_prompt_limits" not in cfg:
+                            cfg["media_prompt_limits"] = media_prompt_limit_packet()
+                except Exception:  # noqa: BLE001
+                    pass
+                node["config"] = cfg
+            return notes
 
     async def review_brief(
         self, graph: DesignerExecutionGraph
@@ -3171,14 +3363,13 @@ class Director:
             brief = (
                 brief.rstrip()
                 + "\n\n**Shot views:** cover establishing, mid, reaction close-ups "
-                "for every major prompt beat.\n"
+                "for every major prompt moment.\n"
             )[:12000]
             patched.append("shot_views")
 
         from jiuwenswarm.server.runtime.designer.model_tools import (
             DesignerLlmError,
             LLM_API_ERROR,
-            model_text_or_raise,
         )
 
         try:
@@ -3189,14 +3380,19 @@ class Director:
                 "creative concept, narrative/content arc, timed shot plan, and script/speech "
                 "plan; do not remove an enriched shot merely because it was not stated verbatim "
                 "in the user prompt. Flag missing characters, insufficient shot views, or content "
-                "that contradicts explicit user facts."
+                "that contradicts explicit user facts. Also flag hollow staging: interior states "
+                "left as labels instead of visible behavior, key lines without delivery "
+                "direction (tone, expression, accompanying movement), or journeys compressed "
+                "into static description — patch by enriching the brief's own plan and keeping "
+                "its arc."
                 "Preserve the user's visual style and the existing Visual Style section exactly. "
                 "Patch only to repair those issues; do not "
                 "introduce a conflicting or unrelated plot, cast, claim, or geography. "
                 "Respond JSON only: "
                 '{"ok":true,"patched_brief_markdown":"...","notes":"...","issues":["..."]}'
             ) + _language_rule()
-            result = await call_model_tool(
+            parsed = await _model_json_object(
+                phase="brief review",
                 prompt=json.dumps(
                     {
                         "user_prompt": user_prompt,
@@ -3209,13 +3405,9 @@ class Director:
                 system=system,
                 max_tokens=32768,
             )
-            text = model_text_or_raise(result)
-            parsed = _extract_json_object(text)
             if parsed is None:
-                raise DesignerLlmError(
-                    "Chat model did not return valid brief review JSON.",
-                    code=LLM_API_ERROR,
-                )
+                ack["review_skipped"] = "invalid_json"
+                parsed = {"notes": "Brief review reply was not valid JSON; kept the authored brief."}
             patched_md = str(parsed.get("patched_brief_markdown") or "").strip()
             if patched_md and len(patched_md) > 80:
                 brief = patched_md[:12000]
@@ -3233,6 +3425,7 @@ class Director:
             ) from exc
 
         from jiuwenswarm.server.runtime.designer.media_model_playbook import (
+            ensure_audio_statement,
             ensure_visual_style_statement,
             synchronize_graph_style_from_brief,
         )
@@ -3241,6 +3434,7 @@ class Director:
             brief,
             analysis.get("style_lock") if isinstance(analysis.get("style_lock"), dict) else {},
         )
+        brief = ensure_audio_statement(brief, meta.get("audio_plan"))
         meta["approved_brief"] = brief
         graph["metadata"] = meta
         synchronize_graph_style_from_brief(graph, brief)
@@ -3320,7 +3514,6 @@ class Director:
         from jiuwenswarm.server.runtime.designer.model_tools import (
             DesignerLlmError,
             LLM_API_ERROR,
-            model_text_or_raise,
         )
 
         try:
@@ -3334,12 +3527,31 @@ class Director:
                 "enhance sparse shots "
                 "(crowd, atmosphere), keep each shot duration the approved brief already wrote, "
                 "fill a duration only when that shot was left untimed, keep the brief's character "
-                "names, wardrobe, places, and continuity notes, enforce time-coherent continuity, and "
+                "names, clothing, places, and continuity notes, enforce time-coherent continuity, and "
                 "keep geography locked (same landmarks/layout/light across views). "
                 "Also approve/enforce film audio locks: language_lock (one language for all "
                 "speech), per-shot speech_by_character (exact lines for every speaking shot; "
                 "{} only when that shot has no speaker or the user asked for mime or no dialogue), and "
                 "film-wide bgm_lock. "
+                + _BGM_LOCK_RULE
+                + "Check speech design: speech may reveal intent, turn a relationship, or set up "
+                "a later shot, and should help a viewer follow what is on screen. Lines stay "
+                "natural and speakable — write the actual words; do not narrate excess action "
+                "or interior state, and do not pack a shot densely. Dialogue is the default; a "
+                "monologue may carry a hook when on-screen dialogue does not fit, and only if "
+                "it still sounds like talking to oneself; voiceover only when the user asked "
+                "or a monologue cannot carry the story. A line addressed "
+                "to or spoken by a group must match the "
+                "headcount on screen — a crowd's answer comes from the group as an off-screen "
+                "voice, never from one on-screen mouth, and one person speaks only for "
+                "themselves unless declared the spokesperson. Check performance design: an "
+                "inner state that sets up a later turn (desire, fear, resolve) must be "
+                "externalized as visible performance at the strength the turn needs, and key "
+                "lines must carry delivery direction — tone, expression, accompanying "
+                "movement — not neutral shouting; enrich thin staging in shot_fixes instead "
+                "of leaving it to chance. Check shot continuity: "
+                "each shot's action stages its own opening state (who is where, what is "
+                "already true) instead of depending on a transition no earlier shot showed. "
                 + "Respond JSON only: "
                 '{"ok":true,"shot_fixes":[{"clip_index":1,"action":"...","camera":"...",'
                 '"timeline":"<copy this shot timeline from the approved brief>",'
@@ -3347,10 +3559,12 @@ class Director:
                 '"character_ids":["char_1"],'
                 '"speech_by_character":{"char_1":"exact line"},"speech_line":"..."}],'
                 '"language_lock":"<spoken language code, e.g. zh or en>",'
-                '"bgm_lock":{"mood":"...","style":"...","rule":"..."},'
+                '"bgm_lock":{"user_request":"...","mood":"...","style":"...","instruments":"...",'
+                '"tempo_bpm":"...","key":"...","rule":"..."},'
                 '"include_speech":true,"include_music":true,"notes":"..."}'
             ) + _language_rule() + POSITIVE_VISUAL_RULE
-            result = await call_model_tool(
+            parsed = await _model_json_object(
+                phase="storyboard review",
                 prompt=json.dumps(
                     {
                         "user_prompt": user_prompt,
@@ -3366,13 +3580,11 @@ class Director:
                 system=system,
                 max_tokens=32768,
             )
-            text = model_text_or_raise(result)
-            parsed = _extract_json_object(text)
             if parsed is None:
-                raise DesignerLlmError(
-                    "Chat model did not return valid storyboard review JSON.",
-                    code=LLM_API_ERROR,
-                )
+                ack["review_skipped"] = "invalid_json"
+                parsed = {
+                    "notes": "Storyboard review reply was not valid JSON; kept the authored storyboard."
+                }
             for fix in parsed.get("shot_fixes") or []:
                 if not isinstance(fix, dict):
                     continue
@@ -3402,9 +3614,10 @@ class Director:
             if parsed.get("language_lock"):
                 analysis["language_lock"] = str(parsed.get("language_lock"))[:16]
                 patched.append("language_lock")
-            if isinstance(parsed.get("bgm_lock"), dict):
+            bgm_lock = parsed.get("bgm_lock")
+            if isinstance(bgm_lock, dict):
                 analysis["bgm_lock"] = {
-                    str(k): str(v)[:280] for k, v in parsed["bgm_lock"].items()
+                    str(k): str(v)[:280] for k, v in bgm_lock.items()
                 }
                 patched.append("bgm_lock")
             audio = dict(analysis.get("audio") or {})
@@ -3553,8 +3766,8 @@ class Director:
             "(3) enough shots cover every major character and prompt shot, "
             "(4) brief/storyboard are comprehensive enough for clip and shot prompting, "
             "(5) SPATIAL CONSISTENCY: motion + geography — landmarks/layout/light must "
-            "match the master scene specs across shot views (edit/ref, not new buildings), "
-            "(6) IDENTITY CONSISTENCY: every clip/shot must reference canonical character "
+            "match the master scene specs across views when a scene card exists, "
+            "(6) IDENTITY CONSISTENCY: for each visible character use their canonical character "
             "specs (identity_refs.character_node_ids), not reinvent costumes, "
             "(7) GRAPH USEFULNESS: every node must be useful for the final compose shot — "
             "list prune_ids for unused/orphan nodes; after prune the remaining graph must stay "
@@ -3606,6 +3819,7 @@ class Director:
                 prompt=prompt,
                 system=system,
                 max_tokens=32768,
+                retry_if=lambda reply: not _extract_json_object(reply),
             )
             text = model_text_or_raise(result)
             parsed = _extract_json_object(text) or {}
@@ -3975,7 +4189,10 @@ def _heuristic_node_score(
 
 def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
     """Ensure each clip has a unique clip_action + generate prompt (text-only)."""
-    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import shot_brief_prompt
+    from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+        clip_scene_label,
+        shot_brief_prompt,
+    )
 
     notes: list[str] = []
     camera_cycle = (
@@ -4009,7 +4226,13 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
         if not lock and action:
             cfg["continuity_lock"] = _infer_continuity_lock(action)
         if not prompt or (marker not in prompt.lower() and f"第{idx}镜" not in prompt):
-            gen["prompt"] = shot_brief_prompt(idx, camera=camera, action=action, cast_names=cast_names)
+            gen["prompt"] = shot_brief_prompt(
+                idx,
+                camera=camera,
+                action=action,
+                cast_names=cast_names,
+                scene=clip_scene_label(cfg),
+            )
             cfg["generate"] = gen
             notes.append(f"{node.get('id')}: refreshed generate.prompt")
         if role == "clip":
@@ -4019,45 +4242,41 @@ def _shot_distinctness_patch(graph: DesignerExecutionGraph) -> list[str]:
 
 
 def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
-    """Director gate: re-score shot focus from action text so wrong cast is not reused."""
-    from jiuwenswarm.server.runtime.designer.script_analysis import (
-        _focus_character_ids,
-        _match_terms_for_character,
-    )
+    """Director gate: align each clip's cast to the storyboard's on_screen.
 
+    The storyboard agent owns the decision of who is in frame. This pass only
+    propagates that decision onto the clip nodes; it never infers cast from
+    shot prose, so an empty-cast shot stays empty.
+    """
     notes: list[str] = []
     meta = dict(graph.get("metadata") or {})
     analysis = meta.get("script_analysis") if isinstance(meta.get("script_analysis"), dict) else {}
     characters = list(analysis.get("characters") or [])
     if not characters:
         return notes
-    for ch in characters:
-        if isinstance(ch, dict) and not ch.get("match_terms"):
-            ch["match_terms"] = _match_terms_for_character(
-                str(ch.get("name") or ""), str(ch.get("description") or "")
-            )
     id_to_name = {
         str(c.get("id")): str(c.get("name") or c.get("id"))
         for c in characters
         if isinstance(c, dict) and c.get("id")
     }
-    # Refresh analysis shots if present. Do not expand a tight focus into a
-    # full-cast keyword match (floods reference images → DashScope fails).
+    # The storyboard agent is the authority for who is on screen. Never re-score
+    # a shot's cast from its prose: a keyword match on character descriptions
+    # cannot tell "empty frame, no people" from a shot that really draws someone,
+    # and widening here floods reference images (DashScope rejects the request).
     for shot in analysis.get("clips") or []:
         if not isinstance(shot, dict):
             continue
-        blob = f"{shot.get('action') or ''} {shot.get('clip_prompt') or ''}"
-        focus = _focus_character_ids(blob, characters)
+        on_screen = shot.get("on_screen")
+        if not isinstance(on_screen, list):
+            continue
+        declared = [str(x) for x in on_screen if str(x).strip()]
         old = [str(x) for x in (shot.get("character_ids") or []) if str(x)]
-        if focus and focus != old:
-            old_set, new_set = set(old), set(focus)
-            if old and old_set.issubset(new_set) and len(new_set) > len(old_set):
-                continue
+        if declared != old:
             notes.append(
                 f"analysis shot {shot.get('clip_index')}: "
-                f"{shot.get('character_ids')} -> {focus}"
+                f"character_ids {old} -> on_screen {declared}"
             )
-            shot["character_ids"] = focus
+            shot["character_ids"] = list(declared)
     meta["script_analysis"] = analysis
 
     # Refresh approved storyboard so the handler writes the corrected focus cast.
@@ -4083,19 +4302,15 @@ def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
         role = _role_key(node)
         if role not in {"clip"}:
             continue
-        blob = f"{cfg.get('clip_action') or ''} {(cfg.get('generate') or {}).get('prompt') or ''}"
-        focus = _focus_character_ids(blob, characters)
-        if not focus:
+        on_screen = cfg.get("on_screen")
+        if not isinstance(on_screen, list):
             continue
+        focus = [str(x) for x in on_screen if str(x).strip()]
         old = [str(x) for x in (cfg.get("character_ids") or [])]
         if focus != old:
-            old_set, new_set = set(old), set(focus)
-            # Keep tighter original when keyword match only expands the cast.
-            if old and old_set.issubset(new_set) and len(new_set) > len(old_set):
-                continue
             cfg["character_ids"] = focus
             cfg["cast_names"] = [id_to_name.get(cid, cid) for cid in focus]
-            notes.append(f"{node.get('id')}: cast focus {old} -> {focus}")
+            notes.append(f"{node.get('id')}: cast aligned to on_screen {old} -> {focus}")
             # Prefer SOLO character specs (one character_id) over combined compose aids.
             solo_nodes: list[str] = []
             for cid in focus:
@@ -4151,10 +4366,22 @@ def _cast_focus_alignment_patch(graph: DesignerExecutionGraph) -> list[str]:
                 )
                 costume_parts.append(f"{id_to_name.get(cid, cid)}: {costume}")
             costume_lock = "; ".join(p for p in costume_parts if p).strip("; ")
+            # Identity references exist so the model can draw these people, so
+            # they must never outlive the on-screen cast: an empty-cast clip
+            # emits none, otherwise every still reaches the video model as "in
+            # the scene, partially visible" and a cast-less shot draws people.
+            ref_cids = list(dict.fromkeys(focus))
+            keep_cids = set(ref_cids)
+            ref_nodes = []
+            for nid in cfg.get("character_node_ids") or []:
+                if not str(nid):
+                    continue
+                if keep_cids & set(_spec_character_ids(graph, str(nid))):
+                    ref_nodes.append(str(nid))
             identity_refs = {
-                "character_ids": list(focus),
-                "character_node_ids": list(cfg.get("character_node_ids") or []),
-                "cast_names": list(cfg.get("cast_names") or []),
+                "character_ids": ref_cids,
+                "character_node_ids": ref_nodes,
+                "cast_names": [id_to_name.get(cid, cid) for cid in ref_cids],
                 "costume_lock": costume_lock,
                 "scene_node_id": "n_scene",
                 "prior_clip_node_id": cfg.get("prior_clip_node_id"),
@@ -4184,10 +4411,30 @@ def _lock_free_media_task(cfg: dict[str, Any]) -> str:
     )
 
 
-def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> list[str]:
-    """Every character spec node is a data predecessor of every clip node.
+def _is_stale_char_edge(edge: dict[str, Any], *, sources: set[str], target: str) -> bool:
+    """True for a leftover ``e_char_*`` edge this clip no longer needs."""
+    return (
+        str(edge.get("source") or "") in sources
+        and str(edge.get("target") or "") == target
+        and str(edge.get("id") or "").startswith("e_char_")
+    )
 
-    Guarantees all character specs finish before any compose/edit clip runs.
+
+def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> list[str]:
+    """Each clip waits for the character specs it actually shows.
+
+    The previous rule wired every character spec into every clip, so an aerial
+    or timelapse shot with no on-screen cast still waited for the slowest
+    character sheet in the film (and carried all of their references). The clip
+    already declares its cast, so gate on that set instead:
+
+    - ``character_node_ids`` wins when the clip declares it;
+    - otherwise ``on_screen`` is mapped through each spec's ``character_ids``;
+    - a clip that explicitly declares no cast takes no character edge at all;
+    - a clip that declares neither keeps the whole-ensemble gate (legacy).
+
+    Stale ``e_char_*`` edges from an earlier pass are pruned so the result is
+    idempotent on re-run.
     """
     notes: list[str] = []
     nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
@@ -4199,6 +4446,14 @@ def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> 
     ]
     if not character_spec_node_ids:
         return notes
+    # character id -> spec node id, for clips that only declare on_screen.
+    spec_by_character_id: dict[str, str] = {}
+    for sid in character_spec_node_ids:
+        cfg = by_id[sid].get("config") or {}
+        for cid in cfg.get("character_ids") or []:
+            token = str(cid or "").strip()
+            if token:
+                spec_by_character_id.setdefault(token, sid)
     edge_pairs = {
         (str(e.get("source") or ""), str(e.get("target") or ""))
         for e in (graph.get("edges") or [])
@@ -4212,8 +4467,66 @@ def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> 
             continue
         cfg = dict(node.get("config") or {})
         inputs = [str(x) for x in (cfg.get("inputs") or []) if str(x)]
+        declared_nodes = cfg.get("character_node_ids")
+        declared_cast = cfg.get("on_screen")
+        if isinstance(declared_nodes, list) and declared_nodes:
+            gate_ids = [str(x) for x in declared_nodes if str(x) in character_spec_node_ids]
+        elif isinstance(declared_nodes, list) or isinstance(declared_cast, list):
+            # Declared, but nothing on screen: this shot draws no character.
+            gate_ids = []
+            for cid in declared_cast or []:
+                node_id = spec_by_character_id.get(str(cid).strip())
+                if node_id:
+                    gate_ids.append(node_id)
+        else:
+            gate_ids = list(character_spec_node_ids)
+        # A clip names its cast through several fields. Anyone the clip can draw
+        # (including a partially visible face) must keep the spec edge even when
+        # on_screen was written from only one of them. Offscreen/absent cast is
+        # in the scene but not in frame, so they need no identity reference.
+        named: list[str] = list(gate_ids)
+        for key in ("character_ids", "featured_cast_ids", "compose_cast_ids", "identity_ref_ids"):
+            for cid in cfg.get(key) or []:
+                named.append(str(cid))
+        identity_refs = cfg.get("identity_refs")
+        if isinstance(identity_refs, dict):
+            for cid in identity_refs.get("character_ids") or []:
+                named.append(str(cid))
+            for nid in identity_refs.get("character_node_ids") or []:
+                token = str(nid)
+                if token in character_spec_node_ids:
+                    named.append(token)
+        hidden = {
+            str(x)
+            for key in ("offscreen", "off_screen_cast_ids", "exited_ids", "exiting_character_ids")
+            for x in (cfg.get(key) or [])
+        }
+        for token in named:
+            if not token or token in hidden:
+                continue
+            sid = token if token in character_spec_node_ids else spec_by_character_id.get(token)
+            if sid:
+                gate_ids.append(sid)
+        gate_ids = list(dict.fromkeys(gate_ids))
+        gate_set = set(gate_ids)
+        # Prune character gates this clip no longer needs.
+        stale = {
+            (sid, fid)
+            for sid in character_spec_node_ids
+            if sid not in gate_set and (sid, fid) in edge_pairs
+        }
+        if stale:
+            stale_sources = {s for s, _ in stale}
+            graph["edges"] = [
+                e
+                for e in (graph.get("edges") or [])
+                if not _is_stale_char_edge(e, sources=stale_sources, target=fid)
+            ]
+            edge_pairs -= stale
+            inputs = [x for x in inputs if x not in stale_sources]
+            notes.append(f"{fid}: character_spec_gate pruned {len(stale)}")
         changed = False
-        for sid in character_spec_node_ids:
+        for sid in gate_ids:
             if sid not in inputs:
                 inputs.append(sid)
                 changed = True
@@ -4230,10 +4543,23 @@ def _ensure_all_character_specs_precede_clips(graph: DesignerExecutionGraph) -> 
                 edge_pairs.add((sid, fid))
                 notes.append(f"{fid}: character_spec_gate <- {sid}")
                 changed = True
-        if changed:
+        if changed or stale:
             cfg["inputs"] = list(dict.fromkeys(inputs))
             node["config"] = cfg
     return notes
+
+
+def _spec_character_ids(graph: DesignerExecutionGraph, node_id: str) -> list[str]:
+    """Character ids a character-spec node owns (empty for any other node)."""
+    for node in graph.get("nodes") or []:
+        if not isinstance(node, dict) or str(node.get("id") or "") != node_id:
+            continue
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+        ids = [str(x) for x in (cfg.get("character_ids") or []) if str(x)]
+        if not ids and cfg.get("character_id"):
+            ids = [str(cfg.get("character_id"))]
+        return ids
+    return []
 
 
 def _identity_consistency_patch(graph: DesignerExecutionGraph) -> list[str]:

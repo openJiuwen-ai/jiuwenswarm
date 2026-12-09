@@ -141,7 +141,7 @@ async def _interrupt(h, monkeypatch, *, mode, kind, count=1):
     keys = h.adapter._root_permission_queue.snapshot_scope(root_session_id=h.adapter._parent_session_id)
     if mode == "auto":
         assert len(keys) == count
-        answer["card_id"] = keys[0].invocation_id
+        answer["card_id"] = keys[0].tool_call_id
     return {"source": "permission_interrupt", "request_id": request_id, "answers": [answer]}
 
 
@@ -316,7 +316,7 @@ async def test_manual_to_smart_rejects_answer_without_exact_locator(answer_host,
 @pytest.mark.parametrize("action", ["allow_once", "reject"])
 async def test_smart_stream_preparation_rejection_can_retry(answer_host, monkeypatch, invalid, action):
     from jiuwenswarm.agents.harness import agent_observability
-    from jiuwenswarm.extensions.video_duplex.backend import conversation_context
+    from jiuwenswarm.server.runtime.session import conversation_context
 
     h = answer_host
     answer = await _interrupt(h, monkeypatch, mode="auto", kind="permission")

@@ -43,11 +43,13 @@ from jiuwenswarm.common.config import (
     is_subagent_runtime_enabled,
 )
 from jiuwenswarm.common.tool_ownership import register_tool
+from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
 
 CODE_RAIL_BUNDLE = "jiuwenswarm.code.rail_bundle"
 CODE_TOOL_BUNDLE = "jiuwenswarm.code.tool_bundle"
 CODE_SUBAGENT_BUNDLE = "jiuwenswarm.code.subagent_bundle"
+CODE_SKILL_RETRIEVAL_TOOLKIT = "skill_retrieval"
 
 
 @dataclass
@@ -128,6 +130,7 @@ def _build_code_tool_bundle(
     adapter = ctx.adapter
     configured = list(params.get("configured_tools") or [])
     include_multimodal = bool(params.get("include_multimodal", False))
+    include_skill_retrieval = bool(params.get("include_skill_retrieval", False))
     agent_id = str(ctx.tool_owner_id or adapter._tool_owner_id())  # pylint: disable=protected-access
     tools: list[Any] = []
     with adapter._code_spec_config_scope(  # pylint: disable=protected-access
@@ -135,6 +138,8 @@ def _build_code_tool_bundle(
     ):
         for tool_name in configured:
             if include_multimodal and tool_name in MULTIMODAL_TOOL_NAMES:
+                continue
+            if include_skill_retrieval and tool_name == CODE_SKILL_RETRIEVAL_TOOLKIT:
                 continue
             result = adapter._get_tool_build_func(  # pylint: disable=protected-access
                 tool_name,
@@ -146,6 +151,8 @@ def _build_code_tool_bundle(
                 tools.extend(item for item in result if item is not None)
             else:
                 tools.append(result)
+        if include_skill_retrieval:
+            tools.extend(adapter._build_skill_retrieval_toolkit(agent_id) or [])  # pylint: disable=protected-access
     ctx.artifacts.tools = tools
     # DeepAgentSpec currently has no tool_owner_id field. Register configured
     # tool instances with the existing session-qualified owner and let the
@@ -294,6 +301,25 @@ def convert_code_config_to_deep_agent_spec(
         language=language,
         project_dir=project_dir,
     )
+    subagent_event_kwargs: dict[str, Any] = {}
+    try:
+        from openjiuwen.core.runner import Runner
+        from jiuwenswarm.agents.swarm.registry import (
+            EVENT_SUBAGENT_TYPES,
+            SUBAGENT_REGISTRATION_MODE,
+            supports_subagent_registration_event,
+        )
+
+        extension_bus = Runner.get_extension_bus()
+        if supports_subagent_registration_event() and extension_bus is not None:
+            context.extension_bus = extension_bus
+            subagent_event_kwargs = {
+                "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
+                "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
+            }
+    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+        # An older local agent-core keeps the existing static subagent path.
+        subagent_event_kwargs = {}
     spec = DeepAgentSpec(
         model=_model_spec(model),
         card=card,
@@ -307,7 +333,11 @@ def convert_code_config_to_deep_agent_spec(
         tools=[
             BuiltinToolSpec(
                 type=CODE_TOOL_BUNDLE,
-                params={"configured_tools": configured_tools, "include_multimodal": True},
+                params={
+                    "configured_tools": configured_tools,
+                    "include_multimodal": True,
+                    "include_skill_retrieval": True,
+                },
             )
         ],
         subagents=[
@@ -337,15 +367,18 @@ def convert_code_config_to_deep_agent_spec(
         kv_cache_affinity_config=kv_cache_affinity_config,
         auto_create_workspace=False,
         completion_timeout=completion_timeout,
+        **deep_agent_timeout_kwargs(react_snapshot),
         progressive_tool=ProgressiveToolSpec(
             enabled=get_progressive_tool_enabled(config_snapshot)
         ),
+        **subagent_event_kwargs,
     )
     return spec, context
 
 
 __all__ = [
     "CODE_RAIL_BUNDLE",
+    "CODE_SKILL_RETRIEVAL_TOOLKIT",
     "CODE_SUBAGENT_BUNDLE",
     "CODE_TOOL_BUNDLE",
     "CodeBuildArtifacts",

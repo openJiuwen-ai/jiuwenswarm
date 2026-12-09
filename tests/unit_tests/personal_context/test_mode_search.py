@@ -10,8 +10,17 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from agent_gateway.common.mode_matrix import (
+    MINIMAL_MODE,
+    NEW_CANONICAL_MODES,
+    NEW_TEAM_DESIGN,
+)
+from openjiuwen.core.foundation.llm import AssistantMessage
+from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
+from openjiuwen.core.single_agent.ability_manager import AbilityManager
+from openjiuwen.harness.prompts import PromptAttachmentManager
+from openjiuwen.harness.rails.agent_mode_rail import AgentModeRail
 
-from gateway.common.mode_matrix import NEW_CANONICAL_MODES, NEW_TEAM_DESIGN
 from jiuwenswarm.agents.swarm import register_swarm_providers
 from jiuwenswarm.agents.swarm.config_specs import build_member_capability_specs
 from jiuwenswarm.agents.swarm.context import SwarmBuildContext
@@ -20,16 +29,13 @@ from jiuwenswarm.common import utils
 from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import JiuwenSwarmCodeAdapter
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
-from openjiuwen.core.foundation.llm import AssistantMessage
-from openjiuwen.core.foundation.tool import LocalFunction, ToolCard
-from openjiuwen.core.single_agent.ability_manager import AbilityManager
-from openjiuwen.harness.prompts import PromptAttachmentManager
-from openjiuwen.harness.rails.agent_mode_rail import AgentModeRail
 
 
+# Design / minimal 不挂载 PCS（与 adapter supported_modes 对齐）；勿因
+# NEW_CANONICAL_MODES 扩容把无 PCS 模式扫进来。
 _MODE_ROLES = [
     (mode, role)
-    for mode in sorted(NEW_CANONICAL_MODES - {NEW_TEAM_DESIGN})
+    for mode in sorted(NEW_CANONICAL_MODES - {NEW_TEAM_DESIGN, MINIMAL_MODE})
     for role in (["leader", "teammate"] if mode.startswith("team.") else ["agent"])
 ]
 
@@ -41,7 +47,8 @@ async def test_host_modes_mount_pcs_and_allow_search(mode, role, tmp_path, monke
     register_swarm_providers()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(utils, "get_user_workspace_dir", lambda: tmp_path / ".jiuwenswarm")
-    home = tmp_path / ".jiuwenswarm" / ".personal_context"
+    monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", tmp_path / ".jiuwenswarm")
+    home = tmp_path / ".jiuwenswarm" / "profile" / ".personal_context"
     # The host pins Core separately. Mock its Rail contract here; Core tests
     # own the actual search, file reading and Agent-use switch behavior.
     pcs_rail = MagicMock()

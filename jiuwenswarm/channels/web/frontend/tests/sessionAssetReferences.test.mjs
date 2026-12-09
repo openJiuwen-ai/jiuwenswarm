@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   displayFileName,
   findReferencedAssets,
+  normalizePath,
   resolveAssetDisplayNames,
   samePath,
   validateAssetName,
@@ -23,6 +24,17 @@ test('does not match a name that is only a prefix of a longer word', () => {
   assert.deepEqual(findReferencedAssets('see @foxes', [asset('fox')]), []);
   assert.deepEqual(findReferencedAssets('see @fox, then', [asset('fox')]).length, 1);
   assert.deepEqual(findReferencedAssets('看 @狐狸。', [asset('狐狸')]).length, 1);
+});
+
+test('does not match a name embedded in an email address', () => {
+  assert.deepEqual(findReferencedAssets('把报价发到 team@fox.com 谢谢', [asset('fox')]), []);
+  assert.equal(
+    withAssetReferenceNote('把报价发到 team@fox.com 谢谢', [asset('fox', 'C:\\a\\fox.png')]),
+    '把报价发到 team@fox.com 谢谢',
+  );
+  assert.deepEqual(findReferencedAssets('mail fox@example.com', [asset('fox')]), []);
+  // 中文紧挨着 @ 时不加空格也能引用，左边界只拦 ASCII 邮箱形态
+  assert.deepEqual(findReferencedAssets('用@狐狸。画一张图', [asset('狐狸')]).length, 1);
 });
 
 test('no @ or no assets leaves the text untouched', () => {
@@ -46,6 +58,30 @@ test('validates asset names like the backend', () => {
 test('compares Windows paths ignoring case and slash direction', () => {
   assert.equal(samePath('C:\\A\\b.png', 'c:/a/B.PNG'), true);
   assert.equal(samePath('C:\\A\\b.png', 'C:\\A\\c.png'), false);
+});
+
+test('preserves POSIX paths and compares them case-sensitively', () => {
+  assert.equal(normalizePath('/a/B.png'), '/a/B.png');
+  assert.equal(samePath('/a/B.png', '/a/b.png'), false);
+  assert.equal(samePath('/a/B.png', '/a/B.png'), true);
+});
+
+test('preserves relative paths without a Windows prefix', () => {
+  assert.equal(normalizePath('assets/Img.png'), 'assets/Img.png');
+  assert.equal(normalizePath('assets\\Img.png'), 'assets\\Img.png');
+  assert.equal(samePath('assets\\Img.png', 'assets/Img.png'), false);
+});
+
+test('normalizes Windows drive paths with either slash direction', () => {
+  assert.equal(normalizePath('C:\\A\\b.png'), 'c:/a/b.png');
+  assert.equal(normalizePath('c:/A/B.PNG'), 'c:/a/b.png');
+});
+
+test('compares UNC paths ignoring case and slash direction', () => {
+  assert.equal(normalizePath('\\\\Server\\Share\\B.PNG'), '//server/share/b.png');
+  assert.equal(normalizePath('//Server/Share/B.PNG'), '//server/share/b.png');
+  assert.equal(samePath('\\\\Server\\Share\\B.PNG', '//server/share/b.png'), true);
+  assert.equal(samePath('//server/share/B.png', '//server/share/C.png'), false);
 });
 
 test('display name adds the extension back without an @ prefix', () => {

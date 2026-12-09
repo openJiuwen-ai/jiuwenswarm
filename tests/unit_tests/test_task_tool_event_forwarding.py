@@ -11,6 +11,7 @@ mirroring, the running heartbeat, and the failure isolation of the emitter.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
@@ -27,6 +28,12 @@ from jiuwenswarm.server.runtime.agent_adapter.task_tool_events import (
     _SyncActivityEmitter,
     _invoke_with_event_forwarding,
     apply_task_tool_event_patch,
+)
+from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
+    bind_managed_task_session,
+    cancel_cua_execution,
+    has_active_cua,
+    unbind_managed_task_session,
 )
 
 
@@ -129,6 +136,11 @@ async def _slow_original(task_tool: Any, subagent: Any, **kwargs: Any) -> Any:
     return {"output": "done"}
 
 
+async def _blocking_original(task_tool: Any, subagent: Any, **kwargs: Any) -> Any:
+    task_tool.started.set()
+    await asyncio.Future()
+
+
 async def test_forwarding_emits_roster_and_activity_frames() -> None:
     session = _RecordingSession()
     chunks = [
@@ -138,9 +150,10 @@ async def test_forwarding_emits_roster_and_activity_frames() -> None:
     ]
     subagent = _FakeSubagent(chunks)
     task_tool: Any = SimpleNamespace()
+    task_description = "Search for the requested topic. " * 20
 
     result = await _invoke_with_event_forwarding(
-        task_tool, _consuming_original, subagent, _kwargs(session)
+        task_tool, _consuming_original, subagent, _kwargs(session, task_description=task_description)
     )
 
     assert result == {"output": "done"}
@@ -150,6 +163,7 @@ async def test_forwarding_emits_roster_and_activity_frames() -> None:
     assert roster[0]["turn_outcome"] is None
     assert roster[-1]["status"] == "idle"
     assert roster[-1]["turn_outcome"] == "completed"
+    assert all(frame["task_description"] == task_description[:500] for frame in roster)
     assert all(frame["subagent_id"] == "sess_sub_browser_agent_ab12" for frame in roster)
     assert all(frame["parent_session_id"] == "parent-sess-1" for frame in roster)
     assert len(activities) == 1
@@ -262,7 +276,9 @@ async def test_heartbeat_touches_roster_while_running(
     monkeypatch.setattr(task_tool_events, "_HEARTBEAT_INTERVAL_S", 0.02)
     session = _RecordingSession()
     subagent = _FakeSubagent()
-    task_tool: Any = SimpleNamespace()
+    avatar = "data:image/webp;base64,YXZhdGFy"
+    names = {"zh": "调研专家", "en": "Research Expert"}
+    task_tool: Any = SimpleNamespace(display_avatar=avatar, display_name_i18n=names, language="en")
 
     await _invoke_with_event_forwarding(
         task_tool, _slow_original, subagent, _kwargs(session)
@@ -274,6 +290,9 @@ async def test_heartbeat_touches_roster_while_running(
     running_touches = roster[1:-1]
     assert len(running_touches) >= 1
     assert all(frame["status"] == "running" for frame in running_touches)
+    assert all(frame["display_name"] == names["en"] and frame["display_name_i18n"] == names for frame in roster)
+    assert roster[0]["avatar"] == roster[-1]["avatar"] == avatar
+    assert all("avatar" not in frame for frame in running_touches)
     revisions = [frame["revision"] for frame in roster]
     assert revisions == sorted(revisions)
     assert roster[-1]["turn_outcome"] == "completed"
@@ -325,9 +344,207 @@ async def test_proxy_delegates_unknown_attributes() -> None:
 
 
 def test_patch_applies_once_and_wraps_seam() -> None:
-    apply_task_tool_event_patch()
-    apply_task_tool_event_patch()
+    apply_task_tool_event_patch(lambda projection: None)
+    apply_task_tool_event_patch(lambda projection: None)
 
     assert TaskTool.roster_event_patch_applied is True
     assert TaskTool.roster_event_patch_mode == "dispatch_only"
     assert TaskTool._invoke_created_subagent.__name__ == "_invoke_created_subagent_with_events"
+
+
+@pytest.mark.parametrize("stream_closed", [True, False])
+async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) -> None:
+    session = _RecordingSession()
+    persisted = []
+    loop = asyncio.get_running_loop()
+    write_started = asyncio.Event()
+    release_write = threading.Event()
+
+    def persist(projection):
+        loop.call_soon_threadsafe(write_started.set)
+        assert release_write.wait(timeout=5)
+        persisted.append(projection)
+        return projection
+
+    task_tool: Any = SimpleNamespace(started=asyncio.Event())
+    binding = bind_managed_task_session("parent-sess-1", "managed-request-1")
+    try:
+        invocation = asyncio.create_task(
+            _invoke_with_event_forwarding(
+                task_tool,
+                _blocking_original,
+                _FakeSubagent(),
+                _kwargs(session, normalized_type="cua_agent"),
+                persist_roster_history=persist,
+            )
+        )
+        await task_tool.started.wait()
+        session._always_fail = stream_closed
+        assert has_active_cua("managed-request-1")
+        assert cancel_cua_execution("managed-request-1") is True
+        await asyncio.wait_for(write_started.wait(), timeout=5)
+        invocation.cancel()
+        release_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await invocation
+    finally:
+        release_write.set()
+        unbind_managed_task_session(binding)
+    assert not has_active_cua("managed-request-1")
+    assert session.write_attempts == 2
+    running, *terminal_frames = _roster_payloads(session)
+    if stream_closed:
+        assert not terminal_frames
+    else:
+        (terminal,) = terminal_frames
+        assert terminal["_persisted_roster"]["turn_outcome"] == "cancelled"
+    (cancelled,) = persisted
+    assert cancelled["subagent_id"] == running["subagent_id"]
+    assert cancelled["revision"] > running["revision"]
+    assert cancelled["status"] == "idle"
+    assert cancelled["turn_outcome"] == "cancelled"
+
+
+async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None:
+    session = _RecordingSession()
+    task_tool: Any = SimpleNamespace(started=asyncio.Event())
+    persisted: list[dict[str, Any]] = []
+    binding = bind_managed_task_session("parent-sess-1", "managed-request-2")
+    try:
+        invocation = asyncio.create_task(
+            _invoke_with_event_forwarding(
+                task_tool,
+                _blocking_original,
+                _FakeSubagent(),
+                _kwargs(session, normalized_type="browser_agent"),
+                persist_roster_history=persisted.append,
+            )
+        )
+        await task_tool.started.wait()
+        assert not has_active_cua("managed-request-2")
+        assert cancel_cua_execution("managed-request-2") is False
+        invocation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await invocation
+    finally:
+        unbind_managed_task_session(binding)
+
+    assert not persisted
+    assert _roster_payloads(session)[-1]["turn_outcome"] == "failed"
+
+
+async def test_managed_session_registers_cua_when_scheduler_drops_context() -> None:
+    session = _RecordingSession()
+    task_tool: Any = SimpleNamespace(started=asyncio.Event())
+    binding = bind_managed_task_session("parent-sess-1", "managed-request-3")
+    invocation = asyncio.create_task(
+        _invoke_with_event_forwarding(
+            task_tool,
+            _blocking_original,
+            _FakeSubagent(),
+            _kwargs(session, normalized_type="cua_agent"),
+        ),
+        context=None,
+    )
+    try:
+        await task_tool.started.wait()
+        assert has_active_cua("managed-request-3")
+        invocation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await invocation
+    finally:
+        unbind_managed_task_session(binding)
+
+    assert not has_active_cua("managed-request-3")
+
+
+async def test_two_cua_delegations_of_one_request_are_both_tracked_and_cancelled() -> None:
+    from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
+        register_cua_execution,
+        unregister_cua_execution,
+    )
+
+    started = [asyncio.Event(), asyncio.Event()]
+    registrations = []
+
+    async def run(index):
+        registrations.append(register_cua_execution(
+            parent_session_id="parent", sub_session_id=f"sub-{index}",
+        ))
+        started[index].set()
+        await asyncio.sleep(60)
+
+    binding = bind_managed_task_session("parent", "managed-request-many")
+
+    first = asyncio.create_task(run(0))
+    second = asyncio.create_task(run(1))
+    await started[0].wait()
+    await started[1].wait()
+    unregister_cua_execution(registrations[1])
+    still_tracked = has_active_cua("managed-request-many")
+    unregister_cua_execution(registrations[0])
+    assert still_tracked and not has_active_cua("managed-request-many")
+
+    registrations.clear()
+    first.cancel()
+    second.cancel()
+    await asyncio.gather(first, second, return_exceptions=True)
+
+    started = [asyncio.Event(), asyncio.Event()]
+    first = asyncio.create_task(run(0))
+    second = asyncio.create_task(run(1))
+    await started[0].wait()
+    await started[1].wait()
+    assert cancel_cua_execution("managed-request-many") is True
+    await asyncio.wait({first, second}, timeout=1)
+    both = first.cancelled() and second.cancelled()
+    first.cancel()
+    second.cancel()
+    for registration in registrations:
+        unregister_cua_execution(registration)
+    unbind_managed_task_session(binding)
+    assert both
+
+
+async def test_repeated_cancel_preserves_all_cua_cleanup_tasks() -> None:
+    from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
+        register_cua_execution,
+        unregister_cua_execution,
+    )
+
+    started = [asyncio.Event(), asyncio.Event()]
+    cleaning = [asyncio.Event(), asyncio.Event()]
+    release = asyncio.Event()
+
+    async def run(index):
+        registration = register_cua_execution(parent_session_id="cleanup-parent", sub_session_id=f"child-{index}")
+        started[index].set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning[index].set()
+            try:
+                await release.wait()
+            finally:
+                unregister_cua_execution(registration)
+
+    binding = bind_managed_task_session("cleanup-parent", "cleanup-request")
+    tasks = [asyncio.create_task(run(index)) for index in range(2)]
+    try:
+        await asyncio.gather(*(event.wait() for event in started))
+        assert cancel_cua_execution("cleanup-request") is True
+        await asyncio.gather(*(event.wait() for event in cleaning))
+        assert has_active_cua("cleanup-request")
+        assert cancel_cua_execution("cleanup-request") is True
+        assert all(task.cancelling() == 1 and not task.done() for task in tasks)
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert all(task.cancelled() for task in tasks)
+        assert not has_active_cua("cleanup-request")
+    finally:
+        release.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        unbind_managed_task_session(binding)

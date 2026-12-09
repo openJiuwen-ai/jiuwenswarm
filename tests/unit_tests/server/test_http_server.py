@@ -10,6 +10,7 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -23,17 +24,23 @@ if _KV_CACHE_MOD not in sys.modules:
         sys.modules[_KV_CACHE_MOD] = _stub
 
 import httpx
+from fastapi import Request
 
 from jiuwenswarm.common.log_context import NO_SESSION_ID, current_log_session_id
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
-from jiuwenswarm.server.agent_http_routes import _event_frames, build_http_app
+from jiuwenswarm.server.agent_http_routes import (
+    _context_from_mapping,
+    _context_from_runtime,
+    _event_frames,
+    build_http_app,
+)
 from jiuwenswarm.server.agent_http_server import resolve_http_server_settings
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import RequestContext
 from jiuwenswarm.server.http_chat import handle_http_chat
 from jiuwenswarm.server.http_invoke import invoke_stream
-from jiuwenswarm.server.transports.http_sink import SSESink
+from jiuwenswarm.server.transports.http_sink import SSESink, UnaryHTTPSink
 
 _HTTP_DIR = Path(__file__).resolve().parents[3] / "jiuwenswarm" / "server"
 
@@ -65,6 +72,72 @@ def test_websocket_door_off_skips_listen_but_starts_heartbeat() -> None:
     assert "await server.start(bind_transport=False)" in worker
     assert "await start_http_if_enabled(app_services)" in worker
     assert "await ProcessServices(server).start()" not in worker
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("edition", "mode", "enabled", "should_start", "tls"),
+    [
+        ("enterprise", "enforce", "false", True, True),
+        ("enterprise", "off", "false", False, False),
+        ("enterprise", "off", "true", True, False),
+        ("personal", "enforce", "true", True, False),
+    ],
+)
+async def test_http_startup_honors_edition_and_mtls(monkeypatch, edition, mode, enabled, should_start, tls):
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSConfig
+    from jiuwenswarm.server import agent_http_server
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", mode)
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", enabled)
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    link = object()
+    load = Mock(return_value=link)
+    listener = Mock(return_value=SimpleNamespace(start=AsyncMock()))
+    monkeypatch.setattr(LinkMTLSConfig, "from_env", load)
+    monkeypatch.setattr(agent_http_server, "AgentHTTPServer", listener)
+
+    app_services = object()
+    await agent_http_server.start_http_if_enabled(app_services)
+    if should_start:
+        assert listener.call_args.args == (app_services,)
+        assert listener.call_args.kwargs["link_mtls"] is (link if tls else None)
+        listener.return_value.start.assert_awaited_once()
+    else:
+        listener.assert_not_called()
+    if tls:
+        load.assert_called_once_with(role="agentserver")
+    else:
+        load.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edition", [None, "enterprsie", "enterprise"])
+async def test_enforced_http_rejects_bad_edition_or_missing_identity(monkeypatch, tmp_path, edition):
+    from jiuwenswarm.common.security.link_mtls import LinkMTLSError
+    from jiuwenswarm.server import agent_http_server
+
+    if edition is None:
+        monkeypatch.delenv("JIUWENSWARM_EDITION", raising=False)
+    else:
+        monkeypatch.setenv("JIUWENSWARM_EDITION", edition)
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_MODE", "enforce")
+    monkeypatch.setenv("JIUWENSWARM_LINK_MTLS_PROFILE", str(tmp_path / "missing.json"))
+    monkeypatch.setenv("AGENT_HTTP_ENABLED", "true")
+    monkeypatch.setattr(agent_http_server, "_config_section", lambda: {})
+    monkeypatch.setattr(agent_http_server, "_running", None)
+    listener = Mock()
+    monkeypatch.setattr(agent_http_server, "AgentHTTPServer", listener)
+
+    if edition == "enterprise":
+        with pytest.raises(LinkMTLSError, match="link identity is not installed"):
+            await agent_http_server.start_http_if_enabled(object())
+    else:
+        with pytest.raises(RuntimeError, match="explicit JIUWENSWARM_EDITION"):
+            await agent_http_server.start_http_if_enabled(object())
+    listener.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -109,6 +182,37 @@ def test_http_modules_do_not_use_the_websocket_dispatch() -> None:
             assert "server.dispatch" not in text
     routes_text = (_HTTP_DIR / "agent_http_routes.py").read_text(encoding="utf-8")
     assert "http_rpc" not in routes_text
+
+
+@pytest.mark.asyncio
+async def test_a4p_config_http_round_trip_without_session(monkeypatch, tmp_path) -> None:
+    from jiuwenswarm.agents.harness.common.a4p import rpc
+    from jiuwenswarm.common import config
+
+    path = tmp_path / "config.yaml"
+    path.write_text("a4p:\n  enabled: false\n", encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_YAML_PATH", path)
+    # rpc 直接 import get_config；个人版回读/reconfigure 都走 rpc.get_config。
+    monkeypatch.setattr(rpc, "get_config", config.get_config_raw)
+    monkeypatch.setattr(rpc, "is_enterprise", lambda: False)
+    reconfigure = AsyncMock()
+    monkeypatch.setattr(rpc, "reconfigure_a4p_runtime", reconfigure)
+    transport = httpx.ASGITransport(app=build_http_app(AppServices()))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        route = "/api/v1/a4p/config"
+        headers = {"x-channel-id": "web", "x-user-id": "alice"}
+        before = await client.get(route, headers=headers)
+        update = await client.put(route, headers=headers, json={"enabled": True})
+        after = await client.get(route, headers=headers)
+
+    responses = [response.json() for response in (before, update, after)]
+    assert all(response["ok"] for response in responses), responses
+    assert [response["data"] for response in responses] == [
+        {"enabled": False}, {"enabled": True}, {"enabled": True},
+    ]
+    assert config.get_config_raw()["a4p"]["enabled"] is True
+    reconfigure.assert_awaited_once()
+    assert "config" in reconfigure.await_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -217,6 +321,91 @@ async def test_chat_keeps_the_user_id_from_the_body(monkeypatch) -> None:
         )
     assert response.status_code == 200
     assert seen == ["alice"]
+
+
+def test_missing_http_request_ids_get_unique_defaults() -> None:
+    """带头或正文 id 缺省时，每条请求都要拿到自己的 request_id，不再是常量。"""
+    contexts = [
+        _context_from_mapping(
+            AppServices(),
+            {"session_id": "sess-dup", "params": {}},
+            req_method=ReqMethod.CHAT_SEND,
+            sink=UnaryHTTPSink(),
+            is_stream=False,
+        )
+        for _ in range(2)
+    ]
+    assert contexts[0].request.channel_id == "http"
+    assert contexts[0].request.request_id.startswith("http-")
+    assert contexts[1].request.request_id.startswith("http-")
+    assert contexts[0].request.request_id != contexts[1].request.request_id
+
+    scopes = [
+        _context_from_runtime(
+            AppServices(),
+            Request({"type": "http", "method": "POST", "headers": []}),
+            {},
+            req_method=ReqMethod.CHAT_SEND,
+            sink=UnaryHTTPSink(),
+            is_stream=False,
+        )
+        for _ in range(2)
+    ]
+    assert scopes[0].request.request_id.startswith("http-")
+    assert scopes[0].request.request_id != scopes[1].request.request_id
+
+    explicit = _context_from_mapping(
+        AppServices(),
+        {"request_id": "client-1", "params": {}},
+        req_method=ReqMethod.CHAT_SEND,
+        sink=UnaryHTTPSink(),
+        is_stream=False,
+    )
+    assert explicit.request.request_id == "client-1"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_default_http_chats_register_separate_push_routes(
+    monkeypatch,
+) -> None:
+    """同会话两条不带 id 的并发聊天要能同时在途：请求级 push 路由不再互相撞键。"""
+    seen: list[str] = []
+    pair = asyncio.Barrier(2)
+
+    async def _inner(ctx: RequestContext) -> None:
+        seen.append(ctx.request.request_id)
+        # 两条请求都要到达这里才算同时在途；缺省 id 撞键时第二条在登记
+        # push 路由那一步就失败，超时让测试快速变红而不是挂死。
+        await asyncio.wait_for(pair.wait(), timeout=10)
+        await ctx.sink.send_response(
+            AgentResponse(
+                request_id=ctx.request.request_id,
+                channel_id=ctx.request.channel_id,
+                ok=True,
+                payload={"echo": True},
+            )
+        )
+
+    monkeypatch.setattr("jiuwenswarm.server.http_chat._handle_http_chat", _inner)
+    app = build_http_app(AppServices())
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        responses = await asyncio.gather(
+            client.post(
+                "/api/v1/chat",
+                json={"session_id": "sess-same", "params": {"query": "a"}},
+            ),
+            client.post(
+                "/api/v1/chat",
+                json={"session_id": "sess-same", "params": {"query": "b"}},
+            ),
+        )
+    for response in responses:
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+    assert len(seen) == 2
+    assert seen[0] != seen[1]
+    assert all(request_id.startswith("http-") for request_id in seen)
 
 
 @pytest.mark.asyncio
@@ -439,6 +628,54 @@ async def test_finished_stream_is_not_cancelled() -> None:
 
 
 @pytest.mark.asyncio
+async def test_enterprise_sse_keepalive_comment_then_stop(monkeypatch) -> None:
+    import jiuwenswarm.server.transports.http_sink as http_sink
+
+    monkeypatch.setattr(http_sink, "is_enterprise", lambda: True)
+    monkeypatch.setattr(http_sink, "_SSE_KEEPALIVE_INTERVAL_SECONDS", 0.01)
+    sink = SSESink()
+    keepalive = sink.open_stream_keepalive(None)
+    assert isinstance(keepalive, http_sink._EnterpriseSseKeepalive)
+    keepalive.start()
+    try:
+        frame = await asyncio.wait_for(sink._queue.get(), timeout=1)
+        assert frame == ": keepalive\n\n"
+        await keepalive.stop()
+        while not sink._queue.empty():
+            sink._queue.get_nowait()
+        await asyncio.sleep(0.05)
+        assert sink._queue.empty()
+    finally:
+        await keepalive.stop()
+
+
+@pytest.mark.asyncio
+async def test_personal_sse_keepalive_stays_quiet(monkeypatch) -> None:
+    import jiuwenswarm.server.transports.http_sink as http_sink
+
+    monkeypatch.setattr(http_sink, "is_enterprise", lambda: False)
+    monkeypatch.setattr(http_sink, "_SSE_KEEPALIVE_INTERVAL_SECONDS", 0.01)
+    sink = SSESink()
+    keepalive = sink.open_stream_keepalive(None)
+    assert type(keepalive) is http_sink._QuietKeepalive
+    keepalive.start()
+    await asyncio.sleep(0.05)
+    assert sink._queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_sse_keepalive_comment_is_dropped_when_queue_is_full() -> None:
+    import jiuwenswarm.server.transports.http_sink as http_sink
+
+    sink = SSESink()
+    for _ in range(http_sink._SSE_FRAME_QUEUE_LIMIT):
+        sink._queue.put_nowait("data: {}\n\n")
+    sink.offer_keepalive()
+    assert sink._queue.qsize() == http_sink._SSE_FRAME_QUEUE_LIMIT
+    assert sink._queue.get_nowait() == "data: {}\n\n"
+
+
+@pytest.mark.asyncio
 async def test_sse_queue_stops_at_the_limit() -> None:
     sink = SSESink()
     pending = [
@@ -473,12 +710,131 @@ def _app_client():
     )
 
 
+@pytest.fixture
+def builtin_http_routes(monkeypatch) -> None:
+    """Keep built-in route tests independent of the optional Runtime registry."""
+    from jiuwenswarm.server import agent_http_routes
+
+    monkeypatch.setattr(agent_http_routes, "_register_declared_routes", lambda app, services: None)
+
+
 @pytest.mark.asyncio
-async def test_health_reports_ok() -> None:
+async def test_health_reports_ok(builtin_http_routes) -> None:
     async with _app_client() as client:
         response = await client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+
+
+@pytest.fixture
+def native_http_spans(monkeypatch, builtin_http_routes):
+    """Capture real native spans without installing a process-wide provider."""
+    import inspect
+
+    from fastapi import FastAPI
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    if "telemetry" not in inspect.signature(FastAPI).parameters:
+        pytest.skip("FastAPI version does not provide native telemetry")
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer_provider", lambda: provider)
+    try:
+        yield exporter
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/v1/health", "/api/v1/health?probe=ready"])
+async def test_health_probes_do_not_export_native_spans(native_http_spans, path, caplog) -> None:
+    with caplog.at_level("INFO"):
+        async with _app_client() as client:
+            for _ in range(3):
+                response = await client.get(path)
+                assert response.status_code == 200
+                assert response.json() == {"ok": True}
+
+    assert native_http_spans.get_finished_spans() == ()
+    assert any("path=/api/v1/health" in record.message for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_failed_health_probe_is_still_excluded(native_http_spans, monkeypatch) -> None:
+    async def _failed_health():
+        raise RuntimeError("health probe failed")
+
+    app = build_http_app(AppServices())
+    health_route = next(route for route in app.routes if route.path == "/api/v1/health")
+    monkeypatch.setattr(health_route.dependant, "call", _failed_health)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/v1/health")
+
+    assert response.status_code == 500
+    assert native_http_spans.get_finished_spans() == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        ("GET", "/api/v1/healthcheck", 404),
+        ("GET", "/api/v1/health/details", 404),
+        ("POST", "/api/v1/health", 405),
+    ],
+)
+async def test_health_exclusion_keeps_other_requests_traced(
+    native_http_spans, method, path, status,
+) -> None:
+    from opentelemetry.trace import SpanKind
+
+    async with _app_client() as client:
+        response = await client.request(method, path)
+
+    assert response.status_code == status
+    server_spans = [s for s in native_http_spans.get_finished_spans() if s.kind == SpanKind.SERVER]
+    assert len(server_spans) == 1
+    assert server_spans[0].attributes["url.path"] == path
+
+
+@pytest.mark.asyncio
+async def test_health_exclusion_preserves_chat_trace_context(native_http_spans, monkeypatch) -> None:
+    from opentelemetry import trace
+
+    async def _chat(ctx: RequestContext) -> None:
+        with trace.get_tracer(__name__).start_as_current_span("test.agent.run"):
+            await ctx.sink.send_response(
+                AgentResponse(
+                    request_id=ctx.request.request_id,
+                    channel_id=ctx.request.channel_id,
+                    ok=True,
+                    payload={"reply": "hello"},
+                )
+            )
+
+    monkeypatch.setattr("jiuwenswarm.server.http_chat.handle_http_chat", _chat)
+    async with _app_client() as client:
+        response = await client.post(
+            "/api/v1/chat",
+            headers={"traceparent": "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"},
+            json={"request_id": "req-trace", "channel_id": "http", "params": {"query": "hello"}},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["payload"] == {"reply": "hello"}
+    spans = native_http_spans.get_finished_spans()
+    server_spans = [s for s in spans if s.kind == trace.SpanKind.SERVER]
+    business_spans = [s for s in spans if s.name == "test.agent.run"]
+    assert len(server_spans) == len(business_spans) == 1
+    assert server_spans[0].parent.span_id == int("1234567890abcdef", 16)
+    assert all(s.context.trace_id == int("1234567890abcdef1234567890abcdef", 16) for s in spans)
+    assert business_spans[0].parent.span_id in {s.context.span_id for s in spans}
 
 
 @pytest.mark.asyncio
@@ -643,20 +999,17 @@ async def test_events_stream_stays_open_until_the_client_leaves(monkeypatch) -> 
 
     state = {"ticks": 0}
 
-    async def _wait_for(awaitable, timeout=None):
-        _ = timeout
+    async def _wait(aws, *, timeout=None, return_when=asyncio.ALL_COMPLETED):
+        _ = timeout, return_when
         state["ticks"] += 1
-        close = getattr(awaitable, "close", None)
-        if callable(close):
-            close()
-        raise asyncio.TimeoutError
+        return set(), set(aws)
 
     async def _gone() -> bool:
         return state["ticks"] >= 2
 
     monkeypatch.setattr(
-        "jiuwenswarm.server.agent_http_routes.asyncio.wait_for",
-        _wait_for,
+        "jiuwenswarm.server.agent_http_routes.asyncio.wait",
+        _wait,
     )
     request = SimpleNamespace(is_disconnected=_gone)
     frames = [frame async for frame in _event_frames(request)]
@@ -697,6 +1050,77 @@ async def test_events_stream_forwards_http_hub_server_push() -> None:
     await asyncio.wait_for(task, timeout=2)
     assert "gateway.push_ready" in seen[0]
     assert "x-jiuwen-server-push" in seen[1]
+
+
+@pytest.mark.asyncio
+async def test_enterprise_events_stream_forwards_fanout(monkeypatch) -> None:
+    monkeypatch.setattr("jiuwenswarm.enterprise.edition.is_enterprise", lambda: True)
+    from jiuwenswarm.server.agent_http_routes import _event_frames
+    from jiuwenswarm.enterprise.team.push_fanout import publish, reset
+
+    reset()
+
+    async def _stay() -> bool:
+        return False
+
+    request = SimpleNamespace(is_disconnected=_stay)
+    gen = _event_frames(request)
+    try:
+        first = await gen.__anext__()
+        assert "gateway.push_ready" in first
+        publish({"request_id": "team-session-live:s", "session_id": "s"})
+        second = await asyncio.wait_for(gen.__anext__(), timeout=1)
+        assert "team-session-live:s" in second
+    finally:
+        await gen.aclose()
+        reset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_enterprise_event_stream_cleans_up_waiters_on_exit(monkeypatch, cancel):
+    from jiuwenswarm.enterprise.team import push_fanout
+    from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+    hub = get_http_push_hub()
+    hub_count = hub.subscriber_count()
+    team_subscribers = set(push_fanout._subscribers)
+    entered_wait = asyncio.Event()
+    waiters = []
+
+    async def wait(tasks, **_kwargs):
+        waiters.extend(tasks)
+        entered_wait.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise RuntimeError("failed to wait for events")
+
+    monkeypatch.setattr(asyncio, "wait", wait)
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    stream = _event_frames(request)
+    assert "gateway.push_ready" in await anext(stream)
+    task = asyncio.create_task(anext(stream))
+    try:
+        await asyncio.wait_for(entered_wait.wait(), 2)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(RuntimeError, match="failed to wait for events"):
+                await task
+        assert len(waiters) == 2
+        assert all(waiter.cancelled() for waiter in waiters)
+        assert hub.subscriber_count() == hub_count
+        assert push_fanout._subscribers == team_subscribers
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for waiter in waiters:
+            waiter.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        await stream.aclose()
 
 
 @pytest.mark.asyncio
@@ -783,6 +1207,20 @@ def test_unhandled_urls_are_not_registered() -> None:
     assert ("GET", "/api/v1/heartbeat/config") not in routes
     assert ("POST", "/api/v1/sessions") in routes
     assert ("POST", "/api/v1/mcp/actions/list") in routes
+    assert ("POST", "/api/v1/mcp/actions/sources-providers") in routes
     assert ("POST", "/api/v1/sessions/{session_id}/swarmflow/actions/pause") in routes
     assert ("POST", "/api/v1/proactive/actions/feedback") in routes
     assert ("POST", "/api/v1/rpc/{method}") not in routes
+
+
+@pytest.mark.asyncio
+async def test_background_chat_error_propagates_without_current_task(monkeypatch) -> None:
+    from jiuwenswarm.server.agent_http_routes import _stop_background_chat
+
+    async def fail():
+        raise RuntimeError("background chat failed")
+
+    task = asyncio.create_task(fail())
+    monkeypatch.setattr(asyncio, "current_task", lambda: None)
+    with pytest.raises(RuntimeError, match="background chat failed"):
+        await _stop_background_chat(task)

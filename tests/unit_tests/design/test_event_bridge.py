@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
 
 from openjiuwen.agent_teams.workflow.engine.progress import ProgressKind, WorkflowProgressEvent
 
@@ -52,6 +55,29 @@ def test_node_failure_is_persisted_with_its_error():
     state = store.saved[-1]["node_states"]["n_brief"]
     assert state["status"] == "failed"
     assert state["error"] == "model timeout"
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["designer.graph.updated", "designer.run.updated", "designer.node.updated", "designer.leader.activity"])
+@pytest.mark.parametrize("channel", ["video_tool", "web"])
+async def test_voice_design_canvas_events_reach_web_session(event, channel):
+    from jiuwenswarm.runtime.host_services import install_runtime_push_handler, restore_runtime_push_handler
+    from jiuwenswarm.server.runtime.design.team_bridge import _push_team_event
+
+    send_push = AsyncMock(return_value=True)
+    payload = {"event_type": event, "session_id": "design-chat", "graph": {"graph_id": "g"}}
+    previous = install_runtime_push_handler(send_push)
+    try:
+        await _push_team_event(channel, "design-chat", payload, "original-turn")
+    finally:
+        restore_runtime_push_handler(send_push, previous)
+    send_push.assert_awaited_once()
+    frame = send_push.await_args.args[0]
+    assert frame["channel_id"] == "web"
+    assert frame["session_id"] == "design-chat"
+    assert frame["request_id"] == "original-turn"
+    assert frame["payload"] is payload
 
 
 def test_success_clears_stale_error():

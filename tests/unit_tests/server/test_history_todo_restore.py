@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 from types import SimpleNamespace
 
 import pytest
+from filelock import FileLock
 
 from jiuwenswarm.common.schema.agent import AgentRequest
+from jiuwenswarm.common.todo_snapshot import _todo_lock_path
 from jiuwenswarm.server.context import build_ws_request_context
 from jiuwenswarm.server.handlers.session import handle_history_get_stream
 
@@ -18,7 +21,8 @@ class _FakeWs:
 
 
 @pytest.mark.asyncio
-async def test_history_get_stream_emits_todo_updated_on_page_one(tmp_path, monkeypatch):
+@pytest.mark.parametrize("todo_busy", [False, True])
+async def test_history_get_stream_restores_available_todo_on_page_one(tmp_path, monkeypatch, todo_busy):
     session_id = "web_hist_todo_1"
     todo_dir = tmp_path / "todo" / session_id
     todo_dir.mkdir(parents=True)
@@ -39,6 +43,7 @@ async def test_history_get_stream_emits_todo_updated_on_page_one(tmp_path, monke
         "jiuwenswarm.common.todo_snapshot.get_deepagent_todo_dir",
         lambda: tmp_path / "todo",
     )
+    monkeypatch.setattr("jiuwenswarm.common.todo_snapshot.get_runtime_state_dir", lambda: tmp_path)
     monkeypatch.setattr(
         "jiuwenswarm.server.handlers.session._todo_snapshot_session_fields",
         lambda _session_id: {},
@@ -79,17 +84,23 @@ async def test_history_get_stream_emits_todo_updated_on_page_one(tmp_path, monke
         params={"session_id": session_id, "page_idx": 1},
         is_stream=True,
     )
-    await handle_history_get_stream(
-        build_ws_request_context(SimpleNamespace(), _FakeWs(), request, asyncio.Lock())
-    )
+    lock = FileLock(str(_todo_lock_path(todo_dir / "todo.json")), timeout=0)
+    with lock if todo_busy else nullcontext():
+        await handle_history_get_stream(
+            build_ws_request_context(SimpleNamespace(), _FakeWs(), request, asyncio.Lock())
+        )
 
     event_types = [
         w["payload"].get("event_type")
         for w in sent_wires
         if isinstance(w.get("payload"), dict)
     ]
-    assert "todo.updated" in event_types
     assert event_types[-1] == "history.message"
+    assert sent_wires[-1]["payload"]["status"] == "done"
+    if todo_busy:
+        assert "todo.updated" not in event_types
+        return
+    assert "todo.updated" in event_types
     todo_wire = next(w for w in sent_wires if w["payload"].get("event_type") == "todo.updated")
     assert todo_wire["is_complete"] is False
     assert todo_wire["payload"]["session_id"] == session_id

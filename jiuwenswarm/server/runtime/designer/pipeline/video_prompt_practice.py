@@ -1,10 +1,11 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Story-form reference-video prompts for Wan, Seedance, and MiniMax-H3.
+"""Initial story-form drafts for Wan, Seedance, and MiniMax-H3.
 
 Locks live on the node. The video call is a concise positive narrative only:
 image refs, wardrobe, placement, visibility, action, speech — never forbid lists,
 sit/stand examples, or scene-genre hardcodes. Exited cast is omitted until the
-storyboard returns them to this setting.
+storyboard returns them to this setting. These templates seed new drafts;
+authored tool-call prompts are preserved by video_call_contract.
 """
 
 from __future__ import annotations
@@ -13,6 +14,11 @@ import os
 import re
 from typing import Any
 
+from jiuwenswarm.common.schema.designer_graph import (
+    NODE_ROLE_CHARACTER,
+    node_config,
+    node_pipeline,
+)
 from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
     current_content_language,
     dialogue_language_display,
@@ -24,70 +30,99 @@ from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
     sentence,
     strip_phrase,
 )
+from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
+    ReferenceSlot,
+    covered_names,
+    scene_slot,
+)
+from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
+    image_word as reference_image_word,
+)
 
 _PHRASES: dict[str, dict[str, str]] = {
     "en": {
-        "empty_room": "the empty room",
         "while": "{first}, while {second}.",
         "says": '{who} says: "{line}".',
         "says_offscreen": '{who}, heard offscreen, says: "{line}".',
         "voice_says": 'A voice says: "{line}".',
-        "audio": "Audio: {bits}.",
+        "sound_diegetic_only": (
+            "Sound: diegetic sound of this shot only — action sound and room tone; "
+            "no music, no score, no underscore, no ambient music bed."
+        ),
+        "sound_cues_only": (
+            "Sound: {cues} only; no music, no score, no underscore, no ambient music bed."
+        ),
+        "sound_silent": "Sound: silent — no dialogue, no effects, no music.",
+        "sound_no_speech": "No one speaks: no dialogue, no monologue, no voiceover.",
         "dialogue_language": "Spoken dialogue is in {name}.",
         "tod_with_lighting": "It is {label}; {lighting}.",
         "tod": "It is {label}.",
         "continue": (
-            "This shot opens already past earlier finished beats in the storyboard — "
+            "This shot opens already past earlier finished moments in the storyboard — "
             "same setting and faces continue from that authored start_state."
         ),
-        "scene_as_in": "The scene is as in {scene_word}: {place}.",
         "scene_description": "Scene description: {desc}.",
         "props_in_view": "Props in view: {props}.",
         "connected_still": "{word} is the connected still {label}, and that subject is visible in this shot.",
         "cast_references": "the cast references",
         "camera": "The camera {cam}.",
-        "offscreen_heard": "{who}{wearing} is in the scene from {scene_word}, outside this camera frame, and is heard.",
+        "in_scene_ref": "in the scene from {scene_word}",
+        "in_scene_plain": "in the scene",
+        "offscreen_heard": "{who}{wearing} is {in_scene}, outside this camera frame, and is heard.",
         "offscreen_wearing": ", wearing {wardrobe},",
         "cast_from": "{who} from {image_word}",
+        "cast_name": "{who}",
         "cast_wearing": "wearing {wardrobe}",
-        "cast_seat": "{seat} in the scene from {scene_word}",
-        "cast_in_scene": "in the scene from {scene_word} ({scene})",
-        "cast_doing": "is {doing}",
-        "cast_partial": "is in the scene from {scene_word}, partially visible",
-        "cast_out_of_frame": "is in the scene from {scene_word}, outside this camera frame",
-        "cast_out_of_frame_doing": "({doing})",
+        "turnaround_refs": (
+            "{images}: each is one person shown from the front, side, and back, with a head close-up; "
+            "draw that person once in the shot."
+        ),
+        "group_variation": (
+            "Within the group, each person differs in gesture, timing, and attention; "
+            "no two share the same pose."
+        ),
+        "cast_seat": "{seat} {in_scene}",
+        "cast_in_scene": "{in_scene}",
+        "cast_partial": "is {in_scene}, partially visible",
+        "cast_out_of_frame": "is {in_scene}, outside this camera frame",
         "shot_brief": "Film shot {idx} only. Camera {camera}. Action: {action}.",
+        "shot_brief_scene": "Scene: {scene}.",
         "shot_brief_cast": "Focus cast on screen: {cast}.",
         "shot_brief_default_camera": "medium / eye-level",
     },
     "zh": {
-        "empty_room": "空房间",
         "while": "{first}，同时{second}。",
         "says": "{who}说：“{line}”。",
         "says_offscreen": "{who}在画外说：“{line}”。",
         "voice_says": "画外音说：“{line}”。",
-        "audio": "音乐：{bits}。",
+        "sound_diegetic_only": "声音：仅本镜头的现场音（动作声与环境底噪）；不要配乐、不要背景音乐、不要氛围音床。",
+        "sound_cues_only": "声音：仅{cues}；不要配乐、不要背景音乐、不要氛围音床。",
+        "sound_silent": "声音：静音，无对白、无音效、无音乐。",
+        "sound_no_speech": "人物没有台词、对白或独白。",
         "dialogue_language": "对白使用{name}。",
         "tod_with_lighting": "时间是{label}；{lighting}。",
         "tod": "时间是{label}。",
         "continue": "本镜头开始时，分镜中此前已完成的情节不再重演，同一场景和人物从既定的起始状态继续。",
-        "scene_as_in": "场景如 {scene_word} 所示：{place}。",
         "scene_description": "场景描述：{desc}。",
         "props_in_view": "画面中的道具：{props}。",
         "connected_still": "{word} 是相连的静帧「{label}」，该主体在本镜头中可见。",
         "cast_references": "角色参考图",
         "camera": "镜头：{cam}。",
-        "offscreen_heard": "{who}{wearing}位于 {scene_word} 的场景中，在本镜头画框之外，只闻其声。",
+        "in_scene_ref": "位于 {scene_word} 的场景中",
+        "in_scene_plain": "位于场景中",
+        "offscreen_heard": "{who}{wearing}{in_scene}，在本镜头画框之外，只闻其声。",
         "offscreen_wearing": "（身穿{wardrobe}）",
         "cast_from": "{who}（{image_word}）",
+        "cast_name": "{who}",
         "cast_wearing": "身穿{wardrobe}",
-        "cast_seat": "{seat}，位于 {scene_word} 的场景中",
-        "cast_in_scene": "位于 {scene_word} 的场景中（{scene}）",
-        "cast_doing": "正在{doing}",
-        "cast_partial": "位于 {scene_word} 的场景中，部分可见",
-        "cast_out_of_frame": "位于 {scene_word} 的场景中，在本镜头画框之外",
-        "cast_out_of_frame_doing": "（{doing}）",
+        "turnaround_refs": "{images} 各是一个人的正面、侧面、背面三视图加头部特写，镜头里每人只出现一次。",
+        "group_variation": "组内每个人的手势、节奏与注意力各不相同，没有两个人是同一姿势。",
+        "cast_seat": "{seat}，{in_scene}",
+        "cast_in_scene": "{in_scene}",
+        "cast_partial": "{in_scene}，部分可见",
+        "cast_out_of_frame": "{in_scene}，在本镜头画框之外",
         "shot_brief": "仅拍第{idx}镜。镜头：{camera}。动作：{action}。",
+        "shot_brief_scene": "场景：{scene}。",
         "shot_brief_cast": "出镜角色：{cast}。",
         "shot_brief_default_camera": "中景平视",
     },
@@ -101,11 +136,6 @@ _BAD_DIRECTIVE = re.compile(
     r"\bno whip\b|\bno style\b|\balready_done\b|"
     r"\bfor example\b|\be\.g\.\b|\beg\b)"
 )
-_WORD = re.compile(r"[a-z0-9']{4,}")
-_STOP = {
-    "this", "that", "with", "from", "into", "they", "them", "their", "then",
-    "shot", "clip", "scene", "camera", "while", "about", "there", "where",
-}
 
 
 def shot_brief_prompt(
@@ -114,9 +144,14 @@ def shot_brief_prompt(
     camera: str,
     action: str,
     cast_names: list[str] | None = None,
+    scene: str = "",
     lang: str | None = None,
 ) -> str:
-    """User-visible clip prompt seeded from the storyboard row; locks stay in config."""
+    """User-visible clip prompt seeded from the storyboard row; locks stay in config.
+
+    ``scene`` is the place the shot happens in. It is plain text the user may
+    edit or delete; the image binding for the scene plate is added at call time.
+    """
     lang = lang or current_content_language()
     body = phrase(
         _PHRASES,
@@ -126,10 +161,24 @@ def shot_brief_prompt(
         camera=strip_phrase(camera) or phrase(_PHRASES, lang, "shot_brief_default_camera"),
         action=strip_phrase(action),
     )
+    place = strip_phrase(scene)
+    if place:
+        body = join_sentences([body, phrase(_PHRASES, lang, "shot_brief_scene", scene=place)], lang)
     cast = list_separator(lang).join(str(n).strip() for n in (cast_names or []) if str(n).strip())
     if cast:
         body = join_sentences([body, phrase(_PHRASES, lang, "shot_brief_cast", cast=cast)], lang)
     return body
+
+
+def clip_scene_label(cfg: dict[str, Any] | None) -> str:
+    """Place label of a clip's setting, from its scene specs; "" when none is known."""
+    from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
+        visual_place_name,
+    )
+
+    cfg = cfg if isinstance(cfg, dict) else {}
+    specs = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}
+    return visual_place_name(specs.get("scene_name"))
 
 
 def active_video_family(model: str | None = None) -> str:
@@ -143,9 +192,7 @@ def active_video_family(model: str | None = None) -> str:
 
 
 def _image_word(index: int, family: str) -> str:
-    if family == "seedance":
-        return f"@Image {index}"
-    return f"Image {index}"
+    return reference_image_word(index, family)
 
 
 def _analysis(graph: dict[str, Any] | None) -> dict[str, Any]:
@@ -185,19 +232,6 @@ def on_screen_names(cfg: dict[str, Any], graph: dict[str, Any] | None) -> list[s
     return out
 
 
-def _scene_name(cfg: dict[str, Any], lang: str = "en") -> str:
-    bible = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}
-    place = str(bible.get("scene_name") or bible.get("place") or "").strip()
-    if place:
-        place = re.split(r"[.。]", place, maxsplit=1)[0].strip()[:80]
-        if len(place.split()) <= 6:
-            return place
-    setting = str(cfg.get("setting_id") or "").strip()
-    if setting and not setting.lower().startswith("set_"):
-        return setting
-    return phrase(_PHRASES, lang, "empty_room")
-
-
 def _style_phrase(cfg: dict[str, Any]) -> str:
     style = cfg.get("style_lock") if isinstance(cfg.get("style_lock"), dict) else {}
     look = str(style.get("look") or style.get("medium") or "").strip()
@@ -206,42 +240,23 @@ def _style_phrase(cfg: dict[str, Any]) -> str:
     return look
 
 
-def _doing_line(cfg: dict[str, Any], graph: dict[str, Any] | None, action: str, lang: str = "en") -> str:
-    actions = cfg.get("cast_actions") if isinstance(cfg.get("cast_actions"), dict) else {}
-    raw_lines = [
-        strip_phrase(value)
-        for value in actions.values()
-        if str(value or "").strip() and not _BAD_DIRECTIVE.search(str(value))
-    ]
-    unique = []
-    for line in raw_lines:
-        if line.casefold() not in {item.casefold() for item in unique}:
-            unique.append(line)
-    zh = lang == "zh"
-    bits: list[str] = []
-    if len(unique) <= 1:
-        bits = []
-    else:
-        for key, value in actions.items():
-            line = strip_phrase(value)
-            if not line or _BAD_DIRECTIVE.search(line):
-                continue
-            who = _name_for_id(str(key), graph)
-            if who and who.lower() not in line.lower():
-                if zh:
-                    bits.append(f"{who}{line}")
-                else:
-                    bits.append(f"{who} {line[:1].lower() + line[1:] if line[:1].isupper() else line}")
-            else:
-                bits.append(line)
-    if len(bits) >= 2:
-        return phrase(_PHRASES, lang, "while", first=bits[0], second=bits[1])
-    if len(bits) == 1:
-        return sentence(bits[0], lang)
-    beat = str(action or cfg.get("clip_action") or cfg.get("character_action") or "").strip()
-    if not beat or _BAD_DIRECTIVE.search(beat):
+# Serialization labels render_storyboard_table uses to append per-cast actions
+# onto the storyboard row's action cell. The per-cast values already render as
+# their own cast sentences, so the leading action sentence drops the appendix.
+_DOING_BLOCK_LABELS = (" Doing: ", " 动作：")
+
+
+def _storyboard_action_text(cfg: dict[str, Any], action: str = "") -> str:
+    """The storyboard's own action text for this shot, verbatim (directives rejected)."""
+    text = str(action or cfg.get("clip_action") or cfg.get("character_action") or "").strip()
+    for label in _DOING_BLOCK_LABELS:
+        idx = text.find(label)
+        if idx > 0:
+            text = text[:idx]
+    text = text.strip()
+    if not text or _BAD_DIRECTIVE.search(text):
         return ""
-    return sentence(beat, lang)
+    return text
 
 
 def _speech_lines(
@@ -272,19 +287,47 @@ def _speech_lines(
     return [phrase(_PHRASES, lang, "voice_says", line=line)]
 
 
-def _music_line(cfg: dict[str, Any], lang: str = "en") -> str:
-    """One positive score phrase. Lock rules and generic defaults stay off the call."""
-    bgm = cfg.get("bgm_lock") if isinstance(cfg.get("bgm_lock"), dict) else {}
-    generic = {"cinematic", "soft underscore", "tasteful non-vocal", "same bed across clips"}
-    bits: list[str] = []
-    for key in ("instruments", "style", "mood"):
-        value = str(bgm.get(key) or "").strip().rstrip(".")
-        if not value or value.casefold() in generic or _BAD_DIRECTIVE.search(value):
-            continue
-        bits.append(value)
-    if not bits:
-        return ""
-    return phrase(_PHRASES, lang, "audio", bits=list_separator(lang).join(bits[:3]))
+def _music_line(cfg: dict[str, Any], lang: str = "en", graph: dict[str, Any] | None = None) -> str:
+    """A clip never describes a score.
+
+    The film's music is generated once by the music node and mixed in at compose.
+    """
+    return ""
+
+
+def _has_authored_speech(cfg: dict[str, Any]) -> bool:
+    """True when this shot carries words someone is meant to say."""
+    by_char = cfg.get("speech_by_character") if isinstance(cfg.get("speech_by_character"), dict) else {}
+    if any(str(value or "").strip().strip('"“”') for value in by_char.values()):
+        return True
+    return bool(str(cfg.get("speech_line") or "").strip().strip('"“”'))
+
+
+def _sound_line(cfg: dict[str, Any], lang: str = "en") -> str:
+    """The one audio direction every clip gets: diegetic sound, never a score.
+
+    A native-audio video model fills an unspecified track on its own, and it
+    reaches for a music bed first — so a clip prompt that says nothing about
+    sound ends up scoring itself. When the film's music node then fails, that
+    improvised bed is the only music in the cut and reads as BGM that leaked
+    into the clips. Naming the negative explicitly keeps the track diegetic.
+    The same model also invents dialogue when a shot has no authored lines, so
+    a non-silent shot with no speech says so outright.
+    """
+    if str(cfg.get("audio_policy") or "") == "silent":
+        return phrase(_PHRASES, lang, "sound_silent")
+    cues = [
+        str(c).strip()
+        for c in (cfg.get("sfx") if isinstance(cfg.get("sfx"), list) else [])
+        if str(c).strip() and not _BAD_DIRECTIVE.search(str(c))
+    ][:3]
+    if cues:
+        line = phrase(_PHRASES, lang, "sound_cues_only", cues=list_separator(lang).join(cues))
+    else:
+        line = phrase(_PHRASES, lang, "sound_diegetic_only")
+    if not _has_authored_speech(cfg):
+        line = f"{line} {phrase(_PHRASES, lang, 'sound_no_speech')}"
+    return line
 
 
 def exited_ids(cfg: dict[str, Any] | None) -> list[str]:
@@ -459,15 +502,70 @@ def _tod_covered_in_text(text: str, cfg: dict[str, Any], lang: str = "en") -> bo
     return False
 
 
-_CROWD_EXIT_CUES = ("already left", "clear of", "empty of extras", "crowd gone", "人群已经离开")
-_CROWD_IN_FRAME_CUES = ("extras", "crowd", "colleagues", "background", "群众", "人群")
-_CROWD_COVER_CUES: dict[str, tuple[str, ...]] = {
-    "exited": _CROWD_EXIT_CUES,
-    "empty": ("empty", "没有群众"),
-    "in_frame": _CROWD_IN_FRAME_CUES,
-    "background_hold": _CROWD_IN_FRAME_CUES,
-    "off_camera": ("off-camera", "off camera", "不在镜头内"),
-}
+def resolve_clip_prompt_budget() -> int:
+    """The one character budget a clip prompt is held to.
+
+    The vendor limit is the only real cap; every clipping path uses this same
+    number so a prompt is never cut twice at two different lengths.
+    """
+    try:
+        from jiuwenswarm.server.runtime.designer.pipeline.media_prompt_limits import (
+            resolve_prompt_limit,
+        )
+
+        limit = resolve_prompt_limit("video")
+        if limit.max_chars and limit.max_chars > 0:
+            return int(limit.max_chars)
+    except Exception:  # noqa: BLE001
+        pass
+    return 2200
+
+
+_SENTENCE_END = "。！？；.!?;"
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split at sentence terminators, keeping each terminator with its sentence."""
+    parts: list[str] = []
+    buf: list[str] = []
+    for ch in str(text or ""):
+        buf.append(ch)
+        if ch in _SENTENCE_END:
+            parts.append("".join(buf))
+            buf = []
+    if buf:
+        parts.append("".join(buf))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def fit_prompt_to_budget(text: str, budget: int | None = None) -> tuple[str, list[str]]:
+    """Trim a prompt at sentence boundaries, never mid-word, and say what was lost.
+
+    Sentences keep their order. The first sentence that does not fit ends the
+    prompt: everything from there on is dropped, so a later short sentence can
+    never jump back in after an action or camera line was lost.
+    Returns (prompt, dropped_sentences).
+    """
+    limit = int(budget or resolve_clip_prompt_budget())
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text, []
+    parts = split_sentences(text)
+    kept: list[str] = []
+    size = 0
+    cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text[:200])
+    joiner = "" if cjk else " "
+    dropped: list[str] = []
+    for index, part in enumerate(parts):
+        piece = part if not kept else joiner + part
+        if size + len(piece) > limit:
+            dropped = [tail.strip() for tail in parts[index:]]
+            break
+        kept.append(part)
+        size += len(piece)
+    if not kept:
+        return text[:limit], [text[limit:]]
+    return joiner.join(kept).strip(), dropped
 
 
 def ensure_story_lock_coverage(
@@ -475,7 +573,7 @@ def ensure_story_lock_coverage(
     cfg: dict[str, Any] | None,
     *,
     graph: dict[str, Any] | None = None,
-    max_chars: int = 2200,
+    max_chars: int | None = None,
 ) -> tuple[str, list[str]]:
     """Append missing film-lock *content* as positive story sentences (clip-safe).
 
@@ -509,7 +607,11 @@ def ensure_story_lock_coverage(
             notes.append("story_cover_language")
 
     tod_sent = _time_of_day_sentence(cfg, content_lang)
-    if tod_sent and not _tod_covered_in_text(text, cfg, content_lang):
+    tod_lock = cfg.get("time_of_day_lock") if isinstance(cfg.get("time_of_day_lock"), dict) else {}
+    tod_locked = str((tod_lock or {}).get("time_of_day") or "").strip()
+    plate = bool(str(cfg.get("scene_node_id") or cfg.get("master_scene_node_id") or "").strip())
+    tod_needed = tod_sent and (tod_locked or not plate)
+    if tod_needed and not _tod_covered_in_text(text, cfg, content_lang):
         additions.append(tod_sent)
         notes.append("story_cover_time_of_day")
 
@@ -524,19 +626,13 @@ def ensure_story_lock_coverage(
             notes.append("story_cover_style")
 
     # Crowd disposition as positive prose (never CROWD LOCK banners).
+    # The agent's own hold text is authoritative; we only avoid repeating the
+    # exact same sentence, so nothing here classifies prose by keyword.
     crowd = _ensure_crowd_state(cfg)
     hold = _scrub_lock_phrase(str(crowd.get("hold") or ""))
     if hold and hold.lower() not in pl and not _BAD_DIRECTIVE.search(hold):
-        # Avoid restating if disposition words already present.
-        disp = str(crowd.get("disposition") or "").lower()
-        cues = _CROWD_COVER_CUES.get(disp, ())
-        covered = any(w in pl for w in cues)
-        # "crowd gone" / "人群已经离开" contain the in-frame cues but say the opposite.
-        if covered and disp in {"in_frame", "background_hold"}:
-            covered = not any(w in pl for w in _CROWD_EXIT_CUES)
-        if not covered:
-            additions.append(sentence(hold, content_lang))
-            notes.append("story_cover_crowd_state")
+        additions.append(sentence(hold, content_lang))
+        notes.append("story_cover_crowd_state")
 
     # Opening holds when prior shots exist but prose omitted them.
     for hold_line in (cfg.get("pose_holds") or [])[:3]:
@@ -550,9 +646,13 @@ def ensure_story_lock_coverage(
             break
 
     if not additions:
-        return text[:max_chars], notes
+        fitted, dropped = fit_prompt_to_budget(text, max_chars)
+        return fitted, [*notes, *([f"dropped_tail:{len(dropped)}"] if dropped else [])]
     merged = join_sentences([text.rstrip(), join_sentences(additions, content_lang)], content_lang).strip()
-    return merged[:max_chars], notes
+    fitted, dropped = fit_prompt_to_budget(merged, max_chars)
+    if dropped:
+        notes.append(f"dropped_tail:{len(dropped)}")
+    return fitted, notes
 
 
 def _scrub_lock_phrase(text: str) -> str:
@@ -771,6 +871,9 @@ def _seat_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, lan
     elif zone:
         bits.append(f"在{zone}" if zh else f"at {zone}")
     landmark = _seat_text(anchor.get("landmark"))
+    if not landmark:
+        blocking = cfg.get("blocking") if isinstance(cfg.get("blocking"), dict) else {}
+        landmark = _seat_text(blocking.get("landmark"))
     if landmark:
         if zh:
             bits.append(f"靠近{landmark}")
@@ -779,52 +882,60 @@ def _seat_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, lan
     screen = _seat_text(anchor.get("screen"))
     if screen:
         bits.append(screen)
+
+    def _ref_name(value: Any) -> str:
+        """Resolve a declared cast ref (id or name) to a display name."""
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        for char in _analysis(graph).get("characters") or []:
+            if not isinstance(char, dict):
+                continue
+            if str(char.get("id") or "") == raw or str(char.get("name") or "") == raw:
+                return str(char.get("name") or "").strip()
+        # Unresolvable snake_case lock tokens are config, not prose.
+        return "" if _SNAKE_TOKEN.fullmatch(raw) else raw
+
+    gaze = _ref_name(anchor.get("looks_at"))
+    if gaze and gaze.casefold() != name.casefold():
+        bits.append(f"看着{gaze}" if zh else f"looking at {gaze}")
+    addressing = _ref_name(anchor.get("talks_to"))
+    if addressing and addressing.casefold() != name.casefold():
+        bits.append(f"正对{addressing}说话" if zh else f"addressing {addressing}")
     return ("，" if zh else ", ").join(bits)
 
 
 def _action_for(token: str, cfg: dict[str, Any], graph: dict[str, Any] | None, fallback: str) -> str:
+    """This cast member's authored action clause, verbatim.
+
+    Empty when the storyboard action text already covers it (the action
+    sentence leads the cast lines). The clause is never re-conjugated:
+    gluing "is"/"正在" onto an unknown verb form produced "is sits" and
+    "正在seated" macaronics.
+    """
     actions = cfg.get("cast_actions") if isinstance(cfg.get("cast_actions"), dict) else {}
     name = _name_for_id(token, graph) or str(token or "").strip()
+    beat = _storyboard_action_text(cfg, fallback).rstrip(".")
 
-    def _clean_doing(line: str) -> str:
+    def _raw_doing(line: str) -> str:
         text = str(line or "").strip().rstrip(".")
         if not text or _BAD_DIRECTIVE.search(text):
             return ""
-        # Drop leading "Name …" / "The Name is …" so story sentence can say "is <verb…>".
-        if name:
-            text = re.sub(
-                rf"(?i)^(?:the\s+)?{re.escape(name)}\s+(?:is\s+|are\s+)?",
-                "",
-                text,
-            ).strip()
-            # Chinese clauses put the verb right after the name, with no space.
-            if text.startswith(name) and re.match(r"[\u4e00-\u9fff]", text[len(name):len(name) + 1]):
-                text = text[len(name):].strip()
-        text = re.sub(r"(?i)^(is|are|was|were)\s+", "", text).strip()
-        return text[:180]
+        if beat and text.casefold() == beat.casefold():
+            return ""
+        return text[:240]
 
     for key, value in actions.items():
         if str(key) == token or _name_for_id(str(key), graph).casefold() == name.casefold():
-            cleaned = _clean_doing(str(value or ""))
-            if cleaned:
-                return cleaned
-    unique = [
-        _clean_doing(str(v))
-        for v in actions.values()
-        if str(v or "").strip() and not _BAD_DIRECTIVE.search(str(v))
-    ]
-    unique = [u for u in unique if u]
-    if len({u.casefold() for u in unique}) == 1:
-        return unique[0]
-    # Prefer this character's clause inside a shared "A … while B …" beat.
-    beat = str(fallback or cfg.get("clip_action") or "").strip().rstrip(".")
+            return _raw_doing(str(value or ""))
+    # No own entry: prefer this character's clause inside a shared "A ... while B ..." beat.
     if beat and name and " while " in beat.lower():
         for part in re.split(r"(?i)\s+while\s+", beat):
             if name.casefold() in part.casefold():
-                cleaned = _clean_doing(part)
+                cleaned = _raw_doing(part)
                 if cleaned:
                     return cleaned
-    return _clean_doing(beat)
+    return ""
 
 
 def _partial_names(cfg: dict[str, Any], graph: dict[str, Any] | None) -> list[str]:
@@ -854,6 +965,50 @@ def _on_screen_tokens(cfg: dict[str, Any]) -> list[str]:
     ]
 
 
+def _cast_form_for(token: str, name: str, graph: dict[str, Any] | None) -> str:
+    """The character's declared cast_form (``group`` / ``single``), else ''."""
+    for char in _analysis(graph).get("characters") or []:
+        if not isinstance(char, dict):
+            continue
+        cid = str(char.get("id") or "")
+        cname = str(char.get("name") or "")
+        name_matches = bool(name) and cname.casefold() == name.casefold()
+        if cid == token or cname == token or name_matches:
+            return str(char.get("cast_form") or "").strip().lower()
+    return ""
+
+
+def _turnaround_cast(graph: dict[str, Any] | None) -> set[str]:
+    """Casefolded ids and names of cast whose spec sheet is a front/side/back turnaround."""
+    from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
+        is_turnaround_sheet,
+    )
+
+    found: set[str] = set()
+    for node in (graph or {}).get("nodes") or []:
+        if not isinstance(node, dict) or node_pipeline(node) != NODE_ROLE_CHARACTER:
+            continue
+        cfg = node_config(node)
+        if not is_turnaround_sheet(cfg):
+            continue
+        tokens = [
+            cfg.get("character_id"),
+            cfg.get("character_name"),
+            *(cfg.get("character_ids") or []),
+            *(cfg.get("character_names") or []),
+        ]
+        found.update(str(t).strip().casefold() for t in tokens if str(t or "").strip())
+    return found
+
+
+def _sheet_names(
+    slots: list[ReferenceSlot] | None,
+    graph: dict[str, Any] | None = None,
+) -> frozenset[str]:
+    """Names whose own sheet this call attaches, so their look is drawn not written."""
+    return covered_names(slots, graph)
+
+
 def _story_cast_sentence(
     *,
     who: str,
@@ -861,42 +1016,47 @@ def _story_cast_sentence(
     wardrobe: str,
     seat: str,
     doing: str,
-    scene_word: str,
-    scene: str,
+    in_scene: str,
     visibility: str = "full",
     lang: str = "en",
+    group: bool = False,
 ) -> str:
-    """One cast member in positive story form (no negatives, no genre examples)."""
+    """One cast member in positive story form (no negatives, no genre examples).
+
+    The authored action clause follows verbatim as its own sentence — never
+    glued onto an auxiliary verb whose tense would corrupt it.
+    """
     zh = lang == "zh"
-
-    def _lower_first(text: str) -> str:
-        if zh:
-            return text
-        return text[:1].lower() + text[1:] if text[:1].isupper() else text
-
-    bits = [phrase(_PHRASES, lang, "cast_from", who=who, image_word=image_word)]
+    if image_word:
+        bits = [phrase(_PHRASES, lang, "cast_from", who=who, image_word=image_word)]
+    else:
+        bits = [phrase(_PHRASES, lang, "cast_name", who=who)]
     if wardrobe:
         bits.append(phrase(_PHRASES, lang, "cast_wearing", wardrobe=wardrobe))
     if visibility == "full":
         if seat:
-            bits.append(phrase(_PHRASES, lang, "cast_seat", seat=seat, scene_word=scene_word))
+            bits.append(phrase(_PHRASES, lang, "cast_seat", seat=seat, in_scene=in_scene))
         else:
-            bits.append(phrase(_PHRASES, lang, "cast_in_scene", scene_word=scene_word, scene=scene))
-        if doing and zh and doing.startswith(("正在", "在", "正")):
-            bits.append(doing)
-        elif doing:
-            bits.append(phrase(_PHRASES, lang, "cast_doing", doing=_lower_first(doing)))
+            bits.append(phrase(_PHRASES, lang, "cast_in_scene", in_scene=in_scene))
     elif visibility == "partial":
-        bits.append(phrase(_PHRASES, lang, "cast_partial", scene_word=scene_word))
-        if doing:
-            bits.append(_lower_first(doing))
+        bits.append(phrase(_PHRASES, lang, "cast_partial", in_scene=in_scene))
     else:
         # In-setting but out of this frame (not exited). Positive camera framing only.
-        bits.append(phrase(_PHRASES, lang, "cast_out_of_frame", scene_word=scene_word))
-        if doing:
-            bits.append(phrase(_PHRASES, lang, "cast_out_of_frame_doing", doing=doing))
+        bits.append(phrase(_PHRASES, lang, "cast_out_of_frame", in_scene=in_scene))
     text = ("，" if zh else ", ").join(bits)
-    return text if text.endswith((".", "。")) else sentence(text, lang)
+    identity = text if text.endswith((".", "。")) else sentence(text, lang)
+    out = identity
+    if doing:
+        if who and who.casefold() not in doing.casefold():
+            # Name binds the clause; a CJK clause takes no space, Latin does.
+            sep = "" if doing[:1] and "一" <= doing[0] <= "鿿" else " "
+            doing = f"{who}{sep}{doing}"
+        out = identity + ("" if zh else " ") + sentence(doing, lang)
+    if group and visibility == "full":
+        # A group plate holds distinct people; the shot must not read as one
+        # synchronized body, so the variation clause rides with the group.
+        out += ("" if zh else " ") + sentence(phrase(_PHRASES, lang, "group_variation"), lang)
+    return out
 
 
 def compose_practice_prompt(
@@ -906,9 +1066,16 @@ def compose_practice_prompt(
     action: str = "",
     camera: str = "",
     model: str | None = None,
-    extra_image_labels: list[str] | None = None,
+    slots: list[ReferenceSlot] | None = None,
 ) -> str:
-    """Story-form video prompt: only present cast; omit exited until they return."""
+    """Story-form video prompt: only present cast; omit exited until they return.
+
+    With ``slots`` (the images attached to the call) every image number comes
+    from the attach order, and a member or scene without an attached image is
+    named without one. Without slots the prompt is a seed for a call whose
+    files are not known yet, and cast/scene are numbered in Wan attach order.
+    The place itself is named by the reference binding appended at call time.
+    """
     cfg = cfg if isinstance(cfg, dict) else {}
     family = active_video_family(model)
     gone = {x.casefold() for x in exited_ids(cfg)}
@@ -921,13 +1088,43 @@ def compose_practice_prompt(
     names = [n for n in on_screen_names(cfg, graph) if n.casefold() not in gone_names]
     lang = current_content_language()
     zh = lang == "zh"
-    place = _scene_name(cfg, lang)
-    extra_labels = [str(item).strip() for item in (extra_image_labels or []) if str(item).strip()]
-    scene_index = max(1, len(tokens) + len(extra_labels) + 1)
-    scene_word = _image_word(scene_index, family)
-    sentences: list[str] = []
+    sheet_names = _sheet_names(slots, graph)
+    # One predicate for the whole call: a slot covers every name its character
+    # answers to, so a combined sheet also covers the second person it draws.
+    sheet_names_by_slot = {
+        slot.index: covered_names([slot], graph)
+        for slot in slots or []
+        if slot.role == "character"
+    }
+    if slots is None:
+        scene_word = _image_word(len(tokens) + 1, family)
+        extras: list[tuple[str, str]] = []
+    else:
+        scene = scene_slot(slots)
+        scene_word = _image_word(scene.index, family) if scene is not None else ""
+        extras = [
+            (_image_word(slot.index, family), slot.label)
+            for slot in slots
+            if slot.role in {"upload", "other"}
+        ]
+    in_scene = (
+        phrase(_PHRASES, lang, "in_scene_ref", scene_word=scene_word)
+        if scene_word
+        else phrase(_PHRASES, lang, "in_scene_plain")
+    )
 
-    sentences.append(phrase(_PHRASES, lang, "scene_as_in", scene_word=scene_word, place=strip_phrase(place)))
+    def cast_word(position: int, who: str) -> str:
+        if slots is None:
+            return _image_word(position, family)
+        folded = who.casefold()
+        for slot in slots:
+            if slot.role == "character" and folded in sheet_names_by_slot.get(
+                slot.index, frozenset()
+            ):
+                return _image_word(slot.index, family)
+        return ""
+
+    sentences: list[str] = []
     bible = cfg.get("scene_specs") if isinstance(cfg.get("scene_specs"), dict) else {}
     objects = bible.get("objects") if isinstance(bible.get("objects"), list) else []
     props = [
@@ -936,10 +1133,16 @@ def compose_practice_prompt(
         if str(x).strip() and not _BAD_DIRECTIVE.search(str(x))
     ]
     props = [p for p in props if p]
+    tod_lock = cfg.get("time_of_day_lock") if isinstance(cfg.get("time_of_day_lock"), dict) else {}
+    tod_locked = str((tod_lock or {}).get("time_of_day") or "").strip()
     tod_sent = _time_of_day_sentence(cfg, lang)
-    if tod_sent:
+    room_in_plate = bool(scene_word)
+    # A scene sheet already shows the room; only a locked time of day still
+    # needs to be stated, because the hour is not always readable from the plate.
+    keep_tod = bool(tod_sent) and (tod_locked or not room_in_plate)
+    if keep_tod:
         sentences.append(tod_sent)
-    else:
+    elif not room_in_plate:
         lighting = _scrub_lock_phrase(str(bible.get("lighting") or ""))
         lighting = strip_phrase(localized_lighting(lighting, lang))
         desc_bits = [b for b in (lighting, list_separator(lang).join(props) if props else "") if b]
@@ -947,47 +1150,79 @@ def compose_practice_prompt(
             sentences.append(
                 phrase(_PHRASES, lang, "scene_description", desc=("；" if zh else "; ").join(desc_bits))
             )
-    if props and tod_sent:
+    if props and keep_tod and not room_in_plate:
         sentences.append(phrase(_PHRASES, lang, "props_in_view", props=list_separator(lang).join(props)))
 
     for line in _continuity_story_lines(cfg, lang):
         if line and line not in sentences:
             sentences.append(line)
 
+    # The storyboard's own action text always leads the cast lines: it carries
+    # the causal order and any enumerated content (props, groups, icons).
+    # Per-cast clauses below only anchor it to reference images — they are a
+    # complement, never a replacement, so this sentence is never dropped.
+    action_text = _storyboard_action_text(cfg, action)
+    if action_text:
+        action_sentence = sentence(action_text, lang)
+        if action_sentence not in sentences:
+            sentences.append(action_sentence)
+
+    turnaround = _turnaround_cast(graph)
+    turnaround_words: list[str] = []
     for index, token in enumerate(tokens, start=1):
         who = _name_for_id(token, graph) or str(token)
         if who.casefold() in gone_names:
             continue
+        image_word = cast_word(index, who)
+        known_turnaround = token.casefold() in turnaround or who.casefold() in turnaround
+        if image_word and known_turnaround and image_word not in turnaround_words:
+            turnaround_words.append(image_word)
+        # A character sheet already shows the wardrobe, so words are only for a
+        # person whose own sheet is not attached to this call.
+        has_sheet = bool(image_word) and slots is not None
+        wardrobe = "" if has_sheet else _wardrobe_for(token, cfg, graph, lang)
         sentences.append(
             _story_cast_sentence(
                 who=who,
-                image_word=_image_word(index, family),
-                wardrobe=_wardrobe_for(token, cfg, graph, lang),
+                image_word=image_word,
+                wardrobe=wardrobe,
                 seat=_seat_for(token, cfg, graph, lang),
                 doing=_action_for(token, cfg, graph, action),
-                scene_word=scene_word,
-                scene=place,
+                in_scene=in_scene,
                 visibility="full",
                 lang=lang,
+                group=_cast_form_for(token, who, graph) == "group",
+            )
+        )
+    if turnaround_words:
+        sentences.append(
+            phrase(
+                _PHRASES,
+                lang,
+                "turnaround_refs",
+                images=list_separator(lang).join(turnaround_words),
             )
         )
 
-    for offset, label in enumerate(extra_labels, start=len(tokens) + 1):
-        word = _image_word(offset, family)
+    for word, label in extras:
         sentences.append(phrase(_PHRASES, lang, "connected_still", word=word, label=label))
 
     for who in _partial_names(cfg, graph):
         if who.casefold() in gone_names:
             continue
+        # Same rule as the main cast: a sheet attached for this person already
+        # shows the wardrobe, so the words would only compete with it.
+        partial_wardrobe = (
+            "" if who.casefold() in sheet_names else _wardrobe_for(who, cfg, graph, lang)
+        )
         sentences.append(
             _story_cast_sentence(
                 who=who,
                 image_word=phrase(_PHRASES, lang, "cast_references"),
-                wardrobe=_wardrobe_for(who, cfg, graph, lang),
+                wardrobe=partial_wardrobe,
                 seat=_seat_for(who, cfg, graph, lang),
                 doing=_action_for(who, cfg, graph, ""),
-                scene_word=scene_word,
-                scene=place,
+                in_scene=in_scene,
                 visibility="partial",
                 lang=lang,
             )
@@ -1001,10 +1236,12 @@ def compose_practice_prompt(
         if who.casefold() not in speakers:
             # Omitted from the call — occupancy lock stays on the node.
             continue
-        wardrobe = _wardrobe_for(who, cfg, graph, lang)
+        wardrobe = (
+            "" if who.casefold() in sheet_names else _wardrobe_for(who, cfg, graph, lang)
+        )
         wearing = phrase(_PHRASES, lang, "offscreen_wearing", wardrobe=wardrobe) if wardrobe else ""
         sentences.append(
-            phrase(_PHRASES, lang, "offscreen_heard", who=who, wearing=wearing, scene_word=scene_word)
+            phrase(_PHRASES, lang, "offscreen_heard", who=who, wearing=wearing, in_scene=in_scene)
         )
 
     cam = strip_phrase(camera or cfg.get("camera") or "")
@@ -1018,18 +1255,16 @@ def compose_practice_prompt(
                 f"The camera {cam[0].lower() + cam[1:] if cam[:1].isupper() else cam}."
             )
 
-    if not any(_action_for(t, cfg, graph, "") for t in tokens):
-        doing = _doing_line(cfg, graph, action, lang)
-        if doing:
-            sentences.append(doing)
-
     sentences.extend(_speech_lines(cfg, graph, names, lang))
     lang_sent = _language_sentence(cfg, lang)
     if lang_sent:
         sentences.append(lang_sent)
-    music = _music_line(cfg, lang)
+    music = _music_line(cfg, lang, graph)
     if music:
         sentences.append(music)
+    sound = _sound_line(cfg, lang)
+    if sound:
+        sentences.append(sound)
     look = _style_phrase(cfg)
     if look and not _BAD_DIRECTIVE.search(look):
         sentences.append(sentence(look, lang))
@@ -1047,24 +1282,6 @@ def compose_practice_prompt(
     text = re.sub(r"\s{2,}", " ", text).strip()
     text, _cov_notes = ensure_story_lock_coverage(text, cfg, graph=graph)
     return text
-
-
-def _covers_beat(prompt: str, action: str) -> bool:
-    words = [w for w in _WORD.findall(action.lower()) if w not in _STOP]
-    if len(words) < 3:
-        return True
-    hay = prompt.lower()
-    hit = sum(1 for word in words if word in hay)
-    return hit >= max(2, int(len(words) * 0.4))
-
-
-def _story_leads_prompt(prompt: str, action: str) -> bool:
-    """Storyboard shot must appear in the narrative body, not only in a trailer line."""
-    text = str(prompt or "").strip()
-    beat = str(action or "").strip()
-    if not beat or len(beat.split()) < 3:
-        return True
-    return _covers_beat(text, beat)
 
 
 def _prompt_origin(cfg: dict[str, Any] | None) -> str:
@@ -1114,366 +1331,3 @@ def resolve_still_call_prompt(cfg: dict[str, Any] | None, fallback: str = "") ->
     if user:
         return user
     return str(fallback or "").strip()
-
-
-_LOCK_BANNER_LINE = re.compile(
-    r"(?i)^\s*(?:style\s*lock|costume\s*lock|clothing\s*lock|wardrobe\s*lock|"
-    r"positioning\s*lock|scene\s*specs|forbid|forbidden|already-?done|on\s*screen)\b"
-)
-# Keep enough Film-shot narrative for prop/color edits (e.g. blue car) to
-# survive rewrite into Image-N practice form.
-_SEED_CAP = 1200
-
-
-def narrative_seed_from_user_prompt(prompt: str) -> str:
-    """Positive story lines from a toolbar prompt; drop lock-essay / forbid noise."""
-    text = str(prompt or "").strip()
-    if not text:
-        return ""
-    if not _BAD_DIRECTIVE.search(text) and not _LOCK_BANNER_LINE.search(text):
-        return text[:_SEED_CAP]
-    chunks: list[str] = []
-    for part in re.split(r"(?<=[.!?])\s+|\n+", text):
-        line = part.strip().lstrip("-").strip()
-        if not line:
-            continue
-        if _BAD_DIRECTIVE.search(line) or _LOCK_BANNER_LINE.search(line):
-            continue
-        # Inline lock essays (same paragraph as Action:) — cut from the banner on.
-        cut = re.split(
-            r"(?i)\b(?:style\s*lock|costume\s*lock|clothing\s*lock|wardrobe\s*lock|"
-            r"positioning\s*lock|scene\s*specs|forbid|forbidden|already-?done|"
-            r"identity\s*sheets|strategy\s*=)\b",
-            line,
-            maxsplit=1,
-        )[0].strip(" ,;.—-")
-        if not cut or _BAD_DIRECTIVE.search(cut):
-            continue
-        chunks.append(cut.rstrip("."))
-    return ". ".join(chunks).strip()[:_SEED_CAP]
-
-
-def _compose_cfg_for_user_origin(cfg: dict[str, Any], *, camera: str) -> dict[str, Any]:
-    """Compose without re-seeding from stale storyboard beats/camera/cast_actions."""
-    out = dict(cfg)
-    out["clip_action"] = ""
-    out["character_action"] = ""
-    out["cast_actions"] = {}
-    out["camera"] = str(camera or "")
-    return out
-
-
-def prompt_respects_practice(
-    prompt: str,
-    *,
-    cfg: dict[str, Any] | None,
-    graph: dict[str, Any] | None = None,
-    honor_user_origin: bool = False,
-) -> list[str]:
-    """Reasons the video call should be rewritten. Empty means it can be sent."""
-    cfg = cfg if isinstance(cfg, dict) else {}
-    if str(cfg.get("reference_call_mode") or "").strip():
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            reference_prompt_issues,
-        )
-
-        return reference_prompt_issues(str(prompt or ""), cfg)
-    text = str(prompt or "").strip()
-    reasons: list[str] = []
-    if not text:
-        return ["empty"]
-    if len(text) > 2200:
-        reasons.append("too_long")
-    if _BAD_DIRECTIVE.search(text):
-        reasons.append("negative_or_example_or_lock_essay")
-    if not re.search(r"(?i)(?:from\s+(?:@)?image\s*\d+|(?:@)?image\s*\d+\s+is\b)", text):
-        reasons.append("missing_image_binding")
-    if not re.search(r"(?i)scene is as in\s+(?:@)?image\s*\d+|in the scene from\s+(?:@)?image", text):
-        reasons.append("missing_in_scene")
-    for name in on_screen_names(cfg, graph):
-        if name.casefold() in {n.casefold() for n in exited_names(cfg, graph)}:
-            continue
-        if name.casefold() not in text.casefold():
-            reasons.append(f"missing_on_screen:{name}")
-            break
-    if on_screen_names(cfg, graph) and not re.search(r"(?i)\bwearing\b|\bfrom image\b", text):
-        reasons.append("missing_cast_presence")
-    if str(cfg.get("costume_lock") or "").strip() and not re.search(r"(?i)\bwearing\b", text):
-        reasons.append("missing_wardrobe_lock")
-    # Exited cast must not reappear in the call unless storyboard put them on_screen.
-    on = {n.casefold() for n in on_screen_names(cfg, graph)}
-    for name in exited_names(cfg, graph):
-        if name.casefold() in on:
-            continue
-        if name.casefold() in text.casefold():
-            reasons.append(f"exited_cast_leaked:{name}")
-            break
-    seats = cfg.get("seat_anchors") if isinstance(cfg.get("seat_anchors"), dict) else {}
-    if seats and not re.search(
-        r"(?i)\b(?:stays|placement|screen-?left|screen-?right|near|beside|zone|facing|"
-        r"standing|seated|sitting|leaning|kneeling)\b",
-        text,
-    ):
-        reasons.append("missing_placement_handoff")
-    elif str(cfg.get("positioning_lock") or "").strip() and not re.search(
-        r"(?i)\b(?:stays|placement|facing|zone|screen-?left|screen-?right|near|beside)\b",
-        text,
-    ):
-        reasons.append("missing_position_handoff")
-    if str(cfg.get("previous_clip_wan_prompt") or cfg.get("previous_clip_action") or "").strip():
-        if not re.search(r"(?i)\b(?:continue|continues|same setting|same placement|same room)\b", text):
-            reasons.append("missing_prior_continue")
-    # Toolbar user edits are authoritative for beat fidelity; do not force stale clip_action.
-    if not honor_user_origin:
-        action = str(cfg.get("clip_action") or "").strip()
-        if action and not _covers_beat(text, action):
-            reasons.append("misses_storyboard_beat")
-        if action and not _story_leads_prompt(text, action):
-            reasons.append("story_buried_under_locks")
-    # Film-lock content coverage (story prose, not LOCK banners).
-    if _has_spoken_dialogue(cfg):
-        lang = str(cfg.get("language_lock") or "").strip()
-        if lang:
-            display = _language_display(lang).lower()
-            mentioned = "spoken dialogue" in text.casefold() or (
-                display
-                and re.search(rf"(?i)\b{re.escape(display)}\b", text) is not None
-            )
-            if not mentioned and len(lang) > 3 and lang.lower() in text.casefold():
-                mentioned = True
-            if not mentioned:
-                reasons.append("missing_language_lock")
-    payload = _time_of_day_payload(cfg)
-    if (
-        payload.get("time_of_day")
-        and payload["time_of_day"].lower() != "unspecified"
-        and not _tod_covered_in_text(text, cfg)
-    ):
-        reasons.append("missing_time_of_day")
-    quotes = [str(cfg.get("speech_line") or "").strip().strip('"')]
-    by_char = cfg.get("speech_by_character") if isinstance(cfg.get("speech_by_character"), dict) else {}
-    quotes.extend(str(value or "").strip().strip('"') for value in by_char.values())
-    gone = {n.casefold() for n in exited_names(cfg, graph)}
-    for quote in quotes:
-        if not quote:
-            continue
-        # Skip speech attributed only to exited people — they are omitted from the call.
-        skip = False
-        for key, value in by_char.items():
-            if str(value or "").strip().strip('"').casefold() == quote.casefold():
-                if _name_for_id(str(key), graph).casefold() in gone:
-                    skip = True
-                    break
-        if skip:
-            continue
-        if quote.casefold() not in text.casefold():
-            reasons.append("misses_speech")
-            break
-    return reasons
-
-
-_ACTION_LABELS = ("primary action", "character action", "storyboard shot", "storyboard beat", "action")
-
-
-def _pull_labeled(prompt: str, prefixes: tuple[str, ...]) -> str:
-    """First matching label wins. Prefix order is priority, not line order."""
-    lines = [raw.strip().lstrip("-").strip() for raw in str(prompt or "").splitlines()]
-    for prefix in prefixes:
-        for line in lines:
-            low = line.lower()
-            rest = low[len(prefix):].lstrip() if low.startswith(prefix) else ""
-            if rest and re.match(r"^(?:\d+\s*)?:", rest):
-                value = line.split(":", 1)[-1].strip().strip(".")
-                value = re.split(
-                    r"(?i)\b(?:no whip|no crash|do not|don't|never|forbid)\b",
-                    value,
-                    maxsplit=1,
-                )[0].strip(" ,;.—-")
-                if value and not _BAD_DIRECTIVE.search(value):
-                    return value[:240]
-    return ""
-
-
-def director_prepare_video_prompt(
-    prompt: str,
-    *,
-    cfg: dict[str, Any] | None,
-    graph: dict[str, Any] | None = None,
-    clip_index: int = 0,
-    model: str | None = None,
-    action: str = "",
-    camera: str = "",
-    extra_image_labels: list[str] | None = None,
-) -> tuple[str, list[str]]:
-    """Keep a concise faithful story-form prompt; otherwise rewrite locks into narrative."""
-    del clip_index
-    cfg = cfg if isinstance(cfg, dict) else {}
-    user_text = resolve_user_origin_prompt(cfg, prompt)
-    honor_user = bool(user_text)
-    if honor_user:
-        prompt = user_text
-    if str(cfg.get("reference_call_mode") or "").strip():
-        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-            compose_reference_clip_prompt,
-            reference_prompt_issues,
-        )
-
-        raw = str(prompt or "").strip()
-        reasons = reference_prompt_issues(raw, cfg)
-        if not reasons:
-            note = "kept_user_prompt" if honor_user else "kept_reference_led_prompt"
-            return raw, [note]
-        return compose_reference_clip_prompt(cfg), ["rewritten_reference_led", *reasons]
-    reasons = prompt_respects_practice(
-        prompt, cfg=cfg, graph=graph, honor_user_origin=honor_user,
-    )
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-            prompt_violates_consistency,
-        )
-
-        for r in prompt_violates_consistency(prompt, cfg=cfg):
-            if r not in reasons:
-                reasons.append(r)
-    except Exception:  # noqa: BLE001
-        pass
-    # Lock essays / labeled banners are not story form.
-    raw = str(prompt or "").strip()
-    if extra_image_labels:
-        reasons = [*reasons, "wired_user_images"]
-    if raw and re.search(
-        r"(?i)\b(?:costume lock|positioning lock|scene specs|style lock|forbid|already-?done)\b"
-        r"|^\s*on screen\s*:",
-        raw,
-        flags=re.M,
-    ):
-        reasons = [*reasons, "lock_banner_not_story"]
-    if not reasons:
-        note = "kept_user_prompt" if honor_user else "kept_agent_prompt"
-        return raw, [note]
-    # User-origin rewrites seed action/camera from the user surface, not stale beats.
-    if honor_user:
-        mined_action = (
-            narrative_seed_from_user_prompt(action)
-            or narrative_seed_from_user_prompt(user_text)
-            or _pull_labeled(
-                user_text,
-                ("primary action", "character action", "storyboard shot", "storyboard beat", "action"),
-            )
-        )
-        move = _pull_labeled(user_text, ("camera move",))
-        angle = camera or _pull_labeled(user_text, ("camera for shot", "camera"))
-    else:
-        mined_action = (
-            action
-            or str(cfg.get("clip_action") or "")
-            or _pull_labeled(prompt, _ACTION_LABELS)
-        )
-        move = _pull_labeled(prompt, ("camera move",))
-        angle = (
-            camera
-            or str(cfg.get("camera") or "")
-            or _pull_labeled(prompt, ("camera for shot", "camera"))
-        )
-    if move and angle and move.casefold() not in angle.casefold():
-        mined_camera = f"{move}, {angle}"
-    else:
-        mined_camera = move or angle
-    compose_cfg = (
-        _compose_cfg_for_user_origin(cfg, camera=mined_camera) if honor_user else cfg
-    )
-    composed = compose_practice_prompt(
-        cfg=compose_cfg,
-        graph=graph,
-        action=mined_action,
-        camera=mined_camera,
-        model=model,
-        extra_image_labels=extra_image_labels,
-    )
-    return composed, ["director_rewrote", *reasons]
-
-
-def director_approve_video_prompt(
-    prompt: str,
-    *,
-    cfg: dict[str, Any] | None,
-    graph: dict[str, Any] | None = None,
-    clip_index: int = 0,
-    model: str | None = None,
-    action: str = "",
-    camera: str = "",
-    extra_image_labels: list[str] | None = None,
-) -> tuple[str, list[str]]:
-    """Director gate: concise story-form that still enforces wardrobe/seat/visibility locks.
-
-    Approves a leaf rewrite when it is narrative, faithful, and short. Otherwise edits
-    via compose_practice_prompt into the story-form Image-N binding.
-
-    When generate.prompt_origin == user and a non-empty user prompt exists, that text
-    is authoritative for beat fidelity; storyboard clip_action/camera are not forced.
-    """
-    cfg = cfg if isinstance(cfg, dict) else {}
-    user_text = resolve_user_origin_prompt(cfg, prompt)
-    honor_user = bool(user_text)
-    if honor_user:
-        prompt = user_text
-        beat = (
-            narrative_seed_from_user_prompt(action)
-            or narrative_seed_from_user_prompt(user_text)
-            or user_text
-        )
-        cam = (
-            camera
-            or _pull_labeled(user_text, ("camera move", "camera for shot", "camera"))
-        )
-    else:
-        beat = (
-            action
-            or str(cfg.get("clip_action") or "")
-            or _pull_labeled(prompt, _ACTION_LABELS)
-        )
-        cam = (
-            camera
-            or str(cfg.get("camera") or "")
-            or _pull_labeled(prompt, ("camera move", "camera for shot", "camera"))
-        )
-    approved, notes = director_prepare_video_prompt(
-        prompt,
-        cfg=cfg,
-        graph=graph,
-        clip_index=clip_index,
-        model=model,
-        action=beat,
-        camera=cam,
-        extra_image_labels=extra_image_labels,
-    )
-    reasons = list(notes)
-    # Storyboard beat force-rewrite stays for non-user origins only.
-    if not honor_user and beat and not _covers_beat(approved, beat):
-        approved = compose_practice_prompt(
-            cfg=cfg,
-            graph=graph,
-            action=beat,
-            camera=cam,
-            model=model,
-            extra_image_labels=extra_image_labels,
-        )
-        reasons = ["director_rewrote_for_storyboard", *reasons]
-    elif not honor_user and beat and not _story_leads_prompt(approved, beat):
-        approved = compose_practice_prompt(
-            cfg=cfg,
-            graph=graph,
-            action=beat,
-            camera=cam,
-            model=model,
-            extra_image_labels=extra_image_labels,
-        )
-        reasons = ["director_rewrote_story_first", *reasons]
-    elif "director_rewrote" not in notes and (
-        "kept_agent_prompt" in notes or "kept_user_prompt" in notes
-    ):
-        tag = "director_approved_user" if honor_user else "director_approved"
-        reasons = [tag, *reasons]
-    else:
-        reasons = ["director_checked", *reasons]
-    return approved.strip(), reasons

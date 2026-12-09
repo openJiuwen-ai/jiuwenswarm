@@ -14,21 +14,32 @@ import os
 from pathlib import Path
 import logging
 import stat
+import sys
 import tempfile
 from collections.abc import Awaitable, Callable
-from typing import NoReturn, cast
+from typing import Any, NoReturn, cast
 
 import httpx
 import yaml
 
+from agent_gateway.common.model_selection import ModelSelection
+from openjiuwen.core.foundation import llm
+from openjiuwen.core.foundation.llm import ModelClientConfig, ModelRequestConfig
 from openjiuwen.harness.personal_context import PersonalContext
 
 from jiuwenswarm.common.config import get_config, get_default_models
+from jiuwenswarm.common.model_catalog import ModelCatalog
+from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
+from jiuwenswarm.common.opencode_go import SCOPE_AUX, inject_session_header, inject_session_into_selection
+from jiuwenswarm.common.openrouter_attribution import inject_attribution_headers
+from jiuwenswarm.common.reasoning_config import resolve_endpoint_profile_override
+from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.server.personal_context.error_messages import (
     localize_error,
     localize_payload,
     log_error,
 )
+from jiuwenswarm.server.runtime.model_compiler_adapter import compile_model_selection
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,35 +98,15 @@ def _is_usable_model_entry(entry: object) -> bool:
     return bool(str(client.get("model_name") or "").strip())
 
 
-def _model_entry_id(entry: object) -> str | None:
-    """生成跨请求稳定的模型标识。
-
-    model_name 通常已是唯一业务标识；加上 provider 可避免不同网关配置同一个
-    model_name 时相互覆盖。该 ID 只用于定位当前 models.list 条目，不落 Core。
-    """
-
-    if not isinstance(entry, dict):
-        return None
-    client = entry.get("model_client_config")
-    if not isinstance(client, dict):
-        return None
-    model_name = str(client.get("model_name") or "").strip()
-    if not model_name:
-        return None
+def _legacy_model_id(entry: dict) -> str:
+    client = entry["model_client_config"]
+    name = str(client["model_name"]).strip()
     provider = str(client.get("client_provider") or "").strip().casefold()
-    return f"{provider}:{model_name}" if provider else model_name
+    return f"{provider}:{name}" if provider else name
 
 
-def _find_model_index_by_id(model_id: object) -> int | None:
-    """按稳定 ID 查找当前下标；ID 不存在或格式非法时返回 None。"""
-
-    if not isinstance(model_id, str) or not model_id:
-        return None
-    models = get_default_models()
-    for index, entry in enumerate(models):
-        if _model_entry_id(entry) == model_id:
-            return index
-    return None
+def _model_entry_id(entry: dict) -> str:
+    return str(entry.get("model_id") or "").strip() or _legacy_model_id(entry)
 
 
 def _first_usable_model() -> tuple[int | None, str | None]:
@@ -137,45 +128,26 @@ def _first_usable_model_index() -> int | None:
     return _first_usable_model()[0]
 
 
-def _model_index_is_usable(model_index: object) -> bool:
-    if type(model_index) is not int or model_index < 0:
-        return False
-    models = get_default_models()
-    if model_index >= len(models):
-        return False
-    return _is_usable_model_entry(models[model_index])
-
-
-def _reconcile_model_selection(stored: dict[str, object]) -> None:
-    """让「稳定模型 ID + 当前下标 + 采集策略」自洽。
-
-    - model_id 可用：以它为准刷新 model_index，避免 models.list 顺序变化改变选择；
-    - 旧 YAML 只有 model_index：沿用当前有效下标并补写 model_id；
-    - model_id 失效或下标未设置/已失效：回落到第一个可用模型；一个可用模型都没有则置空，
-      并把依赖模型的 balanced/agent 降级为 rules——Core 要求二者必须同时
-      提供 model_client 与 model_request，否则整份配置直接校验失败。
-    """
-
-    if "model_id" in stored and stored.get("model_id") is not None:
-        matched_index = _find_model_index_by_id(stored.get("model_id"))
-        if matched_index is not None:
-            stored["model_index"] = matched_index
-            return
-    elif _model_index_is_usable(stored.get("model_index")):
-        model_index = cast(int, stored["model_index"])
-        stored["model_id"] = _model_entry_id(get_default_models()[model_index])
-        return
-
-    fallback_index, fallback_id = _first_usable_model()
-    fallback = fallback_index
-    if fallback is not None:
-        stored["model_index"] = fallback
-        stored["model_id"] = fallback_id
-        return
-    stored["model_index"] = None
-    stored["model_id"] = None
-    if stored.get("strategy_profile") in {"balanced", "agent"}:
-        stored["strategy_profile"] = "rules"
+def _reconcile_model_selection(stored: dict[str, object], models: list[dict]) -> dict | None:
+    """Resolve one snapshot, preserving explicit choices and upgrading old name-based references."""
+    candidates = [(index, entry) for index, entry in enumerate(models) if _is_usable_model_entry(entry)]
+    if not candidates:
+        stored["model_index"] = stored["model_id"] = None
+        if stored.get("strategy_profile") in {"balanced", "agent"}:
+            stored["strategy_profile"] = "rules"
+        return None
+    saved_id = stored.get("model_id")
+    if saved_id is not None:
+        matches = [(i, entry) for i, entry in candidates if str(entry.get("model_id") or "").strip() == saved_id]
+        if not matches:
+            matches = [(i, entry) for i, entry in candidates if _legacy_model_id(entry) == saved_id]
+        candidates = matches or candidates[:1]
+    saved_index = stored.get("model_index")
+    index, entry = next(
+        (item for item in candidates if type(saved_index) is int and item[0] == saved_index), candidates[0],
+    )
+    stored["model_index"], stored["model_id"] = index, _model_entry_id(entry)
+    return entry
 
 
 def _default_strategy_and_model() -> tuple[str, int | None, str | None]:
@@ -199,6 +171,7 @@ def _initial_stored_config(*, collection_enabled: bool) -> dict[str, object]:
         "collection_enabled": collection_enabled,
         "agent_use_enabled": False,
         "strategy_profile": strategy_profile,
+        "max_context_size_mb": 50,
         "max_pages_per_directory": max_pages,
         "max_subdirectories_per_directory": max_subdirectories,
         "fetch_services": [],
@@ -213,10 +186,12 @@ def _unconfigured_projection() -> dict[str, object]:
     strategy_profile, model_index, model_id = _default_strategy_and_model()
     return {
         "configured": False,
-        "master_enabled": False,
-        "collection_enabled": False,
+        "host_platform": sys.platform,
+        "master_enabled": True,
+        "collection_enabled": True,
         "agent_use_enabled": False,
         "strategy_profile": strategy_profile,
+        "max_context_size_mb": 50,
         "max_pages_per_directory": max_pages,
         "max_subdirectories_per_directory": max_subdirectories,
         "model_index": model_index,
@@ -467,39 +442,50 @@ def _has_active_fetch(status: object, *, service_id: str | None = None) -> bool:
     return False
 
 
-def _resolve_model_reference(
-    model_index: object,
-) -> tuple[dict[str, object], dict[str, object]]:
-    if type(model_index) is not int or model_index < 0:
-        _raise_host_error(
-            "model_index must be a non-negative integer", reason="parameter_invalid"
-        )
-    models = get_default_models()
-    if model_index >= len(models):
-        _raise_host_error(
-            "selected JiuwenSwarm model no longer exists", reason="model_invalid"
-        )
-    entry = models[model_index]
-    if not isinstance(entry, dict):
-        _raise_host_error(
-            "selected JiuwenSwarm model is invalid", reason="model_invalid"
-        )
-    client_raw = entry.get("model_client_config")
-    request_raw = entry.get("model_config_obj")
-    if not isinstance(client_raw, dict) or not isinstance(request_raw, dict):
-        _raise_host_error(
-            "selected JiuwenSwarm model is invalid", reason="model_invalid"
-        )
-    client = deepcopy(client_raw)
-    request = deepcopy(request_raw)
-    model_name = str(client.pop("model_name", "")).strip()
-    if not model_name:
-        _raise_host_error(
-            "selected JiuwenSwarm model is invalid", reason="model_invalid"
-        )
-    client["max_retries"] = _PERSONAL_CONTEXT_MODEL_MAX_RETRIES
-    request["model"] = model_name
-    return client, request
+def _legacy_model_configs(
+    entry: dict, swarm_config: dict[str, Any],
+) -> tuple[ModelClientConfig, ModelRequestConfig]:
+    # The legacy chat builder returns a live Model. PCS only validates configs here.
+    client = dict(entry["model_client_config"])
+    name = str(client.pop("model_name")).strip()
+    request = entry["model_config_obj"]
+    models = swarm_config.get("models") or {}
+    defaults = models.get("defaults")
+    configured = (isinstance(defaults, list) and bool(defaults)) or isinstance(models.get("default"), dict)
+    if configured and request.get("_source") != "agentos":
+        inject_attribution_headers(client)
+    client["client_provider"] = client.get("client_provider") or "OpenAI"
+    if not client.get("endpoint_profile"):
+        profile = resolve_endpoint_profile_override(client.get("api_base") or client.get("base_url"))
+        if profile:
+            client["endpoint_profile"] = profile
+    client = inject_session_header(client, SCOPE_AUX)
+    config = build_reasoning_model_request_kwargs(
+        model_client_config=client, model_config_obj=request, model_name=name,
+    )
+    return ModelClientConfig(**client), ModelRequestConfig(**config)
+
+
+def _model_configs_for_entry(
+    entry: dict, swarm_config: dict[str, Any],
+) -> tuple[ModelClientConfig, ModelRequestConfig]:
+    try:
+        model_id = str(entry.get("model_id") or "").strip()
+        resolved = None
+        if model_id:
+            catalog = ModelCatalog(swarm_config)
+            selection = ModelSelection(type="model", id=model_id)
+            if catalog.has_selection(selection):
+                resolved = ModelSelectionResolver(catalog).resolve(selection)
+        if resolved is None:
+            client, config = _legacy_model_configs(entry, swarm_config)
+        else:
+            compiled = compile_model_selection(inject_session_into_selection(resolved, SCOPE_AUX))
+            client, config = compiled.model_client_config, compiled.model_request_config
+    except Exception:
+        # Provider validation errors may contain credentials from the model entry.
+        _raise_host_error("selected JiuwenSwarm model is invalid", reason="model_invalid")
+    return client.model_copy(update={"max_retries": _PERSONAL_CONTEXT_MODEL_MAX_RETRIES}), config
 
 
 def _normalize_provider_credentials(value: object) -> dict[str, dict[str, str]]:
@@ -546,6 +532,7 @@ def _project_service(service: dict[str, object]) -> dict[str, object]:
 
 def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
     projected = deepcopy(stored)
+    projected["host_platform"] = sys.platform
     if "master_enabled" not in projected:
         projected["master_enabled"] = bool(
             projected.get("collection_enabled") or projected.get("agent_use_enabled")
@@ -560,20 +547,20 @@ def _project_stored_config(stored: dict[str, object]) -> dict[str, object]:
     return projected
 
 
-def _build_core_config(stored: dict[str, object]) -> PersonalContext.Config:
+def _build_core_config(
+    stored: dict[str, object], model_entry: dict | None, swarm_config: dict[str, Any],
+) -> PersonalContext.Config:
     raw = deepcopy(stored)
     raw.pop("provider_credentials", None)
     # 总开关是 Host 侧 UI 状态，Core 配置不感知（extra=forbid）
     raw.pop("master_enabled", None)
-    model_index = raw.pop("model_index", None)
+    raw.pop("model_index", None)
     raw.pop("model_id", None)
     raw.pop("model_client", None)
     raw.pop("model_request", None)
-    if model_index is not None:
-        client, request = _resolve_model_reference(model_index)
-        raw["model_client"] = client
-        raw["model_request"] = request
     try:
+        if model_entry is not None:
+            raw["model_client"], raw["model_request"] = _model_configs_for_entry(model_entry, swarm_config)
         return PersonalContext.Config.from_dict(raw)
     except PersonalContext.Error:
         raise
@@ -607,7 +594,7 @@ def _configs_equivalent(
 
 
 def _prepare_stored_config(
-    config: dict[str, object],
+    config: dict[str, object], *, selected_model_index: int | None = None,
 ) -> tuple[dict[str, object], PersonalContext.Config]:
     if not isinstance(config, dict):
         _raise_host_error("PersonalContext configuration must be an object")
@@ -618,8 +605,15 @@ def _prepare_stored_config(
         stored.pop("provider_credentials", {})
     )
     # 模型不可用时先归一化，再交给 Core 校验；否则会整份配置判为非法。
-    _reconcile_model_selection(stored)
-    candidate = _build_core_config(stored)
+    swarm_config = get_config()
+    models = get_default_models(swarm_config)
+    if selected_model_index is not None:
+        if selected_model_index >= len(models) or not _is_usable_model_entry(models[selected_model_index]):
+            _raise_host_error("selected JiuwenSwarm model no longer exists", reason="model_invalid")
+        stored["model_index"] = selected_model_index
+        stored["model_id"] = _model_entry_id(models[selected_model_index])
+    entry = _reconcile_model_selection(stored, models)
+    candidate = _build_core_config(stored, entry, swarm_config)
     normalized = candidate.model_dump(mode="json", by_alias=True)
     normalized.pop("model_client", None)
     normalized.pop("model_request", None)
@@ -761,11 +755,11 @@ class PersonalContextHostAPI:
     def __init__(self, *, home: str | Path) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
-        self._personal_context = PersonalContext(home=self._home)
+        self._personal_context = PersonalContext(home=self._home, model_factory=llm.Model)
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
-        self._fetch_run_stop_lock = asyncio.Lock()
+        self._fetch_run_stop_tasks: dict[str, asyncio.Task[None]] = {}
         self._refresh_error_language()
 
     @property
@@ -863,6 +857,16 @@ class PersonalContextHostAPI:
             _publish_yaml(self._config_path, payload)
             self._stored_config = deepcopy(stored)
             return
+
+        if previous is not None and previous.max_context_size_mb != candidate.max_context_size_mb:
+            capacity_update = previous.model_copy(update={"max_context_size_mb": candidate.max_context_size_mb})
+            if _configs_equivalent(capacity_update, candidate):
+                await self._apply_live_update_locked(
+                    capacity_update, stored, payload,
+                    apply=lambda: self._personal_context.set_configuration(capacity_update),
+                    rollback=lambda: self._personal_context.set_configuration(previous),
+                )
+                return
 
         temporary: Path | None = _stage_yaml(self._config_path, payload)
         disabling = (
@@ -1005,10 +1009,16 @@ class PersonalContextHostAPI:
     ) -> None:
         """Atomically couple one hot Core update with its complete YAML snapshot."""
 
-        if self._stored_config is None:
+        if self._stored_config is None or self._config is None:
             _raise_host_error(
                 "PersonalContext is not configured", reason="not_configured"
             )
+        # A switch or service setter does not rebind the running model. Record what Core actually uses.
+        candidate = candidate.model_copy(update={
+            "model_client": self._config.model_client,
+            "model_request": self._config.model_request,
+            "strategy_profile": self._config.strategy_profile,
+        })
         previous_payload = _serialize_config(self._stored_config)
         temporary: Path | None = _stage_yaml(self._config_path, payload)
         published = False
@@ -1072,30 +1082,25 @@ class PersonalContextHostAPI:
             _cleanup_temporary(temporary)
 
     async def get_overview(self) -> dict[str, object]:
-        """Return one consistent copy of the full configuration and Core status."""
+        """Read the last committed configuration without queueing behind a writer."""
 
-        async with self._operation_lock:
-            config = (
-                _project_stored_config(self._stored_config)
-                if self._stored_config is not None
-                else None
-            )
-            status = await self._personal_context.snapshot()
-            return {
-                "configured": self._stored_config is not None,
-                "config": config,
-                "status": localize_payload(
-                    status.model_dump(mode="json"), self._error_language
-                ),
-            }
+        status = await self._personal_context.snapshot()
+        stored = self._stored_config
+        return {
+            "configured": stored is not None,
+            "config": _project_stored_config(stored) if stored is not None else None,
+            "status": localize_payload(
+                status.model_dump(mode="json"), self._error_language
+            ),
+        }
 
     async def get_runtime_config(self) -> dict[str, object]:
         """Return the complete persistent PersonalContext configuration."""
 
-        async with self._operation_lock:
-            if self._stored_config is None:
-                return _unconfigured_projection()
-            return _project_stored_config(self._stored_config)
+        stored = self._stored_config
+        if stored is None:
+            return _unconfigured_projection()
+        return _project_stored_config(stored)
 
     async def patch_runtime_config(
         self,
@@ -1109,6 +1114,7 @@ class PersonalContextHostAPI:
             "collection_enabled",
             "agent_use_enabled",
             "strategy_profile",
+            "max_context_size_mb",
         }
         if unknown:
             _raise_host_error(
@@ -1143,15 +1149,7 @@ class PersonalContextHostAPI:
                 )
             # 校验放在锁内，避免 models.list 在校验和写入之间发生变化。
             # 显式选择必须拦截；_reconcile_model_selection 会把不可用下标静默回退。
-            if not _model_index_is_usable(model_index):
-                _raise_host_error(
-                    "selected JiuwenSwarm model no longer exists",
-                    reason="model_invalid",
-                )
-            stored = deepcopy(self._stored_config)
-            stored["model_index"] = model_index
-            stored["model_id"] = _model_entry_id(get_default_models()[model_index])
-            stored, candidate = _prepare_stored_config(stored)
+            stored, candidate = _prepare_stored_config(self._stored_config, selected_model_index=model_index)
             await self._apply_configuration_locked(
                 candidate,
                 stored,
@@ -1167,8 +1165,6 @@ class PersonalContextHostAPI:
         async with self._operation_lock:
             first_start = self._stored_config is None
             if self._stored_config is None:
-                if not enabled:
-                    return _unconfigured_projection()
                 stored = _initial_stored_config(collection_enabled=True)
             else:
                 stored = deepcopy(self._stored_config)
@@ -1238,10 +1234,10 @@ class PersonalContextHostAPI:
             return _project_stored_config(stored)
 
     async def set_master_enabled(self, enabled: bool) -> dict[str, object]:
-        """Persist and apply the master switch, cascading to both sub-switches.
+        """Cascade the master switch, keeping Agent use off on first setup.
 
-        总开关是 Host 侧独立持久化状态：开启=两个子开关都开，关闭=两个子开关都关；
-        之后子开关可独立切换，不再反向影响总开关。
+        Later master changes toggle both sub-switches; either sub-switch can
+        then be changed independently without updating the master switch.
         """
 
         if not isinstance(enabled, bool):
@@ -1251,20 +1247,16 @@ class PersonalContextHostAPI:
                 self._refresh_error_language()
             first_start = self._stored_config is None
             if self._stored_config is None:
-                if not enabled:
-                    return _unconfigured_projection()
-                stored = _initial_stored_config(collection_enabled=True)
+                stored = _initial_stored_config(collection_enabled=enabled)
             else:
                 stored = deepcopy(self._stored_config)
             stored["master_enabled"] = enabled
             stored["collection_enabled"] = enabled
-            stored["agent_use_enabled"] = enabled
+            stored["agent_use_enabled"] = enabled and not first_start
             stored, candidate = _prepare_stored_config(stored)
             payload = _serialize_config(stored)
             if first_start:
                 await self._apply_configuration_locked(candidate, stored, payload)
-                if enabled:
-                    await self._personal_context.start_agent_use()
             else:
 
                 async def apply_master() -> None:
@@ -1301,13 +1293,11 @@ class PersonalContextHostAPI:
     async def list_fetch_services(self) -> list[dict[str, object]]:
         """Return every fixed fetch service configuration."""
 
-        async with self._operation_lock:
-            if self._stored_config is None:
-                return []
-            services = cast(
-                list[dict[str, object]], self._stored_config["fetch_services"]
-            )
-            return [_project_service(service) for service in services]
+        stored = self._stored_config
+        if stored is None:
+            return []
+        services = cast(list[dict[str, object]], stored["fetch_services"])
+        return [_project_service(service) for service in services]
 
     async def create_fetch_service(
         self,
@@ -1315,16 +1305,35 @@ class PersonalContextHostAPI:
     ) -> dict[str, object]:
         """Validate, persist, and apply one new fixed-provider fetch service."""
 
+        if not isinstance(service, dict):
+            _raise_host_error(
+                "service must be an object", reason="parameter_invalid"
+            )
+        _validate_service_integers(service)
+        provider = service.get("provider")
+        normalized_provider = (
+            provider.strip().casefold() if isinstance(provider, str) else None
+        )
+        validated_credentials: dict[str, str] | None = None
+        if normalized_provider in _REPOSITORY_PAT_FIELDS and "credentials" not in service:
+            provider_credentials = cast(
+                dict[str, dict[str, str]],
+                (self._stored_config or {}).get("provider_credentials", {}),
+            )
+            current = provider_credentials.get(normalized_provider)
+            if current is not None:
+                validated_credentials = dict(current)
+                # Remote validation must not own the configuration write lock.
+                await _validate_repository_pat_for_write(
+                    normalized_provider,
+                    validated_credentials[_REPOSITORY_PAT_FIELDS[normalized_provider]],
+                )
+
         async with self._operation_lock:
             if self._stored_config is None:
                 _raise_host_error(
                     "PersonalContext is not configured", reason="not_configured"
                 )
-            if not isinstance(service, dict):
-                _raise_host_error(
-                    "service must be an object", reason="parameter_invalid"
-                )
-            _validate_service_integers(service)
             stored = deepcopy(self._stored_config)
             services = cast(list[dict[str, object]], stored["fetch_services"])
             service_id = service.get("service_id")
@@ -1335,10 +1344,6 @@ class PersonalContextHostAPI:
                     "PersonalContext fetch service already exists",
                     reason="duplicate_service",
                 )
-            provider = service.get("provider")
-            normalized_provider = (
-                provider.strip().casefold() if isinstance(provider, str) else None
-            )
             if normalized_provider is not None:
                 provider_count = sum(
                     item.get("provider") == normalized_provider for item in services
@@ -1366,18 +1371,15 @@ class PersonalContextHostAPI:
                         f"{normalized_provider} must be authorized before creating a fetch service",
                         reason="authorization_required",
                     )
+                if current != validated_credentials:
+                    _raise_host_error(
+                        "Repository credentials changed during validation; retry creating the service",
+                        reason="timeout",
+                        status_name="CONTEXT_PROACTIVE_RUNTIME_TIMEOUT",
+                    )
                 internal_service["credentials"] = {field: current[field]}
             services.append(internal_service)
             stored, candidate = _prepare_stored_config(stored)
-            if normalized_provider in _REPOSITORY_PAT_FIELDS:
-                current_credentials = cast(
-                    dict[str, dict[str, str]],
-                    stored["provider_credentials"],
-                )[normalized_provider]
-                await _validate_repository_pat_for_write(
-                    normalized_provider,
-                    current_credentials[_REPOSITORY_PAT_FIELDS[normalized_provider]],
-                )
             created_config = next(
                 item
                 for item in candidate.fetch_services
@@ -1507,6 +1509,10 @@ class PersonalContextHostAPI:
                     exc,
                     "PersonalContext fetch service could not be deleted",
                 ) from None
+            with contextlib.suppress(Exception):
+                discard_usage = getattr(self._personal_context, "_discard_run_token_usage", None)
+                if callable(discard_usage):
+                    discard_usage(normalized_id)
 
     async def patch_fetch_service(
         self,
@@ -1699,10 +1705,25 @@ class PersonalContextHostAPI:
                 "service_id must be a non-empty string", reason="parameter_invalid"
             )
         normalized_id = service_id.strip()
-        # stop_fetch_run 不修改 Host 配置。它改用独立锁，避免一次 Core 收尾
-        # 阻塞 create/patch/delete；Core 内部仍由 _fetch_lock 保护运行任务。
-        async with self._fetch_run_stop_lock:
-            await self._personal_context.stop_fetch_run(normalized_id)
+        # Register without yielding. Only duplicate stops for the same service
+        # share work; one slow service must not hold a lock for other services.
+        task = self._fetch_run_stop_tasks.get(normalized_id)
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self._personal_context.stop_fetch_run(normalized_id),
+                name=f"personal-context-host-stop-{normalized_id}",
+            )
+            self._fetch_run_stop_tasks[normalized_id] = task
+
+            def settled(completed: asyncio.Task[None]) -> None:
+                if self._fetch_run_stop_tasks.get(normalized_id) is completed:
+                    self._fetch_run_stop_tasks.pop(normalized_id, None)
+                # A disconnected caller must not leave an unobserved task error.
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(settled)
+        await asyncio.shield(task)
         return {"ok": True}
 
     async def get_graph(
@@ -1831,30 +1852,32 @@ class PersonalContextHostAPI:
             _raise_host_error(
                 "reauthorize must be a boolean", reason="parameter_invalid"
             )
-        async with self._operation_lock:
-            if not isinstance(provider, str) or not provider.strip():
+        if not isinstance(provider, str) or not provider.strip():
+            _raise_host_error(
+                "provider must be a non-empty string", reason="parameter_invalid"
+            )
+        normalized_provider = provider.strip().casefold()
+        if normalized_provider in _REPOSITORY_PAT_FIELDS:
+            field = _REPOSITORY_PAT_FIELDS[normalized_provider]
+            if not isinstance(credentials, dict) or set(credentials) != {field}:
                 _raise_host_error(
-                    "provider must be a non-empty string", reason="parameter_invalid"
+                    f"{normalized_provider} credentials must contain only {field}",
+                    reason="credentials_invalid",
                 )
-            normalized_provider = provider.strip().casefold()
-            if normalized_provider in _REPOSITORY_PAT_FIELDS:
-                field = _REPOSITORY_PAT_FIELDS[normalized_provider]
-                if not isinstance(credentials, dict) or set(credentials) != {field}:
-                    _raise_host_error(
-                        f"{normalized_provider} credentials must contain only {field}",
-                        reason="credentials_invalid",
-                    )
-                secret = credentials[field]
-                if not isinstance(secret, str) or not secret.strip():
-                    _raise_host_error(
-                        f"{normalized_provider} credential must be a non-empty string",
-                        reason="credentials_invalid",
-                    )
-                normalized_secret = secret.strip()
-                account = await _validate_repository_pat_for_write(
-                    normalized_provider,
-                    normalized_secret,
+            secret = credentials[field]
+            if not isinstance(secret, str) or not secret.strip():
+                _raise_host_error(
+                    f"{normalized_provider} credential must be a non-empty string",
+                    reason="credentials_invalid",
                 )
+            normalized_secret = secret.strip()
+            # Validate remotely before taking the configuration lock. Merge
+            # into the latest snapshot only after validation has succeeded.
+            account = await _validate_repository_pat_for_write(
+                normalized_provider,
+                normalized_secret,
+            )
+            async with self._operation_lock:
                 stored = (
                     deepcopy(self._stored_config)
                     if self._stored_config is not None
@@ -1924,37 +1947,40 @@ class PersonalContextHostAPI:
                     "authorized",
                     account=account,
                 )
-            if normalized_provider != "feishu":
-                _raise_host_error(
-                    "provider does not support authorization",
-                    reason="authorization_unsupported",
-                )
-            if credentials is not None:
-                _raise_host_error(
-                    "feishu authorization does not accept credentials",
-                    reason="credentials_invalid",
-                )
+        if normalized_provider != "feishu":
+            _raise_host_error(
+                "provider does not support authorization",
+                reason="authorization_unsupported",
+            )
+        if credentials is not None:
+            _raise_host_error(
+                "feishu authorization does not accept credentials",
+                reason="credentials_invalid",
+            )
+        async with self._operation_lock:
             if self._config is None:
                 _raise_host_error(
                     "PersonalContext configuration must be set before provider authorization",
                     reason="not_configured",
                 )
-            try:
-                result = await self._personal_context.authorize_provider(
-                    normalized_provider,
-                    reauthorize=reauthorize,
-                )
-                return cast(
-                    dict[str, object], localize_payload(result, self._error_language)
-                )
-            except asyncio.CancelledError:
-                raise
-            except BaseException as exc:
-                raise _as_host_error(
-                    exc,
-                    "PersonalContext provider authorization failed",
-                    reason="authorization_failed",
-                ) from None
+        # Core owns authorization task coordination and checks its snapshot.
+        # The CLI handshake must not block unrelated Host configuration writes.
+        try:
+            result = await self._personal_context.authorize_provider(
+                normalized_provider,
+                reauthorize=reauthorize,
+            )
+            return cast(
+                dict[str, object], localize_payload(result, self._error_language)
+            )
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            raise _as_host_error(
+                exc,
+                "PersonalContext provider authorization failed",
+                reason="authorization_failed",
+            ) from None
 
     async def start(self) -> None:
         """Load the file once when needed and start the configured Core."""
@@ -1963,6 +1989,10 @@ class PersonalContextHostAPI:
             if self._config is None:
                 raw = await asyncio.to_thread(_read_yaml, self._config_path)
                 if raw is None:
+                    stored, config = _prepare_stored_config(
+                        _initial_stored_config(collection_enabled=True)
+                    )
+                    await self._apply_configuration_locked(config, stored, _serialize_config(stored))
                     return
                 stored, config = await asyncio.to_thread(_prepare_stored_config, raw)
                 try:
@@ -1994,9 +2024,8 @@ class PersonalContextHostAPI:
     async def is_runtime_enabled(self) -> bool:
         """Return the loaded Agent-use switch without reading or parsing YAML."""
 
-        async with self._operation_lock:
-            config = self._config
-            return bool(config is not None and config.agent_use_enabled)
+        config = self._config
+        return bool(config is not None and config.agent_use_enabled)
 
     async def get_status(self) -> PersonalContext.Status:
         """Return the Core's bounded, credential-free status snapshot."""
@@ -2046,7 +2075,7 @@ class PersonalContextHostAPI:
         )
         if previous is None:
             previous_instance = self._personal_context
-            self._personal_context = PersonalContext(home=self._home)
+            self._personal_context = PersonalContext(home=self._home, model_factory=llm.Model)
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()

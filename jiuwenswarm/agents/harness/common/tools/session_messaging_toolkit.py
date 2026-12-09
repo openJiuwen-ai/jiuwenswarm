@@ -15,11 +15,11 @@ from typing import Any
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, ToolCallInputs
-from openjiuwen.harness.prompts import PromptSection
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentKind
 from openjiuwen.harness.rails.base import DeepAgentRail
+from agent_gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import SystemPromptPriority
-from gateway.common.session_message import SESSION_MESSAGE_INTERNAL_KEY
 from jiuwenswarm.runtime.context import get_current_runtime
 from jiuwenswarm.server.runtime.session.session_message_service import (
     SessionMessageSource,
@@ -27,6 +27,15 @@ from jiuwenswarm.server.runtime.session.session_message_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# ``pending_context`` raises SessionMessagingError only from its session
+# admission checks. Those are design-level denials (unsupported/deleted
+# session) and are expected on the per-model-call refresh path; any other code
+# is unexpected and must stay observable.
+_EXPECTED_QUEUE_CONTEXT_DENIALS = frozenset({
+    "NOT_FOUND_OR_FORBIDDEN",
+    "INVALID_ARGUMENT",
+})
 
 
 @dataclass(slots=True)
@@ -104,6 +113,8 @@ _SESSION_MESSAGING_TOOL_NAMES = frozenset(
         "session_message_resolve",
         "session_continue_queued",
         "session_read",
+        # Sedimentation uses the same Host-authenticated request ownership.
+        "skillpack_distill",
     }
 )
 
@@ -183,10 +194,12 @@ class SessionMessagingRouteRail(DeepAgentRail):
 
     def __init__(self) -> None:
         super().__init__()
+        self._agent = None
         self._service = None
         self._prompt_builder = None
 
     def init(self, agent) -> None:
+        self._agent = agent
         self._prompt_builder = getattr(agent, "system_prompt_builder", None)
 
     def uninit(self, agent) -> None:
@@ -194,6 +207,7 @@ class SessionMessagingRouteRail(DeepAgentRail):
             self._prompt_builder.remove_section("session_tools")
         self._prompt_builder = None
         self._service = None
+        self._agent = None
 
     def set_service(self, service) -> None:
         self._service = service
@@ -202,36 +216,60 @@ class SessionMessagingRouteRail(DeepAgentRail):
         if self._prompt_builder is None:
             return
         self._prompt_builder.remove_section("session_tools")
+        writer = self._queue_writer(ctx)
         route = self._route(ctx)
         if self._service is None or route is None:
+            if writer is not None:
+                await writer.clear_section("session.queue")
             return
         try:
             state = await self._service.pending_context(route.source_for_list())
-        except (SessionMessagingError, OSError, sqlite3.Error):
+        except SessionMessagingError as exc:
+            if exc.code in _EXPECTED_QUEUE_CONTEXT_DENIALS:
+                # 服务端设计内拒绝（会话类型不支持跨会话消息、目标已删除）：正常
+                # 现象，逐次模型调用告警只会淹没日志，也不应注入误导快照。跳过本段
+                # 提示；服务端拒绝语义保持不变（JW-69）。带上源会话便于在删除
+                # 竞态下用 debug 日志定位。
+                logger.debug(
+                    "Skipping cross-Session queue context for %s: %s (%s)",
+                    route.session_id,
+                    exc,
+                    exc.code,
+                )
+                if writer is not None:
+                    await writer.clear_section("session.queue")
+                return
+            # 未预期错误码：保留 WARNING + traceback 与降级快照，不静默吞掉。
+            logger.warning(
+                "Could not refresh cross-Session queue context", exc_info=True
+            )
+            state = {"state_unavailable": True}
+        except (OSError, sqlite3.Error):
             logger.warning("Could not refresh cross-Session queue context", exc_info=True)
             state = {"state_unavailable": True}
-        content = (
-            "Cross-session tasks: use session_list to find the user's previous sessions; "
-            "session_read reads a target's persisted history/results without executing it. "
-            "session_message_list(target_session_id) reads its mailbox and queue state. "
-            "When the user asks to continue pending cross-session work, identify the intended "
-            "target from the conversation and current queue state, then call "
-            "session_continue_queued(target_session_id). If the target is ambiguous, ask. "
-            "Never resend queued messages or infer that an unknown task succeeded. "
-            "A restart or a query alone does not authorize resuming work. "
-            "Continuation acceptance is not completion; query status and history afterwards. "
-            "If continuation returns finish_current_turn=true, acknowledge and finish this "
-            "turn so ordinary queued tasks can start; never poll or wait on your own session. "
-            "The following host snapshot covers outstanding messages sent or received by "
-            "this session; has_more requires further discovery with session_list. "
-            "It is refreshed before each model call.\n"
-            + json.dumps(state, ensure_ascii=False)
-        )
-        self._prompt_builder.add_section(PromptSection(
-            name="session_tools",
-            content={"cn": content, "en": content},
-            priority=SystemPromptPriority.SESSION_TOOLS,
-        ))
+        if writer is not None:
+            if state.get("queues") or state.get("has_more") or state.get("state_unavailable"):
+                await writer.add_section(
+                    "session.queue",
+                    "# Cross-session queue\n" + json.dumps(state, ensure_ascii=False),
+                    PromptAttachmentKind.RUNTIME,
+                    "jiuwenswarm.session_messaging",
+                    priority=SystemPromptPriority.SESSION_TOOLS,
+                )
+            else:
+                await writer.clear_section("session.queue")
+            return
+
+    async def after_invoke(self, ctx: AgentCallbackContext) -> None:
+        writer = self._queue_writer(ctx)
+        if writer is not None:
+            await writer.clear_section("session.queue")
+
+    def _queue_writer(self, ctx: AgentCallbackContext):
+        if getattr(ctx, "session", None) is None:
+            return None
+        manager = getattr(self._agent, "prompt_attachment_manager", None)
+        return manager.bind_context(ctx) if manager is not None else None
 
     @staticmethod
     def _tool_name(inputs: ToolCallInputs) -> str:
@@ -360,6 +398,7 @@ class SessionMessagingToolkit:
         target_session_id: str,
         message: str,
         input_mode: str = "steer",
+        expect_reply: bool = False,
     ) -> dict[str, Any]:
         try:
             service, route = self._service_and_route()
@@ -373,6 +412,8 @@ class SessionMessagingToolkit:
                 target_session_id=target_session_id,
                 message=message,
                 input_mode=input_mode,
+                # A model may write the boolean as a string or a number.
+                reply_requested=str(expect_reply).strip().lower() in ("true", "1"),
             )
         except SessionMessagingError as exc:
             return {"accepted": False, "code": exc.code, "error": str(exc)}
@@ -474,6 +515,7 @@ class SessionMessagingToolkit:
                             "默认 steer 补充目标当前任务；follow_up 显式选择独立任务排队。"
                             "但目标处于计划模式或活跃目标任务时仍会排队，等待任务释放后执行。"
                             "目标空闲时按普通消息执行。delivered 仅表示补充已送达，不代表任务成功。"
+                            "需要对方的结果时设 expect_reply=true。"
                         ),
                         input_params={
                             "type": "object",
@@ -489,10 +531,20 @@ class SessionMessagingToolkit:
                                 "input_mode": {
                                     "type": "string",
                                     "enum": ["steer", "follow_up"],
+                                    "default": "steer",
                                     "description": (
                                         "默认 steer 在目标当前轮处理，空闲时启动新轮；"
                                         "follow_up 等待后独立执行。"
                                         "计划模式、活跃目标及暂不可注入时转为独立任务排队。"
+                                    ),
+                                },
+                                "expect_reply": {
+                                    "type": "boolean",
+                                    "default": False,
+                                    "description": (
+                                        "true 时对方这一轮结束后，平台把它的最终回复（或未完成的原因）"
+                                        "作为新消息发回本会话，本会话随后接着处理，不必请对方回传；"
+                                        "消息按独立任务排队。"
                                     ),
                                 },
                             },

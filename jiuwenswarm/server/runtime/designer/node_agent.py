@@ -17,6 +17,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     DESIGNER_AGENT_GROUP_NAME,
     NODE_ROLE_CLIP,
     NODE_ROLE_COMPOSE,
+    NODE_ROLE_STORYBOARD,
     AssetRef,
     DesignerExecutionGraph,
     DesignerGraphNode,
@@ -28,6 +29,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     node_role,
 )
 from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.server.runtime.designer.ffmpeg_runner import run_off_loop
 from jiuwenswarm.server.runtime.designer.handlers.common import (
     file_output_ref,
     graph_prompt,
@@ -695,7 +697,7 @@ def build_node_user_query(node: DesignerGraphNode, ctx: NodeExecutionContext) ->
         "LOCKS (must keep in every tool prompt before image/video calls): "
         "obey PRODUCTION LOCK BIBLE + costume_lock, positioning_lock, language_lock, "
         "speech_line, occupancy, spatial_lock, and character specs — never invent "
-        "new faces/wardrobe/architecture. Every clip uses character sheets plus the "
+        "new faces/clothing/architecture. Every clip uses character sheets plus the "
         "scene specs, and keeps the film STYLE LOCK.\n"
         "SAME-SCENE PROMPT GATE: the video prompt MUST agree with THIS storyboard shot "
         "(action/camera/speech). Continue from structured continuity "
@@ -781,7 +783,9 @@ class DesignerGraphToolkit:
         if target == self.ctx.node_id:
             return "cannot run the current node"
         result = await self.spawner.spawn_node_agent(self.ctx.run_id, target)
-        if "not available" not in result:
+        from jiuwenswarm.server.runtime.design.readiness import is_refusal
+
+        if "not available" not in result and not is_refusal(result):
             self.spawned.append(target)
         return result
 
@@ -1028,6 +1032,21 @@ class DesignerGraphToolkit:
         except Exception:  # noqa: BLE001
             pass
         cfg["prompt"] = text
+        # Per-node check before the model call, so a Settings gap names this node
+        # on the canvas for a first run and a regenerate alike (#5266).
+        from jiuwenswarm.server.runtime.designer.handlers.common import (
+            note_media_settings_gap,
+        )
+
+        note_media_settings_gap(
+            self.ctx, "image", f"designer_image_{self.ctx.run_id}_{self.ctx.node_id}"
+        )
+        try:
+            from jiuwenswarm.server.runtime.designer.prompt_publish import emit_prompt_artifact
+
+            emit_prompt_artifact(self.ctx, text)
+        except Exception:  # noqa: BLE001
+            logger.debug("call_image_model early prompt publish failed", exc_info=True)
         beat = asyncio.create_task(
             _heartbeat_while(self.ctx, "call_image_model", "image model running")
         )
@@ -1084,12 +1103,9 @@ class DesignerGraphToolkit:
         self.raise_media_error()
         _ = first_frame
         from jiuwenswarm.server.runtime.designer.handlers.clip import (
-            _looks_like_contaminated_prompt,
-            build_clip_prompt,
-            attach_order_clause,
-            collect_clip_reference_images,
+            attachable_slots,
+            collect_clip_reference_slots,
             connected_payload_clause,
-            edge_image_flow,
             edge_text_inputs,
             edge_video_inputs,
             first_connected_video_file,
@@ -1098,12 +1114,13 @@ class DesignerGraphToolkit:
             video_duration_seconds,
         )
         from jiuwenswarm.common.schema.designer_graph import node_clip_index
+        from jiuwenswarm.server.runtime.designer.pipeline.reference_binding import (
+            ClipReferenceError,
+            reindex_slots,
+        )
         from jiuwenswarm.server.runtime.designer.pipeline.clip_last_frame_handoff import (
-            extract_last_frame,
-            resolve_gated_last_frame_chain,
             scrub_restated_speech,
-            stamp_last_frame_onto_next_clips,
-            stamp_scene_last_frame_chain,
+            stamp_speech_onto_next_clips,
         )
 
         self.refresh_canvas()
@@ -1121,97 +1138,39 @@ class DesignerGraphToolkit:
             pass
         node["config"] = cfg
 
-        # Gated same-scene last-frame chain before prompt so Wan binding matches attach order.
+        # Collect references before composing so image bindings follow attach order.
         clip_index = node_clip_index(node)
-        refs = collect_clip_reference_images(
-            self.ctx, clip_index, node=node
+        try:
+            slots = attachable_slots(collect_clip_reference_slots(self.ctx, clip_index, node=node))
+        except ClipReferenceError as exc:
+            self.fail_media(exc)
+            raise
+        ref_files = [str(slot.path) for slot in slots]
+
+        from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
+            resolve_user_origin_prompt,
         )
-        image_suffixes = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
-        ref_paths = [p for p in refs if p.is_file() and p.suffix.lower() in image_suffixes]
-        scene_chain = resolve_gated_last_frame_chain(cfg, graph=graph, ctx=self.ctx)
-        if scene_chain:
-            cfg = stamp_scene_last_frame_chain(cfg, scene_chain)
-            node["config"] = cfg
-        ref_files = [str(p) for p in ref_paths]
+        from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
+            merge_storyboard_consistency,
+        )
 
-        # Agent writes P2 (continuation). Structured prompt is fallback / lock scaffold.
-        structured = ""
-        try:
-            structured = str(build_clip_prompt(self.ctx.graph, node, self.ctx) or "").strip()
-        except Exception:  # noqa: BLE001
-            logger.debug("build_clip_prompt failed in call_video_model", exc_info=True)
-        agent_text = str(prompt or "").strip()
-        prior_p1 = str(cfg.get("previous_clip_action") or cfg.get("previous_clip_wan_prompt") or "").strip()
-        meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-        user_prompt = str(graph.get("description") or meta.get("user_prompt") or "")
-        try:
-            from jiuwenswarm.server.runtime.designer.pipeline.shot_consistency_contract import (
-                merge_storyboard_consistency,
-                prompt_violates_consistency,
-            )
-
-            cfg, _ = merge_storyboard_consistency(cfg, graph=graph)
-            node["config"] = cfg
-        except Exception:  # noqa: BLE001
-            pass
-        if agent_text:
-            try:
-                from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import (
-                    looks_like_full_story_restatement,
-                    looks_like_prior_copy,
-                )
-                from jiuwenswarm.server.runtime.designer.pipeline.clip_story_state import (
-                    narrative_from_wan_prompt,
-                )
-                from jiuwenswarm.server.runtime.designer.pipeline.clip_prompt_handoff import (
-                    agent_replays_finished_events,
-                )
-
-                body = narrative_from_wan_prompt(agent_text, limit=2500) or agent_text
-                if looks_like_full_story_restatement(body, user_prompt):
-                    agent_text = ""
-                elif prior_p1 and looks_like_prior_copy(
-                    body, str(cfg.get("previous_clip_wan_prompt") or prior_p1)
-                ):
-                    agent_text = ""
-                elif agent_replays_finished_events(
-                    body,
-                    already_done=[str(x) for x in (cfg.get("already_done") or []) if str(x)],
-                    this_action=str(cfg.get("clip_action") or ""),
-                ):
-                    agent_text = ""
-                elif prompt_violates_consistency(body, cfg=cfg):
-                    agent_text = ""
-            except Exception:  # noqa: BLE001
-                pass
-        if (
-            prior_p1
-            and agent_text
-            and agent_text[:180].casefold() == prior_p1[:180].casefold()
-        ):
-            agent_text = ""
-        if (
-            agent_text
-            and not _looks_like_contaminated_prompt(agent_text)
-            and len(agent_text) >= 40
-        ):
-            text = agent_text
-        elif structured:
-            text = structured
-        else:
-            text = agent_text or str(
-                (node.get("config") or {}).get("prompt")
-                or graph_prompt(self.ctx.graph, node)
-                or ""
-            )
-        clause = attach_order_clause(ref_paths, edge_image_flow(self.ctx, node))
+        cfg, _ = merge_storyboard_consistency(cfg, graph=graph)
+        node["config"] = cfg
+        prompt = resolve_user_origin_prompt(cfg) or prompt
+        # The tool argument is authored prose. Do not reject it using semantic heuristics.
+        if not isinstance(prompt, str) or not prompt.strip():
+            return "call_video_model error: prompt required"
+        text = prompt.strip()
         payload = connected_payload_clause(
-            edge_text_inputs(self.ctx, node),
+            edge_text_inputs(
+                self.ctx,
+                node,
+                exclude_roles=frozenset({NODE_ROLE_STORYBOARD}),
+            ),
             edge_video_inputs(self.ctx, node),
         )
-        extra = "\n\n".join(part for part in (clause, payload) if part)
-        if extra and extra not in text:
-            text = f"{text.rstrip()}\n\n{extra}".strip()
+        if payload and payload not in text:
+            text = f"{text.rstrip()}\n\n{payload}".strip()
         if not text:
             return "call_video_model error: prompt required"
         try:
@@ -1243,13 +1202,9 @@ class DesignerGraphToolkit:
         from jiuwenswarm.server.runtime.designer.pipeline.wan_call_locks import (
             apply_wan_call_locks,
         )
-        from jiuwenswarm.server.runtime.designer.pipeline.video_prompt_practice import (
-            resolve_user_origin_prompt,
-        )
 
         meta = graph.get("metadata") if isinstance(graph.get("metadata"), dict) else {}
-        # Clip calls are rewritten to the short image-binding form. Speech and
-        # score stay on cfg and are spoken as positive lines, not lock essays.
+        # Preserve the authored body; the call contract binds actual attachments.
         from jiuwenswarm.server.runtime.designer.pipeline.wan_prompt_hygiene import (
             apply_regenerate_packet,
         )
@@ -1265,19 +1220,26 @@ class DesignerGraphToolkit:
             prompt=text,
             reference_paths=ref_files,
         )
+        from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
+            video_generation_overrides,
+        )
+
+        overrides = video_generation_overrides(cfg, graph, ref_files)
         text = apply_wan_call_locks(
             text,
             cfg=cfg,
             graph=graph,
             clip_index=clip_index,
+            slots=reindex_slots(slots, overrides["reference_images"] or []),
         )
         cfg["prompt"] = text
         want_audio, _model_override = resolve_video_audio_request(cfg, meta)
-        if callable(getattr(self.ctx, "on_prompt_artifact", None)):
-            try:
-                self.ctx.on_prompt_artifact(text)
-            except Exception:  # noqa: BLE001
-                logger.debug("call_video_model early prompt handoff failed", exc_info=True)
+        try:
+            from jiuwenswarm.server.runtime.designer.prompt_publish import emit_prompt_artifact
+
+            emit_prompt_artifact(self.ctx, text)
+        except Exception:  # noqa: BLE001
+            logger.debug("call_video_model early prompt handoff failed", exc_info=True)
         dur = video_duration_seconds(self.ctx, node)
         note_video_duration(self.ctx, node, dur)
         from jiuwenswarm.server.runtime.designer.audio_locks import video_gen_family_label
@@ -1307,15 +1269,6 @@ class DesignerGraphToolkit:
             from jiuwenswarm.server.runtime.designer.media_settings import video_settings
 
             video = video_settings(graph)
-            from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-                video_generation_overrides,
-            )
-
-            overrides = video_generation_overrides(
-                cfg,
-                graph,
-                [str(p) for p in (ref_files or [])],
-            )
             result = await generate_clip_video(
                 prompt=text,
                 save_dir=str(self._media_save_dir()),
@@ -1328,6 +1281,7 @@ class DesignerGraphToolkit:
                 force_reference_mode=overrides["force_reference_mode"],
                 aspect_ratio=video.aspect_ratio,
                 resolution=video.resolution,
+                node_label=f"designer_video_{self.ctx.run_id}_{self.ctx.node_id}",
             )
         except Exception as exc:  # noqa: BLE001
             self.fail_media(exc)
@@ -1375,28 +1329,40 @@ class DesignerGraphToolkit:
         except Exception:  # noqa: BLE001
             logger.debug("call_video_model wan-prompt stamp failed", exc_info=True)
         try:
-            frame_out = path.with_name(f"{path.stem}_lastframe.jpg")
-            extracted = extract_last_frame(path, dest=frame_out)
-            if extracted is not None:
-                stamp_last_frame_onto_next_clips(
-                    graph,
-                    completed_clip_id=str(node.get("id") or ""),
-                    last_frame_path=str(extracted),
-                    clip_index=clip_index,
-                    speech_line=str(
-                        cfg.get("speech_line") or cfg.get("previous_clip_speech") or ""
-                    ),
-                )
-                cfg["last_frame_path"] = str(extracted)
-                node["config"] = cfg
+            stamp_speech_onto_next_clips(
+                graph,
+                completed_clip_id=str(node.get("id") or ""),
+                clip_index=clip_index,
+                speech_line=str(
+                    cfg.get("speech_line") or cfg.get("previous_clip_speech") or ""
+                ),
+            )
         except Exception:  # noqa: BLE001
-            logger.debug("call_video_model last-frame stamp failed", exc_info=True)
+            logger.debug("call_video_model speech handoff stamp failed", exc_info=True)
         self.completed = NodeResult(
             output_ref=file_output_ref(path, kind="video", mime_type="video/mp4"),
             output_refs=[file_output_ref(path, kind="video", mime_type="video/mp4")],
             message="call_video_model" + ("_audio" if want_audio else ""),
         )
         return f"video_ready uri={path.resolve().as_uri()} path={path} audio={want_audio}"
+
+    async def call_music_model(self, *, instructions: str = "") -> str:
+        """One instrumental BGM bed for the whole film; silence plus a warning on failure."""
+        from jiuwenswarm.server.runtime.designer.handlers.audio_nodes import (
+            is_silent_music_placeholder,
+            render_bgm,
+        )
+
+        node = _node_from_ctx(self.ctx)
+        beat = asyncio.create_task(_heartbeat_while(self.ctx, "call_music_model", "BGM generation running"))
+        try:
+            result = await render_bgm(node, self.ctx, instructions=str(instructions or ""))
+        finally:
+            beat.cancel()
+        self.completed = result
+        ref = result.output_ref or {}
+        state = "music_placeholder" if is_silent_music_placeholder(ref.get("label")) else "music_ready"
+        return f"{state} uri={ref.get('uri') or ''} message={result.message}"
 
     async def ffmpeg_compose(self, *, prompt: str = "") -> str:
         """Run the compose handler for this node (ffmpeg assemble)."""
@@ -1408,11 +1374,12 @@ class DesignerGraphToolkit:
                 compose_required_predecessor_ids,
             )
             from jiuwenswarm.server.runtime.designer.handlers.compose import (
-                compose_predecessor_media_ready,
+                compose_predecessors_missing_media,
             )
 
             states = (self.ctx.run or {}).get("node_states") or {}
             waiting: list[str] = []
+            completed: list[str] = []
             required = compose_required_predecessor_ids(
                 self.ctx.graph if isinstance(self.ctx.graph, dict) else {}
             )
@@ -1428,12 +1395,14 @@ class DesignerGraphToolkit:
                 if status not in {"completed", "complete", "done", "success"}:
                     waiting.append(f"{nid}:{status or 'pending'}")
                     continue
-                if not compose_predecessor_media_ready(
-                    self.ctx.graph if isinstance(self.ctx.graph, dict) else {},
-                    self.ctx.run if isinstance(self.ctx.run, dict) else {},
-                    nid,
-                ):
-                    waiting.append(f"{nid}:media_missing")
+                completed.append(nid)
+            missing = await run_off_loop(
+                compose_predecessors_missing_media,
+                deepcopy(self.ctx.graph if isinstance(self.ctx.graph, dict) else {}),
+                deepcopy(self.ctx.run if isinstance(self.ctx.run, dict) else {}),
+                completed,
+            )
+            waiting.extend(f"{nid}:media_missing" for nid in missing)
             if waiting:
                 return (
                     "ffmpeg_compose blocked: waiting for clips/audio "
@@ -1529,7 +1498,7 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         description: str,
         input_params: dict[str, Any],
         func: Any,
-        properties: dict[str, Any] | None = None,
+        call_timeout: float | None = None,
     ) -> Any:
         async def wrapped(**kwargs: Any) -> Any:
             from jiuwenswarm.server.runtime.designer.trajectory import get_trajectory
@@ -1577,8 +1546,9 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             name=name,
             description=description,
             input_params=input_params,
-            properties=properties or {},
         )
+        if call_timeout is not None:
+            card.call_timeout = call_timeout
         return LocalFunction(card=card, func=wrapped)
 
     def _payload(**kwargs: Any) -> dict[str, Any]:
@@ -1680,6 +1650,12 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
             first_frame=str(payload.get("first_frame") or payload.get("firstFrame") or ""),
         )
 
+    async def call_music_model(**kwargs: Any) -> str:
+        payload = _payload(**kwargs)
+        return await toolkit.call_music_model(
+            instructions=str(payload.get("instructions") or payload.get("prompt") or ""),
+        )
+
     async def ffmpeg_compose(**kwargs: Any) -> str:
         payload = _payload(**kwargs)
         return await toolkit.ffmpeg_compose(prompt=str(payload.get("prompt") or ""))
@@ -1735,7 +1711,8 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
         ),
         make_tool(
             "designer_node_run",
-            "启动另一个节点上的 Agent。",
+            "启动另一个节点上的 Agent。上游没有产出时返回 JSON"
+            "（code=NEEDS_FULL_RUN）：此时应先全量运行整张图，再重跑该节点。",
             {
                 "type": "object",
                 "properties": {"node_id": {"type": "string"}},
@@ -1836,8 +1813,11 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                 "call_video_model",
                 (
                     "Generate a clip via the configured video model. "
-                    "Positive story form only: The scene is as in Image N. "
-                    "<Name> from Image k, wearing <wardrobe>, <placement>, is <action>. "
+                    "Positive story form only: "
+                    "<Name>, wearing <clothing>, <placement> in the scene. State this "
+                    "shot's action verbatim — never glue it onto an auxiliary verb. "
+                    "Image numbers are added by the system from the attached files; "
+                    "do not write which image is the scene or a character. "
                     "Name only on_screen / partial cast; omit exited cast until returned. "
                     "Same-setting continue cue only — do not paste prior Wan text. "
                     "Speaker says: \"<this shot's line>\". One camera move. One look phrase. "
@@ -1851,8 +1831,9 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                             "type": "string",
                             "description": (
                                 "Concise positive story-form prompt. Present cast only "
-                                "from Image k with wardrobe, placement, action; scene as "
-                                "in Image N; this shot's line. No forbid / do-not / "
+                                "by name with clothing, placement, action; this shot's "
+                                "line. The image-number binding is appended by the system. "
+                                "No forbid / do-not / "
                                 "examples. " + video_tool_hint
                             ),
                         },
@@ -1866,7 +1847,40 @@ def build_designer_tools(toolkit: DesignerGraphToolkit) -> list[Any]:
                     "required": ["prompt"],
                 },
                 call_video_model,
-                properties={"resilience": {"timeout_s": video_tool_timeout_seconds()}},
+                call_timeout=video_tool_timeout_seconds(),
+            )
+        )
+    if "call_music_model" in wanted:
+        from jiuwenswarm.server.runtime.designer.music_generation import music_tool_timeout_seconds
+
+        tools.append(
+            make_tool(
+                "call_music_model",
+                (
+                    "Generate the ONE instrumental BGM bed for the whole concatenated film. "
+                    "The user's own music words, the film-wide bgm_lock and a timed cue sheet "
+                    "(film length, BPM chosen so the clip cuts land on bar lines, setup/rise/"
+                    "climax/release sections at the clip cuts) are merged in for you, vocals are "
+                    "always off, and compose re-times the result onto the edit. Call once; the "
+                    "node completes with the audio file (or a silent placeholder plus a warning "
+                    "when the music backend fails)."
+                ),
+                {
+                    "type": "object",
+                    "properties": {
+                        "instructions": {
+                            "type": "string",
+                            "description": (
+                                "Concrete English sound spec expanding the user's style words: "
+                                "genre, lead and supporting instruments, key, texture, how the "
+                                "energy builds. No lyrics, no timestamps, no negations."
+                            ),
+                        },
+                    },
+                    "required": ["instructions"],
+                },
+                call_music_model,
+                call_timeout=music_tool_timeout_seconds(),
             )
         )
     if "ffmpeg_compose" in wanted:
@@ -1910,11 +1924,21 @@ def _json_object(value: Any) -> dict[str, Any] | None:
 
 
 def _is_agent_error(payload: dict[str, Any]) -> bool:
-    return str(payload.get("result_type") or "").strip().lower() == "error"
+    if str(payload.get("result_type") or "").strip().lower() == "error":
+        return True
+    # A failed task-loop round (TASK_FAILED, e.g. an LLM stream ReadError)
+    # resolves as a bare ``{"error": ...}`` dict without ``result_type`` or
+    # ``output``. Treat it as an error so the original cause is kept instead
+    # of being masked as "node agent returned empty output".
+    error = payload.get("error")
+    if error is None or not str(error).strip():
+        return False
+    return not str(payload.get("output") or payload.get("content") or "").strip()
 
 
 def _agent_failure_message(result: Any) -> str | None:
-    """Failure text when a DeepAgent invoke ended as ``result_type=error``.
+    """Failure text when a DeepAgent invoke ended as ``result_type=error``
+    or as a bare ``{"error": ...}`` from a failed task-loop round.
 
     A task-loop timeout is a normal return value, not an exception. Its
     ``output`` is the timeout sentence. Treating that sentence as creative

@@ -13,9 +13,11 @@ import asyncio
 import json
 import logging
 import sys
+import uuid
 from typing import Any
 from urllib.parse import parse_qs
 
+from agent_gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import Headers
@@ -26,9 +28,10 @@ from jiuwenswarm.common.log_context import (
     current_log_session_id,
     unbind_log_session,
 )
+from jiuwenswarm.common.request_ext import METADATA_KEY
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import ReqMethod
-from gateway.common.ws_limits import AGENT_WS_MAX_MESSAGE_BYTES
+from jiuwenswarm.enterprise import edition
 from jiuwenswarm.server import http_chat
 from jiuwenswarm.server.app_services import AppServices
 from jiuwenswarm.server.context import AgentServerServices, RequestContext
@@ -100,9 +103,24 @@ class SessionLogMiddleware:
             unbind_log_session(token, previous_trace)
 
 
+def _exclude_health_telemetry(scope: Scope) -> bool:
+    """Keep health probes out of native FastAPI telemetry, including failures."""
+    return (
+        scope.get("type") == "http"
+        and scope.get("method") == "GET"
+        and scope.get("path") == f"{API_PREFIX}/health"
+    )
+
+
 def build_http_app(app_services: AppServices) -> FastAPI:
     """造出 HTTP 应用。业务函数通过工具箱拿服务，不接触 WebSocket 服务器。"""
-    app = FastAPI(title="JiuwenSwarm HTTP", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="JiuwenSwarm HTTP",
+        docs_url=None,
+        redoc_url=None,
+        # Older FastAPI versions accept this extra argument without native telemetry.
+        telemetry={"exclude": _exclude_health_telemetry},
+    )
     app.add_middleware(SessionLogMiddleware)
     # 后加的包在最外层，先拦超大请求体，再记日志。
     app.add_middleware(RequestBodyLimitMiddleware)
@@ -127,7 +145,7 @@ def build_http_app(app_services: AppServices) -> FastAPI:
         body = await _read_json(request)
         is_stream = bool(body.get("is_stream"))
         if is_stream:
-            sink = SSESink()
+            sink = _chat_sink()
             ctx = _context_from_mapping(
                 app_services,
                 body,
@@ -211,9 +229,7 @@ def _add_declared_route(app: FastAPI, app_services: AppServices, method: str, ve
 
 def _register_enterprise_expert_routes(app: FastAPI, app_services: AppServices) -> None:
     """企业版挂出专家包专用网址。不读取 Gateway 企业包。"""
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if not is_enterprise():
+    if not edition.is_enterprise():
         return
     from jiuwenswarm.enterprise.capabilities.experts.http_dispatch import (
         expert_http_route_rows,
@@ -336,11 +352,17 @@ async def _stop_background_chat(task: asyncio.Task[None]) -> None:
                 current.cancel()
 
 
+def _chat_sink() -> SSESink:
+    # A complete model chunk can precede a control frame. Enterprise chat must
+    # drain Runtime before invoke_stream closes the HTTP stream.
+    return SSESink(defer_terminal=edition.is_enterprise())
+
+
 async def _runtime_chat(app_services: AppServices, request: Request, req_method: ReqMethod):
     """runtime 客户端的聊天。请求体是业务参数，身份在请求头里。"""
     body = await _read_json(request)
     is_stream = _wants_stream(request)
-    sink = SSESink() if is_stream else UnaryHTTPSink()
+    sink = _chat_sink() if is_stream else UnaryHTTPSink()
     ctx = _context_from_runtime(
         app_services,
         request,
@@ -368,27 +390,55 @@ def _stream_response(ctx: RequestContext, handler) -> StreamingResponse:
 
 
 async def _event_frames(request: Request):
-    """Gateway 长连接：先报 push_ready，再转发本进程 ``send_push`` 的 wire。
+    """Gateway 长连接：先报 push_ready，再转发本进程推送。
 
-    runtime 模式下 Gateway 没有 WebSocket，cron / 主动推送都靠这条 SSE。
+    runtime 模式下 Gateway 没有 WebSocket。cron / 主动推走 ``http_hub``；
+    企业版团队直播另走 ``fanout``。两条队列都挂上，谁先到谁先发。
     """
     from jiuwenswarm.server.gateway_push.http_hub import get_http_push_hub
 
     hub = get_http_push_hub()
-    queue = hub.subscribe()
+    hub_queue = hub.subscribe()
+    team_queue = None
+    if edition.is_enterprise():
+        from jiuwenswarm.enterprise.team.push_fanout import attach
+
+        team_queue = attach()
     try:
         yield _sse_frame({"event_type": "gateway.push_ready"})
         while True:
             if await request.is_disconnected():
                 break
+            waiters = [asyncio.create_task(hub_queue.get())]
+            if team_queue is not None:
+                waiters.append(asyncio.create_task(team_queue.get()))
             try:
-                wire = await asyncio.wait_for(queue.get(), timeout=15.0)
-            except asyncio.TimeoutError:
+                done, _ = await asyncio.wait(
+                    waiters, timeout=15.0, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                pending = [task for task in waiters if not task.done()]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+            if not done:
                 yield ": keepalive\n\n"
                 continue
-            yield _sse_frame(wire)
+            for task in done:
+                try:
+                    item = task.result()
+                except Exception:
+                    logger.exception("[SessionLive] push queue read failed")
+                    continue
+                if isinstance(item, dict):
+                    yield _sse_frame(item)
     finally:
-        hub.unsubscribe(queue)
+        hub.unsubscribe(hub_queue)
+        if team_queue is not None:
+            from jiuwenswarm.enterprise.team.push_fanout import detach
+
+            detach(team_queue)
 
 
 def _sse_frame(payload: dict[str, Any]) -> str:
@@ -403,6 +453,11 @@ def _wants_stream(request: Request) -> bool:
 def _header(request: Request, name: str, default: str) -> str:
     text = str(request.headers.get(name) or "").strip()
     return text or default
+
+
+def _default_request_id() -> str:
+    """缺省 request_id 一次一个：同会话并发聊天不再登记同一条 push 路由。"""
+    return f"http-{uuid.uuid4().hex[:12]}"
 
 
 def _client_json(body: dict[str, Any]) -> dict[str, Any]:
@@ -428,10 +483,21 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
     """从 Gateway 透传的 ``X-*`` 头重建 ``user_id`` 和 ``metadata``。
 
     Gateway 的 REST 正文只有业务参数。身份在头里：``X-User-Id``、路由三维、
-    企业租户三字段，以及内部扩展头。企业版的专家包允许名单在
-    ``X-Jiuwenswarm-Package-Allowlist``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
+    企业租户三字段，以及内部扩展头。定时任务字段与 WebSocket 对齐重建：
+    ``X-Cron-Targets`` → ``metadata["targets"]``，``X-Cron-Meta`` →
+    ``metadata["cron"]``（个人版 WS 路径由整份 ``channel_context`` 直接作为
+    metadata，HTTP 用头补齐同一字段）。企业版的专家包名单在
+    ``X-Jiuwenswarm-Expert-Packages``。没有 ``X-User-Id`` 时 ``user_id`` 为空，
     表示这次请求按匿名处理，和 WebSocket 入口缺省身份时一样。
+
+    平台展示身份（``agent_id`` / 模板 id）由 Gateway 经
+    ``X-Agent-Identity-Id`` / ``X-Runtime-Template-Id`` /
+    ``X-Agent-Template-Id`` 透传，这里重建为 ``metadata.agent_identity``，
+    供租户作用域写入工作区留痕。展示名 ``agent_name`` 不进入身份链路，由
+    Manager 的 ``agent-contexts`` 接口直接提供给用户面；它与路由层
+    ``X-Agent-Id`` 是两个概念。
     """
+    from agent_gateway.common.request_identity import apply_agent_identity_metadata
     from jiuwenswarm.common.request_identity import (
         apply_routing_metadata,
         normalize_routing_identity,
@@ -454,9 +520,30 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         value = _header(request, header_name, "")
         if value:
             metadata[field] = value
+    cron_targets = _header(request, "x-cron-targets", "")
+    if cron_targets:
+        metadata["targets"] = cron_targets
+    cron_meta_raw = _header(request, "x-cron-meta", "")
+    if cron_meta_raw:
+        try:
+            cron_meta = json.loads(cron_meta_raw)
+        except json.JSONDecodeError:
+            logger.warning(
+                "[AgentHTTPServer] X-Cron-Meta is invalid JSON; ignored"
+            )
+        else:
+            if isinstance(cron_meta, dict) and cron_meta:
+                metadata["cron"] = cron_meta
+    metadata = apply_agent_identity_metadata(
+        metadata,
+        {
+            "agent_id": _header(request, "x-agent-identity-id", ""),
+            "runtime_template_id": _header(request, "x-runtime-template-id", ""),
+            "agent_template_id": _header(request, "x-agent-template-id", ""),
+        },
+    )
     from jiuwenswarm.common.request_ext import (
         INTERNAL_HEADER_NAME,
-        METADATA_KEY,
         RequestExtCodecError,
         decode_internal_header,
     )
@@ -473,16 +560,14 @@ def _rebuild_identity_from_headers(request: Request) -> tuple[str, dict[str, Any
         else:
             if ext:
                 metadata[METADATA_KEY] = ext
-    from jiuwenswarm.enterprise.edition import is_enterprise
-
-    if is_enterprise():
-        from openjiuwen_protocol.package_allowlist import (
-            PACKAGE_ALLOWLIST_HEADER_NAME as HEADER_NAME,
-            PACKAGE_ALLOWLIST_METADATA_KEY as GRANT_METADATA_KEY,
-            decode_package_allowlist_header,
+    if edition.is_enterprise():
+        from jiuwenswarm.common.schema.expert_packages import (
+            HEADER_NAME,
+            METADATA_KEY as GRANT_METADATA_KEY,
+            decode_expert_packages_header,
         )
 
-        metadata[GRANT_METADATA_KEY] = decode_package_allowlist_header(
+        metadata[GRANT_METADATA_KEY] = decode_expert_packages_header(
             request.headers.get(HEADER_NAME)
         )
     user_id = str(identity.get("user_id") or "").strip()
@@ -503,7 +588,7 @@ def _context_from_runtime(
         session_id = str(body.get("session_id") or "").strip()
     user_id, metadata = _rebuild_identity_from_headers(request)
     agent_request = AgentRequest(
-        request_id=_header(request, "x-request-id", "http"),
+        request_id=_header(request, "x-request-id", "") or _default_request_id(),
         channel_id=_header(request, "x-channel-id", "http"),
         session_id=session_id or None,
         req_method=req_method,
@@ -556,14 +641,20 @@ def _context_from_mapping(
     is_stream: bool,
 ) -> RequestContext:
     params = body.get("params")
+    metadata = body.get("metadata")
+    if isinstance(metadata, dict):
+        # Request-scoped credentials must not come from client-supplied metadata.
+        metadata = {key: value for key, value in metadata.items() if key != METADATA_KEY}
+    else:
+        metadata = None
     agent_request = AgentRequest(
-        request_id=str(body.get("request_id") or "http"),
+        request_id=str(body.get("request_id") or "") or _default_request_id(),
         channel_id=str(body.get("channel_id") or "http"),
         session_id=str(body.get("session_id") or "") or None,
         req_method=req_method,
         params=params if isinstance(params, dict) else {},
         is_stream=is_stream,
-        metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+        metadata=metadata,
         user_id=str(body.get("user_id") or "").strip(),
     )
     return RequestContext(

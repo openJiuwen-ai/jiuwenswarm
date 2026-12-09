@@ -1,3 +1,4 @@
+import { isEnterprise } from '../../edition';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
 
@@ -13,6 +14,7 @@ import UninstallIcon from '../../assets/agent-management/uninstall.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import { DetailPromptChip, DetailSection, EntityHeader, MarkdownPane, PageToolbar, Tabs } from '../ui';
+import { AssetExportButton } from '../AssetTransfer/AssetExportButton';
 import { DefinitionFilePreview } from './DefinitionFilePreview';
 
 type DefinitionDetailPageProps = {
@@ -70,6 +72,7 @@ export function DefinitionDetailPage({
   onInstall,
   onUninstall,
   onDelete,
+  onEdit,
 }: DefinitionDetailPageProps) {
   const { t } = useTranslation();
 
@@ -149,7 +152,7 @@ export function DefinitionDetailPage({
                发布/卸载/删除为文字链接态，连接/使用为 28px 药丸（detail-action--use），安装为实底
                药丸（detail-action--install）。原 .agent-management-detail__actions 一套私有类已删除。 */
             <div className="detail-actions">
-              {canShowAssetPublish(detail.installed) && (
+              {canShowAssetPublish(detail.installed) && !isEnterprise() && (
                 <button
                   type="button"
                   className="detail-action"
@@ -166,6 +169,16 @@ export function DefinitionDetailPage({
                   {t('skills.actions.publish')}
                 </button>
               )}
+              {/* 导出与发布同口径：仅覆盖已落地的包（本地包，或已安装的
+                  内置/Hub 副本）；未安装的货架与 Hub 资产无本地物料可打包。 */}
+              {(detail.source === 'local' || detail.installed) && (
+                <AssetExportButton
+                  kind="agent_template"
+                  localId={detail.runtimePackageName}
+                  disabled={busy}
+                  testId="agent-management-agent-template-export"
+                />
+              )}
               {detail.installed ? (
                 <>
                   {needsConnection ? (
@@ -178,6 +191,20 @@ export function DefinitionDetailPage({
                       data-testid="agent-management-detail-connect-btn"
                     >
                       {busy ? t('agentManagement.actions.connecting') : t('agentManagement.actions.connect')}
+                    </button>
+                  ) : null}
+
+                  {/* 本地创建的专家支持编辑；市场来源只有安装/卸载语义 */}
+                  {detail.source === 'local' ? (
+                    <button
+                      type="button"
+                      className="detail-action"
+                      disabled={busy}
+                      aria-busy={busy}
+                      onClick={() => onEdit(detail.id)}
+                      data-testid="agent-management-detail-edit-btn"
+                    >
+                      {t('agentManagement.actions.edit')}
                     </button>
                   ) : null}
 

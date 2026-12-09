@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import httpx
 
 from jiuwenswarm.server.runtime.marketplace.asset_publish_models import (
+    APP_UPLOAD_BODY_BYTES,
     PublishIdentity,
     PublishProtocolError,
     PublishResult,
@@ -86,12 +87,16 @@ class PublishRequest:
     version_desc: str = ""
     visibility: Literal["public", "private"] = "public"
     force: bool = False
+    transport_profile: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.identity, PublishIdentity) or not isinstance(
-            self.artifact_path, Path
-        ):
+        if not isinstance(self.identity, PublishIdentity) or not isinstance(self.artifact_path, Path):
             raise ValueError("Invalid prepared artifact")
+        if self.identity.kind == "skillpack":
+            if self.transport_profile not in {"legacy_skill_v1", "native_skillpack_v1"}:
+                raise ValueError("SkillPack requires an explicit transport profile")
+        elif self.transport_profile is not None:
+            raise ValueError("Only SkillPack may select a transport profile")
         if not isinstance(self.artifact_sha256, str) or not re.fullmatch(
             r"[0-9a-f]{64}", self.artifact_sha256
         ):
@@ -203,7 +208,8 @@ class HubPublishClient:
                 raise PublishUploadError("artifact_changed")
             if not stat.S_ISREG(file_stat.st_mode):
                 raise PublishUploadError("invalid_artifact")
-            if file_stat.st_size > self.max_zip_bytes:
+            zip_limit = APP_UPLOAD_BODY_BYTES if request.identity.kind == "app" else self.max_zip_bytes
+            if file_stat.st_size > zip_limit:
                 raise PublishUploadError("file_too_large")
             digest = hashlib.sha256()
             first = True
@@ -241,6 +247,10 @@ class HubPublishClient:
             "visibility": request.visibility,
             "force": str(request.force).lower(),
         }
+        if request.identity.kind == "app":
+            # Hub reads these fields from the app's plugin.yaml and normalizes its tags.
+            for name in ("display_name", "description", "tags"):
+                fields.pop(name)
         if request.identity.target_asset_id is not None:
             fields["plugin_id"] = request.identity.target_asset_id
         boundary = secrets.token_hex(24)
@@ -258,6 +268,9 @@ class HubPublishClient:
             ).encode()
         )
         suffix = f"\r\n--{boundary}--\r\n".encode()
+        body_size = len(prefix) + size + len(suffix)
+        if request.identity.kind == "app" and body_size > APP_UPLOAD_BODY_BYTES:
+            raise PublishUploadError("file_too_large")
 
         async def content():
             yield prefix
@@ -281,7 +294,7 @@ class HubPublishClient:
             "Accept-Encoding": "identity",
             "X-Checksum-SHA256": request.artifact_sha256,
             "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Content-Length": str(len(prefix) + size + len(suffix)),
+            "Content-Length": str(body_size),
         }
         if auth.oauth_provider:
             headers["X-OAuth-Provider"] = auth.oauth_provider
@@ -363,6 +376,7 @@ class HubPublishClient:
                 payload.get("data"),
                 request.identity,
                 expected_visibility=request.visibility,
+                transport_profile=request.transport_profile,
             )
         except (ValueError, TypeError, AttributeError, RecursionError):
             raise PublishUploadError(

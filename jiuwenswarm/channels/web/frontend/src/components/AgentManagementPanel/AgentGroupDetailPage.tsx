@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { isEnterprise } from '../../edition';
 import { openAssetPublish } from '../../features/assetPublishEvents';
 import { canShowAssetPublish } from '../../features/assetPublishState';
 import type {
@@ -8,6 +9,7 @@ import type {
   DefinitionFileEntry,
   RequestStatus,
 } from '../../features/agentManagement';
+import { AssetExportButton } from '../AssetTransfer/AssetExportButton';
 import { DefinitionFilePreview } from './DefinitionFilePreview';
 import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
 import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
@@ -37,7 +39,7 @@ type AgentGroupDetailPageProps = {
   onSelectFile: (path: string) => void;
   onUse: (id: string) => void;
   onUsePrompt?: (id: string, prompt: string) => void;
-  onInstall: (id: string) => void;
+  onInstall: (id: string, displayName: string) => void;
   onUninstall: (id: string) => void;
 };
 
@@ -162,7 +164,7 @@ export function AgentGroupDetailPage({
             /* 收敛到共享类 .detail-actions/.detail-action（index.css，与 plugin/MCP/agent 模板
                详情页同款）。原 .agent-management-detail__actions 一套私有类已删除。 */
             <div className="detail-actions">
-              {canShowAssetPublish(detail.installed, detail.capabilities.canPublish) ? (
+              {canShowAssetPublish(detail.installed, detail.capabilities.canPublish) && !isEnterprise() ? (
                 <button
                   type="button"
                   className="detail-action"
@@ -178,6 +180,16 @@ export function AgentGroupDetailPage({
                   <PromptSendIcon aria-hidden="true" />
                   {t('skills.actions.publish')}
                 </button>
+              ) : null}
+              {/* 导出定位覆盖本地/内置/货架包；仅 Hub 未安装资产无本地物料，
+                  不显示导出。 */}
+              {!(detail.source === 'hub' && !detail.installed) ? (
+                <AssetExportButton
+                  kind="agent_group"
+                  localId={detail.id}
+                  disabled={busy}
+                  testId="agent-management-agent-group-export"
+                />
               ) : null}
               {detail.installed && detail.capabilities.canUninstall ? (
                 <button
@@ -231,7 +243,7 @@ export function AgentGroupDetailPage({
                       data-variant="install"
                       disabled={busy}
                       aria-busy={busy}
-                      onClick={() => onInstall(detail.id)}
+                      onClick={() => onInstall(detail.id, detail.displayName)}
                     >
                       {busy
                         ? t('agentManagement.group.actions.installing')

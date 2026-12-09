@@ -17,6 +17,32 @@ from concurrent.futures import ThreadPoolExecutor
 logger = logging.getLogger(__name__)
 
 
+def _harness_root_level() -> str | None:
+    """冷加载记下合法 harness 时返回根级别。空列或无此列时返回 None，调用方再认 YAML。"""
+    try:
+        from jiuwenswarm.enterprise.capabilities.logging.policy_reload import (
+            explicit_harness_log_level,
+        )
+    except Exception:  # noqa: BLE001 - 日志装配失败不能阻断 worker
+        return None
+    return explicit_harness_log_level()
+
+
+def _get_openjiuwen_home() -> str:
+    """Resolve the writable home used by OpenJiuwen's file logger.
+
+    Packaged instances set ``JIUWENSWARM_DATA_DIR`` for their isolated
+    runtime data.  Use it when the legacy home override is absent so the
+    worker does not fall back to a potentially unwritable system profile.
+    """
+    return (
+        os.environ.get("JIUWENSWARM_HOME")
+        or os.environ.get("JIUWENSWARM_DATA_DIR")
+        or os.environ.get("HOME")
+        or os.path.expanduser("~")
+    )
+
+
 def _log_preparation_stage(stage: str, began: float) -> None:
     logger.info("[Worker] preparation stage=%s duration_ms=%.3f", stage,
                 (time.monotonic() - began) * 1000)
@@ -39,20 +65,25 @@ def _configure_openjiuwen_logging() -> None:
     apply_free_search_runtime_defaults()
 
     _logging_yaml = get_root_dir() / "config" / "logging.yaml"
-    if _logging_yaml.exists():
+    # 企业版冷加载记下合法 harness 时，根级别以该值为准，不读 logging.yaml。
+    # 空列、无此列（单机版、旧表、冷加载失败）时才认 YAML，否则默认 INFO。
+    _core_level = _harness_root_level()
+    _explicit_harness = _core_level is not None
+    if _core_level is None and _logging_yaml.exists():
         from openjiuwen.core.common.logging.log_config import configure_log
 
         configure_log(str(_logging_yaml))
         return
-
+    if _core_level is None:
+        _core_level = "INFO"
     try:
         from openjiuwen.core.common.logging.log_config import configure_log_config
 
-        _oj_home = os.environ.get("JIUWENSWARM_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+        _oj_home = _get_openjiuwen_home()
         _oj_log_dir = f"{_oj_home}/.jiuwenswarm/logs/"
         configure_log_config({
             "backend": "default",
-            "level": "INFO",
+            "level": _core_level,
             "log_path": _oj_log_dir,
             "log_file": "run/jiuwen.log",
             "output": ["console", "file"],
@@ -67,8 +98,11 @@ def _configure_openjiuwen_logging() -> None:
             _log_cfg_exc,
         )
 
-    for _lg in LogManager.get_all_loggers().values():
-        _lg.set_level(logging.CRITICAL)
+    # 单机版和无 YAML 的默认装配把框架 logger 压到 CRITICAL。
+    # 企业版已写下合法 harness 时根级别就是该值，不再压低。
+    if not _explicit_harness:
+        for _lg in LogManager.get_all_loggers().values():
+            _lg.set_level(logging.CRITICAL)
 
     from jiuwenswarm.common.utils import get_logs_dir
 
@@ -98,7 +132,8 @@ def _configure_openjiuwen_logging() -> None:
     _sec_logger.propagate = False
 
     _common_logger = logging.getLogger("common")
-    _common_logger.setLevel(logging.INFO)
+    # 无合法 harness 时上面的循环会把 common 压到 CRITICAL，这里拉回根级别。
+    _common_logger.setLevel(getattr(logging, _core_level, logging.INFO))
 
     class _PermissionEngineFilter(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
@@ -143,9 +178,13 @@ def _apply_runtime_entry_patches() -> None:
         preload_bundled_team_descriptions,
     )
     from jiuwenswarm.llm_sse_patch import apply_openai_sse_invoke_patch
+    from jiuwenswarm.openjiuwen_fs_rwlock_patch import (
+        install_fs_rwlock_task_affinity_patch,
+    )
 
     install_native_tokenizer_cache()
     install_shell_tool_safety_hooks()
+    install_fs_rwlock_task_affinity_patch()
     apply_provider_compat_patches()
     try:
         install_team_workspace_read_guard()
@@ -208,10 +247,13 @@ def _prepare_worker_configuration() -> None:
     from jiuwenswarm.agents.harness.common.recommendation.topic_controls import (
         migrate_legacy_recommendation_switches,
         migrate_recommendation_consent_state,
+        repair_missing_consent_boundary,
     )
 
     migrate_legacy_recommendation_switches()
     migrate_recommendation_consent_state()
+    # Heal enabled-without-boundary left by an enable path that skipped the freeze hook.
+    repair_missing_consent_boundary()
     _log_preparation_stage("model_migrations", began)
 
 
@@ -246,17 +288,19 @@ def preload_shared_execution_code() -> None:
 
 def preload_runtime_backend() -> None:
     """Join independent SDK code/config work before global patches or consumers."""
-    if os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1":
+    from jiuwenswarm.server.worker.early_import import current_import_ticket, _clean_description_layout
+
+    ticket = current_import_ticket()
+    if (os.environ.get("JIUWENSWARM_RUNTIME_WORKSPACE_READY") != "1"
+            or (ticket is None and not _clean_description_layout())):
         # Description indexes may be consumed by SDK module imports. Repair
         # stale description layouts first, then overlap only code imports with
         # user-workspace/configuration writes. SDK imports do not read Swarm
-        # config; execution Runtime imports remain after this joined barrier.
+        # config; all Swarm Runtime imports remain after this joined barrier.
         from jiuwenswarm.common.utils import cleanup_stale_openjiuwen_descs
 
         cleanup_stale_openjiuwen_descs()
-    # Configuration migrations use common's injected stores. Install every
-    # server provider before either required-preparation branch can consume one.
-    from jiuwenswarm.server.runtime.provider_setup import install as install_providers
+    from jiuwenswarm.server.runtime.provider_setup import install_front as install_providers
 
     began = time.monotonic()
     install_providers()
@@ -264,7 +308,7 @@ def preload_runtime_backend() -> None:
     began = time.monotonic()
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="worker-required") as preparation:
         config = preparation.submit(_prepare_worker_configuration)
-        sdk = preparation.submit(_preload_sdk_execution_modules)
+        sdk = preparation.submit(ticket.wait if ticket is not None else _preload_sdk_execution_modules)
         config.result()
         sdk.result()
     _log_preparation_stage("required_parallel_join", began)
@@ -284,13 +328,19 @@ def preload_runtime_backend() -> None:
     began = time.monotonic()
     import openjiuwen.core.runner  # noqa: F401
     _log_preparation_stage("runner_import", began)
+    # Sandbox shell wrapper for MCP CLI connectors: installed after the
+    # openjiuwen log config above, otherwise the import raises [183001]
+    # (default log_path "./logs" resolves to read-only "/logs").
+    from jiuwenswarm.server.runtime.mcp.cli_env_patch import install_shell_patch
+
+    install_shell_patch()
     began = time.monotonic()
-    import gateway.extensions.manager  # noqa: F401
-    import gateway.extensions.registry  # noqa: F401
+    import agent_gateway.extensions.manager  # noqa: F401
+    import agent_gateway.extensions.registry  # noqa: F401
     _log_preparation_stage("extension_imports", began)
     began = time.monotonic()
-    import jiuwenswarm.server.agent_ws_server  # noqa: F401
-    _log_preparation_stage("server_import", began)
+    import jiuwenswarm.server.worker.execution_host  # noqa: F401
+    _log_preparation_stage("execution_host_import", began)
     # Core persistence is independent of agent mode and optional Rail imports.
     began = time.monotonic()
     import jiuwenswarm.runtime.checkpointer  # noqa: F401

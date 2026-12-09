@@ -7,8 +7,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from jiuwenswarm.common.cron_session import cron_session_matches_job
-from gateway.common.work_mode import (
+from agent_gateway.common.work_mode import (
     DEFAULT_PROJECT_ID_CODE,
     DEFAULT_PROJECT_ID_WORK,
     DEFAULT_TUI_WORK_MODE,
@@ -17,11 +16,16 @@ from gateway.common.work_mode import (
     SUPPORTED_WORK_MODES,
     is_default_project_id,
 )
+
+from jiuwenswarm.common.cron_session import (
+    cron_session_matches_job,
+)
 from jiuwenswarm.server.runtime.session import project_store
 from jiuwenswarm.server.runtime.session.lifecycle import projection as lifecycle_projection
 from jiuwenswarm.server.runtime.session.session_info import to_session_info
 from jiuwenswarm.server.runtime.session.session_metadata import (
     collect_all_sessions_metadata,
+    pinned_session_admitted,
     sync_session_request_metadata,
 )
 from jiuwenswarm.server.runtime.session.work_mode import resolve_request_work_mode
@@ -34,7 +38,7 @@ def attribute_session_project(
     visible_project_ids: set[str],
     removed_project_ids: set[str] = frozenset(),
 ) -> str:
-    """Return the owning project ID, ``""`` for a removed project, or the default.
+    """Return the owning project ID, ``""`` for a removed project or a client app's conversation, or the default.
 
     Removed (hidden) projects keep their sessions on disk, but those sessions
     must not surface: returning ``""`` makes every caller skip them instead of
@@ -42,6 +46,10 @@ def attribute_session_project(
     record is missing entirely, or that carry no ``project_id`` at all, still
     fall back to the default project so legacy metadata stays readable.
     """
+    from jiuwenswarm.server.client_attachments.registry import conversation_app
+
+    if conversation_app(metadata) is not None:
+        return ""
     project_id = str(metadata.get("project_id") or "")
     if project_id:
         if project_id in visible_project_ids:
@@ -166,36 +174,34 @@ def load_project_info(params: dict[str, Any]) -> tuple[dict[str, Any] | None, st
     if not project_id:
         return None, "project_id is required", "BAD_REQUEST"
 
-    all_projects = project_store.list_projects(include_hidden=True, cache_bust=True)
-    visible_project_ids, removed_project_ids = split_project_ids(all_projects)
-    stats: dict[str, Any] = {
-        "session_count": 0,
-        "last_message_at": None,
-        "last_user_message_at": None,
-    }
-    for session in collect_all_sessions_metadata():
-        if session.get("channel_id") != "web" or session.get("pinned") or session.get("cron_id"):
-            continue
-        if attribute_session_project(
-            session, visible_project_ids, removed_project_ids
-        ) != project_id:
-            continue
-        stats["session_count"] += 1
-        for key in ("last_message_at", "last_user_message_at"):
-            value = session.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                if stats[key] is None or value > stats[key]:
-                    stats[key] = value
+    default_id = project_id if is_default_project_id(project_id) else None
+    project = None
+    if default_id is None:
+        project = project_store.get_project_by_id(project_id, cache_bust=True)
+        if project is None or (project.hidden and not params.get("include_hidden")):
+            return None, "project not found", "NOT_FOUND"
 
-    if is_default_project_id(project_id):
-        info = project_info_payload(None, default_id=project_id, stats=stats)
-        return {"project": info, **info}, None, None
+    stats = None
+    if params.get("include_session_stats") is not False:
+        all_projects = project_store.list_projects(include_hidden=True, cache_bust=True)
+        visible_project_ids, removed_project_ids = split_project_ids(all_projects)
+        stats = {"session_count": 0, "last_message_at": None, "last_user_message_at": None}
+        for session in collect_all_sessions_metadata():
+            if session.get("channel_id") != "web" or session.get("pinned") or session.get("cron_id"):
+                continue
+            if attribute_session_project(
+                session, visible_project_ids, removed_project_ids
+            ) != project_id:
+                continue
+            stats["session_count"] += 1
+            for key in ("last_message_at", "last_user_message_at"):
+                value = session.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    previous = stats.get(key)
+                    if previous is None or value > previous:
+                        stats[key] = value
 
-    include_hidden = bool(params.get("include_hidden"))
-    project = project_store.get_project_by_id(project_id, cache_bust=True)
-    if project is None or (project.hidden and not include_hidden):
-        return None, "project not found", "NOT_FOUND"
-    info = project_info_payload(project, stats=stats)
+    info = project_info_payload(project, default_id=default_id, stats=stats)
     return {"project": info, **info}, None, None
 
 
@@ -206,15 +212,28 @@ def load_pinned_sessions() -> dict[str, Any]:
     content, pinned conversations included.  Their ``pinned`` flag stays in the
     session metadata, so restoring the project puts them back in the pinned
     area without any bookkeeping here.
+
+    ``__cron__`` channel sessions are admitted when they carry a ``cron_id`` or
+    their directory name embeds a job id (``cron_<job_id>`` / ``cron_<ts>_<job_id>``,
+    the legacy team execution convention). Admitting the name-matched shape keeps
+    sessions that were pinned before this identity check existed visible in the
+    pinned area, so the user can unpin them from the UI; the project session
+    list and the cron group both exclude pinned sessions, so without this
+    fallback the session would disappear from every sidebar list.
+
+    Admission goes through ``session_metadata.pinned_session_admitted`` — the
+    same predicate ``set_session_pinned`` rejects on — so pin-time rejection and
+    pinned-area listing can never disagree about any channel shape.
     """
     all_projects = project_store.list_projects(include_hidden=True, cache_bust=True)
     _, removed_project_ids = split_project_ids(all_projects)
     sessions = collect_all_sessions_metadata()
     pinned = []
     for session in sessions:
-        channel_id = session.get("channel_id")
-        if not session.get("pinned") or not (
-            channel_id == "web" or (channel_id == "__cron__" and session.get("cron_id"))
+        if not session.get("pinned"):
+            continue
+        if not pinned_session_admitted(
+            session.get("session_id"), session
         ):
             continue
         if str(session.get("project_id") or "") in removed_project_ids:
@@ -231,9 +250,15 @@ def resolve_cron_binding(
     work_mode, error = resolve_request_work_mode(params, channel_id=channel_id or "web")
     if error is not None:
         return None, f"invalid work_mode: {params.get('work_mode')!r}", "BAD_REQUEST"
-    binding = project_store.resolve_cron_project_binding(
-        params.get("project_id"), params.get("project_dir"), work_mode,
-    )
+    try:
+        binding = project_store.resolve_cron_project_binding(
+            params.get("project_id"), params.get("project_dir"), work_mode,
+        )
+    except ValueError as exc:
+        # resolve_cron_project_id 对相对路径等非法入参抛 ValueError。这是参数
+        # 校验失败，必须在这里转成 BAD_REQUEST；否则会冒到 ProjectAdapter /
+        # project_repository 的通用异常兜底，被统一映射成 INTERNAL_ERROR。
+        return None, str(exc), "BAD_REQUEST"
     if binding.error is not None:
         return None, binding.error, binding.code or "BAD_REQUEST"
     return {
@@ -286,6 +311,16 @@ def _session_matches_requested_work_mode(session: dict[str, Any], raw_work_mode:
     return actual == requested
 
 
+def _session_recency_key(session: dict[str, Any]) -> tuple[float, str]:
+    """Deterministic recency key: timestamp, then ``session_id`` as tiebreaker.
+
+    Sessions sharing the same timestamp (e.g. second-level precision or bursts
+    of ``run_now``) must keep a stable order across paginated requests, so
+    ``limit``/``offset`` pages are always consistent slices of one ordering.
+    """
+    return _last_user_message_ts(session), str(session.get("session_id") or "")
+
+
 def load_project_sessions(
     params: dict[str, Any], _user_id: str
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
@@ -311,7 +346,7 @@ def load_project_sessions(
         if not _session_matches_requested_work_mode(session, params.get("work_mode")):
             continue
         matched.append(session)
-    matched.sort(key=_last_user_message_ts, reverse=True)
+    matched.sort(key=_session_recency_key, reverse=True)
     total = len(matched)
     page = matched[offset:offset + limit] if limit is not None else matched[offset:]
     return {
@@ -389,7 +424,7 @@ def load_project_cron_sessions(
         ):
             continue
         matched.append(session)
-    matched.sort(key=_last_user_message_ts, reverse=True)
+    matched.sort(key=_session_recency_key, reverse=True)
     total = len(matched)
     page = matched[offset:offset + limit] if limit is not None else matched[offset:]
     return {

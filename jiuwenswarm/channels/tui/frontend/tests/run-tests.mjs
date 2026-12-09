@@ -52,6 +52,10 @@ import { formatModeForDisplay, normalizeToClientMode } from "../dist/core/modes.
 import { createInitCommand } from "../dist/core/commands/builtins/init.js";
 import { createSimplifyCommand } from "../dist/core/commands/builtins/simplify.js";
 import {
+  createSandboxCommand,
+  refreshSandboxCommandPresentation,
+} from "../dist/core/commands/builtins/sandbox.js";
+import {
   bindPermissionCardAnswer,
   handleIncomingFrame,
 } from "../dist/core/event-handlers.js";
@@ -305,6 +309,21 @@ assert.deepEqual(
   ),
   [{ selected_options: ["本次允许"], card_id: "card-2" }],
 );
+
+for (const size of [128, 129, 512, 513]) {
+  const callId = "c".repeat(size);
+  handleIncomingFrame(permissionDelegate, {
+    event: "chat.ask_user_question",
+    payload: {
+      request_id: callId, source: "permission_interrupt",
+      questions: [{ header: "Permission", question: "Continue?", options: [], card_id: callId }],
+    },
+  });
+  const pending = capturedPermissionQuestions.at(-1);
+  assert.equal(pending.questions[0]?.cardId, size <= 512 ? callId : undefined);
+  assert.deepEqual(bindPermissionCardAnswer([{ selected_options: ["allow_once"] }], pending.questions),
+    size <= 512 ? [{ selected_options: ["allow_once"], card_id: callId }] : []);
+}
 
 const narrowQuestionTitle =
   "[Redis 方案] Redis 接入有三种方案，范围和依赖递增。请根据当前项目选择。";
@@ -2053,6 +2072,49 @@ assert.equal(
   false,
 );
 assert.match(cancelledDevInitEntries.at(-1).content, /cancelled.*not installed/i);
+
+{
+  const command = createSandboxCommand();
+  const items = [];
+  const requests = [];
+  let payload = {
+    type: "adx-environment",
+    enabled: true,
+    runtime: "runsc",
+    mounts: [{ host_path: "/shared/data", target: "/data", options: ["ro"] }],
+  };
+  const ctx = {
+    sessionId: "sandbox-status",
+    addItem: (item) => items.push(item),
+    request: async (method, params) => {
+      assert.equal(method, "command.sandbox");
+      requests.push(params);
+      return payload;
+    },
+  };
+  assert.equal(await refreshSandboxCommandPresentation(ctx), "adx-environment");
+  assert.equal(command.takesArgs, false);
+  assert.deepEqual(await command.completion(), []);
+  await command.action(ctx, "");
+  assert.deepEqual(items.at(-1).meta.items, [
+    { label: "enabled", value: "on" },
+    { label: "runtime", value: "runsc" },
+    { label: "mounts", value: "/shared/data -> /data (ro)" },
+  ]);
+  await command.action(ctx, "enable");
+  assert.equal(items.at(-1).kind, "error");
+  assert.deepEqual(requests, [{ sub: "status" }, { sub: "status" }]);
+
+  payload = { type: "yuanrong", enabled: true, executor: "conch" };
+  assert.equal(await refreshSandboxCommandPresentation(ctx), "yuanrong");
+  await command.action(ctx, "");
+  assert.deepEqual(items.at(-1).meta.items[1], { label: "executor", value: "conch" });
+
+  payload = { type: "jiuwenbox", runtime: { enabled: false } };
+  assert.equal(await refreshSandboxCommandPresentation(ctx), "jiuwenbox");
+  assert.equal(command.takesArgs, true);
+  assert.ok((await command.completion()).includes("enable"));
+}
 
 console.log("frontend tests passed");
 

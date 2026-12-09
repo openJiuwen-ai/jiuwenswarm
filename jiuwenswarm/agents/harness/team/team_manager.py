@@ -35,23 +35,36 @@ from openjiuwen.harness.rails import (
 )
 from openjiuwen.harness_protocol.state import HarnessState
 
-from gateway.common.cron_team_completion import (
+from agent_gateway.common.cron_team_completion import (
     _cron_solo_harness_end_pending,
     apply_cron_team_round_event,
     cron_team_round_should_end,
     new_cron_team_round_state,
 )
-from gateway.common.model_selection import ModelSelection as SwarmModelSelection
+from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
 from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
 from jiuwenswarm.common.log_preview import preview_text
-from jiuwenswarm.common.utils import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_trace_dir
+from jiuwenswarm.common.team_mcp_auth import TeamMcpTurn, current_team_mcp_turn
 
 configure_agent_teams_home()
 
-from jiuwenswarm.agents.harness.observability_runtime import build_observability_config
+from jiuwenswarm.agents.harness.observability_runtime import (
+    build_observability_config,
+    forget_observability_demand,
+    observability_state_lock,
+    remember_observability_demand,
+    sync_observability_export_policy,
+)
+from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
+    has_pending_skill_evolution_approval,
+)
 from jiuwenswarm.agents.harness.team.config_loader import (
     get_effective_team_model_entries,
     load_team_spec_dict,
+)
+from jiuwenswarm.agents.harness.team.rail_registry import (
+    WeakRegistry, WeakRegistryList, weak_mount, weak_pair, weak_value,
 )
 from jiuwenswarm.agents.harness.team.distributed_runtime import (
     ensure_postgresql_for_leader,
@@ -87,6 +100,11 @@ from jiuwenswarm.common.config import (
     get_skill_evolution_enabled,
     get_symphony_evolution_enabled,
 )
+from jiuwenswarm.common.observability_config import (
+    is_observability_enabled,
+    observability_export_settings,
+    resolve_observability_section,
+)
 from jiuwenswarm.common.reasoning_injector import build_reasoning_model_request_kwargs
 from jiuwenswarm.observability.config import load_trajectory_store_settings
 from jiuwenswarm.observability.runtime import (
@@ -113,6 +131,103 @@ TEAM_EVENT_QUEUE_MAXSIZE = 64
 _WAITER_PUT_RECHECK_TIMEOUT_SEC = 0.1
 _WAITER_PUT_TIMEOUT_LOG_INTERVAL_SEC = 5.0
 _TEAM_ROUND_FINAL_GRACE_SECONDS = 2.0
+# Short TTL for live paused-runner lookups (session.get_metadata burst).
+_PAUSED_RUNNER_CACHE_TTL_SEC = 1.5
+_paused_runner_cache: dict[str, tuple[float, str | None]] = {}
+
+_PAUSE_SUCCESS_OUTCOMES = frozenset({"parked", "already_paused", "already_idle"})
+
+
+@dataclass(frozen=True)
+class PauseSessionResult:
+    """Structured team pause outcome for interrupt_result and lifecycle merge."""
+
+    work_stopped: bool
+    resumable: bool
+    outcome: str
+
+    @property
+    def success(self) -> bool:
+        """User stop intent completed (parked, already paused, or already idle)."""
+        return self.outcome in _PAUSE_SUCCESS_OUTCOMES
+
+
+def merge_pause_session_results(
+    *results: PauseSessionResult | None,
+) -> PauseSessionResult:
+    """OR-merge lifecycle and adapter pause results for one unary interrupt."""
+    present = [item for item in results if item is not None]
+    if not present:
+        return PauseSessionResult(
+            work_stopped=False,
+            resumable=False,
+            outcome="failed",
+        )
+    work_stopped = any(item.work_stopped for item in present)
+    resumable = any(item.resumable for item in present)
+    outcomes = {item.outcome for item in present}
+    if resumable:
+        if "parked" in outcomes:
+            outcome = "parked"
+        elif "already_paused" in outcomes:
+            outcome = "already_paused"
+        else:
+            outcome = "parked"
+    elif work_stopped:
+        outcome = "already_idle"
+    else:
+        for candidate in (
+            "cancel_preempted",
+            "generation_mismatch",
+            "round_fence_refused",
+            "failed",
+        ):
+            if candidate in outcomes:
+                outcome = candidate
+                break
+        else:
+            outcome = "failed"
+    return PauseSessionResult(
+        work_stopped=work_stopped,
+        resumable=resumable,
+        outcome=outcome,
+    )
+
+
+def _invalidate_paused_runner_cache(session_id: str | None = None) -> None:
+    """Drop paused-runner cache for one session or the whole process."""
+    if session_id is None:
+        _paused_runner_cache.clear()
+        return
+    sid = str(session_id or "").strip()
+    if sid:
+        _paused_runner_cache.pop(sid, None)
+
+
+def _persist_session_paused_flag(session_id: str, *, is_paused: bool) -> None:
+    """Durable session pause bit for enterprise HTTP refresh (not Runner-only)."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return
+    _invalidate_paused_runner_cache(sid)
+    try:
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            update_session_metadata,
+        )
+
+        update_session_metadata(
+            session_id=sid,
+            is_paused=bool(is_paused),
+            touch_last_message_at=False,
+            sync_write=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[TeamManager] persist is_paused failed: session_id=%s is_paused=%s error=%s",
+            sid,
+            is_paused,
+            exc,
+        )
 
 
 def _safe_payload_preview(payload: Any) -> str:
@@ -143,36 +258,40 @@ def sync_team_observability() -> None:
     """Synchronize observability state with current config.
 
     Called before each ``Runner.run_agent_team_streaming`` so that
-    hot-reloading the ``team_observability.enabled`` flag takes
-    effect immediately:
-
-    * disabled → enabled : ``init_observability()``
-    * enabled → disabled : ``shutdown_observability()``
-    * unchanged          : no-op
+    hot-reloading the ``observability.enabled`` flag takes
+    effect on the next request, including export demands held by an idle Agent.
 
     The Web trajectory store is an independent fan-out owned by
     ``sync_trajectory_runtime``; Team tracing keeps its own demand so
-    disabling Team observability never tears down a trajectory sink another
-    runtime still uses.
+    shutting down Team alone preserves another runtime's sink. Disabling the
+    global trajectory setting stops the shared sink regardless of its owners.
 
-    Evolution also requests the provider when the explicit switch is disabled.
+    Evolution also requests the provider when the explicit switch is
+    disabled, as a capture-only demand that never opens the export gate.
     """
+    with observability_state_lock:
+        _sync_team_observability_locked()
+
+
+def _sync_team_observability_locked() -> None:
+    """Refresh shared config and Team lifecycle under the platform lock."""
     global _observability_active
     config = get_config()
-    cfg = config.get("team_observability", {}) or {}
+    section = resolve_observability_section(config)
+    sync_observability_export_policy(is_observability_enabled(section))
+    cfg = observability_export_settings(section)
     trajectory_settings = load_trajectory_store_settings(config)
     evolution_requested = get_skill_evolution_enabled(
         config
     ) or get_symphony_evolution_enabled(config)
     # The Web trajectory store needs the provider exactly like single-Agent
-    # does: spans must be exported so the record processor can fan them out to
+    # does: spans must be captured so the record processor can fan them out to
     # the SQLite sink. ``trajectory_ui.enabled`` therefore also pulls the
-    # provider up, mirroring ``sync_agent_observability``.
-    want_enabled = (
-        bool(cfg.get("enabled", False))
-        or trajectory_settings.enabled
-        or evolution_requested
-    )
+    # provider up — but only as a capture demand. Evolution is a capture
+    # demand too: it reads spans through ``TrajectorySpanProcessor``, never
+    # the exporter. Only the explicit switch opens the export gate.
+    export_wanted = is_observability_enabled(section)
+    want_enabled = export_wanted or trajectory_settings.enabled or evolution_requested
 
     # Always synchronize the trajectory store first (start when its setting is
     # enabled, tear the sink down otherwise); the provider decision below only
@@ -188,13 +307,16 @@ def sync_team_observability() -> None:
         return
 
     try:
-        traces_dir = str(cfg.get("traces_dir") or get_user_workspace_dir() / ".trace")
+        traces_dir = str(cfg.get("traces_dir") or get_trace_dir())
         obs_cfg = build_observability_config(
             cfg,
             service_name="jiuwenswarm",
             traces_dir=traces_dir,
         )
-        provider_existed = team_observability.acquire_observability(obs_cfg)
+        provider_existed = team_observability.acquire_observability(
+            obs_cfg, export=export_wanted
+        )
+        remember_observability_demand("team")
         was_active = _observability_active
         _observability_active = True
         if not was_active and not provider_existed:
@@ -223,6 +345,12 @@ def sync_team_observability() -> None:
 
 def shutdown_team_observability() -> None:
     """Shutdown team observability (called on disable or process exit)."""
+    with observability_state_lock:
+        _shutdown_team_observability_locked()
+
+
+def _shutdown_team_observability_locked() -> None:
+    """Release Team resources under the shared platform lock."""
     global _observability_active
     try:
         if not shutdown_trajectory_runtime(demand="team"):
@@ -233,20 +361,32 @@ def shutdown_team_observability() -> None:
         return
     try:
         team_observability.release_observability()
+        forget_observability_demand("team")
         _observability_active = False
         logger.info("[TeamObservability] disabled")
     except Exception as exc:
         logger.warning("[TeamObservability] shutdown failed: %s", exc)
 
 
-@dataclass
+@dataclass(init=False)
 class TeamRailMountContext:
-    """Context needed to rebuild team rails after a hot config toggle."""
+    """Non-owning context used to rebuild a live harness's rails on hot reload."""
 
-    agent: Any
+    _agent_ref: Callable[[], Any] = field(repr=False)
     member_info: MemberInfo
     runtime: RuntimeInfo
     team_workspace: TeamWorkspaceInfo
+
+    def __init__(self, agent: Any, member_info: MemberInfo, runtime: RuntimeInfo,
+                 team_workspace: TeamWorkspaceInfo):
+        self._agent_ref = weak_value(agent)
+        self.member_info = member_info
+        self.runtime = runtime
+        self.team_workspace = team_workspace
+
+    @property
+    def agent(self) -> Any:
+        return self._agent_ref()
 
 
 @dataclass
@@ -258,6 +398,7 @@ class _ActiveTeamRound:
     release_admission: Callable[[], Awaitable[None]] | None = None
     defer_terminal_release: bool = False
     terminal_armed: bool = False
+    mcp_turn: TeamMcpTurn | None = field(default=None, repr=False)
     # 本回合见证过 swarmflow 终态事件（workflow.updated 转入 completed/failed/
     # stopped）。收尾探测据此区分「本回合正在汇报 flow 结果」与「上一回合遗留
     # 的终态 run」；标记随回合对象生灭，不跨回合。
@@ -352,6 +493,7 @@ class TeamManager:
         self._stream_tasks: dict[str, asyncio.Task] = {}
         self._stream_task_generations: dict[str, int] = {}
         self._session_generations: dict[str, int] = {}
+        self._smart_permission_sessions: dict[str, Any] = {}
         self._request_generations: dict[tuple[str, str], int] = {}
         self._waiter_generations: dict[tuple[str, str], int] = {}
         # session_id → request_ids registered as attach-only observation
@@ -395,6 +537,10 @@ class TeamManager:
         self._active_rounds: dict[str, _ActiveTeamRound] = {}
         self._stopping_requests: set[str] = set()
         self._request_stop_events: dict[str, asyncio.Event] = {}
+        # Nested teardown windows (a pause request running inside a cron round
+        # handoff, a fenced stop overlapping a pause) each hold one depth
+        # level; waiters wake only when the outermost holder releases.
+        self._request_stop_depths: dict[str, int] = {}
         # session_id → cron team round completion state. Lifetime-coupled to
         # _pending_waiters: set by _try_finish_cron_team_stream, popped by the
         # finisher coroutines once the cron stream ends.
@@ -404,22 +550,23 @@ class TeamManager:
         # misidentified as first requests.
         self._initialized_sessions: set[str] = set()
         # session_id → TeamSkillEvolutionRail instance (set by customizer, used for drain/approval)
-        self._team_skill_rails: dict[str, Any] = {}
+        self._team_skill_rails = WeakRegistry()
         # session_id → member SkillEvolutionRail instances
-        self._team_member_skill_evolution_rails: dict[str, list[Any]] = {}
+        self._team_member_skill_evolution_rails: dict[str, WeakRegistryList] = {}
         # session_id → TeamSkillCreateRail instance
-        self._team_skill_create_rails: dict[str, Any] = {}
+        self._team_skill_create_rails = WeakRegistry()
         # session_id → context used to rebuild team rails on config enable
-        self._team_rail_contexts: dict[str, TeamRailMountContext] = {}
+        self._team_rail_contexts = WeakRegistry(weak_mount)
         # session_id → latest in-memory canonical evolution switch.  Slash
         # handling and other request hot paths must consult this snapshot
         # instead of re-reading config.yaml.
         self._team_evolution_enabled: dict[str, bool] = {}
+        self._team_evolution_auto_save: bool | None = None
         # session_id → teammate contexts used to rebuild member rails after a
         # disabled → enabled hot toggle without recreating the team runtime.
-        self._team_member_rail_contexts: dict[str, list[TeamRailMountContext]] = {}
+        self._team_member_rail_contexts: dict[str, WeakRegistryList] = {}
         # session_id → live rails and owning DeepAgent, for hot-unregister
-        self._team_live_rails: dict[str, list[tuple[Any, Any]]] = {}
+        self._team_live_rails: dict[str, WeakRegistryList] = {}
         # session_id → evolution watcher task
         self._team_evolution_watchers: dict[str, asyncio.Task] = {}
         # session_id → runtime_ready requested a watcher before the rail registered
@@ -432,6 +579,15 @@ class TeamManager:
         self._session_inactive_reporter: (
             Callable[[str], Awaitable[None]] | None
         ) = None
+        self._teammate_quota_notice_emitted: dict[str, bool] = {}
+        # Request id of the last round that ENDED per session — normally the
+        # round whose terminal frame was broadcast, and also a round released
+        # without one (interrupt / abort), refreshed at release_round so an
+        # interrupted round can not leave a stale earlier record behind. The
+        # ownership guard compares against it to drop stale close-ups, and the
+        # close-up producer attributes its terminal via the getter
+        # (issue #7303).
+        self._last_terminal_broadcast: dict[str, str] = {}
 
     def bind_generation(self, session_id: str, generation: int) -> None:
         """Bind future process-local Team handles to one Session generation."""
@@ -441,7 +597,93 @@ class TeamManager:
                 f"stale Team generation: session={session_id} "
                 f"expected={current} actual={generation}"
             )
+        permission_state = self._smart_permission_sessions.get(session_id)
+        if permission_state is not None and permission_state.generation != generation:
+            if permission_state.cutover_members:
+                raise ValueError("team_permission_recovery_owner_changed")
+            permission_state.close()
         self._session_generations[session_id] = generation
+
+    def get_smart_permission_session(self, session_id: str) -> Any:
+        """Return only the live Host permission scope of this generation."""
+        state = self._smart_permission_sessions.get(session_id)
+        if state is None or not state.active or not self.generation_matches(session_id, state.generation):
+            return None
+        return state
+
+    def get_paused_smart_permission_session(self, session_id: str) -> Any:
+        state = self._smart_permission_sessions.get(session_id)
+        if state is not None and state.paused_intent is not None and self.generation_matches(
+            session_id, state.generation,
+        ):
+            return state
+        return None
+
+    def get_smart_permission_cutover(self, session_id: str) -> Any:
+        state = self._smart_permission_sessions.get(session_id)
+        return state if state is not None and state.cutover_members else None
+
+    async def assert_smart_permission_cutover_ready(
+        self, session_id: str, team_name: str, team_spec: Any,
+    ) -> None:
+        from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import (
+            assert_no_smart_interruption_for_ordinary_start,
+            read_team_permission_cutover,
+        )
+
+        if self.get_smart_permission_cutover(session_id) is not None:
+            raise ValueError("team_permission_recovery_stop_required")
+        record = await read_team_permission_cutover(session_id, team_name)
+        if record is not None and record["phase"] != "completed":
+            raise ValueError("team_permission_recovery_cutover_incomplete")
+        await assert_no_smart_interruption_for_ordinary_start(session_id, team_name, team_spec)
+        if self.get_smart_permission_cutover(session_id) is not None:
+            raise ValueError("team_permission_recovery_cutover_incomplete")
+
+    def _close_smart_permission_admission(self, session_id: str) -> None:
+        state = self.get_smart_permission_session(session_id)
+        if state is not None and not state.cutover_members:
+            state.close()
+
+    def has_smart_permission_sessions(self) -> bool:
+        return any(state.active for state in self._smart_permission_sessions.values())
+
+    def notify_permissions_changed(self, permissions: dict, session_id: str | None = None) -> None:
+        for sid, state in self._smart_permission_sessions.items():
+            if session_id is None or session_id == sid:
+                state.pending_permissions = copy.deepcopy(permissions)
+
+    def can_reload_smart_permissions(self, session_id: str, state: Any) -> bool:
+        return not (
+            state.cutover_members or self.is_round_active(session_id) or self.has_inflight_request(session_id)
+            or is_team_session_running(session_id)
+            or any(scope.dispatch.has_live(session_id) for scope in state.members.values())
+        )
+
+    def accept_smart_permission_turn(self, session_id: str, request_id: str, turn: Any, *,
+                                     permissions: dict | None = None) -> Any:
+        """Accept authenticated input before delivering it to any Team member."""
+        from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
+            TeamSmartPermissionSession,
+        )
+
+        state = self.get_paused_smart_permission_session(session_id) or self.get_smart_permission_session(session_id)
+        if state is None:
+            previous = self._smart_permission_sessions.get(session_id)
+            if previous is not None:
+                previous.close()
+            state = TeamSmartPermissionSession(
+                session_id, self._session_generations.get(session_id),
+                installed_permissions=copy.deepcopy(permissions if permissions is not None else
+                                                    get_config().get("permissions", {})),
+            )
+            self._smart_permission_sessions[session_id] = state
+        previous_revision = state.revision
+        state.accept(request_id, turn)
+        if previous_revision != state.revision and state.paused_intent is None:
+            from jiuwenswarm.agents.harness.common.rails.permissions.owner_scopes import TOOL_PERMISSION_CONTEXT
+            state.owner = copy.deepcopy(TOOL_PERMISSION_CONTEXT.get())
+        return state
 
     def set_round_state_reporter(
         self,
@@ -487,6 +729,10 @@ class TeamManager:
         if not self.generation_matches(session_id, generation):
             return False
         return session_id in self._stream_tasks
+
+    def get_stream_task(self, session_id: str) -> asyncio.Task | None:
+        """Return the registered worker without changing its ownership."""
+        return self._stream_tasks.get(session_id)
 
     def pop_stream_task(
         self,
@@ -562,10 +808,19 @@ class TeamManager:
         return bool(self._pending_waiters.get(session_id))
 
     def has_interactive_waiter(self, session_id: str) -> bool:
-        """Return whether a non-automation consumer owns the persistent stream."""
+        """Return whether a non-automation consumer owns the persistent stream.
+
+        Attach-only subscriptions are pure observers: they never own the
+        Team stream, so their presence must not count as an interactive
+        consumer. Counting them left rounds after an interrupt (which tears
+        down the owning stream while the gateway-side attach relay dies)
+        with no waiter of their own: every broadcast was routed into the
+        dead attach queue and never reached the frontend.
+        """
         exclusive_request_id = self._exclusive_waiters.get(session_id)
+        attach_ids = self._attach_waiter_ids.get(session_id, set())
         return any(
-            request_id != exclusive_request_id
+            request_id != exclusive_request_id and request_id not in attach_ids
             for request_id, _queue in self._pending_waiters.get(session_id, ())
         )
 
@@ -593,6 +848,10 @@ class TeamManager:
             self._exclusive_waiters[session_id] = request_id
         if attach_only:
             self._attach_waiter_ids.setdefault(session_id, set()).add(request_id)
+
+    def is_attach_waiter(self, session_id: str, request_id: str) -> bool:
+        """Whether a registered request only observes Team events."""
+        return request_id in self._attach_waiter_ids.get(session_id, ())
 
     def remove_waiter(
         self,
@@ -673,6 +932,18 @@ class TeamManager:
             return input_waiters
         return waiters[:1]
 
+    def detach_other_interactive_waiters(self, session_id: str, keep_request_id: str) -> None:
+        """Drop other browser waiters so a stalled connection cannot block broadcast.
+
+        Exclusive automation waiters stay. The kept request is attached afterwards.
+        """
+        exclusive_request_id = self._exclusive_waiters.get(session_id)
+        waiters = list(self._pending_waiters.get(session_id, ()))
+        for request_id, _queue in waiters:
+            if request_id == keep_request_id or request_id == exclusive_request_id:
+                continue
+            self.remove_waiter(session_id, request_id)
+
     async def broadcast_event(
         self,
         session_id: str,
@@ -730,6 +1001,85 @@ class TeamManager:
                 event.get("rid"),
             )
             return False
+        frame_request_id = str(event.get("request_id") or "").strip()
+        if terminal and frame_request_id:
+            # A terminal frame that carries a request_id declares which round
+            # it belongs to. Compare that against the round state (#7303):
+            #   - while a round is active and has not produced any work yet
+            #     (no final seen, no task created), a terminal attributed to
+            #     another round is the previous round's quiescence arriving
+            #     late and would truncate the new round's event stream
+            #     (issue #7303, variant 2);
+            #   - while a round is active and HAS produced work — its final
+            #     seen, or tasks it dispatched finished — the frame is that
+            #     round's own close-up whose attribution was polluted by the
+            #     previous round's broadcast record (the core idle marker
+            #     carries no round identity, and a task.created after an
+            #     interim final resets the completion latch, so the close-up
+            #     may well be the round's only terminal). Re-attribute it to
+            #     the active round so delivery keeps the legacy behavior:
+            #     the round closes and releases instead of hanging with its
+            #     only terminal frame dropped;
+            #   - in the inter-round window the unarmed guard above is blind,
+            #     so a terminal repeating the last finalized round is a
+            #     duplicate close-up and is dropped (issue #7303, variant 1).
+            # Frames without a request_id keep the legacy behavior (e.g. a
+            # mailbox round's only terminal).
+            if current_round is not None and frame_request_id != current_round.request_id:
+                # The frame carries another round's request_id. Whether it is
+                # THIS round's own close-up (whose attribution was polluted by
+                # the previous round's broadcast record) or the previous
+                # round's late quiescence is told by the round's own state of
+                # rest, never by work in flight: a round with tasks still
+                # open is running, so the quiescence the frame describes
+                # cannot be its own — drop it rather than deliver an early
+                # terminal (review: the round must not be cut short while its
+                # tasks are unfinished). A deferred round (cron / heartbeat)
+                # never feeds the completion state — the observer skips
+                # deferred rounds — so its latch-based signals are unusable
+                # and its close-up is dropped too; bounded rounds own a
+                # separate completion chain (the grace finisher emits their
+                # terminal), so dropping costs a short delay instead of a
+                # truncated round. Prefer dropping over mis-attribution.
+                has_work = current_round.completion_state.get("leader_final_seen") or (
+                    current_round.completion_state.get("tasks_ever_created")
+                    and not current_round.completion_state.get("open_team_tasks")
+                )
+                if not has_work:
+                    # Dropped frame note (self-healing paths): a round that
+                    # reached this branch without any recorded work is a
+                    # freshly admitted round whose own closing chain is still
+                    # ahead — the grace finisher synthesizes its terminal on
+                    # the leader's final, the stream finally emits a terminal
+                    # when the runtime ends without one, and rounds broken by
+                    # steering/interrupt release through the abort chain. The
+                    # core idle marker only fires once every member is at
+                    # rest, and a leader at rest has settled its round — so a
+                    # genuinely workless round seeing a close-up here is the
+                    # previous round's late quiescence, not this round's only
+                    # terminal.
+                    logger.warning(
+                        "[TeamManager] ignored terminal attributed to a released round: "
+                        "session_id=%s request_id=%s active_round=%s",
+                        session_id,
+                        frame_request_id,
+                        current_round.request_id,
+                    )
+                    return False
+                # The active round already produced work: accept this as its
+                # close-up, re-attributed to the active round.
+                event = {**event, "request_id": current_round.request_id}
+                frame_request_id = current_round.request_id
+            if current_round is None:
+                last_terminal = self._last_terminal_broadcast.get(session_id)
+                if last_terminal is not None and last_terminal == frame_request_id:
+                    logger.warning(
+                        "[TeamManager] ignored duplicate terminal after round release: "
+                        "session_id=%s request_id=%s",
+                        session_id,
+                        frame_request_id,
+                    )
+                    return False
         if not terminal and current_round is not None:
             current_round.terminal_armed = True
         if current_round is not None and self._is_workflow_terminal_event(event):
@@ -743,9 +1093,7 @@ class TeamManager:
                     task_id = str(task["task_id"])
                     status = task.get("status")
                     task_type = str(task.get("type") or "")
-                    if status in {"completed", "cancelled", "failed"} or task_type.endswith(
-                        (".completed", ".cancelled", ".verified")
-                    ):
+                    if self._is_terminal_team_task(event):
                         current_round.open_archive_tasks.discard(task_id)
                     elif status or task_type.endswith((".created", ".started", ".claimed")):
                         current_round.open_archive_tasks.add(task_id)
@@ -756,10 +1104,31 @@ class TeamManager:
             }:
                 current_round.continued_after_flow = True
 
+        from jiuwenswarm.server.runtime.group_execution import project_group_stream_event
+
+        projected = await project_group_stream_event(session_id, event)
+        if projected is None:
+            return
+        event = projected
+        if terminal:
+            # Record the terminal owner only after the frame passed the group
+            # projection: a frame the projection drops must not become the
+            # recorded "last broadcast" owner, or a later close-up attributed
+            # to it would be mistaken for a duplicate and dropped too — the
+            # session would then never receive a terminal at all (issue #7303).
+            terminal_owner = (
+                current_round.request_id
+                if current_round is not None
+                else str(event.get("request_id") or "").strip()
+            )
+            if terminal_owner:
+                self._last_terminal_broadcast[session_id] = terminal_owner
         waiters = self._select_broadcast_waiters(session_id)
 
         if not waiters:
-            if self._is_workflow_terminal_event(event):
+            if self._is_workflow_terminal_event(event) or event_type == "team.recovery":
+                # Recovery runs without an interactive waiter. Its state must
+                # still reach the page through the existing server-push path.
                 # A cancel/stop kills the chat stream (and with it the waiters)
                 # before the engine unwinds and emits the terminal workflow
                 # status ~1s later; the normal broadcast has nowhere to land and
@@ -767,6 +1136,12 @@ class TeamManager:
                 # opens the workflows view. Fall back to the gateway server-push
                 # side channel, which delivers events without a chat stream.
                 await self._push_event_without_waiter(
+                    session_id, event, channel_id=channel_id
+                )
+            elif self._is_terminal_team_task(event):
+                # 队长流结束时直播等待者已经摘掉。之后才到终态的子任务
+                # 进了历史，打开着的团队页收不到这帧。沿直播用的 session_live 推出去。
+                self._publish_terminal_team_task_live(
                     session_id, event, channel_id=channel_id
                 )
             elif terminal:
@@ -866,6 +1241,59 @@ class TeamManager:
         return bool(waiters)
 
     @staticmethod
+    def _is_terminal_team_task(event: dict[str, Any]) -> bool:
+        """team.task 是否把卡片收口。和回合里从进行中名单去掉任务用同一套状态。"""
+        if str(event.get("event_type") or "") != "team.task":
+            return False
+        task = event.get("event")
+        if not isinstance(task, dict):
+            return False
+        status = task.get("status")
+        task_type = str(task.get("type") or "")
+        return status in {"completed", "cancelled", "failed"} or task_type.endswith(
+            (".completed", ".cancelled", ".verified")
+        )
+
+    @staticmethod
+    def _publish_terminal_team_task_live(
+        session_id: str,
+        event: dict[str, Any],
+        *,
+        channel_id: str | None = None,
+    ) -> None:
+        """没有等待者时，把终态 team.task 推到企业版团队直播。"""
+        from jiuwenswarm.enterprise.team.push_fanout import publish
+        from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
+        from jiuwenswarm.server.runtime.agent_adapter.team_helpers import (
+            _build_team_event_chunk_meta,
+        )
+
+        payload = dict(event)
+        payload.setdefault("session_id", session_id)
+        try:
+            agent_ref, metadata = _build_team_event_chunk_meta(payload)
+            wire_metadata = dict(metadata or {})
+            wire_metadata["delivery_scope"] = "session_live"
+            publish(
+                build_server_push_wire(
+                    {
+                        "request_id": f"team-session-live:{session_id}",
+                        "channel_id": str(channel_id or ""),
+                        "session_id": session_id,
+                        "payload": payload,
+                        "is_complete": False,
+                        "agent_ref": agent_ref,
+                        "metadata": wire_metadata,
+                    }
+                )
+            )
+        except Exception:
+            logger.exception(
+                "[TeamManager] failed to publish terminal team.task session_id=%s",
+                session_id,
+            )
+
+    @staticmethod
     def _is_workflow_terminal_event(event: dict[str, Any]) -> bool:
         """Whether the event is a workflow.updated carrying a terminal status."""
         if not isinstance(event, dict) or event.get("event_type") != "workflow.updated":
@@ -884,24 +1312,11 @@ class TeamManager:
         channel_id: str | None = None,
     ) -> None:
         """Deliver a waiter-less terminal event via gateway server push."""
-        try:
-            from jiuwenswarm.server.agent_ws_server import AgentWebSocketServer
+        from jiuwenswarm.runtime.host_services import send_runtime_push
 
-            server = AgentWebSocketServer.get_instance()
-        except Exception:
-            logger.warning(
-                "[TeamManager] waiter-less push fallback: server unavailable: "
-                "session_id=%s event_type=%s is_processing=%s round_id=%s",
-                session_id,
-                event.get("event_type"),
-                event.get("is_processing"),
-                event.get("rid"),
-                exc_info=True,
-            )
-            return
         payload = dict(event)
         payload.setdefault("session_id", session_id)
-        pushed = await server.send_push(
+        pushed = await send_runtime_push(
             {
                 "request_id": "",
                 "channel_id": str(channel_id or "").strip() or "web",
@@ -942,7 +1357,21 @@ class TeamManager:
         event: dict[str, Any],
     ) -> None:
         """Synthesize a terminal for supported final-only Team runtimes."""
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
         apply_cron_team_round_event(current_round.completion_state, event)
+        if is_enterprise():
+            kind = str(event.get("event_type") or "")
+            if kind == "chat.ask_user_question" or "permission" in kind:
+                current_round.completion_state["waiting_user"] = True
+            elif kind in {
+                "chat.delta",
+                "chat.reasoning",
+                "chat.tool_call",
+                "chat.tool_result",
+                "chat.final",
+            }:
+                current_round.completion_state["waiting_user"] = False
         should_end = cron_team_round_should_end(current_round.completion_state)
         pending_task = current_round.completion_task
         if not should_end:
@@ -954,7 +1383,10 @@ class TeamManager:
             return
         grace_seconds = (
             _TEAM_ROUND_FINAL_GRACE_SECONDS
-            if _cron_solo_harness_end_pending(current_round.completion_state)
+            if (
+                _cron_solo_harness_end_pending(current_round.completion_state)
+                or is_enterprise()
+            )
             else 0.0
         )
         current_round.completion_task = asyncio.create_task(
@@ -983,22 +1415,58 @@ class TeamManager:
             return
         if not cron_team_round_should_end(current.completion_state):
             return
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
         logger.info(
             "[TeamProcessingStatus] generated: original_event=chat.final source=interactive_round_grace_finished "
             "session_id=%s request_id=%s is_processing=False is_complete=True",
             session_id,
             request_id,
         )
-        await self.broadcast_event(
-            session_id,
-            {
-                "event_type": "chat.processing_status",
-                "session_id": session_id,
-                "request_id": request_id,
-                "is_processing": False,
-                "is_complete": True,
-            },
-        )
+        payload: dict[str, Any] = {
+            "event_type": "chat.processing_status",
+            "session_id": session_id,
+            "request_id": request_id,
+            "is_processing": False,
+            "is_complete": True,
+        }
+        if is_enterprise():
+            payload["idle"] = True
+        await self.broadcast_event(session_id, payload)
+
+    def last_terminal_broadcast(self, session_id: str) -> str | None:
+        """Return the request id of the last round that ended.
+
+        Normally the round whose terminal frame was broadcast; a round released
+        without one (interrupt / abort) refreshes the record at release time so
+        the close-up producer attributes to the round that actually ended, not
+        a stale earlier one, and the broadcast guard can compare ownership
+        instead of guessing (issue #7303).
+        """
+        return self._last_terminal_broadcast.get(session_id)
+
+    def note_new_user_content(self, session_id: str) -> None:
+        """Cancel a quiet-end timer when the user sends a new sentence.
+
+        Enterprise follow-ups call this. An empty answer or permission confirm
+        does not, so that reply stays on the current round.
+        """
+        current = self._active_rounds.get(session_id)
+        if current is None:
+            return
+        current.completion_state["waiting_user"] = False
+        current.completion_state["leader_final_seen"] = False
+        pending_task = current.completion_task
+        if pending_task is not None and not pending_task.done():
+            pending_task.cancel()
+        current.completion_task = None
+
+    def claim_teammate_quota_notice(self, session_id: str) -> bool:
+        """Emit at most one teammate-quota user notice per round."""
+        if self._teammate_quota_notice_emitted.get(session_id):
+            return False
+        self._teammate_quota_notice_emitted[session_id] = True
+        return True
 
     def begin_round(
         self,
@@ -1020,10 +1488,16 @@ class TeamManager:
                 f"team round already active for session {session_id}: "
                 f"{current.request_id}"
             )
+        self._teammate_quota_notice_emitted.pop(session_id, None)
+        evolution_rail = self._team_skill_rails.get(session_id)
+        auto_save = self._team_evolution_auto_save
+        if auto_save is not None and evolution_rail is not None and evolution_rail.auto_save != auto_save:
+            self._sync_leader_evolution_auto_save(session_id, evolution_rail, auto_save)
         self._active_rounds[session_id] = _ActiveTeamRound(
             request_id=request_id,
             generation=generation or self._session_generations.get(session_id, 0),
             release_admission=release_admission,
+            mcp_turn=current_team_mcp_turn(),
             defer_terminal_release=defer_terminal_release,
             terminal_armed=terminal_armed,
         )
@@ -1033,6 +1507,16 @@ class TeamManager:
                 self._active_rounds[session_id].generation,
                 True,
             )
+
+    def round_mcp_turn(
+        self, session_id: str, generation: int | None, tenant: str | None,
+    ) -> TeamMcpTurn | None:
+        """Look up the admitted owner for an already-running member or leader."""
+        current = self._active_rounds.get(session_id)
+        if current is None or (generation is not None and current.generation != generation):
+            return None
+        turn = current.mcp_turn
+        return turn if turn is not None and turn.tenant == tenant else None
 
     async def finish_round(self, session_id: str) -> None:
         """Finish the current round on a runtime terminal event."""
@@ -1060,6 +1544,14 @@ class TeamManager:
         ):
             return False
         self._active_rounds.pop(session_id, None)
+        # Mark the round as the session's last ended one even when it never
+        # delivered a terminal frame (interrupt / abort releases): a stale
+        # record from an earlier round would otherwise make the inter-round
+        # duplicate check drop this round's own late close-up, and the
+        # close-up producer would attribute to a round that ended long ago
+        # (issue #7303 review).
+        if str(request_id or "").strip():
+            self._last_terminal_broadcast[session_id] = str(request_id).strip()
         # The round terminal ends the turn's in-flight window as well, so the
         # archive guard stops treating a finished Team Session as running.
         self.end_request(session_id, request_id, generation=generation)
@@ -1208,7 +1700,7 @@ class TeamManager:
                 return
             # The marker keeps a new round from starting while the producer is
             # being handed off, so awaiting it below cannot admit a stale round.
-            self._begin_request_stop(session_id)
+            self.begin_request_stop(session_id)
             task = self.pop_stream_task(session_id, generation=completion.get("generation"))
             if task is not None and not task.done():
                 task.cancel()
@@ -1237,17 +1729,37 @@ class TeamManager:
             # lifecycle lock here would reintroduce an await in the cancel path.
             if self.get_cron_completion(session_id) is completion:
                 self.pop_cron_completion(session_id)
-            self._end_request_stop(session_id)
+            self.end_request_stop(session_id)
 
-    def _begin_request_stop(self, session_id: str) -> None:
+    def begin_request_stop(self, session_id: str) -> None:
+        """Hold new team input until the caller's teardown finishes.
+
+        Refcounted: only teardowns with an explicit owner hold the barrier (a
+        pause request, the cron round handoff, a fenced stop), and two of
+        those windows may overlap. Each holder must pair this call with
+        ``end_request_stop`` in its own scope; stream artifact cleanup sites
+        must not release a holder's depth level.
+        """
+        depth = self._request_stop_depths.get(session_id, 0) + 1
+        self._request_stop_depths[session_id] = depth
         self._stopping_requests.add(session_id)
         self._request_stop_events.setdefault(session_id, asyncio.Event())
 
-    def _end_request_stop(self, session_id: str) -> None:
+    def end_request_stop(self, session_id: str) -> None:
+        """Release one ``begin_request_stop`` hold; the last one wakes waiters."""
+        depth = self._request_stop_depths.get(session_id, 0) - 1
+        if depth > 0:
+            self._request_stop_depths[session_id] = depth
+            return
+        self._request_stop_depths.pop(session_id, None)
         self._stopping_requests.discard(session_id)
         event = self._request_stop_events.pop(session_id, None)
         if event is not None:
             event.set()
+
+    def is_request_stop_pending(self, session_id: str) -> bool:
+        """Return whether a previous producer's teardown still holds admission."""
+        return session_id in self._request_stop_events
 
     async def wait_for_request_stop(self, session_id: str) -> None:
         """Queue new input until the previous producer has finished teardown."""
@@ -1469,9 +1981,10 @@ class TeamManager:
     @staticmethod
     def _resolve_and_compile_team_selection(
         selection: SwarmModelSelection,
+        config_base: dict[str, Any] | None = None,
     ) -> CompiledModelSelection:
         """Resolve a stable Team selection through the server-side boundary."""
-        from gateway.common.model_selection import ResolvedModelGroup
+        from agent_gateway.common.model_selection import ResolvedModelGroup
         from jiuwenswarm.common.model_errors import (
             TEAM_MODEL_SELECTION_STALE,
             ModelSelectionError,
@@ -1479,12 +1992,17 @@ class TeamManager:
         from jiuwenswarm.server.runtime.model_compiler_adapter import (
             compile_model_selection,
         )
+        from jiuwenswarm.common.model_catalog import ModelCatalog
         from jiuwenswarm.server.runtime.model_routing_registry import (
             ModelSelectionResolver,
         )
 
         try:
-            resolver = ModelSelectionResolver()
+            resolver = (
+                ModelSelectionResolver(ModelCatalog(config_base))
+                if config_base is not None
+                else ModelSelectionResolver()
+            )
             resolved = resolver.resolve(
                 SwarmModelSelection(
                     type=selection.type,
@@ -1593,6 +2111,17 @@ class TeamManager:
         return name
 
     @staticmethod
+    def _model_group_display_name(group_id: str) -> str:
+        """Return a model group's display name, falling back to its id."""
+        from jiuwenswarm.common.model_catalog import ModelCatalog
+
+        try:
+            return ModelCatalog().group_display_name(group_id)
+        except Exception:  # noqa: BLE001 - naming must never fail the Team build
+            logger.debug("[TeamManager] model group %s has no catalog entry", group_id, exc_info=True)
+            return group_id
+
+    @staticmethod
     def _apply_compiled_team_selection(
         spec_dict: dict[str, Any],
         selection: SwarmModelSelection,
@@ -1635,6 +2164,15 @@ class TeamManager:
                 entry.model_dump(exclude_none=True)
                 for entry in materialize_model_group(compiled, selection)
             ]
+            # Name the group for the Team: members run on the logical "*"
+            # model, so history records and the leader's roster show this name
+            # until the router reports the model that actually served a call.
+            group_name = TeamManager._model_group_display_name(selection.id)
+            for entry in spec_dict["model_pool"]:
+                entry.setdefault("metadata", {})["model_group"] = {
+                    "id": selection.id,
+                    "display_name": group_name,
+                }
             spec_dict["model_pool_strategy"] = "intelli_router"
             # The compiled selection is authoritative. Clear convenience
             # sources from a legacy template and normalize every predefined
@@ -1701,9 +2239,63 @@ class TeamManager:
             leader["model_name"] = name
 
     @staticmethod
-    def load_default_team_spec(session_id: str) -> TeamAgentSpec:
-        """Load the default Team specification for host organization adapters."""
-        return TeamManager._load_team_spec(session_id)
+    def load_default_team_spec(
+        session_id: str, *, config_base: dict[str, Any] | None = None,
+    ) -> TeamAgentSpec:
+        """Load the default Team specification for host organization adapters.
+
+        Group member instances are built from this spec, so it follows the
+        model the session selected instead of the global default model. A
+        selection that can no longer be compiled falls back to the default
+        model so member and summary Teams can still start.
+        """
+        from jiuwenswarm.common.model_errors import ModelSelectionError
+
+        metadata = get_session_metadata(session_id, cache_bust=True)
+        team_name = str(metadata.get("team_name") or "").strip()
+        selection = TeamManager._stored_model_selection(session_id, team_name)
+        load_kwargs = {"config_base": config_base} if config_base is not None else {}
+        if selection is None:
+            return TeamManager._load_team_spec(session_id, **load_kwargs)
+        try:
+            return TeamManager._load_team_spec(
+                session_id,
+                model_selection=TeamManager._default_if_deleted(selection),
+                **load_kwargs,
+            )
+        except ModelSelectionError as exc:
+            logger.warning(
+                "stored model selection of session %s cannot be restored (%s); using the default model",
+                session_id,
+                getattr(exc, "code", exc),
+            )
+            return TeamManager._load_team_spec(session_id, **load_kwargs)
+
+    @staticmethod
+    def _stored_model_selection(session_id: str, team_name: str) -> dict[str, Any] | None:
+        """Return the persisted model selection of a Team, else of its session."""
+        # Team bindings own the long-lived business selection.  Keep the
+        # session field as a read-only compatibility fallback for legacy
+        # sessions/checkpoints that predate Team-level persistence.
+        if team_name:
+            try:
+                from jiuwenswarm.server.runtime.team_binding_store import (
+                    get_team_binding_store,
+                )
+                stored_team = get_team_binding_store().get_team_selection(team_name)
+            except Exception:
+                stored_team = None
+            if isinstance(stored_team, dict) and stored_team.get("type") and stored_team.get("id"):
+                return stored_team
+        from jiuwenswarm.server.runtime.session.model_selection_store import (
+            get_session_model_selection,
+        )
+
+        try:
+            stored = get_session_model_selection(session_id)
+        except ValueError:
+            stored = None
+        return stored.model_dump(exclude_none=True) if stored is not None else None
 
     @staticmethod
     def _load_team_spec(
@@ -1715,8 +2307,14 @@ class TeamManager:
         template_snapshot: dict[str, Any] | None = None,
         strict_template: bool = False,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
+        config_base: dict[str, Any] | None = None,
     ) -> TeamAgentSpec:
-        config_base = get_config()
+        # None means "read config.yaml here". An explicit snapshot is the
+        # request-resolved config (enterprise templates already applied) and
+        # must also drive model-selection lookup.
+        explicit_config = config_base is not None
+        if config_base is None:
+            config_base = get_config()
         # Keep dependency checks scoped to distributed mode to make the
         # control flow explicit at the call site (local mode bypasses checks).
         if TeamManager._is_distributed_mode(config_base):
@@ -1755,19 +2353,29 @@ class TeamManager:
                     if key in raw_selection
                 }
             )
+        selected_model_id = (
+            str(selection.id).strip()
+            if selection is not None and selection.type == "model"
+            else ""
+        )
         if selection is not None and selection.type == "model":
             # A single-model selection only names the page-selected model; the
             # pool keeps every configured model below so members can still be
             # assigned any of them. Resolving it also rejects a stale selection.
+            # ``model_id`` keeps a shared model_name on the chosen endpoint.
             requested_model_name = TeamManager._selected_model_name(
                 selection,
-                TeamManager._resolve_and_compile_team_selection(selection),
+                TeamManager._resolve_and_compile_team_selection(
+                    selection,
+                    config_base=config_base if explicit_config else None,
+                ),
             )
 
         spec_dict = load_team_spec_dict(
             config_base=config_base,
             requested_model_name=requested_model_name,
             login_model_entry=login_model_entry,
+            model_id=selected_model_id or None,
             template_id=template_id,
             template_snapshot=template_snapshot,
             strict_template=strict_template,
@@ -1777,7 +2385,10 @@ class TeamManager:
             spec_dict = TeamManager._normalize_distributed_transport_fields(config_base, spec_dict)
 
         if selection is not None and selection.type == "model_group":
-            compiled = TeamManager._resolve_and_compile_team_selection(selection)
+            compiled = TeamManager._resolve_and_compile_team_selection(
+                selection,
+                config_base=config_base if explicit_config else None,
+            )
             TeamManager._apply_compiled_team_selection(
                 spec_dict,
                 selection,
@@ -1792,6 +2403,7 @@ class TeamManager:
             config_base,
             requested_model_name=requested_model_name,
             login_model_entry=login_model_entry,
+            model_id=selected_model_id or None,
         )
         if effective_models:
             from openjiuwen.agent_teams.schema.team import ModelPoolEntry
@@ -1837,7 +2449,11 @@ class TeamManager:
         return TeamAgentSpec.model_validate(spec_dict)
 
     @staticmethod
-    def _lookup_bound_team_identity(session_id: str) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    def _lookup_bound_team_identity(
+        session_id: str,
+        *,
+        config_base: dict[str, Any] | None = None,
+    ) -> tuple[str | None, str | None, dict[str, Any] | None]:
         metadata = get_session_metadata(session_id, cache_bust=True)
         team_name = str(metadata.get("team_name") or "").strip()
         template_id = str(metadata.get("team_template_id") or "").strip()
@@ -1851,11 +2467,15 @@ class TeamManager:
                 ensure_team_entity_for_binding,
             )
 
+            # Missing legacy entities must use the same configuration as the
+            # subsequent spec loader. An empty request snapshot is authoritative.
+            if config_base is None:
+                config_base = get_config()
             binding = get_team_binding_store().get(team_name)
             if binding is not None:
                 if not template_id:
                     template_id = binding.template_id
-                entity = ensure_team_entity_for_binding(binding, config_base=get_config())
+                entity = ensure_team_entity_for_binding(binding, config_base=config_base)
             else:
                 legacy_snapshot = (
                     copy.deepcopy(metadata.get("team_template_snapshot"))
@@ -1866,7 +2486,7 @@ class TeamManager:
                     team_name=team_name,
                     template_id=template_id,
                     template_snapshot=legacy_snapshot,
-                    config_base=get_config(),
+                    config_base=config_base,
                 )
             if entity is not None:
                 template_id = entity.template_id
@@ -1877,11 +2497,17 @@ class TeamManager:
         self,
         session_id: str,
         *,
+        config_base: dict[str, Any] | None = None,
         requested_model_name: str | None = None,
         login_model_entry: dict[str, Any] | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
     ) -> tuple[TeamAgentSpec, bool]:
-        team_name, template_id, template_snapshot = self._lookup_bound_team_identity(session_id)
+        if config_base is None:
+            team_name, template_id, template_snapshot = self._lookup_bound_team_identity(session_id)
+        else:
+            team_name, template_id, template_snapshot = self._lookup_bound_team_identity(
+                session_id, config_base=config_base,
+            )
         load_kwargs: dict[str, Any] = {}
         if requested_model_name is not None:
             load_kwargs["requested_model_name"] = requested_model_name
@@ -1898,36 +2524,15 @@ class TeamManager:
         restored_selection = model_selection is None
         if restored_selection:
             metadata = get_session_metadata(session_id, cache_bust=True)
-            # Team bindings own the long-lived business selection.  Keep the
-            # session field as a read-only compatibility fallback for legacy
-            # sessions/checkpoints that predate Team-level persistence.
             team_name = str(metadata.get("team_name") or "").strip()
-            if team_name:
-                try:
-                    from jiuwenswarm.server.runtime.team_binding_store import (
-                        get_team_binding_store,
-                    )
-                    stored_team = get_team_binding_store().get_team_selection(team_name)
-                except Exception:
-                    stored_team = None
-                if isinstance(stored_team, dict) and stored_team.get("type") and stored_team.get("id"):
-                    model_selection = stored_team
-            if model_selection is None:
-                from jiuwenswarm.server.runtime.session.model_selection_store import (
-                    get_session_model_selection,
-                )
-
-                try:
-                    stored = get_session_model_selection(session_id)
-                except ValueError:
-                    stored = None
-                if stored is not None:
-                    model_selection = stored.model_dump(exclude_none=True)
+            model_selection = self._stored_model_selection(session_id, team_name)
 
         if model_selection is not None:
             if restored_selection:
                 model_selection = self._default_if_deleted(model_selection)
             load_kwargs["model_selection"] = model_selection
+        if config_base is not None:
+            load_kwargs["config_base"] = config_base
         spec = self._load_team_spec(session_id, **load_kwargs)
         if team_name:
             spec.team_name = team_name
@@ -1952,7 +2557,11 @@ class TeamManager:
         swarmflow_config: dict | None = None,
         dispatch_mode: str | None = None,
         bootstrap_mode: str | None = None,
+        enable_hitt: bool | None = None,
         model_selection: SwarmModelSelection | dict[str, Any] | None = None,
+        config_base: dict[str, Any] | None = None,
+        request: Any = None,
+        leader_harness: str | None = None,
     ) -> TeamAgentSpec:
         """Build a team spec via provider-based assembly (no parent DeepAgent).
 
@@ -1968,6 +2577,8 @@ class TeamManager:
             request_id: Originating request id, if any.
             channel_id: Raw channel id from the request, if any.
             request_metadata: Request metadata mapping.
+            request: Live request supplying routing and per-turn MCP selection.
+                Background callers resolve policy from the session/tenant scope.
             agent_group_name: Optional AgentGroup package bound to the session.
             login_model_entry: Model entry for a page-selected login model,
                 built from the request's forwarded credentials (placeholder
@@ -1982,25 +2593,76 @@ class TeamManager:
                 ``"scheduled"`` and raises ``ValueError`` otherwise — the
                 combination is rejected here, at the request boundary, rather
                 than surfacing as a spec build failure later.
+            enable_hitt: Session-level Human-in-the-Team switch; None keeps the
+                team config's ``enable_hitt`` capability ceiling.
+            leader_harness: Session-level leader harness (``"jiuwen"`` /
+                ``"claude"`` / ``"codex"``); None keeps the team config's
+                ``leader.cli_agent``. Applied after the dispatch override, so a
+                third-party leader is checked against the effective leader goal;
+                an unusable choice raises ``ValueError``.
 
         Returns:
             The enriched ``TeamAgentSpec`` ready to build (``build_context`` set;
             assembly is fully declarative, no imperative post-processing).
         """
         from jiuwenswarm.agents.swarm import enrich_team_spec_for_swarm
+        from jiuwenswarm.runtime.app_role import is_app_role_team
 
-        config_base = get_config()
-        self._team_evolution_enabled[session_id] = get_skill_evolution_enabled(config_base)
+        # Callers pass the same snapshot single-agent chat already resolved
+        # (enterprise model templates included). Falling back to raw
+        # config.yaml leaves ${MODEL_PROVIDER} empty on AgentServer, and
+        # Team model validation then rejects the blank provider.
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+        request_config = await resolve_team_config(
+            session_id, config_base=config_base, request=request,
+            request_metadata=request_metadata,
+        )
+        config_base = request_config
+        if config_base is None:
+            config_base = get_config()
+        # Plain positional form: same contract as the other readers in this
+        # module, so session-scoped doubles of get_session_metadata keep working.
+        metadata = get_session_metadata(session_id)
+        npc_team = is_app_role_team(metadata)
+        self._team_evolution_enabled[session_id] = not npc_team and get_skill_evolution_enabled(config_base)
         await self._ensure_postgresql_for_leader(config_base)
         spec, has_binding = self._load_session_team_spec(
             session_id,
+            config_base=config_base,
             requested_model_name=requested_model_name,
             login_model_entry=login_model_entry,
             model_selection=model_selection,
         )
         if not has_binding:
             self._apply_session_scoped_team_name(spec, session_id=session_id)
+        if npc_team:
+            from jiuwenswarm.agents.swarm.assembly import build_app_role_team_spec
+
+            return build_app_role_team_spec(spec, metadata)
+        if dispatch_mode is not None:
+            spec.dispatch_mode = dispatch_mode
+            if dispatch_mode != "scheduled":
+                spec.enable_task_verification = False
+                spec.enable_member_messaging = False
+                spec.max_subtask_depth = 0
+        if spec.dispatch_mode != "scheduled":
+            # Session dispatch overrides must not revive a template leader goal.
+            spec.leader.goal = None
+        if enable_hitt is not None:
+            spec.enable_hitt = enable_hitt
         self.apply_team_plan_mode(spec, request_metadata=request_metadata)
+        permission_state = self.get_smart_permission_session(session_id)
+        if permission_state is None:
+            paused = self.get_paused_smart_permission_session(session_id)
+            if paused is not None and paused.cutover_members:
+                permission_state = paused
+        if permission_state is not None and permission_state.cutover_members:
+            from jiuwenswarm.common.permission_mode import is_auto_permission_enabled
+
+            if not is_auto_permission_enabled(request_config.get("permissions", {})):
+                # The spec is only used after the old cutover has completed.
+                permission_state = None
         enrich_team_spec_for_swarm(
             spec,
             session_id=session_id,
@@ -2012,6 +2674,8 @@ class TeamManager:
             channel_id=channel_id,
             request_metadata=request_metadata,
             agent_group_name=agent_group_name,
+            config_base=request_config,
+            smart_permission_session=permission_state,
         )
         if swarmflow_config is not None:
             spec.enable_swarmflow = bool(swarmflow_config.get("enable_swarmflow", False))
@@ -2020,6 +2684,64 @@ class TeamManager:
                 spec.swarmflow_budget = budget
             else:
                 spec.swarmflow_budget = None
+            # Enterprise Swarmflow concurrency policy → engine ConcurrencyLimits
+            # (L1 max_workflows / L2 agents_per_run / L3 max_agents_total). The
+            # resolver only carries keys the enterprise policy explicitly set,
+            # so missing keys keep the spec's own limits (config.yaml
+            # ``swarmflow_concurrency`` assembled by config_loader) instead of
+            # silently resetting a deployment-tuned cap to engine defaults. The
+            # isinstance guards keep a partial config dict (tests, recovery)
+            # from tripping the engine's validate_swarmflow_concurrency
+            # invariant checks.
+            from openjiuwen.agent_teams.workflow.concurrency import ConcurrencyLimits
+
+            base_limits = (
+                spec.swarmflow_concurrency
+                if isinstance(spec.swarmflow_concurrency, ConcurrencyLimits)
+                else ConcurrencyLimits()
+            )
+            max_workflows = swarmflow_config.get("swarmflow_max_workflows")
+            if not (isinstance(max_workflows, int) and max_workflows > 0):
+                max_workflows = base_limits.max_workflows
+            agents_per_run = swarmflow_config.get("swarmflow_agents_per_run")
+            if not (isinstance(agents_per_run, int) and agents_per_run > 0):
+                agents_per_run = base_limits.agents_per_run
+            max_agents_total = swarmflow_config.get("swarmflow_max_agents_total")
+            if not (isinstance(max_agents_total, int) and max_agents_total > 0):
+                max_agents_total = base_limits.max_agents_total
+            # Enforce the engine invariants by clamping DOWN to the tighter
+            # cap, so an enterprise max_agents_total is never widened by the
+            # spec base; L1 must stay <= L3 for validate_swarmflow_concurrency
+            # during assembly or recovery. A None cap (partial swarmflow
+            # block in config.yaml / hand-built recovery spec) reads as
+            # "unset": fall back to the other side so min() never sees None
+            # and never raises TypeError during team assembly.
+            if max_agents_total is None:
+                max_agents_total = max_workflows
+            if max_workflows is None:
+                max_workflows = max_agents_total
+            if max_workflows is not None and max_agents_total is not None:
+                max_workflows = min(max_workflows, max_agents_total)
+            if agents_per_run is not None and max_agents_total is not None:
+                agents_per_run = max(1, min(agents_per_run, max_agents_total))
+            spec.swarmflow_concurrency = ConcurrencyLimits(
+                max_workflows=max_workflows,
+                agents_per_run=agents_per_run,
+                max_agents_total=max_agents_total,
+            )
+            logger.info(
+                "[TeamManager] swarmflow config consumed (team=%s, session=%s): "
+                "enable_swarmflow=%s, swarmflow_budget=%s, max_workflows=%s, "
+                "agents_per_run=%s, max_agents_total=%s, raw_config=%s",
+                spec.team_name,
+                session_id,
+                spec.enable_swarmflow,
+                spec.swarmflow_budget,
+                max_workflows,
+                agents_per_run,
+                max_agents_total,
+                swarmflow_config,
+            )
             # Session-level worktree gate: True arms the manager, False withholds
             # it, None (not specified) keeps the team config's worktree section.
             worktree_flag = swarmflow_config.get("swarmflow_worktree")
@@ -2032,20 +2754,49 @@ class TeamManager:
                     spec.worktree = spec.worktree.model_copy(update={"enabled": True})
             elif worktree_flag is False:
                 spec.worktree = None
-        if dispatch_mode is not None:
-            spec.dispatch_mode = dispatch_mode
-            if dispatch_mode != "scheduled":
-                spec.enable_task_verification = False
-                spec.enable_member_messaging = False
-                spec.max_subtask_depth = 0
         if bootstrap_mode is not None:
             spec.bootstrap_mode = bootstrap_mode
+        if leader_harness is not None:
+            from jiuwenswarm.common.team_leader_harness import apply_leader_harness
+
+            apply_leader_harness(spec, leader_harness)
         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
             raise ValueError(
                 "team_bootstrap_mode='framework' requires scheduled dispatch "
                 f"(effective dispatch_mode={spec.dispatch_mode!r}); "
                 "turn on scheduled dispatch for this session or drop the bootstrap mode"
             )
+        from jiuwenswarm.agents.harness.common.memory.team_memory_members import prepare_team_memory
+
+        await prepare_team_memory(
+            getattr(spec, "build_context", None), seed=getattr(spec, "build_context_seed", None),
+        )
+        permission_state = self.get_smart_permission_session(session_id)
+        if permission_state is not None:
+            from jiuwenswarm.agents.swarm.assembly import supports_native_smart_team
+
+            if not supports_native_smart_team(spec):
+                # This method runs under the adapter's startup ownership. A
+                # service reference and this request's inflight marker are not
+                # evidence that the candidate has installed member rails.
+                from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+                entry = await _runner_team_runtime_manager(GLOBAL_RUNNER).pool.get(spec.team_name)
+                session_changed = self.get_smart_permission_session(session_id) is not permission_state
+                if session_changed or has_binding or permission_state.team_name:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if permission_state.members or permission_state.paused_intent is not None:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if permission_state.recover_checkpoints or permission_state.paused_handles:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if (self.is_session_initialized(session_id) or self.get_team_agent(session_id) is not None
+                        or self.has_stream_task(session_id)):
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                if self.is_runtime_active(session_id) or self.is_runtime_pending(session_id) or entry is not None:
+                    raise ValueError("team_smart_permission_execution_shape_unsupported")
+                permission_state.close()
+                spec.build_context.extras.pop("swarm.team_smart_permission_session", None)
+                spec.metadata["team_smart_permission_fallback"] = True
         return spec
 
     @staticmethod
@@ -2054,7 +2805,7 @@ class TeamManager:
         *,
         request_metadata: dict[str, Any] | None,
     ) -> None:
-        from gateway.common.mode_matrix import is_team_plan_mode
+        from agent_gateway.common.mode_matrix import is_team_plan_mode
 
         mode = (request_metadata or {}).get("mode")
         if is_team_plan_mode(mode):
@@ -2208,8 +2959,12 @@ class TeamManager:
 
     def commit_runtime_ready(self, session_id: str, team_name: str) -> None:
         self._active_team_names[session_id] = team_name
-        self._pending_team_names.pop(session_id, None)
+        pending_team_name = self._pending_team_names.pop(session_id, None)
         self._initialized_sessions.add(session_id)
+        if pending_team_name == team_name:
+            # A newly activated runtime supersedes the previous runtime's pause.
+            # Replayed ready events must not clear a subsequent pause.
+            _persist_session_paused_flag(session_id, is_paused=False)
         logger.info(
             "[TeamManager] commit_runtime_ready session_id=%s team_name=%s active=%s pending=%s",
             session_id,
@@ -2382,10 +3137,15 @@ class TeamManager:
         Local leader requests are built and owned by Runner's TeamRuntimePool;
         they must not use this cache.
         """
-        config_base = get_config()
+        from jiuwenswarm.agents.swarm.config import resolve_team_config
+
+        request_config = await resolve_team_config(
+            session_id, request_metadata=request_metadata,
+        )
+        config_base = request_config if request_config is not None else get_config()
         await self._ensure_postgresql_for_leader(config_base)
         logger.info("[TeamManager] building TeamAgentSpec: session_id=%s", session_id)
-        spec, has_binding = self._load_session_team_spec(session_id)
+        spec, has_binding = self._load_session_team_spec(session_id, config_base=config_base)
         if not has_binding:
             self._apply_session_scoped_team_name(
                 spec,
@@ -2413,10 +3173,16 @@ class TeamManager:
                 (request_metadata or {}).get("agent_group_name") or ""
             ).strip()
             or None,
+            config_base=request_config,
         )
 
         logger.info("[TeamManager] TeamAgentSpec ready: team_name=%s", spec.team_name)
 
+        from jiuwenswarm.agents.harness.common.memory.team_memory_members import prepare_team_memory
+
+        await prepare_team_memory(
+            getattr(spec, "build_context", None), seed=getattr(spec, "build_context_seed", None),
+        )
         token = set_session_id(session_id)
         try:
             logger.info("[TeamManager] creating TeamAgent from spec")
@@ -2574,6 +3340,8 @@ class TeamManager:
                         reason,
                     )
                 return False, reason
+            # Successful delivery after a pause means the session is running again.
+            _persist_session_paused_flag(session_id, is_paused=False)
             return True, None
         except Exception as exc:
             logger.error("[TeamManager] interact failed: session_id=%s, error=%s", session_id, exc)
@@ -2612,7 +3380,7 @@ class TeamManager:
 
     def register_team_member_skill_evolution_rail(self, session_id: str, rail: Any) -> None:
         """Register a member SkillEvolutionRail instance for hot config updates."""
-        rails = self._team_member_skill_evolution_rails.setdefault(session_id, [])
+        rails = self._team_member_skill_evolution_rails.setdefault(session_id, WeakRegistryList())
         if rail not in rails:
             rails.append(rail)
 
@@ -2629,7 +3397,7 @@ class TeamManager:
         self, session_id: str, context: TeamRailMountContext
     ) -> None:
         """Remember a teammate mount context for evolution hot re-enable."""
-        contexts = self._team_member_rail_contexts.setdefault(session_id, [])
+        contexts = self._team_member_rail_contexts.setdefault(session_id, WeakRegistryList(reference=weak_mount))
         for existing in contexts:
             if existing.agent is context.agent:
                 return
@@ -2645,7 +3413,7 @@ class TeamManager:
 
     def register_team_live_rail(self, session_id: str, agent: Any, rail: Any) -> None:
         """Remember a live rail owner so hot reload can unregister mounted rails."""
-        rails = self._team_live_rails.setdefault(session_id, [])
+        rails = self._team_live_rails.setdefault(session_id, WeakRegistryList(reference=weak_pair))
         entry = (agent, rail)
         if entry not in rails:
             rails.append(entry)
@@ -2696,7 +3464,12 @@ class TeamManager:
         )
         return reloaded
 
-    def _clear_team_rail_registries(self, session_id: str) -> None:
+    def _clear_team_rail_registries(self, session_id: str, *, preserve_smart_permissions: bool = False) -> None:
+        permission_state = self._smart_permission_sessions.get(session_id)
+        if not preserve_smart_permissions and (permission_state is None or not permission_state.cutover_members):
+            self._smart_permission_sessions.pop(session_id, None)
+            if permission_state is not None:
+                permission_state.close()
         self._team_skill_rails.pop(session_id, None)
         self._team_member_skill_evolution_rails.pop(session_id, None)
         self._team_skill_create_rails.pop(session_id, None)
@@ -2710,6 +3483,7 @@ class TeamManager:
         self.clear_session_initialized(session_id)
         self.pop_cron_completion(session_id)
         self._pending_team_evolution_watcher_sessions.discard(session_id)
+        self._last_terminal_broadcast.pop(session_id, None)
 
     def _assert_session_not_deleting(self, session_id: str) -> None:
         """Reject execution admission after permanent-delete quiesce starts."""
@@ -2754,7 +3528,7 @@ class TeamManager:
                         exc,
                     )
         if remaining:
-            self._team_live_rails[session_id] = remaining
+            self._team_live_rails[session_id] = WeakRegistryList(remaining, reference=weak_pair)
         else:
             self._team_live_rails.pop(session_id, None)
 
@@ -2781,13 +3555,16 @@ class TeamManager:
         session_id: str,
         context: TeamRailMountContext,
         *,
+        config: dict[str, Any] | None,
         mount_team_skill_rail: bool,
         mount_team_skill_create_rail: bool,
         mount_skill_evolution_rail: bool,
     ) -> tuple[Any | None, Any | None]:
         """Rebuild team rails for a session using the stored mount context."""
-        latest_config = get_config()
-        context.team_workspace.config = latest_config
+        agent = context.agent
+        if agent is None:
+            return None, None
+        context.team_workspace.config = config
         member_rails = build_member_rails(
             member_info=context.member_info,
             runtime=context.runtime,
@@ -2797,21 +3574,19 @@ class TeamManager:
         team_skill_create_rail: Any | None = None
         for rail in member_rails:
             if isinstance(rail, TeamSkillEvolutionRail) and mount_team_skill_rail:
-                context.agent.add_rail(rail)
-                self.register_team_live_rail(session_id, context.agent, rail)
+                agent.add_rail(rail)
+                self.register_team_live_rail(session_id, agent, rail)
                 team_skill_rail = rail
-            elif isinstance(rail, EvolutionInterruptRail) and (
-                mount_team_skill_rail or mount_skill_evolution_rail
-            ):
-                context.agent.add_rail(rail)
-                self.register_team_live_rail(session_id, context.agent, rail)
+            elif isinstance(rail, EvolutionInterruptRail) and mount_team_skill_rail:
+                agent.add_rail(rail)
+                self.register_team_live_rail(session_id, agent, rail)
             elif isinstance(rail, SkillEvolutionRail) and mount_skill_evolution_rail:
-                context.agent.add_rail(rail)
-                self.register_team_live_rail(session_id, context.agent, rail)
+                agent.add_rail(rail)
+                self.register_team_live_rail(session_id, agent, rail)
                 self.register_team_member_skill_evolution_rail(session_id, rail)
             elif isinstance(rail, TeamSkillCreateRail) and mount_team_skill_create_rail:
-                context.agent.add_rail(rail)
-                self.register_team_live_rail(session_id, context.agent, rail)
+                agent.add_rail(rail)
+                self.register_team_live_rail(session_id, agent, rail)
                 team_skill_create_rail = rail
 
         if team_skill_rail is not None:
@@ -2820,10 +3595,25 @@ class TeamManager:
             self.register_team_skill_create_rail(session_id, team_skill_create_rail)
         return team_skill_rail, team_skill_create_rail
 
+    def _sync_leader_evolution_auto_save(
+        self, session_id: str, rail: TeamSkillEvolutionRail, auto_save: bool,
+    ) -> None:
+        """Apply the leader policy without bypassing an outstanding answer."""
+        live_rails = self._team_live_rails.get(session_id, [])
+        leader = next((owner for owner, live_rail in live_rails if live_rail is rail), None)
+        if auto_save:
+            round_requires_approval = not getattr(rail, "auto_save", False) and self.is_round_active(session_id)
+            auto_save = not (round_requires_approval or has_pending_skill_evolution_approval(leader))
+        rail.auto_save = auto_save
+        for owner, live_rail in live_rails:
+            if owner is leader and isinstance(live_rail, EvolutionInterruptRail):
+                live_rail.auto_save = auto_save
+
     async def update_evolution_config(self, config: dict[str, Any] | None) -> None:
         """Hot-update team evolution rails for existing team runtimes."""
         enabled = get_skill_evolution_enabled(config)
         auto_save = get_evolution_auto_save_enabled(config)
+        self._team_evolution_auto_save = auto_save
         known_sessions = set(self._team_rail_contexts)
         known_sessions.update(self._team_member_rail_contexts)
         known_sessions.update(self._team_skill_rails)
@@ -2850,11 +3640,11 @@ class TeamManager:
 
         # Existing rails receive the fixed role trigger policy and canonical
         # auto-save value; neither role policy is user-configurable.
-        for rail in self._team_skill_rails.values():
+        for session_id, rail in self._team_skill_rails.items():
             try:
                 rail.signal_trigger = False
                 rail.review_trigger = True
-                rail.auto_save = auto_save
+                self._sync_leader_evolution_auto_save(session_id, rail, auto_save)
             except Exception as exc:
                 logger.debug("[TeamManager] team auto_save update failed: %s", exc)
         for rails in self._team_member_skill_evolution_rails.values():
@@ -2875,6 +3665,7 @@ class TeamManager:
             self._build_and_mount_member_rails_for_context(
                 session_id,
                 context,
+                config=config,
                 mount_team_skill_rail=not has_team_rail,
                 mount_team_skill_create_rail=not has_create_rail,
                 mount_skill_evolution_rail=True,
@@ -2886,6 +3677,7 @@ class TeamManager:
                 self._build_and_mount_member_rails_for_context(
                     session_id,
                     context,
+                    config=config,
                     mount_team_skill_rail=False,
                     mount_team_skill_create_rail=False,
                     mount_skill_evolution_rail=True,
@@ -2987,6 +3779,31 @@ class TeamManager:
         if not self.generation_matches(session_id, generation):
             return False
         return is_team_session_running(session_id)
+
+    async def reseed_member_registry(self, session_id: str) -> bool:
+        """Re-baseline the parked leader's member statuses from the database.
+
+        Core's pause persists PAUSED member statuses while the kernel's
+        volatile runtime keeps the previous cycle's in-memory roster, so a
+        parked team reads busy (``is_team_session_running`` walks the
+        registry) until its next run cycle re-baselines it. This calls the
+        agent's public ``seed_member_registry`` contract — the same one the
+        kernel uses at every run-cycle start — so the busy judgment and the
+        runtime snapshot the page reads agree with the database, without
+        reaching into agent internals.
+
+        Returns:
+            True when a live agent accepted the reseed, False when the
+            session has no agent or the agent lacks the contract.
+        """
+        team_agent = self.get_team_agent(session_id)
+        if team_agent is None:
+            return False
+        reseed = getattr(team_agent, "seed_member_registry", None)
+        if not callable(reseed):
+            return False
+        await reseed()
+        return True
 
     def _has_local_team_runtime(self, session_id: str) -> bool:
         """Return whether the session should use the legacy in-memory TeamAgent path."""
@@ -3271,7 +4088,161 @@ class TeamManager:
                     exc,
                 )
 
-        self._clear_team_rail_registries(session_id)
+        permission_state = self._smart_permission_sessions.get(session_id)
+        if permission_state is not None:
+            for scope in list(permission_state.members.values()):
+                if permission_state.owns_cutover_scope(scope):
+                    continue
+                for key in scope.queue.snapshot_scope(root_session_id=session_id):
+                    permission_state.retired.append(key)
+                    scope.queue.finish(key)
+                    scope.dispatch.close_claimed(key)
+                scope.call_bindings.clear()
+                scope.resume_extra = None
+            await permission_state.flush_retired()
+        self._clear_team_rail_registries(session_id, preserve_smart_permissions=not finalize_workflows)
+
+    async def complete_smart_permission_cutover(self, state: Any, team_name: str, team_spec: Any) -> None:
+        """Retire the stopped Team's original approvals under startup and lifecycle ownership."""
+        from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+        from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import (
+            complete_team_permission_cutover,
+        )
+
+        session_id = state.session_id
+        cutover_id = state.cutover_id
+        members = tuple(state.cutover_members.values())
+
+        def assert_owner() -> None:
+            if self._smart_permission_sessions.get(session_id) is not state or state.cutover_id != cutover_id:
+                raise ValueError("team_permission_recovery_owner_changed")
+            if (not self.generation_matches(session_id, state.generation)
+                    or session_id in self._terminal_delete_sessions):
+                raise ValueError("team_permission_recovery_owner_changed")
+
+        async with self._get_lifecycle_lock(session_id):
+            assert_owner()
+            if not cutover_id or not members:
+                raise ValueError("team_permission_recovery_stop_required")
+            if state.team_name != team_name or state.paused_intent is None:
+                raise ValueError("team_permission_recovery_stop_required")
+            for member in members:
+                task = member.handoff.delivery_task if member.handoff is not None else None
+                if task is None:
+                    continue
+                if task.cancelled() or task.cancelling():
+                    raise ValueError("team_permission_delivery_drain_unconfirmed")
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=_TEAM_STREAM_EXIT_GRACE_TIMEOUT_SEC)
+                except TimeoutError as exc:
+                    raise ValueError("team_permission_delivery_drain_unconfirmed") from exc
+                except Exception:
+                    # A shielded call can unwind with a delivery error after
+                    # its database context has exited. The mail scan owns the
+                    # delivery outcome, not the exception.
+                    logger.debug("Original Team approval delivery unwound with an error", exc_info=True)
+                assert_owner()
+                if task.cancelled() or task.cancelling():
+                    raise ValueError("team_permission_delivery_drain_unconfirmed")
+            pool = _runner_team_runtime_manager(GLOBAL_RUNNER).pool
+            entry = await pool.get(team_name)
+            assert_owner()
+            pause = state.pause_completion
+            if pause is None or pause.generation != state.generation or not pause.producer_drained():
+                raise ValueError("team_permission_recovery_waiting_for_previous_member")
+            if any(handle is None or handle.is_alive for handle in state.paused_handles):
+                raise ValueError("team_permission_recovery_waiting_for_previous_member")
+            if not state.cutover_stopped:
+                if not pause.matches_owner(entry, state.generation, session_id):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if not state.complete_pause(entry, runner_paused=True):
+                    raise ValueError("team_permission_recovery_waiting_for_previous_member")
+                if not await self._stop_runner_team_runtime(session_id, team_name, "permission-cutover"):
+                    raise ValueError("team_permission_recovery_stop_unconfirmed")
+                assert_owner()
+                state.cutover_stopped = True
+                entry = await pool.get(team_name)
+                assert_owner()
+            if entry is not None or any(handle.is_alive for handle in state.paused_handles):
+                raise ValueError("team_permission_recovery_waiting_for_previous_member")
+            await complete_team_permission_cutover(
+                session_id=session_id, team_name=team_name, team_spec=team_spec,
+                batches={member.scope.member_id: (member.checkpoint_agent_id, member.keys) for member in members},
+                cutover_id=cutover_id, assert_owner=assert_owner,
+            )
+            assert_owner()
+            for member in members:
+                if member.queue_released:
+                    continue
+                scope = member.scope
+                if member.handoff is not None:
+                    scope.queue.consume_accepted_answer_if_quarantined(member.handoff.answer)
+                live = scope.queue.cutover_continuation_scope(root_session_id=session_id)
+                if any(key not in member.keys for key in live):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                scope.queue.discard_continuation(live, root_session_id=session_id)
+                if member.handoff is not None:
+                    scope.dispatch.close_claimed(member.handoff.answer.card.key)
+                member.queue_released = True
+                state.retired.extend(key for key in member.keys if key not in state.retired)
+            await state.flush_retired()
+            assert_owner()
+            if (state.runtime is not None and state.generation is not None
+                    and any(key in state.retired for member in members for key in member.keys)):
+                raise ValueError("team_permission_recovery_retirement_pending")
+            await self._stop_runner_team_agent_transport(session_id)
+            await self._cleanup_runtime_locals(session_id, finalize_workflows=False)
+            assert_owner()
+            state.cutover_members.clear()
+            state.cutover_id = None
+            state.cutover_stopped = False
+            state.active = True
+            self.clear_session_initialized(session_id)
+
+    async def complete_cold_smart_permission_cutover(
+        self, session_id: str, team_name: str, team_spec: Any, record: dict,
+    ) -> None:
+        """Continue a prepared cutover from the original persistent Team."""
+        from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+        from jiuwenswarm.agents.harness.common.rails.permissions.tool_invocation_key import (
+            ToolInvocationKeyV1,
+        )
+        from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import (
+            complete_team_permission_cutover,
+        )
+
+        async with self._get_lifecycle_lock(session_id):
+            state = self._smart_permission_sessions.get(session_id)
+            generation = self._session_generations.get(session_id)
+
+            def assert_owner() -> None:
+                if (self._smart_permission_sessions.get(session_id) is not state
+                        or self._session_generations.get(session_id) != generation):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if self.has_stream_task(session_id) or self.is_runtime_active(session_id):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if state is not None and (state.members or state.cutover_members):
+                    raise ValueError("team_permission_recovery_owner_changed")
+                if session_id in self._terminal_delete_sessions:
+                    raise ValueError("team_permission_recovery_owner_changed")
+
+            assert_owner()
+            pool = _runner_team_runtime_manager(GLOBAL_RUNNER).pool
+            if await pool.get(team_name) is not None:
+                raise ValueError("team_permission_recovery_owner_changed")
+            assert_owner()
+            batches = {row["member_id"]: (row["checkpoint_agent_id"],
+                       tuple(ToolInvocationKeyV1.from_wire(key) for key in row["keys"])) for row in record["members"]}
+            await complete_team_permission_cutover(
+                session_id=session_id, team_name=team_name, team_spec=team_spec, batches=batches,
+                cutover_id=record["cutover_id"], assert_owner=assert_owner,
+            )
+            assert_owner()
+            if state is not None:
+                state.retired.extend(key for _, keys in batches.values() for key in keys)
+                await state.flush_retired()
 
     async def _stop_runner_team_runtime(
         self, session_id: str, team_name: str, caller: str
@@ -3412,6 +4383,7 @@ class TeamManager:
         team stop so the same session can resume later.
         """
         async with self._get_lifecycle_lock(session_id):
+            self._close_smart_permission_admission(session_id)
             has_stream_task = session_id in self._stream_tasks
             has_local_team_runtime = self._has_local_team_runtime(session_id)
             has_team_runtime = (
@@ -3472,6 +4444,11 @@ class TeamManager:
         """
         if not self.generation_matches(session_id, generation):
             return False
+        self._close_smart_permission_admission(session_id)
+        if workflow_disposition == "stop":
+            from jiuwenswarm.server.runtime.team_recovery import stop as stop_recovery
+
+            await asyncio.to_thread(stop_recovery, session_id, "cancelled")
         logger.info(
             "[TeamManager] cancel_session_runtime 入口: session_id=%s reason=%s",
             session_id, reason,
@@ -3491,7 +4468,7 @@ class TeamManager:
         # 如果 lifecycle lock 被其他操作（如 pause）持有，先尝试直接停止 Runner
         # 以避免 cancel 被 pause 阻塞长达数分钟
         lock = self._get_lifecycle_lock(session_id)
-        if lock.locked():
+        if lock.locked() and self.get_smart_permission_cutover(session_id) is None:
             team_name = self._resolve_session_team_name(session_id)
             if team_name:
                 # Drive the controller before Runner.stop tears the harness
@@ -3506,6 +4483,8 @@ class TeamManager:
 
 
         async with self._get_lifecycle_lock(session_id):
+            if not self.generation_matches(session_id, generation):
+                return False
             # 清理 cancel_requested 标志
             self._cancel_requested.pop(session_id, None)
 
@@ -3570,6 +4549,7 @@ class TeamManager:
             cleaned,
             runner_stopped,
         )
+        _persist_session_paused_flag(session_id, is_paused=False)
         return True
 
     async def stop_session_runtime(
@@ -3580,6 +4560,7 @@ class TeamManager:
         stop_runner: bool = True,
         generation: int | None = None,
         expected_request_id: str | None = None,
+        idle_permission_state: Any | None = None,
     ) -> bool:
         """Stop local runtime resources and, by default, the Runner runtime.
 
@@ -3589,7 +4570,24 @@ class TeamManager:
         """
         if not self.generation_matches(session_id, generation):
             return False
+        if expected_request_id:
+            current = self._active_rounds.get(session_id)
+            inflight = self._inflight_requests.get(session_id, set())
+            if current is not None:
+                if current.request_id != expected_request_id:
+                    return False
+            elif expected_request_id not in inflight:
+                return False
+            if any(rid != expected_request_id for rid in inflight):
+                return False
         async with self._get_lifecycle_lock(session_id):
+            if not self.generation_matches(session_id, generation):
+                return False
+            if idle_permission_state is not None and (
+                self.get_smart_permission_session(session_id) is not idle_permission_state
+                or not self.can_reload_smart_permissions(session_id, idle_permission_state)
+            ):
+                return False
             if expected_request_id:
                 current = self._active_rounds.get(session_id)
                 inflight = self._inflight_requests.get(session_id, set())
@@ -3601,7 +4599,8 @@ class TeamManager:
                 if any(rid != expected_request_id for rid in inflight):
                     return False
             if expected_request_id:
-                self._begin_request_stop(session_id)
+                self.begin_request_stop(session_id)
+            self._close_smart_permission_admission(session_id)
             try:
                 has_stream_task = session_id in self._stream_tasks
                 has_local_team_runtime = self._has_local_team_runtime(session_id)
@@ -3617,9 +4616,16 @@ class TeamManager:
                     and not has_team_runtime
                     and not self.has_swarmflow_runs(session_id)
                 ):
+                    if idle_permission_state is not None:
+                        parked_team = await self.find_paused_runner_team_name(session_id)
+                        if parked_team and not await self._stop_runner_team_runtime(
+                            session_id, parked_team, "permission profile change",
+                        ):
+                            raise RuntimeError("team_permission_profile_change_in_progress")
+                        self._clear_team_rail_registries(session_id)
                     await self.release_current_round(session_id)
                     self._clear_terminal_session_markers(session_id)
-                    return False
+                    return idle_permission_state is not None
 
                 logger.info(
                     "[TeamManager] %s stop team session runtime: session_id=%s",
@@ -3675,7 +4681,7 @@ class TeamManager:
 
             finally:
                 if expected_request_id:
-                    self._end_request_stop(session_id)
+                    self.end_request_stop(session_id)
 
         logger.info(
             "[TeamManager] %steam session stopped: session_id=%s stopped=%s",
@@ -3745,11 +4751,22 @@ class TeamManager:
         self._terminal_delete_sessions.discard(target.descriptor.session_id)
 
     @staticmethod
-    async def _find_paused_runner_team_name(session_id: str) -> str | None:
-        """Return the paused Runner team name for a session using the public facade."""
+    async def find_paused_runner_team_name(session_id: str) -> str | None:
+        """Return the paused Runner team name for a session using the public facade.
+
+        Short TTL process cache avoids repeating Runner.list_active_teams() when
+        session.get_metadata is polled in a burst after pause.
+        """
         normalized_session_id = str(session_id or "").strip()
         if not normalized_session_id:
             return None
+
+        now = time.monotonic()
+        cached = _paused_runner_cache.get(normalized_session_id)
+        if cached is not None:
+            cached_at, cached_name = cached
+            if now - cached_at < _PAUSED_RUNNER_CACHE_TTL_SEC:
+                return cached_name
 
         try:
             active_teams = await Runner.list_active_teams()
@@ -3761,12 +4778,15 @@ class TeamManager:
             )
             return None
 
+        found: str | None = None
         for info in active_teams:
             current_session_id = str(info.current_session_id or "").strip()
             if current_session_id == normalized_session_id and info.state == RuntimeState.PAUSED:
                 team_name = str(info.team_name or "").strip()
-                return team_name or None
-        return None
+                found = team_name or None
+                break
+        _paused_runner_cache[normalized_session_id] = (now, found)
+        return found
 
     async def stop_paused_session_runtime(
         self,
@@ -3778,6 +4798,9 @@ class TeamManager:
     ) -> bool:
         """Stop a parked runtime; local navigation may preserve organization Teams."""
         async with self._get_lifecycle_lock(session_id):
+            state = self._smart_permission_sessions.get(session_id)
+            if state is not None and state.cutover_members:
+                return False
             if self.has_stream_task(session_id):
                 logger.debug(
                     "[TeamManager] skip paused runtime stop because stream task is active: session_id=%s",
@@ -3785,7 +4808,7 @@ class TeamManager:
                 )
                 return False
 
-            team_name = await self._find_paused_runner_team_name(session_id)
+            team_name = await self.find_paused_runner_team_name(session_id)
             if not team_name:
                 logger.debug(
                     "[TeamManager] skip paused runtime stop because no paused Runner entry matched: session_id=%s",
@@ -3863,22 +4886,199 @@ class TeamManager:
                 stopped_count += 1
         return stopped_count
 
+    async def _broadcast_running_task_freeze(
+        self,
+        session_id: str,
+        *,
+        channel_id: str | None = None,
+    ) -> None:
+        """Emit progress_frozen team.task frames for non-terminal board rows.
+
+        Pause keeps TaskStatus as in_progress so a later chat.send can resume.
+        The board needs an explicit freeze event (and history record) so a
+        refresh does not look like the tasks started running again.
+        """
+        monitor = self._team_monitors.get(session_id)
+        if monitor is None:
+            return
+        try:
+            snapshot = await monitor.get_team_snapshot()
+        except Exception as exc:
+            logger.warning(
+                "[TeamManager] pause freeze snapshot failed: session_id=%s error=%s",
+                session_id,
+                exc,
+            )
+            return
+        if not isinstance(snapshot, dict):
+            return
+        tasks = snapshot.get("tasks") or []
+        if not isinstance(tasks, list):
+            return
+        terminal = {"completed", "cancelled", "failed", "stopped"}
+        team_id = str(snapshot.get("team_id") or "").strip() or None
+        history_channel = str(channel_id or "").strip() or "web"
+
+        async def _freeze_one(task: dict[str, Any]) -> None:
+            task_id = str(task.get("task_id") or "").strip()
+            status = str(task.get("status") or "").strip().lower()
+            if not task_id or status in terminal:
+                return
+            event = {
+                "type": "team.task.paused",
+                "task_id": task_id,
+                "status": status or "in_progress",
+                "progress_frozen": True,
+                "title": task.get("title"),
+                "content": task.get("content"),
+                "assignee": task.get("assignee"),
+                "team_id": team_id or task.get("team_name"),
+            }
+            await self.broadcast_event(
+                session_id,
+                {
+                    "event_type": "team.task",
+                    "session_id": session_id,
+                    "event": event,
+                },
+            )
+            try:
+                from jiuwenswarm.server.runtime.session.session_history import (
+                    append_history_record,
+                )
+
+                append_history_record(
+                    session_id=session_id,
+                    request_id=f"pause-freeze:{task_id}",
+                    channel_id=history_channel,
+                    role="assistant",
+                    content="",
+                    timestamp=time.time(),
+                    event_type="team.task",
+                    # session_id must be in the record body: team history restore
+                    # filters getRecordSessionId(record) === sessionId and would
+                    # otherwise drop these freeze events on refresh.
+                    extra={"session_id": session_id, "event": event},
+                )
+            except Exception as exc:
+                logger.debug(
+                    "[TeamManager] pause freeze history append skipped: "
+                    "session_id=%s task_id=%s error=%s",
+                    session_id,
+                    task_id,
+                    exc,
+                )
+
+        freeze_tasks = [task for task in tasks if isinstance(task, dict)]
+        if not freeze_tasks:
+            return
+        results = await asyncio.gather(
+            *(_freeze_one(task) for task in freeze_tasks),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                logger.debug(
+                    "[TeamManager] pause freeze task failed: session_id=%s error=%s",
+                    session_id,
+                    result,
+                )
+
     async def pause_session_runtime(
+        self, session_id: str, reason: str = "", *, generation: int | None = None,
+        expected_request_ids: frozenset[str] | None = None,
+    ) -> PauseSessionResult:
+        """Hold replacement startup until this Smart pause has drained."""
+        hold = False
+
+        def hold_smart_pause() -> None:
+            nonlocal hold
+            if not hold:
+                self.begin_request_stop(session_id)
+                hold = True
+
+        if (self.get_smart_permission_session(session_id) is not None
+                or self.get_paused_smart_permission_session(session_id) is not None):
+            hold_smart_pause()
+        try:
+            return await self._pause_session_runtime(
+                session_id, reason, generation=generation, expected_request_ids=expected_request_ids,
+                hold_smart_pause=hold_smart_pause,
+            )
+        finally:
+            if hold:
+                self.end_request_stop(session_id)
+
+    async def _pause_session_runtime(
         self,
         session_id: str,
         reason: str = "",
         *,
         generation: int | None = None,
-    ) -> bool:
+        expected_request_ids: frozenset[str] | None = None,
+        hold_smart_pause: Callable[[], None],
+    ) -> PauseSessionResult:
         """Pause the current team runtime for this session.
 
         Team runtimes are persistent. The current implementation pauses by
         tearing down the foreground stream task and parking the Runner-owned
         runtime in paused state so a later `chat.send` can resume it.
+
+        Args:
+            session_id: The session whose runtime is paused.
+            reason: Log prefix describing the caller's intent.
+            generation: Only pause when the session still runs this
+                in-process generation.
+            expected_request_ids: When set, only pause if the active round is
+                one of these request ids. A round admitted after the caller
+                snapshotted them belongs to a newer message and must not be
+                paused by a stale request.
+
+        Returns:
+            A structured result so interrupt_result can distinguish
+            work_stopped (clear processing / freeze) from resumable (续跑 UI).
         """
         if not self.generation_matches(session_id, generation):
-            return False
+            return PauseSessionResult(
+                work_stopped=False,
+                resumable=False,
+                outcome="generation_mismatch",
+            )
         async with self._get_lifecycle_lock(session_id):
+            if not self.generation_matches(session_id, generation):
+                return PauseSessionResult(
+                    work_stopped=False, resumable=False, outcome="generation_mismatch",
+                )
+            # Round fence: consecutive rounds share one session generation, so
+            # the generation check alone cannot tell the paused round from a
+            # newer one admitted while this request was in flight.
+            active_round = self._active_rounds.get(session_id)
+            if (
+                expected_request_ids is not None
+                and active_round is not None
+                and active_round.request_id not in expected_request_ids
+            ):
+                logger.info(
+                    "[TeamManager] %s pause refused by round fence: session_id=%s "
+                    "active_request_id=%s expected_request_ids=%s",
+                    reason,
+                    session_id,
+                    active_round.request_id,
+                    sorted(expected_request_ids),
+                )
+                return PauseSessionResult(
+                    work_stopped=False,
+                    resumable=False,
+                    outcome="round_fence_refused",
+                )
+
+            if (
+                self.get_smart_permission_session(session_id) is None
+                and not self._cancel_requested.get(session_id)
+            ):
+                from jiuwenswarm.server.runtime.team_recovery import stop as stop_recovery
+
+                await asyncio.to_thread(stop_recovery, session_id, "paused")
             has_stream_task = session_id in self._stream_tasks
             has_local_team_runtime = self._has_local_team_runtime(session_id)
             has_team_runtime = (
@@ -3887,8 +5087,26 @@ class TeamManager:
                 or self.is_runtime_active(session_id)
                 or self.is_runtime_pending(session_id)
             )
+            # Idempotent success when Runtime already paused the pool and the
+            # adapter interrupt runs again with no local stream/markers left.
             if not has_stream_task and not has_team_runtime:
-                return False
+                if await self.find_paused_runner_team_name(session_id):
+                    logger.info(
+                        "[TeamManager] %s pause no-op success: already paused session_id=%s",
+                        reason,
+                        session_id,
+                    )
+                    _persist_session_paused_flag(session_id, is_paused=True)
+                    return PauseSessionResult(
+                        work_stopped=True,
+                        resumable=True,
+                        outcome="already_paused",
+                    )
+                return PauseSessionResult(
+                    work_stopped=True,
+                    resumable=False,
+                    outcome="already_idle",
+                )
 
             # 如果 cancel 请求已到达，中止 pause 并让 cancel 执行
             if self._cancel_requested.get(session_id):
@@ -3896,7 +5114,11 @@ class TeamManager:
                     "[TeamManager] %s pause aborted: cancel requested for session_id=%s",
                     reason, session_id,
                 )
-                return False
+                return PauseSessionResult(
+                    work_stopped=False,
+                    resumable=False,
+                    outcome="cancel_preempted",
+                )
 
             logger.info(
                 "[TeamManager] %s pause team session runtime: session_id=%s",
@@ -3904,6 +5126,59 @@ class TeamManager:
                 session_id,
             )
 
+            permission_state = self.get_smart_permission_session(session_id)
+            if permission_state is not None:
+                # A fresh Smart owner may have been admitted while ordinary
+                # recovery was stopping above. Fence it before the first await.
+                hold_smart_pause()
+                from openjiuwen.core.runner.runner import GLOBAL_RUNNER
+
+                runtime_manager = _runner_team_runtime_manager(GLOBAL_RUNNER)
+                entry = await runtime_manager.pool.get(self._resolve_session_team_name(session_id))
+                if (self.get_smart_permission_session(session_id) is not permission_state
+                        or not self.generation_matches(session_id, permission_state.generation)):
+                    return PauseSessionResult(work_stopped=False, resumable=False, outcome="generation_mismatch")
+                producer = self.get_stream_task(session_id)
+                pause = permission_state.pause_completion
+                retain_original_pause = (bool(permission_state.cutover_members) and pause is not None
+                                         and entry is pause.entry)
+                new_user_pause = not retain_original_pause and reason == "user_pause" and entry is not None
+                should_freeze = new_user_pause and isinstance(producer, asyncio.Task) and not producer.done()
+                if should_freeze and active_round is not None:
+                    context = permission_state.context
+                    should_freeze = context is not None and context.request_id == active_round.request_id
+                if should_freeze:
+                    from jiuwenswarm.server.runtime.agent_adapter.team_permission_recovery import (
+                        freeze_prebuild_leader_approval,
+                    )
+
+                    revision = permission_state.revision
+
+                    async def current() -> bool:
+                        original_entry = await runtime_manager.pool.get(permission_state.team_name)
+                        return (original_entry is entry and self._active_rounds.get(session_id) is active_round
+                                and self.get_smart_permission_session(session_id) is permission_state
+                                and self.generation_matches(session_id, permission_state.generation)
+                                and permission_state.revision == revision
+                                and self.get_stream_task(session_id) is producer and not producer.done()
+                                and not self._cancel_requested.get(session_id))
+
+                    await freeze_prebuild_leader_approval(permission_state, entry, current=current)
+                    if (self.get_smart_permission_session(session_id) is not permission_state
+                            or not self.generation_matches(session_id, permission_state.generation)):
+                        return PauseSessionResult(work_stopped=False, resumable=False, outcome="generation_mismatch")
+                    latest_round = self._active_rounds.get(session_id)
+                    if latest_round is not None and latest_round is not active_round:
+                        return PauseSessionResult(work_stopped=False, resumable=False, outcome="round_fence_refused")
+                team_agent = entry.agent if entry is not None else self.get_team_agent(session_id)
+                handles = team_agent.spawn_manager.spawned_handles if team_agent is not None else {}
+                if not retain_original_pause:
+                    unknown_start = len(permission_state.paused_handles)
+                    permission_state.quarantine_inflight_deliveries()
+                    permission_state.pause(handles)
+                    permission_state.begin_pause_completion(entry, producer, unknown_start)
+                for _, paths in permission_state.workspace_artifacts.values():
+                    paths.clear_pending()
             team_name = self._resolve_session_team_name(session_id)
             runner_paused = False
             if team_name:
@@ -3914,7 +5189,11 @@ class TeamManager:
                             "[TeamManager] %s pause aborted before Runner.pause: session_id=%s",
                             reason, session_id,
                         )
-                        return False
+                        return PauseSessionResult(
+                            work_stopped=False,
+                            resumable=False,
+                            outcome="cancel_preempted",
+                        )
 
                     # Park swarmflow runs BEFORE Runner.pause. Runner.pause tears
                     # down the leader harness, whose async-tool runtime cancels
@@ -3925,6 +5204,17 @@ class TeamManager:
                     # pause record, emits WORKFLOW_PAUSED while the workflow
                     # handler is still alive, and parks the relaunch ticket.
                     await self._pause_swarmflow_runs(session_id)
+                    # Freeze board rows before tearing down the monitor so a
+                    # refresh can replay progress_frozen from history.
+                    team_agent = self.get_team_agent(session_id)
+                    freeze_channel = (
+                        str(getattr(team_agent, "channel_id", None) or "").strip()
+                        or None
+                    )
+                    await self._broadcast_running_task_freeze(
+                        session_id,
+                        channel_id=freeze_channel,
+                    )
 
                     # 注册当前 pause 任务，供 cancel 抢占取消
                     self._active_pause_tasks[session_id] = asyncio.current_task()
@@ -3944,7 +5234,11 @@ class TeamManager:
                                 session_id, team_name, "pause aborted"
                             )
                         await self._finalize_runtime_cleanup(session_id, "pause aborted")
-                        return False
+                        return PauseSessionResult(
+                            work_stopped=False,
+                            resumable=False,
+                            outcome="cancel_preempted",
+                        )
                     finally:
                         self._active_pause_tasks.pop(session_id, None)
 
@@ -3959,9 +5253,20 @@ class TeamManager:
             if runner_paused:
                 await self._wait_for_stream_task_exit(session_id)
 
+            if permission_state is not None and runner_paused:
+                entry = await runtime_manager.pool.get(team_name)
+                if (self._smart_permission_sessions.get(session_id) is permission_state
+                        and self.generation_matches(session_id, permission_state.generation)):
+                    permission_state.complete_pause(entry, runner_paused=runner_paused)
+
             # Pause parks the runtime in place (resumable via a later chat.send),
             # so running workflows may still continue — do NOT finalize them.
             await self._cleanup_runtime_locals(session_id, finalize_workflows=False)
+            # Core reuses this TeamAgent on a warm resume. Its member rails still
+            # borrow this session and require a fresh authenticated turn.
+            if (permission_state is not None and self._smart_permission_sessions.get(session_id) is permission_state
+                    and self.generation_matches(session_id, permission_state.generation)):
+                permission_state.active = True
             self.clear_active_runtime(session_id)
             self.clear_pending_runtime(session_id)
 
@@ -3971,7 +5276,15 @@ class TeamManager:
             session_id,
             runner_paused,
         )
-        return True
+        # Always persist pause on the success path (including when Runner.pause
+        # was a soft no-op but local cleanup still completed). Refresh rebuilds
+        # the board from this durable bit when the pool entry is already gone.
+        _persist_session_paused_flag(session_id, is_paused=True)
+        return PauseSessionResult(
+            work_stopped=True,
+            resumable=True,
+            outcome="parked",
+        )
 
     async def _cancel_stream_task(self, session_id: str, reason: str) -> None:
         """Cancel one stream task while serializing its lifecycle operations."""
@@ -4034,6 +5347,18 @@ class TeamManager:
 _team_manager: TeamManager | None = None
 
 
+async def is_team_session_paused(session_id: str) -> bool:
+    """Whether the Runner pool still parks this session in RuntimeState.PAUSED.
+
+    Used by session.get_metadata so enterprise HTTP refresh can rebuild the
+    paused board without relying on Gateway busy maps or WS resumeExecutions.
+    """
+    normalized = str(session_id or "").strip()
+    if not normalized:
+        return False
+    return bool(await TeamManager.find_paused_runner_team_name(normalized))
+
+
 def is_team_session_running(session_id: str) -> bool:
     """Read executing members and workflow agents, without counting ownership.
 
@@ -4074,29 +5399,50 @@ def is_team_session_running(session_id: str) -> bool:
     )
 
 
+def team_session_has_active_work(session_id: str) -> bool:
+    """Whether a round, an admitted turn or an executing member still owns the Session.
+
+    Unlike :func:`is_team_session_running` this also counts the windows before
+    and between member execution, so a ``false`` here means no Team signal will
+    later settle the Session's processing state on its own.
+    """
+    manager = _team_manager
+    if manager is None:
+        return False
+    return (
+        manager.is_round_active(session_id)
+        or manager.has_inflight_request(session_id)
+        or is_team_session_running(session_id)
+    )
+
+
 def team_session_has_parked_request(session_id: str, request_ids) -> bool:
-    """Whether every listed chat request is parked on a released Team round.
+    """Whether every request only observes events or parks on a released round.
 
     Companion of :func:`is_team_session_running` for the archive guard: a
     request whose round was released no longer owns team work even though its
     response handler stays alive on the persistent leader stream.  Once that
     stream ends the markers are cleared, so a handler still draining the
-    stream's tail counts as busy again rather than parked.
+    stream's tail counts as busy again rather than parked. Registered attach
+    waiters never own a round and can remain idle even without a live stream.
     """
     manager = _team_manager
     if manager is None:
         return False
     if (
-        not manager.has_stream_task(session_id)
         # ``request_ids`` only covers WebSocket chat handlers.  Automation
         # (and other non-Web ingress) can own a Team round without appearing
         # there, so no active Team state may coexist with a parked exemption.
-        or manager.has_inflight_request(session_id)
+        manager.has_inflight_request(session_id)
         or manager.is_round_active(session_id)
     ):
         return False
     return all(
-        manager.is_round_ended_request(session_id, request_id)
+        manager.is_attach_waiter(session_id, request_id)
+        or (
+            manager.has_stream_task(session_id)
+            and manager.is_round_ended_request(session_id, request_id)
+        )
         for request_id in request_ids
     )
 
@@ -4144,6 +5490,18 @@ def get_team_manager(channel_id: str | None = None) -> TeamManager:
     """Return the singleton TeamManager instance (channel_id is ignored)."""
     global _team_manager
     if _team_manager is None:
+        from jiuwenswarm.enterprise.edition import is_enterprise
+
+        if is_enterprise():
+            from jiuwenswarm.agents.harness.team.stop_team_settle_patch import (
+                apply_stop_team_settle_patch,
+            )
+            from jiuwenswarm.agents.harness.team.task_reassign_patch import (
+                apply_task_reassign_patch,
+            )
+
+            apply_task_reassign_patch()
+            apply_stop_team_settle_patch()
         _team_manager = TeamManager()
     return _team_manager
 

@@ -34,7 +34,7 @@ from openjiuwen.core.single_agent.rail.base import (
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPTION_KEY
 from openjiuwen.harness.rails.base import DeepAgentRail
 from openjiuwen.harness.rails._multimodal import should_enable_read_image_multimodal
-from openjiuwen.harness.tools import TodoListTool
+from openjiuwen.harness.tools import TodoWriteTool
 from openjiuwen.harness.workspace.workspace import WorkspaceNode
 
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
@@ -75,13 +75,21 @@ from jiuwenswarm.agents.harness.common.rails.session_token_usage_rail import (
 from jiuwenswarm.common.tool_display import (
     extract_call_goal,
     inject_call_goal_schema,
+    is_our_call_goal_schema,
 )
 from jiuwenswarm.common.context_window import resolve_context_window_tokens
 from jiuwenswarm.common.utils import logger
 from jiuwenswarm.common.todo_snapshot import format_todos_for_frontend
+from jiuwenswarm.server.wire_truncate import _json_wire_size
 
-_TODO_TOOL_NAMES = frozenset(["todo_create", "todo_get", "todo_list", "todo_modify"])
+_CALL_GOAL_TOOL_NAMES = frozenset({"bash", "task_tool", "subagent_spawn", "subagent_send_input"})
 _TERMINAL_PROJECTION_STATE_ATTRIBUTE = "_jiuwenswarm_terminal_projection_v1"
+# Text fields of a tool_result event are cut to this many characters.
+_TOOL_RESULT_TEXT_LIMIT = 60000
+# raw_output above this size is trimmed so the event stays well inside the
+# AgentServer WebSocket send budget (6 MiB, gateway/common/ws_limits.py);
+# an oversized frame is replaced by a response_too_large error.
+_RAW_OUTPUT_WIRE_BUDGET_BYTES = 2**20
 
 
 def _structured_tool_result_payload(result: Any) -> Any | None:
@@ -91,6 +99,50 @@ def _structured_tool_result_payload(result: Any) -> Any | None:
     if isinstance(result, (dict, list)):
         return result
     return None
+
+
+def _artifact_failure_preview(value: Any) -> Any:
+    """Bound degraded event fields without constructing a giant repr/JSON."""
+    from jiuwenswarm.server.runtime.session.history_artifacts import INLINE_BYTES, PREVIEW_CHARS, json_chunks
+
+    if isinstance(value, str):
+        if len(value) <= PREVIEW_CHARS:
+            return value
+        return value[:PREVIEW_CHARS] + "\n[Full value unavailable: artifact storage failed]"
+    size = 0
+    for part in json_chunks(value):
+        size += len(part)
+        if size > INLINE_BYTES:
+            return "[Structured value unavailable: artifact storage failed]"
+    return value
+
+
+def _cut_long_strings(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:_TOOL_RESULT_TEXT_LIMIT]
+    if isinstance(value, dict):
+        return {key: _cut_long_strings(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_cut_long_strings(item) for item in value]
+    return value
+
+
+def _bounded_raw_output(raw_output: Any) -> tuple[Any, bool]:
+    """Return ``raw_output`` sized for the wire, and whether it was trimmed.
+
+    Long strings are cut to the same limit as ``result``; if that is still too
+    large, only the ``mcp_app`` block is kept. ``mcp_app`` is never trimmed:
+    MCP Apps parse it as data (see ``wire_truncate._restore_mcp_app_block``).
+    """
+    if _json_wire_size(raw_output) <= _RAW_OUTPUT_WIRE_BUDGET_BYTES:
+        return raw_output, False
+    mcp_app = raw_output.get("mcp_app") if isinstance(raw_output, dict) else None
+    trimmed = _cut_long_strings(raw_output)
+    if mcp_app is not None:
+        trimmed["mcp_app"] = mcp_app
+    if _json_wire_size(trimmed) > _RAW_OUTPUT_WIRE_BUDGET_BYTES:
+        trimmed = {} if mcp_app is None else {"mcp_app": mcp_app}
+    return trimmed, True
 
 
 def _extract_tool_interrupt(value: Any) -> Any | None:
@@ -133,7 +185,7 @@ def _nonzero_exit(value: Any) -> bool | None:
     return None
 
 
-def _infer_tool_result_error(value: Any) -> bool | None:
+def _infer_tool_result_error(value: Any, *, allow_error_only: bool = True) -> bool | None:
     if isinstance(value, dict):
         if "success" in value:
             if _boolish_false(value.get("success")):
@@ -145,21 +197,38 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         status = value.get("status")
         if isinstance(status, str) and status.strip().lower() in {"error", "failed", "failure"}:
             return True
+        if (isinstance(status, str) and status.strip()) or value.get("pending") is True:
+            # Preserve existing explicit/nested verdicts, but do not infer a new
+            # failure from legacy error-only business data under an explicit state.
+            allow_error_only = False
         for key in ("exit_code", "exitCode", "returncode", "return_code"):
             exit_failed = _nonzero_exit(value.get(key))
             if exit_failed is not None:
                 return exit_failed
+        # ``sdd_advance`` and the shipped skill scripts state a failure as
+        # ``ok`` with ``error`` beside it. This reads last, so a payload that
+        # also states one of the keys above is still classified by that key.
+        if _boolish_false(value.get("ok")):
+            return True
+        if _boolish_true(value.get("ok")):
+            return False
+        # Legacy rail rejections and memory adapters return an error-only envelope.
+        # Do not treat an error field beside arbitrary business data as a verdict.
+        if allow_error_only and set(value) == {"error"}:
+            error = value.get("error")
+            if isinstance(error, str) and error.strip():
+                return True
         for key in ("data", "raw_output", "rawOutput", "result"):
             nested = value.get(key)
             if isinstance(nested, (dict, list)):
-                nested_error = _infer_tool_result_error(nested)
+                nested_error = _infer_tool_result_error(nested, allow_error_only=allow_error_only)
                 if nested_error is not None:
                     return nested_error
         return None
 
     if isinstance(value, list):
         for item in value:
-            item_error = _infer_tool_result_error(item)
+            item_error = _infer_tool_result_error(item, allow_error_only=allow_error_only)
             if item_error:
                 return True
         return None
@@ -173,7 +242,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
         except Exception:
             parsed = None
         if isinstance(parsed, (dict, list)):
-            parsed_error = _infer_tool_result_error(parsed)
+            parsed_error = _infer_tool_result_error(parsed, allow_error_only=allow_error_only)
             if parsed_error is not None:
                 return parsed_error
         if re.search(r"\bsuccess\s*[:=]\s*False\b", text, re.IGNORECASE):
@@ -308,7 +377,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         self._conversation_ids: dict[str, str] = {}
         self._main_sessions: dict[str, Session] = {}
         # Shared across sessions (same workspace → same tool instance)
-        self._main_todo_tool: Optional[TodoListTool] = None
+        self._main_todo_tool: Optional[TodoWriteTool] = None
         # Track in-flight tool calls for cancellation status emission
         self._inflight_tool_calls: dict[tuple[str, str], dict[str, Any]] = {}
         # Store cancelled tool info for interrupt response (per-session to avoid
@@ -343,6 +412,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             getattr(self._deep_agent, "system_prompt_builder", None),
             "language", None,
         ) or "cn"
+
+    def _artifact_session_scope(self, session: Session, fallback: str | None = None) -> str | None:
+        build_context = getattr(self._deep_agent, "_build_context", None)
+        product_session = getattr(build_context, "session_id", None)
+        if isinstance(product_session, str) and product_session.strip():
+            return product_session.strip()
+        if fallback and fallback != "default":
+            return fallback
+        getter = getattr(session, "get_session_id", None)
+        return str(getter()) if callable(getter) else None
 
     def _read_image_multimodal_enabled(self) -> bool:
         if self._deep_agent is None:
@@ -758,10 +837,13 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # on conv_id naming conventions.
         if ctx.session is None:
             return
+        from jiuwenswarm.agents.harness.team.native_lifecycle import track_native_context_lifecycle
+
+        await track_native_context_lifecycle(self._deep_agent)
         # Use the real conversation_id as the session key; fall back to "default"
         # only for the pause/abort state lookup key (sid).  Do NOT store the
         # "default" sentinel as a conversation_id value — after_tool_call uses
-        # truthiness to decide whether to emit todo.updated, and a literal
+        # truthiness to decide whether to publish the task-list update, and a literal
         # "default" would trigger _emit_todo_updated with a bogus session key.
         # The key must be stripped to match the adapter's control calls
         # (pause/resume/cleanup arrive pre-normalized); the stored
@@ -775,6 +857,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if raw_conv_id:
             self._conversation_ids[sid] = raw_conv_id
         self._main_sessions[sid] = ctx.session
+        react = getattr(self._deep_agent, "react_agent", None)
+        engine = getattr(react, "context_engine", None)
+        if engine is not None:
+            from jiuwenswarm.runtime.context_checkpointer import bind_context_checkpoint
+
+            bind_context_checkpoint(engine, ctx.session)
         # Carry session_id through ctx.extra so checkpoints (before_model_call,
         # before_tool_call) within this invoke can look up per-session state.
         # Sub-agents inherit this from the parent's invoke since they don't
@@ -793,6 +881,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         try:
             if isinstance(ctx.inputs, InvokeInputs) and ctx.session is not None:
                 await self._project_complete_interruption(ctx)
+                if ctx.inputs.result is not None:
+                    await self._save_effective_context(ctx)
         finally:
             token = ctx.extra.pop(self._SHELL_SID_TOKEN_KEY, None)
             if token is not None:
@@ -966,30 +1056,55 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if self._abort_requested.get(sid, False):
             raise asyncio.CancelledError("Agent abort requested")
 
-        await self._emit_llm_call_signal(ctx, "llm_call_start")
-
-        self._inject_tool_call_goal_schema(ctx)
+        self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
 
         if ctx.context is not None:
             if not self._read_image_multimodal_enabled():
                 strip_image_content_from_model_context(ctx.context)
             await self._fix_incomplete_tool_context(ctx)
+        await self._save_effective_context(ctx)
+        await self._emit_llm_call_signal(ctx, "llm_call_start")
+
+    async def after_react_iteration(self, ctx: AgentCallbackContext) -> None:
+        # Native Core fires this only after all tool results have been installed.
+        await self._save_effective_context(ctx)
+
+    async def _save_effective_context(self, ctx: AgentCallbackContext) -> None:
+        sid = self._resolve_sid(ctx, ctx.session)
+        if self._main_sessions.get(sid) is not ctx.session or self._deep_agent is None:
+            return
+        react = getattr(self._deep_agent, "react_agent", None)
+        if react is None or ctx.session is None:
+            return
+        from jiuwenswarm.server.runtime.session.context_snapshot import save_context_snapshot
+
+        await save_context_snapshot(context_engine=react.context_engine, session=ctx.session)
 
     @staticmethod
-    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext) -> None:
-        """仅给送入 LLM 的 ToolInfo 注入 call_goal，且必须 deepcopy。
+    def _inject_tool_call_goal_schema(ctx: AgentCallbackContext, *, language: str = "cn") -> None:
+        """仅向模型暴露 bash 和发起子代理任务的工具的 call_goal。
 
         不可就地改 parameters / card.input_params：ToolInfo 与执行侧 schema 常共享
         内层 properties，注入后 SchemaUtils 会补上 call_goal=None，LocalFunction
         再 **kwargs 传给 send_file 等实现会直接 TypeError（表现为工具挂掉）。
+
+        call_goal 描述按当前 UI / preferred_language 写入，使副标题跟前端语言一致。
         """
         tools = getattr(ctx.inputs, "tools", None) or []
         if not tools:
             return
+        try:
+            from jiuwenswarm.enterprise.config.preferred_language import (
+                resolve_preferred_language,
+            )
+
+            language = resolve_preferred_language()
+        except Exception:  # noqa: BLE001 - schema 注入不得拖垮主链路
+            language = "en"
         next_tools: list[Any] = []
         changed = False
         for tool in tools:
-            if getattr(tool, "name", None) == "skill_index":
+            if getattr(tool, "name", None) not in _CALL_GOAL_TOOL_NAMES:
                 next_tools.append(tool)
                 continue
             params = getattr(tool, "parameters", None)
@@ -997,11 +1112,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 next_tools.append(tool)
                 continue
             props = params.get("properties")
-            if isinstance(props, dict) and "call_goal" in props:
+            # 工具自带 call_goal：不碰。我们注入过的则继续走注入以按 UI 语言刷新。
+            if (
+                isinstance(props, dict)
+                and "call_goal" in props
+                and not is_our_call_goal_schema(props.get("call_goal"))
+            ):
                 next_tools.append(tool)
                 continue
             cloned = copy.deepcopy(params)
-            inject_call_goal_schema(cloned)
+            inject_call_goal_schema(cloned, language=language)
             if cloned == params:
                 next_tools.append(tool)
                 continue
@@ -1074,14 +1194,27 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         if self._role:
             payload["role"] = self._role
         try:
-            if phase == "llm_call_start":
-                prompt_preview = self._summarize_call_prompt(ctx)
-                if prompt_preview:
-                    payload["prompt"] = prompt_preview
-            elif phase == "llm_call_end":
+            if phase == "llm_call_end":
                 response_text = self._extract_response_text(ctx)
                 if response_text:
                     payload["content"] = response_text
+                if self._role == "leader":
+                    # Load the host event and session-statistics dependencies only for team usage.
+                    from jiuwenswarm.extensions_v2.event_types.context_usage import (
+                        MODEL_USAGE_COUNTERS, TEAM_LEADER_MODEL_USAGE_FIELD,
+                    )
+
+                    inputs = getattr(ctx, "inputs", None)
+                    call_id = getattr(inputs, "context_usage_request_id", None) or getattr(
+                        ctx, "context_usage_request_id", None,
+                    )
+                    usage = getattr(getattr(inputs, "response", None), "usage_metadata", None)
+                    counts = {name: getattr(usage, name, None) for name in MODEL_USAGE_COUNTERS}
+                    if isinstance(call_id, str) and call_id.strip() and all(
+                        isinstance(count, int) and not isinstance(count, bool) and count >= 0
+                        for count in counts.values()
+                    ):
+                        payload[TEAM_LEADER_MODEL_USAGE_FIELD] = {"request_id": call_id, **counts}
             await session.write_stream(
                 OutputSchema(type=phase, index=0, payload=payload)
             )
@@ -1137,47 +1270,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             if isinstance(ptext, str) and ptext.strip():
                 return ptext.strip()
         return None
-
-    @staticmethod
-    def _summarize_call_prompt(ctx: AgentCallbackContext, max_chars: int | None = None) -> str | None:
-        """Serialize the full prompt sent to the model.
-
-        Carried inside ``llm_call_start`` so the IDE can show the exact final
-        prompt: system message included, tool results kept, no truncation by
-        default. Inline base64 images are replaced with ``[image]`` to keep the
-        dump readable.
-        """
-        messages = getattr(ctx.inputs, "messages", None) or []
-        if not messages:
-            return None
-        parts: list[str] = []
-        total = 0
-        for msg in messages:
-            if isinstance(msg, dict):
-                role = str(msg.get("role") or "?")
-                content = msg.get("content")
-            else:
-                role = str(getattr(msg, "role", None) or "?")
-                content = getattr(msg, "content", None)
-            if isinstance(content, str):
-                text = content
-            elif isinstance(content, list):
-                text = "\n".join(
-                    str(part.get("text", ""))
-                    for part in content
-                    if isinstance(part, dict) and part.get("type") == "text"
-                )
-            else:
-                text = str(content) if content else ""
-            if "data:image" in text:
-                text = "[image]"
-            segment = f"<{role}>\n{text}"
-            if max_chars is not None and total + len(segment) > max_chars:
-                parts.append(segment[: max(0, max_chars - total)] + "\n… (truncated)")
-                break
-            parts.append(segment)
-            total += len(segment)
-        return "\n\n".join(parts)
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         sid = self._resolve_sid(ctx, ctx.session)
@@ -1252,7 +1344,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 }
 
     # ------------------------------------------------------------------
-    # after_tool_call: emit tool_result + todo.updated
+    # after_tool_call: publish tool results and task-list updates
     # ------------------------------------------------------------------
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
@@ -1262,6 +1354,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         tc = ctx.inputs.tool_call
         tc_id = getattr(tc, "id", "")
+        beam_search = self._symphony_stream_handler.finish_progress(ctx)
         if is_marked_permission_interrupt(ctx, ctx.exception):
             return
         if getattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, None):
@@ -1269,7 +1362,6 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projecting")
         projected = False
         try:
-            self._symphony_stream_handler.reset_progress(ctx)
             if tc_id:
                 self._inflight_tool_calls.pop((self._resolve_sid(ctx, session), tc_id), None)
             reviewer_metadata = peek_reviewer_tool_result_metadata(
@@ -1289,6 +1381,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     tool_result,
                     rendered_result=resolve_tool_result_text(ctx.inputs, ctx.exception),
                     reviewer_metadata=reviewer_metadata,
+                    beam_search=beam_search,
                 )
                 if projected:
                     setattr(ctx, _TERMINAL_PROJECTION_STATE_ATTRIBUTE, "projected")
@@ -1319,11 +1412,9 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         conv_id = self._conversation_ids.get(sid, "")
         if not conv_id:
             return
-        if tool_name in _TODO_TOOL_NAMES:
-            # Emit the main-agent todo snapshot after every todo tool call.  The
-            # todo tool itself is loaded from the main workspace below, so this
-            # stays authoritative even when a resumed/supplement turn uses a
-            # different stream session object.
+        if tool_name == "todo_write":
+            # Publish the main agent's task-list snapshot from its workspace.
+            # A resumed or supplemented turn may use a different stream session.
             await self._emit_todo_updated(session, conv_id)
 
     # ------------------------------------------------------------------
@@ -1378,11 +1469,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         *,
         rendered_result: str | None = None,
         reviewer_metadata: Mapping[str, Any] | None = None,
+        beam_search: dict[str, Any] | None = None,
     ) -> bool:
         """Emit one ``tool_result`` event.
 
-        ``result`` is a compatibility field: ``str()`` of the structured tool
-        result, which existing web / TUI / history consumers still parse.
+        Small ``result`` values retain their compatibility ``str()`` form.
+        Large values carry a preview and a complete, typed artifact reference.
         ``rendered_result`` is the independent text the model read, used for
         display and history restore. A ``structured_result`` field is
         intentionally not emitted yet; once web and TUI migrate to structured
@@ -1391,19 +1483,66 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """
         try:
             raw_output = _structured_tool_result_payload(result)
+            if beam_search is not None and isinstance(raw_output, dict):
+                planned_graph = raw_output.get("planned_graph")
+                if raw_output.get("success") is True and isinstance(planned_graph, dict):
+                    raw_output = {**raw_output, "beam_search": beam_search}
             tool_result_payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
-                "result": str(result)[:60000] if result is not None else "",
+                "result": result,
             }
             if rendered_result is not None:
-                tool_result_payload["rendered_result"] = rendered_result[:60000]
+                tool_result_payload["rendered_result"] = rendered_result
+            from jiuwenswarm.server.runtime.session.history_artifacts import externalize_payload
+            from jiuwenswarm.server.runtime.session.history_io import run_history_io
+
+            full_values = dict(tool_result_payload)
             if raw_output is not None:
-                tool_result_payload["raw_output"] = raw_output
+                full_values["raw_output"] = raw_output
+            session_scope = self._artifact_session_scope(session)
+            try:
+                projected = await run_history_io(
+                    externalize_payload, session_scope,
+                    full_values, fields=("result", "rendered_result", "raw_output"),
+                )
+            except OSError:
+                logger.warning("[StreamEventRail] tool result artifact unavailable; emitting preview", exc_info=True)
+                projected = {key: _artifact_failure_preview(value) for key, value in full_values.items()}
+                if raw_output is not None and isinstance(projected.get("raw_output"), str):
+                    mcp_app = raw_output.get("mcp_app") if isinstance(raw_output, dict) else None
+                    preview_app = _artifact_failure_preview(mcp_app) if mcp_app is not None else None
+                    projected["raw_output"] = (
+                        {"mcp_app": mcp_app} if preview_app is mcp_app and mcp_app is not None else {}
+                    )
+                    projected["raw_output_truncated"] = True
+            # Only small values reach str(); large structured replies have
+            # already been streamed to JSON without constructing a huge repr.
+            projected["result"] = str(projected["result"]) if projected["result"] is not None else ""
+            tool_result_payload.update({key: value for key, value in projected.items() if key != "raw_output"})
+            if raw_output is not None:
+                wire_source = (
+                    projected.get("raw_output")
+                    if "raw_output" in projected else raw_output
+                )
+                wire_raw_output, trimmed = _bounded_raw_output(wire_source)
+                externalized = "raw_output" in projected.get("payload_refs", {})
+                trimmed = trimmed or externalized
+                tool_result_payload["raw_output"] = wire_raw_output
+                if trimmed:
+                    tool_result_payload["raw_output_truncated"] = True
+                    logger.warning(
+                        "[StreamEventRail] tool_result raw_output trimmed for the wire: tool=%s bytes=%d",
+                        tool_result_payload["tool_name"],
+                        (
+                            projected["payload_refs"]["raw_output"]["bytes"]
+                            if externalized else _json_wire_size(raw_output)
+                        ),
+                    )
                 self._symphony_stream_handler.enrich_result_payload(
                     tool_call,
                     tool_result_payload,
-                    raw_output,
+                    wire_raw_output,
                 )
             tool_name = str(tool_result_payload["tool_name"] or "").strip().lower()
             if tool_name == "ttse_consult" and isinstance(result, str):
@@ -1412,6 +1551,12 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 tool_result_payload["success"] = True
             else:
                 error_state = _infer_tool_result_error(raw_output if raw_output is not None else result)
+                if tool_name == "tool_call" and error_state is not True:
+                    # The wrapper's verdict describes dispatch. The target can still report a failure.
+                    wrapper_data = getattr(result, "data", None)
+                    target_result = wrapper_data.get("result") if isinstance(wrapper_data, dict) else None
+                    if _infer_tool_result_error(target_result) is True:
+                        error_state = True
                 if error_state is not None:
                     tool_result_payload["success"] = not error_state
                     if error_state:
@@ -1550,7 +1695,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         """Load the main agent's todo list and push a todo.updated event to the frontend."""
         todo_tool = self._get_todo_tool()
         if todo_tool is None:
-            logger.debug("[StreamEventRail] TodoListTool not available")
+            logger.debug("[StreamEventRail] TodoWriteTool not available")
             return
 
         try:
@@ -1574,8 +1719,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         except Exception:
             logger.debug("todo.updated emit failed", exc_info=True)
 
-    def _get_todo_tool(self) -> TodoListTool | None:
-        """Build and cache a TodoListTool from the main agent's deep_config workspace.
+    def _get_todo_tool(self) -> TodoWriteTool | None:
+        """Build and cache a TodoWriteTool from the main agent's deep_config workspace.
 
         Avoids Runner.resource_mgr: subagents register their own tools there and
         overwrite the main agent's entry, causing load_todos to read from the wrong
@@ -1594,16 +1739,16 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             language = getattr(deep_config, "language", None) or getattr(
                 getattr(da, "system_prompt_builder", None), "language", "cn"
             ) or "cn"
-            self._main_todo_tool = TodoListTool(
-                operation=deep_config.sys_operation,
+            self._main_todo_tool = TodoWriteTool(
                 workspace=workspace_path,
                 language=language,
                 agent_id=da.card.id,
+                operation=getattr(deep_config, "sys_operation", None),
             )
             return self._main_todo_tool
         except Exception as exc:
             logger.debug(
-                "[StreamEventRail] Failed to create TodoListTool: %s", exc
+                "[StreamEventRail] Failed to create TodoWriteTool: %s", exc
             )
             return None
 
@@ -1842,7 +1987,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     }
                 if tool.parameters.get("type") is None:
                     tool.parameters["type"] = "object"
-            self._inject_tool_call_goal_schema(ctx)
+            self._inject_tool_call_goal_schema(ctx, language=self._get_prompt_language())
             len_messages = len(messages)
             if len_messages == 0:
                 return

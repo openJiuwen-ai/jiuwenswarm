@@ -10,7 +10,8 @@ import sys
 from typing import Any, TextIO
 
 from jiuwenswarm.channels.process_cli.ui import HumanRunUI
-from jiuwenswarm.runtime.events import RuntimeEvent
+from jiuwenswarm.common.model_error_messages import humanize_model_error
+from jiuwenswarm.runtime.events import RuntimeEvent, TERMINAL_ERROR_EVENT_TYPES
 
 _HUMAN_ERROR_TRANSLATIONS = {
     "process CLI execution timed out": "进程式 CLI 执行超时",
@@ -30,11 +31,16 @@ def _event_text(payload: dict[str, Any]) -> str:
 
 def _human_error_summary(message: str) -> str:
     translated = _HUMAN_ERROR_TRANSLATIONS.get(message, message)
-    if "model call failed" in translated.lower():
+    # 只对模型调用类错误做归一化，避免把进程超时等其它错误误判成网络问题。
+    if "model call failed" in translated.lower() or "apistatuserror" in translated.lower():
         status = re.search(r"Error code:\s*(\d{3})", translated)
         suffix = f"（HTTP {status.group(1)}）" if status else ""
         if "access denied" in translated.lower():
             return f"模型服务拒绝访问{suffix}；请检查模型账号或服务权限。"
+        # 欠费等已知服务商错误给出可执行的提示；未知错误仍走原有的通用摘要。
+        friendly = humanize_model_error(translated)
+        if friendly:
+            return friendly
         if len(translated) > 240 or "\n" in translated:
             return f"模型调用失败{suffix}；详细原因见诊断日志。"
     first_line = (
@@ -102,12 +108,7 @@ class EventRenderer:
         self.failed = (
             self.failed
             or not event.ok
-            or event.event_type
-            in {
-                "chat.error",
-                "runtime.error",
-                "team.error",
-            }
+            or event.event_type in TERMINAL_ERROR_EVENT_TYPES
         )
         if self.output_format == "jsonl":
             self.stdout.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
@@ -190,11 +191,7 @@ class EventRenderer:
                 self._human_ui.begin_assistant()
                 label = "工具" if event_type == "chat.tool_call" else "工具结果"
                 self._human_ui.tool(label, text or str(payload))
-        elif not event.ok or event_type in {
-            "chat.error",
-            "runtime.error",
-            "team.error",
-        }:
+        elif not event.ok or event_type in TERMINAL_ERROR_EVENT_TYPES:
             message = str(text or payload.get("error") or payload)
             self._human_ui.failed(
                 _human_error_summary(message)

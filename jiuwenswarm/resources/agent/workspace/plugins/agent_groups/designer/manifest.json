@@ -6,7 +6,10 @@
     "en": "Design Experts"
   },
   "description": "JiuwenDesign 画布节点使用的专家团。团长不执行节点。",
-  "instruction": "这是设计画布的专家团。每个画布节点只由同名成员执行一次。团长负责看整张图，不代替成员交节点产物。",
+  "instruction": {
+    "zh": "这是设计画布的专家团。每个画布节点只由同名成员执行一次。团长负责看整张图，不代替成员交节点产物。",
+    "en": "This is the design-canvas expert group. Each canvas node is executed once by the same-named member. The leader oversees the full graph and does not submit node outputs on behalf of members."
+  },
   "agents": [
     "leader",
     "brief",

@@ -1,4 +1,4 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 """Long-running in-sandbox daemon that handles ``exec`` requests.
 
 The previous implementation was a placeholder that just blocked on
@@ -68,14 +68,12 @@ import errno
 import json
 import logging
 import os
-import shutil
 import socket
 import struct
-import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,7 +84,7 @@ from typing import Any
 SANDBOX_RESERVED_DIR = "/jiuwenbox"
 SANDBOX_DAEMON_SANDBOX_PATH = f"{SANDBOX_RESERVED_DIR}/sandbox-daemon.py"
 SANDBOX_LAUNCHER_PATH = f"{SANDBOX_RESERVED_DIR}/landlock-launcher.py"
-SANDBOX_DAEMON_COMMAND = ["python3", "-S", SANDBOX_DAEMON_SANDBOX_PATH]
+SANDBOX_DAEMON_COMMAND = ["python3", "-S", "-u", SANDBOX_DAEMON_SANDBOX_PATH]
 LISTENER_FD_ENV = "JIUWENBOX_CONTROL_LISTENER_FD"
 SANDBOX_IP_ENV = "SANDBOX_IP"
 
@@ -172,15 +170,31 @@ def _stringify_command(command: list[Any]) -> list[str]:
     return [str(item) for item in command]
 
 
-def _normalize_env(env: Any) -> dict[str, str] | None:
+def _normalize_env(env: Any) -> dict[str, str | None] | None:
     if env is None:
         return None
     if not isinstance(env, dict):
         raise ValueError("env must be a JSON object")
-    return {str(key): str(value) for key, value in env.items()}
+    return {str(key): None if value is None else str(value) for key, value in env.items()}
 
 
-def build_child_env(env_override: dict[str, str] | None) -> dict[str, str]:
+def apply_env_overrides(
+    environ: MutableMapping[str, str], overrides: Mapping[str, str | None],
+) -> None:
+    """Apply exec env overrides in place; a None value deletes the variable.
+
+    The ForkServer worker is a self-contained ``python -c`` script and cannot
+    call this function. ``FORKSERVER_WORKER_SOURCE`` keeps an equivalent copy;
+    change both together.
+    """
+    for key, value in overrides.items():
+        if value is None:
+            environ.pop(key, None)
+        else:
+            environ[key] = value
+
+
+def build_child_env(env_override: dict[str, str | None] | None) -> dict[str, str]:
     """Merge an exec environment while preserving runtime-owned metadata.
 
     Public so host-side tests can exercise reserved-key handling without
@@ -194,7 +208,7 @@ def build_child_env(env_override: dict[str, str] | None) -> dict[str, str]:
     # an unusable internal descriptor number.
     merged_env.pop(LISTENER_FD_ENV, None)
     if env_override is not None:
-        merged_env.update(env_override)
+        apply_env_overrides(merged_env, env_override)
     # The sandbox address is a lifecycle snapshot owned by the runtime.
     # Always remove a caller value, including when address discovery failed.
     merged_env.pop(SANDBOX_IP_ENV, None)
@@ -540,10 +554,40 @@ _FASTPATH_RESIDENT_MODULES = frozenset(sys.modules) | frozenset(
 
 _FASTPATH_PROBE_LOCK = threading.Lock()
 _FASTPATH_PROBE_CACHE: dict[str, Any] = {}
-# Resolved once at import so the login-env probe uses an absolute path to the
-# interpreter's bash rather than a bare ``"bash"`` lookup (G.EDV.05). Falls back
-# to the conventional ``/bin/bash`` when ``shutil.which`` finds nothing.
-_BASH_BIN = shutil.which("bash") or "/bin/bash"
+# Resolved on first use, after ``shutil`` is imported. The login-env probe
+# needs an absolute bash path rather than a bare ``"bash"`` lookup (G.EDV.05).
+_BASH_BIN: str | None = None
+_DEFERRED_MODULES_LOADED = False
+# Bound here so ``global shutil, subprocess`` names exist before the first exec.
+# The heavy imports stay deferred until after the ready marker.
+shutil: Any = None
+subprocess: Any = None
+
+
+def _load_deferred_modules() -> None:
+    """Import command-execution modules after the ready marker is visible.
+
+    ``shutil`` and ``subprocess`` pull in a large stdlib graph. Sandbox
+    create only needs the process to reach ``accept``; the first exec pays
+    for these imports.
+    """
+    global shutil, subprocess, _DEFERRED_MODULES_LOADED
+    if _DEFERRED_MODULES_LOADED:
+        return
+    import shutil as shutil_mod
+    import subprocess as subprocess_mod
+    shutil = shutil_mod
+    subprocess = subprocess_mod
+    _DEFERRED_MODULES_LOADED = True
+
+
+def _bash_bin() -> str:
+    """Return an absolute bash path, falling back to ``/bin/bash``."""
+    global _BASH_BIN
+    if _BASH_BIN is None:
+        _load_deferred_modules()
+        _BASH_BIN = shutil.which("bash") or "/bin/bash"
+    return _BASH_BIN
 
 
 def _fastpath_script_enabled() -> bool:
@@ -687,7 +731,7 @@ def _fastpath_login_env_safe() -> bool:
     safe = False
     try:
         probe = subprocess.run(
-            [_BASH_BIN, "-lc",
+            [_bash_bin(), "-lc",
              "exec python3 -c 'import json,os,sys;"
              "sys.stdout.write(json.dumps(dict(os.environ)))'"],
             stdin=subprocess.DEVNULL,
@@ -1023,6 +1067,19 @@ def _exec_script_in_child(plan):
         os._exit(1)
 
 
+def apply_env_overrides(environ, overrides):
+    """Apply exec env overrides in place; a None value deletes the variable.
+
+    Copy of ``sandbox_daemon.apply_env_overrides``. This worker is launched
+    with ``python -c`` and cannot import the daemon module.
+    """
+    for key, value in overrides.items():
+        if value is None:
+            environ.pop(key, None)
+        else:
+            environ[key] = value
+
+
 def _run_child(code, stdin_bytes, workdir, env_overrides, timeout, control_fd,
                plan=None):
     """Fork a child that runs ``code`` (or a script); return (rc, out, err).
@@ -1067,7 +1124,8 @@ def _run_child(code, stdin_bytes, workdir, env_overrides, timeout, control_fd,
                 except OSError:
                     pass
             if env_overrides:
-                os.environ.update(env_overrides)
+                # Same None-deletes semantics as the non-fastpath children.
+                apply_env_overrides(os.environ, env_overrides)
             if plan:
                 _exec_script_in_child(plan)
             else:
@@ -2345,6 +2403,11 @@ def _handle_exec_background(conn: socket.socket, header: dict[str, Any]) -> None
             raise ValueError("exec_background request missing 'command'")
         command = _stringify_command(command)
 
+        inherit_stdout = header.get("inherit_stdout", False)
+        inherit_stderr = header.get("inherit_stderr", False)
+        if not isinstance(inherit_stdout, bool) or not isinstance(inherit_stderr, bool):
+            raise ValueError("output inheritance flags must be booleans")
+
         env_override = _normalize_env(header.get("env"))
         workdir = header.get("workdir")
         if workdir is not None and not isinstance(workdir, str):
@@ -2372,12 +2435,12 @@ def _handle_exec_background(conn: socket.socket, header: dict[str, Any]) -> None
         try:
             merged_env = build_child_env(env_override)
 
-            # Background jobs discard stdout/stderr; use ``exec`` when output
-            # must be captured.
+            # Only creation-time host redirects opt into inherited descriptors.
+            # Synchronous exec still captures its own output through pipes.
             proc_kwargs: dict[str, Any] = {
                 "stdin": subprocess.PIPE if stdin_size else subprocess.DEVNULL,
-                "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.DEVNULL,
+                "stdout": None if inherit_stdout else subprocess.DEVNULL,
+                "stderr": None if inherit_stderr else subprocess.DEVNULL,
                 "env": merged_env,
                 "close_fds": True,
                 "start_new_session": True,
@@ -2412,7 +2475,10 @@ def _handle_exec_background(conn: socket.socket, header: dict[str, Any]) -> None
             _commit_bg_job(job_id, job)
             reserved = False
 
-            _send_response(conn, _bg_job_response(ok=True, job_id=job_id, job=job))
+            response = _bg_job_response(ok=True, job_id=job_id, job=job)
+            response["stdout_redirected"] = inherit_stdout
+            response["stderr_redirected"] = inherit_stderr
+            _send_response(conn, response)
         finally:
             if reserved:
                 _release_bg_job_reservation(job_id)
@@ -2718,12 +2784,26 @@ def _accept_loop(listener: socket.socket, state: DaemonState) -> None:
         thread.start()
 
 
+class _MillisecondFormatter(logging.Formatter):
+    """stdlib-only copy of the server formatter; this module cannot import jiuwenbox."""
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        formatted = time.strftime(
+            datefmt or "%Y-%m-%d %H:%M:%S",
+            self.converter(record.created),
+        )
+        return f"{formatted}.{int(record.msecs):03d}"
+
+
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="[%(asctime)s] %(levelname)s %(name)s: %(message)s",
-        stream=sys.stderr,
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        _MillisecondFormatter(
+            "[%(asctime)s] %(levelname)s %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
     )
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     state = DaemonState()
     if _fastpath_enabled():
         # Idle-recycle background thread; runs only when the feature is on.
@@ -2733,6 +2813,10 @@ def main() -> int:
             logger.info(
                 "sandbox daemon adopted listener fd; entering accept loop",
             )
+            # Create polls this marker. Write the fd directly so a block
+            # buffer cannot hold JIUWENBOX_DAEMON_READY.
+            os.write(sys.stderr.fileno(), b"JIUWENBOX_DAEMON_READY\n")
+            _load_deferred_modules()
             try:
                 _accept_loop(listener, state)
             finally:

@@ -5,15 +5,15 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from agent_gateway.auth import apig
+from agent_gateway.auth import model_catalog
+from agent_gateway.auth.service import ModelAuthRequired
 
-from gateway.auth import apig
-from gateway.auth import model_catalog
 from jiuwenswarm.common.auth.model_catalog import (
     LOGIN_MODEL_SOURCE,
     build_model_entry,
     is_login_model,
 )
-from gateway.auth.service import ModelAuthRequired
 
 _REAL_LOGIN_MODEL_SETTINGS = model_catalog.login_model_settings
 
@@ -34,14 +34,14 @@ def _isolated(tmp_path, monkeypatch):
     _remote(monkeypatch)
     yield auth_path
     model_catalog._memo = None
-    from gateway.auth import remote_config
+    from agent_gateway.auth import remote_config
 
     remote_config.set_config_for_test(None)
 
 
 def _remote(monkeypatch, *, effective=True, apig_base="https://apig.example.com",
             whitelist=None, blocklist=None, login=None, **apig_paths):
-    from gateway.auth import remote_config
+    from agent_gateway.auth import remote_config
 
     remote_config.set_config_for_test(remote_config.parse_config({
         "is_effective": effective,
@@ -77,7 +77,7 @@ def _login(monkeypatch, tokens: dict | None = None) -> list:
     tokens = {SESSION: "id-local"} if tokens is None else tokens
     seen: list = []
 
-    def fake_resolve(session_id=None, allow_refresh=True):
+    def fake_resolve(session_id=None, allow_refresh=True, *, service=None):
         seen.append((session_id, allow_refresh))
         if session_id not in tokens:
             raise ModelAuthRequired("请先登录后再使用该模型", "not_logged_in")
@@ -266,7 +266,7 @@ def test_campaign_off_yields_no_models_even_with_a_warm_cache(monkeypatch, _isol
     _login(monkeypatch)
     assert [m.model_name for m in model_catalog.get_models(SESSION)] == ["glm-5"]  # 缓存已预热
 
-    from gateway.auth import remote_config
+    from agent_gateway.auth import remote_config
 
     for config in (None, remote_config.parse_config({"is_effective": False})):
         remote_config.set_config_for_test(config)

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine } from 'lucide-react';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import { CodePreview } from '../../ArtifactsPanel/CodePreview';
@@ -49,6 +49,7 @@ export type FilePreviewContentProps = {
   errorText?: string | null;
   labels: FilePreviewContentLabels;
   testId?: string;
+  onLinkClick?: (href: string) => boolean | void;
 };
 
 /**
@@ -64,8 +65,11 @@ export function FilePreviewContent({
   errorText,
   labels,
   testId = 'file-preview-content',
+  onLinkClick,
 }: FilePreviewContentProps) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  // Single-slot reset timer: a slow older timer must not clear a newer feedback early.
+  const copyTimerRef = useRef<number | null>(null);
   const isMarkdown = file ? isMarkdownFilePath(file.path) : false;
   const isPython = file ? isPythonFilePath(file.path) : false;
   const isJson = file ? isJsonFilePath(file.path) : false;
@@ -77,7 +81,9 @@ export function FilePreviewContent({
     [file, isJson],
   );
   const binaryPreviewUrl = useMemo(
-    () => (file?.downloadUrl ? inlineDownloadUrl(file.downloadUrl, 'http://localhost') : null),
+    () => (file?.downloadUrl
+      ? inlineDownloadUrl(file.downloadUrl, typeof window === 'undefined' ? 'http://localhost' : window.location.origin)
+      : null),
     [file?.downloadUrl],
   );
 
@@ -87,8 +93,20 @@ export function FilePreviewContent({
     // a failed native save dialog (navigator.clipboard alone can stay denied).
     const ok = await writeClipboard(getPreviewCopyText(file.path, file.content));
     setCopyState(ok ? 'copied' : 'failed');
-    window.setTimeout(() => setCopyState('idle'), 1600);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopyState('idle'), 1600);
   };
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    []
+  );
 
   const handleDownload = async () => {
     if (!file) return;
@@ -171,6 +189,7 @@ export function FilePreviewContent({
                 <MarkdownRenderer
                   content={markdownParts.body || ' '}
                   className="prose prose-sm max-w-none file-preview-markdown__body"
+                  onLinkClick={onLinkClick}
                 />
               </article>
             ) : null}

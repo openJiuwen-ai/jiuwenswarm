@@ -176,7 +176,7 @@ def same_scene_prompt_gate_clause(
         + (f"; speech: {str(this_speech).strip()}" if str(this_speech or "").strip() else "")
         + ".",
         "2) The Wan prompt MUST agree with that row (blocking, who is on screen, what "
-        "happens in THIS window). Do not film another shot's beat.",
+        "happens in THIS window). Do not film another shot's action.",
     ]
     if has_prior:
         lines.append(
@@ -202,92 +202,6 @@ def same_scene_prompt_gate_clause(
         "Keep clothing, language, occupancy, and seat locks. Identity/place from attached media."
     )
     return "\n".join(lines)
-
-
-_EVENT_FAMILIES: tuple[frozenset[str], ...] = (
-    frozenset({"walk", "walks", "walked", "walking", "away"}),
-    frozenset({"leave", "leaves", "leaving", "left", "exit", "exits", "exited", "exiting", "depart", "gone"}),
-    frozenset({"sit", "sits", "sat", "sitting", "seated", "reseated", "reseat"}),
-    frozenset({"start", "starts", "started", "starting", "begin", "begins", "began", "onset"}),
-    frozenset({"turn", "turns", "turned", "turning", "look", "looks", "looked", "looking", "gaze", "gazes", "glance"}),
-    frozenset({"reach", "reaches", "reached", "check", "checks", "checked", "grab", "grabs", "pick", "open", "opens"}),
-    frozenset({"crowd", "colleagues", "coworker", "coworkers", "extras", "bystanders", "staff"}),
-)
-
-
-def _stem_token(token: str) -> str:
-    t = str(token or "").strip().lower()
-    if len(t) <= 3:
-        return t
-    for suf in ("ing", "ied", "ies", "ed", "es", "s"):
-        if t.endswith(suf) and len(t) - len(suf) >= 3:
-            stem = t[: -len(suf)]
-            if stem.endswith("k") or len(stem) >= 3:
-                return stem
-    return t
-
-
-def _content_stems(text: str) -> set[str]:
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import (
-            content_tokens,
-        )
-    except Exception:  # noqa: BLE001
-        return {_stem_token(x) for x in re.findall(r"[A-Za-z]{2,}", str(text or "").lower())}
-    return {_stem_token(t) for t in content_tokens(text)}
-
-
-def _families_in(text: str) -> set[int]:
-    tokens = set(re.findall(r"[A-Za-z]{2,}", str(text or "").lower()))
-    stems = {_stem_token(t) for t in tokens}
-    bag = tokens | stems
-    hit: set[int] = set()
-    for i, fam in enumerate(_EVENT_FAMILIES):
-        fam_stems = {_stem_token(x) for x in fam} | set(fam)
-        if bag & fam_stems:
-            hit.add(i)
-    return hit
-
-
-def agent_replays_finished_events(
-    text: str,
-    *,
-    already_done: list[str] | None = None,
-    this_action: str = "",
-) -> bool:
-    """True when the agent restages a finished event this shot did not ask to repeat."""
-    body = str(text or "").strip()
-    if not body:
-        return False
-    try:
-        from jiuwenswarm.server.runtime.designer.pipeline.clip_scope import (
-            overlap_ratio,
-        )
-    except Exception:  # noqa: BLE001
-        overlap_ratio = None  # type: ignore[assignment]
-    asked = _families_in(this_action)
-    for note in already_done or []:
-        note_s = str(note or "").strip()
-        if len(note_s) < 12:
-            continue
-        if overlap_ratio is not None and overlap_ratio(note_s, this_action) >= 0.45:
-            continue
-        if overlap_ratio is not None and overlap_ratio(note_s, body) >= 0.45:
-            # This row asked to repeat that finished beat — allow it.
-            if overlap_ratio(note_s, this_action) >= 0.35:
-                continue
-            return True
-        this_stems = _content_stems(this_action)
-        note_stems = _content_stems(note_s) - this_stems
-        body_stems = _content_stems(body) - this_stems
-        shared = note_stems & body_stems
-        denom = float(max(1, min(len(note_stems), len(body_stems))))
-        if len(shared) >= 2 and (len(shared) / denom) >= 0.4:
-            return True
-        note_fams = _families_in(note_s) - asked
-        if note_fams and note_fams & _families_in(body):
-            return True
-    return False
 
 
 def _same_setting(src: dict[str, Any] | None, dst: dict[str, Any] | None) -> bool:
@@ -335,7 +249,7 @@ def previous_clip_had_clause(prior: list[dict[str, Any]] | None) -> str:
     beat = _short_action(str(latest.get("clip_action") or latest.get("wan_prompt") or ""))
     lines = [
         "PREVIOUS CLIP HAD THE FOLLOWING (context only — do NOT film / redo this):",
-        f"- Shot {latest.get('clip_index')} ({latest.get('node_id')}): {beat or '(prior beat)'}",
+        f"- Shot {latest.get('clip_index')} ({latest.get('node_id')}): {beat or '(prior shot)'}",
     ]
     if latest.get("speech_line"):
         lines.append(
@@ -417,7 +331,7 @@ def clip_continuity_note(
     if prior_action.strip():
         src = f"shot {prior_clip_index}" if prior_clip_index else "prior clip"
         parts.append(
-            "PREVIOUS CLIP HAD THE FOLLOWING (context only — do NOT redraw that beat):\n"
+            "PREVIOUS CLIP HAD THE FOLLOWING (context only — do NOT redraw that shot):\n"
             f"- {src}: {_short_action(prior_action)}\n"
             "Advance time; do not restart finished onsets unless storyboard asks."
         )

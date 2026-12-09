@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from jiuwenswarm.common.process_identity import process_identity_matches
 from jiuwenswarm.instance_manager.config import (
     InstanceConfig,
     InstanceStatus,
@@ -40,6 +41,14 @@ from jiuwenswarm.instance_manager.yaml import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _launcher_identity(pid_data: Dict[str, object]) -> object:
+    """Read new birth tokens while retaining numeric legacy PID records."""
+    launcher = pid_data.get("launcher")
+    if isinstance(launcher, dict):
+        return launcher.get("process_identity", pid_data.get("started_at"))
+    return pid_data.get("started_at")
 
 
 def get_instance_status(config: InstanceConfig) -> InstanceStatus:
@@ -73,7 +82,7 @@ def get_instance_status(config: InstanceConfig) -> InstanceStatus:
         # time.  Only schema v2 has a trustworthy birth-time identity.
         running = is_process_alive(pid) and (
             pid_data.get("schema_version") != 2
-            or _pid_matches_record(pid, started_at)
+            or _pid_matches_record(pid, _launcher_identity(pid_data))
         )
 
     return InstanceStatus(
@@ -163,6 +172,15 @@ def _find_pid_by_port(port: int) -> Optional[int]:
                 ],
                 capture_output=True,
                 text=True,
+                # Pin the codec: the implicit text encoding follows the
+                # interpreter's UTF-8 mode (``uv run`` enables it), while netstat
+                # emits ANSI/OEM bytes. A mismatch raises inside subprocess'
+                # reader thread and the call silently returns an empty stdout,
+                # which made a listening port look free. Only ASCII tokens are
+                # parsed below, so a tolerant handler is safe. See
+                # lock.py::is_process_alive for the full rationale.
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
             )
             # Look for lines like: "TCP    0.0.0.0:18092    0.0.0.0:0    LISTENING    12345"
@@ -189,6 +207,8 @@ def _find_pid_by_port(port: int) -> Optional[int]:
                     ],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                 )
                 if result.stdout.strip():
@@ -401,15 +421,15 @@ def _pid_matches_record(pid: int, started_at: object) -> bool:
     """Check that a live PID is the process recorded in the PID file.
 
     PID values are reusable.  A successful ``kill(pid, 0)`` alone is not
-    ownership proof, so POSIX group signalling is allowed only when psutil's
-    process creation time agrees with our recorded launcher start time.
+    ownership proof, so group signalling requires a matching creation time
+    or an explicitly tagged per-process start counter.
     """
-    if not isinstance(started_at, (int, float)):
+    if not isinstance(started_at, (int, float, str)):
         return False
     try:
         import psutil
 
-        return abs(psutil.Process(pid).create_time() - float(started_at)) < 3.0
+        return process_identity_matches(pid, started_at, process=psutil.Process(pid), tolerance=3.0)
     except Exception:
         return False
 
@@ -424,7 +444,11 @@ def _has_dedicated_session(pid_data: Dict[str, object], pid: int) -> bool:
         and pid_data.get("sid") == pid
         and isinstance(launcher, dict)
         and launcher.get("pid") == pid
-        and launcher.get("create_time") == pid_data.get("started_at")
+        and (
+            isinstance(launcher.get("process_identity"), str)
+            and launcher["process_identity"].startswith("proc_start_ticks:")
+            or launcher.get("create_time") == pid_data.get("started_at")
+        )
     )
 
 
@@ -452,17 +476,17 @@ def _has_live_group_witness(pid_data: Dict[str, object], pid: int) -> bool:
             if not isinstance(witness, dict):
                 continue
             witness_pid = witness.get("pid")
-            create_time = witness.get("create_time")
+            create_time = witness.get("process_identity", witness.get("create_time"))
             module = witness.get("module")
             if (
                 not isinstance(witness_pid, int)
-                or not isinstance(create_time, (int, float))
+                or not isinstance(create_time, (int, float, str))
                 or not isinstance(module, str)
             ):
                 continue
             process = psutil.Process(witness_pid)
             cmdline = process.cmdline()
-            if abs(process.create_time() - create_time) >= 3.0:
+            if not process_identity_matches(witness_pid, create_time, process=process, tolerance=3.0):
                 continue
             if os.getpgid(witness_pid) != pid or os.getsid(witness_pid) != pid:
                 continue
@@ -588,6 +612,30 @@ def _stop_owned_listeners(config: InstanceConfig, timeout: float) -> bool:
     return result
 
 
+def _shutdown_instance_worker(config: InstanceConfig) -> bool:
+    from jiuwenswarm.server.supervisor.shutdown import shutdown_application_worker
+
+    return shutdown_application_worker(workspace=config.workspace)
+
+
+def _complete_instance_stop(config: InstanceConfig, expected_data: dict | None) -> bool:
+    lock = InstanceLock(config)
+    if not lock.acquire(timeout=5.0):
+        logger.warning("Could not acquire final lifecycle lock for instance '%s'", config.name)
+        return False
+    try:
+        if read_pid_file(config) != expected_data:
+            logger.warning("Instance '%s' PID record changed during stop", config.name)
+            return False
+        if not _shutdown_instance_worker(config):
+            return False
+        if expected_data is not None and not delete_pid_file(config, expected_data=expected_data):
+            return False
+        return True
+    finally:
+        lock.release()
+
+
 def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool:
     """Stop a named instance without signalling processes we cannot identify.
 
@@ -606,7 +654,7 @@ def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool
     pid_data = read_pid_file(config)
     if pid_data is None:
         stopped = _stop_owned_listeners(config, timeout)
-        return stopped and _ports_are_clear(config)
+        return stopped and _ports_are_clear(config) and _complete_instance_stop(config, None)
 
     pid = pid_data.get("pid", 0)
     if not isinstance(pid, int) or pid <= 0:
@@ -616,28 +664,25 @@ def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool
     logger.info("Stopping instance '%s' with PID %d", config.name, pid)
 
     current_format = pid_data.get("schema_version") == 2
-    started_at = pid_data.get("started_at")
+    process_identity = _launcher_identity(pid_data)
     if (
         current_format
         and is_process_alive(pid)
-        and not _pid_matches_record(pid, started_at)
+        and not _pid_matches_record(pid, process_identity)
     ):
         logger.warning("PID %d does not match instance '%s' record", pid, config.name)
         return False
 
     if system == "windows":
-        # Use taskkill to terminate process tree
+        from jiuwenswarm.common.process_supervision import terminate_service_tree
+
+        # Worker subtrees can belong to this old Front or to an earlier one.
+        # Preserve them until the independent final lifecycle check below.
         try:
-            subprocess.run(
-                [
-                    _get_system_executable("taskkill"),
-                    "/PID", str(pid), "/T", "/F"
-                ],
-                capture_output=True,
-                timeout=timeout,
-            )
-        except Exception as exc:
-            logger.warning("taskkill failed for PID %d: %s", pid, exc)
+            terminate_service_tree(pid, timeout=timeout, expected_created=process_identity if current_format else None)
+        except (OSError, RuntimeError) as exc:
+            logger.warning("Service tree cleanup failed for PID %d: %s", pid, exc)
+            return False
         stopped = not is_process_alive(pid)
     else:
         if is_process_alive(pid):
@@ -671,19 +716,8 @@ def stop_instance_process(config: InstanceConfig, timeout: float = 10.0) -> bool
 
     success = stopped and _ports_are_clear(config)
     if success:
-        # The lifetime launcher lock is released when the old group exits.
-        # Take it only for final record retirement so a concurrent new start
-        # cannot write a PID file between our equality check and unlink.
-        lock = InstanceLock(config)
-        if not lock.acquire(timeout=5.0):
-            logger.warning("Could not acquire final lifecycle lock for instance '%s'", config.name)
+        if not _complete_instance_stop(config, pid_data):
             return False
-        try:
-            if not delete_pid_file(config, expected_data=pid_data):
-                logger.warning("Instance '%s' PID record changed during stop", config.name)
-                return False
-        finally:
-            lock.release()
         logger.info("Instance '%s' stopped", config.name)
     else:
         logger.warning("Instance '%s' could not be confirmed stopped", config.name)

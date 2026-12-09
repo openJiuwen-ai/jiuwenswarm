@@ -49,6 +49,16 @@ def test_upsert_then_read_roundtrip(tmp_path: Path) -> None:
         assert got["state"] == "connected"
 
 
+def test_server_tls_exception_survives_edits_and_can_be_cleared(tmp_path: Path) -> None:
+    with patch.object(ss, "get_workspace_dir", return_value=tmp_path):
+        entry = _mk_entry()
+        ss.upsert_mcp_record("baidu", {**entry, "server_tls_verify": False})
+        edited = ss.upsert_mcp_record("baidu", entry)
+        assert ss.record_to_mcp_entry("baidu", edited)["server_tls_verify"] is False
+        cleared = ss.upsert_mcp_record("baidu", {**entry, "server_tls_verify": None})
+        assert "server_tls_verify" not in ss.record_to_mcp_entry("baidu", cleared)
+
+
 def test_upsert_preserves_placeholders(tmp_path: Path) -> None:
     """${VAR} must stay literal — state.json never resolves env vars.
     Token resolution happens later at McpServerConfig build via CredentialStore."""
@@ -255,3 +265,80 @@ def test_record_to_mcp_entry_carries_enabled_when_present(tmp_path: Path) -> Non
         entry3 = ss.record_to_mcp_entry("legacy", legacy)
         assert "enabled" not in entry3
 
+
+def test_list_default_mcps_filters_to_live_states(tmp_path: Path) -> None:
+    """Only connected/connecting defaults are effective; a default flag on a
+    disconnected or registered record is inert but still visible via
+    list_default_flagged_mcps (settings UI warning)."""
+    with patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path):
+        ss.upsert_mcp_record("live", _mk_entry("live"), state="connected")
+        ss.upsert_mcp_record("joining", _mk_entry("joining"), state="connecting")
+        ss.upsert_mcp_record("dead", _mk_entry("dead"), state="disconnected")
+        ss.upsert_mcp_record("fresh", _mk_entry("fresh"), state="registered")
+        ss.replace_default_mcps(["live", "joining", "dead", "fresh"])
+
+        assert ss.list_default_mcps() == ["joining", "live"]
+        assert ss.list_default_flagged_mcps() == ["dead", "fresh", "joining", "live"]
+
+
+def test_replace_default_mcps_swaps_set_atomically(tmp_path: Path) -> None:
+    with patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path):
+        for name in ("a", "b", "c"):
+            ss.upsert_mcp_record(name, _mk_entry(name), state="connected")
+        ss.replace_default_mcps(["a", "b"])
+
+        ss.replace_default_mcps(["b", "c"])
+
+        assert ss.get_mcp_record("a")["is_default"] is False
+        assert ss.get_mcp_record("b")["is_default"] is True
+        assert ss.get_mcp_record("c")["is_default"] is True
+        assert ss.list_default_mcps() == ["b", "c"]
+
+
+def test_replace_default_mcps_unknown_name_raises(tmp_path: Path) -> None:
+    with patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path):
+        ss.upsert_mcp_record("a", _mk_entry("a"), state="connected")
+        with pytest.raises(KeyError):
+            ss.replace_default_mcps(["a", "ghost"])
+        # failed replace leaves the prior set untouched
+        assert ss.get_mcp_record("a").get("is_default") in (None, False)
+
+
+def test_settle_connecting_mcp_promotes_or_degrades(tmp_path: Path, monkeypatch) -> None:
+    """Startup probe result settles a leftover hidden record without touching a
+    connect that already completed."""
+    from jiuwenswarm.server.runtime.mcp import registry
+    from tests.unit_tests.agentserver.mcp.manifest_helpers import write_manifest
+
+    monkeypatch.setattr(ss, "get_workspace_dir", lambda: tmp_path)
+    monkeypatch.setattr(registry, "get_workspace_dir", lambda: tmp_path)
+
+    for name in ("hub-ok", "hub-fail"):
+        package = tmp_path / "mcp" / "mcp_hub" / name
+        package.mkdir(parents=True)
+        write_manifest(package, "stdio-mcp")
+        (package / "mcp.json").write_text(
+            f'{{"mcpServers":{{"{name}":{{"command":"npx","args":[]}}}}}}',
+            encoding="utf-8",
+        )
+
+    for name in ("hub-ok", "hub-fail", "custom-mcp"):
+        ss.upsert_mcp_record(
+            name,
+            {"name": name, "transport": "stdio", "command": "npx", "args": [],
+             "server_id_scope": f"mcp:{name}"},
+            state="connecting",
+            integration_type="stdio-mcp",
+        )
+
+    registry.settle_connecting_mcp("hub-ok", probe_ok=True)
+    assert ss.get_mcp_record("hub-ok")["state"] == "connected"
+
+    # A completed connect must not be lowered by a late probe result.
+    registry.settle_connecting_mcp("hub-ok", probe_ok=False)
+    assert ss.get_mcp_record("hub-ok")["state"] == "connected"
+
+    registry.settle_connecting_mcp("hub-fail", probe_ok=False)
+    assert ss.get_mcp_record("hub-fail")["state"] == "disconnected"
+    registry.settle_connecting_mcp("custom-mcp", probe_ok=False)
+    assert ss.get_mcp_record("custom-mcp")["state"] == "registered"

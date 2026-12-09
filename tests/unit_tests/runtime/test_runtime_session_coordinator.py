@@ -846,6 +846,253 @@ async def test_control_input_resumes_work_after_output_stream_ends() -> None:
 
 
 @pytest.mark.asyncio
+async def test_every_card_raised_in_one_round_stays_clickable() -> None:
+    """#5738: parallel tool calls raise two cards in one round. Only the last
+    card id was kept, so clicking the first card failed with "session has no
+    active execution" while it was still shown."""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def original():
+        yield "card-1"
+        yield "card-2"
+
+    stream = coordinator.run_stream(
+        "session-a",
+        "original",
+        SessionWorkKind.CHAT_STREAM,
+        original,
+        interaction_ids=lambda item: frozenset({item}),
+    )
+    assert [item async for item in stream] == ["card-1", "card-2"]
+
+    # Answering the first card resumes the round, which asks the second card again.
+    assert await coordinator.deliver_control(
+        "session-a",
+        ("card-1",),
+        lambda: asyncio.sleep(0, result="card-2"),
+        interaction_ids=lambda item: frozenset({item}),
+    ) == "card-2"
+    assert await coordinator.deliver_control(
+        "session-a", ("card-2",), lambda: asyncio.sleep(0, result="done")
+    ) == "done"
+    completed = coordinator.snapshot_session("session-a")
+    assert completed is not None
+    assert all(item.state.terminal for item in completed.executions)
+    await coordinator.close()
+
+
+async def _park_on_cards(coordinator: RuntimeSessionCoordinator, *cards: str) -> None:
+    async def original():
+        for card in cards:
+            yield card
+
+    stream = coordinator.run_stream(
+        "session-a",
+        "original",
+        SessionWorkKind.CHAT_STREAM,
+        original,
+        interaction_ids=lambda item: frozenset({item}),
+    )
+    assert [item async for item in stream] == list(cards)
+
+
+async def _answer(coordinator: RuntimeSessionCoordinator, card: str, *reasked: str) -> list[str]:
+    """Click ``card``; the resumed round asks ``reasked`` cards again, as the agent does."""
+
+    async def resume():
+        for item in reasked:
+            yield item
+
+    return [
+        item
+        async for item in coordinator.deliver_control_stream(
+            "session-a", (card,), resume, interaction_ids=lambda item: frozenset({item}),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cards_raised_in_one_round_can_be_answered_in_any_order() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    await _park_on_cards(coordinator, "card-1", "card-2", "card-3")
+
+    assert await _answer(coordinator, "card-2", "card-1", "card-3") == ["card-1", "card-3"]
+    assert await _answer(coordinator, "card-1", "card-3") == ["card-3"]
+    assert await _answer(coordinator, "card-3") == []
+    completed = coordinator.snapshot_session("session-a")
+    assert completed is not None
+    assert all(item.state.terminal for item in completed.executions)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_an_answered_card_cannot_resume_the_round_again() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    await _park_on_cards(coordinator, "card-1", "card-2")
+
+    assert await coordinator.deliver_control(
+        "session-a", ("card-1",), lambda: asyncio.sleep(0, result="card-2"),
+        interaction_ids=lambda item: frozenset({item}),
+    ) == "card-2"
+    # A second click on the same card must not run the resume twice.
+    with pytest.raises(RuntimeError, match="no active execution"):
+        await coordinator.deliver_control(
+            "session-a", ("card-1",), lambda: asyncio.sleep(0, result="again")
+        )
+    assert await coordinator.deliver_control(
+        "session-a", ("card-2",), lambda: asyncio.sleep(0, result="done")
+    ) == "done"
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_round_releases_all_of_its_cards() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    await _park_on_cards(coordinator, "card-1", "card-2")
+
+    await coordinator.cancel_execution("session-a", request_id="original")
+    for card in ("card-1", "card-2"):
+        with pytest.raises(RuntimeError, match="no active execution"):
+            await coordinator.deliver_control(
+                "session-a", (card,), lambda: asyncio.sleep(0, result="resumed")
+            )
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_owner_refuses_card_before_teardown_finishes() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    await _park_on_cards(coordinator, "card")
+    owner = coordinator.snapshot_session("session-a").executions[0]
+    coordinator._registry.get(owner.execution_id).cancellation_requested = True
+    with pytest.raises(RuntimeError, match="no active execution"):
+        await coordinator.deliver_control("session-a", ("card",), lambda: asyncio.sleep(0))
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_every_card_reasked_in_one_answer_stays_clickable() -> None:
+    """A web click resumes through the unary path, whose result can re-ask
+    several cards at once; each of them, not just the first, must resume."""
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    await _park_on_cards(coordinator, "card-1", "card-2", "card-3")
+
+    assert await coordinator.deliver_control(
+        "session-a", ("card-1",), lambda: asyncio.sleep(0, result=["card-2", "card-3"]),
+        interaction_ids=frozenset,
+    ) == ["card-2", "card-3"]
+    assert await coordinator.deliver_control(
+        "session-a", ("card-3",), lambda: asyncio.sleep(0, result=["card-2"]),
+        interaction_ids=frozenset,
+    ) == ["card-2"]
+    assert await coordinator.deliver_control(
+        "session-a", ("card-2",), lambda: asyncio.sleep(0, result="done")
+    ) == "done"
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_two_cards_of_one_round_cannot_resume_it_at_once() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    await _park_on_cards(coordinator, "card-1", "card-2")
+    gate = asyncio.Event()
+
+    async def slow_answer():
+        await gate.wait()
+        return "done"
+
+    first = asyncio.create_task(
+        coordinator.deliver_control("session-a", ("card-1",), slow_answer)
+    )
+    await asyncio.sleep(0)
+    # A near-simultaneous click on the other card must not inject a second
+    # answer into the round that card-1 is already resuming.
+    second = asyncio.create_task(coordinator.deliver_control(
+        "session-a", ("card-2",), lambda: asyncio.sleep(0, result="twice")
+    ))
+    await asyncio.sleep(0)
+    assert not second.done()
+    gate.set()
+    assert await first == "done"
+    with pytest.raises(RuntimeError, match="no active execution"):
+        await second
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_answering_the_latest_card_mid_round_keeps_the_earlier_card_open() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    finish = asyncio.Event()
+
+    async def original():
+        yield "card-1"
+        yield "card-2"
+        await finish.wait()
+
+    async def consume():
+        stream = coordinator.run_stream(
+            "session-a", "original", SessionWorkKind.CHAT_STREAM, original,
+            interaction_ids=lambda item: frozenset({item}),
+        )
+        return [item async for item in stream]
+
+    consumer = asyncio.create_task(consume())
+    while not any(
+        "card-2" in item.waiting_control_ids
+        for item in coordinator.snapshot_session("session-a").executions
+    ):
+        await asyncio.sleep(0)
+    assert await coordinator.deliver_control(
+        "session-a", ("card-2",), lambda: asyncio.sleep(0, result="card-1"),
+        interaction_ids=lambda item: frozenset({item}),
+    ) == "card-1"
+    finish.set()
+    assert await consumer == ["card-1", "card-2"]
+    # The round still waits on card-1 instead of ending with it on screen.
+    assert await coordinator.deliver_control(
+        "session-a", ("card-1",), lambda: asyncio.sleep(0, result="done")
+    ) == "done"
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_an_answered_heartbeat_card_cannot_resume_it_again() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    recorded = asyncio.Event()
+    release = asyncio.Event()
+
+    async def heartbeat() -> None:
+        assert coordinator.record_interaction("session-a", "heartbeat-1", frozenset({"card-x"}))
+        recorded.set()
+        await release.wait()
+
+    heartbeat_task = asyncio.create_task(
+        coordinator.run_unary("session-a", "heartbeat-1", SessionWorkKind.HEARTBEAT, heartbeat)
+    )
+    await recorded.wait()
+    assert await coordinator.deliver_control(
+        "session-a", ("card-x",), lambda: asyncio.sleep(0, result="card-y"),
+        interaction_ids=lambda item: frozenset({item}),
+    ) == "card-y"
+    with pytest.raises(RuntimeError, match="no active execution"):
+        await coordinator.deliver_control(
+            "session-a", ("card-x",), lambda: asyncio.sleep(0, result="twice")
+        )
+    release.set()
+    await asyncio.wait_for(heartbeat_task, timeout=1)
+    await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_new_work_supersedes_waiting_control() -> None:
     coordinator = RuntimeSessionCoordinator()
     await _register(coordinator)
@@ -1325,6 +1572,39 @@ async def test_failed_team_control_answer_keeps_interaction_pending() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [False, True])
+async def test_team_control_answer_after_idle_preserves_delivery_outcome(fail: bool) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    stream = await _start_team_request_waiting_on(coordinator, "call-1", release)
+    try:
+        coordinator.mark_session_waiting_for_input("session-a", 1)
+        assert _team_request_execution(coordinator).state is SessionExecutionState.WAITING_FOR_INPUT
+        assert not coordinator.has_control_target("session-a", "call-other")
+        assert not coordinator.has_control_target("session-other", "call-1")
+        assert coordinator.has_control_target("session-a", "call-1")
+
+        if fail:
+            with pytest.raises(RuntimeError, match="not delivered"):
+                await _answer_team_control(coordinator, "call-1", fail=True)
+        else:
+            await _answer_team_control(coordinator, "call-1")
+
+        expected_controls = frozenset({"call-1"}) if fail else frozenset()
+        assert _team_request_execution(coordinator).waiting_control_ids == expected_controls
+        release.set()
+        async for _ in stream:
+            pass
+        expected_state = SessionExecutionState.WAITING_FOR_CONTROL if fail else SessionExecutionState.SUCCEEDED
+        assert _team_request_execution(coordinator).state is expected_state
+    finally:
+        release.set()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
 async def test_team_control_answer_only_releases_its_own_interaction() -> None:
     coordinator = RuntimeSessionCoordinator()
     await _register(coordinator)
@@ -1338,6 +1618,103 @@ async def test_team_control_answer_only_releases_its_own_interaction() -> None:
     release.set()
     await stream.aclose()
     await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parked", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+async def test_team_observer_does_not_own_broadcast_control(parked: bool, fail: bool) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    release = asyncio.Event()
+    observer_release = asyncio.Event()
+    stream = await _start_team_request_waiting_on(coordinator, "call-1", release)
+
+    async def observe(_context: TeamExecutionContext):
+        yield "ask:call-1"
+        await observer_release.wait()
+
+    observer = coordinator.run_team_stream(
+        "session-a", "observer", SessionWorkKind.TEAM_REQUEST, observe,
+        details=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+        interaction_ids=_team_interaction_ids,
+    )
+    try:
+        assert await anext(observer) == "ask:call-1"
+        snapshot = coordinator.snapshot_session("session-a")
+        observed = next(item for item in snapshot.executions if item.request_id == "observer")
+        assert observed.waiting_control_ids == frozenset()
+        if parked:
+            coordinator.mark_session_waiting_for_input("session-a", 1)
+        owner = _team_request_execution(coordinator)
+        recovered = coordinator.recoverable_control("session-a", "call-1", owner.execution_id)
+        assert recovered is not None and recovered.execution_id == owner.execution_id
+
+        if fail:
+            with pytest.raises(RuntimeError, match="not delivered"):
+                await _answer_team_control(coordinator, "call-1", fail=True)
+        else:
+            await _answer_team_control(coordinator, "call-1")
+        expected = frozenset({"call-1"}) if fail else frozenset()
+        assert _team_request_execution(coordinator).waiting_control_ids == expected
+        assert coordinator.unanswered_interactions("session-a") == expected
+        release.set()
+        async for _ in stream:
+            pass
+        expected_state = SessionExecutionState.WAITING_FOR_CONTROL if fail else SessionExecutionState.SUCCEEDED
+        assert _team_request_execution(coordinator).state is expected_state
+        observed_handle = coordinator._registry.get(observed.execution_id)
+        assert observed_handle.task is not None and not observed_handle.task.done()
+    finally:
+        release.set()
+        observer_release.set()
+        await observer.aclose()
+        await stream.aclose()
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_unary_team_observer_forwards_question_without_owning_it() -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+
+    async def observe() -> str:
+        return "ask:call-1"
+
+    try:
+        result = await coordinator.run_unary(
+            "session-a", "observer", SessionWorkKind.TEAM_REQUEST, observe,
+            team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+            interaction_ids=_team_interaction_ids,
+        )
+        assert result == "ask:call-1"
+        assert not coordinator.unanswered_interactions("session-a")
+        assert not coordinator.has_control_target("session-a", "call-1")
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [
+    SessionExecutionState.RUNNING,
+    SessionExecutionState.WAITING_FOR_INPUT,
+    SessionExecutionState.WAITING_FOR_CONTROL,
+])
+async def test_observation_only_execution_cannot_be_a_control_parent(state: SessionExecutionState) -> None:
+    coordinator = RuntimeSessionCoordinator()
+    await _register(coordinator)
+    observed = SessionExecutionHandle(
+        execution_id="observer", session_id="session-a", request_id="observer",
+        generation=1, work_kind=SessionWorkKind.TEAM_REQUEST, state=state,
+        team=TeamExecutionDetails(waiter_kind=TeamWaiterKind.PERSISTENT, observation_only=True),
+        waiting_control_ids=frozenset({"call-1"}),
+    )
+    coordinator._registry.register(observed)
+    try:
+        assert not coordinator.has_control_target("session-a", "call-1")
+        assert coordinator.recoverable_control("session-a", "call-1", observed.execution_id) is None
+    finally:
+        await coordinator.close()
 
 
 @pytest.mark.asyncio

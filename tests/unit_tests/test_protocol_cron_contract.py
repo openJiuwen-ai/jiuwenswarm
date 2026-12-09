@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""cron 数据结构契约：``openjiuwen_protocol.cron_models`` 为唯一 source of truth。
+"""cron 数据结构契约：``e2a.cron_models`` 为唯一 source of truth。
 
 两仓只子类化并补充行为（to_dict / from_dict），不得重新声明字段或改变默认可变性。
 本用例锁定「可变 dataclass + 字段集合 + 默认值 + 常量」四项，防止协议仓或本仓
@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import dataclasses
 
-from openjiuwen_protocol import cron_models as protocol
+from e2a import cron_models as protocol
 
-from gateway.runtime.cron import models as gateway_models
+from agent_gateway.runtime.cron import models as gateway_models
 from jiuwenswarm.runtime.cron import models as jiuwenswarm_models
 
 
@@ -106,3 +106,13 @@ def test_repo_constants_match_protocol() -> None:
         )
         assert module.CRON_JOB_DEFAULT_MODE == protocol.CRON_JOB_DEFAULT_MODE
         assert module.DEFAULT_WEB_WORK_MODE == protocol.DEFAULT_WEB_WORK_MODE
+
+
+def test_enterprise_target_prefix_is_case_insensitive() -> None:
+    assert jiuwenswarm_models.is_valid_target_channel_id(
+        "Feishu_Enterprise:cli_abc"
+    )
+    assert (
+        jiuwenswarm_models.normalize_target_channel_id("Feishu_Enterprise:cli_abc")
+        == "feishu_enterprise:cli_abc"
+    )

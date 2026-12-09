@@ -139,6 +139,12 @@ ClawHub URL: https://clawhub.ai/skills
 
 #### Import local skills
 
+Installs from every source, including local imports, marketplace installs, and built-in installs, reject skill names that match the installed built-in catalog or one of its members. The catalog entry itself can still be installed; use its members through the `workswarm-builtin` catalog instead of installing them separately.
+
+When importing a skill or installing one from a skill marketplace, fill in both `name` and `description` in the YAML frontmatter at the start of `SKILL.md`. Both must be non-empty strings. Leading blank lines are allowed; whitespace-only values, numbers, and lists are not accepted, and a missing name is not inferred from the filename. The same requirements apply to individual files, directories, ZIP files, and remote archives. Add a description to older remote packages that lack one before installing them.
+
+A ZIP containing member names with NUL characters, absolute paths, or `..` path traversal is rejected as a whole; correct the filenames and repackage it before retrying.
+
 Best for:
 - self-developed skills under debugging
 - skill bundles shared by others
@@ -161,7 +167,7 @@ Best for:
 
    Left sidebar → **Skills** → **Import local skill** in the top-right, enter the server-side local skill path (a `SKILL.md` file or a skill directory) in the dialog, then confirm.
 
-   > **Requirements**: the source must be an **absolute path** or a `~/...` path; `~` is expanded against the JiuwenClaw service process user's home directory on the server, not the browser user's local machine. Other relative paths are rejected. The resolved source must not be under a system/sensitive directory (e.g. `/etc`, `~/.ssh`, `C:\Windows`) or contain symbolic links. Operators may tighten the built-in blacklist via the `IMPORT_LOCAL_FORBIDDEN_DIRS` env var (comma-separated absolute paths). The `SKILL.md` must start with a `---` YAML frontmatter block containing both `name` and `description` — bare `.md` files or directories without a valid `SKILL.md` frontmatter are not importable.
+   > **Requirements**: the source must be an **absolute path** or a `~/...` path; `~` is expanded against the JiuwenClaw service process user's home directory on the server, not the browser user's local machine. Other relative paths are rejected. The resolved source must not be under a system/sensitive directory (e.g. `/etc`, `~/.ssh`, `C:\Windows`) or contain symbolic links. Operators may tighten the built-in blacklist via the `IMPORT_LOCAL_FORBIDDEN_DIRS` env var (comma-separated absolute paths). The `SKILL.md` must start with a `---` YAML frontmatter block (leading blank lines are allowed), with `name` and `description` filled in as described above — bare `.md` files or directories without a valid `SKILL.md` frontmatter are not importable.
    ![Local skill import](../assets/images/current-ui-en/12-Skills-My-Skills.png)
 
 3. **Manual copy (optional)**
@@ -254,7 +260,7 @@ After installing skills, you can inspect, verify, and uninstall.
 
 **Method 1: Web UI**
 
-Left sidebar → **Skills** → **My Skills** to browse installed skills, where you can filter by "All / Enabled / Disabled" or search by name, description, and tags (same layout as the “skill list and search” screenshot above; no duplicate figure here).
+Left sidebar → **Skills** → **My Skills** to browse installed skills, where you can filter by "All / Enabled / Disabled" or search by name, description, and tags (same layout as the “skill list and search” screenshot above; no duplicate figure here). The page still loads the full `skills.list` result. To page through skills, search by name or description, filter by type and source, and sort by name, call `skills.list_page` (`GET /skills/query`).
 
 **Method 2: Chat**
 
@@ -302,11 +308,19 @@ Details include:
 
 #### Uninstall skill
 
-The uninstall entry is on the **skill detail page**:
+You can uninstall one skill, or uninstall several from the list. Built-in and prebuilt skills cannot be uninstalled.
+
+The single uninstall entry is on the **skill detail page**:
 
 1. In the **My Skills** list, click the target skill to open its detail page.
 2. Click the **Uninstall** button in the top-right of the detail page and confirm.
    ![Skill uninstall](../assets/images/current-ui-en/12-Skills-My-Skills.png)
+
+The batch uninstall entry is on the **My Skills** list:
+
+1. Click **Batch uninstall**.
+2. Select the skills to uninstall. Select all applies only to visible skills in the current filter and search that are allowed to be uninstalled. A single request removes at most 50 skills.
+3. Confirm to start. Uninstalled skills leave the list. Skills that were not uninstalled stay, with the reason shown.
 
 After uninstall:
 - Skill files are removed from the `skills` directory
@@ -603,8 +617,8 @@ When this skill is selected, follow the instructions below.
 
 | Field | Required? | Description |
 |-------|-------------|-------------|
-| `name` | Strongly recommended | Unique skill id; prefer `kebab-case`; if omitted, some setups infer from folder name |
-| `description` | Strongly recommended | One-line purpose; pipeline validation usually requires it; avoid `<` and `>` |
+| `name` | Required | Non-empty string; prefer `kebab-case`, such as `my-custom-skill`; path separators and other invalid filename characters are not allowed |
+| `description` | Required | Non-empty string describing the skill purpose; multiline text is supported |
 | `version` / `author` | Optional | Version and author |
 | `tags` | Optional | YAML list or comma-separated string |
 | `allowed_tools` | Optional | Related tool names (comma-separated string also allowed); **actual invocation depends on agent tool config and permissions** |
@@ -746,5 +760,6 @@ The `origin` provenance marker is fixed server-side to `sync_client`; client-sup
 | `SKILL_ALREADY_EXISTS` | 409 | apply name conflict (whole batch in strict mode) |
 | `SKILL_OPERATION_UNSUPPORTED` | 400 | apply contains a skillpack |
 | `SKILL_BUILTIN_READ_ONLY` | 403 | builtin skill cannot be overwritten |
+| `SKILL_NAME_CONFLICT` | 409 | installation name matches the installed built-in catalog or one of its members |
 
 Other package-validation errors (`SKILL_INVALID_PACKAGE` / `SKILL_UNSAFE_PATH` / `SKILL_INVALID_METADATA` / `SKILL_RESERVED_PATH`, etc.) keep their existing semantics, all mapped to 400.

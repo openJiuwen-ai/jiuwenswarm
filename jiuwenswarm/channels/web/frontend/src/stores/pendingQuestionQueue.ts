@@ -16,7 +16,7 @@ export function pendingQuestionIdentity(payload: AskUserQuestionPayload): string
     const kind = permissionQuestionKind(payload.questions);
     if (!kind) return undefined;
     if (kind === 'smart') {
-      return `permission\u0000${boundedIdentity(payload.questions[0].card_id, 128)}`;
+      return `permission\u0000${boundedIdentity(payload.questions[0].card_id, 512)}`;
     }
   }
   const requestId = boundedIdentity(payload.request_id, 512);
@@ -34,7 +34,7 @@ export function permissionQuestionKind(
   if (questions.every((question) => !Object.prototype.hasOwnProperty.call(question, 'card_id'))) {
     return 'legacy';
   }
-  return questions.length === 1 && boundedIdentity(questions[0].card_id, 128) ? 'smart' : undefined;
+  return questions.length === 1 && boundedIdentity(questions[0].card_id, 512) ? 'smart' : undefined;
 }
 
 export function enqueuePendingQuestions(
@@ -100,13 +100,18 @@ export function markQuestionsAnswered(sessionId: string, requestIds: Iterable<st
   }
 }
 
+/** History echoes are identified by session/request even when source was not persisted. */
+export function isQuestionAnswered(sessionId: string, rawRequestId: string): boolean {
+  const requestId = boundedIdentity(rawRequestId, 512);
+  return Boolean(requestId && answeredQuestionKeys.has(answeredQuestionKey(sessionId, requestId)));
+}
+
 export function isAnsweredAskUserQuestion(
   sessionId: string,
   payload: AskUserQuestionPayload,
 ): boolean {
   if (payload.source !== ASK_USER_SOURCE) return false;
-  const requestId = boundedIdentity(payload.request_id, 512);
-  return Boolean(requestId && answeredQuestionKeys.has(answeredQuestionKey(sessionId, requestId)));
+  return isQuestionAnswered(sessionId, payload.request_id);
 }
 
 export function dropAnsweredAskUserQuestions(
@@ -129,9 +134,31 @@ export function bindPendingPermissionCard(
       return bound;
     });
   }
-  const cardId = boundedIdentity(questions[0]?.card_id, 128);
+  const cardId = boundedIdentity(questions[0]?.card_id, 512);
   if (!cardId) return [];
   const answer = { ...answers[0] };
   delete answer.card_id;
   return [{ ...answer, card_id: cardId }];
+}
+
+const SWARMFLOW_HUMAN_SOURCE = 'swarmflow_human';
+
+/**
+ * Detect a swarmflow human reply that arrived after the session's team runtime
+ * was gone: the failure surfaces as a chat.error carrying the reply receipt's
+ * own `ok: false` plus the raw `not_active` code. Other team paths that can
+ * surface the same code (their payloads carry different markers) stay on the
+ * normal error path.
+ */
+export function isStaleSwarmflowHumanReply(payload: { error?: unknown; ok?: unknown }): boolean {
+  return typeof payload.error === 'string'
+    && payload.error === 'not_active'
+    && payload.ok === false;
+}
+
+/** Swarmflow human prompts that a stale reply invalidates for the session. */
+export function swarmflowHumanQuestions(
+  queue: readonly AskUserQuestionPayload[],
+): AskUserQuestionPayload[] {
+  return queue.filter((item) => item.source === SWARMFLOW_HUMAN_SOURCE);
 }

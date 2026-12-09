@@ -92,7 +92,7 @@ def test_apply_non_web_text_fallback_bypasses_non_web_payload(monkeypatch):
 
 def test_message_handler_fallback_skips_a2ui_import_without_marker(monkeypatch):
     """Gateway hot path should not import A2UI when payload has no A2UI marker."""
-    from gateway.message_handler.message_handler import (
+    from agent_gateway.message_handler.message_handler import (
         apply_a2ui_text_fallback_to_gateway_payload,
     )
 
@@ -470,6 +470,28 @@ def test_split_a2ui_stream_content_suppresses_two_character_tag_prefix():
     split = _split_a2ui_stream_content("", "现在为你展示结果。\n\n<a")
 
     assert split == ("现在为你展示结果。\n\n", "<a")
+
+
+def test_split_a2ui_stream_content_suppresses_fenced_a2ui_block_prefix():
+    """A markdown ```a2ui-json fence must be suppressed before opening brackets leak."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content(
+        "注册表单设计如下，可直接交互填写。\n\n",
+        "```a2ui-json\n[\n  {\n",
+    )
+
+    assert split == ("", "```a2ui-json\n[\n  {\n")
+
+
+def test_split_a2ui_stream_content_suppresses_partial_fenced_a2ui_marker():
+    """A split ```a2ui fence header should activate suppression immediately, without matching ```a."""
+    from jiuwenswarm.server.runtime.agent_adapter.interface import _split_a2ui_stream_content
+
+    split = _split_a2ui_stream_content("注册表单设计如下。\n\n", "```a2")
+    assert split == ("", "```a2")
+    assert _split_a2ui_stream_content("说明：\n\n", "```a") is None
+    assert _split_a2ui_stream_content("说明：\n\n", "```awk\n{print $1}\n```") is None
 
 
 def test_a2ui_pending_render_delta_stays_open():

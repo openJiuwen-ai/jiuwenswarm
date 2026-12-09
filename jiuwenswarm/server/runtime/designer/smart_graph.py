@@ -4,7 +4,7 @@
 Quality layout (default, forward-only):
   Brief → Storyboard → character spec sheets
   → Scene specs per setting_id (room only, no people)
-  → Clips: every clip is Wan R2V from on-screen character specs plus scene specs
+  → Clips: the text-video route, with user uploads as extra reference images
   → optional Speech/Music → Film (ffmpeg assemble)
 
 ``scene_consistency_mode = scene_specs_plus_clips``. Character spec sheets are
@@ -24,8 +24,10 @@ from jiuwenswarm.common.schema.designer_graph import (
     NODE_ROLE_CHARACTER,
     NODE_ROLE_CLIP,
     NODE_ROLE_COMPOSE,
+    NODE_ROLE_MUSIC,
     NODE_ROLE_SCENE,
     NODE_ROLE_STORYBOARD,
+    NODE_TYPE_AUDIO,
     NODE_TYPE_IMAGE,
     NODE_TYPE_TABLE,
     NODE_TYPE_TEXT,
@@ -38,6 +40,7 @@ from jiuwenswarm.common.schema.designer_graph import (
     utc_now_ms,
 )
 from jiuwenswarm.server.runtime.designer.pipeline.content_language import node_task
+from jiuwenswarm.server.runtime.designer.pipeline.reference_led import classified_image_slots
 from jiuwenswarm.server.runtime.designer.skills_loader import attach_skills_metadata
 
 _MAX_SPLIT_CHARS = 12
@@ -124,6 +127,40 @@ def _edge(
     return edge
 
 
+def bgm_node_wanted(audio: dict[str, Any], prompt: str, *, can_music: bool) -> bool:
+    """A configured music backend puts a BGM node on every film the user did not want silent or unscored."""
+    from jiuwenswarm.server.runtime.designer.audio_locks import prompt_declines_music
+
+    # Opt-in: a configured backend renders music only when the request asked for it.
+    return (
+        can_music
+        and bool(audio.get("include_music"))
+        and audio.get("policy") != "silent"
+        and not prompt_declines_music(prompt)
+    )
+
+
+def bgm_node(story_name: str, *, inputs: list[str]) -> dict[str, Any]:
+    from jiuwenswarm.common.schema.designer_node_labels import label_music
+
+    return {
+        "id": "n_music",
+        "type": NODE_TYPE_AUDIO,
+        "label": label_music(story_name),
+        "config": {
+            "role": NODE_ROLE_MUSIC,
+            "pipeline": NODE_ROLE_MUSIC,
+            "inputs": list(inputs),
+            "agent_name": label_music(story_name),
+            "kind": "agent",
+            "skill_id": "audio_bed",
+            "tools": ["call_music_model", "read_upstream", "call_model"],
+            "delegate": "agent",
+        },
+        "layout": {"x": 340, "y": 420, "width": 260, "height": 120},
+    }
+
+
 def find_non_contributing_node_ids(graph: DesignerExecutionGraph) -> list[str]:
     """Node ids that cannot reach the final compose sink (does not mutate graph)."""
     nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict) and n.get("id")]
@@ -165,6 +202,69 @@ def _is_user_added(node: dict[str, Any]) -> bool:
     return bool(cfg.get("user_added")) or bool(str(cfg.get("user_reference_id") or "").strip())
 
 
+def _specs_referenced_by_clips(nodes: list[dict[str, Any]]) -> set[str]:
+    """Spec node ids that a surviving clip still stages (character or scene).
+
+    A clip names its cast through ``character_ids``/``on_screen`` and its place
+    through ``setting_id``. When an edge to the matching spec was dropped, the
+    spec looks orphaned even though the clip cannot be shot without it.
+    """
+    wanted_chars: set[str] = set()
+    wanted_names: set[str] = set()
+    wanted_settings: set[str] = set()
+    for node in nodes:
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+        if node_pipeline(node) != "clip":
+            continue
+        for key in ("character_ids", "on_screen", "visible_cast_ids", "featured_cast_ids", "compose_cast_ids"):
+            for cid in cfg.get(key) or []:
+                token = str(cid or "").strip()
+                if token:
+                    wanted_chars.add(token)
+        # The cast is also named in prose; the id list is backfilled later than
+        # this prune runs, so a name match has to count too.
+        for key in ("on_screen", "cast_names", "visible_cast_names"):
+            for name in cfg.get(key) or []:
+                token = str(name or "").strip().lower()
+                if token and not token.startswith("char_"):
+                    wanted_names.add(token)
+        setting = str(cfg.get("setting_id") or "").strip()
+        if setting:
+            wanted_settings.add(setting)
+        specs = cfg.get("scene_specs")
+        if isinstance(specs, dict):
+            spec_setting = str(specs.get("setting_id") or "").strip()
+            if spec_setting:
+                wanted_settings.add(spec_setting)
+            spec_name = str(specs.get("scene_name") or "").strip()
+            if spec_name:
+                wanted_settings.add(spec_name.lower())
+    keep: set[str] = set()
+    for node in nodes:
+        cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+        pipeline = node_pipeline(node)
+        if pipeline == "character":
+            ids = {str(c) for c in (cfg.get("character_ids") or []) if str(c or "").strip()}
+            names: set[str] = set()
+            for raw_name in [
+                *(cfg.get("character_names") or []),
+                cfg.get("character_name"),
+                cfg.get("label"),
+                node.get("label"),
+            ]:
+                token = str(raw_name or "").strip()
+                if token:
+                    names.add(token.lower())
+            if ids & wanted_chars or names & wanted_names:
+                keep.add(str(node.get("id")))
+        elif pipeline == "scene":
+            setting = str(cfg.get("setting_id") or "").strip()
+            label = str(node.get("label") or "").strip().lower()
+            if setting in wanted_settings or label in wanted_settings:
+                keep.add(str(node.get("id")))
+    return keep
+
+
 def prune_non_contributing_nodes(graph: DesignerExecutionGraph) -> list[str]:
     """Remove nodes/edges that cannot reach the final compose (or any sink).
 
@@ -204,7 +304,20 @@ def prune_non_contributing_nodes(graph: DesignerExecutionGraph) -> list[str]:
             if p not in contributing:
                 stack.append(p)
     user_added = {str(n.get("id")) for n in nodes if _is_user_added(n)}
-    orphan = ids - contributing
+    # A spec that a surviving clip stages is load-bearing, and the shot list is
+    # still being written when this runs (character_ids/cast_names are backfilled
+    # later), so identity plates and scene masters are production assets, never
+    # optional branches. Combined cast sheets stay prunable: they duplicate what
+    # the per-character plates already provide.
+    keep_specs: set[str] = set()
+    for n in nodes:
+        if node_pipeline(n) not in {"character", "scene"}:
+            continue
+        if bool((n.get("config") or {}).get("combined_cast")):
+            continue
+        keep_specs.add(str(n.get("id")))
+    keep_referenced = keep_specs | _specs_referenced_by_clips(nodes)
+    orphan = ids - contributing - keep_referenced
     preserved = sorted(orphan & user_added)
     pruned = sorted(orphan - user_added)
     meta = dict(graph.get("metadata") or {})
@@ -223,7 +336,7 @@ def prune_non_contributing_nodes(graph: DesignerExecutionGraph) -> list[str]:
     if not pruned and not preserved:
         graph["metadata"] = meta
         return []
-    keep = contributing | user_added
+    keep = contributing | user_added | keep_referenced
     if pruned:
         graph["nodes"] = [n for n in nodes if str(n.get("id")) in keep]
         graph["edges"] = [
@@ -393,6 +506,8 @@ def _plan_cast_sheets(
                 ),
                 "costume_lock": costume[:320],
                 "clothing_parts": dict(ch.get("clothing_parts") or {}),
+                "cast_form": str(ch.get("cast_form") or ""),
+                "cast_group_size": str(ch.get("cast_group_size") or ""),
             }
         )
 
@@ -613,16 +728,15 @@ def _ensure_setting_ids(
             continue
         blob = f"{shot.get('action') or ''} {shot.get('clip_prompt') or ''} {shot.get('title') or ''}"
         if i > 0 and new_place_re.search(blob):
-            # Prefer next unused scene id from analysis; else synthesize.
+            # Prefer the next unused named scene id; never invent a scene-less
+            # one (an invented id has no named scene to draw the plate from).
             used = {
                 str(s.get("setting_id") or "")
                 for s in shots
                 if isinstance(s, dict) and s.get("setting_id")
             }
             candidate = next((x for x in scene_ids if x not in used and x != prev), "")
-            if not candidate:
-                candidate = f"set_{i + 1}"
-            sid = candidate
+            sid = candidate or prev
         else:
             sid = prev
         shot["setting_id"] = sid
@@ -642,28 +756,15 @@ def build_smart_video_graph(
     """
     from jiuwenswarm.server.runtime.designer.pipeline.clip_policy import (
         apply_compose_character_specs_setting_policy,
+        crowd_present_label,
     )
 
     prompt_text = prompt.strip()
     from jiuwenswarm.server.runtime.designer.pipeline.content_language import (
         current_content_language,
     )
-    from jiuwenswarm.server.runtime.designer.pipeline.reference_led import (
-        build_reference_led_video_graph,
-        reference_led_active,
-    )
 
     content_language = current_content_language()
-    if reference_led_active(analysis):
-        graph = build_reference_led_video_graph(
-            project_id=project_id,
-            prompt=prompt_text,
-            analysis=analysis,
-            title=title,
-        )
-        graph = normalize_execution_graph(graph)
-        prune_non_contributing_nodes(graph)
-        return attach_skills_metadata(graph, prompt_text)
     from jiuwenswarm.server.runtime.designer.audio_locks import ensure_audio_locks_on_analysis
 
     analysis = ensure_audio_locks_on_analysis(dict(analysis or {}), prompt_text)
@@ -710,6 +811,8 @@ def build_smart_video_graph(
     shots = [item for item in (analysis.get("clips") or []) if isinstance(item, dict)]
     audio = dict(analysis.get("audio") or {})
     sections = (("characters", characters), ("scenes", scenes), ("clips", shots))
+    if classified_image_slots(analysis):
+        sections = (("clips", shots),)
     missing = [name for name, values in sections if not values]
     if missing:
         from jiuwenswarm.server.runtime.designer.model_tools import (
@@ -784,7 +887,7 @@ def build_smart_video_graph(
                 "delegate": "agent",
                 "director_task": (
                     "Author a DETAILED creative brief from the user prompt: every named "
-                    "character with wardrobe/face locks, scene geography, language/speech, "
+                    "character with clothing/face locks, scene geography, language/speech, "
                     "opening blocking, motion/consistency rules, shot-view coverage, audio, "
                     "and one explicit visual style. Preserve the user's style wording; if "
                     "none can be inferred, use the cartoonish default. "
@@ -864,12 +967,19 @@ def build_smart_video_graph(
                 "character_name": names[0] if names else display,
                 "character_names": names,
                 "costume_lock": wardrobe or str(sheet.get("costume_lock") or ""),
+                "cast_form": str(sheet.get("cast_form") or ""),
+                "cast_group_size": str(sheet.get("cast_group_size") or ""),
             }
             prompt = compose_character_sheet_prompt(cfg=seed_cfg, graph=None, seed="")
         except Exception:  # noqa: BLE001
             prompt = (
-                f"One person only: {display}, full or three-quarter body on a plain "
-                "empty studio backdrop. Solid neutral background, identity and costume only. "
+                f"One person only: {display}, as a three-view turnaround with a head close-up "
+                "— four views in one row from left to right on one continuous pure white "
+                "background: a front head-and-shoulders close-up as tall as the sheet, then "
+                "full-body front, side (facing left), and back views; open white space between "
+                "the figures; the background is one unbroken white field, borderless, with no "
+                "frames and no dividing lines. "
+                "Identity and costume only. "
                 + (f"Wearing {wardrobe}. " if wardrobe else "")
                 + "One clear image."
             )
@@ -889,6 +999,8 @@ def build_smart_video_graph(
                     "character_names": names,
                     "combined_cast": False,
                     "identity_source": True,
+                    "cast_form": str(sheet.get("cast_form") or ""),
+                    "cast_group_size": str(sheet.get("cast_group_size") or ""),
                     "costume_lock": str(sheet.get("costume_lock") or ""),
                     "style_lock": dict(film_style),
                     "max_image_calls": 1,
@@ -900,8 +1012,12 @@ def build_smart_video_graph(
                     "delegate": "agent",
                     "director_task": (
                         f"Solo character specs for {display}. "
-                        "Write a positive Qwen-ready studio portrait from the locks "
-                        "(face, wardrobe, style) — no LOCK banners or negatives. "
+                        "Write a positive Qwen-ready character sheet of this one person: "
+                        "four views left to right — a front head close-up as tall as the "
+                        "sheet, then full-body front, side facing left, and back — on one "
+                        "continuous pure white background, figures apart in open white space, one "
+                        "unbroken white field with no frames and no dividing lines, from the locks "
+                        "(face, clothing, style) — no LOCK banners or negatives. "
                         "Then call_image_model with that prompt only."
                     ),
                 },
@@ -968,20 +1084,17 @@ def build_smart_video_graph(
                 scene_by_id.setdefault(sid_k, sc)
 
     def _scene_name_for_setting(sid: str) -> str:
+        """The named place for a setting; "" when analysis named no scene for it.
+
+        A shot title is a beat name, not a place, and ``Scene N`` is a label,
+        not a place — neither may seed the scene plate prompt (the plate
+        composer fails closed instead).
+        """
         sc = scene_by_id.get(sid) or {}
         name = str(sc.get("scene_name") or sc.get("name") or sc.get("place") or "").strip()
         if name:
             return name
-        scene_text = str(setting_scene_names.get(sid) or "").strip()
-        if scene_text:
-            return scene_text
-        for sh in shots:
-            if str(sh.get("setting_id") or "") != sid:
-                continue
-            title = str(sh.get("title") or "").strip()
-            if title:
-                return title
-        return f"Scene {setting_num.get(sid, 1)}"
+        return str(setting_scene_names.get(sid) or "").strip()
 
     from jiuwenswarm.server.runtime.designer.script_analysis import (
         _cast_id_maps,
@@ -1024,7 +1137,7 @@ def build_smart_video_graph(
 
     scene_id_by_setting: dict[str, str] = {}
     scene_master_by_setting: dict[str, str] = {}
-    for sid in setting_order:
+    for sid in (setting_order if scenes else []):
         scene_num = setting_num.get(sid, 1)
         scene_nid = f"n_scene_{scene_num}"
         scene_id_by_setting[sid] = scene_nid
@@ -1064,14 +1177,15 @@ def build_smart_video_graph(
             (first_shot or {}).get("action") or (first_shot or {}).get("clip_prompt") or ""
         )[:280]
         opening_cast = ", ".join(ensemble_names) or "named cast"
+        from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
+            compose_scene_specs_prompt,
+            visual_place_name,
+        )
+
         tod: dict[str, str] = {}
         try:
             from jiuwenswarm.server.runtime.designer.pipeline.axis_locks import (
                 infer_time_of_day_lock,
-            )
-            from jiuwenswarm.server.runtime.designer.pipeline.image_prompt_practice import (
-                compose_scene_specs_prompt,
-                visual_place_name,
             )
 
             tod = infer_time_of_day_lock(
@@ -1086,24 +1200,23 @@ def build_smart_video_graph(
                 tod["time_of_day"] = str(scene_specs_setting.get("time_of_day"))
             if isinstance(scene_specs_setting, dict) and scene_specs_setting.get("lighting"):
                 tod["lighting"] = str(scene_specs_setting.get("lighting"))
-            place_name = visual_place_name(
-                (scene_specs_setting or {}).get("scene_name")
-            ) or visual_place_name(env_desc)
-            seed_cfg = {
-                "role": NODE_ROLE_SCENE,
-                "setting_id": sid,
-                "scene_specs": {
-                    **(scene_specs_setting or {}),
-                    "scene_name": place_name,
-                },
-                "spatial_lock": shot_spatial_scene,
-                "time_of_day_lock": tod,
-                "style_lock": dict(film_style) if isinstance(film_style, dict) else {},
-            }
-            scene_prompt = compose_scene_specs_prompt(cfg=seed_cfg, graph=None, seed="")
         except Exception:  # noqa: BLE001
             tod = {}
-            scene_prompt = "One empty setting. The setting is empty. One clear image."
+        place_name = visual_place_name(
+            (scene_specs_setting or {}).get("scene_name")
+        ) or visual_place_name(env_desc)
+        seed_cfg = {
+            "role": NODE_ROLE_SCENE,
+            "setting_id": sid,
+            "scene_specs": {
+                **(scene_specs_setting or {}),
+                "scene_name": place_name,
+            },
+            "spatial_lock": shot_spatial_scene,
+            "time_of_day_lock": tod,
+            "style_lock": dict(film_style) if isinstance(film_style, dict) else {},
+        }
+        scene_prompt = compose_scene_specs_prompt(cfg=seed_cfg, graph=None, seed="")
         _ = (opening_cast, opening_action, ensemble_nids, lock_line_scene)
         scene_inputs = ["n_brief"]
         nodes.append(
@@ -1224,7 +1337,7 @@ def build_smart_video_graph(
             for nid in focus_char_nodes:
                 focus_names.extend(sheet_by_id.get(nid, {}).get("character_names") or [])
             focus_names = list(dict.fromkeys([n for n in focus_names if n]))
-        cast_who = ", ".join(focus_names) or "main cast"
+        cast_who = ", ".join(focus_names) or ("main cast" if characters else "no people")
         doing_line = "; ".join(
             f"{(next((c.get('name') for c in characters if str(c.get('id'))==cid), cid))}:"
             f" {cast_actions[cid]}"
@@ -1340,8 +1453,9 @@ def build_smart_video_graph(
         crowd_bits = ""
         if crowd:
             crowd_bits = (
-                f"CROWD LOCK: present={crowd.get('present')}; "
-                f"density={crowd.get('density')}; {str(crowd.get('rule') or '')[:220]} "
+                f"CROWD LOCK: present={crowd_present_label(crowd.get('present'))}; "
+                f"density={crowd.get('density') or 'unspecified'}; "
+                f"{str(crowd.get('rule') or '')[:220]} "
             )
         done_bits = ""
         scene_bits = ""
@@ -1358,13 +1472,16 @@ def build_smart_video_graph(
         first_of_setting = int(shot_ord_by_setting.get(setting_id) or 0) == 0
         layout_bits = (
             f"Reference shot, setting {setting_id}: character sheets {solo_ref_list} "
-            f"for {cast_who}, then scene specs {scene_nid or 'scene'} as the room. "
-            "Place those people into that empty room for THIS storyboard shot. "
+            f"for {cast_who}, then scene specs {scene_nid or 'scene'} as the environment. "
+            "Place those people into that scene for THIS storyboard shot. "
+            "The image-number binding is appended to the video call by the system. "
             "Keep the film STYLE LOCK. "
         )
+        if not focus_cids or not scene_nid:
+            layout_bits = "Use the attached visual references for this shot. "
         if not first_of_setting:
             layout_bits += (
-                f"CONTINUATION of setting {setting_id}: same room, same faces, same wardrobe. "
+                f"CONTINUATION of setting {setting_id}: same room, same faces, same clothing. "
                 "This window continues the story. "
             )
         if show_angle and view_key:
@@ -1546,7 +1663,7 @@ def build_smart_video_graph(
             "tools": ["call_video_model", "read_upstream"],
             "delegate": "agent",
             "director_task": (
-                f"Shot {idx}: on-screen character sheets plus scene specs {scene_nid}. "
+                f"Shot {idx}: use the visual references supplied for this shot. "
                 "Write ONE positive story-form video prompt from THIS storyboard row "
                 "(start_state → action/camera/speech → end_state). "
                 "No LOCK banners, no negatives, no prior-shot paste. "
@@ -1592,22 +1709,49 @@ def build_smart_video_graph(
         prev_shot_by_setting[setting_id] = shot_id
         prev_shot_global = shot_id
 
-    # Audio routing records backend capabilities but keeps sound clip-native.
+    # Dialogue stays clip-native; only the film-wide BGM bed gets its own node,
+    # and only when a music backend is configured.
     from jiuwenswarm.server.runtime.designer.capabilities import detect_audio_backends
 
     backends = detect_audio_backends()
     can_speech = bool(backends.get("can_speech"))
     can_music = bool(backends.get("can_music"))
-    # Keep requested sound in clip-native prompts. Audio generation is not
-    # implemented, so generated graphs must never add speech/music canvas nodes.
+    # Three separate audio dimensions: speech and diegetic sound are rendered by
+    # the clips themselves, music is opt-in and only a film-level score.
+    # One film-level score: the music node renders it and compose mixes it in,
+    # so no clip ever asks the video model for music.
+    music_node = bgm_node_wanted(audio, prompt_text, can_music=can_music)
+    audio_plan = {
+        "speech": dict(audio.get("speech_intent") or {}) or {
+            "include": bool(audio.get("include_speech")),
+            "kind": "dialogue" if audio.get("include_speech") else "none",
+        },
+        "sfx": dict(audio.get("sfx_intent") or {}) or {"include": True},
+        "music": {
+            "requested": bool(audio.get("include_music")),
+            "supported": can_music,
+            "rendered": bool(music_node),
+            "node": "n_music" if music_node else "",
+            "notes": "",
+        },
+        "clip_audio": "dialogue + diegetic sound only; a clip never carries music",
+    }
+    audio_support_note = ""
+    if audio_plan["music"]["requested"] and not can_music:
+        audio_support_note = (
+            "BGM 配乐未接入：本次不生成背景音乐，成片为旁白/对白 + 现场音效，不含配乐。 "
+            "(Music/BGM is not available in this build: the film will have narration, "
+            "dialogue and diegetic sound only — no score.)"
+        )
+        audio_plan["music"]["notes"] = audio_support_note
+    audio_plan["note"] = audio_support_note
+    # Dialogue stays clip-native; the score belongs to the music node only.
     clip_embedded = False
     if audio.get("policy") != "silent":
         want_speech = bool(audio.get("include_speech"))
-        want_music = bool(
-            audio.get("include_music")
-            or audio.get("policy") in {"optional_music", "music", "speech_and_music"}
-        )
-        clip_embedded = want_speech or want_music
+        # Only dialogue is clip-native; music is opt-in and generated once by the
+        # music node, which is created below from the same flag.
+        clip_embedded = want_speech
         if clip_embedded:
             from jiuwenswarm.server.runtime.designer.audio_locks import stamp_audio_fields_on_clip_config
 
@@ -1645,6 +1789,10 @@ def build_smart_video_graph(
                 pass
 
     compose_inputs = list(shot_ids)
+    if music_node:
+        nodes.append(bgm_node(story_name, inputs=["n_brief"]))
+        edges.append(_edge("e_brief_music", "n_brief", "n_music"))
+        compose_inputs.append("n_music")
     nodes.append(
         {
             "id": "n_compose",
@@ -1689,8 +1837,12 @@ def build_smart_video_graph(
                 "can_video_audio": bool(backends.get("can_video_audio", True)),
                 "video_audio_model": str(backends.get("video_audio_model") or ""),
                 "speech_nodes": False,
-                "music_nodes": False,
+                "music_nodes": music_node,
+                "music_requested": bool(audio.get("include_music")),
+                "music_supported": bool(can_music),
             },
+            "audio_plan": audio_plan,
+            "audio_support_note": audio_support_note,
             "language_lock": str(
                 analysis.get("language_lock") or audio.get("language_lock") or "en"
             ),

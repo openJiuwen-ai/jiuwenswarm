@@ -8,6 +8,8 @@ import type {
   TrajectoryRequest, TrajectorySnapshot, TrajectoryTurnModel,
 } from '../trajectory/model.ts'
 import { trajectoryRecordId } from '../trajectory/record.ts'
+import { GoalAssessments } from '../GoalAssessments'
+import type { SharedTurnAxisRange } from '../diagnosis/diagnosisTimeSelection.ts'
 import {
   resolveTimelineMode,
   trajectoryTimelineFocusIndexes,
@@ -106,6 +108,12 @@ export interface TrajectoryExplorerProps {
   sharedTimeDomain?: TrajectoryTimeRange | null
   /** Maps this lane's span times onto `sharedTimeDomain`. */
   mapSharedTime?: (time: number) => number
+  /**
+   * Shared `user_turn` ranges from the leader / main agent, already on the
+   * shared axis. Every diagnosis lane reuses these so member swimlanes pad the
+   * same junctions as the shared time axis.
+   */
+  userTurnGapRanges?: readonly SharedTurnAxisRange[]
   /**
    * When true, left-drag paints a brush instead of panning. Wheel zoom still
    * works if `onSharedViewportChange` controls the shared window.
@@ -238,6 +246,7 @@ export const TrajectoryExplorer = memo(function TrajectoryExplorer({
   onTimelineRangeChange,
   sharedTimeDomain = null,
   mapSharedTime,
+  userTurnGapRanges,
   lockTimelineViewport = false,
   spanSelectsRange = false,
   clickSelectsRecord = false,
@@ -539,6 +548,7 @@ export const TrajectoryExplorer = memo(function TrajectoryExplorer({
             onRangeChange={setTimelineRange}
             sharedDomain={sharedTimeDomain}
             {...(mapSharedTime === undefined ? {} : { mapTime: mapSharedTime })}
+            {...(userTurnGapRanges === undefined ? {} : { userTurnGapRanges })}
             lockViewport={lockTimelineViewport}
             spanSelectsRange={spanSelectsRange}
             clickSelectsRecord={clickSelectsRecord}
@@ -589,6 +599,8 @@ export const TrajectoryExplorer = memo(function TrajectoryExplorer({
           nowMilliseconds={liveNowMilliseconds}
         />
       </div> : null}
+      {displayMode !== 'overview' && snapshot?.goalAssessments !== undefined && snapshot.goalAssessments.length > 0
+        ? <GoalAssessments t={t} assessments={snapshot.goalAssessments} /> : null}
       </div>
     </TrajectoryThemeProvider>
   )

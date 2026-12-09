@@ -2,42 +2,36 @@
 
 import asyncio
 import json
-import os
 
-import httpx
 import websockets
 
-from jiuwenswarm.extensions.video_duplex.backend.qwen_omni_gateway import QwenOmniRealtimeConfig
 from jiuwenswarm.extensions.video_duplex.backend.settings import settings_payload
+
+from .realtime_gateway import get_provider, realtime_upstream_error
 
 
 async def check_saved_connection():
-    """Check Qwen session initialization or JoyAI model availability."""
+    """Check realtime session initialization."""
     values = settings_payload(enabled=True)["values"]
+    provider = values["video_live_provider"]
     async with asyncio.timeout(15):
-        if values["video_live_provider"] == "qwen_omni":
-            config = QwenOmniRealtimeConfig.from_environment()
+        if provider == "vllm_omni_ws":
+            await get_provider(provider).check_connection()
+        elif provider in {"qwen_omni", "doubao"}:
+            connection = get_provider(provider).connection_settings()
+            key, url, headers = connection["key"], connection["url"], connection["headers"]
+            initialize, ready_event = connection["initialize"], connection["ready_event"]
             async with websockets.connect(
-                config.upstream_with_model(),
-                additional_headers={"Authorization": f"Bearer {config.api_key}"},
+                url,
+                additional_headers=headers,
                 open_timeout=10,
                 close_timeout=1,
             ) as socket:
+                await socket.send(json.dumps(initialize))
                 while True:
                     event = json.loads(await socket.recv())
-                    if event.get("type") in {"session.created", "session.updated"}:
+                    error = realtime_upstream_error(event, key)
+                    if error:
+                        raise ValueError(f"The provider rejected the session: {error[1]}")
+                    if event.get("type") == ready_event:
                         return
-                    if event.get("type") == "error":
-                        raise ValueError("The provider rejected the session. Check the model and API key.")
-        else:
-            base = values["joyai_api_base"].rstrip("/")
-            model = values["joyai_model"]
-            key = os.getenv("JOYAI_API_KEY", "").strip()
-            if not base or not model or not key:
-                raise ValueError("Configure the JoyAI endpoint, model and API key first.")
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
-                response.raise_for_status()
-                available = response.json().get("data", [])
-                if not any(item.get("id") == model for item in available):
-                    raise ValueError("The configured model is not listed by the provider.")

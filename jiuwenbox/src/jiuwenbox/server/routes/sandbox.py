@@ -1,4 +1,4 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+# Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 """Sandbox API routes."""
 
 from __future__ import annotations
@@ -36,13 +36,10 @@ def _mgr():
     return get_manager()
 
 
-class CreateSandboxRequest(BaseModel):
+class CreateSandboxRequest(SandboxSpec):
     command: list[str] = Field(default_factory=list)
-    env: dict[str, str] = Field(default_factory=dict)
     policy: dict[str, Any] | None = None
     policy_mode: PolicyMode = PolicyMode.OVERRIDE
-    sandbox_id: str | None = None
-    sandbox_runtime: str | None = None
 
     @field_validator("env")
     @classmethod
@@ -55,7 +52,7 @@ class CreateSandboxRequest(BaseModel):
 class ExecRequest(BaseModel):
     command: list[str]
     workdir: str | None = None
-    env: dict[str, str] | None = None
+    env: dict[str, str | None] | None = None
     stdin: str | None = None
     timeout_seconds: int | None = None
 
@@ -63,8 +60,8 @@ class ExecRequest(BaseModel):
     @classmethod
     def reject_reserved_environment(
         cls,
-        value: dict[str, str] | None,
-    ) -> dict[str, str] | None:
+        value: dict[str, str | None] | None,
+    ) -> dict[str, str | None] | None:
         if value is not None and SANDBOX_IP_ENV in value:
             raise ValueError(f"{SANDBOX_IP_ENV} is reserved by the sandbox runtime")
         return value
@@ -78,17 +75,34 @@ class ListFilesQuery(BaseModel):
     include_dirs: bool = True
 
 
-@router.post("/sandboxes", response_model=SandboxRef, status_code=201)
-async def create_sandbox(request: CreateSandboxRequest):
+@router.post("/sandboxes", status_code=201)
+async def create_sandbox(request: CreateSandboxRequest, response: Response) -> JSONResponse:
+    """Create a sandbox and return the in-memory ref as JSON.
+
+    The body is dumped once here. ``response_model`` would validate that
+    dict again on the event loop before the client is released.
+    """
+    response.headers["X-Jiuwenbox-Public-Error"] = "true"
     if request.sandbox_id is None or request.sandbox_id.strip() == "":
         sandbox_id = None
     else:
         sandbox_id = request.sandbox_id
-    spec = SandboxSpec(env=request.env, sandbox_id=sandbox_id, sandbox_runtime=request.sandbox_runtime)
-    return await _mgr().create_sandbox(
+    spec = SandboxSpec(
+        env=request.env,
+        sandbox_id=sandbox_id,
+        sandbox_runtime=request.sandbox_runtime,
+        stdout=request.stdout,
+        stderr=request.stderr,
+    )
+    ref = await _mgr().create_sandbox(
         spec,
         policy_data=request.policy,
         policy_mode=request.policy_mode,
+    )
+    return JSONResponse(
+        status_code=201,
+        content=ref.model_dump(mode="json"),
+        headers={"X-Jiuwenbox-Public-Error": "true"},
     )
 
 

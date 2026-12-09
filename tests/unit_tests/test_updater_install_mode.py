@@ -1,4 +1,5 @@
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -116,6 +117,39 @@ def test_pip_executor_installs_canonical_package_name(monkeypatch):
     assert statuses[-1]["error"] == "pip install failed: editable test stop"
 
 
+def test_pip_executor_detects_uv_editable_install(monkeypatch):
+    statuses = []
+    executor = PipExecutor(
+        {
+            "package_name": "workswarm",
+            "repo_name": "jiuwenswarm",
+            "timeout_seconds": 20,
+        },
+        statuses.append,
+    )
+    commands = []
+    monkeypatch.setattr(executor, "_resolve_uv_command", lambda: "uv")
+    monkeypatch.setattr(
+        upgrade_executor.subprocess,
+        "run",
+        lambda command, **kwargs: (
+            commands.append(command)
+            or SimpleNamespace(
+                returncode=0,
+                stdout="Name: workswarm\nEditable project location: C:\\src\\workswarm\n",
+            )
+        ),
+    )
+
+    executor.install()
+
+    assert commands == [["uv", "pip", "show", "workswarm"]]
+    assert statuses[-1]["error"] == (
+        "pip install failed: 'workswarm' is installed as an editable package. "
+        "Use 'git pull && uv sync' to update instead."
+    )
+
+
 def test_desktop_executor_rejects_truncated_download(monkeypatch, tmp_path):
     class TruncatedResponse:
         headers = {"Content-Length": "10"}
@@ -135,7 +169,8 @@ def test_desktop_executor_rejects_truncated_download(monkeypatch, tmp_path):
 
     statuses = []
     monkeypatch.setattr(upgrade_executor, "urlopen", lambda request, timeout: TruncatedResponse())
-    monkeypatch.setattr(upgrade_executor, "get_user_workspace_dir", lambda: tmp_path)
+    # 升级目录收敛为数据根 .updates/（upgrade_executor 经 get_updates_dir 取值）
+    monkeypatch.setattr(upgrade_executor, "get_updates_dir", lambda: tmp_path / ".updates")
     executor = DesktopExecutor(
         {
             "timeout_seconds": 20,
@@ -477,7 +512,7 @@ def test_desktop_check_uses_timestamp_and_product_agnostic_installer(
             )
 
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(updater, "__version__", "9.0.0")
+    monkeypatch.setattr(updater, "get_runtime_version", lambda: "9.0.0")
     monkeypatch.setattr(
         updater.UpdaterService,
         "_create_version_source",
@@ -504,17 +539,44 @@ def test_desktop_check_uses_timestamp_and_product_agnostic_installer(
 
 
 @pytest.mark.parametrize(
-    ("platform", "legacy_name", "preferred_name"),
+    ("platform", "legacy_name", "preferred_name", "preferred_url"),
     [
-        ("win32", "JiuwenSwarm-legacy.exe", "WorkSwarm-current.exe"),
-        ("darwin", "JiuwenSwarm-legacy.dmg", "WORKSWARM-current.dmg"),
+        pytest.param(
+            "win32",
+            "JiuwenSwarm-legacy.exe",
+            "WorkSwarm-current.exe",
+            "https://example.test/workswarm",
+            id="workswarm-installer-over-legacy-win32",
+        ),
+        pytest.param(
+            "darwin",
+            "JiuwenSwarm-legacy.dmg",
+            "WORKSWARM-current.dmg",
+            "https://example.test/workswarm",
+            id="workswarm-installer-over-legacy-darwin",
+        ),
+        pytest.param(
+            "win32",
+            "WorkSwarm-setup-0.2.5.beta1.exe",
+            "workswarm-0.2.5.beta1-windows.exe",
+            "https://example.test/preferred",
+            id="platform-filename-over-legacy-win32",
+        ),
+        pytest.param(
+            "darwin",
+            "WorkSwarm-0.2.5.beta1.dmg",
+            "workswarm-0.2.5.beta1-macos.dmg",
+            "https://example.test/preferred",
+            id="platform-filename-over-legacy-darwin",
+        ),
     ],
 )
-def test_desktop_check_prefers_workswarm_installer_for_multiple_candidates(
+def test_desktop_check_prefers_new_asset_over_legacy_candidate(
     monkeypatch,
     platform,
     legacy_name,
     preferred_name,
+    preferred_url,
 ):
     from jiuwenswarm.common.version_source import ReleaseAsset, ReleaseInfo
 
@@ -528,7 +590,7 @@ def test_desktop_check_prefers_workswarm_installer_for_multiple_candidates(
             ),
             ReleaseAsset(
                 name=preferred_name,
-                download_url="https://example.test/workswarm",
+                download_url=preferred_url,
             ),
         ],
     )
@@ -538,7 +600,7 @@ def test_desktop_check_prefers_workswarm_installer_for_multiple_candidates(
 
     status = service.get_status()
     assert status["matched_asset"] == preferred_name
-    assert status["download_url"] == "https://example.test/workswarm"
+    assert status["download_url"] == preferred_url
 
 
 @pytest.mark.parametrize(
@@ -712,52 +774,6 @@ def test_desktop_cleanup_preserves_current_installer_with_different_casing(
     assert installer.exists()
 
 
-@pytest.mark.parametrize(
-    ("platform", "legacy_name", "preferred_name"),
-    [
-        (
-            "win32",
-            "WorkSwarm-setup-0.2.5.beta1.exe",
-            "workswarm-0.2.5.beta1-windows.exe",
-        ),
-        (
-            "darwin",
-            "WorkSwarm-0.2.5.beta1.dmg",
-            "workswarm-0.2.5.beta1-macos.dmg",
-        ),
-    ],
-)
-def test_desktop_check_prefers_platform_filename_over_legacy_workswarm_asset(
-    monkeypatch,
-    platform,
-    legacy_name,
-    preferred_name,
-):
-    from jiuwenswarm.common.version_source import ReleaseAsset, ReleaseInfo
-
-    monkeypatch.setattr(sys, "platform", platform)
-    release = ReleaseInfo(
-        version="0.2.5.beta1",
-        assets=[
-            ReleaseAsset(
-                name=legacy_name,
-                download_url="https://example.test/legacy",
-            ),
-            ReleaseAsset(
-                name=preferred_name,
-                download_url="https://example.test/preferred",
-            ),
-        ],
-    )
-
-    service = updater.UpdaterService()
-    service._resolve_desktop_asset({}, release)
-
-    status = service.get_status()
-    assert status["matched_asset"] == preferred_name
-    assert status["download_url"] == "https://example.test/preferred"
-
-
 def test_desktop_check_rejects_ambiguous_same_platform_installers_without_workswarm(
     monkeypatch,
 ):
@@ -835,7 +851,7 @@ def test_desktop_check_does_not_update_for_same_or_older_timestamp(
                 source_type="gitcode",
             )
 
-    monkeypatch.setattr(updater, "__version__", "0.2.2")
+    monkeypatch.setattr(updater, "get_runtime_version", lambda: "0.2.2")
     monkeypatch.setattr(
         updater.UpdaterService,
         "_create_version_source",
@@ -874,7 +890,7 @@ def test_pip_check_keeps_version_comparison(monkeypatch):
                 source_type="pypi",
             )
 
-    monkeypatch.setattr(updater, "__version__", "0.2.2")
+    monkeypatch.setattr(updater, "get_runtime_version", lambda: "0.2.2")
     monkeypatch.setattr(
         updater.UpdaterService,
         "_create_version_source",
@@ -908,7 +924,7 @@ def test_linux_desktop_keeps_version_comparison(monkeypatch):
             )
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(updater, "__version__", "9.0.0")
+    monkeypatch.setattr(updater, "get_runtime_version", lambda: "9.0.0")
     monkeypatch.setattr(
         updater.UpdaterService,
         "_create_version_source",

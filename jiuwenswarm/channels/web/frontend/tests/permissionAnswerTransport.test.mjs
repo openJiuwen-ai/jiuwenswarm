@@ -43,12 +43,16 @@ after(() => dom.window.close());
 
 const { useWebSocket } = await import('../node_modules/.cache/permission-answer-transport/hooks/useWebSocket.js');
 const { AuthorizationPrompt, AuthorizationQuestionDetails } = await import('../node_modules/.cache/permission-answer-transport/components/InteractionSlot/AuthorizationPrompt.js');
+const { InteractionPrompt } = await import('../node_modules/.cache/permission-answer-transport/components/InteractionSlot/InteractionPrompt.js');
+const { ToastStack } = await import('../node_modules/.cache/permission-answer-transport/components/ui/Toast/Toast.js');
+const { toast } = await import('../node_modules/.cache/permission-answer-transport/components/ui/Toast/toastStore.js');
 const { ToolCallDisplay } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/ToolCallDisplay.js');
 const { ToolGroupDisplay } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/ToolGroupDisplay.js');
-const { useChatStore, useSessionStore } = await import('../node_modules/.cache/permission-answer-transport/stores/index.js');
+const { useChatStore, useSessionStore, usePlanStore } = await import('../node_modules/.cache/permission-answer-transport/stores/index.js');
 const { default: i18n } = await import('../node_modules/.cache/permission-answer-transport/i18n/index.js');
 const { webClient } = await import('../node_modules/.cache/permission-answer-transport/services/webClient.js');
-const { evaluatePlanToggle } = await import('../node_modules/.cache/permission-answer-transport/features/planMode/planModeGate.js');
+const { evaluatePlanToggle, resolveRestoredPlanActive, enforceSwarmflowPlanPrecedence } = await import('../node_modules/.cache/permission-answer-transport/features/planMode/planModeGate.js');
+const { InlineQuestionCard } = await import('../node_modules/.cache/permission-answer-transport/components/ChatPanel/InlineQuestionCard.js');
 const sessionId = 'permission-transport';
 
 test('only enterprise cards display literal matched rules in both languages', async () => {
@@ -93,7 +97,11 @@ async function mounted(run, content = null) {
     observed.api = useWebSocket({ activeSessionId: sessionId, onError: (error) => observed.errors.push(error) });
     const pending = useChatStore((state) => state.runtimes[sessionId]?.pendingQuestions[0]);
     if (content) return content;
-    return pending ? createElement(AuthorizationPrompt, {
+    if (pending?.skill_approval_card) return createElement(InlineQuestionCard, {
+      onSubmit: (...args) => observed.api.sendUserAnswer(sessionId, ...args),
+    });
+    const Prompt = pending?.request_id?.startsWith('symphony_experience_') ? InteractionPrompt : AuthorizationPrompt;
+    return pending ? createElement(Prompt, {
       pending,
       onSubmit: async (...args) => {
         const result = await observed.api.sendUserAnswer(sessionId, ...args);
@@ -104,10 +112,12 @@ async function mounted(run, content = null) {
   }
   const root = createRoot(document.getElementById('root'));
   try {
-    await act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement(Host))));
+    await act(async () => root.render(createElement(I18nextProvider, { i18n }, createElement('div', null,
+      createElement(Host), createElement(ToastStack)))));
     await run({ ...observed, observed, socket: MemoryWebSocket.instance });
   } finally {
     await act(async () => root.unmount());
+    toast.closeAll();
     await webClient.disconnect();
     useChatStore.getState().removeRuntime(sessionId);
     useSessionStore.getState().removeRuntime(sessionId);
@@ -117,9 +127,206 @@ const prompt = () => document.querySelector('[data-testid="interaction-slot-auth
 const deliver = async (socket, value) => act(async () => socket.receive({ type: 'event', event: 'chat.ask_user_question', payload: value }));
 const respond = async (socket, request, ok = true) => act(async () => socket.receive({ type: 'res', id: request.id, ok, payload: { accepted: ok } }));
 const runtimeAck = async (socket, id) => act(async () => socket.receive({ type: 'event', event: 'runtime.accepted', payload: { request_id: id, accepted: true } }));
+
+for (const [mode, code] of [
+  ['agent', 'permission_card_expired'],
+  ['team', 'permission_card_expired'],
+  ['team', 'team_permission_card_not_found'],
+]) {
+  test(`a stale ${mode} permission click with ${code} retires only the submitted card`, async () => mounted(async ({ socket, observed }) => {
+    useSessionStore.getState().setMode(sessionId, mode);
+    const stale = 'previously-answered';
+    const next = 'still-pending';
+    for (const id of [stale, next]) {
+      await deliver(socket, { ...payload([question({ card_id: id })]), request_id: id });
+    }
+    const runtime = () => useChatStore.getState().getRuntime(sessionId);
+    const cardIds = () => runtime().pendingQuestions.map(item => item.request_id);
+    const staleError = (rpcId) => act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+      session_id: sessionId, request_id: rpcId, code,
+      error: code, output_suppressed: true, team_permission_answer_failed: true,
+    } }));
+    const click = async () => {
+      await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+      return socket.requests.at(-1);
+    };
+    await staleError('other-page-rpc');
+    assert.deepEqual(cardIds(), [stale, next]);
+    const submitted = await click();
+    await staleError(submitted.id);
+    assert.deepEqual(cardIds(), [next]);
+    assert.deepEqual(observed.results, [false]);
+    assert.deepEqual(observed.errors, []);
+    assert.equal(runtime().messages.some(item => item.content.includes(code)), false);
+
+    // An ordinary delivery failure keeps the next card actionable.
+    const failed = await click();
+    await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+      session_id: sessionId, request_id: failed.id, code: 'team_permission_delivery_failed', error: 'Delivery failed',
+    } }));
+    assert.deepEqual(cardIds(), [next]);
+    assert.deepEqual(observed.results, [false, false]);
+    assert.ok(observed.errors.includes('Delivery failed'));
+    const valid = await click();
+    await runtimeAck(socket, valid.id);
+    assert.deepEqual(cardIds(), []);
+    assert.deepEqual(observed.results, [false, false, true]);
+  }));
+}
+
+async function expireCardWhileProcessing(socket) {
+  const cardId = 'old-turn-card';
+  await act(async () => useChatStore.getState().setProcessing(sessionId, true));
+  await deliver(socket, { ...payload([question({ card_id: cardId })]), request_id: cardId });
+  await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+  const answer = socket.requests.at(-1);
+  await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+    session_id: sessionId, request_id: answer.id, code: 'permission_card_expired',
+    error: 'permission_card_expired', output_suppressed: true,
+  } }));
+  const metadata = socket.requests.at(-1);
+  assert.equal(metadata.method, 'session.get_metadata');
+  assert.equal(metadata.params.runtime_resume, undefined);
+  assert.equal(prompt(), null);
+  assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, true);
+  return metadata;
+}
+
+for (const [scenario, snapshot, newTurn, remainsBusy] of [
+  ['idle Worker', { is_processing: false }, false, false],
+  ['active Worker', { is_processing: true, worker_instance: 'active' }, false, true],
+  ['pending recovery', { recovery_pending: true, is_processing: false }, false, true],
+  ['newer turn', { is_processing: false }, true, true],
+]) {
+  test(`expired single-agent card reconciles processing for ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const metadata = await expireCardWhileProcessing(socket);
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive({
+      type: 'res', id: metadata.id, ok: true, payload: { runtime: snapshot },
+    }));
+    assert.equal(socket.requests.at(-1), metadata);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, remainsBusy);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+for (const [scenario, snapshot, newTurn, secondError] of [
+  ['idle Worker', { is_processing: false }, false, false],
+  ['active Worker', { is_processing: true }, false, false],
+  ['pending recovery', { is_processing: false, recovery_pending: true }, false, false],
+  ['newer turn', { is_processing: false }, true, false],
+  ['another timeout', undefined, false, true],
+]) {
+  test(`a timed-out expired-card status check retries once for ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const first = await expireCardWhileProcessing(socket);
+    const count = socket.requests.length;
+    await act(async () => socket.receive({
+      type: 'res', id: first.id, ok: false, code: 'REQUEST_TIMEOUT', error: 'Timed out',
+    }));
+    assert.equal(socket.requests.length, count + 1);
+    const retry = socket.requests.at(-1);
+    assert.notEqual(retry.id, first.id);
+    assert.equal(retry.method, first.method);
+    assert.deepEqual(retry.params, first.params);
+
+    // A timed-out response must not settle the turn while the retry is pending.
+    await act(async () => socket.receive({
+      type: 'res', id: first.id, ok: true, payload: { runtime: { is_processing: false } },
+    }));
+    const runtime = () => useChatStore.getState().getRuntime(sessionId);
+    assert.equal(runtime().foregroundIsProcessing, true);
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive(secondError
+      ? { type: 'res', id: retry.id, ok: false, code: 'REQUEST_TIMEOUT', error: 'Timed out' }
+      : { type: 'res', id: retry.id, ok: true, payload: { runtime: snapshot } }));
+    assert.equal(socket.requests.length, count + 1);
+    assert.equal(runtime().foregroundIsProcessing, scenario !== 'idle Worker');
+    assert.equal(prompt(), null);
+    assert.deepEqual(observed.results, [false]);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+for (const [scenario, code, newTurn] of [
+  ['a permanent error', 'PERMISSION_DENIED', false],
+  ['a timeout after the turn changed', 'REQUEST_TIMEOUT', true],
+]) {
+  test(`an expired-card status check does not retry after ${scenario}`, async () => mounted(async ({ socket, observed }) => {
+    const metadata = await expireCardWhileProcessing(socket);
+    const count = socket.requests.length;
+    if (newTurn) {
+      await act(async () => useChatStore.getState().setProcessing(sessionId, true, { newTurn: true }));
+    }
+    await act(async () => socket.receive({ type: 'res', id: metadata.id, ok: false, code, error: scenario }));
+    assert.equal(socket.requests.length, count);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).foregroundIsProcessing, true);
+    assert.deepEqual(observed.errors, []);
+  }));
+}
+
+test('an expiration receipt keeps a newer interrupt using the same card alias', async () => mounted(async ({ socket, observed }) => {
+  const card = { ...payload([question({ card_id: 'same-card' })]), request_id: 'same-card' };
+  await deliver(socket, { ...card, interrupt_id: 'old-interrupt' });
+  await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+  const submitted = socket.requests.at(-1);
+  await act(async () => useChatStore.getState().enqueuePendingQuestion(sessionId, {
+    ...card, interruptId: 'replacement-interrupt',
+  }));
+  await act(async () => socket.receive({ type: 'event', event: 'chat.error', payload: {
+    session_id: sessionId, request_id: submitted.id, code: 'permission_card_expired',
+    error: 'permission_card_expired', output_suppressed: true,
+  } }));
+  const pending = useChatStore.getState().getRuntime(sessionId).pendingQuestions;
+  assert.deepEqual(pending.map(item => item.interruptId), ['replacement-interrupt']);
+  assert.deepEqual(observed.results, [false]);
+  assert.deepEqual(observed.errors, []);
+}));
+
+for (const callId of ['call_A', 'c'.repeat(129), 'c'.repeat(512)]) {
+  test(`equal call identity (${callId.length}) preserves submission and exact ACK matching`, async () => mounted(async ({ socket, observed }) => {
+    await deliver(socket, { ...payload([question({ card_id: callId })]), request_id: callId });
+    assert.ok(prompt());
+    await act(async () => document.querySelector('[data-variant="allow-once"]').click());
+    const outbound = socket.requests.at(-1);
+    assert.equal(outbound.params.request_id, callId);
+    assert.equal(outbound.params.answers[0].card_id, callId);
+    await respond(socket, outbound);
+    assert.deepEqual(observed.results, []);
+    await runtimeAck(socket, 'foreign-rpc');
+    assert.deepEqual(observed.results, []);
+    await runtimeAck(socket, outbound.id);
+    assert.deepEqual(observed.results, [true]);
+    assert.equal(prompt(), null);
+  }));
+}
 const assertPlanToggleAllowed = (allowed) => {
   for (const next of [false, true]) assert.equal(evaluatePlanToggle(sessionId, next).ok, allowed);
 };
+
+for (const action of ['approve_once', 'approve_session', 'continue_without_overlay']) {
+  test(`Skill approval ${action}: live payload → card → existing answer transport`, async () => mounted(async ({ socket }) => {
+    const card = {
+      kind: 'skill_approval', schema_version: 1, skill_name: 'probe', source: 'builtin',
+      version: '1', trust: 'builtin', permissions_hash: 'hash', agent_scope_id: 'main',
+      diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+      actions: ['approve_once', 'approve_session', 'continue_without_overlay'],
+    };
+    await deliver(socket, { ...payload(), skill_approval_card: card, interrupt_id: 'intr_skill' });
+    assert.ok(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'));
+    assert.equal(prompt(), null, 'Skill gate must not render a second ordinary permission card');
+    await act(async () => document.querySelector(`[data-testid="chat-panel-skill-approval-${action}"]`).click());
+    const request = socket.requests.findLast((item) => item.method === 'chat.send');
+    assert.equal(request.params.answers[0].action, action);
+    assert.equal(request.params.interrupt_id, 'intr_skill');
+    assert.equal(request.params.source, 'permission_interrupt');
+    await respond(socket, request);
+    assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+  }));
+}
 
 for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
   test(`legacy ${count}-question ${action}: actual event → prompt → hook → res consumes pending`, async () => mounted(async ({ socket, observed }) => {
@@ -144,6 +351,36 @@ for (const count of [1, 2]) for (const action of ['allow-once', 'reject']) {
     assert.deepEqual(observed.errors, []);
   }));
 }
+
+test('child Skill approval answers its Future, not a new chat turn', async () => mounted(async ({ socket }) => {
+  const card = {
+    kind: 'skill_approval', schema_version: 1, skill_name: 'child-probe', source: 'installed',
+    trust: 'other', permissions_hash: 'hash', agent_scope_id: 'child-1',
+    diff: { widened: ['write_file: ask → allow'], tightened: [], rejected: [] },
+    actions: ['approve_once', 'continue_without_overlay'],
+  };
+  await deliver(socket, { ...payload(), request_id: 'subagent_skill_load_1',
+    source: 'subagent_skill_load', skill_approval_card: card });
+  assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-approve_session"]'), null);
+  await act(async () => document.querySelector('[data-testid="chat-panel-skill-approval-approve_once"]').click());
+  const request = socket.requests.findLast((item) => item.method === 'chat.user_answer');
+  assert.equal(request.params.source, 'subagent_skill_load');
+  assert.equal(request.params.answers[0].action, 'approve_once');
+  assert.equal(socket.requests.some((item) => item.method === 'chat.send'), false);
+  await respond(socket, request);
+  assert.equal(document.querySelector('[data-testid="chat-panel-skill-approval-card"]'), null);
+}));
+
+test('child expiry consumes only the matching request and source', async () => mounted(async ({ socket }) => {
+  await deliver(socket, { ...payload(), request_id: 'subagent_tool_permission_1', source: 'subagent_tool_permission' });
+  const expiry = { type: 'event', event: 'chat.ask_user_question_expired', payload: {
+    session_id: sessionId, request_id: 'subagent_tool_permission_1', source: 'subagent_skill_load', reason: 'timeout',
+  } };
+  await act(async () => socket.receive(expiry));
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+  await act(async () => socket.receive({ ...expiry, payload: { ...expiry.payload, source: 'subagent_tool_permission' } }));
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 0);
+}));
 
 const automatic = {
   reviewer_status: 'approved', final_reviewer_status: 'approved', decision_source: 'auto_reviewer',
@@ -207,7 +444,7 @@ test('legacy caller cards are stripped, and blind or foreign permission answers 
 
 test('invalid or mixed Smart frames never display a legacy prompt', async () => mounted(async ({ socket }) => {
   for (const questions of [[question({ card_id: null })], [question({ card_id: '' })], [question({ card_id: 1 })],
-    [question({ card_id: 'x'.repeat(129) })], [question(), question({ card_id: 'smart' })],
+    [question({ card_id: 'x'.repeat(513) })], [question(), question({ card_id: 'smart' })],
     [question({ card_id: 'a' }), question({ card_id: 'b' })], []]) {
     await deliver(socket, payload(questions));
     assert.equal(prompt(), null);
@@ -360,3 +597,260 @@ test('a chat.user_answer echoes the event interrupt_id', async () => mounted(asy
   assert.equal(await result, true);
   assert.deepEqual(useChatStore.getState().getRuntime(sessionId).pendingQuestions, []);
 }, createElement('div')));
+
+const skillPackageQuestion = {
+  header: '发现可复用的技能包',
+  question: '**技能包名称**\nexcel-to-word-report',
+  options: [{ label: '创建技能包', value: 'install' }, { label: '暂不创建', value: 'defer' }],
+};
+const skillPackagePayload = {
+  session_id: sessionId, request_id: 'symphony_experience_tool_conflict',
+  source: 'skill_evolution_approval',
+  evolution_meta: { rail_kind: 'symphony_experience', recipe_id: 'recipe-conflict', recipe_version: 1 },
+  questions: [skillPackageQuestion],
+};
+const createPackageButton = () => document.querySelector('[data-testid="interaction-slot-skill-package-create-button"]');
+const deferPackageButton = () => document.querySelector('[data-testid="interaction-slot-skill-package-defer-button"]');
+const packageError = () => document.querySelector('[data-testid="interaction-slot-skill-package-error"]:not(.ui-toast--closing)');
+const packageReceipt = async (socket, receipt) => act(async () => socket.receive({
+  type: 'res', id: socket.requests.at(-1).id, ok: true, payload: receipt,
+}));
+
+for (const language of ['zh', 'en']) {
+  test(`a name conflict is visible in ${language}, preserves the card, and allows deferral`, async () => {
+    await i18n.changeLanguage(language);
+    await mounted(async ({ socket, observed }) => {
+      await deliver(socket, skillPackagePayload);
+      await act(async () => createPackageButton().click());
+      assert.equal(socket.requests.at(-1).method, 'chat.user_answer');
+      assert.equal(createPackageButton().disabled, true);
+      await packageReceipt(socket, { accepted: true, session_id: sessionId, request_id: skillPackagePayload.request_id });
+      assert.deepEqual(observed.results, [], 'the Gateway admission ACK is not an installation result');
+      assert.equal(createPackageButton().disabled, true);
+      await act(async () => socket.receive({
+        type: 'res', id: 'another-request', ok: true,
+        payload: { accepted: true, resolved: true, installed: true },
+      }));
+      assert.deepEqual(observed.results, [], 'only the same RPC can settle this submission');
+      await packageReceipt(socket, { accepted: false, resolved: false, installed: false, reason: 'skill_already_exists' });
+      assert.deepEqual(observed.results, [false]);
+      assert.equal(createPackageButton().disabled, false);
+      assert.equal(deferPackageButton().disabled, false);
+      assert.match(packageError().textContent, language === 'zh' ? /同名.*未覆盖/ : /same name.*not overwritten/);
+      assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+      await act(async () => deferPackageButton().click());
+      assert.deepEqual(socket.requests.at(-1).params.answers[0].selected_options, ['defer']);
+      await packageReceipt(socket, { accepted: true, resolved: true, installed: false, deferred: true });
+      assert.deepEqual(observed.results, [false, true]);
+      assert.equal(createPackageButton(), null);
+      assert.deepEqual(useChatStore.getState().getRuntime(sessionId).pendingQuestions, []);
+    });
+  });
+}
+
+test('a missing final installation receipt times out without dismissing the card', async () => mounted(async ({ socket, observed }) => {
+  const originalSetTimeout = window.setTimeout;
+  let expireRequest;
+  window.setTimeout = function (callback, delay, ...args) {
+    const timer = originalSetTimeout.call(this, callback, delay, ...args);
+    if (delay === 120000) expireRequest = () => { window.clearTimeout(timer); callback(...args); };
+    return timer;
+  };
+  try {
+    await i18n.changeLanguage('zh');
+    await deliver(socket, skillPackagePayload);
+    await act(async () => createPackageButton().click());
+    assert.equal(typeof expireRequest, 'function', 'installation review has its own bounded deadline');
+    await packageReceipt(socket, { accepted: true });
+    assert.deepEqual(observed.results, []);
+    await act(async () => expireRequest());
+    assert.deepEqual(observed.results, [false]);
+    assert.equal(createPackageButton().disabled, false);
+    assert.match(packageError().textContent, /暂未确认.*检查技能列表/);
+    assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+  } finally {
+    window.setTimeout = originalSetTimeout;
+  }
+}));
+
+test('disconnect while awaiting the installation receipt keeps the card actionable', async () => mounted(async ({ socket, observed }) => {
+  await i18n.changeLanguage('en');
+  await deliver(socket, skillPackagePayload);
+  await act(async () => createPackageButton().click());
+  await packageReceipt(socket, { accepted: true });
+  await act(async () => socket.close());
+  assert.deepEqual(observed.results, [false]);
+  assert.equal(createPackageButton().disabled, false);
+  assert.equal(deferPackageButton().disabled, false);
+  assert.match(packageError().textContent, /not yet confirmed.*Check My Skills/);
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+}));
+
+test('a matching chat.error ends the installation wait without accepting the card', async () => mounted(async ({ socket, observed }) => {
+  await i18n.changeLanguage('zh');
+  await deliver(socket, skillPackagePayload);
+  await act(async () => createPackageButton().click());
+  const request = socket.requests.at(-1);
+  await packageReceipt(socket, { accepted: true });
+  await runtimeAck(socket, request.id);
+  await act(async () => socket.receive({
+    type: 'event', event: 'chat.error',
+    payload: { request_id: 'another-rpc', error: 'unrelated failure', code: 'INTERNAL_ERROR' },
+  }));
+  assert.deepEqual(observed.results, [], 'neither admission nor another request settles this answer');
+  assert.equal(createPackageButton().disabled, true);
+  await act(async () => socket.receive({
+    type: 'event', event: 'chat.error',
+    payload: { request_id: request.id, error: 'answer failed', code: 'INTERNAL_ERROR' },
+  }));
+  assert.deepEqual(observed.results, [false], 'the final error must not wait for the 120-second timeout');
+  assert.equal(createPackageButton().disabled, false);
+  assert.equal(deferPackageButton().disabled, false);
+  assert.ok(packageError());
+  assert.equal(useChatStore.getState().getRuntime(sessionId).pendingQuestions.length, 1);
+  await act(async () => createPackageButton().click());
+  await packageReceipt(socket, { accepted: true, resolved: true, installed: true });
+  assert.deepEqual(observed.results, [false, true]);
+  assert.equal(createPackageButton(), null);
+}));
+
+for (const receipt of [
+  { accepted: false, resolved: false, installed: false, reason: 'install_failed' },
+  { accepted: true, resolved: true, installed: false, reason: 'install_failed' },
+  { accepted: false, resolved: false, reason: 'members_changed_reconfirm' },
+]) {
+  test(`failed installation (${JSON.stringify(receipt)}) stays retryable`, async () => {
+    await i18n.changeLanguage('zh');
+    await mounted(async ({ socket, observed }) => {
+      await deliver(socket, skillPackagePayload);
+      await act(async () => createPackageButton().click());
+      await packageReceipt(socket, { ...receipt, details: ['sensitive internal path'] });
+      assert.deepEqual(observed.results, [false]);
+      assert.match(packageError().textContent, /创建技能包失败/);
+      assert.doesNotMatch(packageError().textContent, /sensitive internal path/);
+      await act(async () => createPackageButton().click());
+      assert.equal(socket.requests.at(-1).params.request_id, skillPackagePayload.request_id);
+      await packageReceipt(socket, { accepted: true, resolved: true, installed: true, newly_installed: true });
+      assert.deepEqual(observed.results, [false, true]);
+      assert.equal(createPackageButton(), null);
+    });
+  });
+}
+
+// ── #6361：集群会话建队后计划开关只读 ──────────────────────────────────────
+// 集群的计划能力由建队时的 mode 决定（config_specs.py 按 is_team_plan_mode 挂
+// leader 的 plan rails），且运行期 plan 状态同步显式跳过集群（plan.py 的
+// `if resolved.is_team: return`）。建队后拨动开关改不了队伍行为，只会绕过动态
+// 工作流的会话冻结锁，故建队后双向只读；单 agent 的 plan rails 常挂、每轮同步，
+// 行为不变。
+const teamLockSession = 'plan-gate-team-lock';
+const setupPlanSession = ({ sessionId: sid, mode, messageCount }) => {
+  const store = useSessionStore.getState();
+  store.ensureRuntime(sid);
+  store.setMode(sid, mode);
+  store.setSessions([{ session_id: sid, title: sid, message_count: messageCount }]);
+  useChatStore.getState().ensureRuntime(sid);
+};
+const cleanupPlanSession = (sid) => {
+  useSessionStore.getState().setSessions([]);
+  useSessionStore.getState().removeRuntime(sid);
+  useChatStore.getState().removeRuntime(sid);
+};
+const planReasons = (sid) => [true, false].map((next) => evaluatePlanToggle(sid, next));
+
+test('#6361 built team locks the plan toggle in both directions', () => {
+  try {
+    setupPlanSession({ sessionId: teamLockSession, mode: 'team', messageCount: 2 });
+    for (const decision of planReasons(teamLockSession)) {
+      assert.equal(decision.ok, false);
+      assert.equal(decision.reason, 'plan.toolbarUnavailableTeamLocked');
+    }
+  } finally {
+    cleanupPlanSession(teamLockSession);
+  }
+});
+
+test('#6361 loaded messages alone also lock a team session', () => {
+  try {
+    setupPlanSession({ sessionId: teamLockSession, mode: 'team', messageCount: 0 });
+    for (const decision of planReasons(teamLockSession)) assert.equal(decision.ok, true);
+    useChatStore.getState().addMessage(teamLockSession, { id: 'm1', role: 'user', content: 'hi' });
+    for (const decision of planReasons(teamLockSession)) {
+      assert.equal(decision.reason, 'plan.toolbarUnavailableTeamLocked');
+    }
+  } finally {
+    cleanupPlanSession(teamLockSession);
+  }
+});
+
+test('#6361 new-conversation team draft stays switchable', () => {
+  try {
+    setupPlanSession({ sessionId: 'new', mode: 'team', messageCount: 3 });
+    for (const decision of planReasons('new')) assert.equal(decision.ok, true);
+  } finally {
+    cleanupPlanSession('new');
+  }
+});
+
+test('#6361 single-agent sessions keep toggling plan across rounds', () => {
+  try {
+    setupPlanSession({ sessionId: teamLockSession, mode: 'agent', messageCount: 9 });
+    for (const decision of planReasons(teamLockSession)) assert.equal(decision.ok, true);
+  } finally {
+    cleanupPlanSession(teamLockSession);
+  }
+});
+
+test('#6361 the team lock outranks busy so the hint never promises a later retry', () => {
+  try {
+    setupPlanSession({ sessionId: teamLockSession, mode: 'team', messageCount: 2 });
+    useChatStore.getState().setProcessing(teamLockSession, true);
+    for (const decision of planReasons(teamLockSession)) {
+      assert.equal(decision.ok, false);
+      assert.equal(decision.reason, 'plan.toolbarUnavailableTeamLocked');
+    }
+  } finally {
+    cleanupPlanSession(teamLockSession);
+  }
+});
+
+test('#6361 busy still owns the hint on sessions the team lock does not cover', () => {
+  try {
+    setupPlanSession({ sessionId: teamLockSession, mode: 'agent', messageCount: 2 });
+    useChatStore.getState().setProcessing(teamLockSession, true);
+    assert.equal(evaluatePlanToggle(teamLockSession, true).reason, 'plan.toolbarUnavailableProcessing');
+    assert.equal(evaluatePlanToggle(teamLockSession, false).reason, 'plan.closeTagDisabled');
+  } finally {
+    cleanupPlanSession(teamLockSession);
+  }
+});
+
+test('#6361 restored plan toggle yields to swarmflow', () => {
+  // 恢复链路是 session.plan_status 的 in_plan；动态工作流是建队时冻结并落盘的
+  // 会话级配置，两者都声明时以它为准，修复前误开过计划的脏会话因此不再两个开关同亮。
+  assert.equal(resolveRestoredPlanActive(true, false), true);
+  assert.equal(resolveRestoredPlanActive(true, true), false);
+  assert.equal(resolveRestoredPlanActive(false, false), false);
+  assert.equal(resolveRestoredPlanActive(undefined, false), false);
+});
+
+test('#6361 enabling swarmflow on restore extinguishes an already-lit plan tag', () => {
+  // handleRestoreSession 先按 metadata.mode 点亮计划标签，swarmflow 配置要等
+  // loadSessionMetadata 回来才 hydrate——所以「不点亮」的守卫管不了这条链路，
+  // 必须在 swarmflow 置真的那一刻把计划灭掉，顺序才不影响结论。
+  try {
+    setupPlanSession({ sessionId: teamLockSession, mode: 'team', messageCount: 2 });
+    usePlanStore.getState().setActive(teamLockSession, true);
+    assert.equal(usePlanStore.getState().isActive(teamLockSession), true);
+
+    assert.equal(enforceSwarmflowPlanPrecedence(teamLockSession), false, '未开动态工作流时不插手');
+    assert.equal(usePlanStore.getState().isActive(teamLockSession), true);
+
+    useSessionStore.getState().setSwarmflowActive(teamLockSession, true);
+    assert.equal(enforceSwarmflowPlanPrecedence(teamLockSession), true);
+    assert.equal(usePlanStore.getState().isActive(teamLockSession), false, '动态工作流开 → 计划必须灭');
+  } finally {
+    usePlanStore.getState().removeRuntime(teamLockSession);
+    cleanupPlanSession(teamLockSession);
+  }
+});

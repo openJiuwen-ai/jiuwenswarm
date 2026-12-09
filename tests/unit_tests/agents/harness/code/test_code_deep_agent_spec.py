@@ -18,8 +18,9 @@ from openjiuwen.core.foundation.tool import ToolCard
 from openjiuwen.core.sys_operation.base import OperationMode
 from openjiuwen.core.sys_operation.config import LocalWorkConfig
 from openjiuwen.core.sys_operation.sys_operation import SysOperationCard
+from openjiuwen.harness.prompts import PromptSection
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec
-from openjiuwen.harness.schema.build_context import BuildContext
+from openjiuwen.harness.schema.build_context import SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY, BuildContext
 from openjiuwen.harness.schema.deep_agent_spec import ModelSpec, WorkspaceSpec
 
 from jiuwenswarm.agents.harness.code.spec import (
@@ -60,6 +61,9 @@ class _FakeCodeAdapter:
     def _get_tool_build_func(self, tool_name, agent_id):
         raise AssertionError(f"unexpected tool build: {tool_name}/{agent_id}")
 
+    def _build_skill_retrieval_toolkit(self, _agent_id):
+        return None
+
     def _register_multimodal_tools(self, _agent_id, *, fail_on_error=False):
         return []
 
@@ -86,6 +90,25 @@ def _model() -> Model:
     )
 
 
+def test_builtin_code_adapter_passes_flat_base_sections_at_runtime(tmp_path):
+    adapter = interface_code.JiuwenSwarmCodeAdapter()
+    adapter._session_instance_mode = "agent.code.normal"
+    adapter._agent_workspace_dir = str(tmp_path)
+    adapter._sys_operation_card = SysOperationCard(
+        id="code-flat-base", mode=OperationMode.LOCAL, work_config=LocalWorkConfig(),
+    )
+    adapter._sys_operation = SimpleNamespace(id=adapter._sys_operation_card.id)
+    spec, context = adapter._build_code_spec_snapshot({}, {}, _model())
+
+    assert spec.system_prompt
+    assert "system_prompt_sections" not in spec.model_dump()
+    sections = context.extras[SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY]
+    assert all(isinstance(section, PromptSection) for section in sections)
+    assert [section.name for section in sections] == [
+        "agent_role", "task_execution_and_verification",
+    ]
+
+
 def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     adapter = _FakeCodeAdapter()
     config_base = {
@@ -93,6 +116,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
         "react": {
             "enable_task_loop": True,
             "max_iterations": 23,
+            "tool_call_timeouts": {"tools": {"free_search": 60}},
             "subagents": {"code_agent": {"enabled": True}},
         },
         "modes": {
@@ -138,6 +162,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert spec.rails[0].params == {"configured_rails": ["SkillUseRail"]}
     assert spec.tools[0].params == {
         "configured_tools": ["web_free_search"], "include_multimodal": True,
+        "include_skill_retrieval": True,
     }
     assert spec.subagents[0].factory_kwargs == {
         "subagents": {"code_agent": {"enabled": True}},
@@ -148,6 +173,7 @@ def test_code_config_is_converted_to_spec_snapshot(tmp_path):
     assert spec.progressive_tool.enabled is True
     assert spec.max_iterations == 23
     assert spec.completion_timeout is None
+    assert spec.tool_call_timeouts.tools == {"free_search": 60}
     assert spec.workspace.root_path == str(tmp_path)
     assert spec.sys_operation.id == sysop_card.id
     assert context.session_id == "session-1"
@@ -330,7 +356,7 @@ async def test_code_adapter_builds_caller_supplied_spec_directly(
         "experimental": {"multi_model_collaboration_enabled": True},
         "react": {"agent_name": "config-agent"},
         "modes": {"code": {"rails": [], "tools": []}},
-        "symphony": {"enabled": True},
+        "symphony": {"orchestration": {"enabled": True}},
     }
     custom_model = _model()
     aggregator = _model()
@@ -403,7 +429,7 @@ async def test_code_adapter_builds_caller_supplied_spec_directly(
     monkeypatch.setattr(adapter, "_skip_own_instance_build", lambda: False)
     monkeypatch.setattr(adapter, "_refresh_multimodal_configs", MagicMock())
     monkeypatch.setattr(adapter, "_create_model", create_model)
-    monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.build_moa_runtime", lambda *_args, **_kwargs: moa_runtime)
+    monkeypatch.setattr("jiuwenswarm.server.runtime.moa_runtime.build_moa_runtime", AsyncMock(return_value=moa_runtime))
     apply_model = MagicMock()
     monkeypatch.setattr(adapter, "_apply_model_to_react_agent", apply_model)
     monkeypatch.setattr(adapter, "_create_sys_operation", create_sys_operation)

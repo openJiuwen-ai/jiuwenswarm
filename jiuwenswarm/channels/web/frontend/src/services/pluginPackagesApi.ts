@@ -5,6 +5,7 @@ import type {
   LocalizedText,
   PluginCapabilityRef,
   PluginConnectionState,
+  MemoryPluginAccess,
   PluginPackageDetail,
   PluginPackageSource,
   PluginPackageSummary,
@@ -53,6 +54,26 @@ export class PluginInstallPendingError extends Error {
   }
 }
 
+export interface PluginReplacementConflict {
+  package_id: string;
+  local_version: string;
+  hub_version: string;
+  local_fingerprint: string;
+}
+
+export interface PluginInstallOptions {
+  from_hub?: boolean;
+  replace_local?: boolean;
+  local_fingerprint?: string;
+}
+
+export class PluginReplacementError extends Error {
+  constructor(public code: string, public conflict?: PluginReplacementConflict) {
+    super(code);
+    this.name = 'PluginReplacementError';
+  }
+}
+
 interface RawPluginPackageSummary {
   id: string;
   packageName?: string;
@@ -63,6 +84,7 @@ interface RawPluginPackageSummary {
   source?: PluginPackageSource;
   avatar?: string;
   installed?: boolean;
+  default_enabled?: boolean;
   // v2 §3.1：connection_state 是 snake_case（跟这个接口族其余字段的驼峰写法不一致，但文档
   // 原文就是这么给的，如实照抄，不擅自"统一"成驼峰再要求后端改）。
   connection_state?: PluginConnectionState;
@@ -76,9 +98,14 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
     displayDescription: raw.displayDescription,
     category: raw.category ?? '',
     tags: raw.tags ?? [],
-    source: normalizeEquipmentSource(raw.source, 'local'),
+    // Plugins have no mcp_template "preset" source; collapse it to local.
+    source: (() => {
+      const normalized = normalizeEquipmentSource(raw.source, 'local');
+      return normalized === 'preset' ? 'local' : normalized;
+    })(),
     avatar: raw.avatar,
     installed: raw.installed ?? false,
+    ...(raw.default_enabled === undefined ? {} : { defaultEnabled: raw.default_enabled }),
     // 未提供时按"未就绪"兜底（不是像旧 connected 占位那样恒 true）——connectionState 现在是
     // 真实门禁判断依据（installed && connectionState==='connected' 才能发消息，见 v2 §1.3），
     // 数据缺失时宁可让 UI 走"需要连接"分支，也不要在没有真实信号时假装已就绪。
@@ -88,6 +115,7 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
 }
 
 interface RawPluginPackageDetail extends RawPluginPackageSummary {
+  memory_access?: MemoryPluginAccess;
   version?: string;
   details?: string;
   tags: LocalizedText[];
@@ -97,10 +125,8 @@ interface RawPluginPackageDetail extends RawPluginPackageSummary {
   mcps: PluginCapabilityRef[];
   // v2 §3.2：仅 show 有，未就绪的待连 MCP 名单。
   pending_connectors?: string[];
-  // 2026-08-21 后端新增（extension_package_manager.py _build_show_card）：manifest 的
-  // quick_inputs 双语示例问法，字段名后端已经是驼峰 quickInputs，不用像 connection_state 那样
-  // 转写。
-  quickInputs?: LocalizedText[];
+  // 本地包为双语对象，Hub profile 为纯字符串；统一交给 localizedText 处理。
+  quickInputs?: Array<LocalizedText | string>;
 }
 
 function fromRawDetail(raw: RawPluginPackageDetail): PluginPackageDetail {
@@ -108,6 +134,7 @@ function fromRawDetail(raw: RawPluginPackageDetail): PluginPackageDetail {
     ...fromRawSummary(raw),
     version: raw.version,
     details: raw.details,
+    memoryAccess: raw.memory_access,
     tags: raw.tags ?? [],
     skills: raw.skills ?? [],
     tools: raw.tools ?? [],
@@ -133,12 +160,16 @@ function extractPendingConnectors(error: unknown): string[] | undefined {
 export const pluginPackagesApi = {
   // v2 §3.1：filter 值跟 mcp.list 保持一致用无连字符的 'builtin'（不是文档原文的 'built-in'，
   // 见文件头注释）；缺省/非法值后端按全量处理。
-  list: async (filter?: 'builtin+hub' | 'mine', query = ''): Promise<CatalogItems<PluginPackageSummary>> => {
+  list: async (
+    filter?: 'builtin+hub' | 'mine',
+    query = '',
+    options?: { refresh?: boolean },
+  ): Promise<CatalogItems<PluginPackageSummary>> => {
     const payload = await requestEquipmentList<{ packages: RawPluginPackageSummary[]; cache?: CatalogCacheMetadata }>(
       webRequest,
       'plugin_packages.list',
       { ...(filter ? { filter } : {}), ...(query ? { query } : {}) },
-      !query,
+      { preferCache: !query, refresh: options?.refresh === true },
     );
     return withCatalogCache(payload.packages.map(fromRawSummary), payload.cache);
   },
@@ -156,10 +187,15 @@ export const pluginPackagesApi = {
     webRequest<{ id: string }>('plugin_packages.import_local', params),
   // v2 §1.6.3：失败且带 pending_connectors → 包成 PluginInstallPendingError，让调用方走连接
   // 续跑；不带 pending_connectors 的纯硬失败原样上抛。
-  install: async (id: string): Promise<void> => {
+  install: async (id: string, options: PluginInstallOptions = {}): Promise<void> => {
     try {
-      await webRequest<void>('plugin_packages.install', { id }, { timeoutMs: 180000 });
+      await webRequest<void>('plugin_packages.install', { id, ...options }, { timeoutMs: 180000 });
     } catch (error) {
+      const payload = (error as WebError | undefined)?.payload as
+        { error_code?: string; conflict?: PluginReplacementConflict } | undefined;
+      if (payload?.error_code?.startsWith('PLUGIN_')) {
+        throw new PluginReplacementError(payload.error_code, payload.conflict);
+      }
       const pendingConnectors = extractPendingConnectors(error);
       if (pendingConnectors) {
         throw new PluginInstallPendingError(error instanceof Error ? error.message : String(error), pendingConnectors);

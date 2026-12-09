@@ -81,6 +81,11 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
       <td width="50%">Agents with different roles, workspace creation, and workspace management flows.</td>
     </tr>
     <tr>
+      <td width="22%"><strong>Asset Export &amp; Import</strong></td>
+      <td width="28%"><a href="en/AssetExportImport.md">Asset Export &amp; Import</a></td>
+      <td width="50%">Export expert and expert-team asset packages, import them across environments, and handle errors.</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>Session</strong></td>
       <td width="28%"><a href="en/Session.md">Session</a></td>
       <td width="50%">Session information management, viewing and restoring historical chats, and deleting session history.</td>
@@ -185,7 +190,7 @@ This page collects common JiuwenSwarm usage instructions, feature documentation,
     </tr>
     <tr>
       <td width="22%"><strong>Agent Team</strong></td>
-      <td width="28%"><a href="en/AgentTeam.md">Agent Teams</a> / <a href="en/TeamOrganization.md">Team Organization</a> / <a href="en/SwarmSkills.md">Swarm Skills</a> / <a href="en/DistributedTeam.md">Distributed Team</a></td>
+      <td width="28%"><a href="en/AgentTeam.md">Agent Teams</a> / <a href="en/TeamOrganization.md">Team Organization</a> / <a href="en/SwarmChatGroupOrganization.md">SwarmChat group organization</a> / <a href="en/SwarmSkills.md">Swarm Skills</a> / <a href="en/DistributedTeam.md">Distributed Team</a></td>
       <td width="50%">Supports multi-agent team collaboration, team-level skill orchestration and reuse, and multi-process distributed Team runtime mode.</td>
     </tr>
     <tr>

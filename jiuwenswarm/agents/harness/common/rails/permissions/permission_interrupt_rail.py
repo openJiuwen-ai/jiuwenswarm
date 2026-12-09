@@ -17,8 +17,15 @@ from typing import Any
 from openjiuwen.core.runner.callback import AbortError
 from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_KEY
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
 
+from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import (
+    PermissionApprovalInvalidated, PermissionRememberUnavailable,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.reviewer_stream_metadata import (
+    record_reviewer_tool_result_metadata,
+)
 from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_rail import (
     mark_permission_interrupt_request,
     root_nonpermission_resume_from_context,
@@ -27,12 +34,23 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
 from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import (
     NativePathGuardProjection, current_native_path_access,
 )
+from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions import (
+    PathGuardExemptions, SkillRootsProvider,
+)
+from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import shell_path_digest
 from jiuwenswarm.common.utils import logger
 
 ExactPermissionPersistCallback = Callable[..., bool]
 
 
 _PLAN_HARD_REJECT = object()
+
+
+def approval_arguments_digest(args: dict) -> str:
+    """Hash canonical tool arguments for binding checks at approval or execution."""
+    return hashlib.sha256(json.dumps(
+        args, sort_keys=True, ensure_ascii=True, allow_nan=False,
+    ).encode()).hexdigest()
 
 
 def mark_plan_hard_reject(ctx: AgentCallbackContext) -> None:
@@ -47,10 +65,14 @@ def plan_hard_rejected(ctx: Any) -> bool:
 class _ExactPersistAttempt:
     attempted: bool = False
     approved: bool = False
+    validation_succeeded: bool = False
+    remember_requested: bool = False
+    remember_unavailable: bool = False
     session_only: bool = False
     persisted: bool = False
     invalidated: bool = False
     accesses: tuple[tuple[str, str], ...] = ()
+    tool_call_id: str = ""
 
 
 _EXACT_PERSIST_ATTEMPT: ContextVar[_ExactPersistAttempt | None] = ContextVar(
@@ -86,13 +108,28 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 return outcome
             self._host.permission_scene_hook = preserve_confirmation
 
+    def set_skill_read_roots(self, skill_roots: SkillRootsProvider | None) -> None:
+        """Let the path guard skip its question for reads under the folders ``skill_roots`` returns."""
+        self._skill_read_roots = skill_roots
+        self._project_native_path_guard()
+
     def _project_native_path_guard(self) -> None:
-        if getattr(self, "_exact_persist_callback", None) is None:
-            return
         # SDK exposes no guard injection API; preserve its checker on each rebuild.
         checker = self._engine._file_guard  # pylint: disable=protected-access
-        if checker is not None and not isinstance(checker, NativePathGuardProjection):
-            self._engine._file_guard = NativePathGuardProjection(checker)  # pylint: disable=protected-access
+        if checker is None:
+            return
+        projected = isinstance(checker, NativePathGuardProjection)
+        inner = checker.checker if projected else checker
+        if not isinstance(inner, PathGuardExemptions):
+            inner = PathGuardExemptions(inner)
+        inner.set_skill_roots(getattr(self, "_skill_read_roots", None))
+        if projected:
+            checker.checker = inner
+        elif getattr(self, "_exact_persist_callback", None) is not None:
+            checker = NativePathGuardProjection(inner)
+        else:
+            checker = inner
+        self._engine._file_guard = checker  # pylint: disable=protected-access
 
     def _sync_engine_workspace_root(self) -> None:
         """Refresh file_guard workspace when the host resolver changes."""
@@ -204,12 +241,6 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             return resume.user_input
         return super()._get_user_input(ctx, subject_id)
 
-    @staticmethod
-    def _approval_arguments_digest(args: dict) -> str:
-        return hashlib.sha256(json.dumps(
-            args, sort_keys=True, ensure_ascii=True, allow_nan=False,
-        ).encode()).hexdigest()
-
     def bind_approval_request(self, request: Any, tool_call: Any) -> None:
         """Freeze approval scope on the existing pending request, not a store."""
         if self._exact_persist_callback is None or tool_call is None:
@@ -221,11 +252,14 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             raise ValueError("permission_snapshot_unavailable")
         request.metadata = {
             **(request.metadata or {}),
-            "permission_arguments_sha256": self._approval_arguments_digest(args),
+            "permission_arguments_sha256": approval_arguments_digest(args),
             "permission_ask_accesses": self._collect_file_guard_persist_accesses(
                 name, args, permissions,
             ),
         }
+        shell_digest = shell_path_digest(name, args)
+        if shell_digest is not None:
+            request.metadata["permission_shell_path_sha256"] = shell_digest
         request.auto_confirm_key = ""
 
     def _invoke_permissions_hook(
@@ -279,9 +313,13 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 return outcome if outcome is not None and outcome[0] == "reject" else None
             self._host.permission_scene_hook = preserve_scene_rejection
         try:
-            return await self._resolve_interrupt_with_run_policy(
+            decision = await self._resolve_interrupt_with_run_policy(
                 ctx, tool_call, user_input, auto_confirm_config
             )
+            from jiuwenswarm.runtime.client_tools import supports_host_approval
+            if not supports_host_approval(ctx, self) and getattr(decision, "request", None) is not None:
+                return self.reject(tool_result="[PERMISSION_DENIED] This channel has no human approval interface.")
+            return decision
         finally:
             RUN_PERMISSIONS.reset(run_token)
             if original_hook is not None:
@@ -307,7 +345,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
         ):
             return self.reject(tool_result="[PERMISSION_DENIED] native_path_snapshot_unavailable")
         payload = self.parse_confirm_payload(user_input)
-        attempt = _ExactPersistAttempt()
+        attempt = _ExactPersistAttempt(tool_call_id=self._resolve_tool_call_id(tool_call))
         token = _EXACT_PERSIST_ATTEMPT.set(attempt)
         try:
             if payload is not None and payload.approved:
@@ -321,19 +359,32 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 )
                 metadata = getattr(request, "metadata", {}) or {}
                 args = self.parse_tool_args(tool_call)
-                if metadata.get("permission_arguments_sha256") != self._approval_arguments_digest(args):
+                if metadata.get("permission_arguments_sha256") != approval_arguments_digest(args):
+                    self._remove_exact_auto_confirm(ctx, tool_call)
+                    return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
+                expected_shell = metadata.get("permission_shell_path_sha256")
+                name = self._normalize_tool_name(tool_call.name)
+                if expected_shell is not None and expected_shell != shell_path_digest(name, args):
                     self._remove_exact_auto_confirm(ctx, tool_call)
                     return self.reject(tool_result="[PERMISSION_DENIED] approval_context_changed")
                 attempt.accesses = tuple(tuple(item) for item in metadata.get("permission_ask_accesses", ()))
                 attempt.approved = True
                 attempt.session_only = payload.wants_session_persist()
+                attempt.remember_requested = (
+                    attempt.session_only or payload.wants_permanent_persist()
+                )
                 try:
                     if not self._exact_persist_callback(
                         self._normalize_tool_name(tool_call.name), args, attempt.accesses,
                         attempt.session_only, True,
                     ):
-                        raise ValueError("approval_validation_failed")
-                except Exception:
+                        raise PermissionApprovalInvalidated("approval_validation_failed")
+                    attempt.validation_succeeded = True
+                except Exception as exc:
+                    self._log_exact_persist_failure(
+                        normalized_name=self._normalize_tool_name(tool_call.name), attempt=attempt,
+                        session_id=self._resolve_session_id(ctx), phase="validate", error=exc,
+                    )
                     self._remove_exact_auto_confirm(ctx, tool_call)
                     return self.reject(tool_result="[PERMISSION_DENIED] approval_invalidated")
             decision = await super().resolve_interrupt(
@@ -342,6 +393,12 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             if attempt.invalidated:
                 self._remove_exact_auto_confirm(ctx, tool_call)
                 return self.reject(tool_result="[PERMISSION_DENIED] approval_invalidated")
+            if attempt.remember_unavailable and isinstance(decision, ApproveResult):
+                self._remove_exact_auto_confirm(ctx, tool_call)
+                record_reviewer_tool_result_metadata(
+                    ctx.extra, tool_call_id=attempt.tool_call_id,
+                    metadata={"reviewer_reason_code": "manual_allow_once_remember_unavailable"},
+                )
             if payload is not None and payload.wants_permanent_persist() and attempt.persisted:
                 self._remove_exact_auto_confirm(ctx, tool_call)
             return decision
@@ -370,9 +427,55 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 normalized_name, dict(tool_args), attempt.accesses, attempt.session_only,
             ))
             return attempt.persisted
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, PermissionRememberUnavailable):
+                if attempt.approved and attempt.remember_requested and attempt.validation_succeeded:
+                    attempt.remember_unavailable = True
+                    logger.info(
+                        "[PermissionInterruptRail] permission.remember.unavailable "
+                        "session_id=%s tool_call_id=%s tool=%s phase=persist "
+                        "request_scope=%s actual_scope=once persisted=false reason_code=%s",
+                        session_id, attempt.tool_call_id, normalized_name,
+                        "session" if attempt.session_only else "user", str(exc),
+                    )
+                    return False
             attempt.invalidated = True
+            self._log_exact_persist_failure(
+                normalized_name=normalized_name, attempt=attempt,
+                session_id=session_id, phase="persist", error=exc,
+            )
             return False
+
+    @staticmethod
+    def _log_exact_persist_failure(
+        *, normalized_name: str, attempt: _ExactPersistAttempt,
+        session_id: str | None, phase: str, error: Exception,
+    ) -> None:
+        known = isinstance(error, (PermissionApprovalInvalidated, PermissionRememberUnavailable))
+        request_scope = "unknown"
+        if attempt.approved:
+            request_scope = "session" if attempt.session_only else "user" if attempt.remember_requested else "once"
+        logger.warning(
+            "[PermissionInterruptRail] permission.approval.invalidated "
+            "session_id=%s tool_call_id=%s tool=%s phase=%s "
+            "request_scope=%s reason_code=%s error_type=%s",
+            session_id, attempt.tool_call_id, normalized_name, phase,
+            request_scope,
+            str(error) if known else "unexpected_error", type(error).__name__,
+            exc_info=not known,
+        )
+
+    def _should_store_auto_confirm(
+        self, *, approved: bool, auto_confirm: bool, session: Any,
+        auto_confirm_key: str, persisted: bool, permanent: bool = False,
+    ) -> bool:
+        attempt = _EXACT_PERSIST_ATTEMPT.get()
+        if self._exact_persist_callback is not None and attempt is not None and attempt.remember_unavailable:
+            return False
+        return super()._should_store_auto_confirm(
+            approved=approved, auto_confirm=auto_confirm, session=session,
+            auto_confirm_key=auto_confirm_key, persisted=persisted, permanent=permanent,
+        )
 
     def _persist_session_allow(
         self, normalized_name: str, tool_args: dict, *, session_id: str | None = None,

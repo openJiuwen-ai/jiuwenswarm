@@ -1,0 +1,95 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Shared desktop preferences and read-only backend installation checks."""
+
+import importlib.util
+import logging
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Any
+
+from jiuwenswarm.common.runtime_platform import is_harmony_runtime
+
+DEFAULT_CUA_AGENT_ENABLED = False
+logger = logging.getLogger(__name__)
+
+
+def is_cua_agent_enabled(subagent_config: Any) -> bool:
+    """Resolve null/missing as the release default without changing saved preferences."""
+    value = subagent_config.get("enabled") if isinstance(subagent_config, dict) else None
+    return DEFAULT_CUA_AGENT_ENABLED if value is None else value is True
+
+
+def _is_harmony_desktop() -> bool:
+    return (
+        os.getenv("JIUWENSWARM_RUNTIME_PLATFORM", "").strip().lower() == "harmony"
+        or is_harmony_runtime()
+    )
+
+
+def _installed_repl_unavailable_reason() -> str:
+    """Read the optional status probe from the module required for driver preparation."""
+    try:
+        from computer_use import paths
+
+        check = getattr(paths, "installed_backend_unavailable_reason", None)
+        return (check() or "") if check else ""
+    except Exception:  # noqa: BLE001 - SDK failures must not prevent settings from loading.
+        logger.debug("Failed to inspect the installed Computer Use backend", exc_info=True)
+        return "backend_missing"
+
+
+def cua_repl_unavailable_reason() -> str:
+    """Report why the REPL cannot start without preparing the native backend."""
+    try:
+        if _is_harmony_desktop() or sys.platform not in ("darwin", "win32", "linux"):
+            return "unsupported_platform"
+        if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0]) < 14:
+            return "unsupported_platform"
+        sdk_modules = ("computer_use", "computer_use_mcp", "computer_use_agent")
+        if any(importlib.util.find_spec(name) is None for name in sdk_modules):
+            return "backend_missing"
+        if not getattr(sys, "frozen", False):
+            if importlib.util.find_spec("computer_use_native_tools") is None:
+                return "backend_missing"
+            return _installed_repl_unavailable_reason()
+        bundle = getattr(sys, "_MEIPASS", None)
+        if sys.platform == "linux":
+            return "unsupported_platform"
+        if not bundle:
+            return "backend_missing"
+        root = Path(bundle) / "computer_use/_resources"
+        if sys.platform == "darwin":
+            from computer_use.paths import native_driver
+
+            # The explicit root makes this a path lookup without materializing SDK resources.
+            driver = Path(native_driver(platform="darwin", root=root)["command"])
+            available = driver.is_file() and os.access(driver, os.X_OK)
+        else:
+            directory = root / "os_adapter/windows/.build"
+            files = ("computer-use-driver.exe", "computer-use-capture.exe", "Interop.NativeUIA.dll")
+            available = all((directory / name).is_file() for name in files)
+        return "" if available else "backend_missing"
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return "backend_missing"
+
+
+def is_cua_repl_available() -> bool:
+    """Check whether the REPL can be registered."""
+    return not cua_repl_unavailable_reason()
+
+
+def is_cua_backend_available() -> bool:
+    """Report installation capability independently of permissions and preferences."""
+    return is_cua_repl_available()
+
+
+def cua_backend_settings() -> dict[str, str]:
+    """Provide the same read-only capability to both settings transports."""
+    reason = cua_repl_unavailable_reason()
+    return {
+        "cua_backend_available": "false" if reason else "true",
+        "cua_backend_unavailable_reason": reason,
+    }

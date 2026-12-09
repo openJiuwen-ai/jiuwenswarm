@@ -2,13 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import shutil
 from unittest.mock import patch
 
 from jiuwenswarm.server.runtime.skill.skill_manager import SkillManager
 from jiuwenswarm.agents.harness.common.tools.skill_toolkits import SkillToolkit
-from jiuwenswarm.agents.harness.common.recommendation.situation_report import (
-    _format_skills_for_llm,
-)
+
+def _format_skills_for_llm(skills: list[dict]) -> str:
+    lines: list[str] = []
+    for s in skills:
+        name = s.get("name", "")
+        desc = (s.get("description", "") or "")[:80]
+        installed = s.get("installed", False)
+        source = s.get("source", "")
+        if installed:
+            status = "[已安装]"
+        elif source == "builtin":
+            status = "[未安装·内置技能]"
+        else:
+            status = "[未安装]"
+        lines.append(f"- {name} | {desc} {status}")
+    return "\n".join(lines) if lines else "（无候选 skill）"
+
 
 
 def test_agent_default_search_never_queries_skillnet(tmp_path, monkeypatch):
@@ -258,6 +273,87 @@ def test_search_builtin_skills_skips_already_installed(tmp_path):
         results = toolkit._search_builtin_skills("deep", set(), 10)
 
     assert len(results) == 0
+
+
+def test_search_builtin_catalog_capabilities_when_catalog_is_installed(tmp_path):
+    """能力可被搜到，安装标识是总目录；总目录内已有该能力时标记已安装。"""
+    builtin_dir = tmp_path / "builtin_skills"
+    catalog = builtin_dir / "workswarm-builtin"
+    capabilities = catalog / "references" / "capabilities"
+    wiki = capabilities / "llm-wiki"
+    sheets = capabilities / "xlsx"
+    wiki.mkdir(parents=True)
+    sheets.mkdir()
+    (catalog / "SKILL.md").write_text(
+        "---\nname: workswarm-builtin\ndescription: bundled capabilities\n---\n",
+        encoding="utf-8",
+    )
+    (wiki / "SKILL.md").write_text(
+        "---\nname: llm-wiki\ndescription: maintain a local wiki knowledge base\n---\n",
+        encoding="utf-8",
+    )
+    (sheets / "SKILL.md").write_text(
+        "---\nname: xlsx\ndescription: spreadsheets\n---\n",
+        encoding="utf-8",
+    )
+    user_skills_dir = tmp_path / "user_skills"
+    user_skills_dir.mkdir()
+
+    manager = SkillManager(workspace_dir=str(tmp_path / "workspace"))
+    toolkit = SkillToolkit(manager)
+
+    with patch(
+        "jiuwenswarm.common.utils.get_builtin_skills_dir",
+        return_value=builtin_dir,
+    ), patch(
+        "jiuwenswarm.common.utils.get_agent_skills_dir",
+        return_value=user_skills_dir,
+    ):
+        fresh = toolkit._search_builtin_skills("wiki", set(), 10)
+        (user_skills_dir / "workswarm-builtin").mkdir()
+        hidden_catalog = toolkit._search_builtin_skills("bundled", set(), 10)
+        user_wiki = (
+            user_skills_dir / "workswarm-builtin" / "references" / "capabilities" / "llm-wiki"
+        )
+        user_wiki.mkdir(parents=True)
+        (user_wiki / "SKILL.md").write_text(
+            "---\nname: llm-wiki\ndescription: maintain a local wiki knowledge base\n---\n",
+            encoding="utf-8",
+        )
+        materialized = toolkit._search_builtin_skills("wiki", set(), 10)
+        result = asyncio.run(toolkit.search_skill("wiki", source="builtin"))
+        (user_skills_dir / "llm-wiki").mkdir()
+        installed = toolkit._search_builtin_skills("wiki", set(), 10)
+        (user_skills_dir / "llm-wiki").rmdir()
+        shutil.rmtree(user_skills_dir / "workswarm-builtin")
+        catalog_hit = toolkit._search_builtin_skills("bundled", set(), 10)
+
+    with patch(
+        "jiuwenswarm.server.runtime.skill.skill_manager.get_builtin_skills_dir",
+        return_value=builtin_dir,
+    ):
+        installed_catalog = asyncio.run(
+            toolkit.install_skill(fresh[0]["identifier"], source="builtin")
+        )
+        rejected = asyncio.run(toolkit.install_skill("llm-wiki", source="builtin"))
+
+    assert hidden_catalog == []
+    assert [item["identifier"] for item in catalog_hit] == ["workswarm-builtin"]
+    assert [item["identifier"] for item in fresh] == ["workswarm-builtin"]
+    assert fresh[0]["name"] == "llm-wiki"
+    assert fresh[0]["installed"] is False
+    assert fresh[0]["source"] == "builtin"
+    assert materialized[0]["identifier"] == "workswarm-builtin"
+    assert materialized[0]["installed"] is True
+    assert result["success"] is True
+    assert result["items"][0]["identifier"] == "workswarm-builtin"
+    assert result["items"][0]["installed"] is True
+    assert installed == []
+    assert installed_catalog["success"] is True
+    assert (
+        tmp_path / "workspace" / "skills" / "workswarm-builtin" / "references" / "capabilities" / "llm-wiki" / "SKILL.md"
+    ).is_file()
+    assert rejected["success"] is False
 
 
 def test_search_skill_with_builtin_source(tmp_path):

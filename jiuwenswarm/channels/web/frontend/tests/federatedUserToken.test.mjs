@@ -38,6 +38,19 @@ function withStorage(run) {
   }
 }
 
+test('agent display identity uses X-Agent-Identity-Id', () => {
+  withStorage(() => {
+    const headers = runtime.buildRuntimeIdentityHeaders('req', {}, {
+      userId: 'user-a',
+      agentId: 'svc_agent',
+      runtimeTemplateId: 'svc',
+      agentTemplateId: 'agent',
+    });
+    assert.equal(headers['X-Agent-Identity-Id'], 'svc_agent');
+    assert.equal(headers['X-Agent-Id'], undefined);
+  });
+});
+
 test('chat carries customer identity separately from platform authorization', () => {
   withStorage(() => {
     const headers = runtime.buildRuntimeIdentityHeaders('req', {}, { userId: 'user-a' });
@@ -68,6 +81,16 @@ test('platform refresh preserves the customer token; logout clears both', () => 
     assert.ok(values.has('openjiuwen_federation'));
     session.clearManagerTokens();
     assert.equal(values.has('openjiuwen_federation'), false);
+    assert.equal(values.has('openjiuwen_access_token'), false);
+  });
+});
+
+test('chat aborts at dispatch when its user token expired before the tab timer ran', () => {
+  withStorage((values) => {
+    const exp = Math.floor(Date.now() / 1000) - 88;
+    const jwt = 'h.' + Buffer.from(JSON.stringify({ exp })).toString('base64url') + '.s';
+    values.set('openjiuwen_federation', JSON.stringify({ user_id: 'user-a', token_type: 'Bearer', access_token: jwt }));
+    assert.throws(() => runtime.buildRuntimeIdentityHeaders('req', {}, { userId: 'user-a' }), { name: 'AbortError' });
     assert.equal(values.has('openjiuwen_access_token'), false);
   });
 });

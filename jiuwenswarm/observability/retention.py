@@ -73,7 +73,7 @@ from openjiuwen.extensions.observability.content_addressing import (
     parse_sequence_reference,
 )
 
-from gateway.common.mode_matrix import is_team_mode
+from agent_gateway.common.mode_matrix import is_team_mode
 from jiuwenswarm.observability.otlp_payload import (
     MAX_SAFE_INTEGER,
     int64_attribute_value,
@@ -1753,6 +1753,8 @@ def advance_checkpoint(
     )
     seeds = list(checkpoint.lineage)
     for item in behavior_order:
+        if _string_value(item.attributes, "openjiuwen.request.purpose") == "goal_assessment":
+            continue
         if _has_tool_ancestor(item, by_identity):
             continue
         inference_id = _string_value(item.attributes, _INFERENCE_ID)

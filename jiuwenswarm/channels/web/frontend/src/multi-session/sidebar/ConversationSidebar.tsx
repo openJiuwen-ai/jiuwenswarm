@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, CircleAlert, Code2, Palette, Workflow } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, ClipboardList, Code2, Palette, Workflow } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isEnterprise } from '../../edition';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
@@ -13,10 +13,13 @@ import {
   filterJobsForProject,
   type SidebarCronJob,
 } from '../../stores';
+import { shouldDiscoverCronActiveSessions } from '../../features/cron/cronActiveSessionDiscovery';
 import type { AgentMode, ProjectInfo, Session, WorkMode } from '../../types';
 import {
+  formatSessionTime,
   getProjectNewLabel,
   getSessionActivityAt,
+  getSessionErrorMessage,
   getSessionIndicator,
   getTaskStatusLabel,
   getViewedSessionId,
@@ -47,6 +50,19 @@ import PinIcon from '../../assets/work-mode/pin.svg?react';
 import PlusIcon from '../../assets/work-mode/plus.svg?react';
 import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
 import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
+import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+
+const pluginTaskStyles: WebUIStyleOverrides = {
+  Button: {
+    unstyled: true,
+    className: 'conversation-sidebar__new min-w-0 disabled:cursor-not-allowed disabled:opacity-50',
+    activeClassName: 'is-active',
+    icon: <ClipboardList aria-hidden />,
+    iconClassName: 'flex shrink-0 items-center justify-center',
+    labelClassName: 'min-w-0 truncate',
+  },
+  Box: { unstyled: true, className: 'flex min-w-0 flex-col gap-2' },
+};
 
 const UNREAD_KEY = 'jiuwenswarm_session_unread';
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -89,6 +105,8 @@ function isDefaultProject(project: ProjectInfo): boolean {
 
 interface ConversationSidebarProps {
   activeSessionId: string | null;
+  revealSessionId?: string | null;
+  onSessionRevealed?: (sessionId: string) => void;
   onNew: (options?: NewConversationOptions) => void;
   onSelect: (session: Session) => void;
   onSelectDesignSession?: (project: ProjectInfo, sessionId: string) => void;
@@ -118,6 +136,7 @@ interface ConversationSidebarProps {
 
 interface ConversationListItemProps {
   session: Session;
+  onReveal?: (sessionId: string) => void;
   runtime?: ChatRuntime;
   active: boolean;
   nested: boolean;
@@ -148,20 +167,6 @@ export function getProcessingTransitions(
   return { snapshot, completedInBackground };
 }
 
-export function formatRelativeTime(
-  activityAt: number,
-  now: number,
-  language: string,
-  translate: (key: string, options?: Record<string, unknown>) => string,
-): string {
-  const elapsed = Math.max(0, now - activityAt);
-  if (elapsed < 60_000) return translate('time.justNow');
-  if (elapsed < 3_600_000) return translate('time.minutesAgo', { count: Math.floor(elapsed / 60_000) });
-  if (elapsed < 86_400_000) return translate('time.hoursAgo', { count: Math.floor(elapsed / 3_600_000) });
-  if (elapsed < 604_800_000) return translate('time.daysAgo', { count: Math.floor(elapsed / 86_400_000) });
-  return new Date(activityAt).toLocaleDateString(language, { month: 'short', day: 'numeric' });
-}
-
 function getSessionTitle(session: Session, fallback: string): string {
   const raw = session.display_title?.trim() || session.title?.trim() || fallback;
   return toDisplaySessionTitle(raw) || fallback;
@@ -179,6 +184,7 @@ function loadUnreadSessions(): Set<string> {
 
 function ConversationListItem({
   session,
+  onReveal,
   runtime,
   active,
   nested,
@@ -191,6 +197,11 @@ function ConversationListItem({
 }: ConversationListItemProps) {
   const { t, i18n } = useTranslation();
   const itemRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onReveal) return;
+    itemRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    onReveal(session.session_id);
+  }, [onReveal, session.session_id]);
   const [menuOpen, setMenuOpen] = useState(false);
   const { tooltip: itemTooltip, handlers: itemTooltipHandlers } = useAdaptiveTooltip();
   const { tooltip: truncationTooltip, handlers: truncationTooltipHandlers } = useAdaptiveTooltip({
@@ -219,8 +230,9 @@ function ConversationListItem({
       truncationTooltipHandlers.onBlur();
     },
   };
-  const errorMessage = runtime?.error || runtime?.executionError || null;
-  const indicator = getSessionIndicator(runtime, unread, session.is_processing === true, Boolean(errorMessage));
+  const sessionProcessing = session.is_processing === true;
+  const errorMessage = getSessionErrorMessage(runtime, sessionProcessing, session);
+  const indicator = getSessionIndicator(runtime, unread, sessionProcessing, Boolean(errorMessage));
 
   let status: React.ReactNode;
   if (indicator === 'waiting') {
@@ -267,7 +279,7 @@ function ConversationListItem({
         title={getTaskStatusLabel(indicator, t)}
         data-testid="multi-session-conversation-list-item-status-read"
       >
-        <span>{formatRelativeTime(getSessionActivityAt(session), now, i18n.language, t)}</span>
+        <span>{formatSessionTime(getSessionActivityAt(session), now, i18n.language, t)}</span>
       </span>
     );
   }
@@ -293,6 +305,11 @@ function ConversationListItem({
         >
           {title}
         </span>
+        {session.npc_session && (
+          <span className="shrink-0 text-xs text-text-muted" data-testid="multi-session-conversation-list-item-npc">
+            {t('chat.npcSessionLabel')}
+          </span>
+        )}
         <span
           className="conversation-list-item__meta"
           data-testid="multi-session-conversation-list-item-status"
@@ -301,7 +318,7 @@ function ConversationListItem({
           {status}
         </span>
       </button>
-      <SidebarMenu
+      {session.type !== 'group_chat' && <SidebarMenu
         type="session"
         session={session}
         scope={menuScope}
@@ -309,7 +326,7 @@ function ConversationListItem({
         onLeaveActiveSession={onLeaveActiveSession}
         onOpenChange={setMenuOpen}
         triggerTooltipHandlers={itemTooltipHandlers}
-      />
+      />}
       <button
         type="button"
         className="conversation-list-item__pin-action"
@@ -730,6 +747,8 @@ function CronJobRow({
 
 export function ConversationSidebar({
   activeSessionId,
+  revealSessionId,
+  onSessionRevealed,
   onNew,
   onSelect,
   onOpenCron,
@@ -832,6 +851,24 @@ export function ConversationSidebar({
     void loadCronJobs();
   }, [peek, loadCronJobs]);
 
+  // 企业 HTTP：轻量轮询 list，只为发现 active_session_id（到点跑起来），
+  // 再交给后台 live；不在这里根据 last_session_id 标未读。
+  useEffect(() => {
+    if (peek || !shouldDiscoverCronActiveSessions()) return;
+    const reload = () => {
+      void loadCronJobs();
+    };
+    const intervalId = window.setInterval(reload, 5000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') reload();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [peek, loadCronJobs]);
+
   // 监听 agent 工具调用结果：当 cron 相关工具执行后刷新侧边栏定时任务
   // peek 实例不订阅：hover 短暂挂载，避免每次进出重复订阅/退订
   useEffect(() => {
@@ -925,7 +962,7 @@ export function ConversationSidebar({
   const sortedProjectSessions = useMemo(() => {
     const sorted: Record<string, Session[]> = {};
     for (const [projectId, list] of Object.entries(projectSessions)) {
-      sorted[projectId] = sortSessionsForSidebar(list);
+      sorted[projectId] = sortSessionsForSidebar(list.filter((session) => session.type !== 'group_chat'));
     }
     return sorted;
   }, [projectSessions]);
@@ -933,7 +970,10 @@ export function ConversationSidebar({
     if (defaultProject) return sortedProjectSessions[defaultProject.project_id] || [];
     return [];
   }, [defaultProject, sortedProjectSessions]);
-  const orderedPinnedSessions = useMemo(() => sortSessionsForSidebar(pinnedSessions), [pinnedSessions]);
+  const orderedPinnedSessions = useMemo(
+    () => sortSessionsForSidebar(pinnedSessions.filter((session) => session.type !== 'group_chat')),
+    [pinnedSessions],
+  );
   const observedSidebarSessions = useMemo(() => {
     const byId = new Map<string, Session>();
     for (const session of orderedPinnedSessions) {
@@ -1022,14 +1062,17 @@ export function ConversationSidebar({
     onSelectDesignSession(project, session.session_id);
   }
 
-  function renderSession(session: Session, options: { nested?: boolean; projectMenu?: boolean } = {}) {
+  function renderSession(session: Session, options: { nested?: boolean; projectMenu?: boolean; projectId?: string } = {}) {
     const nested = options.nested === true;
     const projectMenu = options.projectMenu === true;
     const designActive = workMode === 'design' && activeDesignSessionId === session.session_id;
+    const shouldReveal = !collapsed && options.projectId === session.project_id
+      && activeSessionId === session.session_id && revealSessionId === session.session_id;
     return (
       <ConversationListItem
         key={session.session_id}
         session={session}
+        onReveal={shouldReveal ? onSessionRevealed : undefined}
         runtime={runtimes[session.session_id]}
         active={workMode === 'design' ? designActive : activeSessionId === session.session_id}
         nested={nested}
@@ -1208,7 +1251,9 @@ export function ConversationSidebar({
               ? (jobsByProject.get(project.project_id) || []).map((job) => renderCronJob(job, project.project_id, true))
               : null}
             {sessionsForProject.length > 0 ? (
-              sessionsForProject.map((session) => renderSession(session, { nested: true, projectMenu: true }))
+              sessionsForProject.map((session) => renderSession(session, {
+                nested: true, projectMenu: true, projectId: project.project_id,
+              }))
             ) : sessionsLoaded &&
               (workMode === 'design' || (jobsByProject.get(project.project_id) || []).length === 0) ? (
               <div className="conversation-sidebar__empty" data-testid="multi-session-project-group-empty">
@@ -1351,6 +1396,12 @@ export function ConversationSidebar({
                 <span data-testid="multi-session-open-cron-label">{t('nav.cron')}</span>
               </button>
             ) : null}
+            <WebUINavigationHost
+              slotId="task.function"
+              className="min-w-0"
+              instanceClassName="flex min-w-0 flex-col gap-2"
+              styles={pluginTaskStyles}
+            />
           </div>
           <div className="conversation-sidebar__body" data-testid="multi-session-sidebar-body">
             {hasPinnedSection ? (
@@ -1472,7 +1523,7 @@ export function ConversationSidebar({
                     )
                   : null}
                 {conversationSessions.length > 0 ? (
-                  conversationSessions.map((session) => renderSession(session))
+                  conversationSessions.map((session) => renderSession(session, { projectId: defaultProject?.project_id }))
                 ) : workMode === 'design' ||
                   !defaultProject ||
                   (jobsByProject.get(defaultProject.project_id) || []).length === 0 ? (

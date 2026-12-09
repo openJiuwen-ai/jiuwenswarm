@@ -81,6 +81,11 @@
       <td width="50%">不同角色智能体、工作区创建与管理流程。</td>
     </tr>
     <tr>
+      <td width="22%"><strong>资产导入导出</strong></td>
+      <td width="28%"><a href="zh/资产导入导出.md">资产导入导出</a></td>
+      <td width="50%">专家与专家团资产包的导出、跨环境导入与错误处理。</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>会话</strong></td>
       <td width="28%"><a href="zh/会话.md">会话</a></td>
       <td width="50%">Session 信息管理、历史聊天记录查看与恢复、会话历史删除。</td>
@@ -199,13 +204,18 @@
       <td width="50%">Gateway 与 AgentServer 之间的统一请求信封协议。</td>
     </tr>
     <tr>
+      <td width="22%"><strong>AG-UI</strong></td>
+      <td width="28%"><a href="zh/AG-UI.md">宿主接入</a> / <a href="en/AG-UI.md">Host integration</a></td>
+      <td width="50%">通过 Gateway 接入文本对话、应用状态与客户端工具。</td>
+    </tr>
+    <tr>
       <td width="22%"><strong>A2A</strong></td>
       <td width="28%"><a href="zh/A2A.md">A2A</a></td>
       <td width="50%">Agent to Agent 通信协议与接入流程。</td>
     </tr>
     <tr>
       <td width="22%"><strong>Agent Team</strong></td>
-      <td width="28%"><a href="zh/AgentTeam.md">Agent Teams</a> / <a href="zh/TeamOrganization使用指南.md">Team Organization</a> / <a href="zh/SwarmSkills.md">Swarm Skills</a> / <a href="zh/分布式Team.md">分布式 Team</a></td>
+      <td width="28%"><a href="zh/AgentTeam.md">Agent Teams</a> / <a href="zh/TeamOrganization使用指南.md">Team Organization</a> / <a href="zh/SwarmChat群聊专家团组织.md">SwarmChat 群聊组织</a> / <a href="zh/SwarmSkills.md">Swarm Skills</a> / <a href="zh/分布式Team.md">分布式 Team</a></td>
       <td width="50%">支持多智能体团队协作、团队级技能编排与复用，以及多进程分布式 Team 的运行模式。</td>
     </tr>
     <tr>

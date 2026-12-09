@@ -59,6 +59,14 @@ test('undeclared OAuth placeholders are package errors, not login failures', () 
   assert.equal(publishFailureKey({ code: 'AUTH_REQUIRED' }), 'authRequired');
 });
 
+test('unavailable SkillPack member versions retain a safe actionable error', () => {
+  assert.equal(publishIssueKey('SKILLPACK_MEMBER_UNAVAILABLE'), 'packMemberUnavailable');
+  assert.equal(
+    publishFailureKey({ payload: { error: { code: 'SKILLPACK_MEMBER_UNAVAILABLE' } } }),
+    'packMemberUnavailable',
+  );
+});
+
 test('Hub MCP validation rejection remains an actionable safe error', () => {
   assert.equal(publishIssueKey('invalid_agent_mcp'), 'invalidAgentMcp');
   assert.equal(
@@ -71,6 +79,7 @@ test('oauth start tolerates an empty error response', async () => {
   const previousWindow = globalThis.window;
   const previousFetch = globalThis.fetch;
   globalThis.window = {
+    location: new URL('http://localhost/'),
     setTimeout: (callback) => setTimeout(callback, 0),
     dispatchEvent: () => true,
   };
@@ -91,6 +100,7 @@ for (const provider of ['gitcode', 'github']) {
     const stored = new Map();
     let fetchCalls = 0;
     globalThis.window = {
+      location: new URL('http://localhost/'),
       setTimeout: (callback) => setTimeout(callback, 0),
       dispatchEvent: () => true,
     };
@@ -147,6 +157,7 @@ for (const provider of ['gitcode', 'github']) {
       let calls = 0;
       Date.now = () => now;
       globalThis.window = {
+        location: new URL('http://localhost/'),
         setTimeout: (callback, delay) =>
           setTimeout(() => {
             now += delay;

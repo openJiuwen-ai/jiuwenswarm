@@ -9,7 +9,7 @@ function readInjectedEdition(): string {
 function readEdition(): string {
   const injected = readInjectedEdition().trim().toLowerCase();
   if (injected && !injected.startsWith('__')) return injected;
-  return String(import.meta.env.VITE_JIUWENSWARM_EDITION ?? '')
+  return String(import.meta.env?.VITE_JIUWENSWARM_EDITION ?? '')
     .trim()
     .toLowerCase();
 }
@@ -20,8 +20,14 @@ export function isEnterprise(): boolean {
 
 /** Enterprise deployment administration belongs to Manager, not User Web. */
 export const ENTERPRISE_HIDDEN_NAV_ITEMS = [
+  // connectorMarket is shown on enterprise user web (mcp.* over websocket).
+  'rea',
+  'appMarket',
   'experiments',
   'personalContext',
   'personalContextSettings',
   'updatepanel',
 ] as const;
+
+/** Team list is an enterprise control-plane page. Personal edition keeps in-chat team mode. */
+export const PERSONAL_HIDDEN_NAV_ITEMS = ['teams'] as const;
