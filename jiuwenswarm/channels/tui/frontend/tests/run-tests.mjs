@@ -605,6 +605,35 @@ for (const normalMode of normalModeCases) {
   );
 }
 
+// 现象一：question 卡被 slice(-height) 截出屏幕后必须仍可见一行（防隐形模态吞键）
+{
+  const questionLines = ["┌ 问题卡标题", "│ 请确认是否继续执行", "└ 按 Enter 确认 / Esc 取消"];
+  const questionTail = questionLines[questionLines.length - 1];
+  const tallOptions = {
+    ...teamLayoutOptions,
+    questionLines,
+    editorLines: Array.from({ length: 12 }, (_, i) => `editor line ${i}`),
+    composerPreviewLines: Array.from({ length: 12 }, (_, i) => `preview line ${i}`),
+  };
+  // 固定区行数 ≥ height 时触发溢出截断：question 卡整卡在截断窗口外
+  const fullLines = buildAppScreenLines(teamSnapshot, tallOptions);
+  const smallHeight = Math.min(10, fullLines.length - 1);
+  const clippedLines = buildAppScreenLines(teamSnapshot, { ...tallOptions, height: smallHeight });
+  assert.equal(clippedLines.length, smallHeight, "overflow render must be clipped to height");
+  const firstLine = stripAnsi(clippedLines[0]);
+  assert.equal(
+    firstLine.includes(questionTail),
+    true,
+    `overflow render must keep question card tail visible as first line, got: ${firstLine}`,
+  );
+  const clippedJoined = clippedLines.map(stripAnsi).join("\n");
+  assert.equal(
+    clippedJoined.includes(questionLines[0]),
+    false,
+    "overflow must clip question card to its tail line only",
+  );
+}
+
 // plan.mode_exited：plan 态下收到对应 profile 的 normal 变体才复位（各 role+env）
 function runPlanModeExited(currentMode, eventMode) {
   let mode = currentMode;
