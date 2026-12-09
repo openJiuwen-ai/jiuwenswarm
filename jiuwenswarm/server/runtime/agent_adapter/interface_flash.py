@@ -275,6 +275,11 @@ class JiuwenSwarmFlashAdapter(JiuWenSwarmDeepAdapter):
         },
     }
 
+    # 沙箱技能元数据 provider：flash 复用父类的 _build_skill_rail，但按设计不注入——
+    # flash 的技能选型只处理本地技能目录，远端条目在选型阶段会被拒绝。
+    # 覆盖为 False 兑现 F_07 的 flash 排除；deep / code 保持父类的 True。
+    _remote_skill_provider_enabled: bool = False
+
     # rail 白名单（attr_name）：只保留这些 + PROTECTED，其余 drop。这是 flash 能力
     # 的边界——和 code 模式的 _FIXED_RAIL_NAMES 同性质，是 mode 的固定定义。
     #

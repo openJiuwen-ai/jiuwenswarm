@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Union
 
 from openjiuwen.core.foundation.tool import LocalFunction, Tool, ToolCard
+from openjiuwen.core.runner.callback import AbortError
 
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
     build_non_retryable_tool_result,
@@ -78,7 +79,7 @@ _send_file_request_context: ContextVar[Optional[dict[str, Any]]] = ContextVar(
 # Session-level dedup for send_file_to_user. Compression may drop prior tool
 # results, so the agent can re-call the same path; IM request-level dedup alone
 # cannot stop cross-turn duplicates.
-_SENT_FILE_PATHS_BY_SESSION: dict[str, set[str]] = {}
+_SENT_FILE_PATHS_BY_SESSION: dict[str, dict[str, Any]] = {}
 
 
 def set_send_file_request_context(
@@ -154,15 +155,22 @@ def _append_size_warnings(result: str, size_warnings: list[str]) -> str:
 def _partition_sent_files(
     session_id: str,
     paths: list[str],
+    receipt=None,
 ) -> tuple[list[str], list[str]]:
     """Split *paths* into (new_to_send, already_sent). Does not mutate the registry."""
     sid = (session_id or "").strip() or "default"
-    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or set()
+    sent = _SENT_FILE_PATHS_BY_SESSION.get(sid) or {}
     new_paths: list[str] = []
     skipped: list[str] = []
     for path in paths:
         key = _normalize_sent_file_path(path)
-        if key in sent:
+        previous = sent.get(key)
+        same_version = receipt is None or previous is None or (
+            previous.source == receipt.source and previous.task_id == receipt.task_id
+            and next((item for item in previous.files if _normalize_sent_file_path(item['path']) == key), None)
+            == next((item for item in receipt.files if _normalize_sent_file_path(item['path']) == key), None)
+        )
+        if key in sent and same_version:
             skipped.append(path)
         else:
             new_paths.append(path)
@@ -192,11 +200,23 @@ def _format_skipped_file_links(skipped_files: list[str], session_id: str) -> lis
     return lines
 
 
-def _mark_files_sent(session_id: str, paths: list[str]) -> None:
+def _mark_files_sent(session_id: str, paths: list[str], receipt=None) -> None:
     sid = (session_id or "").strip() or "default"
-    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, set())
+    sent = _SENT_FILE_PATHS_BY_SESSION.setdefault(sid, {})
     for path in paths:
-        sent.add(_normalize_sent_file_path(path))
+        sent[_normalize_sent_file_path(path)] = receipt
+
+
+async def _record_confirmed_delivery(paths, session_id, receipt):
+    try:
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import record_delivery
+        await record_delivery(paths, session_id, receipt=receipt)
+    except AbortError:
+        raise
+    except Exception:
+        logger.warning('[SendFileToolkit] record_delivery 失败 session_id=%s', session_id, exc_info=True)
+        return '文件已发送，但交付记账未完成；同一文件版本再次调用发送工具可补记账，不会重复投递。'
+    return ''
 
 
 def clear_sent_files_for_session(session_id: str | None) -> None:
@@ -408,6 +428,8 @@ class SendFileToolkit:
             )
             return build_non_retryable_tool_result(error, "read_file")
 
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import capture_delivery
+        receipt = await capture_delivery(valid_files, route.session_id)
         if force:
             skipped_files: list[str] = []
             logger.info(
@@ -416,7 +438,14 @@ class SendFileToolkit:
                 len(valid_files),
             )
         else:
-            valid_files, skipped_files = _partition_sent_files(route.session_id, valid_files)
+            valid_files, skipped_files = _partition_sent_files(route.session_id, valid_files, receipt)
+        for path in skipped_files:
+            sid = (route.session_id or "").strip() or "default"
+            previous = _SENT_FILE_PATHS_BY_SESSION[sid][_normalize_sent_file_path(path)]
+            if previous is not None:
+                warning = await _record_confirmed_delivery([path], route.session_id, previous)
+                if warning:
+                    size_warnings.append(warning)
         if not valid_files:
             logger.info(
                 "[SendFileToolkit] skip duplicate send session_id=%s skipped=%s missing=%s",
@@ -440,7 +469,7 @@ class SendFileToolkit:
             all_skipped = bool(skipped_files) and not missing_files
             if not all_skipped:
                 result = "[ERROR]: " + result
-            return result
+            return _append_size_warnings(result, size_warnings)
 
         logger.info(
             "[SendFileToolkit] send_file 开始 session_id=%s 有效文件=%d 缺失=%d 跳过重复=%d",
@@ -459,6 +488,7 @@ class SendFileToolkit:
                 skipped_files,
                 route,
                 target_channel_list,
+                receipt,
             )
             return _append_size_warnings(result, size_warnings)
 
@@ -471,6 +501,7 @@ class SendFileToolkit:
                 skipped_files,
                 route,
                 target_channel_list,
+                receipt,
             )
             return _append_size_warnings(result, size_warnings)
 
@@ -554,7 +585,10 @@ class SendFileToolkit:
 
             # 文件已通过 send_push 送达：去重标记必须先于历史记录写入，
             # 历史 DB/IO 失败不得伪装成「提交文件失败」导致 agent 重试重复投递。
-            _mark_files_sent(route.session_id, valid_files)
+            _mark_files_sent(route.session_id, valid_files, receipt)
+            warning = await _record_confirmed_delivery(valid_files, route.session_id, receipt)
+            if warning:
+                size_warnings.append(warning)
             try:
                 append_history_record(
                     session_id=route.session_id,
@@ -583,6 +617,8 @@ class SendFileToolkit:
                     result_parts.append(f"  - {mf}")
             result_parts.extend(size_warnings)
             return "\n".join(result_parts)
+        except AbortError:
+            raise
         except Exception as e:
             logger.exception(
                 "[SendFileToolkit] send_file 失败 session_id=%s error=%s",
@@ -608,6 +644,7 @@ class SendFileToolkit:
         skipped_files: List[str],
         route: SendFileRoute,
         target_channel_list: List[str],
+        receipt,
     ) -> str:
         """Enterprise: put files to MinIO and emit chat.file(url) on request SSE."""
         from openjiuwen.core.session.stream import OutputSchema
@@ -726,7 +763,8 @@ class SendFileToolkit:
             )
             return f"[ERROR]: 发送文件失败：写入对话流失败（{exc}）"
 
-        _mark_files_sent(route.session_id, sent_ok)
+        _mark_files_sent(route.session_id, sent_ok, receipt)
+        warning = await _record_confirmed_delivery(sent_ok, route.session_id, receipt)
         _safe_emit_audit_ua(
             SUBMDL="file",
             PROC="send_file_to_user",
@@ -737,6 +775,8 @@ class SendFileToolkit:
         result_parts = [
             f"已上传 {len(files_payload)} 个文件到对象存储，下载由 Gateway 代理对象存储"
         ]
+        if warning:
+            result_parts.append(warning)
         if failed_files:
             result_parts.append(f"上传失败 {len(failed_files)} 个文件：")
             for ff in failed_files:
@@ -758,6 +798,7 @@ class SendFileToolkit:
         skipped_files: List[str],
         route: SendFileRoute,
         target_channel_list: List[str],
+        receipt,
     ) -> str:
         """分布式模式：分片推送到 Gateway，由 Gateway 拼包后发 chat.file。"""
         from jiuwenswarm.server.file_transfer_manager import get_file_transfer_manager
@@ -838,12 +879,16 @@ class SendFileToolkit:
                     file_path,
                 )
 
+        warning = ''
         if sent_ok:
-            _mark_files_sent(route.session_id, sent_ok)
+            _mark_files_sent(route.session_id, sent_ok, receipt)
+            warning = await _record_confirmed_delivery(sent_ok, route.session_id, receipt)
 
         result_parts: list[str] = []
         if success_count > 0:
             result_parts.append(f"成功发送 {success_count} 个文件")
+        if warning:
+            result_parts.append(warning)
         if failed_files:
             result_parts.append(f"发送失败 {len(failed_files)} 个文件：")
             for ff in failed_files:

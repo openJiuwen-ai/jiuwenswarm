@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_08 / adapter-assembly-and-config |
 | 关联模块 | interface_deep.py / interface_code.py / interface_flash.py |
-| 最近一次修订日期 | 2026-11-21 |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | [[F_01]] |
 
 ## 范围 / 边界
@@ -20,7 +20,7 @@
 | 键 | 用途 |
 |---|---|
 | `tool_lazy_load.enabled` | 控制 lazy 过滤是否生效；false 时 rail 仍可挂载以保留 skill-gated 直接可见（skill-gate-only）；仅 subagent profile 在 `subagents.enabled=false` 时返回 None |
-| `tool_lazy_load.eager_tools` | eager 桶（meta-tools 仍强制存在；pinned 追加在 eager + floor + active skill-gated 之后） |
+| `tool_lazy_load.eager_tools` | eager 桶；缺省时使用代码默认名单，包含 `send_file_to_user`，与出厂配置的默认交付工具披露一致。显式名单仍整表替换（meta-tools 仍强制存在；pinned 追加在 eager + floor + active skill-gated 之后） |
 | `tool_lazy_load.protected_eager_tools` | 注册即可见 floor（BUG20261117410859）：名单内已注册、未 disabled、未声明 `required_skill` 的工具懒加载不裁剪；优先于 eager 交集；缺省/None/malformed → 代码默认名单（`resolve_protected_eager_tools`），显式 `[]` → 关闭；主 / subagent（`deep/progressive_tools.py`）与 team 成员（`team_progressive.py`）共用同一解析 |
 | `tool_lazy_load.enable_for_models` | 模型名子串白名单、大小写不敏感；空 = 全部模型启用 lazy |
 | `tool_lazy_load.subagents.enabled` 等 | 子代理 lazy（`is_subagent_tool_lazy_load_enabled`） |

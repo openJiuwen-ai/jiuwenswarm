@@ -12,6 +12,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 from jiuwenswarm.observability.config import (
     TrajectoryStoreSettings,
@@ -37,6 +38,97 @@ _WRITE_RETRY_DELAYS_SECONDS = (0.05,)
 _SESSION_WRITER_IDLE_SECONDS = 300.0
 
 _QueuedRecord = tuple[OtlpSpanRecordLike | OtlpSpanSnapshotRecordLike, bool]
+SessionGroupDelete = Callable[[Path, tuple[Path, ...]], int]
+
+
+def _unlink_session_file(path: Path) -> int:
+    """Remove one session database file and return the bytes actually freed.
+
+    ``OSError`` from the unlink propagates so the caller can keep a surviving
+    main database grouped with its sidecars.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    path.unlink(missing_ok=True)
+    return size
+
+
+def _delete_session_group(db_path: Path, sidecars: tuple[Path, ...]) -> int:
+    """Delete one session database group, returning the bytes actually freed.
+
+    The main database is removed first. If it is locked (Windows AV or a live
+    reader), its ``-wal``/``-shm`` are kept: dropping the WAL of a surviving
+    SQLite database silently loses committed transactions that have not been
+    checkpointed yet.
+    """
+    try:
+        freed_bytes = _unlink_session_file(db_path)
+    except OSError as exc:
+        logger.debug("Skipped locked session database file %s: %s", db_path, exc)
+        return 0
+    for candidate in sidecars[1:]:
+        try:
+            freed_bytes += _unlink_session_file(candidate)
+        except OSError as exc:
+            logger.debug("Skipped locked session database file %s: %s", candidate, exc)
+    return freed_bytes
+
+
+def _prune_session_databases_by_budget(
+    database_root: Path,
+    max_total_bytes: int,
+    active_paths: set[Path],
+    *,
+    delete_group: SessionGroupDelete | None = None,
+) -> None:
+    """Prune oldest inactive session ``*.sqlite3`` files once directory exceeds budget."""
+    if max_total_bytes <= 0 or not database_root.is_dir():
+        return
+    entries: list[tuple[float, Path, tuple[Path, Path, Path], int]] = []
+    for db_path in database_root.rglob("*.sqlite3"):
+        sidecars = (
+            db_path,
+            db_path.with_name(f"{db_path.name}-wal"),
+            db_path.with_name(f"{db_path.name}-shm"),
+        )
+        try:
+            mtime = db_path.stat().st_mtime
+        except OSError:
+            continue
+        group_bytes = 0
+        for candidate in sidecars:
+            try:
+                group_bytes += candidate.stat().st_size
+            except OSError:
+                continue
+        entries.append((mtime, db_path, sidecars, group_bytes))
+    total_bytes = sum(item[3] for item in entries)
+    if total_bytes <= max_total_bytes or not entries:
+        return
+
+    entries.sort(key=lambda item: (item[0], str(item[1])))
+    protected = {path.resolve() for path in active_paths}
+    if not protected and len(entries) > 1:
+        protected.add(entries[-1][1].resolve())
+
+    for _mtime, db_path, sidecars, _group_bytes in entries:
+        if db_path.resolve() in protected:
+            continue
+        if delete_group is None:
+            freed_bytes = _delete_session_group(db_path, sidecars)
+        else:
+            # The caller serialises this with route creation so a session that
+            # became active after the scan cannot lose its database.
+            freed_bytes = delete_group(db_path, sidecars)
+        if freed_bytes <= 0:
+            continue
+        # Account for what was actually removed; a locked sidecar must not
+        # inflate the freed budget and stop pruning early.
+        total_bytes -= freed_bytes
+        if total_bytes <= max_total_bytes:
+            break
 
 
 def _record_owner_is_consistent(record: OtlpSpanRecordLike) -> bool:
@@ -469,6 +561,7 @@ class _SessionRoute:
             settings,
             database_path=session_database_path(settings.database_path, session_id),
         )
+        self.database_path = session_settings.database_path
         self._sink = sink_factory(session_settings, on_commit)
         self._queue: queue.Queue[_QueuedRecord] = queue.Queue(
             maxsize=settings.queue_size,
@@ -608,6 +701,7 @@ class TrajectorySessionSinkRouter:
         self._ready = threading.Event()
         self._stop_requested = threading.Event()
         self._thread: threading.Thread | None = None
+        self._prune_thread: threading.Thread | None = None
         self._accepting = False
         self._accepted = 0
         self._dropped = 0
@@ -635,6 +729,17 @@ class TrajectorySessionSinkRouter:
             if self._thread is not thread or not thread.is_alive():
                 raise RuntimeError("Trajectory session router stopped during initialization")
             self._accepting = True
+            # Directory scans are O(session databases) and must never occupy
+            # the router thread: while it scans, consumed records would fill
+            # the bounded queue and be dropped.
+            if self._prune_thread is None or not self._prune_thread.is_alive():
+                prune_thread = threading.Thread(
+                    target=self._run_budget_prune,
+                    name="trajectory-budget-pruner",
+                    daemon=True,
+                )
+                self._prune_thread = prune_thread
+                prune_thread.start()
 
     def consume(self, record: OtlpSpanRecordLike) -> None:
         """Accept a final Core record using one constant-cost enqueue."""
@@ -661,9 +766,18 @@ class TrajectorySessionSinkRouter:
         with self._state_lock:
             self._accepting = False
             thread = self._thread
+            prune_thread = self._prune_thread
         if thread is None:
             return True
         self._stop_requested.set()
+        if prune_thread is not None:
+            # A mid-scan prune thread only holds the routes lock per deleted
+            # group; a bounded join keeps close within its deadline.
+            prune_thread.join(timeout=min(1.0, max(0.0, deadline - time.monotonic())))
+            if not prune_thread.is_alive():
+                with self._state_lock:
+                    if self._prune_thread is prune_thread:
+                        self._prune_thread = None
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
             return False
@@ -824,6 +938,39 @@ class TrajectorySessionSinkRouter:
                     self._ingress_pending.get(session_id, 0) + 1
                 )
         self._increment("accepted")
+
+    def _active_database_paths(self) -> set[Path]:
+        with self._routes_lock:
+            return {route.database_path for route in self._routes.values()}
+
+    def _prune_excess_session_databases(self) -> None:
+        try:
+            _prune_session_databases_by_budget(
+                self.settings.database_path,
+                self.settings.max_total_bytes,
+                self._active_database_paths(),
+                delete_group=self._delete_pruned_session_group,
+            )
+        except Exception:
+            logger.exception("Session directory budget cleanup failed")
+
+    def _run_budget_prune(self) -> None:
+        while not self._stop_requested.is_set():
+            self._prune_excess_session_databases()
+            if self._stop_requested.wait(_RETENTION_INTERVAL_SECONDS):
+                return
+
+    def _delete_pruned_session_group(
+        self, db_path: Path, sidecars: tuple[Path, ...]
+    ) -> int:
+        # Serialise with route creation in ``_run``: a route created after the
+        # background scan must not lose the SQLite database it is about to use.
+        resolved = db_path.resolve()
+        with self._routes_lock:
+            for route in self._routes.values():
+                if route.database_path.resolve() == resolved:
+                    return 0
+            return _delete_session_group(db_path, sidecars)
 
     def _run(self) -> None:
         self._ready.set()

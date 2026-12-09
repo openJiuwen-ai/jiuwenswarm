@@ -39,6 +39,15 @@ class WorkspaceError(Exception):
         self.details = details or {}
 
 
+def _scandir_is_dir(entry: os.DirEntry) -> bool:
+    """排序键用的目录判别；个别条目无法访问文件系统时按文件参与排序，
+    循环体随后的 stat 失败会跳过该条目（与逐条目容错行为保持一致）。"""
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class WorkspaceService:
     """对单一租户根目录提供 list / delete / preview / download / du。"""
@@ -81,10 +90,15 @@ class WorkspaceService:
 
         entries: list[dict[str, Any]] = []
         try:
-            children = sorted(
-                target.iterdir(),
-                key=lambda p: (not p.is_dir(), p.name.lower()),
-            )
+            # 列目录用 os.scandir：条目自带类型信息（is_dir 不需要再访问
+            # 文件系统），stat 结果也缓存在条目上，每个条目只访问文件系统
+            # 一次。网络文件系统（如 NFS）上大目录列目录的耗时主要来自
+            # 这些逐条目的访问次数。
+            with os.scandir(target) as scan:
+                children = sorted(
+                    scan,
+                    key=lambda e: (not _scandir_is_dir(e), e.name.lower()),
+                )
         except OSError as exc:
             raise WorkspaceError("INTERNAL_ERROR", str(exc)) from exc
 

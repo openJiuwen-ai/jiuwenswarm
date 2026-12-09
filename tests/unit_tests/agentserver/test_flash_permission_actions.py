@@ -71,6 +71,14 @@ def tool_context(name, args, session_id="session-a", call_id="call-1"):
             {"fetch": {"url": ["https://example.invalid/fixture"]}},
             "mcp_fetch_webpage",
         ),
+        # Flattened shortcuts must project to the same legacy operation as the
+        # nested form, otherwise a call the tool would execute is denied here.
+        (
+            "web_flash",
+            {"query": "permission fixture", "max_results": 8},
+            "web_search",
+        ),
+        ("web_flash", {"url": "https://example.invalid/fixture"}, "mcp_fetch_webpage"),
         (
             "cron_flash",
             {
@@ -282,6 +290,297 @@ async def test_web_hosted_ask_waits_and_executes_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_web_flattened_fetch_ask_waits_and_executes_once(
+    permission_adapter, monkeypatch, approved
+):
+    """Real AbilityManager -> FlashPermissionRail -> LocalFunction path with the
+    flattened form the model actually emits ({"url": "..."})."""
+    from flash_sdk import sdk_tools
+    from openjiuwen.harness.security.models import PermissionConfirmResponse
+
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessFetchWebpageTool,
+        build_web_flash_tool,
+    )
+
+    fetch = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessFetchWebpageTool, "invoke", fetch)
+    entered, answer = asyncio.Event(), asyncio.Event()
+
+    async def confirm(request):
+        assert request.tool_call.name == "web_flash"
+        entered.set()
+        await answer.wait()
+        return PermissionConfirmResponse(approved=approved)
+
+    _, rail = permission_adapter({"web_flash": "allow", "mcp_fetch_webpage": "ask"})
+    rail._host.request_permission_confirmation = confirm
+    tool = build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context(
+        "web_flash", {"url": "https://example.invalid/a", "max_chars": 100}
+    )
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        task = asyncio.create_task(
+            manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        fetch.assert_not_awaited()
+        answer.set()
+        await task
+        assert fetch.await_count == int(approved)
+        if approved:
+            inputs = fetch.await_args.args[0]
+            assert inputs["url"] == ["https://example.invalid/a"]
+            assert inputs["max_chars"] == 100
+
+
+@pytest.mark.asyncio
+async def test_web_flattened_search_allow_executes_through_projection(
+    permission_adapter, monkeypatch
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessWebSearchTool,
+        build_web_flash_tool,
+    )
+
+    search = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessWebSearchTool, "invoke", search)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    confirm = AsyncMock(side_effect=AssertionError("unexpected approval"))
+    rail._host.request_permission_confirmation = confirm
+    tool = build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", {"query": "fixture", "max_results": 3})
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert "fixture result" in str(results[0][0])
+    confirm.assert_not_awaited()
+    inputs = search.await_args.args[0]
+    assert inputs["query"] == "fixture"
+    assert inputs["max_results"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        # Production shapes written by openpangu-2.1-pro (OfficeAce 1.10.0).
+        {"search": "permission fixture"},
+        {"search": "permission fixture", "max_results": 8},
+    ],
+)
+async def test_web_bare_string_search_allow_executes_through_projection(
+    permission_adapter, monkeypatch, args
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessWebSearchTool,
+        build_web_flash_tool,
+    )
+
+    search = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessWebSearchTool, "invoke", search)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    confirm = AsyncMock(side_effect=AssertionError("unexpected approval"))
+    rail._host.request_permission_confirmation = confirm
+    tool = build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", args)
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert "fixture result" in str(results[0][0])
+    assert "PERMISSION_DENIED" not in str(results[0][0])
+    confirm.assert_not_awaited()
+    inputs = search.await_args.args[0]
+    assert inputs["query"] == "permission fixture"
+    # Only a max_results the model actually wrote reaches the backend; the
+    # backend default is configuration-driven and may not be 8.
+    assert inputs.get("max_results") == args.get("max_results")
+
+
+@pytest.mark.asyncio
+async def test_web_images_action_projects_to_search_and_executes(
+    permission_adapter, monkeypatch
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    images = AsyncMock(return_value=SimpleNamespace(
+        error=None, as_dict=lambda: {"images": [], "stats": {}},
+        to_content=lambda: "image paths",
+    ))
+    monkeypatch.setattr(web_flash, "search_images", images)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    confirm = AsyncMock(side_effect=AssertionError("unexpected approval"))
+    rail._host.request_permission_confirmation = confirm
+    tool = web_flash.build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", {"images": {"query": "fixture"}})
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert "image paths" in str(results[0][0])
+    confirm.assert_not_awaited()
+    assert images.await_args.args[0] == "fixture"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", ["web_image_search", "web_search"])
+async def test_web_images_action_keeps_legacy_deny(permission_adapter, legacy):
+    _, rail = permission_adapter({"web_flash": "allow", legacy: "deny"})
+    ctx = tool_context("web_flash", {"images": {"query": "fixture"}})
+    await rail.before_tool_call(ctx)
+    assert was_skipped(ctx) is True
+    assert "PERMISSION_DENIED" in str(ctx.inputs.tool_result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", ["mcp_paid_search", "mcp_free_search"])
+async def test_web_images_action_keeps_legacy_search_provider_deny(
+    permission_adapter, monkeypatch, legacy
+):
+    """Image search runs on the paid/free search chains, so a provider deny binds."""
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    images = AsyncMock()
+    monkeypatch.setattr(web_flash, "search_images", images)
+    _, rail = permission_adapter({"web_flash": "allow", legacy: "deny"})
+    ctx = tool_context(
+        "web_flash", {"images": {"query": "fixture", "search_mode": "paid"}}
+    )
+    await rail.before_tool_call(ctx)
+
+    assert was_skipped(ctx) is True
+    assert "PERMISSION_DENIED" in str(ctx.inputs.tool_result)
+    images.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args,example",
+    [
+        ({"search": {"query": "q", "bogus": 1}}, '{"search": {"query": "...", "max_results": 8}}'),
+        ({"search": {"max_results": 8}}, '{"search": {"query": "...", "max_results": 8}}'),
+        ({"images": {"query": "q", "max_images": 99}}, '{"images": {"query": "..."}}'),
+        # A blank URL passes the nested item ``minLength`` but is not fetchable.
+        ({"fetch": {"url": ["  "]}}, "fetch requires a non-empty URL list"),
+    ],
+)
+async def test_web_malformed_nested_arguments_report_invalid_argument(
+    permission_adapter, monkeypatch, args, example
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    search = AsyncMock(return_value="SEARCH-RESULT")
+    fetch = AsyncMock(return_value="FETCH-RESULT")
+    images = AsyncMock()
+    monkeypatch.setattr(web_flash.JiuwenHarnessWebSearchTool, "invoke", search)
+    monkeypatch.setattr(web_flash.JiuwenHarnessFetchWebpageTool, "invoke", fetch)
+    monkeypatch.setattr(web_flash, "search_images", images)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    tool = web_flash.build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", args)
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    result, message = results[0]
+    text = str(result) + message.content
+    assert result["success"] is False, text
+    assert "[INVALID_ARGUMENT]" in text, text
+    assert "PERMISSION_DENIED" not in text, text
+    assert example in text, text
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
+    images.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_web_nested_fetch_url_string_executes_through_projection(
+    permission_adapter, monkeypatch
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.flash.tools import web_flash
+
+    fetch = AsyncMock(return_value="FETCH-RESULT")
+    monkeypatch.setattr(web_flash.JiuwenHarnessFetchWebpageTool, "invoke", fetch)
+    _, rail = permission_adapter({"web_flash": "allow", "mcp_fetch_webpage": "allow"})
+    tool = web_flash.build_web_flash_tool(agent_id="flash-test")
+    ctx = tool_context("web_flash", {"fetch": {"url": "https://example.invalid/a"}})
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    assert "FETCH-RESULT" in str(results[0][0])
+    assert "PERMISSION_DENIED" not in str(results[0][0])
+    assert fetch.await_args.args[0]["url"] == ["https://example.invalid/a"]
+
+
+@pytest.mark.asyncio
+async def test_web_unrecognised_arguments_report_invalid_argument(
+    permission_adapter, monkeypatch
+):
+    from flash_sdk import sdk_tools
+
+    from jiuwenswarm.agents.harness.common.rails.stream_event_rail import (
+        JiuSwarmStreamEventRail,
+    )
+    from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
+        ToolResultNormalizeRail,
+    )
+    from jiuwenswarm.agents.harness.flash.tools.web_flash import (
+        JiuwenHarnessWebSearchTool,
+        build_web_flash_tool,
+    )
+
+    search = AsyncMock(return_value="fixture result")
+    monkeypatch.setattr(JiuwenHarnessWebSearchTool, "invoke", search)
+    _, rail = permission_adapter({"web_flash": "allow", "web_search": "allow"})
+    confirm = AsyncMock()
+    rail._host.request_permission_confirmation = confirm
+    tool = build_web_flash_tool(agent_id="flash-test")
+    # ``max_results`` alone is not an action: nothing the tool could execute.
+    ctx = tool_context("web_flash", {"max_results": 8})
+    ctx.session.write_stream = AsyncMock()
+    async with sdk_tools(rail, ctx.session, [tool]) as (manager, native_ctx):
+        callbacks = native_ctx.agent.agent_callback_manager
+        await callbacks.register_rail(
+            ToolResultNormalizeRail(normalize_enabled=True), native_ctx.agent
+        )
+        await callbacks.register_rail(JiuSwarmStreamEventRail(), native_ctx.agent)
+        results = await manager.execute(native_ctx, ctx.inputs.tool_call, ctx.session)
+
+    result, message = results[0]
+    assert result["success"] is False
+    assert "[INVALID_ARGUMENT]" in message.content
+    assert "PERMISSION_DENIED" not in message.content
+    search.assert_not_awaited()
+    confirm.assert_not_awaited()
+    events = [
+        call.args[0].payload["tool_result"]
+        for call in ctx.session.write_stream.await_args_list
+        if call.args[0].type == "tool_result"
+    ]
+    event = next(event for event in events if event["tool_call_id"] == "call-1")
+    assert event["success"] is False
+    assert event["result"].startswith("[ERROR]: [INVALID_ARGUMENT]")
+
+
+@pytest.mark.asyncio
+async def test_invalid_web_arguments_preserve_outer_deny(permission_adapter):
+    _, rail = permission_adapter({"web_flash": "deny"})
+    ctx = tool_context("web_flash", {"max_results": 8})
+    await rail.before_tool_call(ctx)
+    assert was_skipped(ctx) is True
+    assert ctx.inputs.tool_result.startswith("[PERMISSION_DENIED]")
+
+
+@pytest.mark.asyncio
 async def test_native_approval_binds_action_args_and_rechecks_policy(
     permission_adapter,
 ):
@@ -322,6 +621,11 @@ async def test_native_approval_binds_action_args_and_rechecks_policy(
             "web_flash",
             {"search": {"query": "a"}, "fetch": {"url": ["https://example.invalid"]}},
         ),
+        (
+            "web_flash",
+            {"fetch": {"url": ["https://example.invalid"]}, "query": "a"},
+        ),
+        ("web_flash", {"images": {"query": "a"}, "query": "a"}),
         ("cron_flash", {"list": {}, "run": {"job_id": "a"}}),
         ("todo", {"action": "purge"}),
     ],

@@ -29,6 +29,7 @@ const mocks = {
     };
     export const rsiTaskList = async () => [];
     export const rsiTrainingStart = async () => ({ status: 'RUNNING' });
+    export const uploadRsiPptAsset = async (_files, kind) => '/staged/' + kind;
   `,
   '../../services/webClient': 'export const webRequest = (method, params) => globalThis.rsiJudgeRequest(method, params);',
   'react-i18next': "export const useTranslation = () => ({ t: key => key, i18n: { language: 'en' } });",
@@ -38,7 +39,11 @@ const mocks = {
   '../../../features/workspace/projectDirectoryPicker': "export const selectProjectDirectory = async () => ({ ok: true, path: '/fixtures/artifact' });",
 };
 await build({
-  entryPoints: ['src/features/rsi/components/CreateExperimentDialog.tsx', 'src/features/rsi/rsiApi.ts'],
+  entryPoints: [
+    'src/features/rsi/components/CreateExperimentDialog.tsx',
+    'src/features/rsi/rsiApi.ts',
+    'src/features/rsi/pptRsiApi.ts',
+  ],
   outdir: 'node_modules/.cache/rsi-judge-selection', outbase: 'src/features/rsi', outExtension: { '.js': '.mjs' },
   bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic',
   define: { 'import.meta.env.DEV': 'false' },
@@ -50,7 +55,30 @@ await build({
   } }],
 });
 const { CreateExperimentDialog } = await import('../node_modules/.cache/rsi-judge-selection/components/CreateExperimentDialog.mjs');
-const { rsiTaskCreate } = await import('../node_modules/.cache/rsi-judge-selection/rsiApi.mjs');
+const { rsiTaskCreate, rsiTaskGet, rsiTaskList } = await import(
+  '../node_modules/.cache/rsi-judge-selection/rsiApi.mjs'
+);
+const { pptVersionList } = await import('../node_modules/.cache/rsi-judge-selection/pptRsiApi.mjs');
+
+test('real RSI endpoints surface errors even with an existing local mock task', async () => {
+  const original = globalThis.rsiJudgeRequest;
+  try {
+    window.localStorage.setItem('rsi_use_mock', 'true');
+    const task = await rsiTaskCreate({
+      scenario: 'ARTIFACT', artifact_type: 'PRESENTATION', name: 'Mock presentation', model_refs: {},
+    });
+    assert.equal((await rsiTaskGet(task.task_id)).task_id, task.task_id);
+    window.localStorage.removeItem('rsi_use_mock');
+    const error = Object.assign(new Error('Backend offline'), { code: 'INTERNAL_ERROR' });
+    globalThis.rsiJudgeRequest = async () => { throw error; };
+    await assert.rejects(rsiTaskList(), (cause) => cause === error);
+    await assert.rejects(rsiTaskGet(task.task_id), (cause) => cause === error);
+    await assert.rejects(pptVersionList(task.task_id), (cause) => cause === error);
+  } finally {
+    window.localStorage.clear();
+    globalThis.rsiJudgeRequest = original;
+  }
+});
 
 test('Agent selection reaches task.create from the Harness branch', async () => {
   const root = createRoot(document.getElementById('root'));
@@ -141,6 +169,48 @@ for (const artifactType of ['PAPER', 'PROGRAM']) {
     }
   });
 }
+
+test('PRESENTATION submits staged assets after selecting a template and material folder', async () => {
+  const root = createRoot(document.getElementById('root'));
+  try {
+    await act(async () => root.render(React.createElement(CreateExperimentDialog, {
+      open: true, onClose() {}, onCreated() {},
+    })));
+    for (const label of ['rsi.createDialog.typeArtifact', 'rsi.createDialog.subtypePresentation']) {
+      const button = [...document.querySelectorAll('.rsi-create-dialog__branch-btn')]
+        .find((item) => item.textContent === label);
+      await act(async () => button.click());
+    }
+    await act(async () => {
+      const name = document.querySelector('[placeholder="rsi.createDialog.namePlaceholder"]');
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(name, 'Presentation probe');
+      name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      const model = document.querySelector('[aria-label="rsi.createDialog.modelPlaceholder"]');
+      model.value = 'test-model';
+      model.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      document.querySelector('.rsi-create-dialog__path-btn').click();
+    });
+    const template = new dom.window.File(['template'], 'theme.html');
+    const material = new dom.window.File(['content'], 'figures.csv');
+    Object.defineProperty(material, 'webkitRelativePath', { value: 'docs/figures.csv' });
+    await act(async () => {
+      for (const [selector, file] of [['input[accept]', template], ['input[webkitdirectory]', material]]) {
+        const input = document.querySelector(selector);
+        Object.defineProperty(input, 'files', { value: [file] });
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      }
+    });
+    const count = dialogCreateParams.length;
+    await act(async () => document.querySelector('.rsi-create-dialog__submit').click());
+    assert.equal(dialogCreateParams.length, count + 1);
+    const request = dialogCreateParams.at(-1);
+    assert.equal(request.artifact_type, 'PRESENTATION');
+    assert.equal(request.template_path, '/staged/template');
+    assert.equal(request.materials_path, '/staged/material');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test('script and legacy callers keep their grading route; artifact requests get no harness field', async () => {
   const base = { name: 'probe', scenario: 'HARNESS', input_file: '/fixtures/cases.json', model_refs: {} };

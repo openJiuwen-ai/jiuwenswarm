@@ -1070,3 +1070,35 @@
   overflow-wrap: anywhere;
   word-break: break-all;
 }
+
+/* 侧栏顶行右端的通知铃铛：与工作模式下拉同一行，触发按钮用侧栏配色，面板向下弹出。 */
+.conversation-sidebar__mode-bell {
+  position: relative;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
+.notification-bell-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.notification-bell-trigger:hover {
+  background: var(--color-sidebar-action-hover);
+}
+
+/* 未读数徽标与会话未读小蓝点同色（复用同一主题变量）。 */
+.notification-bell-badge {
+  background: var(--color-conversation-unread);
+  color: var(--color-text-inverse);
+}

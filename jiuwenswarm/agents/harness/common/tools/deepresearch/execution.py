@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import weakref
 import json
 import inspect
@@ -152,6 +153,8 @@ def _persist(
     next_state.update(updates)
     next_state["schema_version"] = _STATE_SCHEMA_VERSION
     next_state["phase"] = phase
+    if phase not in {"wait_feedback", "wait_outline"}:
+        next_state.pop("pending_interaction", None)
     next_state["revision"] = int(next_state.get("revision") or 0) + 1
     context.save_state(next_state)
     logger.info(
@@ -190,6 +193,10 @@ def _persist_delivered_state(
 
 
 def _result(kind: str, state: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    interaction = fields.get("interaction")
+    if kind == "interaction" and isinstance(interaction, Mapping):
+        # 保存已展示的原卡片，未答本卡时重挂同一代际，不再生成问题或大纲。
+        state = {**state, "pending_interaction": copy.deepcopy(dict(interaction))}
     result = {
         "schema_version": EXECUTION_SCHEMA,
         "kind": kind,
@@ -219,7 +226,7 @@ def _result(kind: str, state: dict[str, Any], **fields: Any) -> dict[str, Any]:
                 "v": 1,
                 "report_type": "brief",
                 "report_delivered": False,
-                "report_id": state["conversation_id"],
+                "report_id": state.get("conversation_id"),
                 "title": str(state.get("file_name") or "研究报告")[:200],
                 "upgrade_available": state.get("brief_upgrade_available") is True,
                 "paths": paths,
@@ -905,6 +912,35 @@ def _completion_content(
     return "\n".join(lines)
 
 
+def _waiting_interaction_result(state: dict[str, Any]) -> dict[str, Any]:
+    """无本卡答复时保持等待；不改 revision 或 SDK checkpoint。"""
+    interaction = state.get("pending_interaction")
+    if not isinstance(interaction, Mapping):
+        # 兼容旧 checkpoint：没有卡片快照时重建当前卡，让用户重新作答。
+        # 旧答案的来源无法确认，不能直接用于恢复研究。
+        if state.get("phase") == "wait_feedback":
+            questions = _split_questions(state.get("questions"))
+            interaction = {
+                "query": "请补充研究方向反馈", "return_json": True,
+                "questions": [
+                    {"header": "研究方向反馈", "question": question,
+                     "multi_select": False, "options": []}
+                    for question in questions or ["请补充研究方向反馈"]
+                ],
+            }
+        else:
+            conversation_id = str(state.get("conversation_id") or "")
+            probe = _probe_resumable_checkpoint(conversation_id) if conversation_id else None
+            outline = probe.get("outline_json") if isinstance(probe, Mapping) else None
+            if not isinstance(outline, dict):
+                outline = _get_cached_outline_json(_get_route(), conversation_id)
+            outline_text = _format_outline_card_markdown(outline) if isinstance(outline, dict) else ""
+            interaction = _outline_review_interaction(
+                outline_text or "研究进度已保留，请确认此前展示的大纲或填写修改意见。"
+            )
+    return _result("interaction", state, interaction=copy.deepcopy(dict(interaction)))
+
+
 def _outline_feedback(user_input: Any) -> tuple[str, str]:
     response = _parse_response(user_input)
     interaction_result = _interaction_json(user_input)
@@ -1441,6 +1477,26 @@ async def _replay_interrupt_card(
     return None
 
 
+def _brief_upgrade_failure(
+    record: Mapping[str, Any] | None, source_report_id: str,
+) -> tuple[str, str] | None:
+    if (
+        record is None
+        or record.get("upgrade_available") is not True
+        or not str(record.get("original_query") or "").strip()
+    ):
+        return (
+            "brief_upgrade_unavailable",
+            "最新精简报告的升级上下文不完整或不可用，请重新生成精简报告后再发起升级。",
+        )
+    if not source_report_id or str(record.get("report_id") or "") != source_report_id:
+        return (
+            "brief_upgrade_target_changed",
+            "最新精简报告已变化，本次升级未执行；请刷新后基于最新报告重新发起。",
+        )
+    return None
+
+
 async def _run_sdk_step(
     context: DeepResearchExecutionContext,
     state: dict[str, Any],
@@ -1541,7 +1597,7 @@ async def deepresearch_execute(
 
         # 交付模式和进度归属须与工作流读取同一份状态快照。
         main_agent = _validated_task_mode(state, task_mode) == "main_agent"
-        owner = str(state.get("parent_task_id") or context.parent_task_id).strip() if context else ""
+        owner = str(state.get("parent_task_id", context.parent_task_id) or "").strip() if context else ""
         scope = (owner, context.tool_call_id) if main_agent and owner and context else None
         plan_token = _deepresearch_main_agent_plan_ctx.set(main_agent)
         stack.callback(_deepresearch_main_agent_plan_ctx.reset, plan_token)
@@ -1595,7 +1651,8 @@ async def _execute_workflow(
         }
     # Existing pre-mode checkpoints can opt in; a stored mode is never overwritten.
     state.setdefault("task_mode", "main_agent" if _deepresearch_main_agent_plan_ctx.get() else "standalone")
-    if state["task_mode"] == "main_agent" and context.parent_task_id:
+    if state["task_mode"] == "main_agent":
+        # 空字符串也是本次工作流的归属，续跑不能改绑到后来启动的待办。
         state.setdefault("parent_task_id", context.parent_task_id)
     if not str(state.get("query") or "").strip():
         return _terminal_error(
@@ -1816,30 +1873,10 @@ async def _execute_workflow(
                 # strict：来源必须与该会话最新登记的可用记录完全一致；不一致明确
                 # 失败，不静默降级为普通 professional（承诺复用大纲就必须复用）。
                 source_report_id = str(followup.get("source_report_id") or "").strip()
-                if (
-                    upgrade_record is None
-                    or upgrade_record.get("upgrade_available") is not True
-                    or not str(upgrade_record.get("original_query") or "").strip()
-                ):
-                    return _terminal_error(
-                        context,
-                        state,
-                        error_code="brief_upgrade_unavailable",
-                        content=(
-                            "最新精简报告的升级上下文不完整或不可用，"
-                            "请重新生成精简报告后再发起升级。"
-                        ),
-                    )
-                if str(upgrade_record.get("report_id") or "") != source_report_id:
-                    return _terminal_error(
-                        context,
-                        state,
-                        error_code="brief_upgrade_target_changed",
-                        content=(
-                            "最新精简报告已变化，本次升级未执行；"
-                            "请刷新后基于最新报告重新发起。"
-                        ),
-                    )
+                failure = _brief_upgrade_failure(upgrade_record, source_report_id)
+                if failure:
+                    code, content = failure
+                    return _terminal_error(context, state, error_code=code, content=content)
             if (
                 upgrade_record is not None
                 and upgrade_record.get("upgrade_available") is True
@@ -2068,6 +2105,8 @@ async def _execute_workflow(
             ),
         )
     if phase == "wait_feedback":
+        if context.user_input is None:
+            return _waiting_interaction_result(state)
         terminal_status = _terminal_interaction_status(context.user_input)
         if terminal_status:
             state = _persist(context, state, terminal_status)
@@ -2107,6 +2146,8 @@ async def _execute_workflow(
             ),
         )
     if phase == "wait_outline":
+        if context.user_input is None:
+            return _waiting_interaction_result(state)
         terminal_status = _terminal_interaction_status(context.user_input)
         if terminal_status:
             state = _persist(context, state, terminal_status)

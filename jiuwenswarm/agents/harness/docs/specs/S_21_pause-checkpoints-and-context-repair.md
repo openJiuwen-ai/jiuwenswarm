@@ -7,9 +7,9 @@
 | 类型 | spec |
 | 编号 / slug | S_21 / pause-checkpoints-and-context-repair |
 | 关联模块（agent-core 仓） | `openjiuwen/core/sys_operation/shell_process_registry.py`（`set_shell_session_id` / `kill_shell_processes_for_session_tree` / `reset_shell_session_id`）；`openjiuwen/core/single_agent/interrupt/`（`ToolInterruptException` / `ToolCallInterruptRequest` / `RESUME_USER_INPUT_KEY`） |
-| 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（本 spec 本体：pause/resume/abort 原语 @808-927、早 checkpoint @1026-1080、call_goal 注入 @1082-1132 与提示词 @1134-1176、上下文修复 @1849-2021、占位检测 @641-786、HITL 改写 @1338-1437）；`jiuwenswarm/common/tool_display.py`（`inject_call_goal_schema` / `extract_call_goal`）；`server/runtime/skill_turbo/skill_turbo_tools.py`（`_SKILL_TURBO_HITL_*` 常量族 / TIC get/set）；`server/runtime/agent_adapter/interface_deep.py`（`rail.abort` @15248 / cleanup 调用 @3672）；`server/runtime/skill_turbo/context_binding.py`（skill_turbo 9 个 ContextVar 绑定） |
-| 最近一次修订日期 | 2026-10-28 |
-| 关联 feature | 暂无 |
+| 关联模块（jiuwenswarm 仓） | `agents/harness/common/rails/stream_event_rail.py`（本 spec 本体：pause/resume/abort 原语 @808-927、早 checkpoint @1026-1080、call_goal 注入 @1082-1132 与提示词 @1134-1176、上下文修复 @1849-2021、占位检测 @641-786、HITL 改写 @1338-1437）；`jiuwenswarm/common/tool_display.py`（`inject_call_goal_schema` / `extract_call_goal`）；`server/runtime/skill_turbo/skill_turbo_tools.py`（`_SKILL_TURBO_HITL_*` 常量族 / TIC get/set）；`server/runtime/agent_adapter/interface_deep.py`（`rail.abort` @15248 / cleanup 调用 @3672）；`server/runtime/skill_turbo/context_binding.py`（skill_turbo 10 个 ContextVar 绑定） |
+| 最近一次修订日期 | 2026-12-04 |
+| 关联 feature | F_08_checkpointer-jsonl-backend.md（checkpointer 后端可配置） |
 
 ## 范围 / 边界
 
@@ -40,7 +40,7 @@
 - **N2（reset_for_new_task 故意不清 abort）**：取消后新任务入口必须能启动（event.set 解除 wait），但 abort 标志**保持 True** 直到下一任务的 `process_message_*_impl` 调 `reset_abort()`——这保证 in-flight 的 checkpoint（`before_model_call` / `before_tool_call`）仍能观察到标志并 raise `CancelledError`，不会把取消误当作正常继续。`reset_for_new_task` 同时清 `_conversation_ids[sid]` / `_main_sessions[sid]`，让 sid 归还 default 回落路径。
 - **N3（resume = 清 abort + 解除暂停）**：`resume(sid)` 先 `_abort_requested.pop(sid, None)` 再 event.set——顺序无关但缺 pop 会导致"恢复后立刻在下一 checkpoint 被 abort"。
 - **N4（清理分两级）**：`reset_for_new_task` 是**任务间**复位（保 abort，见 N2）；`cleanup_session` 是**会话终局**清理（adapter Counter 归零时调，五字典全清：abort / pause_events / conversation_ids / main_sessions / cancelled_tool_results——防长生命周期 adapter 上多会话字典无界增长）。`_inflight_tool_calls` 不在其中：跨会话共享（同 workspace 同工具实例），由 `collect_cancelled_tool_updates` 与 `after_tool_call` 完成时逐项摘除。
-- **N5（早 checkpoint 幂等且不关流）**：（a）落盘用 `post_agent_execute`，**绝不用 `post_run`**（后者会 close 流）；（b）`ctx.extra[_jiuwenswarm_early_checkpoint_done]` 标记防同 invoke 的后续 ReAct 迭代重复落盘；（c）heartbeat 会话（cid 前缀 `"heartbeat"`）跳过；（d）`JIUWENCLAW_EARLY_CHECKPOINT` ∈ {0/false/no/off} 全关；（e）tenant `self._checkpointer` 优先，`CheckpointerFactory` 兜底；（f）失败仅 warning 不阻断模型调用——checkpoint 是崩溃恢复增强（防用户消息丢失），不是前置条件。
+- **N5（早 checkpoint 幂等且不关流）**：（a）落盘用 `post_agent_execute`，**绝不用 `post_run`**（后者会 close 流）；（b）`ctx.extra[_jiuwenswarm_early_checkpoint_done]` 标记防同 invoke 的后续 ReAct 迭代重复落盘；（c）heartbeat 会话（cid 前缀 `"heartbeat"`）跳过；（d）`JIUWENCLAW_EARLY_CHECKPOINT` ∈ {0/false/no/off} 全关；（e）tenant `self._checkpointer` 优先，`CheckpointerFactory` 兜底（对可配置的 `persistence` 与 `jsonl` 后端契约等价）；（f）失败仅 warning 不阻断模型调用——checkpoint 是崩溃恢复增强（防用户消息丢失），不是前置条件。
 - **N6（call_goal 注入必须复制不可回写）**：注入 schema 前 `copy.deepcopy(params)`，再 `model_copy(update={"parameters": cloned})` 产新 ToolInfo——绝不就地改原 ToolInfo 的 `parameters` / `card.input_params`：ToolInfo 与执行侧 schema 共享内层 properties，就地注入后 `call_goal=None` 会被 SchemaUtils 补上、`LocalFunction` 以 `**kwargs` 传给 `send_file` 等实现直接 TypeError。`model_copy` 抛异常（ValidationError 等）则跳过该工具（warning），**不回写原始实例**。批量替换 `ctx.inputs.tools` 失败（AttributeError / TypeError）仅 warning——注入结果整批丢弃，主链路无损。
 - **N7（call_goal 剥离无条件清洗）**：`before_tool_call` 对每个 tool_call 取 `extract_call_goal(arguments)` 后，**无论是否填了 call_goal 都写回清洗后的 arguments**（`tc.arguments` + `ctx.inputs.tool_args` 双写）——防执行侧拿到该字段被 schema 拒收。绝不碰 `display_name`（team 成员名等业务字段）。写回失败（AttributeError / TypeError）仅 warning 继续发射。
 - **N8（HITL 改写主信号是结果 marker）**：工具返回值 dict 里的 `__skill_turbo_hitl__` 标记（deepcopy 安全、随返回值穿越任何执行上下文）是**主信号**；ContextVar 中的 ToolInterruptException 是旧路径兜底。检测到任一信号即把 `ctx.inputs.tool_result` 改写为 `ToolInterruptException`（request 来自 marker dump 的 `model_validate` 或 TIC.request）+ `ctx.inputs.tool_msg` 改写为 `_SKILL_TURBO_HITL_PLACEHOLDER`——让 harness 原生 HITL（`build_interrupt_state`）检测并暂停。**改写后 return，跳过 `_emit_tool_result`**：中断态无结果可发，误发会让前端显示工具失败。卡片由 harness `__interaction__` 转换统一发出（外层 tool_call_id），此处主动 emit 会双发两张 ask_user 卡片。
@@ -135,6 +135,10 @@ tc.arguments = cleaned_args; ctx.inputs.tool_args = cleaned_args   # 无条件�
 ```
 
 ### skill_turbo ContextVar 复位三处对称
+
+`before_tool_call` 恢复执行契约时，同一 card/session 身份的内层工具继续使用已绑定的父会话作为原请求 owner，
+不从不保存原请求的 Turbo 隔离会话恢复空视图；不同身份不得借用。绑定后仍经原 token 入口复位。
+任务归属、回执及完成判定的完整约束见 `server/runtime/skill_turbo/docs/specs/S_14_task-execution-contract.md`。
 
 - `after_tool_call` 入口（@1315）：`reset_skill_turbo_context(ctx)` —— token 循环复位，幂等
 - `after_invoke`（@986）：同上 + adapter 兜底 `clear_current_skill_turbo_adapter()`

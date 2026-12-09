@@ -47,6 +47,7 @@ import {
   useCronStore,
   useSubagentStore,
 } from '../stores';
+import { scheduleNotificationRefresh } from '../stores/notificationStore';
 import {
   isNativeSubagentRosterPayload,
   normalizeSubagentActivityEvent,
@@ -2920,6 +2921,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           // 非占位（最终结果）广播到达时标记定时任务未读
           if (cronJobId && !isPlaceholder) {
             useCronStore.getState().markCronJobUnread(cronJobId);
+            // 通知此刻已在服务端落库（与终态广播同一收尾流），去抖拉一次
+            // 让铃铛角标与未读蓝点同步出现。
+            scheduleNotificationRefresh();
           }
         }
 
@@ -4508,6 +4512,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
           const cronJobId = typeof cronMeta.job_id === 'string' ? cronMeta.job_id.trim() : '';
           if (cronJobId) {
             useCronStore.getState().markCronJobUnread(cronJobId);
+            // 等待确认通知与该事件同刻落库，去抖拉一次让角标即时跟上。
+            scheduleNotificationRefresh();
           }
         }
         const normalizedPayload = normalizeAskUserQuestionPayload(payload);

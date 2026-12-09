@@ -55,5 +55,10 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         return await super().before_tool_call(ctx)
 
     async def after_tool_call(self, ctx):
+        inputs = getattr(ctx, "inputs", None)
+        if getattr(inputs, "tool_name", "") == "skill_complete":
+            from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
+            if normalize_tool_result(inputs.tool_result)["status"] == "error":
+                return
         self._bind_session_files(ctx, sync_policy=False)
         return await super().after_tool_call(ctx)

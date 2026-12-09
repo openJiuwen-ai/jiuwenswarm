@@ -410,7 +410,9 @@ def _build_default_model_dict(
             dict(model_config.get("model_client_config", {}))
         )
     )
-    model_request_config = dict(model_config.get("model_config_obj", {}))
+    # model_config_obj 可能是 None：模板里留空节点会被 YAML 解析成 null，
+    # 用户手工清空该项也会如此。dict(None) 会抛 TypeError，故按空映射兜底。
+    model_request_config = dict(model_config.get("model_config_obj") or {})
 
     model_name = model_client_config.get("model_name", "")
     if model_name and "model" not in model_request_config:

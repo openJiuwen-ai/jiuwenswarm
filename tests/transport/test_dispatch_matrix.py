@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from jiuwenswarm.common.e2a.wire_codec import (
     encode_agent_chunk_for_wire,
     encode_agent_response_for_wire,
+    parse_agent_server_wire_chunk,
 )
 from jiuwenswarm.common.schema.agent import AgentResponse, AgentResponseChunk
 from jiuwenswarm.common.schema.message import ReqMethod
@@ -24,6 +26,49 @@ from jiuwenswarm.server.transports.sink import (
     UnaryHTTPSink,
     WSSink,
 )
+
+
+@pytest.mark.parametrize("entrypoint", ["send_chunk", "send_wire"])
+def test_reduced_tool_result_is_sent_consistently_by_all_sinks(monkeypatch, entrypoint):
+    from jiuwenswarm.server import ws_send
+
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 2048)
+    chunk = AgentResponseChunk(
+        request_id="r-budget", channel_id="web", is_complete=False,
+        payload={
+            "event_type": "chat.tool_result", "tool_name": "fetch_webpage",
+            "tool_call_id": "call-nvd", "result": "NVD 结果", "success": True,
+            "raw_output": [{"content": "NVD" * 2000}],
+        },
+    )
+    before = deepcopy(chunk.payload)
+    wire = encode_agent_chunk_for_wire(chunk, response_id="r-budget", sequence=8)
+
+    async def run():
+        ws = _FakeWS()
+        sinks = [WSSink(ws, asyncio.Lock()), UnaryHTTPSink(), SSESink()]
+        sent = []
+        for sink in sinks:
+            if entrypoint == "send_chunk":
+                ok = await sink.send_chunk(chunk, sequence=8)
+            else:
+                ok = await sink.send_wire(wire)
+            assert ok is True
+            if isinstance(sink, WSSink):
+                output = json.loads(ws.sent[-1])
+            elif isinstance(sink, UnaryHTTPSink):
+                output = sink.frames[-1]
+            else:
+                output = sink.queue.get_nowait()
+            assert isinstance(output, dict)
+            assert len(json.dumps(output, ensure_ascii=False).encode("utf-8")) <= 2048
+            sent.append(parse_agent_server_wire_chunk(output).payload)
+        assert sent[0] == sent[1] == sent[2]
+        assert sent[0]["raw_output_omitted"] is True
+        assert sent[0]["event_type"] == "chat.tool_result"
+
+    asyncio.run(run())
+    assert chunk.payload == before
 
 
 class _RecordingServer:

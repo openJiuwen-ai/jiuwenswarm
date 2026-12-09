@@ -6,3 +6,4 @@ export { useWebSocket, mergePersistedGoalCompletionMessages, stampGoalObjectiveM
 export { useSpeechRecognition, useSpeechSynthesis } from './useSpeech';
 export { useDesktopLocalFilePickerReady } from './useDesktopLocalFilePickerReady';
 export { useCronJobSync } from './useCronJobSync';
+export { useNotificationSync } from './useNotificationSync';

@@ -7,10 +7,18 @@
  *   - pruned_count 仅 harness 优化有值；产物优化为 null（§14），不渲染剪枝列
  * 当前最优论文通过节点产物路径打开已有的 PDF/LaTeX 预览弹窗。
  */
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import optimizeImage from '../../../assets/rsi/rsi-optimize.svg';
 import type { RsiTaskGetResult, RsiReportGetResult, RsiUsageGetResult } from '../types';
-import { formatArtifactScore, formatGain, formatTokensK, presentRsiNode, typeDisplayLabel } from '../rsiPresentation';
+import {
+  formatArtifactScore,
+  formatElapsedDuration,
+  formatGain,
+  formatTokensK,
+  presentRsiNode,
+  typeDisplayLabel,
+} from '../rsiPresentation';
 import { resolveRsiArtifactSource, type RsiArtifactSource } from '../rsiArtifactFiles';
 import { useRsiStore } from '../rsiStore';
 
@@ -18,17 +26,56 @@ interface RsiResultSummaryProps {
   task: RsiTaskGetResult;
   report: RsiReportGetResult | null;
   usage: RsiUsageGetResult | null;
+  /** 列表接口兜底创建时间（task.get 尚未带回 created_at 时）。 */
+  createdAt?: string | null;
   onOpenArtifact: (source: RsiArtifactSource, title: string) => void;
 }
 
-export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiResultSummaryProps) {
+function elapsedSeconds(
+  createdAt: string | null | undefined,
+  endAt: string | null | undefined,
+  live: boolean,
+  nowMs: number,
+): number | null {
+  if (!createdAt) return null;
+  const start = Date.parse(createdAt);
+  if (Number.isNaN(start)) return null;
+  const end = live ? nowMs : (endAt ? Date.parse(endAt) : nowMs);
+  if (Number.isNaN(end) || end < start) return null;
+  return (end - start) / 1000;
+}
+
+export function RsiResultSummary({
+  task,
+  report,
+  usage,
+  createdAt = null,
+  onOpenArtifact,
+}: RsiResultSummaryProps) {
   const { t } = useTranslation();
   const liveProgress = useRsiStore((s) => (s.selectedTaskId ? s.detail[s.selectedTaskId]?.liveProgress : null));
   const tree = useRsiStore((s) => s.detail[task.task_id]?.tree ?? null);
+  const isPresentationTask = task.artifact_type === 'PRESENTATION';
+  // 演示文稿从「开始生成 PPT」起算；其它类型仍用任务创建时间。
+  const startedAt = isPresentationTask
+    ? (task.progress?.generate_started_at ?? null)
+    : (task.created_at ?? createdAt);
+  const liveElapsed =
+    task.status === 'RUNNING' || task.status === 'PAUSED' || task.status === 'QUEUED' || task.status === 'CREATED';
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // 分数优先取运行时推送，回退 task.progress/report
-  const score = liveProgress?.score ?? task.progress?.score ?? report?.best_score ?? null;
-  const baseline = liveProgress?.baseline ?? task.progress?.baseline ?? report?.baseline ?? null;
+  useEffect(() => {
+    if (!liveElapsed || !startedAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [liveElapsed, startedAt, task.task_id]);
+
+  // 分数优先取运行时推送，回退 task.progress/report；演示文稿运行中可能先有 workbench 分后有 progress。
+  const score =
+    liveProgress?.score ?? task.progress?.score ?? report?.best_score ?? null;
+  const baseline =
+    liveProgress?.baseline ?? task.progress?.baseline ?? report?.baseline ?? null;
   const gain = score != null && baseline != null && baseline > 0 ? (score - baseline) / baseline : null;
   const gainFmt = formatGain(gain);
   const bestArtifactId = task.best_artifact?.artifact_id ?? report?.best_artifact?.artifact_id ?? null;
@@ -62,15 +109,27 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
   const prunedCount = queued ? null : (report?.metrics.pruned_count ?? null);
   const iterations = queued
     ? null
-    : (liveProgress?.iteration ?? report?.metrics.iterations ?? task.progress?.iteration ?? null);
+    : (
+        // 演示文稿运行中 liveProgress 可能长期停在 0，需与 report/task 取较大值。
+        Math.max(
+          liveProgress?.iteration ?? 0,
+          report?.metrics.iterations ?? 0,
+          task.progress?.iteration ?? 0,
+        ) || null
+      );
+  const tokenUsageCandidates = [liveProgress?.usage, usage?.usage, task.usage].filter(Boolean);
   const tokenUsage =
-    task.status === 'RUNNING'
-      ? (liveProgress?.usage ?? usage?.usage ?? task.usage ?? null)
-      : (usage?.usage ?? task.usage ?? liveProgress?.usage ?? null);
+    tokenUsageCandidates.sort((a, b) => {
+      const totalA = (a?.tokens?.input ?? 0) + (a?.tokens?.output ?? 0);
+      const totalB = (b?.tokens?.input ?? 0) + (b?.tokens?.output ?? 0);
+      return totalB - totalA;
+    })[0] ?? null;
 
-  // 指标列顺序：基线分数 → 用量 → 迭代次数 →（组合评测、剪枝，均不含程序优化）
+  // 指标列顺序：基线分数 → 用量 → 运行时长 → 迭代次数 →（组合评测、剪枝，仅 harness/论文）
   const isProgram = task.artifact_type === 'PROGRAM';
+  const isPresentation = isPresentationTask;
   const usageFmt = tokenUsage ? formatTokensK(tokenUsage.tokens) : null;
+  const runtimeSec = elapsedSeconds(startedAt, task.updated_at, liveElapsed, nowMs);
   const metrics: Array<{ key: string; value: string; unit?: string; label: string }> = [
     {
       key: 'baseline',
@@ -78,11 +137,15 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
       label: t('rsi.detail.baselineScore'),
     },
     { key: 'usage', value: usageFmt ? usageFmt.value : '--', unit: usageFmt?.unit, label: t('rsi.detail.usage') },
+    {
+      key: 'runtime',
+      value: formatElapsedDuration(runtimeSec),
+      label: t('rsi.detail.runtime', { defaultValue: '运行时长' }),
+    },
     { key: 'iterations', value: iterations != null ? String(iterations) : '--', label: t('rsi.detail.iterations') },
   ];
-  // 组合评测是 harness 优化的概念（一次评测跑的是若干组合）；程序优化每个候选
-  // 只有一次评测，那两个数永远是 0/0，占着位置却什么都不说。
-  if (!isProgram) {
+  // 组合评测是 harness 优化的概念；程序/演示文稿不展示（演示文稿会一直是 0/0）。
+  if (!isProgram && !isPresentation) {
     metrics.push({
       key: 'eval',
       // 分母 "/40" 走小字单位（紧贴数值，不带空隙）
@@ -91,8 +154,8 @@ export function RsiResultSummary({ task, report, usage, onOpenArtifact }: RsiRes
       label: t('rsi.detail.evalCount'),
     });
   }
-  // 剪枝同理：程序优化不剪枝，这一列恒为 0。
-  if (!isProgram && prunedCount != null) {
+  // 剪枝同理：程序/演示文稿不剪枝。
+  if (!isProgram && !isPresentation && prunedCount != null) {
     metrics.push({
       key: 'pruned',
       value: prunedCount != null ? String(prunedCount) : '--',

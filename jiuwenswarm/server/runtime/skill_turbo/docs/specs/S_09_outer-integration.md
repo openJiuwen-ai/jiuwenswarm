@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_09 / outer-integration |
 | 关联模块 | `jiuwenswarm/server/runtime/skill_turbo/`（外层接缝：`server/runtime/agent_adapter/interface_deep.py`、`agents/harness/common/rails/*`、`server/agent_ws_server.py`、`common/e2a/gateway_normalize.py`；双仓部署边界见附录） |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-01 |
 | 关联 feature | [[F_02]]（outer_todo_pending 第 8 通道 / 附件注入链 / resume 入口统一 / 发卡去重收口）、[[F_03]]（指南多交付物清单编排与串行契约，4.3 规则要点 ⑦）；关联 bugfix [[B_04]]（outer_todo_completed_before 第 9 通道，fresh 守卫后续交付物放行） |
 
 ## 范围 / 边界
@@ -45,7 +45,7 @@ skill_turbo 模块与外层体系之间的**全部接缝**：
 
 任意时刻，skill_turbo 与外层的接缝必须满足：
 
-1. **N1 九通道统一收口**：ContextVar 桥的全部 **9 个通道**（adapter / request_metadata / workspace / interactive_ask / subagent_parent / resume_answers / outer_todo / outer_todo_pending / outer_todo_completed_before）只经 `context_binding.bind_skill_turbo_context` 绑定、`reset_skill_turbo_context` 复位；禁止任何调用点散落逐通道 set/reset。
+1. **N1 九通道统一收口**：ContextVar 桥的全部 **10 个通道**（adapter / request_metadata / workspace / interactive_ask / subagent_parent / resume_answers / outer_todo / outer_todo_pending / outer_todo_completed_before）只经 `context_binding.bind_skill_turbo_context` 绑定、`reset_skill_turbo_context` 复位；禁止任何调用点散落逐通道 set/reset。
 2. **N2 请求期绑定必做**：每次进入请求处理必须执行 `set_current_request_metadata` + `set_skill_turbo_request_metadata`（`interface_deep.py` 请求期绑定段）。漏绑后果可判定：executor 建会话落到随机 session_id，HITL 断点存错位置，作答无法恢复。
 3. **N3 绑定条件语义与复位隔离**：bind 仅对非缺失值（None / 非 bool 视为缺失）产生 token；token 挂在 ctx 的 task-local 属性 `_jiuwenswarm_skill_turbo_bind_tokens`，不进共享 extra dict；reset 幂等（无 token 跳过）且单通道复位失败不影响其余通道。
 4. **N4 推送唯一路径 + 送达数语义**：AgentServer 侧的带外推送只走 `AgentWebSocketServer.send_push`（经 `PushRegistry` 扇出 Gateway WS 连接与 `GET /api/v1/events/stream` HTTP 订阅者）；返回值为送达订阅者数，**0 = 未投递**（无订阅者 / 编码失败 / 过滤后无人匹配 / sink 全部失败），调用方必须按 0 判失败，不得把 warning 当成功。
@@ -115,9 +115,9 @@ skill_turbo 模块与外层体系之间的**全部接缝**：
 | `agent_adapter/interface.py` | 3583 | 行为约束：SkillTurbo write_stream 任务列表推流确认 |
 | `common/utils.py` | 2379 / 2474 / 616 | `resolve_agent_registered_skill_dirs` / `resolve_tenant_agent_workspace_dir` / `get_user_workspace_dir` |
 
-### 4.2 ContextVar 桥（`context_binding.py`，9 个通道 / 7 个 bind 形参）
+### 4.2 ContextVar 桥（`context_binding.py`，10 个通道 / 8 个 bind 形参）
 
-`bind_skill_turbo_context(ctx, *, adapter, request_metadata, parent_session, resume_answers, outer_todo_active, outer_todo_pending, outer_todo_completed_before)` 由 `stream_event_rail.before_tool_call` 调用，统一绑定 9 个通道（`request_metadata` 一参带出 3 个通道）：
+`bind_skill_turbo_context(ctx, *, adapter, request_metadata, parent_session, resume_answers, outer_todo_active, outer_todo_pending, outer_todo_completed_before, execution_turn)` 由 `stream_event_rail.before_tool_call` 调用，统一绑定 10 个通道（`request_metadata` 一参带出 3 个通道）：
 
 | # | 通道 | setter | 来源 | 消费方 |
 |---|---|---|---|---|
@@ -130,8 +130,9 @@ skill_turbo 模块与外层体系之间的**全部接缝**：
 | 7 | outer_todo | `set_skill_turbo_outer_todo_active`（仅 bool） | TaskExecutionRail before_tool_call 导出（extra） | 工具体内部 task 事件抑制判定 |
 | 8 | outer_todo_pending | `set_skill_turbo_outer_todo_pending`（仅 dict） | TaskExecutionRail `_pending_items_after` 导出（extra：`{count, next_summary}` 或缺失） | `_wrap_skill_turbo_result` 停止提示 CONTINUE/POST 拆分（[[S_07]] P12） |
 | 9 | outer_todo_completed_before | `set_skill_turbo_outer_todo_completed_before`（仅 int；**0 是有效信号**，None 不绑） | TaskExecutionRail `_completed_items_before` 导出（extra：int 或缺失，[[B_04]]） | `_fresh_call_artifacts_guard` 后续交付物放行（≥1 且绑定项相较上次放行切换才放行、同项盲目重跑仍拦；0/None 仍拦，[[S_06]] P5 / [[B_05]]） |
+| 10 | execution_turn | `_turn.set` | 会话原始请求 + SkillRunLedger 的 restore_turn | 单段/批次/full 的已有范围规则、共用完成判定与发送证据；见 [[S_14]] |
 
-- **条件语义**：值缺失（None / 非 bool）不绑、不产生 token（N3）。
+- **条件语义**：原 9 通道值缺失（None / 非 bool）不绑、不产生 token（N3）；execution_turn 省略不绑，显式 None 则绑定空视图，隔离继承的旧请求上下文。
 - **token 存放**：ctx 的 task-local 属性 `_jiuwenswarm_skill_turbo_bind_tokens`，随 ctx 生命周期，不进共享 extra dict。
 - **复位**：`reset_skill_turbo_context(ctx)` 在 `after_tool_call` / `after_invoke` / `on_model_exception` 三处触发，循环 pop token 经 `_RESETTERS` 分发；幂等 + 单通道失败不影响其余。
 - **新增通道规范**：`bind_skill_turbo_context` 加一段绑定 + `_RESETTERS` 加一行复位，两处必须同一改动落地。
@@ -292,7 +293,7 @@ AbortError 透传到工具层 → 返回 `__skill_turbo_hitl__` 标记 dict → 
 
 ## 修改检查单
 
-1. **改 adapter 集成**（interface_deep.py 任意 skill_turbo 装配点）→ 必查 9 通道 bind/reset 对称性：新增通道时 `bind_skill_turbo_context` 加一段 + `_RESETTERS` 加一行；三处复位触发点（after_tool_call / after_invoke / on_model_exception）全覆盖。
+1. **改 adapter 集成**（interface_deep.py 任意 skill_turbo 装配点）→ 必查 10 通道 bind/reset 对称性：新增通道时 `bind_skill_turbo_context` 加一段 + `_RESETTERS` 加一行；三处复位触发点（after_tool_call / after_invoke / on_model_exception）全覆盖。
 2. **改 WS server** → 必查：心跳（10s keepalive + sequence=-1 + agent_ref 回带 + 发送锁互斥）→ backpressure（legacy `max_queue=None` 与新 API 分支同步）→ `send_push` 返回值的所有消费方（0=失败）。
 3. **改路径解析** → 必查唯一 owner 原则：`workspace_base` 只出自 `metadata["output_dir"]`；不得新增 agent workspace 兜底；`effective_project_dir` 与 `workspace_base` 语义不得互换。
 4. **改 rail 挂载** → 必查 priority 时序（8 < 80 < 90）+ enabled 门禁 + `react.disabled_tools` 含工具时 rail 仍建但 `acceleration_disabled=True` 不注入。

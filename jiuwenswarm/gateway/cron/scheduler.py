@@ -96,8 +96,15 @@ def _now_utc_ts() -> float:
 
 
 def _file_item_needs_materialize(item: dict[str, Any]) -> bool:
-    """产物项是否为待转换的 OBS 形态：含 http(s) url 且未带下载 token。"""
-    raw = str(item.get("url") or item.get("uri") or "").strip()
+    """产物项是否为待转换的 OBS 形态：URL 字段含 http(s) 且未带下载 token。
+
+    URL 字段口径与 run_store.normalize_artifacts / materialize_outbound_files
+    一致（download_url 优先，其次 url/uri）；已是网关代理链接
+    （/file-api/download?url=…）不以 http 开头，自然落入 keep 侧。
+    """
+    raw = str(
+        item.get("download_url") or item.get("url") or item.get("uri") or ""
+    ).strip()
     token = str(item.get("download_token") or "").strip()
     return bool(raw.startswith(("http://", "https://")) and not token)
 
@@ -444,6 +451,8 @@ class CronSchedulerService:
         # 审批续跑终态回写为 fire-and-forget：asyncio 仅弱引用任务，
         # 不持强引用可能被 GC 提前回收，导致该行永久停在待审批态。
         self._notify_resumed_tasks: set[asyncio.Task] = set()
+        # 取消路径的终态回写同理走后台任务：强引用防 GC。
+        self._background_record_tasks: set[asyncio.Task] = set()
 
     @staticmethod
     def _redis_hold_required() -> bool:
@@ -2274,7 +2283,15 @@ class CronSchedulerService:
                         )
                 # 运行历史：终态回写（状态/耗时/摘要/产物快照/工作空间目录），
                 # best-effort，放在释放执行槽位之后——写库不阻塞续聊路由窗口。
-                await self._record_run_finished(job, state)
+                # 取消路径不 await（与同块 _schedule_runtime_session_release 的
+                # 既有约定一致：CancelledError 再入会打断收尾，行会停在
+                # running），改后台任务强引用执行。
+                if state.error == "cancelled":
+                    task = asyncio.create_task(self._record_run_finished(job, state))
+                    self._background_record_tasks.add(task)
+                    task.add_done_callback(self._background_record_tasks.discard)
+                else:
+                    await self._record_run_finished(job, state)
                 is_cancelled_ghost = state.error == "cancelled"
                 if not is_cancelled_ghost:
                     await asyncio.to_thread(
@@ -2469,6 +2486,7 @@ class CronSchedulerService:
             from jiuwenswarm.gateway.cron import run_store
 
             status = run_store.resolve_status(state.status, state.error)
+            artifacts, _artifact_total = run_store.normalize_artifacts(state.file_items)
             # 任务已被删除时的取消（幽灵）：开跑落下的 running 行无归属
             # 也无消费者，删除该行与「cancelled 跳过远程历史落盘/推送」
             # 的既有口径一致——否则会留下永不结束的 running 孤儿行。
@@ -2495,9 +2513,65 @@ class CronSchedulerService:
                 file_items=state.file_items,
                 error_text=state.error,
             )
+            # 完成通知：写给任务创建者（仅 owner 可见）；等待确认单独成一条
+            # （request_id 加 :waiting 后缀，与续跑后的终态通知各自独立）；
+            # 跳过不打扰。
+            if status in ("completed", "aborted", "timeout", "failed", "awaiting_approval"):
+                await self._notify_run_finished(job, state, status, artifacts)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "[CronRun] record finish failed job=%s run_id=%s",
+                job.id,
+                state.run_id,
+                exc_info=True,
+            )
+
+    async def _notify_run_finished(
+        self,
+        job: CronJob,
+        state: CronRunState,
+        status: str,
+        artifacts: list[dict[str, Any]],
+    ) -> None:
+        """任务终态/等待确认通知（best-effort，归属人为任务创建者）。"""
+        owner = str(getattr(job, "user_id", None) or "").strip()
+        if not owner or not (state.exec_session_id or "").strip():
+            return
+        waiting = status == "awaiting_approval"
+        label = {
+            "completed": "已完成",
+            "aborted": "已中止",
+            "timeout": "执行超时",
+            "failed": "执行失败",
+            "awaiting_approval": "等待确认",
+        }.get(status, "已完成")
+        try:
+            from jiuwenswarm.gateway.notifications import store as notification_store
+
+            await notification_store.record_notification(
+                user_id=owner,
+                source="cron_run",
+                result="aborted" if status == "aborted" else (
+                    "failed" if status in ("failed", "timeout") else (
+                        "awaiting_approval" if waiting else "completed"
+                    )
+                ),
+                title=f"定时任务「{job.name}」{label}",
+                session_id=state.exec_session_id or "",
+                # 等待确认与续跑后的终态是两条独立生命周期事件，
+                # 幂等键以后缀区分，避免终态通知被去重吞掉。
+                request_id=f"{state.run_id}:waiting" if waiting else state.run_id,
+                run_id=state.run_id,
+                job_id=job.id,
+                job_name=job.name,
+                artifacts=artifacts,
+                # 身份三元组随任务路由：跨租户同名用户的通知互不可见。
+                group_id=getattr(job, "group_id", None),
+                bot_id=getattr(job, "bot_id", None),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[Notify] cron run notify failed job=%s run_id=%s",
                 job.id,
                 state.run_id,
                 exc_info=True,

@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_10 / segment-state-and-inputs |
 | 关联模块 | skill_run_ledger.py、segment_inputs.py、node_artifact_store.py、resume_context.py |
-| 最近一次修订日期 | 2026-11-30 |
+| 最近一次修订日期 | 2026-12-04 |
 | 关联 feature | [[F_06]] |
 
 ## 范围与边界
@@ -30,7 +30,7 @@
     对仅由多个单字段 required 分支组成的 oneOf，按显式键集合选择互斥来源：显式一个来源时先移除本次输入中其他分支来源，再校验其原值（包括 None/空值）；显式多个来源直接 invalid_args。无显式来源时仅继承声明顺序第一个来源的已验证台账/上游事实；键缺失、值为 None 或来源未验证时 blocked，其他分支不作历史默认。0、False、空字符串等假值不因真假性被判为缺失，仍须通过原路径、前提和 schema 校验，空文件路径仍拒绝。此投影不改写台账和来源记录，发生在路径/前提/schema 检查前；恢复仍只校验原 inputs，不重新装配。
 11. N11 hard 前提不足 blocked，soft warning，参数/schema 错误 invalid_args；指定 producer 必须实际来源相符且 verified，显式路径不能冒充来源。合法手改文件告警并读取当前内容；文件删除使来源不再可信。
 12. N12 路径相对 run_dir，resolve 后须在工作区/技能根内；声明 glob 禁绝对/盘符/..。文件 stat/hash 和 schema 检查在有界线程 offload 中执行。
-13. N13 finalize 只提交声明事实，小于等于2048字节且为有限 JSON；路径存在并在边界内，handoff 产物必须匹配声明 glob。failed/blocked/not_applicable 不能因文件存在升级；ok 缺产物/后置条件降 partial。逐事实 verified，不按 partial 一刀切。
+13. N13 finalize 只提交声明内且可序列化为有限 JSON 的事实；装配台账/批内事实及提交结果均不设单字段字节上限，不因合法诊断或回执较长而丢弃字段或降级。路径存在并在边界内，handoff 产物必须匹配声明 glob。failed/blocked/not_applicable 不能因文件存在升级；ok 缺产物/后置条件降 partial。逐事实 verified，不按 partial 一刀切。
 14. N14 根输出和 handoff 的事实可显式提交；从最终 inputs 提取事实须与装配后的 initial_inputs 比较，防重跑缺输出时沿用旧值。段门面在业务执行前保存该输入快照。
 15. N15 重跑披露 fact_updated_by 及 revision；保留下游历史结果和文件，不自动重跑下游，不宣称下游消费了新事实。
 
@@ -74,13 +74,14 @@ P4 assembly/finalize：有界 offload→路径/事实/来源/文件检查→sche
 | 两任务/两段/legacy | 桶互不覆盖、hash不串用 | test_segment_artifact_namespaces |
 | 手改/删除/链接越界 | 新文件权威；告警或阻断 | test_segment_inputs |
 | partial/坏事实/严格producer | 逐事实验证，不能冒充来源 | test_segment_inputs |
+| 超过2048字节的合法事实 | 完整返回、持久化及供后段消费；业务partial保持原值 | test_segment_inputs / test_execution_contract_requests |
 | SDK临时存储重建 | 新Session/Checkpointer读回隔离状态 | SDK集成用例；非服务重启验收 |
 
 ## 修改检查单
 
 - 改状态写入→检查真实SDK merge、读会话零提交、确认生效及旧快照同步。
 - 改完成记录→检查失效不计完成、暂停/取消、竞争胜者、历史截断和下游revision。
-- 改路径/事实→检查显式output_dir、符号链接/目录联接、未知参数、producer、JSON大小及逐事实验证。
+- 改路径/事实→检查显式output_dir、符号链接/目录联接、未知参数、producer、有限JSON合法性、长事实往返及逐事实验证。
 - 接第四步→覆盖首次执行前身份确认、重跑前失效确认、当前代码复核、输入初始快照、暂停前产物落盘及完整执行租约。
 
 ## 与其它 spec 的关系

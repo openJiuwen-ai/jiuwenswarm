@@ -20,6 +20,8 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.rails.interrupt.interrupt_helpers import (
     is_interrupt_resume_source,
 )
+from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
+from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
 from jiuwenswarm.common.utils import is_valid_session_id
 
 logger = logging.getLogger(__name__)
@@ -170,7 +172,10 @@ def _update_state(
         # Missing sessions contain no active state. Never create their parent
         # directory: a late callback must not resurrect a deleted session.
         if not store.session_directory(session_id).is_dir():
-            logger.debug("[SkillActiveStateRail] session unavailable: %s", session_id)
+            # INFO 而非 DEBUG：root 配错（rail 构造期快照与真实会话存储不同根，
+            # 见 BUG20261202429073）时激活写入恰好走这条路径静默丢失，这是
+            # 此前排查不可见的根源——「会话不存在」在错根下是常态而非噪声。
+            logger.info("[SkillActiveStateRail] session unavailable: %s", session_id)
             return
         store.update_active_skill_state(session_id, mutate, revive_main=revive_main)
     except (
@@ -637,11 +642,14 @@ class SkillActiveStateRail(DeepAgentRail):
         self._bind_session_id(ctx, session_id)
         if tool_name not in {"skill_tool", "skill_complete"}:
             return
+        result = normalize_tool_result(getattr(inputs, "tool_result", None))
+        if result["status"] == "error":
+            return
 
         skill_name = ""
         if tool_name == "skill_tool":
             meta = getattr(tool_msg, "metadata", None) or {}
-            if meta.get("is_directory_listing"):
+            if meta.get("is_directory_listing") or not result["success"] or was_skipped(ctx):
                 return
             skill_name = (
                 meta.get("skill_name") or _get_arg(tool_call, "skill_name", "") or ""

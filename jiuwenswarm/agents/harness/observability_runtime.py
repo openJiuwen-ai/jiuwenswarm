@@ -72,6 +72,13 @@ def build_observability_config(
     """Build the SDK config for one runtime without initializing the provider."""
     from openjiuwen.extensions.observability.config import ObservabilityConfig
 
+    optional_fields: dict[str, Any] = {}
+    if "file_max_total_bytes" in getattr(ObservabilityConfig, "model_fields", {}):
+        optional_fields["file_max_total_bytes"] = config.get(
+            "file_max_total_bytes",
+            512 * 1024 * 1024,
+        )
+
     return ObservabilityConfig(
         enabled=True,
         service_name=config.get("service_name", service_name),
@@ -87,4 +94,5 @@ def build_observability_config(
         langfuse_secret_key=config.get("langfuse_secret_key", ""),
         traces_dir=config.get("traces_dir") or traces_dir,
         file_retention_days=config.get("file_retention_days", 7),
+        **optional_fields,
     )

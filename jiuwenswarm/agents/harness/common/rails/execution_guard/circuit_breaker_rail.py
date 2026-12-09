@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, InvokeInputs
+from openjiuwen.harness.agent_ras.window import stable_result_hash
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.common.tools.tool_result_contract import (
@@ -56,6 +57,24 @@ _invoke_sid: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "circuit_breaker_invoke_sid",
     default=None,
 )
+
+# 工具信封常用 "none" 表示"无此字段"，与 None 一样不算业务正文。
+_EMPTY_TEXT_PLACEHOLDERS = frozenset({"none"})
+
+
+def _business_text(value: Any) -> str:
+    """Canonical business text for a top-level result key.
+
+    ``None`` and the ``"none"`` placeholder count as absent: JSON tool
+    envelopes commonly carry ``content: null`` / ``error: null``, and
+    ``str(None)`` would otherwise look like real text and skip the payload
+    fallback.
+    """
+    if value is None:
+        return ""
+    text = value if isinstance(value, str) else str(value)
+    text = text.strip()
+    return "" if text.lower() in _EMPTY_TEXT_PLACEHOLDERS else text
 
 # 报错文案按语言 × 检测器分表，占位符 {tool_name} / {count} 在渲染时填充。
 # 语言键与 openjiuwen SUPPORTED_LANGUAGES 对齐：("cn", "en")。
@@ -546,12 +565,28 @@ class CircuitBreakerRail(DeepAgentRail):
     @staticmethod
     def _normalize_result(result: Any) -> dict:
         if isinstance(result, dict):
-            return {
-                "content": str(result.get("content", "")).strip(),
-                "output": str(result.get("output", "")).strip(),
-                "error": str(result.get("error", "")).strip(),
+            content = _business_text(result.get("content"))
+            output = _business_text(result.get("output"))
+            error = _business_text(result.get("error"))
+            normalized = {
+                "content": content,
+                "output": output,
+                "error": error,
                 "status": str(result.get("status", "")),
             }
+            # 代理信封与原生 MCP 的正文在 result/data 等键里，四键视图恒为空；
+            # 此时只用四键会把内容各异的结果折叠成同一常量，必须回落到完整载荷。
+            if not (content or output or error):
+                try:
+                    normalized["payload_hash"] = stable_result_hash(result)
+                except Exception:
+                    # 工具回调链无外层保护，序列化失败必须 fail-open，
+                    # 不能让检测器异常冒泡成任务失败。
+                    logger.warning(
+                        "CircuitBreakerRail payload hash failed",
+                        exc_info=True,
+                    )
+            return normalized
         return {"raw": str(result)}
 
     @staticmethod

@@ -7508,6 +7508,79 @@ async def test_main_agent_plan_keeps_progress_without_overwriting_todos(tmp_path
     persist.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["completed", "error"])
+async def test_unbound_main_agent_closes_outline_and_stages_across_resume(tmp_path, terminal):
+    route = _race_route()
+    push = AsyncMock()
+    persist = AsyncMock()
+    outline = [
+        {"__deepsearch_status__": "started", "conversation_id": "C1"},
+        {"agent": "outline", "event": "start"},
+        {"agent": "outline", "event": "message", "content": "# 1. Scope"},
+        {"agent": "outline", "event": "done"},
+        {"__deepsearch_status__": "interrupted", "agent": "outline_interaction", "conversation_id": "C1"},
+    ]
+    resume = [
+        {"__deepsearch_status__": "resuming", "conversation_id": "C1"},
+        {"agent": "outline_interaction", "event": "user_input_ended"},
+        {"agent": "sub_reporter", "section_idx": "1", "section_total": 1,
+         "event": "summary_response", "content": "SUCCESS"},
+        {"__deepsearch_status__": terminal, "conversation_id": "C1", "error_code": "sdk_failed",
+         "final_result": {"response_content": "<html>report</html>", "response_content_type": "text/html"}},
+    ]
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(dt, "WebSocketGatewayPushTransport", return_value=push))
+        stack.enter_context(patch.object(dt, "persist_deepresearch_task_update", persist))
+        stack.enter_context(patch.object(dt, "_locate_salvage_report", return_value=None))
+        stack.enter_context(patch.object(dt, "_write_native_html_artifacts", new=AsyncMock(
+            return_value={"html": str(tmp_path / "report.html")},
+        )))
+        token = dt._deepresearch_main_agent_plan_ctx.set(True)
+        stack.callback(dt._deepresearch_main_agent_plan_ctx.reset, token)
+        outcome = await dt._consume_stream(
+            proc=_Proc([json.dumps(chunk) for chunk in outline]), route=route, action="start", node="",
+            query="q", conversation_id="C1", file_name="report", secrets=(), report_type="professional",
+            todo_context=(tmp_path / "todo.json", object()),
+        )
+        assert outcome["status"] == "interrupted"
+        token = dt._deepresearch_router_state_ctx.set(outcome["_router_state"])
+        stack.callback(dt._deepresearch_router_state_ctx.reset, token)
+        outcome = await dt._consume_stream(
+            proc=_Proc([json.dumps(chunk) for chunk in resume]),
+            route={**route, "request_id": "R-resume"}, action="resume", node="outline_interaction",
+            query="q", conversation_id="C1", file_name="report", secrets=(), report_type="professional",
+            todo_context=(tmp_path / "todo.json", object()),
+        )
+
+    frames = [call.args[0] for call in push.send_push.await_args_list]
+    payloads = [frame["payload"] for frame in frames]
+    assert [
+        (frame["request_id"], frame["payload"]["event_type"], frame["payload"]["task_id"])
+        for frame in frames
+        if frame["payload"].get("stream_source_id") == "dr_outline"
+        and frame["payload"]["event_type"] in {"task.start", "task.complete"}
+    ] == [(route["request_id"], "task.start", "deepresearch_stage_2"),
+          (route["request_id"], "task.complete", "deepresearch_stage_2")]
+    snapshots = [frame for frame in frames if frame["payload"]["event_type"] == "task.update"]
+    assert snapshots[0]["request_id"] == route["request_id"]
+    assert all(frame["payload"].get("source") == "deepresearch_main_agent" for frame in snapshots)
+    assert any(frame["payload"]["tasks"][1]["status"] == "in_progress" for frame in snapshots)
+    final_snapshots = [frame for frame in snapshots
+                       if all(task["status"] == "completed" for task in frame["payload"]["tasks"])]
+    assert outcome["status"] == terminal
+    if terminal == "completed":
+        assert final_snapshots == [snapshots[-1]]
+        assert snapshots[-1]["request_id"] == "R-resume"
+        assert outcome["report_prepared"] is True
+        assert outcome["report_delivered"] is False
+    else:
+        assert final_snapshots == []
+        assert outcome["error_code"] == "sdk_failed"
+    assert not any(payload["event_type"] == "chat.file" for payload in payloads)
+    persist.assert_not_awaited()
+
+
 @pytest.mark.parametrize("node", ["dr_outline", "deepresearch_section_1", "deepresearch_final_report"])
 def test_main_agent_process_frames_share_explicit_owner_and_lifecycle_identity(node):
     token = dt._deepresearch_process_scope_ctx.set(("todo:research", "workflow-1"))
@@ -7562,6 +7635,32 @@ async def test_main_agent_recovery_prepares_files_without_frontend_delivery(path
         assert Path(files[1]["path"]).read_text(encoding="utf-8").strip() == "# SDK report"
     assert not any(c.args[0].get("event_type") == "chat.file" for c in send.await_args_list)
     assert not any(c.args[0]["payload"].get("event_type") == "chat.file" for c in push.send_push.await_args_list)
+    if path == "race":
+        snapshots = [c.args[0]["payload"] for c in push.send_push.await_args_list
+                     if c.args[0]["payload"]["event_type"] == "task.update"]
+        assert [snapshot["completed_tasks"] for snapshot in snapshots] == [4]
+        assert snapshots[0]["source"] == "deepresearch_main_agent"
+
+
+@pytest.mark.asyncio
+async def test_race_does_not_mark_stages_complete_if_report_preparation_fails():
+    push = AsyncMock()
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(dt, "WebSocketGatewayPushTransport", return_value=push))
+        stack.enter_context(patch.object(dt, "_write_native_html_artifacts", new=AsyncMock(side_effect=OSError)))
+        token = dt._deepresearch_main_agent_plan_ctx.set(True)
+        stack.callback(dt._deepresearch_main_agent_plan_ctx.reset, token)
+        outcome = await dt._deliver_race_completed_report(
+            chunk={"__deepsearch_status__": "completed", "conversation_id": "C1", "final_result": {
+                "response_content": "<html>report</html>", "response_content_type": "text/html",
+            }},
+            route=_race_route(), conversation_id="C1", file_name="report", secrets=(),
+            todo_context=(None, None),
+        )
+
+    assert outcome is None
+    assert not any(call.args[0]["payload"]["event_type"] == "task.update"
+                   for call in push.send_push.await_args_list)
 
 
 @pytest.mark.asyncio

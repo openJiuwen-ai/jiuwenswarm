@@ -178,8 +178,28 @@ class RsiTaskService:
                 input_file = str(params.get("input_file") or "").strip() or None
                 if not artifact_path and not optimization_instruction:
                     raise RsiBadRequest("PAPER 至少需要 artifact_path 或 optimization_instruction")
+            if artifact_type is ArtifactType.PRESENTATION:
+                if not artifact_path and not optimization_instruction:
+                    raise RsiBadRequest("PRESENTATION 至少需要 artifact_path 或 optimization_instruction")
 
-        # 优化指令仅产物·论文可填
+        template_path = str(params.get("template_path") or "").strip() or None
+        materials_path = str(params.get("materials_path") or "").strip() or None
+        if scenario is Scenario.HARNESS and (template_path or materials_path):
+            raise RsiBadRequest("harness 优化不接受 template_path / materials_path")
+        if scenario is Scenario.ARTIFACT and artifact_type is not ArtifactType.PRESENTATION:
+            if template_path or materials_path:
+                raise RsiBadRequest("template_path / materials_path 仅支持演示文稿优化")
+        rsi_session_id = str(params.get("_rsi_session_id") or params.get("session_id") or "").strip()
+        if artifact_type is ArtifactType.PRESENTATION and (template_path or materials_path):
+            from jiuwenswarm.server.rsi.ppt_brief import resolve_ppt_asset
+
+            try:
+                template_path = resolve_ppt_asset(rsi_session_id, template_path, "template")
+                materials_path = resolve_ppt_asset(rsi_session_id, materials_path, "material")
+            except ValueError as exc:
+                raise RsiBadRequest(str(exc)) from exc
+
+        # 优化指令：Harness / PROGRAM 不可填；PAPER / PRESENTATION 可填
         if scenario is Scenario.HARNESS and optimization_instruction:
             raise RsiBadRequest("harness 优化不接受 optimization_instruction")
         if scenario is Scenario.ARTIFACT and artifact_type is ArtifactType.PROGRAM and optimization_instruction:
@@ -209,6 +229,11 @@ class RsiTaskService:
             requested_max_iterations,
             default=1,
             field="max_iterations",
+        )
+        max_runtime_seconds = _optional_max_runtime_seconds(
+            params.get("max_runtime_seconds"),
+            scenario=scenario,
+            artifact_type=artifact_type,
         )
 
         task_id = generate_task_id()
@@ -270,6 +295,8 @@ class RsiTaskService:
             "artifact_path": artifact_path,
             "optimization_instruction": optimization_instruction,
             "artifact_type": artifact_type.value if artifact_type else None,
+            "template_path": template_path,
+            "materials_path": materials_path,
             "results": {},
             # A materialized Harness refs file is an immutable task-private
             # input, not a published/active artifact.  It must not block
@@ -277,6 +304,8 @@ class RsiTaskService:
             # boundary for all private model/config files).
             "active_ref_released": materialization is not None,
         }
+        if max_runtime_seconds is not None:
+            config["max_runtime_seconds"] = max_runtime_seconds
         if web_proxy:
             # Keep the URL task-private.  The public ``task.get`` projection
             # exposes only a boolean so credentials cannot leak to the UI.
@@ -297,9 +326,6 @@ class RsiTaskService:
         # The browser WebSocket session is transport metadata, but it must
         # survive task creation so asynchronous Provider events can be routed
         # back to the page that created the task.
-        rsi_session_id = str(
-            params.get("_rsi_session_id") or params.get("session_id") or ""
-        ).strip()
         if rsi_session_id:
             config["rsi_session_id"] = rsi_session_id
         task = RsiTask(
@@ -817,6 +843,34 @@ def _positive_int(raw: Any, *, default: int, field: str) -> int:
         raise RsiBadRequest(f"{field} 必须是正整数") from exc
     if value < 1:
         raise RsiBadRequest(f"{field} 必须是正整数")
+    return value
+
+
+def _optional_max_runtime_seconds(
+    raw: Any,
+    *,
+    scenario: Scenario,
+    artifact_type: ArtifactType | None,
+) -> float | None:
+    """Accept presentation-only wall-clock budgets; omit elsewhere.
+
+    Matches ppt_opt ``FlowConfig.max_runtime_seconds`` (default 43200 when the
+    provider builds FlowConfig without an override).
+    """
+
+    if raw is None or raw == "":
+        return None
+    if not (scenario is Scenario.ARTIFACT and artifact_type is ArtifactType.PRESENTATION):
+        raise RsiBadRequest("max_runtime_seconds 仅支持演示文稿优化")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise RsiBadRequest("max_runtime_seconds 必须是正数") from exc
+    if isinstance(raw, bool) or value <= 0:
+        raise RsiBadRequest("max_runtime_seconds 必须是正数")
+    # Soft UI bound is 72h; keep a generous server ceiling against abuse.
+    if value > 7 * 24 * 3600:
+        raise RsiBadRequest("max_runtime_seconds 不得超过 7 天")
     return value
 
 

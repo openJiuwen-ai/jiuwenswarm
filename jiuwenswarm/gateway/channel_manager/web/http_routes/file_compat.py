@@ -281,6 +281,7 @@ def register_file_compat_routes(app: FastAPI) -> None:
         except ImportError:
             return _json(500, {"error": "download_module_unavailable"})
 
+        # 无 exp 的交付令牌长期有效，显式设置 exp 的令牌到期后拒绝。
         payload = validate_file_download_token(token)
         if payload is None:
             return _json(403, {"error": "invalid_or_expired_token"})
@@ -415,6 +416,47 @@ def register_file_compat_routes(app: FastAPI) -> None:
         except Exception as exc:
             logger.error("[file_http] push failed: %s", exc, exc_info=True)
             return _json(500, {"error": "push_failed", "detail": str(exc)})
+
+    @app.post(
+        "/file-api/ppt-asset",
+        tags=[_OPENAPI_TAG],
+        summary="暂存当前会话的 PPT 素材或模板",
+    )
+    async def ppt_asset(
+        file: list[UploadFile] = File(...),
+        conversation_id: str = Form(""),
+        kind: str = Form("material"),
+        directory: bool = Form(False),
+    ) -> JSONResponse:
+        from jiuwenswarm.server.rsi.ppt_brief import save_ppt_asset, save_ppt_material_directory
+
+        try:
+            session = conversation_id.strip() or "ppt-brief"
+            kind = (kind or "material").strip()
+            valid_upload = kind == "material" if directory else len(file) == 1
+            if not valid_upload:
+                raise ValueError("invalid_upload")
+            remaining = _max_push_upload_bytes()
+            parts = []
+            for upload in file:
+                raw = await upload.read(remaining + 1)
+                remaining -= len(raw)
+                if remaining < 0:
+                    return _json(413, {"ok": False, "error": "file_too_large"})
+                parts.append((upload.filename or "upload.bin", raw))
+            if directory:
+                path = save_ppt_material_directory(session, parts)
+            else:
+                filename, raw = parts[0]
+                path = save_ppt_asset(session, filename, raw, kind)
+        except ValueError as exc:
+            code = str(exc)
+            status = 413 if code == "file_too_large" else 400
+            return _json(status, {"ok": False, "error": code or "invalid_upload"})
+        except Exception as exc:
+            logger.error("[file_http] ppt asset failed: %s", exc, exc_info=True)
+            return _json(500, {"ok": False, "error": "upload_failed"})
+        return _json(200, {"ok": True, "path": str(path), "name": path.name, "kind": kind})
 
     @app.get(
         "/share-api/snapshot",

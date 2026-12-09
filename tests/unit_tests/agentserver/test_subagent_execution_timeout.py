@@ -717,8 +717,9 @@ async def test_real_child_factory_dispatch_across_modes(
         assert (await invoke()).data["output"] == "child done"
     else:
         reason = "completion_timeout" if behavior == "deadline" else "provider unavailable"
+        # The watchdog covers child construction as well as the execution deadline.
         with pytest.raises(BaseError, match=reason):
-            await asyncio.wait_for(invoke(), 2)
+            await asyncio.wait_for(invoke(), 30)
     assert stopped.is_set()
 
 

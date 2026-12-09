@@ -4116,6 +4116,13 @@ class JiuWenSwarm:
                                     # delta visibility; otherwise reasoning-only
                                     # follow-ups skip the empty-final rescue.
                                     final_answer_chunks = []
+                            elif et in ("chat.error", "execution.error"):
+                                # ⑦ 配套守卫：error 终态后不再有 chat.final 出站，
+                                # durable 缓冲里的流式正文不会再被 final 合并落库。
+                                # 先把已流出正文持久化为 assistant 历史（刷新恢复 /
+                                # IM 代回复原），出站行为不变。
+                                if not frame_is_foreign:
+                                    _persist_pending_final_text()
                             elif et == "chat.final":
                                 if isinstance(data.payload, dict):
                                     ensure_final_mode_inplace(data.payload)
@@ -4348,6 +4355,11 @@ class JiuWenSwarm:
                             if not _is_foreign_stream_source(data):
                                 _persist_pending_final_text()
                                 final_answer_chunks = []
+                        elif et in ("chat.error", "execution.error"):
+                            # 同 chunk 路：error 终态时先把 durable 正文落库
+                            # （child 流镜像帧除外，不写父历史）。
+                            if not frame_is_foreign:
+                                _persist_pending_final_text()
                         elif et == "chat.final":
                             if _a2ui_suppress_should_engage(
                                 suppress_a2ui_stream, a2ui_split, frame_is_foreign

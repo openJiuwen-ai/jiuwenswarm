@@ -41,6 +41,35 @@ def test_scan_counts_success_and_failed(tmp_path: Path):
     assert stats["by_tool"]["web_search"]["failed"] == 1
 
 
+def test_scan_counts_rail_rejections_as_failed(tmp_path: Path):
+    """Rails that reject before execution return a plain string, e.g. the Flash
+    permission rail (``[PERMISSION_DENIED] ...`` / ``[INVALID_ARGUMENT] ...``);
+    OfficeAce logged ``web_flash`` as 5 successes / 0 failures for five such
+    rejections."""
+    sess = tmp_path / "sess_t"
+    sess.mkdir()
+    _write_history(sess, [
+        {"event_type": "chat.tool_call", "tool_call": {"name": "web_flash", "tool_call_id": "c1"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c1",
+         "result": "[PERMISSION_DENIED] Invalid Flash action or resources"},
+        {"event_type": "chat.tool_call", "tool_call": {"name": "web_flash", "tool_call_id": "c2"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c2",
+         "result": "[INVALID_ARGUMENT] web_flash: fill exactly one web action object"},
+        {"event_type": "chat.tool_call", "tool_call": {"name": "bash", "tool_call_id": "c3"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c3",
+         "result": "[ERROR]: [INVALID_ARGUMENT] todo: unsupported action"},
+        {"event_type": "chat.tool_call", "tool_call": {"name": "bash", "tool_call_id": "c4"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c4",
+         "result": "success=True [web_search selected=paid:petal] done"},
+    ])
+    stats = _scan(tmp_path)["stats"]
+    assert stats["total"] == 4
+    assert stats["success"] == 1
+    assert stats["failed"] == 3
+    assert stats["by_tool"]["web_flash"] == {"success": 0, "failed": 2, "success_rate": 0.0}
+    assert stats["by_tool"]["bash"] == {"success": 1, "failed": 1, "success_rate": 0.5}
+
+
 def test_incremental_no_double_count(tmp_path: Path):
     sess = tmp_path / "sess_t"
     sess.mkdir()
@@ -143,3 +172,57 @@ def test_worst_tool_absent_when_no_failure(tmp_path: Path):
     assert stats["worst_tool"] is None
 
 
+def test_state_written_under_older_failure_rule_is_rescanned(tmp_path: Path):
+    """A cached state produced before rail rejections counted as failures must
+    not keep its offset/totals: the same history has to yield the same numbers
+    whether or not a ``tool_stats.json`` from the old rule exists."""
+    sess = tmp_path / "sess_t"
+    sess.mkdir()
+    history = sess / "history.json"
+    _write_history(sess, [
+        {"event_type": "chat.tool_call", "tool_call": {"name": "web_flash", "tool_call_id": "c1"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c1",
+         "result": "[PERMISSION_DENIED] Invalid Flash action or resources"},
+    ])
+    state_path = sess / tss._TOOL_STATS_FILENAME
+    # What the old rule (rules_version absent == 1) persisted for this history.
+    state_path.write_text(json.dumps({
+        "session_id": "sess_t",
+        "offset": history.stat().st_size,
+        "open_calls": {},
+        "stats": {"total": 1, "success": 1, "failed": 0, "pending": 0,
+                  "by_tool": {"web_flash": {"success": 1, "failed": 0}}},
+    }), encoding="utf-8")
+
+    state = _scan(tmp_path)
+
+    assert state["rules_version"] == tss._TOOL_STATS_RULES_VERSION
+    assert state["offset"] == history.stat().st_size
+    assert state["stats"]["total"] == 1
+    assert state["stats"]["success"] == 0
+    assert state["stats"]["failed"] == 1
+
+
+def test_current_rule_state_is_incrementally_continued(tmp_path: Path):
+    sess = tmp_path / "sess_t"
+    sess.mkdir()
+    _write_history(sess, [
+        {"event_type": "chat.tool_call", "tool_call": {"name": "bash", "tool_call_id": "c1"}},
+        {"event_type": "chat.tool_result", "tool_call_id": "c1", "result": "success=True data=ok"},
+    ])
+    first = _scan(tmp_path)
+    assert first["rules_version"] == tss._TOOL_STATS_RULES_VERSION
+    with (sess / "history.json").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "event_type": "chat.tool_call", "tool_call": {"name": "bash", "tool_call_id": "c2"},
+        }) + "\n")
+        fh.write(json.dumps({
+            "event_type": "chat.tool_result", "tool_call_id": "c2",
+            "result": "[PERMISSION_DENIED] nope",
+        }) + "\n")
+
+    stats = _scan(tmp_path)["stats"]
+
+    assert stats["total"] == 2
+    assert stats["success"] == 1
+    assert stats["failed"] == 1

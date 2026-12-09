@@ -17,6 +17,7 @@ extracts questions from tool_args so the frontend can render them.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import uuid
@@ -32,6 +33,12 @@ from openjiuwen.harness.rails.interrupt.ask_user_rail import AskUserRail
 from openjiuwen.harness.rails.interrupt.interrupt_base import (
     InterruptDecision,
 )
+from jiuwenswarm.agents.harness.common.rails.ask_user_templates import (
+    AskUserTemplate,
+    AskUserTemplateError,
+    template_description_suffix,
+    template_input_properties,
+)
 from jiuwenswarm.common.schema.ask_user import (
     AskUserResponseError,
     ask_user_response_schema,
@@ -40,6 +47,8 @@ from jiuwenswarm.common.schema.ask_user import (
 )
 
 logger = logging.getLogger(__name__)
+
+ASK_USER_SKIPPED_RESUME_KEY = "_jiuwenswarm_ask_user_skipped_resume"
 
 # 上限 8：供再改改两轮卡一次发 5 题（不影响其它调用发更少题）。
 MAX_STRUCTURED_QUESTIONS = 8
@@ -224,8 +233,14 @@ _EXTENDED_DESCRIPTION_CN: str = (
 class StructuredAskUserTool(Tool):
     """AskUser tool with extended schema supporting structured questions."""
 
-    def __init__(self, language: str = "cn", agent_id: Optional[str] = None):
-        input_params = (
+    def __init__(
+        self,
+        language: str = "cn",
+        agent_id: Optional[str] = None,
+        templates: Optional[Mapping[str, AskUserTemplate]] = None,
+    ):
+        # 模块级 schema 字典被所有工具实例共享：需要加参数时必须先深拷贝。
+        input_params = copy.deepcopy(
             EXTENDED_INPUT_PARAMS_EN
             if language == "en"
             else EXTENDED_INPUT_PARAMS_CN
@@ -233,6 +248,11 @@ class StructuredAskUserTool(Tool):
         description = (
             _EXTENDED_DESCRIPTION_EN if language == "en" else _EXTENDED_DESCRIPTION_CN
         )
+        if templates:
+            input_params["properties"].update(
+                template_input_properties(templates, language)
+            )
+            description += template_description_suffix(templates, language)
         final_tool_id = (
             f"ask_user_{agent_id}" if agent_id else f"ask_user_{uuid.uuid4().hex}"
         )
@@ -272,16 +292,28 @@ class StructuredAskUserRail(AskUserRail):
         self,
         tool_names: Optional[Iterable[str]] = None,
         language: Optional[str] = None,
+        *,
+        continue_after_skip: bool = False,
+        templates: Optional[Mapping[str, AskUserTemplate]] = None,
     ):
         super().__init__(tool_names=tool_names)
         self._structured_tools: list[StructuredAskUserTool] = []
         self._language = language
+        self._continue_after_skip = continue_after_skip
+        self._templates: dict[str, AskUserTemplate] = dict(templates or {})
+
+    @property
+    def template_ids(self) -> tuple[str, ...]:
+        """本 rail 可展开的模板 id；为空表示工具定义里没有 template_id 参数。"""
+        return tuple(self._templates)
 
     def init(self, agent):
         """Register the extended ask_user tool with structured questions schema."""
         language = self._language or resolve_language()
         agent_id = getattr(getattr(agent, "card", None), "id", None)
-        tool = StructuredAskUserTool(language=language, agent_id=agent_id)
+        tool = StructuredAskUserTool(
+            language=language, agent_id=agent_id, templates=self._templates
+        )
         self._structured_tools = [tool]
 
         # Unified registration: add_ability qualifies the stateful tool id to
@@ -308,6 +340,34 @@ class StructuredAskUserRail(AskUserRail):
         """Return the list of registered structured tools."""
         return self._structured_tools
 
+    def _expand_template_args(self, args: dict[str, Any]) -> tuple[bool, Optional[str]]:
+        """按 template_id 把模板展开成 questions。
+
+        返回 ``(是否已展开, 拒绝文案)``。拒绝文案已带 ``[INVALID_ARGUMENT]`` 前缀。
+        """
+        if "template_id" not in args:
+            return False, None
+        template_id = args["template_id"]
+        if not self._templates:
+            return False, (
+                "[INVALID_ARGUMENT] template_id is not supported by this agent; "
+                "pass `questions` instead."
+            )
+        if not isinstance(template_id, str) or template_id not in self._templates:
+            return False, (
+                "[INVALID_ARGUMENT] template_id must be one of: "
+                f"{', '.join(self._templates)}; received {template_id!r}."
+            )
+        try:
+            questions = self._templates[template_id].expand(args.get("follow_up_options"))
+        except AskUserTemplateError as exc:
+            return False, f"[INVALID_ARGUMENT] {exc}"
+        args.pop("template_id", None)
+        args.pop("follow_up_options", None)
+        # 以模板为准：模型同时手写的 questions 被覆盖。
+        args["questions"] = questions
+        return True, None
+
     async def resolve_interrupt(
         self,
         ctx: AgentCallbackContext,
@@ -321,6 +381,9 @@ class StructuredAskUserRail(AskUserRail):
         readable and machine outputs are derived from that single value.
         """
         args = self._parse_tool_args(tool_call)
+        template_applied, template_error = self._expand_template_args(args)
+        if template_error is not None:
+            return self.reject(tool_result=template_error)
         return_json = args.get("return_json", False)
         if not isinstance(return_json, bool):
             return self.reject(
@@ -422,7 +485,7 @@ class StructuredAskUserRail(AskUserRail):
 
         if user_input is None:
             interrupt_tool_call = tool_call
-            if tool_call is not None and questions_were_decoded:
+            if tool_call is not None and (questions_were_decoded or template_applied):
                 interrupt_tool_call = tool_call.model_copy(
                     update={"arguments": json.dumps(args, ensure_ascii=False)}
                 )
@@ -468,6 +531,12 @@ class StructuredAskUserRail(AskUserRail):
                 )
             return self.reject(tool_result=self._build_skipped_tool_result())
 
+        if response.status == "skipped" and self._continue_after_skip:
+            # 权限回调可能复制工具级 extra，RunContext 仍与模型回调共享。
+            run_extra = getattr(ctx.extra.get("run_context"), "extra", None)
+            if isinstance(run_extra, dict):
+                run_extra[ASK_USER_SKIPPED_RESUME_KEY] = True
+
         machine_payload = response.to_dict(include_original_request=False)
         if is_structured and return_json:
             return self.reject(
@@ -480,6 +549,18 @@ class StructuredAskUserRail(AskUserRail):
 
         if response.status == "skipped":
             answer_text = "用户已跳过本次问答，未提供回答。"
+            if self._continue_after_skip:
+                if (self._language or resolve_language()) == "en":
+                    answer_text = (
+                        "The user skipped the question. Continue the original task using the tools allowed "
+                        "in the current mode if the available information is sufficient. Use a safe default "
+                        "where possible, and explain any required information or approval that is missing."
+                    )
+                else:
+                    answer_text += (
+                        "如现有信息足够，请使用当前模式允许的工具继续原任务，有安全的默认选项时可采用。"
+                        "仍需信息或授权时，请说明阻塞。"
+                    )
         elif is_structured:
             answer_text = response.to_readable_text()
         else:

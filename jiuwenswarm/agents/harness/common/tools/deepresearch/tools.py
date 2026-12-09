@@ -3780,6 +3780,9 @@ async def _deliver_race_completed_report(
     if todo_path is not None and todo_target is None:
         logger.warning("[deepresearch_stream] skip Todo persistence: no bound Todo owner")
 
+    main_agent = _deepresearch_main_agent_plan_ctx.get()
+    scope = _deepresearch_process_scope_ctx.get()
+
     async def send(payload: dict[str, Any]) -> bool:
         try:
             safe_payload = _redact_json_value(payload, secrets)
@@ -3787,10 +3790,13 @@ async def _deliver_race_completed_report(
             return False
         if not isinstance(safe_payload, dict):
             return False
-        if _deepresearch_main_agent_plan_ctx.get() and safe_payload.get("event_type") == "task.update":
-            return True
+        is_stage_update = safe_payload.get("event_type") == "task.update"
+        if is_stage_update and main_agent:
+            if scope is not None:
+                return True
+            safe_payload["source"] = "deepresearch_main_agent"
         safe_payload = _scope_main_agent_process(safe_payload)
-        if todo_target is not None and safe_payload.get("event_type") == "task.update":
+        if is_stage_update and not main_agent and todo_target is not None:
             try:
                 await persist_deepresearch_task_update(safe_payload, todo_path=todo_path, target=todo_target)
             except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -3822,9 +3828,6 @@ async def _deliver_race_completed_report(
     state = RouterState(current_stage=4, final_report_started=True)
     for payload in complete_final_report_processing(state):
         await send(payload)
-    for payload in advance_stage(state, 4, complete=True):
-        await send(payload)
-
     html_style_status = None
     html_style_phase = None
     html_style_reason_code = None
@@ -3894,6 +3897,8 @@ async def _deliver_race_completed_report(
         file_payload["metadata"] = file_metadata
     if not await _publish_report_files(file_payload, send):
         return None
+    for payload in advance_stage(state, 4, complete=True):
+        await send(payload)
     logger.warning(
         "[deepresearch_stream] race-completed report prepared "
         "conversation_id=%s",
@@ -4040,15 +4045,22 @@ async def _consume_stream(
     if todo_path is not None and todo_target is None:
         logger.warning("[deepresearch_stream] skip Todo persistence: no bound Todo owner")
 
+    main_agent = _deepresearch_main_agent_plan_ctx.get()
+    scope = _deepresearch_process_scope_ctx.get()
+
     async def send(payload: dict[str, Any], *, scope_process: bool = True) -> bool:
         safe_payload = _redact_json_value(payload, secrets)
         if not isinstance(safe_payload, dict):
             raise _StreamProtocolInvalid("Gateway payload is not an object")
-        if _deepresearch_main_agent_plan_ctx.get() and safe_payload.get("event_type") == "task.update":
-            return True
+        is_stage_update = safe_payload.get("event_type") == "task.update"
+        # 没有父待办时，当前请求显示研究阶段，但主 Agent 仍负责会话待办。
+        if is_stage_update and main_agent:
+            if scope is not None:
+                return True
+            safe_payload["source"] = "deepresearch_main_agent"
         if scope_process:
             safe_payload = _scope_main_agent_process(safe_payload)
-        if todo_target is not None and safe_payload.get("event_type") == "task.update":
+        if is_stage_update and not main_agent and todo_target is not None:
             try:
                 await persist_deepresearch_task_update(
                     safe_payload, todo_path=todo_path, target=todo_target
@@ -4078,7 +4090,6 @@ async def _consume_stream(
             )
             return False
 
-    scope = _deepresearch_process_scope_ctx.get()
     if is_stopped_resume and scope and todo_target is not None:
         # This boundary describes the outer todo. Keep the SDK's node boundaries nested.
         owner, _ = scope
@@ -4575,7 +4586,9 @@ async def _consume_stream(
             if titles:
                 state.section_titles.update(titles)
                 state.authoritative_section_indices.update(titles)
-        for payload in route_chunk(chunk, state, nested_process=_deepresearch_process_scope_ctx.get() is not None):
+        for payload in route_chunk(
+            chunk, state, nested_process=scope is not None, emit_outline_lifecycle=main_agent,
+        ):
             await send(payload)
         # 只跟踪专业版大纲流（brief 走 brief_outline，无大纲卡与「报告概览」）。
         if chunk.get("agent") == "outline":

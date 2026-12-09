@@ -80,6 +80,7 @@ from jiuwenswarm.agents.harness.common.rails.tool_result_normalize_rail import (
 )
 from jiuwenswarm.agents.harness.common.tool_result_schema import (
     business_failure_signal,
+    clip_tool_text,
 )
 from jiuwenswarm.agents.harness.common.tools.todo_resume import (
     filter_todos_for_display,
@@ -236,6 +237,65 @@ def _structured_tool_result_payload(result: Any) -> Any | None:
     if isinstance(result, (dict, list)):
         return result
     return None
+
+
+# raw_output 是前端结构化渲染用的原对象；它不受 result 的 60000 字符截断
+# 约束，必须单独设上限，否则超大结构化结果仍能把事件帧撑爆。结构化结果按
+# UTF-8 字节数判断（WebSocket 预算按字节），并保留前端/计量侧依赖的契约键。
+_MAX_RAW_OUTPUT_CHARS = 200_000
+_MAX_RAW_OUTPUT_BYTES = 5 * 1024 * 1024
+_MAX_RAW_OUTPUT_PRESERVED_VALUE_BYTES = 1 * 1024 * 1024
+_RAW_OUTPUT_PRESERVE_KEYS = (
+    "kind",
+    "schema_version",
+    "workflow_llm_token_usage",
+    "mcp_app",
+)
+
+
+def _serialized_utf8_size(value: Any) -> int:
+    try:
+        return len(json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        return len(str(value).encode("utf-8", "replace"))
+
+
+def _bound_raw_output(raw_output: Any) -> Any:
+    """Bound ``raw_output`` so it cannot dominate the event frame.
+
+    Strings keep head/tail. Structured payloads up to 5MB (UTF-8) pass through
+    unchanged; larger ones become a summary that preserves the contract keys
+    used by MCP App cards and deepresearch token accounting.
+    """
+    if raw_output is None:
+        return None
+    if isinstance(raw_output, str):
+        return clip_tool_text(raw_output, _MAX_RAW_OUTPUT_CHARS)
+    try:
+        serialized = json.dumps(raw_output, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        serialized = str(raw_output)
+    size = len(serialized.encode("utf-8"))
+    if size <= _MAX_RAW_OUTPUT_BYTES:
+        return raw_output
+    summary: dict[str, Any] = {
+        "_truncated": True,
+        "_original_chars": len(serialized),
+        "_preview": clip_tool_text(serialized, 2_000),
+    }
+    if isinstance(raw_output, dict):
+        for key in _RAW_OUTPUT_PRESERVE_KEYS:
+            if key not in raw_output:
+                continue
+            value = raw_output[key]
+            if _serialized_utf8_size(value) <= _MAX_RAW_OUTPUT_PRESERVED_VALUE_BYTES:
+                summary[key] = value
+            else:
+                summary[key] = {
+                    "_truncated": True,
+                    "_preview": clip_tool_text(str(value), 2_000),
+                }
+    return summary
 
 
 def _parse_tool_call_arguments(tool_call: Any) -> dict[str, Any]:
@@ -472,7 +532,7 @@ def _infer_tool_result_error(value: Any) -> bool | None:
 
 # skill_turbo 专用 ContextVar 的绑定/复位收口（8 个 token 单一进出）。
 # 详细机制与条件语义见 context_binding 模块；新增通道在该模块加一行即可。
-from jiuwenswarm.agents.harness.common.skip_tool_compat import was_skipped
+from jiuwenswarm.agents.harness.common.skip_tool_compat import mark_skipped, was_skipped
 from jiuwenswarm.server.runtime.skill_turbo.context_binding import (  # noqa: E402
     bind_skill_turbo_context,
     reset_skill_turbo_context,
@@ -1254,6 +1314,10 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         # "default" sentinel as a conversation_id value — after_tool_call uses
         # truthiness to decide whether to emit todo.updated, and a literal
         # "default" would trigger _emit_todo_updated with a bogus session key.
+        from jiuwenswarm.server.runtime.skill_turbo.execution_contract import remember_request
+        from jiuwenswarm.agents.harness.common.rails.skill_active_state import _is_interrupt_resume_invoke
+        if self._skill_turbo_adapter is not None and not _is_interrupt_resume_invoke(ctx):
+            remember_request(ctx.session, ctx.inputs.query, self._skill_turbo_request_metadata)
         raw_conv_id = ctx.inputs.conversation_id or ""
         sid = raw_conv_id or "default"
         if raw_conv_id:
@@ -1762,8 +1826,8 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
 
         # SkillTurbo 专用 ContextVar 统一绑定（adapter / metadata / workspace /
         # interactive_ask / outer_todo / outer_todo_pending /
-        # outer_todo_completed_before / subagent_parent / resume_answers
-        # 共 9 个，条件语义与绑定实现见
+        # outer_todo_completed_before / subagent_parent / resume_answers / execution_turn
+        # 共 10 个，条件语义与绑定实现见
         # context_binding.bind_skill_turbo_context）
         try:
             _resume_answers = None
@@ -1783,16 +1847,44 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                 _outer_todo_completed_before = extra.get(
                     SKILL_TURBO_OUTER_TODO_COMPLETED_BEFORE_EXTRA_KEY
                 )
+            from jiuwenswarm.server.runtime.skill_turbo.execution_contract import restore_turn
+            from jiuwenswarm.agents.harness.common.tools.subagent_executor.context_vars import (
+                get_subagent_parent_session,
+            )
+            from jiuwenswarm.server.runtime.skill_turbo.resume_context import skill_state_identity
+            execution_session = getattr(session, '_parent', session)
+            parent_session = get_subagent_parent_session()
+            # 内层隔离会话没有原请求；同一身份的工具仍从外层 owner 恢复并传递归属。
+            if parent_session is not None and execution_session is not None and (
+                    skill_state_identity(parent_session) == skill_state_identity(execution_session)):
+                execution_session = parent_session
+            execution_turn = None
+            try:
+                execution_turn = await restore_turn(execution_session, self._skill_turbo_request_metadata)
+            except Exception:
+                logger.warning("[StreamEventRail] restore execution contract failed", exc_info=True)
             bind_skill_turbo_context(
                 ctx,
+                execution_turn=execution_turn,
                 adapter=self._skill_turbo_adapter,
                 request_metadata=self._skill_turbo_request_metadata,
-                parent_session=session,
+                parent_session=execution_session,
                 resume_answers=_resume_answers,
                 outer_todo_active=_outer_todo_active,
                 outer_todo_pending=_outer_todo_pending,
                 outer_todo_completed_before=_outer_todo_completed_before,
             )
+            if session is not None and isinstance(ctx.inputs, ToolCallInputs) and tool_name == 'skill_complete':
+                from jiuwenswarm.server.runtime.skill_turbo.execution_contract import check_completion
+                progress = await check_completion(session, skill=ctx.inputs.tool_args.get('skill_name')
+                    if isinstance(ctx.inputs.tool_args, dict) else None)
+                if progress:
+                    from openjiuwen.harness.tools.base_tool import ToolOutput
+                    message = '[TASK_INCOMPLETE] ' + json.dumps(progress, ensure_ascii=False)
+                    mark_skipped(ctx)
+                    ctx.inputs.tool_result = ToolOutput(success=False, error=message)
+                    ctx.inputs.tool_msg = ToolMessage(
+                        content=message, tool_call_id=str(getattr(ctx.inputs.tool_call, 'id', '') or ''))
         except Exception:
             # metadata / resume_answers 绑定失败意味着 HITL 作答注入静默失效，
             # 升为 warning 保证可观测（debug 会被淹没）。
@@ -2052,7 +2144,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
             # raw_output 用归一前原对象：归一产物把 data 业务键平铺到顶层，
             # 整份塞进帧会让大载荷出现两份且绕过 result 的 60000 字符截断。
             raw_source = raw_result if raw_result is not None else result
-            raw_output = _structured_tool_result_payload(raw_source)
+            raw_output = _bound_raw_output(_structured_tool_result_payload(raw_source))
             tool_result_payload = {
                 "tool_name": getattr(tool_call, "name", "") if tool_call else "",
                 "tool_call_id": getattr(tool_call, "id", "") if tool_call else "",
@@ -2073,10 +2165,19 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
                     tool_result_payload["is_error"] = True
             if isinstance(result, dict):
                 # T1 统一 schema：成败明细键提升到帧顶层（前端白名单已含
-                # error_code/error_message/display），原始形状保留在 raw_output
+                # error_code/error_message/display），原始形状保留在 raw_output。
+                # result 已按 60000 字符截断，提升字段必须走同一上限，否则
+                # error_message/display 的全文会绕过 result 的截断把帧撑爆。
                 for key in ("error_code", "error_message", "display"):
                     if key in result and key not in tool_result_payload:
-                        tool_result_payload[key] = result[key]
+                        value = result[key]
+                        if key == "error_message" and isinstance(value, str):
+                            value = clip_tool_text(value)
+                        elif key == "display" and isinstance(value, str):
+                            display_limit = _resolve_tool_result_display_max_chars()
+                            if display_limit > 0:
+                                value = clip_tool_text(value, display_limit)
+                        tool_result_payload[key] = value
             source_skill = _resolve_source_skill(session)
             if source_skill:
                 tool_result_payload["source_skill"] = source_skill

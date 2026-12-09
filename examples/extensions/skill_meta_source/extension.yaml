@@ -1,0 +1,13 @@
+id: skill_meta_source
+name: Skill Meta Source (template)
+version: 0.1.0
+description: 沙箱技能元数据扩展示例：把沙箱内已有的技能清单提供给平台，模型经 skill_tool 加载（脑手分离）
+author: jiuwenswarm
+min_jiuwenswarm_version: "0.2.0"
+enabled: true
+roles:
+  - agentserver
+capabilities:
+  - skill-meta-source-v1
+config_schema:
+  type: object

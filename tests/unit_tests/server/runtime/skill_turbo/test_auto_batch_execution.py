@@ -1,6 +1,7 @@
 """自动展开复用真实批次执行，验证起始参数隔离及原批恢复。"""
 
 import copy
+from unittest.mock import AsyncMock
 
 import pytest
 from openjiuwen.core.runner.callback import AbortError
@@ -8,12 +9,40 @@ from openjiuwen.core.runner.callback import AbortError
 from test_batch_execution import batch_fixture
 from _segment_fixture import segment, storage, isolated
 from jiuwenswarm.server.runtime.skill_turbo.accelerator_manifest import validate_accelerator_manifest
+from jiuwenswarm.server.runtime.skill_turbo import execution_contract as contract
 
 
 def link_chain(fixture):
     fixture.specs[0]['batch'] = {'auto_next': 'outline'}
     fixture.specs[1]['batch'] = {'auto_next': 'generate'}
     fixture.save()
+
+
+@pytest.mark.parametrize('arguments,expected_status,expected_error', [
+    ({'auto_batch': 'yes', 'accelerator': 'prep'}, 'invalid_args', 'invalid_auto_batch_mode'),
+    ({'auto_batch': False, 'accelerator': 'prep'}, 'invalid_args', 'invalid_auto_batch_mode'),
+    ({'auto_batch': True}, 'invalid_args', 'invalid_auto_batch_mode'),
+    ({'auto_batch': True, 'accelerator': '__full__'}, 'invalid_args', 'invalid_auto_batch_mode'),
+    ({'auto_batch': True, 'accelerator': 'prep', 'items': [{'id': 'prep'}]}, 'invalid_args', 'invalid_auto_batch_mode'),
+    ({'auto_batch': True, 'accelerator': 'prep', 'params': []}, 'invalid_args', 'params_must_be_object'),
+    ({'params': []}, 'invalid_args', 'params_must_be_object'),
+    ({'metadata': {'output_dir': ''}}, 'blocked', 'workspace_missing'),
+    ({'metadata': {'output_dir': 'relative/work'}}, 'blocked', 'workspace_missing'),
+    ({'metadata': {'output_dir': 123}}, 'blocked', 'workspace_missing'),
+])
+async def test_invalid_batch_arguments_reject_before_contract_preparation(
+        batch_fixture, monkeypatch, arguments, expected_status, expected_error):
+    prepare = AsyncMock(side_effect=AssertionError('invalid arguments must not prepare a contract'))
+    monkeypatch.setattr(contract, 'prepare_contract', prepare)
+
+    result, _ = await batch_fixture.run(**arguments)
+
+    assert result['status'] == expected_status and result['error'] == expected_error, result
+    prepare.assert_not_awaited()
+    assert not batch_fixture.calls
+    from jiuwenswarm.server.runtime.skill_turbo.skill_run_ledger import SkillRunLedger
+    assert await batch_fixture.state(SkillRunLedger.KEY) is None
+    assert not list(batch_fixture.segment.workspace.glob('skill_runs/*/*'))
 
 
 @pytest.mark.parametrize('review', [None, False, True])

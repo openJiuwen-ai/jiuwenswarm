@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from openjiuwen.core.single_agent.rail.base import (
     AgentCallbackContext,
@@ -79,6 +80,91 @@ def test_no_progress_streak_stops_at_a_different_call() -> None:
     assert rail._get_no_progress_streak(history, "read_file", "a") == 2
     result = rail._detect(history, "read_file", "a")
     assert result.stuck is False
+
+
+def test_outcome_hash_distinguishes_nested_payload() -> None:
+    """Business text nested in result/data must change the outcome hash (N11)."""
+    rail = _rail()
+    first = {
+        "success": True,
+        "tool_name": "read_slide",
+        "result": {"result": "P31 body A"},
+        "status": "success",
+    }
+    identical = {
+        "success": True,
+        "tool_name": "read_slide",
+        "result": {"result": "P31 body A"},
+        "status": "success",
+    }
+    changed = {
+        "success": True,
+        "tool_name": "read_slide",
+        "result": {"result": "P31 body B"},
+        "status": "success",
+    }
+    assert rail._hash_outcome(first) == rail._hash_outcome(identical)
+    assert rail._hash_outcome(first) != rail._hash_outcome(changed)
+
+
+def test_outcome_hash_treats_null_business_keys_as_empty() -> None:
+    rail = _rail()
+    first = rail._hash_outcome({
+        "success": True,
+        "tool_name": "read_slide",
+        "result": {"result": "page A"},
+        "content": None,
+        "output": None,
+        "error": None,
+        "status": "success",
+    })
+    changed = rail._hash_outcome({
+        "success": True,
+        "tool_name": "read_slide",
+        "result": {"result": "page B"},
+        "content": None,
+        "output": None,
+        "error": None,
+        "status": "success",
+    })
+    assert first != changed
+
+
+def test_outcome_hash_failure_is_fail_open() -> None:
+    rail = _rail()
+    with patch(
+        "jiuwenswarm.agents.harness.common.rails.execution_guard."
+        "circuit_breaker_rail.stable_result_hash",
+        side_effect=RuntimeError("boom"),
+    ):
+        normalized = rail._normalize_result({"result": {"r": 1}})
+    assert "payload_hash" not in normalized
+
+
+def test_global_breaker_uses_nested_payload_progress() -> None:
+    """Nested payload changes must not accumulate; identical payload must trip."""
+    rail = _rail(global_breaker_threshold=3, warning_threshold=10)
+    changing = [
+        _record("invoke_tool", "a", rail._hash_outcome({
+            "success": True,
+            "tool_name": "read_slide",
+            "result": {"result": f"page {index}"},
+            "status": "success",
+        }))
+        for index in range(3)
+    ]
+    assert rail._detect(changing, "invoke_tool", "a").stuck is False
+
+    identical_hash = rail._hash_outcome({
+        "success": True,
+        "tool_name": "read_slide",
+        "result": {"result": "page"},
+        "status": "success",
+    })
+    identical = [_record("invoke_tool", "a", identical_hash) for _ in range(3)]
+    result = rail._detect(identical, "invoke_tool", "a")
+    assert result.stuck is True
+    assert result.detector == "global_circuit_breaker"
 
 
 def test_no_progress_streak_stops_when_result_hash_is_missing() -> None:

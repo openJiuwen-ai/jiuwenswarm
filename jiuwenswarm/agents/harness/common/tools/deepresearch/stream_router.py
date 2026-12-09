@@ -977,7 +977,13 @@ def build_interrupt_prompt(node_id: str, state: RouterState, marker: dict, query
     return raw or "请输入反馈"
 
 
-def route_chunk(chunk: dict, state: RouterState, *, nested_process: bool = False) -> list[dict]:
+def route_chunk(
+    chunk: dict,
+    state: RouterState,
+    *,
+    nested_process: bool = False,
+    emit_outline_lifecycle: bool = False,
+) -> list[dict]:
     """把一条 deepsearch chunk 路由成 0~N 个 send_push payload。
 
     职责:① 累积 report 和 outline,为不含正文的 interrupt marker 提供兜底;
@@ -1152,7 +1158,7 @@ def route_chunk(chunk: dict, state: RouterState, *, nested_process: bool = False
 
     # 大纲正文展示在任务正文；SDK 原始 reasoning_content 不向界面转发。
     if agent in {"outline", "brief_outline"}:
-        if nested_process:
+        if nested_process or emit_outline_lifecycle:
             node_state = state.active_nodes.get(key)
             if node_state is None:
                 state.active_nodes[key] = {

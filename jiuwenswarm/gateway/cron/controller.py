@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, List
 from zoneinfo import ZoneInfo
@@ -30,6 +31,25 @@ from jiuwenswarm.gateway.cron.models import (
 from jiuwenswarm.gateway.cron.scheduler import CronSchedulerService, _cron_next_push_dt
 from jiuwenswarm.gateway.cron.store_base import CronJobStoreBackend
 from jiuwenswarm.common.utils import logger
+
+# 任务删除时联动清理通知的后台任务强引用（asyncio 仅弱引用裸任务）。
+_delete_notify_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _safe_delete_job_notifications(job_id: str) -> None:
+    """任务删除后清理其完成通知（best-effort）。"""
+    try:
+        from jiuwenswarm.gateway.notifications.store import (
+            delete_notifications_for_job,
+        )
+
+        await delete_notifications_for_job(job_id=job_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[Notify] delete notifications for job failed job=%s",
+            job_id,
+            exc_info=True,
+        )
 
 
 class CronController:
@@ -467,6 +487,13 @@ class CronController:
         deleted = await self._store.delete_job(job_id, force=force)
         if deleted:
             await self._scheduler.reload()
+            # 任务删除联动清理其完成通知：通知的跳转入口系于任务，任务没了
+            # 通知即成孤儿。best-effort 后台执行，不阻塞删除返回。
+            # delete_after_run 的一次性任务不走本方法（标记过期而非删除），
+            # 其完成通知保留。
+            task = asyncio.create_task(_safe_delete_job_notifications(job_id))
+            _delete_notify_tasks.add(task)
+            task.add_done_callback(_delete_notify_tasks.discard)
         return deleted
 
     async def toggle_job(

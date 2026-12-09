@@ -303,3 +303,36 @@ class TestBuildSubprocessEnvTrackBFilter:
         monkeypatch.setenv("JIUWENCLAW_DISABLED_SKILLS", "search_skill")
         merged = _build_subprocess_env(None)
         assert "JIUWENCLAW_DISABLED_SKILLS" not in merged
+
+
+def test_mcp_exec_command_default_output_limit_is_bounded() -> None:
+    """mcp_exec_command 的默认 max_output_chars 不能是 0（无界）。
+
+    不变量：0 是唯一显式无界值；非法/负值必须回落到有界默认值。默认对齐
+    stock BashTool 的 20000；0 会让失败命令的 stderr 全文进入 tool_result。
+    """
+    import inspect
+
+    from jiuwenswarm.agents.harness.common.tools.command_tools import (
+        mcp_exec_command,
+    )
+
+    default = inspect.signature(mcp_exec_command._raw_func).parameters[
+        "max_output_chars"
+    ].default
+    assert default == 20_000
+
+
+def test_resolve_max_output_chars_never_falls_back_to_unbounded() -> None:
+    """非法/负值回落到有界默认值；只有显式整数 0 才是无界。"""
+    from jiuwenswarm.agents.harness.common.tools.command_tools import (
+        _DEFAULT_MAX_OUTPUT_CHARS,
+        _resolve_max_output_chars,
+    )
+
+    assert _resolve_max_output_chars(None) == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars("") == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars("abc") == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars(-1) == _DEFAULT_MAX_OUTPUT_CHARS
+    assert _resolve_max_output_chars(0) == 0
+    assert _resolve_max_output_chars(5000) == 5000

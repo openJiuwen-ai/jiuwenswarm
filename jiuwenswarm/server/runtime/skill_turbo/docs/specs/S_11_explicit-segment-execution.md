@@ -6,11 +6,16 @@
 |---|---|
 | 类型 | spec |
 | 编号 / slug | S_11 / explicit-segment-execution |
-| 最近一次修订日期 | 2026-12-01 |
+| 最近一次修订日期 | 2026-12-02 |
 | 关联模块 | agent、executor、skill_turbo_tools、resume_context、permission_bridge |
 | 关联 feature | [[F_07]] |
 
 ## 范围 / 边界
+
+宿主调用先按 [[S_14]] 从原始用户需求建立任务契约。显式单段在打开业务台账之前检查权限；
+默认组批若只有当前一个阶段获准加速，宿主编译为单段调用。恢复复用首次保存的单段/批次形态。
+execution_contract 与 execution_auto_explicit 是宿主控制字段，不能经声明参数或上游事实覆盖。
+repair_request 的 mode 从宿主契约读取，不能由技能自行授权；正文问题可交回标准制作修复。
 
 第四步在 [[S_10]] 的唯一台账和输入装配 API 上接入真实 PlanNode。legacy 和指定技能的
 `__full__` 保留整流程语义；批次和步骤force由 [[S_13]] 编排，单段工具不新增顶层force。公开工具指定普通起始段且省略/null auto_batch 默认组批；精确单段须显式 auto_batch=false。底层 run_accelerator_stream 不改变单段语义。PPT四段业务在技能侧；第六步加载描述及交付关联见 [[S_12]]。
@@ -69,6 +74,9 @@ P2 原答案通道 → 读原断点 → 身份/参数/工作区/入口/内容快
 ## 异常分支与退出路径
 
 参数 invalid_args、前提 blocked、业务 failed/partial 如实返回，段 chat.error 不外发为整轮失败。
+根输出 reason 仅是诊断说明，不单独构成错误信号；已有 failed 状态可用 reason 补充失败文案。
+context.error 与根输出 error 保留明确错误语义，repair_stage/issues 按修复交接处理，不因 reason 将成功结果归一为失败。
+执行器启动前找不到匹配 external_name 的技能记录时，抛出 PlanCodeLoadError(execution_definition_unknown_skill)，由段门面返回 failed；不执行业务节点、不记录完成 run。
 无断点答案返回 resume_context_unavailable；确定不可复用的本次断点清除，不清其他任务。
 取消先停止执行再清状态，保留业务文件和台账。
 

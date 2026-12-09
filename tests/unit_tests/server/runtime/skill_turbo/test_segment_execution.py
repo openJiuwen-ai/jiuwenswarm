@@ -5,6 +5,7 @@ import json
 import pytest
 
 from _segment_fixture import segment, storage, isolated
+from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
 
 
 async def test_selected_skill_root_executes_without_planner(segment):
@@ -66,3 +67,28 @@ async def test_cached_declaration_cannot_authorize_disabled_skill(segment):
     result, _ = await segment.run(instance=value)
     assert result['success'] is False
     assert not segment.calls
+
+
+@pytest.mark.parametrize('output,expected_status,expected_error', [
+    ({'reason': '使用已有产物'}, 'ok', None),
+    ({'reason': '正文缺失', 'repair_stage': 'generate', 'issues': ['正文缺失']}, 'ok', None),
+    ({'status': 'failed', 'reason': '节点明确失败'}, 'failed', '节点明确失败'),
+    ({'success': False, 'reason': '业务拒绝'}, 'failed', '业务拒绝'),
+    ({'error': 'explicit error', 'reason': '附加说明'}, 'failed', 'explicit error'),
+])
+async def test_reason_is_diagnostic_and_does_not_turn_success_into_failure(
+    segment, output, expected_status, expected_error,
+):
+    segment.control['root_output'] = output
+    policy = {'source': 'original', 'steps': [{'id': 'prep', 'mode': 'turbo'}, {'id': 'generate', 'mode': 'standard'}]}
+    result, _ = await segment.run(execution_contract=policy)
+
+    assert result['status'] == expected_status, result
+    assert result.get('error') == expected_error
+    normalized = normalize_tool_result(result)
+    assert normalized['success'] is (expected_status == 'ok'), normalized
+    if 'repair_stage' in output:
+        assert result['repair_request'] == {'id': 'generate', 'mode': 'standard', 'issues': ['正文缺失']}
+    if expected_error:
+        assert normalized['error'] == expected_error
+

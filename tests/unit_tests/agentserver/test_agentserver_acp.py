@@ -863,7 +863,13 @@ async def test_handle_initialize_falls_back_to_default_capabilities(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("request_metadata", "expected_user_id"),
+    [({}, ""), ({"user_id": "wire_user"}, "wire_user")],
+)
+async def test_handle_session_create_returns_session_id(
+    monkeypatch, tmp_path, request_metadata, expected_user_id,
+):
     server = AgentWebSocketServerHarness()
     fake_manager = FakeAgentManager(session_id="acp_session_001")
     server.set_agent_manager_for_test(fake_manager)
@@ -877,7 +883,8 @@ async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
         request_id="req-session-create",
         channel_id="acp",
         req_method=ReqMethod.SESSION_CREATE,
-        params={"create_token": "create-acp-001"},
+        params={"create_token": "create-acp-001", "user_id": "params_user"},
+        metadata=request_metadata,
     )
 
     await server.handle_session_create_for_test(fake_ws, request, asyncio.Lock())
@@ -887,6 +894,7 @@ async def test_handle_session_create_returns_session_id(monkeypatch, tmp_path):
     assert fake_manager.claim_session_calls[0]["create_token"] == "create-acp-001"
     metadata = json.loads((sessions_root / "acp_session_001" / "metadata.json").read_text(encoding="utf-8"))
     assert metadata["mode"] == "agent"
+    assert metadata["user_id"] == expected_user_id
     assert fake_ws.sent == [
         {
             "response_id": "req-session-create",
@@ -2679,6 +2687,10 @@ async def test_handle_team_delete_deletes_all_matching_team_sessions(monkeypatch
 
     class FakeBindingStore:
         @staticmethod
+        def get(_team_name: str):
+            return None
+
+        @staticmethod
         def delete(team_name: str):
             store_calls.append(("binding", team_name))
             return True
@@ -2800,6 +2812,10 @@ async def test_handle_team_delete_continues_other_runtimes_after_runner_exceptio
 
     class FakeBindingStore:
         @staticmethod
+        def get(_team_name: str):
+            return None
+
+        @staticmethod
         def delete(team_name: str):
             store_calls.append(("binding", team_name))
             return True
@@ -2902,6 +2918,10 @@ async def test_handle_team_delete_keeps_catalog_when_session_directory_delete_fa
 
     class FakeBindingStore:
         @staticmethod
+        def get(_team_name: str):
+            return None
+
+        @staticmethod
         def delete(team_name: str):
             store_calls.append(("binding", team_name))
             return True
@@ -2962,6 +2982,10 @@ async def test_handle_team_delete_keeps_catalog_when_session_directory_delete_fa
         "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
         lambda: FakeEntityStore(),
     )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *_args, **_kwargs: {"team_name": "jiuwen_team"},
+    )
     patch_find_team_session_ids(
         monkeypatch,
         lambda _team_name, **_kwargs: asyncio.sleep(0, result=["team_sess_001"])
@@ -3001,7 +3025,7 @@ async def test_handle_team_delete_without_sessions_skips_checkpointer_and_remove
         @staticmethod
         def get(team_name: str):
             assert team_name == "archived_team"
-            return object()
+            return types.SimpleNamespace(session_ids=())
 
         @staticmethod
         def delete(team_name: str):
@@ -3090,6 +3114,10 @@ async def test_handle_team_delete_with_sessions_requires_persistent_checkpointer
     monkeypatch.setattr(
         "openjiuwen.core.runner.Runner.delete_agent_team",
         fake_delete_agent_team,
+    )
+    monkeypatch.setattr(
+        "jiuwenswarm.server.runtime.session.session_metadata.get_session_metadata",
+        lambda *_args, **_kwargs: {"team_name": "jiuwen_team"},
     )
     patch_find_team_session_ids(monkeypatch, fake_find_team_session_ids)
 

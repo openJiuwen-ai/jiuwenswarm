@@ -153,9 +153,12 @@ git clone https://gitcode.com/openJiuwen/jiuwenswarm.git
 # Enter project directory
 cd jiuwenswarm
 
-# Create venv and install dependencies with uv
+# Create the virtual environment
 uv venv
-uv pip install -e .
+# Windows (PowerShell):
+.\.venv\Scripts\python.exe scripts/install_from_source.py --use-uv
+# macOS/Linux (run instead of the Windows command):
+.venv/bin/python scripts/install_from_source.py --use-uv
 ```
 
 #### 3. Build the front end
@@ -184,7 +187,7 @@ cd ../../..
 
 **Notes:**
 
-- `uv pip install -e .` is an editable install that points at your source tree.
+- The setup script installs JiuwenSwarm in editable mode and prepares the PPT RSI browser in the same environment. If the browser download fails, setup warns and continues; see [PPTX export dependency](#pptx-export-dependency-html-to-pptx-only) to retry.
 - `web/dist` is ignored by `.gitignore` and is not shipped in the repo.
 - You must build and copy artifacts to `~/.jiuwenswarm/channels/web/frontend/dist`.
 
@@ -251,8 +254,8 @@ git clone https://gitcode.com/openJiuwen/jiuwenswarm.git
 # Enter project directory
 cd jiuwenswarm
 
-# Install dependencies
-pip install -e .
+# Install JiuwenSwarm and prepare the PPT RSI browser
+python scripts/install_from_source.py
 ```
 
 #### 4. Build the front end
@@ -281,7 +284,7 @@ cd ../../..
 
 **Notes:**
 
-- `pip install -e .` is an editable install that points at your source tree.
+- The setup script installs JiuwenSwarm in editable mode and prepares the PPT RSI browser in the active conda environment. If the browser download fails, setup warns and continues; see [PPTX export dependency](#pptx-export-dependency-html-to-pptx-only) to retry.
 - `web/dist` is ignored by `.gitignore` and is not shipped in the repo.
 - You must build and copy artifacts to `~/.jiuwenswarm/channels/web/frontend/dist`.
 
@@ -307,6 +310,21 @@ jiuwenswarm-start
 ```
 
 ---
+
+## PPTX export dependency (HTML-to-PPTX only)
+
+The source setup script installs the matching Chromium Headless Shell for PPT RSI automatically. If it warns that PPT RSI is not ready, or after upgrading Playwright, rerun `python scripts/install_ppt_rsi_browser.py` from the repository root with the Python environment that runs JiuwenSwarm. If Chromium reports missing Linux system libraries, provision them in the export environment with `python -m playwright install-deps chromium` (system package installation may require administrator privileges), then retry.
+
+Before using an HTML-to-PPTX skill that relies on Playwright, install the skill's dependencies and download **Chromium Headless Shell** separately. Installing JiuwenSwarm or the Playwright package does not download this browser, and system Chrome does not replace the browser revision the converter expects by default.
+
+Use the converter's existing Playwright installation in the environment that runs the conversion (inside the sandbox or container if applicable). Pick the command for the skill's runtime:
+
+| Converter runtime | Install command |
+|---|---|
+| Node.js | Run `npx --no-install playwright install --only-shell chromium` from the converter's project directory. |
+| Python | Run `python -m playwright install --only-shell chromium` in the converter's virtual environment. |
+
+Use the same account and browser cache path for installation and conversion. If `PLAYWRIGHT_BROWSERS_PATH` is set, use the same value for both. If `pipeline.log` reports `Executable doesn't exist at`, check that the converter can access the reported path. Run the install command again after updating the skill's Playwright version. Then retry the export; if the failed task's temporary HTML was cleaned up, regenerate it from the original input.
 
 ## Version upgrades
 

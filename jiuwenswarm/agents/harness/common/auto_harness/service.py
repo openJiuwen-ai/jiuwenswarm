@@ -877,7 +877,11 @@ class AutoHarnessService:
                 base_url=base_url,
                 model_name=model_name,
             ),
-            model_config=ModelRequestConfig(model=model_name, temperature=0.95),
+            # 不预设 temperature：本改动是与 agent-core 配套 PR 的对接点。
+            # 当前 uv.lock 锁定的 openjiuwen 版本里 ModelRequestConfig.temperature
+            # 默认仍是 0.95，省略此参数并不能真正"不下发"——需两仓一起合入
+            # 并升级 pin 后才生效；在此之前这里不写死值至少不会放大问题。
+            model_config=ModelRequestConfig(model=model_name),
         )
 
     @staticmethod
@@ -2947,7 +2951,8 @@ class AutoHarnessService:
                 for member in zf.namelist():
                     if not _is_safe_zip_path(extract_target, member):
                         raise ValueError(f"Unsafe path in zip file: {member}")
-                zf.extractall(extract_target)
+                from jiuwenswarm.common.utils import safe_extractall
+                safe_extractall(zf, extract_target)
         except Exception as exc:
             logger.exception("[AutoHarnessService] Failed to extract zip: %s", exc)
             raise RuntimeError(f"Failed to extract zip file: {exc}") from exc

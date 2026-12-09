@@ -55,24 +55,9 @@ wheels = [
 ]
 
 [[package]]
-name = "agent-shield"
-version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
-dependencies = [
-    { name = "pyyaml" },
-    { name = "tree-sitter" },
-    { name = "tree-sitter-bash" },
-    { name = "tree-sitter-batch" },
-    { name = "tree-sitter-pwsh" },
-]
-
-[[package]]
-name = "agent-ssas"
-version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_ssas&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
-dependencies = [
-    { name = "pyyaml" },
-]
+name = "agent-security-dll"
+version = "0.2.0"
+source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fagent-security-dll&rev=976ef3c6fa62e381c949f8b97790eeab272d6b03#976ef3c6fa62e381c949f8b97790eeab272d6b03" }
 
 [[package]]
 name = "agentdescent"
@@ -1808,6 +1793,21 @@ wheels = [
 ]
 
 [[package]]
+name = "html-to-pptx"
+version = "0.4.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lxml" },
+    { name = "pillow" },
+    { name = "playwright" },
+    { name = "python-pptx" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/42/ed/82f03fe737e83791373478b60968922968206557abe2a294a13aa644c6cf/html_to_pptx-0.4.1.tar.gz", hash = "sha256:4ca5f6b6f187bd94b55e4c0953b1e021c45e75770b60b7da9fad3e843f0548f6", size = 59005, upload-time = "2026-10-24T05:07:07.703Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/aa/e4/b9f606b83f94bc0e438d969c6f54b67a0a1623c7a8ba0dd926076e9dc666/html_to_pptx-0.4.1-py3-none-any.whl", hash = "sha256:a7526673880a78de7fffdcec3069c99b5baff63dd562ca9928c77d6be75e282f", size = 50552, upload-time = "2026-10-24T05:07:06.14Z" },
+]
+
+[[package]]
 name = "htmldate"
 version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2185,27 +2185,12 @@ wheels = [
 ]
 
 [[package]]
-name = "jiuwenbox"
-version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
-dependencies = [
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "mcp" },
-    { name = "pydantic" },
-    { name = "python-multipart" },
-    { name = "pyyaml" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[[package]]
 name = "jiuwenswarm"
 version = "0.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "a2ui-agent-sdk" },
-    { name = "agent-shield" },
-    { name = "agent-ssas" },
+    { name = "agent-security-dll", marker = "sys_platform == 'win32'" },
     { name = "aiosqlite" },
     { name = "anthropic" },
     { name = "asyncpg" },
@@ -2220,7 +2205,6 @@ dependencies = [
     { name = "google-genai" },
     { name = "greenlet" },
     { name = "httpx", extra = ["socks"] },
-    { name = "jiuwenbox" },
     { name = "json-repair" },
     { name = "jsonschema" },
     { name = "lark-oapi" },
@@ -2235,6 +2219,7 @@ dependencies = [
     { name = "openjiuwen-deepsearch" },
     { name = "openjiuwen-protocol" },
     { name = "openjiuwen-runtime-foundation", extra = ["link-mtls"] },
+    { name = "openjiuwen-security" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -2253,7 +2238,6 @@ dependencies = [
     { name = "pyyaml" },
     { name = "referencing" },
     { name = "ruamel-yaml" },
-    { name = "security-mask" },
     { name = "skillnet-ai" },
     { name = "slack-bolt" },
     { name = "sqlite-vec" },
@@ -2382,8 +2366,7 @@ requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], marker = "extra == 'test'", specifier = "==1.0.0" },
     { name = "a2ui-agent-sdk", specifier = "==0.2.1" },
     { name = "a2ui-agent-sdk", marker = "extra == 'harmony'", specifier = "==0.2.1" },
-    { name = "agent-shield", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_shield&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
-    { name = "agent-ssas", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=agent_ssas&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
+    { name = "agent-security-dll", marker = "sys_platform == 'win32'", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fagent-security-dll&rev=976ef3c6fa62e381c949f8b97790eeab272d6b03" },
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "aiosqlite", marker = "extra == 'harmony'", specifier = ">=0.22.1" },
     { name = "anthropic", specifier = ">=0.40.0,<1.0.0" },
@@ -2410,7 +2393,6 @@ requires-dist = [
     { name = "httptools", marker = "extra == 'harmony'", specifier = ">=0.6.3" },
     { name = "httpx", extras = ["socks"], specifier = ">=0.27" },
     { name = "httpx", extras = ["socks"], marker = "extra == 'harmony'", specifier = ">=0.27" },
-    { name = "jiuwenbox", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=jiuwenbox&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
     { name = "jiuwenswarm-tui", marker = "extra == 'tui'", directory = "packages/jiuwenswarm-tui" },
     { name = "json-repair", specifier = ">=0.58.0" },
     { name = "json-repair", marker = "extra == 'harmony'", specifier = ">=0.58.0" },
@@ -2433,6 +2415,7 @@ requires-dist = [
     { name = "openjiuwen-deepsearch", git = "https://gitcode.com/openJiuwen/deepsearch.git?subdirectory=deepsearch&rev=dev-stable" },
     { name = "openjiuwen-protocol", git = "https://gitcode.com/openJiuwen/agent-protocol.git?subdirectory=openjiuwen-protocol&rev=9ec0370818bbb89a1dd446781e56fb063c54cd53" },
     { name = "openjiuwen-runtime-foundation", extras = ["link-mtls"], git = "https://gitcode.com/openJiuwen/agent-runtime.git?subdirectory=foundation&rev=develop" },
+    { name = "openjiuwen-security", specifier = ">=0.0.2,<0.1.0" },
     { name = "opentelemetry-api", specifier = ">=1.28.0,<1.42" },
     { name = "opentelemetry-api", marker = "extra == 'harmony'", specifier = ">=1.28.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = ">=1.28.0,<1.42" },
@@ -2476,7 +2459,6 @@ requires-dist = [
     { name = "referencing", marker = "extra == 'harmony'", specifier = ">=0.37.0,<1" },
     { name = "ruamel-yaml", specifier = ">=0.18.0" },
     { name = "ruamel-yaml", marker = "extra == 'harmony'", specifier = ">=0.18.0" },
-    { name = "security-mask", git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef" },
     { name = "skillnet-ai", specifier = "==0.0.16" },
     { name = "skillnet-ai", marker = "extra == 'harmony'", specifier = "==0.0.16" },
     { name = "slack-bolt", specifier = ">=1.30.0" },
@@ -3575,13 +3557,13 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.16"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#decb0ec0c8ccd5b59fc69e2fc4031a20c6c894a2" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=dev-stable#73991acb7eec8ad1eea4ef1eccba3bea79947c3b" }
 dependencies = [
-    { name = "agent-shield" },
     { name = "agentdescent" },
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "alembic" },
+    { name = "anthropic" },
     { name = "anyio" },
     { name = "beautifulsoup4" },
     { name = "cacheout" },
@@ -3591,6 +3573,7 @@ dependencies = [
     { name = "fastmcp" },
     { name = "filelock" },
     { name = "gitcode-api" },
+    { name = "html-to-pptx" },
     { name = "json-repair" },
     { name = "loguru" },
     { name = "mcp" },
@@ -3599,8 +3582,11 @@ dependencies = [
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "oauthlib" },
     { name = "openai" },
+    { name = "openjiuwen-security" },
     { name = "openpyxl" },
     { name = "pdfplumber" },
+    { name = "pillow" },
+    { name = "playwright" },
     { name = "portalocker" },
     { name = "pycryptodome" },
     { name = "pymilvus" },
@@ -3695,6 +3681,28 @@ link-mtls = [
     { name = "httpcore" },
     { name = "httpx" },
     { name = "uvicorn" },
+]
+
+[[package]]
+name = "openjiuwen-security"
+version = "0.0.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "mcp" },
+    { name = "pydantic" },
+    { name = "python-multipart" },
+    { name = "pyyaml" },
+    { name = "tree-sitter" },
+    { name = "tree-sitter-bash" },
+    { name = "tree-sitter-batch" },
+    { name = "tree-sitter-pwsh" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b9/86/83f84802b84a99622ece31f2503f985da5d947507e1eb7c2fcdf29cb2325/openjiuwen_security-0.0.2-py3-none-any.whl", hash = "sha256:bb7ef9ee532eda8a6fccecbd898828100dd7576c9bf366391ed4758993b01a2c", size = 1029433, upload-time = "2026-12-02T06:22:32.857Z" },
 ]
 
 [[package]]
@@ -4050,6 +4058,25 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ea/dd/65804b0c2925a1c821a05502ea57517b69a073ff400d25ab9faa3a2cf012/platformdirs-4.11.12.tar.gz", hash = "sha256:e8dc1cb58f1153fd7f61db1374317770baababec2480b37b8f01c6cc25b45267", size = 40016, upload-time = "2026-09-22T01:02:36.973Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ec/2b/69de6317fbf48865bb12aa56c9cfcfff46b3add0cd45250725d96146dce0/platformdirs-4.11.12-py3-none-any.whl", hash = "sha256:b1ba966ac76153d9985a0787ffab951e7c18416189873d4e4ddb2c8a04a0a254", size = 24976, upload-time = "2026-09-22T01:02:35.742Z" },
+]
+
+[[package]]
+name = "playwright"
+version = "1.65.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "greenlet" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/57/e5/a02f83086bdc1d3737f6600d32002677dd5ac9bccd7780c7d4acc2680233/playwright-1.65.3.tar.gz", hash = "sha256:fbe0fd38372d3ca749f5d0b9fabfc4d7219312e22221d2f3c89bd0ba4ad144bf", size = 10226043, upload-time = "2026-12-01T22:25:05.68Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/48/7f/4c23d00929596f5c89f1b52b4bcc0dfdf1438f9ef0d3b500e1c951cc146d/playwright-1.65.3-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:2456d6192714c6ac74157beb1db37e37d760b7da087ccdd9cdd265fda3000542", size = 50303241, upload-time = "2026-12-01T22:24:42.147Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/f7/72b7ba0e8b7ce85e8648fb5292ebbd8f9981d87dbd081dcb071d3eb9c8e6/playwright-1.65.3-py3-none-macosx_11_0_arm64.whl", hash = "sha256:eace3b4f17ff65d44c2460b1abdbc01e8722b0680527ef6c0055ef2175b8947e", size = 48759625, upload-time = "2026-12-01T22:24:45.591Z" },
+    { url = "https://files.pythonhosted.org/packages/64/6d/e4593d81fd3d918ebf94ba0d2ddc2b431daebffb1f7196e9bcd5032692ee/playwright-1.65.3-py3-none-macosx_11_0_universal2.whl", hash = "sha256:3d74faa13cd55a6021c79ec9c2c8e9dbc42d0189d0da33934b62ecee4c5b9ca1", size = 50303242, upload-time = "2026-12-01T22:24:48.558Z" },
+    { url = "https://files.pythonhosted.org/packages/83/c3/a8f0cdfb74f3f003cef75d542043a051927ba13d9d32d1d4852601bff53e/playwright-1.65.3-py3-none-manylinux1_x86_64.whl", hash = "sha256:e1615b0858acfc20ca2b81bfdb74a0792a5e614889f296300d222446a55a77bf", size = 54398060, upload-time = "2026-12-01T22:24:51.498Z" },
+    { url = "https://files.pythonhosted.org/packages/68/82/66829d7dd832368e02dba6345b3ee0efe5f8e1d00a9d74056dc256455fec/playwright-1.65.3-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ab3661382c10e654ac9fb5623958d8d349d1971e078ee9ac58fe78f19395413f", size = 53620824, upload-time = "2026-12-01T22:24:54.754Z" },
+    { url = "https://files.pythonhosted.org/packages/93/cd/6b067ff7c449c93095a846464a051bc7274a3d8afd12702e3170362a21cf/playwright-1.65.3-py3-none-win32.whl", hash = "sha256:ca8d8dd27d678b2beea9bde3dc3819f7e461848ea197eb5578c006bc9d2f91a8", size = 42583553, upload-time = "2026-12-01T22:24:57.489Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/20/903370e136597096197c6a1516a51da837667f73e3a138514178cd85e62d/playwright-1.65.3-py3-none-win_amd64.whl", hash = "sha256:679ef01e2b5af0d46338945614abb1d9243bba6c89a541ea1683140f25582cb4", size = 42583562, upload-time = "2026-12-01T22:25:00.248Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/f9/580e46ee19dc0edb16f5fd9414102914eef09a6964b8e7c39bc53b46b811/playwright-1.65.3-py3-none-win_arm64.whl", hash = "sha256:ca342de62a57ebb7576bbe0d26474ffcd6b28473d7a33b90f38f1ae331852c59", size = 38164257, upload-time = "2026-12-01T22:25:03.249Z" },
 ]
 
 [[package]]
@@ -5488,11 +5515,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/46/f5af3402b579fd5e11573ce652019a67074317e18c1935cc0b4ba9b35552/secretstorage-3.5.0-py3-none-any.whl", hash = "sha256:0ce65888c0725fcb2c5bc0fdb8e5438eece02c523557ea40ce0703c266248137", size = 15554, upload-time = "2025-11-23T19:02:51.545Z" },
 ]
-
-[[package]]
-name = "security-mask"
-version = "0.1.0"
-source = { git = "https://gitcode.com/openJiuwen/agent-security.git?subdirectory=foundation%2Fsecurity-mask&rev=6d7535af77a1beae9a6a7333a8a664d423a05bef#6d7535af77a1beae9a6a7333a8a664d423a05bef" }
 
 [[package]]
 name = "setuptools"

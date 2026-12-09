@@ -196,6 +196,48 @@ def test_stream_emits_ordered_chunks_and_completes(dp, server, monkeypatch):
     assert ws.sent[0]["body"]["delta"] == "第一段"
 
 
+@pytest.mark.parametrize("tenant", [False, True])
+def test_stream_continues_after_large_tool_result(dp, server, monkeypatch, tenant):
+    from jiuwenswarm.server import ws_send
+    from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_chunk
+
+    monkeypatch.setattr(ws_send, "AGENT_WS_SEND_BUDGET_BYTES", 4096)
+    req = _request(stream=True)
+    raw = [{"content": "NVD CVE" * 2000}]
+    tool_chunk = AgentResponseChunk(
+        request_id=req.request_id, channel_id="web", is_complete=False,
+        payload={
+            "event_type": "chat.tool_result", "tool_name": "fetch_webpage",
+            "tool_call_id": "call-nvd", "result": "NVD 查询成功", "success": True,
+            "raw_output": raw,
+        },
+    )
+    agent = StubAgent([tool_chunk, _chunk(req.request_id, "继续生成周报"),
+                       _chunk(req.request_id, "周报已生成", complete=True)])
+    monkeypatch.setattr(dp, "_uses_tenant_pool", lambda _r: tenant)
+    if tenant:
+        async def prepare(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(server, "_tenant_pool", lambda: agent)
+        monkeypatch.setattr(dp, "_prepare_tenant_code_mode_chat_turn", prepare)
+    else:
+        _install_agent(dp, monkeypatch, agent)
+
+    ws = _run_stream(dp, server, req)
+
+    assert len(ws.sent) == 3
+    assert [frame["sequence"] for frame in ws.sent] == [0, 1, 2]
+    payload = parse_agent_server_wire_chunk(ws.sent[0]).payload
+    assert payload["event_type"] == "chat.tool_result"
+    assert payload["success"] is True
+    assert payload["raw_output_omitted"] is True
+    assert ws.sent[1]["body"]["delta"] == "继续生成周报"
+    assert ws.sent[2]["response_kind"] == "e2a.complete"
+    assert tool_chunk.payload["raw_output"] is raw
+    assert raw[0]["content"] == "NVD CVE" * 2000
+
+
 def test_stream_cleans_up_session_task_registry(dp, server, monkeypatch):
     req = _request(stream=True, session_id="s-cleanup")
     _install_agent(dp, monkeypatch, StubAgent([_chunk(req.request_id, "x", complete=True)]))

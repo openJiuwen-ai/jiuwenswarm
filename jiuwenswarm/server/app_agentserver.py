@@ -241,6 +241,17 @@ _t_step = time.perf_counter()
 reset_free_search_runtime_flags()
 _log_step_elapsed("reset_free_search_runtime_flags", _t_step)
 
+# agent-core spawn 出口剥离 Track B 业务键（printenv 泄露问题）：必须在任何
+# 会话/工具执行之前安装，flash/deep/code 三种模式一律生效；faas 入口
+# （extensions/clawee.py）不经本文件，在其初始化链独立安装。
+_t_import = time.perf_counter()
+from jiuwenswarm.server.runtime.spawn_env_strip_patch import apply_spawn_env_strip_patch
+_log_import_elapsed("server.runtime.spawn_env_strip_patch", _t_import)
+
+_t_step = time.perf_counter()
+apply_spawn_env_strip_patch()
+_log_step_elapsed("apply_spawn_env_strip_patch", _t_step)
+
 _t_import = time.perf_counter()
 from jiuwenswarm.agents.harness.common.tools.bash_tool_safety import (
     install_shell_tool_safety_hooks,

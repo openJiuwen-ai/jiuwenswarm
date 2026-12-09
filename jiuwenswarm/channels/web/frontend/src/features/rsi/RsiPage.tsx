@@ -71,9 +71,10 @@ export function RsiPage({ collapsed, onCollapse, openCreateNonce = 0 }: RsiPageP
   );
 
   const hasSelection = Boolean(selectedTaskId);
+  const showIntro = !hasSelection;
 
   return (
-    <div className={hasSelection ? 'rsi-page' : 'rsi-page rsi-page--intro'} data-testid="rsi-page">
+    <div className={showIntro ? 'rsi-page rsi-page--intro' : 'rsi-page'} data-testid="rsi-page">
       {list.length > 0 && (
         <RsiRail
           tasks={list}
@@ -88,7 +89,7 @@ export function RsiPage({ collapsed, onCollapse, openCreateNonce = 0 }: RsiPageP
         />
       )}
 
-      <div className={hasSelection ? 'rsi-detail' : 'rsi-detail rsi-detail--intro'} data-testid="rsi-detail">
+      <div className={showIntro ? 'rsi-detail rsi-detail--intro' : 'rsi-detail'} data-testid="rsi-detail">
         {hasSelection ? (
           <RsiDetail />
         ) : (
@@ -96,7 +97,11 @@ export function RsiPage({ collapsed, onCollapse, openCreateNonce = 0 }: RsiPageP
         )}
       </div>
 
-      <CreateExperimentDialog open={createOpen} onClose={() => setCreateOpen(false)} onCreated={handleCreated} />
+      <CreateExperimentDialog
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreated={handleCreated}
+      />
 
       {/* 列表错误兜底提示（不阻断页面） */}
       {listError && (

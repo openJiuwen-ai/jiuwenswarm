@@ -59,6 +59,10 @@ from jiuwenswarm.common.config import (
     resolve_shared_ttse_bank,
 )
 from jiuwenswarm.common.utils import get_agent_workspace_dir
+from jiuwenswarm.agents.harness.common.multimodal.image_budget import (
+    resolve_multimodal_image_max_count,
+    resolve_multimodal_image_total_bytes,
+)
 from jiuwenswarm.agents.harness.common.tools.model_capabilities import (
     supports_native_image,
 )
@@ -136,6 +140,10 @@ _COMMON_RAIL_NAMES: tuple[str, ...] = (
     # Session-level OfficeAce user profile (same family as PERSONAL_CONTEXT).
     # Provider returns None when credentials/provider gate is off.
     registry.OFFICE_ACE_USER_PROFILE,
+    # Team-scoped external memory (user-level memory cloud): leader-only
+    # sync_turn, all-member external_memory_search, role-gated prefetch.
+    # Provider returns None when external-memory / team gates are off.
+    registry.TEAM_EXTERNAL_MEMORY,
     registry.PLUGIN_RAILS,
     registry.SKILL_RETRIEVAL_PROMPT,
     registry.SYMPHONY_ORCHESTRATION_PROMPT,
@@ -193,6 +201,7 @@ _CODE_RAIL_NAMES: tuple[str, ...] = (
     registry.TEAM_ADMISSION,
     registry.PERSONAL_CONTEXT,
     registry.OFFICE_ACE_USER_PROFILE,
+    registry.TEAM_EXTERNAL_MEMORY,
     registry.CODE_TASK_PLANNING,
     registry.CODE_AGENT_RAIL,
     registry.USER_HOOKS,
@@ -837,9 +846,14 @@ def _multimodal_image_rail_params(
     react = _config_section(config, "react")
     return {
         "enable_image_multimodal": bool(native_image_enabled),
-        "max_total_bytes": react.get("multimodal_image_budget", 0),
+        # 字节预算缺项回落到出厂默认而非 0：0 是"不限"，缺省即不限等于没有闸门。
+        "max_total_bytes": resolve_multimodal_image_total_bytes(
+            react.get("multimodal_image_budget")
+        ),
         "max_visual_tokens": react.get("multimodal_image_token_budget", 0),
-        "max_count": react.get("multimodal_image_max_count", 0),
+        "max_count": resolve_multimodal_image_max_count(
+            react.get("multimodal_image_max_count")
+        ),
     }
 
 

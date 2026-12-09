@@ -1,14 +1,15 @@
 /**
- * RSI 创建实验弹窗（三分支：Harness 优化 / 产物优化·论文 / 产物优化·程序）。
+ * RSI 创建实验弹窗（分支：Harness / 产物·论文 / 产物·程序 / 产物·演示文稿）。
  * 字段对齐契约 §6.1 task.create 入参。数据集走 rsi.dataset.validate，
- * 数据集路径复用 path.select_files（单文件），产物路径沿用 path.select_directory。
+ * 数据集路径复用 path.select_files（单文件），产物路径沿用 path.select_directory；
+ * 演示文稿基线 PPTX 走 selectLocalFiles（单文件）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Input, Select } from '../../../components/ui';
-import { rsiDatasetValidate, rsiTaskCreate, rsiTaskList, rsiTrainingStart } from '../rsiApi';
+import { rsiDatasetValidate, rsiTaskCreate, rsiTrainingStart, uploadRsiPptAsset } from '../rsiApi';
 import type { RsiArtifactType, RsiScenario, RsiTaskCreateParams, RsiTaskListItem, RsiTaskStatus } from '../types';
 import { selectProjectDirectory } from '../../../features/workspace/projectDirectoryPicker';
 import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
@@ -67,21 +68,31 @@ interface CreateExperimentDialogProps {
   onCreated: (item: RsiTaskListItem) => void;
 }
 
-type Branch = 'HARNESS' | 'PAPER' | 'PROGRAM';
+type Branch = 'HARNESS' | 'PAPER' | 'PROGRAM' | 'PRESENTATION';
 
 const DEFAULT_RSI_PACKAGE_ID = '';
+/** Presentation FlowConfig default is 43200s (12h). Allow fractional hours (e.g. 0.1 = 6 min). */
+const DEFAULT_MAX_RUNTIME_HOURS = 12;
+const MIN_MAX_RUNTIME_HOURS = 0.1;
+const MAX_MAX_RUNTIME_HOURS = 72;
+const DEFAULT_MAX_ITERATIONS = 3;
+const MIN_MAX_ITERATIONS = 1;
 
 interface FormState {
   name: string;
   scenario: RsiScenario;
-  artifactType: RsiArtifactType; // paper | program
+  artifactType: RsiArtifactType;
   optimizer: string;
   tester: string;
   datasetFile: string;
   evaluationMethod: string;
   maxIterations: number;
+  /** Presentation wall-clock budget in hours (converted to seconds on submit). */
+  maxRuntimeHours: number;
   optimizationInstruction: string;
   artifactPath: string;
+  templateFile: File | null;
+  materialFiles: File[];
   webProxy: string;
 }
 
@@ -94,9 +105,12 @@ function defaultForm(): FormState {
     tester: '',
     datasetFile: '',
     evaluationMethod: 'agent',
-    maxIterations: 2,
+    maxIterations: DEFAULT_MAX_ITERATIONS,
+    maxRuntimeHours: DEFAULT_MAX_RUNTIME_HOURS,
     optimizationInstruction: '',
     artifactPath: '',
+    templateFile: null,
+    materialFiles: [],
     webProxy: '',
   };
 }
@@ -109,6 +123,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
   const [submitting, setSubmitting] = useState(false);
   const [datasetValid, setDatasetValid] = useState<null | { valid: boolean; count: number | null }>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const templateInputRef = useRef<HTMLInputElement>(null);
+  const materialsInputRef = useRef<HTMLInputElement | null>(null);
 
   const branch: Branch = form.scenario === 'HARNESS' ? 'HARNESS' : form.artifactType;
 
@@ -122,8 +138,31 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     if (branch === 'PAPER' && !form.optimizationInstruction.trim() && !form.artifactPath) {
       e.paper = t('rsi.createDialog.validation.paperOrInstruction');
     }
+    if (branch === 'PRESENTATION' && !form.optimizationInstruction.trim() && !form.artifactPath) {
+      e.presentation = t('rsi.createDialog.validation.presentationOrInstruction');
+    }
     if (branch === 'PROGRAM' && !form.artifactPath) {
       e.program = t('rsi.createDialog.validation.programRequired');
+    }
+    if (branch !== 'PROGRAM') {
+      const iterations = form.maxIterations;
+      if (
+        !Number.isFinite(iterations) ||
+        !Number.isInteger(iterations) ||
+        iterations < MIN_MAX_ITERATIONS
+      ) {
+        e.maxIterations = t('rsi.createDialog.validation.maxIterationsInvalid');
+      }
+    }
+    if (branch === 'PRESENTATION') {
+      const hours = form.maxRuntimeHours;
+      if (
+        !Number.isFinite(hours) ||
+        hours < MIN_MAX_RUNTIME_HOURS ||
+        hours > MAX_MAX_RUNTIME_HOURS
+      ) {
+        e.maxRuntime = t('rsi.createDialog.validation.maxRuntimeInvalid');
+      }
     }
     return e;
   }, [form, branch, t]);
@@ -183,6 +222,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           scenario: 'HARNESS',
           artifactType: 'PAPER',
           artifactPath: '',
+          templateFile: null,
+          materialFiles: [],
           optimizationInstruction: '',
           webProxy: '',
         };
@@ -191,18 +232,41 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     });
   }, []);
 
-  // 切换产物子类型（论文 / 程序）
+  // 切换产物子类型（论文 / 程序 / 演示文稿）
   const switchArtifactType = useCallback((at: RsiArtifactType) => {
     setShowErrors(false);
     setForm((f) => {
-      if (at === 'PAPER') return { ...f, artifactType: 'PAPER', artifactPath: '' };
+      if (at === 'PAPER') {
+        return {
+          ...f,
+          artifactType: 'PAPER',
+          artifactPath: '',
+          templateFile: null,
+          materialFiles: [],
+          webProxy: f.webProxy,
+        };
+      }
+      if (at === 'PRESENTATION') {
+        return {
+          ...f,
+          artifactType: 'PRESENTATION',
+          artifactPath: '',
+          webProxy: '',
+          maxIterations: Math.max(
+            Number.isFinite(f.maxIterations) ? Math.trunc(f.maxIterations) : DEFAULT_MAX_ITERATIONS,
+            MIN_MAX_ITERATIONS,
+          ),
+        };
+      }
       return {
         ...f,
         artifactType: 'PROGRAM',
         artifactPath: '',
+        templateFile: null,
+        materialFiles: [],
         optimizationInstruction: '',
         webProxy: '',
-        maxIterations: 3,
+        maxIterations: DEFAULT_MAX_ITERATIONS,
       };
     });
   }, []);
@@ -213,25 +277,26 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
 
   const pickPath = useCallback(
     async (target: 'dataset' | 'artifact') => {
-      if (target === 'artifact' && branch === 'PAPER') {
-        const result = await selectProjectDirectory();
-        if (!result.ok || !result.path) return;
-        update('artifactPath', result.path);
-        return;
-      }
       if (target === 'dataset') {
         const fileResult = await selectLocalFiles(false);
         const file = fileResult.ok ? fileResult.files[0] : undefined;
         if (!file?.path) return;
         update('datasetFile', file.path);
         setDatasetValid(null);
-      } else {
-        const result = await selectProjectDirectory();
-        if (!result.ok || !result.path) return;
-        update('artifactPath', result.path);
+        return;
       }
+      if (branch === 'PRESENTATION') {
+        const fileResult = await selectLocalFiles(false);
+        const file = fileResult.ok ? fileResult.files[0] : undefined;
+        if (!file?.path) return;
+        update('artifactPath', file.path);
+        return;
+      }
+      const result = await selectProjectDirectory();
+      if (!result.ok || !result.path) return;
+      update('artifactPath', result.path);
     },
-    [branch, form.artifactPath, update],
+    [branch, update],
   );
 
 
@@ -241,6 +306,14 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
     if (hasValidationErrors) return;
     setSubmitting(true);
     try {
+      const templatePath =
+        branch === 'PRESENTATION' && form.templateFile
+          ? await uploadRsiPptAsset([form.templateFile], 'template')
+          : null;
+      const materialsPath =
+        branch === 'PRESENTATION' && form.materialFiles.length
+          ? await uploadRsiPptAsset(form.materialFiles, 'material')
+          : null;
       const createParams: RsiTaskCreateParams =
         branch === 'HARNESS'
           ? {
@@ -263,8 +336,18 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 optimizer: form.optimizer,
               },
               ...(branch !== 'PROGRAM' ? { max_iterations: form.maxIterations } : {}),
+              ...(branch === 'PRESENTATION'
+                ? {
+                    // Do not silently clamp here — validation already enforces the range.
+                    max_runtime_seconds: Math.round(form.maxRuntimeHours * 3600),
+                  }
+                : {}),
               ...(form.optimizationInstruction ? { optimization_instruction: form.optimizationInstruction } : {}),
-              ...(form.artifactPath ? { artifact_path: form.artifactPath } : {}),
+              ...(form.artifactPath.trim()
+                ? { artifact_path: form.artifactPath.trim() }
+                : {}),
+              ...(templatePath ? { template_path: templatePath } : {}),
+              ...(materialsPath ? { materials_path: materialsPath } : {}),
               ...(branch === 'PAPER' && form.webProxy.trim() ? { web_proxy: form.webProxy.trim() } : {}),
             };
       const res = await rsiTaskCreate(createParams);
@@ -276,29 +359,23 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
         /* 启动失败保留 CREATED，不阻断创建反馈 */
       }
 
-      let item: RsiTaskListItem | undefined;
-      try {
-        item = (await rsiTaskList()).find((candidate) => candidate.task_id === res.task_id);
-      } catch {
-        // The create/start response is still useful when the follow-up list
-        // snapshot is temporarily unavailable.
-      }
-      if (!item) {
-        item = {
-          task_id: res.task_id,
-          name: form.name.trim(),
-          scenario: form.scenario,
-          artifact_type: form.scenario === 'ARTIFACT' ? form.artifactType : null,
-          status: nextStatus,
-          iter: { current: 0, total: form.maxIterations },
-          score: null,
-          best: null,
-          base: null,
-          gain: null,
-          running: nextStatus === 'RUNNING',
-          created_at: new Date().toISOString(),
-        };
-      }
+      // 勿再 await rsiTaskList：training.start 后 AgentServer 会立刻跑 PPT flow，
+      // 同连接上的 list 常被堵住数秒，弹窗表现为「点击创建卡死」。
+      // 用 create/start 结果乐观写入列表即可；推送/详情拉取会补齐字段。
+      const item: RsiTaskListItem = {
+        task_id: res.task_id,
+        name: form.name.trim(),
+        scenario: form.scenario,
+        artifact_type: form.scenario === 'ARTIFACT' ? form.artifactType : null,
+        status: nextStatus,
+        iter: { current: 0, total: form.maxIterations },
+        score: null,
+        best: null,
+        base: null,
+        gain: null,
+        running: nextStatus === 'RUNNING' || nextStatus === 'QUEUED',
+        created_at: new Date().toISOString(),
+      };
       onCreated(item);
       onClose();
       setForm(defaultForm());
@@ -314,6 +391,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
 
   // 程序优化无"最大迭代轮次"字段（样式概要明确）
   const showMaxIterations = branch !== 'PROGRAM';
+  const firstMaterial = form.materialFiles[0];
+  const materialsName = firstMaterial ? firstMaterial.webkitRelativePath.split('/')[0] || firstMaterial.name : '';
 
   return (
     <dialog
@@ -346,6 +425,13 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           <div className="rsi-create-dialog__info-bar">
             <TipIcon className="w-3.5 h-3.5 shrink-0" />
             <span>{t('rsi.createDialog.paperInfoBar')}</span>
+          </div>
+        )}
+
+        {branch === 'PRESENTATION' && (
+          <div className="rsi-create-dialog__info-bar">
+            <TipIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('rsi.createDialog.presentationInfoBar')}</span>
           </div>
         )}
 
@@ -387,6 +473,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
                 active={form.artifactType === 'PROGRAM'}
                 onClick={() => switchArtifactType('PROGRAM')}
                 label={t('rsi.createDialog.subtypeProgram')}
+              />
+              <BranchButton
+                active={form.artifactType === 'PRESENTATION'}
+                onClick={() => switchArtifactType('PRESENTATION')}
+                label={t('rsi.createDialog.subtypePresentation')}
               />
             </div>
           </Field>
@@ -504,9 +595,119 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
           </>
         )}
 
+        {branch === 'PRESENTATION' && (
+          <>
+            <Field label={t('rsi.createDialog.presentationInstructionLabel')}>
+              <textarea
+                className="rsi-input"
+                rows={4}
+                value={form.optimizationInstruction}
+                onChange={(e) => update('optimizationInstruction', e.target.value)}
+                placeholder={t('rsi.createDialog.presentationInstructionPlaceholder')}
+              />
+            </Field>
+            <Field label={t('rsi.createDialog.presentationPptxLabel')}>
+              <PathInput
+                value={form.artifactPath}
+                placeholder={t('rsi.createDialog.presentationPptxPlaceholder')}
+                onPick={() => pickPath('artifact')}
+                onClear={() => update('artifactPath', '')}
+                icon="file"
+              />
+              {showErrors && validationErrors.presentation && <Err text={validationErrors.presentation} />}
+            </Field>
+            <Field label={t('rsi.createDialog.presentationTemplateLabel')}>
+              <input
+                ref={templateInputRef}
+                type="file"
+                accept=".ppt,.pptx,.html,.htm"
+                hidden
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  if (file) update('templateFile', file);
+                  event.currentTarget.value = '';
+                }}
+              />
+              <PathInput
+                value={form.templateFile?.name ?? ''}
+                placeholder={t('rsi.createDialog.presentationTemplatePlaceholder')}
+                onPick={() => templateInputRef.current?.click()}
+                onClear={() => update('templateFile', null)}
+                icon="file"
+              />
+            </Field>
+            <Field label={t('rsi.createDialog.presentationMaterialsLabel')}>
+              <input
+                ref={(input) => {
+                  materialsInputRef.current = input;
+                  input?.setAttribute('webkitdirectory', '');
+                }}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  if (files.length) update('materialFiles', files);
+                  event.currentTarget.value = '';
+                }}
+              />
+              <PathInput
+                value={materialsName}
+                placeholder={t('rsi.createDialog.presentationMaterialsPlaceholder')}
+                onPick={() => materialsInputRef.current?.click()}
+                onClear={() => update('materialFiles', [])}
+              />
+            </Field>
+          </>
+        )}
+
         {showMaxIterations && (
           <Field label={t('rsi.createDialog.maxIterationsLabel')}>
-            <SegmentedSlider value={form.maxIterations} min={1} max={5} onChange={(v) => update('maxIterations', v)} />
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={MIN_MAX_ITERATIONS}
+              step={1}
+              value={Number.isFinite(form.maxIterations) ? String(form.maxIterations) : ''}
+              onChange={(value) => {
+                const trimmed = value.trim();
+                if (!trimmed) {
+                  update('maxIterations', Number.NaN);
+                  return;
+                }
+                const next = Number(trimmed);
+                update('maxIterations', Number.isFinite(next) ? next : Number.NaN);
+              }}
+              invalid={showErrors && Boolean(validationErrors.maxIterations)}
+              aria-label={t('rsi.createDialog.maxIterationsLabel')}
+            />
+            {showErrors && validationErrors.maxIterations && <Err text={validationErrors.maxIterations} />}
+          </Field>
+        )}
+
+        {branch === 'PRESENTATION' && (
+          <Field label={t('rsi.createDialog.maxRuntimeLabel')} tip={t('rsi.createDialog.maxRuntimeTip')}>
+            <Input
+              type="number"
+              inputMode="decimal"
+              min={MIN_MAX_RUNTIME_HOURS}
+              max={MAX_MAX_RUNTIME_HOURS}
+              step={0.1}
+              value={Number.isFinite(form.maxRuntimeHours) ? String(form.maxRuntimeHours) : ''}
+              onChange={(value) => {
+                const trimmed = value.trim();
+                if (!trimmed) {
+                  update('maxRuntimeHours', Number.NaN);
+                  return;
+                }
+                const next = Number(trimmed);
+                update('maxRuntimeHours', Number.isFinite(next) ? next : Number.NaN);
+              }}
+              suffix={t('rsi.createDialog.maxRuntimeUnit')}
+              invalid={showErrors && Boolean(validationErrors.maxRuntime)}
+              aria-label={t('rsi.createDialog.maxRuntimeLabel')}
+            />
+            {showErrors && validationErrors.maxRuntime && <Err text={validationErrors.maxRuntime} />}
           </Field>
         )}
 
@@ -521,8 +722,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
             className="rsi-btn rsi-btn--primary rsi-create-dialog__submit"
             onClick={handleSubmit}
             disabled={submitting}
+            aria-busy={submitting}
           >
-            {t('rsi.createDialog.submit')}
+            {submitting
+              ? t('rsi.createDialog.submitting', { defaultValue: '创建中…' })
+              : t('rsi.createDialog.submit')}
           </button>
         </div>
       </div>
@@ -687,16 +891,41 @@ function PathInput({
   value,
   placeholder,
   onPick,
+  onClear,
   icon = 'folder',
 }: {
   value: string;
   placeholder: string;
   onPick: () => void;
+  onClear?: () => void;
   icon?: 'file' | 'folder';
 }) {
+  const { t } = useTranslation();
+  const showClear = Boolean(onClear && value.trim());
   return (
-    <div className="rsi-create-dialog__path-input">
+    <div className={'rsi-create-dialog__path-input' + (showClear ? ' rsi-create-dialog__path-input--clearable' : '')}>
       <Input value={value} readOnly placeholder={placeholder} />
+      {showClear ? (
+        <button
+          type="button"
+          className="rsi-create-dialog__path-btn rsi-create-dialog__path-btn--clear"
+          onClick={onClear}
+          aria-label={t('rsi.createDialog.clearPath', { defaultValue: '清除' })}
+          title={t('rsi.createDialog.clearPath', { defaultValue: '清除' })}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            aria-hidden="true"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      ) : null}
       <button type="button" className="rsi-create-dialog__path-btn" onClick={onPick} aria-label="browse">
         {icon === 'file' ? (
           <svg
@@ -766,44 +995,3 @@ function ModelSelect({ value, onChange }: { value: string; onChange: (v: string)
   );
 }
 
-function SegmentedSlider({
-  value,
-  min,
-  max,
-  onChange,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  onChange: (v: number) => void;
-}) {
-  const segments: number[] = [];
-  for (let i = min; i <= max; i++) segments.push(i);
-  const pct = ((value - min) / (max - min)) * 100;
-
-  return (
-    <div className="rsi-segmented-slider">
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={1}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="rsi-segmented-slider__input"
-        style={{ '--rsi-slider-pct': pct + '%' } as React.CSSProperties}
-        aria-label="slider"
-      />
-      <div className="rsi-segmented-slider__labels">
-        {segments.map((seg) => (
-          <span
-            key={seg}
-            className={'rsi-segmented-slider__label' + (seg <= value ? ' rsi-segmented-slider__label--active' : '')}
-          >
-            {seg}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}

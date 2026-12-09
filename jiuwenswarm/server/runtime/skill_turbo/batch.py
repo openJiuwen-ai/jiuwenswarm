@@ -249,6 +249,8 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
     plan = ledger = state = None
     active_index = None
     paused = False
+    # 仅共享本次调用的初始化结果，段状态及恢复快照仍各自隔离。
+    batch_runtime_cache = {}
     task_id = str(task_id or '').removeprefix('todo:')
     workspace = inputs.get('metadata', {}).get('output_dir', '')
     signature = {'skill': skill, 'query': inputs.get('query', task), 'steps': copy.deepcopy(accelerators),
@@ -264,8 +266,12 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                 raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
             if accelerator == '__full__' or accelerators is not None:
                 raise SegmentInputError('invalid_args', 'invalid_auto_batch_mode')
-            if params is not None and not isinstance(params, dict):
-                raise SegmentInputError('invalid_args', 'params_must_be_object')
+        if params is not None and not isinstance(params, dict):
+            raise SegmentInputError('invalid_args', 'params_must_be_object')
+        from .execution_contract import prepare_contract, auto_selection
+        await prepare_contract(env, session, skill, inputs, resume_ctx=resume_ctx)
+        signature['query'] = inputs.get('query', task)
+        if auto_batch:
             signature['auto_request'] = {'accelerator': accelerator, 'params': copy.deepcopy(params)}
             if resume_ctx is not None:
                 control = resume_ctx.get('segment')
@@ -304,6 +310,15 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             params = None
             signature['steps'] = copy.deepcopy(accelerators)
             signature['shared_params'] = None
+        if inputs.get('execution_contract'):
+            if not isinstance(accelerators, list) or any(
+                not isinstance(step, dict) or 'id' not in step for step in accelerators
+            ):
+                raise SegmentInputError('invalid_args', 'batch_steps_invalid')
+            actual = auto_selection(inputs, [step['id'] for step in accelerators],
+                                    explicit=not auto_batch or inputs.get('execution_auto_explicit', False))
+            accelerators = accelerators[:len(actual)]
+        signature['steps'] = copy.deepcopy(accelerators)
         if workspace:
             signature['workspace_base'] = str(await asyncio.to_thread(Path(workspace).resolve))
         if resume_ctx is not None:
@@ -372,6 +387,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
                         resume_ctx=resume_ctx if index == resume_cursor else None,
                         user_input=user_input if resume_ctx is not None else None,
                         ledger_override=ledger, batch_control=control, force=step.force,
+                        batch_runtime_cache=batch_runtime_cache,
                     ):
                         if isinstance(chunk.payload, dict):
                             chunk.payload['batch_id'] = state['batch_id']
@@ -446,6 +462,7 @@ async def run_batch_stream(turbo, env, run_state, *, skill, accelerators=None, i
             for result in state['results']:
                 run_state.result['warnings'].extend(result.get('warnings', []))
     finally:
+        batch_runtime_cache.clear()
         if auto_batch:
             planned = signature['steps'] if isinstance(signature['steps'], list) else []
             run_state.result['planned_steps'] = [step.get('id') for step in planned if isinstance(step, dict)]

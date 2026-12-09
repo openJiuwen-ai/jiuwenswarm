@@ -549,7 +549,10 @@ def _merge_models_for_replace_all(
                 or not _values_match(item["model_provider"], resolved_mcc.get("client_provider"))
             ):
                 new_mcc["client_provider"] = item["model_provider"]
-            if not _values_match(item["temperature"], resolved_mco.get("temperature")):
+            # None = 前端未指定：应从配置中移除该键，而不是写入 null。
+            if item["temperature"] is None:
+                new_mco.pop("temperature", None)
+            elif not _values_match(item["temperature"], resolved_mco.get("temperature")):
                 new_mco["temperature"] = item["temperature"]
             reasoning_level = item.get("reasoning_level", "")
             if not _values_match(reasoning_level, resolved_mco.get("reasoning_level")):
@@ -582,7 +585,8 @@ def _merge_models_for_replace_all(
                     "verify_ssl": item["verify_ssl"],
                 },
                 "model_config_obj": {
-                    "temperature": item["temperature"],
+                    **({"temperature": item["temperature"]}
+                       if item["temperature"] is not None else {}),
                     **({"reasoning_level": _serialize_reasoning_level(item.get("reasoning_level"))}
                        if item.get("reasoning_level") else {}),
                 },
@@ -637,7 +641,11 @@ class _DummyBus:
 
 
 # RSI 方法由 AgentServer 处理，两个转发入口共用枚举集合，避免新增方法遗漏。
-_RSI_FORWARD_METHODS = frozenset(method.value for method in ReqMethod if method.value.startswith("rsi."))
+_RSI_FORWARD_METHODS = frozenset(
+    method.value
+    for method in ReqMethod
+    if method.value.startswith("rsi.") or method.value.startswith("ppt.rsi.")
+)
 
 # 仅转发到 Agent 的 Web method
 _FORWARD_REQ_METHODS = frozenset({
@@ -820,6 +828,7 @@ _FORWARD_REQ_METHODS = frozenset({
     "rsi.harness.install",
     "rsi.harness.versions.list",
     "rsi.harness.rollback",
+    "rsi.ppt.flow",
     "im.hosting.status",
     "im.hosting.discover",
     "im.hosting.targets.list",
@@ -990,6 +999,7 @@ _FORWARD_NO_LOCAL_HANDLER_METHODS = frozenset({
     "rsi.harness.install",
     "rsi.harness.versions.list",
     "rsi.harness.rollback",
+    "rsi.ppt.flow",
     "im.hosting.status",
     "im.hosting.discover",
     "im.hosting.targets.list",
@@ -1663,7 +1673,7 @@ async def _enterprise_models_list_payload(
             "api_key": "",
             "model_provider": str(entity.get("model_provider") or "").strip(),
             "timeout": entity.get("timeout", 60),
-            "temperature": parameters.get("temperature", 0.95),
+            "temperature": parameters.get("temperature"),
             "reasoning_level": "off" if reasoning_level is False else reasoning_level,
             "is_default": idx == 0,
             "alias": "",
@@ -1817,6 +1827,43 @@ def _ws_identity_scope(ws: Any) -> tuple[str | None, str | None]:
         return None, None
     group_id = str(routing.get("group_id") or "").strip() or None
     bot_id = str(routing.get("bot_id") or "").strip() or None
+    return group_id, bot_id
+
+
+# 会话删除时联动清理通知的后台任务强引用（asyncio 仅弱引用裸任务）。
+_session_delete_notify_tasks: set["asyncio.Task[None]"] = set()
+
+
+async def _safe_delete_session_notifications(session_id: str) -> None:
+    """会话删除后清理其通知（best-effort）。"""
+    try:
+        from jiuwenswarm.gateway.notifications.store import (
+            delete_notifications_for_session,
+        )
+
+        await delete_notifications_for_session(session_id=session_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[Notify] delete notifications for session failed session=%s",
+            session_id,
+            exc_info=True,
+        )
+
+
+def _fire_session_notify_cleanup(session_id: str) -> None:
+    """会话删除成功后异步清理对应通知，不阻塞删除返回。"""
+    task = asyncio.create_task(_safe_delete_session_notifications(session_id))
+    _session_delete_notify_tasks.add(task)
+    task.add_done_callback(_session_delete_notify_tasks.discard)
+
+
+def _notification_scope(ws: Any, params: dict[str, Any]) -> tuple[str | None, str | None]:
+    """通知读写身份 scope：连接级路由权威，REST 无连接身份时取 params 兜底。"""
+    group_id, bot_id = _ws_identity_scope(ws)
+    if not group_id:
+        group_id = str(params.get("group_id") or "").strip() or None
+    if not bot_id:
+        bot_id = str(params.get("bot_id") or "").strip() or None
     return group_id, bot_id
 
 
@@ -2845,10 +2892,15 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 raise _ConfigBadRequest(f"models[{idx}].api_key is required")
             if model_provider and model_provider not in available_model_providers:
                 raise _ConfigBadRequest(f"models[{idx}].model_provider must be one of: {available_model_providers}")
-            try:
-                temperature = float(item.get("temperature", 0.95))
-            except (ValueError, TypeError):
-                temperature = 0.95
+            # 缺省即“不指定”：多数端点会锁定或拒收采样参数，绝不能静默补一个值。
+            _raw_temperature = item.get("temperature")
+            if _raw_temperature in (None, ""):
+                temperature = None
+            else:
+                try:
+                    temperature = float(_raw_temperature)
+                except (ValueError, TypeError):
+                    temperature = None
             try:
                 timeout = int(item.get("timeout", 1800))
             except (ValueError, TypeError):
@@ -3108,7 +3160,7 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                     "api_base": mcc.get("api_base", ""),
                     "api_key": mcc.get("api_key", ""),
                     "model_provider": mcc.get("client_provider", ""),
-                    "temperature": mco.get("temperature", 0.95),
+                    "temperature": mco.get("temperature"),
                     "reasoning_level": "off" if mco.get("reasoning_level") is False else mco.get("reasoning_level", ""),
                     "is_default": is_default,
                     "alias": entry.get("alias", ""),
@@ -3194,10 +3246,15 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
         api_base = str(params.get("api_base") or "").strip()
         api_key = str(params.get("api_key") or "").strip()
         model_provider = _normalize_provider_value(str(params.get("model_provider") or "").strip())
-        try:
-            temperature = float(params.get("temperature", 0.95))
-        except (TypeError, ValueError):
-            temperature = 0.95
+        # 缺省即“不指定”，与 models 解析保持一致。
+        _raw_temperature = params.get("temperature")
+        if _raw_temperature in (None, ""):
+            temperature = None
+        else:
+            try:
+                temperature = float(_raw_temperature)
+            except (TypeError, ValueError):
+                temperature = None
 
         available_model_providers = [p.value for p in ProviderType]
         if model_provider and model_provider not in available_model_providers:
@@ -3229,7 +3286,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 "verify_ssl": bool(params.get("verify_ssl", False)),
             },
             "model_config_obj": {
-                "temperature": temperature,
+                # None = 未指定：省略该键，交由服务端默认值（多数端点会锁定/拒收采样参数）。
+                **({"temperature": temperature} if temperature is not None else {}),
             },
         }
 
@@ -4259,6 +4317,9 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                     "history_store_deleted": bool(history_store_deleted),
                 },
             )
+            # 会话删除成功（PG 真源已删）联动清理通知：通知的跳转目标已不存在。
+            if history_store_deleted:
+                _fire_session_notify_cleanup(session_id_to_delete)
             return
 
         from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
@@ -4279,6 +4340,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 resp = await ac.send_request(env)
                 if resp.ok:
                     pl = resp.payload if isinstance(resp.payload, dict) else {}
+                    # agent 侧删除成功：联动清理该会话的通知。
+                    _fire_session_notify_cleanup(session_id_to_delete)
                     await channel.send_response(ws, req_id, ok=True, payload=pl)
                     return
                 pl = resp.payload if isinstance(resp.payload, dict) else {}
@@ -4341,6 +4404,8 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
                 exc,
             )
         shutil.rmtree(session_dir)
+        # 本地目录删除成功：联动清理该会话的通知。
+        _fire_session_notify_cleanup(session_id_to_delete)
         await channel.send_response(ws, req_id, ok=True, payload={"session_id": session_id_to_delete})
 
     async def _project_list(ws, req_id, params, session_id):
@@ -7359,6 +7424,85 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
         )
         await channel.send_response(ws, req_id, ok=True, payload=payload)
 
+    async def _notification_list(ws, req_id, params, session_id, user_id=None):
+        """读当前用户通知。连接级身份权威优先；无连接身份时（REST）才取 params。"""
+        if not isinstance(params, dict):
+            await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
+            return
+        user_id = str(user_id or params.get("user_id") or "").strip()
+        if not user_id:
+            await channel.send_response(ws, req_id, ok=False, error="user_id is required", code="BAD_REQUEST")
+            return
+        group_id, bot_id = _notification_scope(ws, params)
+        since = str(params.get("since") or "").strip()
+        unread_raw = params.get("unread_only")
+        unread_only = unread_raw is True or str(unread_raw or "").strip().lower() in ("1", "true", "yes", "on")
+        try:
+            limit = int(params.get("limit") or 20)
+        except (TypeError, ValueError):
+            limit = 20
+        from jiuwenswarm.gateway.notifications.store import list_notifications
+
+        payload = await list_notifications(
+            user_id=user_id,
+            since=since,
+            unread_only=unread_only,
+            limit=limit,
+            group_id=group_id,
+            bot_id=bot_id,
+        )
+        await channel.send_response(ws, req_id, ok=True, payload=payload)
+
+    async def _notification_read(ws, req_id, params, session_id, user_id=None):
+        """标记通知已读：body.ids（nid 列表）或 body.all。"""
+        if not isinstance(params, dict):
+            await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
+            return
+        user_id = str(user_id or params.get("user_id") or "").strip()
+        if not user_id:
+            await channel.send_response(ws, req_id, ok=False, error="user_id is required", code="BAD_REQUEST")
+            return
+        group_id, bot_id = _notification_scope(ws, params)
+        raw_ids = params.get("ids")
+        ids = [str(x).strip() for x in raw_ids if str(x or "").strip()] if isinstance(raw_ids, list) else []
+        mark_all = params.get("all") is True or (
+            str(params.get("all") or "").strip().lower() in ("1", "true", "yes", "on")
+        )
+        if not ids and not mark_all:
+            await channel.send_response(ws, req_id, ok=False, error="ids or all is required", code="BAD_REQUEST")
+            return
+        from jiuwenswarm.gateway.notifications.store import mark_read
+
+        marked = await mark_read(
+            user_id=user_id, ids=ids, mark_all=mark_all, group_id=group_id, bot_id=bot_id,
+        )
+        await channel.send_response(ws, req_id, ok=True, payload={"marked": marked})
+
+    async def _notification_delete(ws, req_id, params, session_id, user_id=None):
+        """删除通知：body.ids（nid 列表）或 body.all（一键清空）。"""
+        if not isinstance(params, dict):
+            await channel.send_response(ws, req_id, ok=False, error="params must be object", code="BAD_REQUEST")
+            return
+        user_id = str(user_id or params.get("user_id") or "").strip()
+        if not user_id:
+            await channel.send_response(ws, req_id, ok=False, error="user_id is required", code="BAD_REQUEST")
+            return
+        group_id, bot_id = _notification_scope(ws, params)
+        raw_ids = params.get("ids")
+        ids = [str(x).strip() for x in raw_ids if str(x or "").strip()] if isinstance(raw_ids, list) else []
+        delete_all = params.get("all") is True or (
+            str(params.get("all") or "").strip().lower() in ("1", "true", "yes", "on")
+        )
+        if not ids and not delete_all:
+            await channel.send_response(ws, req_id, ok=False, error="ids or all is required", code="BAD_REQUEST")
+            return
+        from jiuwenswarm.gateway.notifications.store import delete_notifications
+
+        deleted = await delete_notifications(
+            user_id=user_id, ids=ids, delete_all=delete_all, group_id=group_id, bot_id=bot_id,
+        )
+        await channel.send_response(ws, req_id, ok=True, payload={"deleted": deleted})
+
     async def _cron_job_meta(ws, req_id, params, session_id):
         reg, cc, sid, aid = await _cron_context(params)
         if cc is None:
@@ -7755,6 +7899,9 @@ def _register_web_handlers(bind: WebHandlersBindParams) -> None:
     channel.register_method("cron.job.preview", _cron_job_preview)
     channel.register_method("cron.job.run_now", _cron_job_run_now)
     channel.register_method("cron.job.runs", _cron_job_runs)
+    channel.register_method("notification.list", _notification_list)
+    channel.register_method("notification.read", _notification_read)
+    channel.register_method("notification.delete", _notification_delete)
 
     from jiuwenswarm.gateway.channel_manager.web.web_method_register import (
         register_modular_web_methods,

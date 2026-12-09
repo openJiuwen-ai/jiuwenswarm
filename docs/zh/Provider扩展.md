@@ -58,3 +58,47 @@ async def register_extensions(registry):
 
 `set_config()` 仅在 Provider 提供 `write_process_config(config)` 时写回 Provider；
 否则记录 warning 并保持原有的本地 `config.yaml` 写回行为。
+
+## 沙箱技能元数据（SkillMeta）扩展
+
+用于脑手分离：技能的 SKILL.md 与脚本只存在于沙箱一侧，脑侧不保存任何技能文件。
+扩展把"沙箱里有哪些技能、在什么路径、是做什么的"提供给平台，平台把这份清单并入
+技能列表；模型经 `skill_tool` 按名称加载，读取自动经沙箱完成，加载成功后技能被激活。
+扩展只提供结构化数据：不编写提示词，也不决定模型如何加载技能。
+实现 `jiuwenswarm.extensions.sdk.skill_meta.SkillMetaSourceExtension` 后注册：
+
+```python
+from jiuwenswarm.extensions.sdk.skill_meta import SkillMeta, SkillMetaSourceExtension
+
+class MySkillMetaSource(SkillMetaSourceExtension):
+    async def initialize(self, config) -> None: ...
+    async def shutdown(self) -> None: ...
+
+    def fetch_skills(self) -> list[SkillMeta]:
+        return [SkillMeta(
+            name="csv-summary",                         # 必须与 sandbox_path 的最后一段相同
+            sandbox_path="/workspace/skills/csv-summary",  # 沙箱内绝对路径，与 launcher 挂载点一致
+            description="对 CSV 做行列统计并输出报告",      # 供模型选择技能
+            read_only=True,                              # 目录为只读挂载时声明；平台会提示模型不要修改
+        )]
+
+async def register_extensions(registry):
+    extension = MySkillMetaSource()
+    registry.register_skill_meta_source(extension)
+    return [extension]
+```
+
+契约要点（注册期校验，违例时该扩展加载失败，其他扩展不受影响）：
+
+- `fetch_skills()` 只在注册期调用一次，必须廉价、不做 IO；清单对整个进程生效，不按会话区分。
+- `name` 进程内唯一；与本地技能同名时保留本地技能；必须与 `sandbox_path` 的最后一段相同
+  （启用 / 停用名单按目录名过滤）。
+- `sandbox_path` 必须是以 `/` 开头的沙箱绝对路径，不含反斜杠和盘符。
+- `read_only` 可选，默认 `false`。技能目录以只读方式挂载时设为 `true`，平台会在系统提示词里提示模型
+  不要修改这些目录、需要变更时告知用户。它必须与实际的挂载方式一致。这个标记只对沙箱技能有意义，
+  本地上传的技能不受影响。
+- 沙箱技能本期不携带权限声明，加载时不弹出审批；后续工具调用照常经过通用权限检查。
+- 依赖 agent-core 对远端技能条目的支持；不支持时清单被忽略并记录一条告警，本地技能不受影响。
+
+完整设计见 server 模块 `docs/features/F_07_skill-tool-sandbox-unification.md`；示范模板见
+`examples/extensions/skill_meta_source/`。

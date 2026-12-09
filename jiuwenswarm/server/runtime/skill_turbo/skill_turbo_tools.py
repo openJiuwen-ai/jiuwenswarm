@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import time
 from contextvars import ContextVar, Token
@@ -303,6 +304,30 @@ _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT = {
         "skill_acceleration_exec again. If a todo is still in_progress, call "
         "todo_modify on the next turn to mark that step completed, then send "
         "the final reply."
+    ),
+}
+
+_PPT_BATCH_COMPLETED_HINT = {
+    "cn": (
+        "\n\n[SYSTEM] 本次 PPT 任务已结束，文件已成功发送。请基于已有产物摘要与检查记录收尾。"
+        "交付总结由系统发送，无需复述。"
+        "不再读取或扫描 PPT、大纲，不再执行检查或补修脚本，不重新发送文件，"
+        "也不要通过 invoke_tool 等入口重调发送工具。"
+        "已知未完成项如实说明，不在本轮自动补修；"
+        "不得把 partial、密度告警或失败页表述为全部通过。"
+        "不再调用 skill_acceleration_exec / skill_tool。"
+        "若仅剩当前任务的待办标记，按现有规则完成该标记后结束。"
+    ),
+    "en": (
+        "\n\n[SYSTEM] This PPT task has ended and the file has been sent. "
+        "Close out using the existing artifact summary and check records. "
+        "The system sends the delivery summary; do not repeat it. "
+        "Do not reopen or scan the PPT or outline, run checks or repair scripts, or resend the file. "
+        "Do not invoke the sender indirectly through invoke_tool or another entry point. "
+        "Disclose known unfinished items without automatically repairing them this turn; "
+        "do not describe partial quality, density warnings or failed pages as fully passed. "
+        "Do not call skill_acceleration_exec or skill_tool again. "
+        "If only the current task's todo remains, complete that marker under the existing rules, then finish."
     ),
 }
 
@@ -914,6 +939,13 @@ def _wrap_skill_turbo_result(
     """
     artifact_text = _build_artifact_summary(artifact_holder or {})
     ppt_summary = _ppt_delivery_summary(artifact_holder)
+    if result_dict.get('task_progress', {}).get('task_complete') is False:
+        clear_pending_ppt_delivery_summary()
+        parts = ['所选加速流程执行结束，原始任务尚未完成，请按 next_action 继续。']
+        if artifact_text:
+            parts.append(artifact_text)
+        result_dict['result'] = '\n\n'.join(parts)
+        return result_dict
     if result_dict.get("success"):
         lang = _resolve_stop_hint_language()
         parts = [result_dict.get("result") or ""]
@@ -1130,9 +1162,12 @@ def _wrap_segment_result(result, holder):
     clear_pending_ppt_delivery_summary()
     result = copy.deepcopy(result)
     result['outer_work_remaining'] = (
-        bool(get_skill_turbo_outer_todo_active())
+        result.get('task_progress', {}).get('task_complete') is False
+        or bool(get_skill_turbo_outer_todo_active())
         or bool((get_skill_turbo_outer_todo_pending() or {}).get('count'))
     )
+    if result.get('task_progress', {}).get('task_complete') is False:
+        return result
     delivery_complete = (
         result.get('delivery_confirmed') is True and result.get('success') is True and result.get('status') == 'ok'
     )
@@ -1157,6 +1192,27 @@ def _wrap_segment_result(result, holder):
     if summary and evidence.get('new_delivery') is True and evidence.get('status') == 'sent':
         pending = {'summary': summary, 'delivery_confirmed': True, 'delivery_evidence': correlation}
         set_pending_ppt_delivery_summary(pending)
+        if result.get('task_progress', {}).get('task_complete') is True:
+            facts = result.get('facts', {})
+            completed = {'success': True, 'status': result['status'], 'delivery_confirmed': True,
+                         'task_progress': result['task_progress']}
+            completed.update({key: facts[key] for key in ('delivery_status', 'pages_status', 'page_count_exported')
+                              if key in facts})
+            if isinstance(facts.get('page_errors'), list):
+                completed['page_error_count'] = len(facts['page_errors'])
+            lang = _resolve_stop_hint_language()
+            other_todos = get_skill_turbo_outer_todo_pending()
+            hint = (_PPT_DELIVERY_SUMMARY_CONTINUE_HINT[lang].format(
+                next_summary=other_todos.get('next_summary') or '见待办列表')
+                if other_todos and other_todos.get('count') else _PPT_DELIVERY_SUMMARY_POST_TOOL_HINT[lang])
+            if result.get('mode') == 'batch' and not (other_todos and other_todos.get('count')):
+                hint = _PPT_BATCH_COMPLETED_HINT[lang]
+            display_parts = (
+                _build_artifact_summary({owner: entry}),
+                json.dumps(completed, ensure_ascii=False),
+                hint,
+            )
+            result['display'] = '\n\n'.join(part for part in display_parts if part)
     return result
 
 
@@ -1208,6 +1264,23 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
         if auto_batch is None:
             use_auto_batch = use_auto_batch and config.get('skill_turbo', config).get('batch_enabled', True) is True
         instance = SkillTurbo(config)
+        inputs['execution_auto_explicit'] = auto_batch is True
+        if accelerator or accelerators is not None:
+            from .execution_contract import prepare_contract
+            from .segment_inputs import SegmentInputError
+            from .accelerator_registry import AcceleratorRegistry
+            try:
+                policy = await prepare_contract(instance.environment, session, skill, inputs, resume_ctx=resume_ctx)
+            except SegmentInputError as exc:
+                return mode_result(exc.status, error=str(exc))
+            if policy and auto_batch is None:
+                if use_auto_batch and resume_ctx is None:
+                    spec = AcceleratorRegistry(instance.environment).get(skill, accelerator)
+                    allowed = {step['id'] for step in policy['steps'] if step['mode'] == 'turbo'}
+                    if spec is not None and spec.batch.auto_next not in allowed:
+                        use_auto_batch = False
+                if accelerators is None and resume_ctx is not None:
+                    use_auto_batch = isinstance(resume_ctx.get('segment', {}).get('batch'), dict)
         method = (
             instance.run_batch_stream
             if accelerators is not None or use_auto_batch else instance.run_accelerator_stream
@@ -1254,6 +1327,8 @@ async def _invoke_segment_tool(*, adapter, skill, accelerator, params, inputs, p
                 )
                 continue
         result = instance.segment_result()
+        from .execution_contract import finish_call
+        result = await finish_call(result, inputs.get('execution_contract'))
         return _wrap_segment_result(result, instance.artifact_holder)
     except AbortError as exc:
         tic = extract_tool_interrupt(exc)
@@ -1687,14 +1762,34 @@ ne弹卡，回答后交回外层改稿或确认。不要因自行拆阶段或例
         # 过程输出已通过 write_stream 实时推给前端。交付失败时不得返回 success，
         # 否则外层 LLM / 前端会把「任务已完成」当成 PPT 已生成。
         release_checkpoint = True
+        from .execution_contract import finish_call
+        full_policy = inputs.get('execution_contract')
+        for entry in (skill_turbo_inst.artifact_holder or {}).values():
+            handoff = entry.get('info', {}).get('standard_handoff') if isinstance(entry, dict) else None
+            if isinstance(handoff, dict) and handoff.get('status') == 'blocked' and handoff.get('reason'):
+                clear_pending_ppt_delivery_summary()
+                blocked_result = {
+                    'success': False,
+                    'status': 'blocked',
+                    'error': str(handoff['reason']),
+                    'standard_handoff': copy.deepcopy(handoff),
+                    'display': json.dumps(
+                        {'status': 'blocked', 'standard_handoff': handoff}, ensure_ascii=False,
+                    ),
+                }
+                return await finish_call(blocked_result, full_policy)
         ppt_fail = _ppt_delivery_failed_error(skill_turbo_inst.artifact_holder)
         if ppt_fail:
             return _wrap_skill_turbo_result(
                 {"success": False, "error": ppt_fail},
                 artifact_holder=skill_turbo_inst.artifact_holder,
             )
+        completed = await finish_call({"success": True, "status": "ok",
+            "result": "流程执行结束" if full_policy else "任务已完成",
+            'results': [{'accelerator': step['id'], 'status': 'ok'} for step in full_policy['steps']]
+                       if full_policy else []}, full_policy)
         return _wrap_skill_turbo_result(
-            {"success": True, "result": "任务已完成"},
+            completed,
             artifact_holder=skill_turbo_inst.artifact_holder,
         )
 

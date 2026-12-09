@@ -3,9 +3,9 @@
 """skill_turbo 专用 ContextVar 的 bind/reset 函数对（单一收口）。
 
 ``stream_event_rail.before_tool_call`` 调用 ``bind_skill_turbo_context`` 统一绑定
-9 个 ContextVar（adapter / request_metadata / workspace_dir / interactive_ask /
+10 个 ContextVar（adapter / request_metadata / workspace_dir / interactive_ask /
 resume_answers / outer_todo_active / outer_todo_pending /
-outer_todo_completed_before / subagent_parent_session），
+outer_todo_completed_before / subagent_parent_session / execution_turn），
 tokens 存在 ctx 的 task-local 属性上；``after_tool_call`` / ``after_invoke`` /
 ``on_model_exception`` 调用 ``reset_skill_turbo_context`` 一处循环复位——消除散落
 的逐个 reset 与异常路径漏 reset（R5/R8 根源）。
@@ -20,6 +20,8 @@ import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_UNSET = object()
 
 _BIND_TOKENS_ATTR = "_jiuwenswarm_skill_turbo_bind_tokens"
 
@@ -43,12 +45,17 @@ def bind_skill_turbo_context(
     outer_todo_active: Any = None,
     outer_todo_pending: Any = None,
     outer_todo_completed_before: Any = None,
+    execution_turn: Any = _UNSET,
 ) -> None:
-    """before_tool_call 调用：统一绑定 9 个 skill_turbo ContextVar。
+    """before_tool_call 调用：统一绑定 10 个 skill_turbo ContextVar。
 
-    各绑定保持原条件语义：值缺失（None / 非 bool）不绑、不产生 token。
+    原 9 通道保持条件语义：值缺失（None / 非 bool）不绑、不产生 token。
+    execution_turn 省略不绑；显式 None 绑定空视图，避免继承旧请求。
     """
     tokens = _bind_tokens(ctx)
+    if execution_turn is not _UNSET:
+        from .execution_contract import _turn
+        tokens["execution_turn"] = _turn.set(execution_turn)
 
     if adapter is not None:
         from jiuwenswarm.server.runtime.skill_turbo.skill_turbo_tools import (
@@ -202,7 +209,13 @@ def _reset_subagent_parent(token: Any) -> None:
     reset_subagent_parent_session(token)
 
 
+def _reset_execution_turn(token):
+    from .execution_contract import _turn
+    _turn.reset(token)
+
+
 _RESETTERS = {
+    "execution_turn": _reset_execution_turn,
     "adapter": _reset_adapter,
     "metadata": _reset_metadata,
     "workspace": _reset_workspace,

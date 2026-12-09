@@ -115,3 +115,54 @@ def test_parse_stream_chunk_system_notice_none_content_dropped() -> None:
     )
     parsed = parse_stream_chunk(chunk)
     assert parsed is None
+
+
+def test_task_failed_memory_error_emits_structured_code(monkeypatch) -> None:
+    """controller_output(task_failed) 携带 MemoryError 时必须产出结构化错误码与可读提示。"""
+    monkeypatch.setattr(
+        "jiuwenswarm.common.config.get_config",
+        lambda: {"preferred_language": "cn"},
+    )
+    for raw_text in (
+        "MemoryError",
+        "[181001] model call failed, reason: openAI API async stream error: MemoryError",
+    ):
+        chunk = SimpleNamespace(
+            type="controller_output",
+            payload={"type": "task_failed", "data": [{"text": raw_text}]},
+        )
+        for parsed in (_parse_stream_chunk(chunk), parse_stream_chunk(chunk)):
+            assert parsed is not None
+            assert parsed["event_type"] == "chat.error"
+            assert parsed.get("code") == "local_memory_exhausted"
+            assert parsed["error"] != "任务执行失败"
+            assert "MemoryError" in parsed["error"]
+            assert "内存" in parsed["error"]
+
+
+def test_empty_final_fallback_skipped_after_chat_error() -> None:
+    """本轮已发出 chat.error 时，尾部空 chat.final 不得再注入 29 字兜底文案。"""
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
+        JiuWenSwarmDeepAdapter,
+    )
+
+    adapter = JiuWenSwarmDeepAdapter.__new__(JiuWenSwarmDeepAdapter)
+    adapter._resolve_runtime_language = lambda: "zh"  # pylint: disable=protected-access
+
+    errored_final = {"event_type": "chat.final", "content": ""}
+    adapter._fill_reasoning_only_empty_final_if_needed(  # pylint: disable=protected-access
+        errored_final,
+        had_reasoning_output=True,
+        visible_text_since_last_final=False,
+        emitted_chat_error=True,
+    )
+    assert errored_final["content"] == ""
+
+    normal_final = {"event_type": "chat.final", "content": ""}
+    adapter._fill_reasoning_only_empty_final_if_needed(  # pylint: disable=protected-access
+        normal_final,
+        had_reasoning_output=True,
+        visible_text_since_last_final=False,
+        emitted_chat_error=False,
+    )
+    assert "本轮未生成可见回复" in normal_final["content"]

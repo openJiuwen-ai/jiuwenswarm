@@ -3585,6 +3585,81 @@ class MessageHandler(FileTransferMixin, ABC):
             "payload": body,
         })
 
+    async def _notify_session_turn_finished(
+        self,
+        session_id: str | None,
+        request_id: str,
+        result: str,
+        request_metadata: Any,
+    ) -> None:
+        """会话轮完成通知（best-effort）：仅 web 归属人可见，定时任务轮由调度器侧负责。
+
+        定时任务判定用请求 metadata 的 cron 标记（scheduler 建信封时写入
+        ``cron`` 字段含 job_id/run_id）。非 team 模式下 exec 会话 id 不带
+        ``cron_`` 前缀，前缀判据会漏判导致同一任务在铃铛出现两条通知
+        （网关 session_turn 一条 + 调度器 cron_run 一条，幂等键不同）。
+        """
+        sid = str(session_id or "").strip()
+        rid = str(request_id or "").strip()
+        if not sid or not rid:
+            return
+        meta = request_metadata if isinstance(request_metadata, dict) else {}
+        cron_meta = meta.get("cron") if isinstance(meta.get("cron"), dict) else {}
+        if cron_meta.get("job_id") or cron_meta.get("run_id") or sid.startswith("cron_"):
+            return
+        routing = meta.get("routing") if isinstance(meta.get("routing"), dict) else {}
+        owner = str(
+            routing.get("user_id") or meta.get("user_id") or ""
+        ).strip()
+        if not owner:
+            return
+        label = {
+            "completed": "已完成",
+            "aborted": "已中止",
+            "failed": "执行失败",
+            "awaiting_approval": "等待确认",
+        }.get(result, "已完成")
+        # 标题带会话名（与定时任务通知同风格）；取不到时退回通用标题。
+        # 注意必须按归属人查：会话详情读取做行身份匹配，无身份会按
+        # guest 匹配而查不到真实用户的会话。
+        session_title = ""
+        try:
+            from jiuwenswarm.channels.web.history_store.api import get_default_store
+
+            detail = await asyncio.to_thread(
+                get_default_store().get_session_detail_blocking,
+                sid,
+                user=owner,
+            )
+            if isinstance(detail, dict):
+                session_title = str(detail.get("title") or "").strip()
+        except Exception:  # noqa: BLE001
+            pass
+        title = (
+            f"会话「{session_title}」{label}" if session_title else f"会话任务{label}"
+        )
+        try:
+            from jiuwenswarm.gateway.notifications import store as notification_store
+
+            await notification_store.record_notification(
+                user_id=owner,
+                source="session_turn",
+                result=result,
+                title=title,
+                session_id=sid,
+                request_id=rid,
+                # 身份随连接路由：跨租户同名用户的通知互不可见。
+                group_id=routing.get("group_id"),
+                bot_id=routing.get("bot_id"),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[Notify] session turn notify failed session=%s request=%s",
+                sid,
+                rid,
+                exc_info=True,
+            )
+
     async def _handle_long_horizon_schedule_intent(
         self,
         *,
@@ -5295,6 +5370,8 @@ class MessageHandler(FileTransferMixin, ABC):
         )
         cancelled = False
         has_processing_status_false = False
+        # 本轮流里是否出现过 chat.error：完成通知据此区分"失败"与"完成"。
+        saw_chat_error = False
         # Agent HITL 以 invocation_paused 收尾，故意不发 processing=false。
         # 若此处仍补发 false，cron 审批续跑的第二次权限卡会被前端当「已完成」清掉。
         # 另计 saw_outer_hitl_ask：pause 帧丢失时仍凭权限 ask 判定「仍在等用户」。
@@ -5331,6 +5408,15 @@ class MessageHandler(FileTransferMixin, ABC):
                     if event_type == "chat.processing_status":
                         if payload.get("is_processing") is False:
                             has_processing_status_false = True
+                            # 完成通知：AgentServer 权威收口信号（best-effort）。
+                            await self._notify_session_turn_finished(
+                                session_id,
+                                rid,
+                                "failed" if saw_chat_error else "completed",
+                                request_metadata,
+                            )
+                    elif event_type == "chat.error":
+                        saw_chat_error = True
                     elif event_type == "chat.processing_status_deferred":
                         # Internal placeholder from the cluster-mode
                         # follow-up short stream: the real round-complete
@@ -5344,7 +5430,15 @@ class MessageHandler(FileTransferMixin, ABC):
                     elif event_type == "chat.invocation_paused" or payload.get(
                         "awaiting_user_input"
                     ):
-                        awaiting_user_input_pause = True
+                        if not awaiting_user_input_pause:
+                            awaiting_user_input_pause = True
+                            # 等待确认通知（best-effort）：轮次暂停等用户回复。
+                            await self._notify_session_turn_finished(
+                                session_id,
+                                f"{rid}:waiting",
+                                "awaiting_approval",
+                                request_metadata,
+                            )
                     elif self._is_outer_hitl_ask_user_payload(payload):
                         saw_outer_hitl_ask = True
 
@@ -5483,6 +5577,13 @@ class MessageHandler(FileTransferMixin, ABC):
                         saw_outer_hitl_ask,
                     )
                 elif not session_blocks_processing_false:
+                    # 完成通知：AgentServer 未发 false 时的网关兜底收口（best-effort）。
+                    await self._notify_session_turn_finished(
+                        session_id,
+                        rid,
+                        "aborted" if cancelled else ("failed" if saw_chat_error else "completed"),
+                        request_metadata,
+                    )
                     await self._send_processing_status(
                         rid, session_id, channel_id,
                         is_processing=False, app_id=stream_app_id,

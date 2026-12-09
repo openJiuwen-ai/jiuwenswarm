@@ -1,5 +1,5 @@
 ---
-description: 给修改/检视 agents/harness 代码的 AI 助手与工程师：七子树地图、任务规划 / 可靠性 / subagent / 中断交互 / 事件流 / 原生多模态 / DeepResearch 日志 / 运行时技能目录 specs 索引（S_01~S_25）、公开入口、架构铁律、装配点与配置消费、测试与提交约束
+description: 给修改/检视 agents/harness 代码的 AI 助手与工程师：七子树地图、任务规划 / 可靠性 / subagent / 中断交互 / 事件流 / 原生多模态 / DeepResearch 日志 / 运行时技能目录 / 报告登记 / 用户画像刷新 specs 索引（S_01~S_27）、公开入口、架构铁律、装配点与配置消费、测试与提交约束
 ---
 
 # harness：代理执行挂件的多域聚合目录
@@ -15,19 +15,19 @@ common / code / flash——**spec 按改哪块机制切，不按目录树切**�
 
 **当前 specs 覆盖任务规划域（S_01~S_06）、可靠性域（S_07~S_10）、subagent 域
 （S_11~S_14）、中断交互域（S_15~S_19）、事件流域（S_20~S_21）与原生多模态图像输入
-（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）以及运行时技能目录（S_25）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
+（S_22）、RSI 场景与 Provider 装配（S_23）、DeepResearch 日志（S_24）、运行时技能目录（S_25）、主 Agent 报告登记（S_26）与用户画像刷新（S_27）**。未归档的域（team / skill_selection / memory / 观测性 / …）不等于不存在，
 只等于还没有契约文档；动这些域时
 同样遵循"机制横跨多个子树"的找代码方式（subagent 域横跨 openjiuwen SDK 机制主体与
 server 装配层；中断交互域的原语层在 agent-core `openjiuwen`、守卫与结算层在 server
 runtime——spec 关联模块按仓分列；事件流域的正向通道底层在 agent-core stream 队列、
-消费侧在 server runtime），新增 spec 从 S_26 起编（编号跨域连续，不复用）。
+消费侧在 server runtime），新增 spec 从 S_28 起编（编号跨域连续，不复用）。
 
 DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志路径、完整 stderr、
 调用关联、故障降级和跨仓收集契约；不改变研究 stdout 或交互协议。
 
 修改任何代码前先读对应 spec；改规约本身必须同步 specs（三条强制约束见文末）。
 
-## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25）
+## Specs 索引（任务规划域 S_01~S_06 + 可靠性域 S_07~S_10 + subagent 域 S_11~S_14 + 中断交互域 S_15~S_19 + 事件流域 S_20~S_21 + 原生多模态图像输入 S_22 + RSI 场景 S_23 + DeepResearch 日志 S_24 + 运行时技能目录 S_25 + 报告登记 S_26 + 用户画像刷新 S_27）
 
 - `docs/specs/S_01_todo-storage-and-toolchain.md` — todo.json 整表存储、stock 四工具行为、代际 token、todo_compat monkeypatch 装配时序
 - `docs/specs/S_02_task-execution-rail.md` — TaskExecutionRail 全景：状态→事件映射、串行顺序约束、auto_advance / lazy_start、产物检测、代际过滤
@@ -35,7 +35,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_04_plan-approval.md` — exit_plan_mode 审批门：四态语义、Web/TUI 分叉、模式恢复；含 p76 文本审批未装配遗留的登记
 - `docs/specs/S_05_profile-todo-variants.md` — profile 变体（code 四子类 / flash 统一工具）、todo_resume 持久提醒与代际分工、user_todos；含 todo_toolkits 未装配遗留的登记
 - `docs/specs/S_06_deepresearch-todo-persistence.md` — deepresearch 四阶段快照的路径校验与原子落盘
-- `docs/specs/S_07_llm-call-failure-recovery.md` — LLM 调用层失败恢复：重试 rail 三原因分流 / per-call 预算 / 退避 jitter / 上下文溢出恢复 rail / 连续溢出熔断
+- `docs/specs/S_07_llm-call-failure-recovery.md` — LLM 调用层失败恢复：重试 rail 四原因分流（含平台 401 auth_transient）/ per-call 预算 / 退避 jitter / 上下文溢出恢复 rail / 连续溢出熔断
 - `docs/specs/S_08_tool-loop-circuit-breaking.md` — 工具循环熔断：四检测器先中先断（global / unknown / ping-pong / generic）+ ToolResultErrorDetector 共享错误判定
 - `docs/specs/S_09_concurrent-safe-task-planning.md` — 并发安全与计划一致性：注册查表 / binding 双因子 / 三段式原子注册 / 迭代末双同步顺序铁律
 - `docs/specs/S_10_input-side-guards.md` — 输入侧守卫：路径空白修复 squash 恰一匹配 / 读文件校验（二进制启发式双轨）/ 工作区配额门禁 rail
@@ -54,11 +54,14 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 - `docs/specs/S_23_rsi-scenarios-and-providers.md` — RSI 场景与 Provider 装配：Harness、论文、程序、优化模型接线与回归范围。
 - `docs/specs/S_24_deepresearch-sdk-diagnostics.md` — DeepResearch SDK 与 runner 日志：服务日志根、完整 stderr、调用关联、跨平台文件和故障降级。
 - `docs/specs/S_25_runtime-skill-directory-context.md` — 运行时技能目录提示：内部存储与当前加载目录的语义、实时目录提供回调、中英文说明及宿主安装工具职责。
+- `docs/specs/S_26_main-agent-report-registration.md` — 主 Agent 深度研究报告登记、版本及改写约束。
+- `docs/specs/S_27_user-profile-refresh-cache.md` — 用户画像按需刷新：空文件有效缓存、同步周期下限、失败冷却、同身份并发合并。
 
 ## 统一术语表
 
 | 术语 | 含义 |
 | --- | --- |
+| 用户画像刷新 | 保留冷缓存首次等待，正常空结果按同步周期检查，失败短暂冷却，同身份并发合并 [[S_27]] |
 | todo 主链 | `TodoStatus` 四值 `pending` / `in_progress` / `completed` / `cancelled`，todo.json 整表覆盖式存储 [[S_01]] |
 | 变体存储 | `TodoToolkit` 用独立枚举 `waiting` / `running` / `completed` / `cancelled`（`running` 从未被写入），与主链两种存储互不混用 [[S_01]] |
 | 代际 token | 会话级版本号。bump 后旧代 todo 在**执行层被过滤、展示层保留**（backlog）；agent-core 侧只读打标，写侧唯一 bump 点在 `todo_resume.bump_todo_generation_token` [[S_01]] [[S_05]] |
@@ -70,10 +73,13 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | hold / drop / release | `TodoCloseTextHold` 三帧文本流控：hold 先于流式文本下发、drop 只写状态字不删帧、release 按未送达清单补投 [[S_03]] |
 | plan 审批四态 | 批准 / 拒绝 / 跳过 / 执行。Web 把"批准"拆成两条路径：执行=结束本轮+前端补发新消息；跳过=reject+force_finish 留在 plan [[S_04]] |
 | 统一工具 | flash 的 `todo(action=...)` 4 合 1 工具，与外层 task-loop 的 `todo_` 前缀钩子有意共生共存 [[S_05]] |
+| 步骤声明守卫 | flash 侧把 `[当前步骤: <序号> …]` 声明（括号兼容 `[]` 与 `【】`）与任务卡进行中项比对：声明的待办项与进行中项不一致时，经修改引擎把声明项置进行中、原进行中项退回待办（是否完成仍由模型判定）并映射任务段事件，下一轮提醒模型把确已完成的上一项标完成；序号与模型看到的列表错位时按步骤名称纠正，持久提醒不作为切换目标；无法自动处理时向 430 段追加纠偏提醒 [[S_05]] |
+| 任务段事件 | flash 把 todo 状态转换映射为 `task.start` / `task.complete` / `task.update`：start 打开前端任务段、update 快照让正文归进任务卡；create 轮与续跑的首个 start 由工作工具懒启动，只发事件不改状态；上一轮留下的任务只在续跑类请求（卡片作答 / 权限确认后的恢复 /「继续」类消息）里懒加载，并刷新收尾催办用的未完成清单，新问题不重开旧任务卡 [[S_05]] |
 | 兼容 shim | `todo_compat.py` 对 openjiuwen stock 工具的 monkeypatch 层，在 `interface_deep` import 时执行，时序敏感 [[S_01]] |
 | 四阶段 | deepresearch 的 stage 常量与节点→阶段映射，只落全 completed 项 [[S_06]] |
 | per-call 重试预算 | 重试计数挂在请求 `ctx.extra["_llm_retry_counts"]` 而非 rail 实例（实例复用不带状态），peek 与 consume 分离 [[S_07]] |
 | 溢出恢复链 | 413 等溢出错误触发 force_compact 后**无论成败一律 request_retry(0)**，连续溢出达阈值实例级熔断 [[S_07]] |
+| 请求体预算 | 单次请求图片总字节的出厂上限 6 MiB：配置缺项回落到该值、显式 0 才是不限（[[S_22]] N12）；flash `read_file` 单图上限 1 MB、单次最多附带 8 张图。区别于 token 溢出——请求体超限的 413 由 `MultimodalImageRail` 摘图后纯文本重试一次、不走 force_compact（[[S_22]] N13） |
 | 循环断路器（非恢复型） | CircuitBreakerRail 阈值命中即 force-finish 会话，**没有 OPEN/HALF_CLOSED 恢复态**——恢复靠新会话 [[S_08]] |
 | 裸错误前缀 | 工具结果文本以 `[ERROR]:` 开头且无结构化错误时的判定通道；功能前缀必须经 `register_plain_error_prefix` 注册，准入标准"失败独有" [[S_08]] |
 | binding 双因子 | todo 挂件与 (workspace_dir, id(fs)) 的绑定身份 `sha256(...)[:24]`；`is fs` 不可放松为 `==` [[S_09]] |
@@ -118,8 +124,8 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `TaskExecutionRail` | `common/rails/task_execution_rail.py` | [[S_02]] | deep profile 任务执行 rail：事件映射 / auto_advance / 产物检测 / close nudge / 代际过滤 |
 | `CodeTaskPlanningRail` | `code/rails/code_task_planning_rail.py` | [[S_02]] [[S_05]] | code 侧：init 注册四子类 + task_reminder 附件双阈值 + 模型切换 |
 | `PlanApprovalInterruptRail` | `code/rails/code_plan_approval_interrupt_rail.py` | [[S_04]] | 审批门：审批、模式恢复、Web「执行」延迟收尾在一次中断+恢复内闭环 |
-| `FlashTodoRail` | `flash/rails/flash_todo_rail.py` | [[S_05]] | flash 侧统一工具的独立挂载 rail |
-| `NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail` | `common/rails/llm_retry_notify_rail.py` | [[S_07]] | LLM 调用重试 rail：三原因分流、per-call 预算、退避 jitter、通知 best-effort；TeamMember 变体加 404 三标记全命中规则 |
+| `FlashTodoRail` | `flash/rails/flash_todo_rail.py` | [[S_05]] | flash 侧统一工具的独立挂载 rail + 步骤声明守卫（N22）+ 任务段事件（N23） |
+| `NotifyingLLMRetryRail` / `TeamMemberNotifyingLLMRetryRail` | `common/rails/llm_retry_notify_rail.py` | [[S_07]] | LLM 调用重试 rail：四原因分流（含平台 MaaS 401 `auth_transient`，独立 2×5/10s 预算）、per-call 预算、退避 jitter、通知 best-effort；TeamMember 变体加 404 三标记全命中规则 |
 | `ContextOverflowRecoveryRail` | `common/rails/context_overflow_recovery_rail.py` | [[S_07]] | 上下文溢出恢复：force_compact + threshold_override 0.85，无论成败一律 retry(0)，连续溢出实例级熔断 |
 | `CircuitBreakerRail` | `common/rails/execution_guard/circuit_breaker_rail.py` | [[S_08]] | 工具循环断路器（非恢复型）：四检测器先中先断，critical 命中即 force-finish；默认关 |
 | `ConcurrentSafeSysOperationRail` / `ConcurrentSafeTaskPlanningRail` | `common/rails/concurrent_safe_rails.py` | [[S_09]] | 并发安全：注册前查表 + binding 双因子 + 三段式原子注册；deep 侧 task_planning 一律用其子类 |
@@ -128,7 +134,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 | `BrowserTaskPromptRail` | `common/rails/browser_task_prompt_rail.py` | [[S_14]] | SubagentRail 子类：`synchronous_subagent_types={"browser_agent"}` + browser 委派策略 task_prompt_extension |
 | `FlashSubagentRail` | `flash/rails/flash_subagent_rail.py` | [[S_11]] [[S_14]] | flash 变体三差异：spec 自注入 / 系统提示段替换 / 工具卡描述重写；async 分支回落 stock |
 | `SubagentSkillAuthorizationRail` / `SubagentPermissionRail` | `common/rails/subagent_skill_authorization_rail.py` / `common/rails/subagent_permission_rail.py` | [[S_13]] | 子代理授权投射版：委托门禁（Skill 加载授权）+ 执行期权限裁决（priority=90，手工合成引擎 + ASK 走 Future 委托） |
-| `StructuredAskUserRail` | `common/rails/ask_user_rail.py` | [[S_15]] [[S_17]] | AskUserRail 子类：questions 扩展字段（≤8 问、`__other__` 自定义选项）+ 容错解码；deep / code / team 装配 |
+| `StructuredAskUserRail` | `common/rails/ask_user_rail.py` | [[S_15]] [[S_17]] | AskUserRail 子类：questions 扩展字段（≤8 问、`__other__` 自定义选项）+ 容错解码；传入模板表时工具多出 `template_id` / `follow_up_options`，`resolve_interrupt` 入口把模板展开成 questions（模板表在 `common/rails/ask_user_templates.py`；deep / flash 装配，code / team / skill_turbo 不传） |
 | `CodeConfirmInterruptRail` | `code/rails/code_confirm_interrupt_rail.py` | [[S_15]] | ConfirmInterruptRail 子类：switch_mode / exit_plan_mode 确认弹卡（双语文案），code 装配（~910） |
 | `PermissionInterruptRail`（agent-core） | `openjiuwen/harness/rails/security/tool_security_rail.py` | [[S_16]] | 拦截一切工具的权限 rail（priority=90，inherit_to_subagents）：判定序六步 / 双 key / 授权三级记忆 / persist 回滚；宿主侧装配与变体选择见 [[S_17]] |
 | `JiuSwarmStreamEventRail` | `common/rails/stream_event_rail.py` | [[S_20]] [[S_21]] | 事件流 rail（priority=80）：六类事件发射 / sid 解析 / cwd rebind / symphony 桥接（S_20）+ pause/abort 检查点 / 早 checkpoint / 上下文修复 / HITL 改写（S_21）；七处装配（deep/code/flash 继承/skill_turbo/team/auto_harness/swarm builtin_rails） |
@@ -174,7 +180,7 @@ agents/harness/
 │   ├── rails/                    #   code_task_planning_rail（S_02/S_05）/ code_plan_approval_interrupt_rail（S_04）/ code_agent_mode_rail（S_04 模式恢复）/ code_plan_approval_rail（p76 未装配遗留）/ code_confirm_interrupt_rail（S_15 确认卡）/ coding_artifact_post_process_rail
 │   └── tools/                    #   code_todo_tools 四子类（S_05）
 ├── common/                       # 跨 profile 共享挂件（最大子树）
-│   ├── rails/                    #   task_execution_rail（S_02）+ 可靠性域（S_07 重试与溢出恢复 / S_08 熔断 execution_guard/ / S_09 并发安全 / S_10 配额 rail 与输入守卫纯函数库）+ subagent 域（S_13 subagent_skill_authorization_rail / subagent_permission_rail、S_14 browser_task_prompt_rail）+ 中断交互域（S_15/S_17 ask_user_rail、S_17 interrupt/ 子树 interrupt_helpers 与 permissions/ 子树 config_loader / owner_scopes / tool_permission_context）+ 事件流域（S_20/S_21 stream_event_rail、symphony/tool_stream_events）+ 模型路由 / symphony 编排等
+│   ├── rails/                    #   task_execution_rail（S_02）/ artifact_state_sync（S_02 产物后处理再观测）+ 可靠性域（S_07 重试与溢出恢复 / S_08 熔断 execution_guard/ / S_09 并发安全 / S_10 配额 rail 与输入守卫纯函数库）+ subagent 域（S_13 subagent_skill_authorization_rail / subagent_permission_rail、S_14 browser_task_prompt_rail）+ 中断交互域（S_15/S_17 ask_user_rail、S_17 interrupt/ 子树 interrupt_helpers 与 permissions/ 子树 config_loader / owner_scopes / tool_permission_context）+ 事件流域（S_20/S_21 stream_event_rail、symphony/tool_stream_events）+ 模型路由 / symphony 编排等
 │   ├── tools/                    #   todo_resume / todo_compat / user_todo_tool（S_01/S_05）/ deepresearch/（S_06）/ subagent_compat.py（S_12 类替换）/ subagent_executor/（S_13/S_14 授权 wiring 与委托边界）/ web_search / xiaoyi_phone_tools 等 40+ 件
 │   └── …                         #   auto_harness/ auto_memory/ long_horizon/ memory/ plugins/ prompt/ recommendation/ skill_sleep/（未归档域）
 ├── docs/                         # 归档规约 AGENTS.md + specs/（S_01~S_25）
@@ -206,7 +212,10 @@ agents/harness/
 5. **串行顺序不回写**：前缀未完时后项 transition 入 deferred 暂存补发；磁盘上的乱序是
    真实状态，禁止"顺手修正" [[S_02]]。
 6. **auto_advance 唯一写点在 `TaskExecutionRail`**：任何其它组件想做"自动推进下一项"
-   都是在制造第二个真相源 [[S_02]]。
+   都是在制造第二个真相源 [[S_02]]。唯一例外是 flash 的步骤声明守卫：模型明确声明「在做第 n 项」
+   且第 n 项仍为 pending 时，经修改引擎落实这次切换（第 n 项置 in_progress、原进行中项退回
+   pending，不替模型认定完成）——它落实的是模型已声明的切换，不是按顺序自动推进，且必须走引擎
+   不直写 todo.json [[S_05]]。
 7. **monkeypatch 时序红线**：`install_todo_modify_compat_patch` 在 `interface_deep`
    模块级 import 时执行。改 import 顺序、改 patch 目标符号名、把 patch 挪进函数体，
    都可能让 shim 在某些路径下失效且测试不易察觉 [[S_01]] [[S_05]]。

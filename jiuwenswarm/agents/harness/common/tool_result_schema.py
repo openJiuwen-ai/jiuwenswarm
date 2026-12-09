@@ -51,6 +51,48 @@ VALID_STATUSES = frozenset({STATUS_SUCCESS, STATUS_ERROR, STATUS_TIMEOUT, STATUS
 # cancelled 与工具级取消同形不同义，信任输入会把业务取消误标为工具取消。
 TRUSTED_INPUT_STATUSES = frozenset({STATUS_SUCCESS, STATUS_ERROR, STATUS_TIMEOUT})
 
+# 单个工具结果文本进入模型/事件帧前的统一上限。失败命令、全盘扫描、大文件
+# 读入等场景可能一次返回数百万字符；不设限会让同一段文本被归一、错误提取、
+# tiktoken 统计反复处理，并把事件帧撑到 WebSocket 单帧预算之外：无界的
+# error_message 会让单帧超过 6MB 预算，传输层转成终止性错误，整次 invocation 失败。
+# 只保留头尾并标注省略量；完整内容由工具层落盘（shell 的 <persisted-output>）。
+MAX_TOOL_TEXT_CHARS = 60_000
+# ``data`` 里的正文是工具业务载荷，不是展示文本：read_file 上限为 256KB，
+# 若在归一阶段按 60000 裁掉，read_file_validation 的 NUL/控制字符检查会看不到
+# 后半段，属于新的行为回归。这里保留更高的硬上限，只拦极端（多 MB）载荷；
+# 模型视图与事件帧仍走 60000。
+MAX_TOOL_DATA_TEXT_CHARS = 1_000_000
+# ``display`` 不在这里裁剪：它由 stream_event_rail 按
+# ``TOOL_RESULT_DISPLAY_MAX_CHARS`` 决定上限（0=不截断、上限 100000），
+# 在这里硬裁 60000 会让该 env 对归一结果静默失效。
+_TOOL_TEXT_CLIP_FIELDS = (
+    "error_message",
+    "error",
+    "content",
+    "message",
+    "reason",
+    "detail",
+    "stdout",
+    "stderr",
+    "output",
+)
+
+
+def clip_tool_text(text: str, limit: int = MAX_TOOL_TEXT_CHARS) -> str:
+    """Bound *text* to *limit* chars, keeping head and tail with a marker."""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    marker = (
+        f"\n...[truncated {len(text) - limit} chars; "
+        f"original {text.count(chr(10))} lines]...\n"
+    )
+    budget = limit - len(marker)
+    if budget <= 0:
+        return text[:limit]
+    head_chars = (budget * 3) // 5
+    tail_chars = budget - head_chars
+    return f"{text[:head_chars]}{marker}{text[-tail_chars:] if tail_chars else ''}"
+
 # 失败枚举（status 键的失败同义词）。合法业务态（forwarded/cancelled/persisted_only）
 # 不在其中——见 skill_turbo tool_utils 同名约定的注释。
 FAILURE_STATUS_VALUES = frozenset({"error", "failed", "failure"})
@@ -329,7 +371,32 @@ def _finalize(
         # 视为无意义，替换为真实错误文本
         if not _is_failure_error_value(normalized.get("error")):
             normalized["error"] = message
+    _clip_normalized_text_fields(normalized)
     return normalized
+
+
+def _clip_normalized_text_fields(normalized: dict[str, Any]) -> None:
+    """Bound every text field the model/frame can carry (in place).
+
+    ``data`` is shallow-copied before clipping so the original tool result
+    object (kept for ``raw_output``) is not mutated.
+    """
+    for key in _TOOL_TEXT_CLIP_FIELDS:
+        value = normalized.get(key)
+        if isinstance(value, str):
+            normalized[key] = clip_tool_text(value)
+    data = normalized.get("data")
+    if isinstance(data, str) and len(data) > MAX_TOOL_DATA_TEXT_CHARS:
+        normalized["data"] = clip_tool_text(data, MAX_TOOL_DATA_TEXT_CHARS)
+    elif isinstance(data, dict):
+        clipped_data: dict[str, Any] | None = None
+        for key in ("content", "stdout", "stderr", "output", "message", "reason", "detail"):
+            value = data.get(key)
+            if isinstance(value, str) and len(value) > MAX_TOOL_DATA_TEXT_CHARS:
+                clipped_data = dict(data) if clipped_data is None else clipped_data
+                clipped_data[key] = clip_tool_text(value, MAX_TOOL_DATA_TEXT_CHARS)
+        if clipped_data is not None:
+            normalized["data"] = clipped_data
 
 
 def _flatten_data(normalized: dict[str, Any], data: Any) -> None:
@@ -559,6 +626,9 @@ def normalize_tool_result(result: Any) -> dict[str, Any]:
 def render_tool_result_for_llm(normalized: dict[str, Any]) -> str:
     """LLM 视图渲染（S6）：失败给错误文本，成功给 display / content / JSON。
 
+    最终结果再经过 :func:`clip_tool_text` 兜底，任何形状（包括 JSON 视图里
+    非 ``content`` 键携带的大载荷）都不会把无界文本带进模型上下文。
+
     成功路径禁止直接 dump 整个 normalized：``_flatten_data`` 会把 data 的业务键
     平铺到顶层而 data 键本身仍保留完整载荷，整体 dump 会让多模态 base64 /
     write_file 的 original_file 等大载荷在 LLM 上下文中出现两份。这里保持
@@ -574,6 +644,11 @@ def render_tool_result_for_llm(normalized: dict[str, Any]) -> str:
     与 agent-core ``_build_tool_message_content`` 的占位符同一语义：仅对携带
     ``multimodal`` 通道的结果生效，普通工具输出里的 data URL 是数据本身，不动。
     """
+    return clip_tool_text(_render_tool_result_for_llm_impl(normalized))
+
+
+def _render_tool_result_for_llm_impl(normalized: dict[str, Any]) -> str:
+    """Unbounded rendering body; call :func:`render_tool_result_for_llm` instead."""
     display = normalized.get("display")
     if isinstance(display, str) and display.strip():
         return display
@@ -646,6 +721,8 @@ def _json_text(value: Any) -> str:
 
 
 __all__ = [
+    "MAX_TOOL_DATA_TEXT_CHARS",
+    "MAX_TOOL_TEXT_CHARS",
     "STATUS_CANCELLED",
     "STATUS_ERROR",
     "STATUS_SUCCESS",
@@ -655,6 +732,7 @@ __all__ = [
     "boolish_false",
     "boolish_true",
     "business_failure_signal",
+    "clip_tool_text",
     "error_text_from_payload",
     "has_failure_signal",
     "normalize_tool_result",

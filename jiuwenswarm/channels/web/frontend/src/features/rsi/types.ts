@@ -5,7 +5,7 @@
 // §3.1 场景标识
 export type RsiScenario = 'HARNESS' | 'ARTIFACT';
 // 产物优化子类型（仅 scenario=artifact 时有意义）
-export type RsiArtifactType = 'PAPER' | 'PROGRAM';
+export type RsiArtifactType = 'PAPER' | 'PROGRAM' | 'PRESENTATION';
 
 // §3.3 任务状态枚举
 export type RsiTaskStatus = 'CREATED' | 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'PAUSED' | 'TERMINATED';
@@ -40,6 +40,8 @@ export interface RsiDatasetValidateResult {
 interface RsiTaskCreateBase {
   name: string;
   max_iterations?: number;
+  /** Presentation only: wall-clock budget in seconds (active execution, excluding WAIT_USER). */
+  max_runtime_seconds?: number;
   optimization_instruction?: string;
   /** Task-scoped proxy used by paper literature search/fetch/download. */
   web_proxy?: string;
@@ -66,6 +68,10 @@ export interface RsiArtifactTaskCreateParams extends RsiTaskCreateBase {
     tester?: string;
   };
   artifact_path?: string;
+  /** Optional template PPTX used as layout/style reference for PRESENTATION. */
+  template_path?: string;
+  /** Optional folder of related materials (images, docs, etc.) for PRESENTATION. */
+  materials_path?: string;
 }
 
 export type RsiTaskCreateParams = RsiHarnessTaskCreateParams | RsiArtifactTaskCreateParams;
@@ -112,8 +118,12 @@ export interface RsiTaskGetResult {
     model: { optimizer: string; tester: string | null };
     input_file: string | null;
     max_iterations: number;
+    /** Presentation only; seconds. Null/undefined when unset or non-presentation. */
+    max_runtime_seconds?: number | null;
     optimization_instruction: string | null;
     artifact_path: string | null;
+    template_path: string | null;
+    materials_path: string | null;
     web_proxy_configured: boolean;
   };
   progress: {
@@ -121,10 +131,14 @@ export interface RsiTaskGetResult {
     total_iterations: number;
     score: number | null;
     baseline: number | null;
+    /** 演示文稿：进入 GENERATE/RENDER 的时间，运行时长从此起算。 */
+    generate_started_at?: string | null;
   } | null;
   best_artifact: RsiBestArtifact | null;
   usage?: RsiUsage | null;
   failure_reason?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 // §7 训练控制（start/pause/resume/terminate 统一入参 task_id）

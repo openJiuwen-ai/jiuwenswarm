@@ -38,7 +38,7 @@
 | 端口 | 启动参数 `--port`，否则 `AGENT_SERVER_PORT` 或 `AGENT_PORT`，缺省 `18092` |
 | 保活 | 服务端 WebSocket ping 间隔 30 秒，超时 300 秒 |
 | 入站单帧上限 | 8 MiB |
-| 出站单帧预算 | 6 MiB；超出时改为错误帧，`code` 为 `response_too_large` |
+| 出站单帧预算 | 6 MiB；已知契约的工具结果超限时缩减展示并继续，否则改为 `response_too_large` 错误帧 |
 
 握手默认不校验 `Origin`。仅当 `JIUWENSWARM_ENABLE_ORIGIN_CHECK=1` 时校验；此时无 `Origin` 的客户端只有在 `JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS` 包含 `none` 时才能连上。企业版打开该开关后仍放行。
 
@@ -227,7 +227,7 @@ response_kind == e2a.error
 | `chat.tool_call` | 中间帧 | 发起工具调用 | `tool_call` |
 | `chat.tool_calls.delta` | 中间帧 | 流式拼装工具调用参数 | 事件对象原样放在 `body.delta` |
 | `chat.tool_update` | 中间帧 | 工具状态变化 | 更新对象展开到事件上，常见 `tool_call_id`、`status` |
-| `chat.tool_result` | 中间帧 | 工具返回 | `tool_name`、`tool_call_id`、`result`。有则带 `raw_output`、`status`、`success`、`is_error`、`error`、`summary` |
+| `chat.tool_result` | 中间帧 | 工具返回 | `tool_name`、`tool_call_id`、`result`。有则带 `raw_output`、`status`、`success`、`is_error`、`error`、`summary`。超限缩减时带 `result_truncated`，并按处理方式带 `raw_output_omitted` 或 `raw_output_truncated` |
 | `task.start` | 中间帧 | 子任务开始 | `task_id`、`task_content`、`task_index`、`total_tasks`、`parent_request_id`、`timestamp` |
 | `task.update` | 中间帧 | 子任务进度 | `tasks`、`total_tasks`、`completed_tasks`、`in_progress_tasks`、`pending_tasks`、`parent_request_id`、`timestamp` |
 | `task.complete` | 中间帧 | 子任务结束 | `task_id`、`task_content`、`status`、`duration_ms`、`error`、`timestamp` |

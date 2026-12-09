@@ -97,7 +97,8 @@ def _glob_records(condition, bases: dict[str, Path], roots: tuple[Path, ...]) ->
 
 def _small_json(value: Any) -> bool:
     try:
-        return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= 2048
+        json.dumps(value, ensure_ascii=False, allow_nan=False)
+        return True
     except (TypeError, ValueError):
         return False
 
@@ -169,6 +170,8 @@ def _assemble(ctx, spec, params, ledger, upstream_facts):
     for key, value in list(inputs.items()):
         if _path_key(key) and key not in _CONTEXT_KEYS and value is not None:
             inputs[key] = _path_value(key, value, run_dir, roots)
+    if inputs.get('execution_contract'):
+        inputs['query'] = inputs['execution_contract']['source']
     return inputs, _validate_preconditions(ctx, spec, inputs, data, sources, provenance, upstream, warnings)
 
 

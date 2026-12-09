@@ -167,6 +167,28 @@ startup:
     timeout_s: 120              # 预热超时（秒），超时取消不阻塞启动
     mock_model: true            # 是否 mock 模型调用（避免消耗 token），默认 true
 
+# 会话检查点（Checkpointer）存储后端配置。
+# 必须在模板声明：启动清理（cleanup_override_against_template）与配置合并会删除模板中不存在的字段；
+# conf 保持空表 `{}` 作为开放分桶以保留用户覆盖的后端参数，默认保持 type: persistence 零变更。
+# 环境变量优先级高于本配置：
+#   CHECKPOINT_TYPE                     — 后端大类：persistence（默认）| jsonl | in_memory
+#   CHECKPOINT_DB_TYPE                  — 仅 type=persistence 时生效（sqlite / mysql / postgresql），type=jsonl 时忽略
+#   CHECKPOINT_JSONL_ROOT               — 覆盖 jsonl 存储根目录（多租户入口自动追加 <service_id>/<agent_id>）
+#   CHECKPOINT_JSONL_MAX_SEGMENT_BYTES  — 覆盖 jsonl 单段净增量字节阈值（默认 1048576 = 1 MiB）
+#   CHECKPOINT_JSONL_MAX_SEGMENT_EVENTS — 覆盖 jsonl 单段事件条数阈值（默认 1000）
+checkpointer:
+  type: persistence             # 可选: persistence | jsonl | in_memory（环境变量 CHECKPOINT_TYPE 优先级更高）
+  conf: {}
+  # type=jsonl 时支持以下 6 个白名单参数（严禁透传 db_type / db_path / db_client 等 persistence 专属键）。
+  # 启用前须把上面的 `conf: {}` 替换为 `conf:` 块形式，切勿在 `conf: {}` 后直接缩进写键（YAML 解析失败）：
+  # conf:
+  #   root: ".checkpoint/"        # 可选，覆盖根目录；不填时默认落入入口 .checkpoint/
+  #   max_segment_bytes: 1048576  # 默认 1 MiB（按本段 snapshot 后净增量字节数计）
+  #   max_segment_events: 1000    # 默认 1000 条（与字节阈值取 OR 触发）
+  #   fsync: true
+  #   max_open_handles: 128
+  #   idle_timeout_seconds: 300.0
+
 # 日志目录：~/.jiuwenswarm/agent/.logs/
 # gateway.log / channel.log / agent_server.log 按源码路径分流；full.log 为汇总。
 # level：未单独指定时的默认级别。console_level：控制台；可省略则用 level。
@@ -319,6 +341,18 @@ memory:
       api_key: ${AGENTARTS_MEMORY_API_KEY:-}
       space_id: ${AGENTARTS_MEMORY_SPACE_ID:-}
 
+    # -- Team（专家团）成员的外部记忆挂载策略（swarm.team_external_memory）--
+    # 生效条件：memory.engine=external/both 且 provider 非空（同单 agent 开关）。
+    # 按角色分工：leader 负责对话上报（sync_turn），prefetch 默认关（leader_prefetch）；
+    # 全员恒挂 external_memory_search 工具，prefetch 需显式开启，
+    # sync_turn 仅 leader 上报（成员收到的是任务文本，不是用户对话）。
+    # thread_id 经 chat.send 顶层下发，随 build_context_seed 带到成员侧。
+    team:
+      enabled: true          # team 级总开关（false = 成员不挂，零残留）
+      leader_sync: true      # leader 对话上报 pc-threads/{thread_id}/messages
+      leader_prefetch: false # leader prefetch 召回（默认关——召回质量待验证，工具恒可用）
+      member_prefetch: false # 成员 prefetch 召回（默认关，防外呼随成员数放大）
+
   # ------------------------------------------------------------
   # 用户画像（用户级记忆概览，OfficeAceUserProfileRail 自动注入 prompt）
   # ------------------------------------------------------------
@@ -333,10 +367,10 @@ memory:
   #   pc  ：用下方 OFFICE_ACE_USER_PROFILE_* 专用凭证。
   office_ace_user_profile:
     # 启用条件由 external memory 开关 + provider=officeace_cloud 隐含控制，无独立 enabled 段。
-    # endpoint/api_key/user_id 任一为空 → rail/后台拉取不挂载（零残留）。
+    # endpoint/api_key/user_id 任一为空 → 不挂载画像 rail，不触发按需拉取。
     endpoint: ${OFFICE_ACE_USER_PROFILE_ENDPOINT:-}
     api_key: ${OFFICE_ACE_USER_PROFILE_API_KEY:-}
-    fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 后台周期拉取间隔（分钟）
+    fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 缓存新鲜度及空结果/404 检查周期（分钟，下限 1；无后台任务）
     max_chars: ${OFFICE_ACE_USER_PROFILE_MAX_CHARS:-8000}                    # 注入 prompt 的最大字符数
     timeout_seconds: ${OFFICE_ACE_USER_PROFILE_TIMEOUT:-15}                 # 单次拉取超时（秒）
 
@@ -374,7 +408,6 @@ models:
         verify_ssl: true
         custom_headers: {}
       model_config_obj:
-        temperature: 0.6
         # 该模型调用未显式指定 max_tokens 时的兜底值；
         # 走底层 ModelRequestConfig.max_tokens 回退链路（调用参数 > model_config_obj > 不限制）
         # 值取自环境变量 LLM_MAX_TOKENS
@@ -393,8 +426,8 @@ models:
       client_provider: ${VIDEO_PROVIDER}
       timeout: 1800
       verify_ssl: true
-    model_config_obj:
-      temperature: 0.6
+    model_config_obj: {}
+      # 默认不下发采样参数（temperature/top_p），由端点默认值兜底
   audio:
     model_client_config:
       api_base: ${AUDIO_API_BASE}
@@ -403,8 +436,8 @@ models:
       client_provider: ${AUDIO_PROVIDER}
       verify_ssl: true
       timeout: 1800
-    model_config_obj:
-      temperature: 0.6
+    model_config_obj: {}
+      # 默认不下发采样参数（temperature/top_p），由端点默认值兜底
   vision:
     model_client_config:
       api_base: ${VISION_API_BASE}
@@ -413,8 +446,8 @@ models:
       client_provider: ${VISION_PROVIDER}
       verify_ssl: true
       timeout: 1800
-    model_config_obj:
-      temperature: 0.6
+    model_config_obj: {}
+      # 默认不下发采样参数（temperature/top_p），由端点默认值兜底
   image_gen:
     model_client_config:
       api_base: ${IMAGE_GEN_API_BASE}
@@ -423,8 +456,8 @@ models:
       client_provider: ${IMAGE_GEN_PROVIDER}
       verify_ssl: true
       timeout: 1800
-    model_config_obj:
-      temperature: 0.6
+    model_config_obj: {}
+      # 默认不下发采样参数（temperature/top_p），由端点默认值兜底
 
 # 外接 ACP Agent（stdio），供工具 acp_chat 使用。按需取消注释并填写；command/args 可指向任意兼容 ACP 的包（与 VS Code formulahendry.acp-client 预置列表一致）。
 acp_agents:
@@ -558,6 +591,7 @@ team_observability:
   langfuse_secret_key: ""           # Langfuse OTLP 认证 secret key（可选）
   traces_dir: ""                    # file exporter 输出目录，默认 ~/.jiuwenswarm/.trace
   file_retention_days: 7            # file exporter 文件保留天数
+  file_max_total_bytes: 536870912   # file exporter 目录总字节上限（512 MiB，<= 0 不限制）
 
 # ============================================================
 # 单 Agent / Coding Agent 可观测性配置
@@ -588,6 +622,7 @@ agent_observability:
   langfuse_secret_key: ""           # Langfuse OTLP 认证 secret key（可选）
   traces_dir: ""                    # file exporter 输出目录，默认 ~/.jiuwenswarm/.trace
   file_retention_days: 7            # file exporter 文件保留天数
+  file_max_total_bytes: 536870912   # file exporter 目录总字节上限（512 MiB，<= 0 不限制）
 
 # ============================================================
 # 单 Agent 轨迹观测 Web 数据面
@@ -602,6 +637,7 @@ trajectory_ui:
   enabled: false                     # 启用“对话 / 轨迹”数据链路
   db_path: ""                       # Session database root; defaults to ~/.jiuwenswarm/.trace/sessions
   retention_days: 7                 # SQLite 轨迹保留天数
+  max_total_bytes: 536870912        # SQLite 会话轨迹目录总字节上限（512 MiB，<= 0 不限制）
   queue_size: 4096                  # Agent 主线程非阻塞写入队列上限
   batch_size: 64                    # writer 单事务最大记录数
   flush_interval_ms: 200            # writer 最大合批等待时间
@@ -678,9 +714,12 @@ react:
   # 原生图片输入没有 react 级开关：是否走原生看图由每个模型条目自己的
   # modalities 是否含 image 决定（含 image 才开启，其余一律走 VQA 工具链，见 models.defaults）。
   # 单次请求图片预算（与模型无关）：超出时把最老的图片替换成文字说明并写入历史，
-  # 之后不再自动加回。字节数 0 = 不限；张数 0 = 不限（默认 8 张；gateway 上传侧
-  # 同读该张数配置截断上传件）。
-  multimodal_image_budget: 0
+  # 之后不再自动加回。张数 0 = 不限（默认 8 张；gateway 上传侧同读该张数配置截断
+  # 上传件）。
+  # 字节数按图片原字节计（base64 后约为其 4/3）。默认 6MB：模型网关对单次请求体有
+  # 上限，read_file 读入的多张大图 base64 后超过上限会导致整轮请求被拒绝。
+  # 0 = 不限，仅在确认网关上限足够大时才显式配置。
+  multimodal_image_budget: 6291456
   # 图片视觉 token 预算：按分辨率（OpenAI tile 算法）计量图片在上下文窗口的占用，
   # 而不是按 base64 字符长度；计量按**缩小后的发送尺寸**（最长边 1536）折算。
   # 0 = 不限。
@@ -1151,11 +1190,13 @@ heartbeat:
     end: 22:00
 
 execution_guard:
-  # LLM 重试护栏：处理模型重复输出、流式帧超时，以及非流式 invoke 的瞬时网络/超时错误
+  # LLM 重试护栏：处理模型重复输出、流式帧超时、非流式 invoke 的瞬时网络/超时错误，
+  # 以及平台托管 MaaS 网关的瞬时 401（独立预算 2 次 / 5s / 10s，不占本 max_retries）
   llm_retry_rail:
     # 总开关。关闭后不注册 LLMRetryRail，也不会额外拦截重复输出/流式帧超时
     enabled: true
     # 同一类异常连续失败的最多重试次数，模型调用成功后清零；超过后把异常继续抛给上层
+    # 不作用于平台 401：该原因使用 rail 内置的独立预算（2 次，5s/10s）
     max_retries: 2
     # 非流式 invoke 遇到 Connection error / Request timed out 等瞬时错误时是否自动重试
     retry_transient_invoke_errors: true
@@ -1241,11 +1282,33 @@ agent_ras:
       similar_clause_sim_threshold: 0.95
       # 启动后，自上次 L3 eval 起新增字符达到该门槛才触发语义检测
       semantic_eval_chars: 10000
+      # overthinking 推进豁免：L3 判 overthinking 但证据
+      # 显示结论在推进（复核者 has_progress=true）时降级为仅观察，不软停；
+      # 新颖度不足（子句大量复用旧内容）视为伪推进，不豁免。
+      overthinking_progress_exempt: true
+      # 同一通道单次模型调用的连续豁免上限；达到后恢复原判定（0 = 关闭豁免）
+      overthinking_progress_exempt_max: 3
+      # 豁免所需最小新颖度（0~1）：本轮 eval 窗口内新子句占比低于该值不豁免
+      overthinking_progress_min_novelty: 0.3
+      # 通道累计字符超过该值后豁免不再适用（兜底真死循环；0 = 不限量）
+      overthinking_progress_exempt_max_chars: 200000
+      # semantic_deadlock 置信度门控：判官置信度低于该值的死锁判定降级为
+      # 仅观察（不软停、不恢复）；置信度缺失/不可解析时不门控
+      semantic_deadlock_min_confidence: 0.8
+      # 死锁推进豁免：判官标死锁但程序化证据显示有推进（has_progress=true
+      # + 新颖度达标）时判为误判，降级仅观察；与 overthinking 豁免共享计数上限
+      semantic_deadlock_progress_exempt: true
+      # 契约完整性兜底（bf337187）：死锁判决缺失必填 has_progress 字段时视为
+      # 不完整判决，降级仅观察而非必杀；false 恢复旧的 fail-closed 行为
+      semantic_deadlock_missing_progress_observe_only: true
   # 恢复侧通用配置
   recovery:
     # LOW 警告时是否向用户推送可见 notice（steering 始终按 policy 执行）
     # 默认 false：[工具调用异常] 等告警不再写入前台回复流，仅向模型注入 steering 自纠偏
     notify_user_on_warning: false
+    # 思考循环软停后允许的恢复续跑次数：耗尽后以错误收尾并携带中断前的部分结果
+    # （1 = 默认，与历史硬编码一致；0 = 软停后立即耗尽报错）
+    max_recovery_attempts: 1
 
 # web_enterprise 聊天附件上传（自部署 MinIO / S3 兼容对象存储）
 # 环境变量：OBS_URL / OBS_ACCESS_KEY / OBS_SECRET_KEY / OBS_BUCKET / OBS_SECURE / OBS_PUBLIC_BASE_URL / OBS_REGION

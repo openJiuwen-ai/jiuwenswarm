@@ -30,6 +30,10 @@ class SkillTurbo:
         self._executor = SkillTurboExecutor(self._env)
         self._segment_state = SegmentRunState()
 
+    @property
+    def environment(self) -> SkillTurboEnvironment:
+        return self._env
+
     def segment_result(self) -> dict[str, Any]:
         import copy
 
@@ -40,10 +44,13 @@ class SkillTurbo:
         context = self._executor.segment_context
         return context.task_key if context is not None else ''
 
-    async def run_accelerator_stream(self, **kwargs) -> AsyncIterator[AgentResponseChunk]:
+    async def run_accelerator_stream(
+        self, *, batch_runtime_cache: dict | None = None, **kwargs,
+    ) -> AsyncIterator[AgentResponseChunk]:
         """准确单段门面；复用台账、装配与执行器，不调用 planner。"""
         from jiuwenswarm.server.runtime.skill_turbo.segment_execution import run_segment_stream
 
+        self._executor.batch_runtime_cache = batch_runtime_cache
         async for chunk in run_segment_stream(self._env, self._executor, self._segment_state, **kwargs):
             yield chunk
 
@@ -63,6 +70,8 @@ class SkillTurbo:
         if not plan_code:
             raise SkillTurboNotHandled('指定技能无整流程入口')
         self._sync_skill_name_to_inputs(inputs)
+        from .execution_contract import authorize_full
+        await authorize_full(self._env, inputs)
         async for chunk in self._executor.execute_plan_stream(plan_code, inputs, request_id, channel_id):
             yield chunk
 
@@ -97,6 +106,8 @@ class SkillTurbo:
         # 写入 inputs 使 HITL resume 持久化的 inputs 携带正确技能名，
         # resume 重放时 executor 的 "not in merged" 保护可还原正确值。
         self._sync_skill_name_to_inputs(inputs)
+        from .execution_contract import authorize_full
+        await authorize_full(self._env, inputs)
         try:
             return await self._executor.execute_plan(plan_code, inputs)
         except AbortError:
@@ -136,6 +147,8 @@ class SkillTurbo:
 
         # [TEMP-EXTERNAL-SKILL] 同 run()：写入正确技能名供 HITL resume 还原。
         self._sync_skill_name_to_inputs(inputs)
+        from .execution_contract import authorize_full
+        await authorize_full(self._env, inputs)
         try:
             # 执行规划代码（流式）
             async for chunk in self._executor.execute_plan_stream(
@@ -179,6 +192,8 @@ class SkillTurbo:
         ``user_input`` 注入 ctx.extra[RESUME_USER_INPUT_KEY]，
         ``PermissionInterruptRail`` 据此给出 approve / reject。
         """
+        from .execution_contract import authorize_full
+        await authorize_full(self._env, inputs, resume=True)
         self._executor.set_pending_resume(
             expected_tool_call_id=pending_tool_call_id,
             user_input=user_input,

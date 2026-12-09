@@ -400,6 +400,11 @@ class SubagentSkillAuthorizationRail(SkillAuthorizationRail):
         self._proceed_tool_call(ctx, tool_call, tool_name)
 
     async def after_tool_call(self, ctx: AgentCallbackContext) -> None:
+        inputs = getattr(ctx, "inputs", None)
+        if getattr(inputs, "tool_name", "") == "skill_complete":
+            from jiuwenswarm.agents.harness.common.tool_result_schema import normalize_tool_result
+            if normalize_tool_result(inputs.tool_result)["status"] == "error":
+                return
         event = extract_skill_lifecycle_event(ctx)
         await super().after_tool_call(ctx)
         if not self._feature_enabled() or event is None:

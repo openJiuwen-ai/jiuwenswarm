@@ -32,7 +32,7 @@ async def test_disabled_capabilities_do_not_construct_the_engine(monkeypatch):
     response = e2a_response_to_agent_response(E2AResponse.from_dict(value))
     assert response.payload["enabled"] is False
     assert response.payload["scenarios"] == ["HARNESS", "ARTIFACT"]
-    assert response.payload["artifact_types"] == ["PAPER", "PROGRAM"]
+    assert response.payload["artifact_types"] == ["PAPER", "PROGRAM", "PRESENTATION"]
 
 
 @pytest.mark.asyncio
