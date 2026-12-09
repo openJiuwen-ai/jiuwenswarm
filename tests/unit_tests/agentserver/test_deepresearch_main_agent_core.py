@@ -274,3 +274,98 @@ async def test_brief_upgrade_restores_expired_skill_before_first_model_call(
         clear_request_context(session_id=session_id, request_id=stale_request_id)
         dt.reset_deepresearch_route(stale_route_token)
         dt.reset_deepresearch_route(route_token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission_first", [True, False])
+async def test_real_core_two_pending_cards_keep_answers_separate(tmp_path, monkeypatch, permission_first):
+    """真实 handler 整批重放：任意答题顺序均只消费对应卡片。"""
+    interrupted = {"status": "interrupted", "conversation_id": "C1", "node_id": "outline_interaction",
+                   "marker": {"outline": "# 研究大纲\n### P1: 市场分析"}}
+    completed = {"status": "completed", "conversation_id": "C1", "report_delivered": True}
+    sdk = AsyncMock(side_effect=[interrupted, completed])
+    monkeypatch.setattr(de, "_call_deepresearch_stream_impl", sdk)
+    monkeypatch.setattr(de, "_scan_resumable_checkpoint_by_query", lambda query: None)
+    executed = []
+
+    class TodoTool(Tool):
+        def __init__(self):
+            super().__init__(ToolCard(name="todo_update", description="Update the plan", input_params={
+                "type": "object", "properties": {},
+            }))
+
+        async def invoke(self, inputs, **kwargs):
+            executed.append("todo_update")
+            return "计划已更新"
+
+        async def stream(self, inputs, **kwargs):
+            yield await self.invoke(inputs, **kwargs)
+
+    class TodoApproval(ConfirmInterruptRail, DeepAgentRail):
+        pass
+
+    class Model:
+        model_client_config = ModelClientConfig(
+            client_provider="OpenAI", api_key="fake", api_base="https://fake.invalid",
+        )
+        model_config = ModelRequestConfig(model_name="fake")
+
+        def __init__(self):
+            self.calls = 0
+
+        async def invoke(self, messages, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return AssistantMessage(content="", tool_calls=[
+                    ToolCall(id="todo-call", type="function", name="todo_update", arguments="{}"),
+                    ToolCall(id="research-call", type="function", name="deepresearch_execute",
+                             arguments=json.dumps({"query": "生成正式研究报告", "task_mode": "main_agent"})),
+                ])
+            return AssistantMessage(content="研究已完成，计划已更新。")
+
+        async def stream(self, messages, **kwargs):
+            result = await self.invoke(messages, **kwargs)
+            yield AssistantMessageChunk(content=result.content, tool_calls=result.tool_calls)
+
+    model = Model()
+    await Runner.start()
+    core = create_deep_agent(
+        model=model, tools=[TodoTool(), de.deepresearch_execute],
+        rails=[TodoApproval(tool_names=["todo_update"]),
+               DeepResearchExecutionRail(model_provider=lambda: model)],
+        system_prompt="Test independent pending cards", max_iterations=5, workspace=str(tmp_path),
+        enable_sys_operation=False, enable_read_image_multimodal=False,
+        enable_security_rail=False, enable_llm_retry_rail=False, agent_ras=False,
+    )
+    session = Session(session_id="research-two-cards-" + uuid.uuid4().hex)
+    try:
+        initial = await asyncio.wait_for(core.invoke({"query": "生成正式研究报告"}, session=session), timeout=30)
+        assert initial["result_type"] == "interrupt"
+        pending = session.get_state(INTERRUPTION_KEY)
+        assert set(pending.interrupted_tools) == {"todo-call", next(
+            key for key in pending.interrupted_tools if key.startswith("research-call_interaction_"))}
+        research_id = next(key for key in pending.interrupted_tools if key != "todo-call")
+        answers = {"todo-call": {"approved": True}, research_id: {
+            "status": "answered", "answers": [{"selected_options": ["确认大纲，继续研究"]}]}}
+        first_id, second_id = (("todo-call", research_id) if permission_first else (research_id, "todo-call"))
+        first = InteractiveInput()
+        first.update(first_id, answers[first_id])
+        waiting = await asyncio.wait_for(core.invoke(first, session=session), timeout=30)
+        assert waiting["result_type"] == "interrupt"
+        assert set(session.get_state(INTERRUPTION_KEY).interrupted_tools) == {second_id}
+        assert model.calls == 1
+        assert sdk.await_count == (1 if permission_first else 2)
+        assert executed == (["todo_update"] if permission_first else [])
+        second = InteractiveInput()
+        second.update(second_id, answers[second_id])
+        result = await asyncio.wait_for(core.invoke(second, session=session), timeout=30)
+        assert result["result_type"] != "interrupt"
+        assert executed == ["todo_update"]
+        assert sdk.await_count == 2
+        assert sdk.await_args.kwargs["action"] == "resume"
+        assert sdk.await_args.kwargs["node"] == "outline_interaction"
+        assert sdk.await_args.kwargs["conversation_id"] == "C1"
+        assert model.calls == 2
+    finally:
+        await core.stop()
+        await Runner.stop()

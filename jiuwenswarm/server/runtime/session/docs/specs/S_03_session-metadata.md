@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_03 / session-metadata |
 | 关联模块 | `jiuwenswarm/server/runtime/session/session_metadata.py`（2,041 行） |
-| 最近一次修订日期 | 2026-11-10 |
+| 最近一次修订日期 | 2026-12-07 |
 | 关联 feature | 暂无 |
 
 ## 范围 / 边界
@@ -197,7 +197,7 @@ round_id 等运行侧字段；remote 模式下 `channels/web/history_store/db_ac
 | `session_id` / `created_at` | 初始 | 创建即定 |
 | `channel_id` | Gateway | **first-write-wins**（带 lock version） |
 | `project_dir` / `project_id` / `cron_id` / `work_mode` | 创建方 | **first-write-wins** |
-| `user_id` | Gateway | 接入侧归属 |
+| `user_id` | Gateway / AgentServer | 接入侧归属。已绑定的旧团队会话由聊天请求的路由身份补齐空值，已归属的会话保留原值 |
 | `title` | Gateway | 三语义 + clear_title（N8） |
 | `last_message_at` / `last_user_message_at` | AgentServer | 时间回退链禁 or（N13） |
 | `message_count` / `mode` / `round_id` | AgentServer | 运行侧增量 |
@@ -205,6 +205,9 @@ round_id 等运行侧字段；remote 模式下 `channels/web/history_store/db_ac
 | `pinned` / `pin_order` | **仅 Gateway** | N9 保护协议 |
 | `team_name` / `runtime_team_name` / `team_template_id` | AgentServer | 读侧 setdefault 兜底（:1531-1533） |
 | `todo_initialized`（内部键） | init / check_todo | N14 一次性标记；读侧不外泄 |
+
+团队会话归属修复只改已有 metadata 文件，并在会话文件锁内确认团名匹配及归属为空。
+异步更新落盘时保留磁盘上已记录的团队会话归属，避免修复前入队的空值清除归属。
 
 ### 进程内结构
 

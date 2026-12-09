@@ -17,6 +17,7 @@ from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
 from openjiuwen.core.session.checkpointer.checkpointer import CheckpointerConfig
 from openjiuwen.core.session.checkpointer.jsonl import JsonlCheckpointer
+from openjiuwen.core.session.checkpointer.jsonl.lock import SessionFileLock
 from openjiuwen.core.session.checkpointer.persistence import PersistenceCheckpointer
 from openjiuwen.core.session.config.base import Config
 from openjiuwen.core.session.internal.agent import AgentSession
@@ -882,3 +883,338 @@ async def test_product_persisted_permission_interrupt_cancel_with_jsonl(
         assert msgs[-1].tool_call_id == "call-perm-1"
     finally:
         await cp2.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_dir_mode", ["cloud_no_user_ws", "personal_default_ws"])
+async def test_jsonl_same_root_reuses_instance_and_early_checkpoint_never_conflicts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    same_dir_mode: str,
+):
+    """Shared and adapter entries targeting the same jsonl root reuse one instance (no lock conflict)."""
+    if same_dir_mode == "cloud_no_user_ws":
+        shared_dir = tmp_path / "data" / "chats" / "chat1" / "state" / "checkpoint"
+        adapter_user_ws: Path | None = None
+    else:
+        default_ws = tmp_path / "service_default" / "agent_default"
+        shared_dir = default_ws / ".checkpoint"
+        adapter_user_ws = default_ws
+
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: shared_dir)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(iface, "get_checkpoint_dir", lambda: shared_dir)
+    monkeypatch.setattr(logging.getLogger("jiuwenswarm"), "propagate", True)
+
+    shared_cp = await checkpoint_db.ensure_persistent_checkpointer()
+    adapter = _make_adapter(user_workspace_dir=adapter_user_ws)
+    rail = JiuSwarmStreamEventRail()
+    adapter._stream_event_rail = rail
+    await adapter.set_checkpoint()
+    try:
+        assert isinstance(shared_cp, JsonlCheckpointer)
+        assert adapter._checkpointer is shared_cp
+        assert rail._checkpointer is shared_cp
+
+        inner = AgentSession(session_id="session_default", config=Config())
+        inner.agent_id = MagicMock(return_value="agent-cloud")
+        inner.state().update({"turn": 1})
+
+        # Simulate pre_run via process default checkpointer, then early checkpoint via rail.
+        await CheckpointerFactory.get_checkpointer().pre_agent_execute(inner, None)
+        fake_session = SimpleNamespace(
+            _inner=inner,
+            get_session_id=lambda: "session_default",
+        )
+        fake_ctx_engine = SimpleNamespace(save_contexts=AsyncMock())
+        fake_agent = SimpleNamespace(context_engine=fake_ctx_engine)
+        fake_ctx = SimpleNamespace(
+            session=fake_session,
+            agent=fake_agent,
+            extra={},
+        )
+
+        with caplog.at_level(logging.WARNING):
+            await rail._maybe_early_checkpoint(fake_ctx)
+
+        assert fake_ctx.extra.get(_EARLY_CHECKPOINT_EXTRA_KEY) is True
+        assert not any("early checkpoint failed" in r.message for r in caplog.records)
+        assert (shared_dir / "session_default.jsonl").is_file()
+    finally:
+        await _close_checkpointer_if_possible(shared_cp)
+
+
+@pytest.mark.asyncio
+async def test_jsonl_single_flight_deduplicates_concurrent_creation_and_warns_drift(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    """Concurrent creation for one root runs once, propagates failures, and warns on option drift."""
+    root_dir = tmp_path / "concurrent_cp"
+    orig_create = CheckpointerFactory.create
+    create_calls = 0
+    gate = asyncio.Event()
+
+    async def _slow_create(cfg: CheckpointerConfig):
+        nonlocal create_calls
+        create_calls += 1
+        await gate.wait()
+        return await orig_create(cfg)
+
+    monkeypatch.setattr(CheckpointerFactory, "create", _slow_create)
+    monkeypatch.setattr(logging.getLogger("jiuwenswarm"), "propagate", True)
+
+    conf = {"root": str(root_dir), "fsync": False, "max_segment_bytes": 4096}
+    t1 = asyncio.create_task(checkpoint_db.create_or_reuse_checkpointer("jsonl", conf))
+    t2 = asyncio.create_task(checkpoint_db.create_or_reuse_checkpointer("jsonl", conf))
+    await asyncio.sleep(0)
+    gate.set()
+    cp1, cp2 = await asyncio.gather(t1, t2)
+    try:
+        assert create_calls == 1
+        assert cp1 is cp2
+        assert isinstance(cp1, JsonlCheckpointer)
+
+        # Reusing same root with different non-root options returns cached instance with warning.
+        drifted_conf = {"root": str(root_dir), "fsync": False, "max_segment_bytes": 8192}
+        with caplog.at_level(logging.WARNING):
+            cp3 = await checkpoint_db.create_or_reuse_checkpointer("jsonl", drifted_conf)
+        assert cp3 is cp1
+        assert any("different options" in r.message for r in caplog.records)
+    finally:
+        await _close_checkpointer_if_possible(cp1)
+
+    # Failure path: concurrent waiters receive the same error and inflight entry is cleaned up.
+    checkpoint_db.reset_shared_checkpoint_for_tests()
+    fail_gate = asyncio.Event()
+    fail_root = tmp_path / "fail_cp"
+
+    async def _failing_create(_cfg: CheckpointerConfig):
+        await fail_gate.wait()
+        raise RuntimeError("boom during jsonl create")
+
+    monkeypatch.setattr(CheckpointerFactory, "create", _failing_create)
+    f1 = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", {"root": str(fail_root)})
+    )
+    f2 = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", {"root": str(fail_root)})
+    )
+    await asyncio.sleep(0)
+    fail_gate.set()
+    results = await asyncio.gather(f1, f2, return_exceptions=True)
+    assert len(results) == 2
+    assert all(isinstance(item, RuntimeError) and "boom" in str(item) for item in results)
+    assert not checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT
+
+    # Creator cancellation path: waiting caller retries and succeeds instead of being cancelled.
+    checkpoint_db.reset_shared_checkpoint_for_tests()
+    cancel_root = tmp_path / "cancel_cp"
+    cancel_gate = asyncio.Event()
+    cancel_calls = 0
+
+    async def _cancel_then_succeed(cfg: CheckpointerConfig):
+        nonlocal cancel_calls
+        cancel_calls += 1
+        if cancel_calls == 1:
+            await cancel_gate.wait()
+        return await orig_create(cfg)
+
+    monkeypatch.setattr(CheckpointerFactory, "create", _cancel_then_succeed)
+    cancel_conf = {"root": str(cancel_root), "fsync": False}
+    creator = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", cancel_conf)
+    )
+    waiter = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", cancel_conf)
+    )
+    await asyncio.sleep(0)
+    creator.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await creator
+    cp_recovered = await waiter
+    try:
+        assert isinstance(cp_recovered, JsonlCheckpointer)
+        assert cancel_calls == 2
+        assert not checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT
+    finally:
+        await _close_checkpointer_if_possible(cp_recovered)
+
+    # Group cancellation path: cancelling both creator and waiter must not swallow waiter cancellation.
+    checkpoint_db.reset_shared_checkpoint_for_tests()
+    group_root = tmp_path / "group_cancel_cp"
+    group_gate = asyncio.Event()
+    group_calls = 0
+
+    async def _group_cancel_create(cfg: CheckpointerConfig):
+        nonlocal group_calls
+        group_calls += 1
+        await group_gate.wait()
+        return await orig_create(cfg)
+
+    monkeypatch.setattr(CheckpointerFactory, "create", _group_cancel_create)
+    group_conf = {"root": str(group_root), "fsync": False}
+    group_creator = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", group_conf)
+    )
+    group_waiter = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", group_conf)
+    )
+    await asyncio.sleep(0)
+    group_creator.cancel()
+    group_waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await group_creator
+    with pytest.raises(asyncio.CancelledError):
+        await group_waiter
+    assert group_calls == 1
+    assert not checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT
+
+
+def test_jsonl_rebuilds_cache_and_clears_stale_inflight_across_event_loops(
+    tmp_path: Path,
+):
+    """Entries cached or left inflight on a closed transient loop are rebuilt on the running loop."""
+    root_dir = tmp_path / "cross_loop_cp"
+    conf = {"root": str(root_dir), "fsync": False}
+
+    async def _run_in_transient_loop():
+        cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", conf)
+        await _close_checkpointer_if_possible(cp)
+        return cp
+
+    stale_cp = asyncio.run(_run_in_transient_loop())
+
+    async def _run_in_main_loop():
+        fresh_cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", conf)
+        try:
+            assert isinstance(fresh_cp, JsonlCheckpointer)
+            assert fresh_cp is not stale_cp
+            sess = AgentSession(session_id="cross-loop-sid", config=Config())
+            sess.agent_id = MagicMock(return_value="agent-loop")
+            sess.state().update({"ok": True})
+            await fresh_cp.post_agent_execute(sess)
+            assert (root_dir / "cross-loop-sid.jsonl").is_file()
+        finally:
+            await _close_checkpointer_if_possible(fresh_cp)
+
+        # Stale inflight future from a closed transient loop is discarded without cross-loop error.
+        checkpoint_db.reset_shared_checkpoint_for_tests()
+        inflight_root = tmp_path / "cross_loop_inflight_cp"
+        inflight_conf = {"root": str(inflight_root), "fsync": False}
+        closed_loop = asyncio.new_event_loop()
+        stale_future = closed_loop.create_future()
+        closed_loop.close()
+        root_key = str(inflight_root.expanduser().resolve())
+        checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT[root_key] = (closed_loop, stale_future)
+
+        recovered_cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", inflight_conf)
+        try:
+            assert isinstance(recovered_cp, JsonlCheckpointer)
+            assert not checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT
+        finally:
+            await _close_checkpointer_if_possible(recovered_cp)
+
+    asyncio.run(_run_in_main_loop())
+
+
+@pytest.mark.asyncio
+async def test_jsonl_distinct_roots_keep_isolated_instances(tmp_path: Path):
+    """Distinct tenant directories still receive independent JsonlCheckpointer instances."""
+    root_a = tmp_path / "tenant_a" / ".checkpoint"
+    root_b = tmp_path / "tenant_b" / ".checkpoint"
+    cp_a = await checkpoint_db.create_or_reuse_checkpointer(
+        "jsonl", {"root": str(root_a), "fsync": False}
+    )
+    cp_b = await checkpoint_db.create_or_reuse_checkpointer(
+        "jsonl", {"root": str(root_b), "fsync": False}
+    )
+    try:
+        assert isinstance(cp_a, JsonlCheckpointer)
+        assert isinstance(cp_b, JsonlCheckpointer)
+        assert cp_a is not cp_b
+        assert cp_a.options.root == root_a
+        assert cp_b.options.root == root_b
+    finally:
+        await _close_checkpointer_if_possible(cp_a)
+        await _close_checkpointer_if_possible(cp_b)
+
+
+@pytest.mark.asyncio
+async def test_jsonl_reload_cron_interrupt_converges_candidates_without_lock_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """_reload_cron_interrupt converges shared/adapter candidates to one instance without lock conflict."""
+    shared_dir = tmp_path / "cron_cp"
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: shared_dir)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(iface, "get_checkpoint_dir", lambda: shared_dir)
+
+    shared_cp = await checkpoint_db.ensure_persistent_checkpointer()
+    adapter = _make_adapter(user_workspace_dir=None)
+    await adapter.set_checkpoint()
+    try:
+        assert adapter._checkpointer is shared_cp
+        cron_inner = AgentSession(session_id="session_default", config=Config())
+        cron_inner.agent_id = MagicMock(return_value="agent-cron")
+        await shared_cp.post_agent_execute(cron_inner)
+
+        call_count = 0
+        orig_pre = shared_cp.pre_agent_execute
+
+        async def _counting_pre(session, inputs):
+            nonlocal call_count
+            call_count += 1
+            return await orig_pre(session, inputs)
+
+        monkeypatch.setattr(shared_cp, "pre_agent_execute", _counting_pre)
+        monkeypatch.setattr(adapter, "_read_session_interrupt_state", lambda: None)
+
+        await adapter._reload_cron_interrupt(cron_inner, "session_default", "req-cron-1")
+        assert call_count == 1
+    finally:
+        await _close_checkpointer_if_possible(shared_cp)
+
+
+@pytest.mark.asyncio
+async def test_jsonl_shared_instance_release_frees_lock_for_reopen(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Releasing a session via default checkpointer frees the handle for subsequent adapter reopen."""
+    shared_dir = tmp_path / "release_cp"
+    monkeypatch.setenv("CHECKPOINT_TYPE", "jsonl")
+    monkeypatch.setattr(checkpoint_db, "get_checkpoint_dir", lambda: shared_dir)
+    monkeypatch.setattr(checkpoint_db, "get_config", dict)
+    monkeypatch.setattr(iface, "get_checkpoint_dir", lambda: shared_dir)
+
+    shared_cp = await checkpoint_db.ensure_persistent_checkpointer()
+    adapter = _make_adapter(user_workspace_dir=None)
+    await adapter.set_checkpoint()
+    try:
+        assert adapter._checkpointer is shared_cp
+        sess = AgentSession(session_id="session_default", config=Config())
+        sess.agent_id = MagicMock(return_value="agent-rel")
+        sess.state().update({"step": 1})
+        await adapter._checkpointer.post_agent_execute(sess)
+
+        await CheckpointerFactory.get_checkpointer().release("session_default")
+
+        # Verify OS file lock is actually released before reopening via adapter.
+        probe_lock = SessionFileLock(shared_dir / "session_default.lock", "session_default")
+        with probe_lock:
+            assert probe_lock.held
+
+        reopen_sess = AgentSession(session_id="session_default", config=Config())
+        reopen_sess.agent_id = MagicMock(return_value="agent-rel")
+        await adapter._checkpointer.pre_agent_execute(reopen_sess, None)
+        reopen_sess.state().update({"step": 2})
+        await adapter._checkpointer.post_agent_execute(reopen_sess)
+        assert (shared_dir / "session_default.jsonl").is_file()
+    finally:
+        await _close_checkpointer_if_possible(shared_cp)

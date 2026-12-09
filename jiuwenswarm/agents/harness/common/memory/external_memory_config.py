@@ -84,6 +84,7 @@ def get_external_memory_config(
         "openviking": ext.get("openviking") or {},
         "lakebase": ext.get("lakebase") or {},
         "officeace_cloud": ext.get("officeace_cloud") or {},
+        "team": ext.get("team") or {},
     }
 
 
@@ -92,6 +93,73 @@ def is_external_memory_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
     if not is_external_memory_allowed(config):
         return False
     return bool(get_external_memory_config(config).get("provider"))
+
+
+def _team_bool(team: Dict[str, Any], key: str, default: bool) -> bool:
+    """Parse a team-section flag tolerating env-injected strings (``${VAR:-}``)."""
+    value = team.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def get_team_external_memory_config(
+    config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Return the ``memory.external.team`` section with defaults filled in.
+
+    Team-scoped mount policy for ``swarm.team_external_memory``:
+
+    - ``enabled``: team-level master switch (default True — follows the global
+      external-memory gates; False removes the rail with zero residue).
+    - ``leader_sync``: leader conversation reporting per team round
+      (default True). Only meaningful for PC-deployment providers whose
+      ``sync_turn`` uploads; the cloud provider is a no-op by design.
+    - ``leader_prefetch``: leader prefetch recall (default False — recall
+      quality pending verification; the ``external_memory_search`` tool
+      stays available regardless).
+    - ``member_prefetch``: teammate prefetch recall (default False — members
+      mount the ``external_memory_search`` tool only, keeping external calls
+      flat instead of scaling with member count).
+    """
+    from .config import get_memory_section
+
+    mem = get_memory_section(config)
+    ext = mem.get("external", {}) if isinstance(mem, dict) else {}
+    if not isinstance(ext, dict):
+        ext = {}
+    team = ext.get("team", {})
+    if not isinstance(team, dict):
+        team = {}
+
+    return {
+        "enabled": _team_bool(team, "enabled", True),
+        "leader_sync": _team_bool(team, "leader_sync", True),
+        "leader_prefetch": _team_bool(team, "leader_prefetch", False),
+        "member_prefetch": _team_bool(team, "member_prefetch", False),
+    }
+
+
+def is_team_external_memory_enabled(
+    config: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """True iff the team section lets ``swarm.team_external_memory`` mount."""
+    return bool(get_team_external_memory_config(config)["enabled"])
+
+
+def team_leader_sync_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
+    """True iff the leader reports the (user turn, team answer) pair."""
+    return bool(get_team_external_memory_config(config)["leader_sync"])
+
+
+def team_leader_prefetch_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
+    """True iff the leader prefetches memories (tool stays available regardless)."""
+    return bool(get_team_external_memory_config(config)["leader_prefetch"])
+
+
+def team_member_prefetch_enabled(config: Optional[Dict[str, Any]] = None) -> bool:
+    """True iff teammates prefetch memories (tool mount is unaffected)."""
+    return bool(get_team_external_memory_config(config)["member_prefetch"])
 
 
 def is_cloud_deployment() -> bool:
@@ -131,7 +199,7 @@ def get_office_ace_user_profile_config(
       external memory 已开启（engine ∈ {external, both} 且 provider 非空）
       AND provider == "officeace_cloud"
       AND endpoint/api_key/user_id 齐全
-    任一不满足 → ``enabled`` 为 False（rail/后台拉取不挂载，零残留）。
+    任一不满足 → ``enabled`` 为 False（不挂载画像 rail，不触发按需拉取）。
 
     user_id 复用上层 ``memory.external.user_id``（不在此段单独配置）。
 

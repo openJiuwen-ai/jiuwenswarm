@@ -341,6 +341,18 @@ memory:
       api_key: ${AGENTARTS_MEMORY_API_KEY:-}
       space_id: ${AGENTARTS_MEMORY_SPACE_ID:-}
 
+    # -- Team（专家团）成员的外部记忆挂载策略（swarm.team_external_memory）--
+    # 生效条件：memory.engine=external/both 且 provider 非空（同单 agent 开关）。
+    # 按角色分工：leader 负责对话上报（sync_turn），prefetch 默认关（leader_prefetch）；
+    # 全员恒挂 external_memory_search 工具，prefetch 需显式开启，
+    # sync_turn 仅 leader 上报（成员收到的是任务文本，不是用户对话）。
+    # thread_id 经 chat.send 顶层下发，随 build_context_seed 带到成员侧。
+    team:
+      enabled: true          # team 级总开关（false = 成员不挂，零残留）
+      leader_sync: true      # leader 对话上报 pc-threads/{thread_id}/messages
+      leader_prefetch: false # leader prefetch 召回（默认关——召回质量待验证，工具恒可用）
+      member_prefetch: false # 成员 prefetch 召回（默认关，防外呼随成员数放大）
+
   # ------------------------------------------------------------
   # 用户画像（用户级记忆概览，OfficeAceUserProfileRail 自动注入 prompt）
   # ------------------------------------------------------------
@@ -355,10 +367,10 @@ memory:
   #   pc  ：用下方 OFFICE_ACE_USER_PROFILE_* 专用凭证。
   office_ace_user_profile:
     # 启用条件由 external memory 开关 + provider=officeace_cloud 隐含控制，无独立 enabled 段。
-    # endpoint/api_key/user_id 任一为空 → rail/后台拉取不挂载（零残留）。
+    # endpoint/api_key/user_id 任一为空 → 不挂载画像 rail，不触发按需拉取。
     endpoint: ${OFFICE_ACE_USER_PROFILE_ENDPOINT:-}
     api_key: ${OFFICE_ACE_USER_PROFILE_API_KEY:-}
-    fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 后台周期拉取间隔（分钟）
+    fetch_interval_minutes: ${OFFICE_ACE_USER_PROFILE_FETCH_INTERVAL:-10}   # 缓存新鲜度及空结果/404 检查周期（分钟，下限 1；无后台任务）
     max_chars: ${OFFICE_ACE_USER_PROFILE_MAX_CHARS:-8000}                    # 注入 prompt 的最大字符数
     timeout_seconds: ${OFFICE_ACE_USER_PROFILE_TIMEOUT:-15}                 # 单次拉取超时（秒）
 
