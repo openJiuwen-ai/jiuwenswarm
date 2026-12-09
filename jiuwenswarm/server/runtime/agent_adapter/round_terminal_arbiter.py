@@ -71,6 +71,8 @@ class ProposalSource:
     ITERATION_EXHAUSTED = "iteration_exhausted"
     # 成员耗尽且回池任务无人接棒：带 error 判死级联
     MEMBER_EXHAUSTED = "member_exhausted"
+    # 全员耗尽收尾轮（agent-core 注入总结轮）：干净软失败帧，不级联
+    MEMBER_EXHAUSTED_WRAP_UP = "member_exhausted_wrap_up"
 
 
 class Outcome:
@@ -498,6 +500,17 @@ class RoundTerminalArbiter:
                 soft=False,
                 cascade_source="member-exhausted",
                 log_reason="member_exhausted",
+            )
+
+        if source == ProposalSource.MEMBER_EXHAUSTED_WRAP_UP:
+            # 全员耗尽收尾轮：leader 已产出未完成汇总，发干净软终态；
+            # 不携带 error、不级联（运行时已由消费循环收流）。
+            return await self._emit_terminal(
+                error=None,
+                stats=None,
+                soft=True,
+                cascade_source=None,
+                log_reason="member_exhausted_wrap_up",
             )
 
         if source in (

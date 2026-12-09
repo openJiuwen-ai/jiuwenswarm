@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from jiuwenswarm.server.runtime.agent_adapter.round_terminal_arbiter import (
     ProposalSource,
 )
+from jiuwenswarm.server.utils.stream_utils import is_retry_notice_payload
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +102,19 @@ def _arm_member_exhaustion_fallback(
         )
         return
     key = _member_exhaustion_timer_key(session_id, round_id, member_name)
-    previous = _member_exhaustion_timers.pop(key, None)
+    previous = _member_exhaustion_timers.get(key)
     if previous is not None and not previous.done():
-        previous.cancel()
+        # 同一 (session, round, member) 重复报错不重置 deadline。
+        logger.info(
+            "[TeamBudget] member exhaustion fallback already armed; "
+            "keep first deadline session=%s round=%s member=%s",
+            session_id,
+            round_id,
+            member_name,
+        )
+        return
+    if previous is not None:
+        _member_exhaustion_timers.pop(key, None)
 
     async def _watch() -> None:
         try:
@@ -202,6 +214,62 @@ def _cancel_member_exhaustion_fallbacks_if_terminal(
         _cancel_member_exhaustion_fallbacks(session_id, round_id)
 
 
+_TERMINAL_ERROR_CODE_RE = re.compile(r"^\s*\[(\d{6})\]")
+
+
+def _terminal_model_error_code(parsed: dict[str, Any]) -> int | None:
+    """从成员 chat.error 文本提取 harness 错误码（形如 ``[181006] ...``）。
+
+    E2A 帧没有结构化 code 字段，只能解析文本。错误码**必须位于行首**
+    （允许前导空白）——与 ``stream_controller._ERROR_CODE_PATTERN`` 同口径；
+    上游错误正文或工具输出里引用的方括号数字不算，避免把非 harness 码
+    误判成耗尽错误。
+    """
+    match = _TERMINAL_ERROR_CODE_RE.match(str(parsed.get("error") or ""))
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
+def _maybe_arm_member_terminal_fallback(
+        *,
+        parsed: dict[str, Any],
+        is_leader: bool,
+        channel_id: str | None,
+        session_id: str,
+        arbiter: Any,
+        round_id: Any = None,
+) -> None:
+    """成员终端模型错误 → 武装 600s 判死兜底。
+
+    覆盖 181001（重试耗尽）与 181006（截断）以及其它带 harness 错误码的
+    成员 task_failed；重试通知/降级告警不是终态，不武装；无错误码的非模型
+    错误不纳入（避免把未知成员错误误判成模型耗尽）。
+    """
+    if is_leader or is_retry_notice_payload(parsed) or parsed.get("degraded"):
+        return
+    code = _terminal_model_error_code(parsed)
+    if code is None:
+        return
+    logger.info(
+        "[TeamBudget] member terminal model error arms kill-fallback: "
+        "session_id=%s member=%s code=%s",
+        session_id,
+        parsed.get("member_name"),
+        code,
+    )
+    _arm_member_exhaustion_fallback(
+        channel_id,
+        session_id,
+        parsed.get("member_name"),
+        propose=arbiter.propose,
+        round_id=round_id,
+    )
+
+
 async def _handle_budget_stop_frame(
         *,
         parsed: dict[str, Any],
@@ -226,7 +294,7 @@ async def _handle_budget_stop_frame(
         True = 回合应在该帧后立即收流（leader 预算耗尽）。
     """
     budget_stop = parsed.get("stop_reason")
-    if budget_stop not in ("max_rounds", "budget_total"):
+    if budget_stop not in ("max_rounds", "budget_total", "member_exhausted"):
         return False
 
     member_name = getattr(chunk, "source_member", None)
@@ -257,6 +325,11 @@ async def _handle_budget_stop_frame(
         # 必须立即撤表——收尾轮会把在途任务回池，600s 后兜底会把
         # “收尾自己造成的无主 PENDING”误读成无人接棒。
         _cancel_member_exhaustion_fallbacks(session_id, round_id)
+        if budget_stop == "member_exhausted":
+            await arbiter.propose({
+                "source": ProposalSource.MEMBER_EXHAUSTED_WRAP_UP,
+            })
+            return True
         await arbiter.propose({
             "source": ProposalSource.ITERATION_EXHAUSTED,
             "scope": "leader",
