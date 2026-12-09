@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -177,6 +179,22 @@ async def test_create_update_and_preview_seven_field_cron(
 
     preview = await ctrl.preview_job(created["id"], count=2)
     assert len(preview["next"]) == 2
+
+
+async def test_timezone_only_update_reschedules_cron(
+    ctrl: HeartbeatController,
+) -> None:
+    created = await ctrl.create_job({
+        "name": "tz", "channel_id": "web", "session_id": "s", "prompt": "p",
+        "schedule": {"type": "cron", "cron_expr": "0 9 * * *", "timezone": "Asia/Shanghai"},
+    })
+
+    updated = await ctrl.update_job(created["id"], {"timezone": "UTC"})
+
+    assert updated["timezone"] == "UTC"
+    assert updated["schedule"]["timezone"] == "UTC"
+    local = datetime.fromtimestamp(updated["next_run_at"], tz=ZoneInfo("UTC"))
+    assert (local.hour, local.minute) == (9, 0)
 
 
 # ---------------------------------------------------------------------------
