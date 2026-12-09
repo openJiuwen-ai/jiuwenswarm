@@ -6,7 +6,7 @@
 |---|---|
 | 类型 / 编号 | spec / S_13 |
 | 关联模块 | batch.py、segment_execution.py、segment_inputs.py、skill_turbo_tools.py |
-| 最近一次修订日期 | 2026-12-04 |
+| 最近一次修订日期 | 2026-12-08 |
 | 关联 feature | F_10_batch-execution-and-resume.md；F_11_declaration-driven-auto-batch.md |
 
 ## 公开入口与范围
@@ -90,6 +90,12 @@ results仅实际执行段；already_done和batch_stopped单列skipped。聚合fa
 warnings保留每次保存风险，后段保存成功不能抹掉前段风险。success只表达本批范围。
 partial按逐fact验证可继续，最后保留partial；failed/blocked/not_applicable/invalid_args停批，失败末段不变成ok。
 resume_remaining只列失败段之后未执行项，next_steps要求先修复stopped_at再考虑余段。
+
+段停止时保留完整 stopped_result，并将其非空 error 同步至批次顶层，供通用工具归一化消费。
+公开工具对携带错误详情的失败批次生成简短 display：保留业务状态、失败阶段、错误、
+逐段执行/跳过状态、交付确认及原有 next_steps/task_progress/next_action；不展开 facts、产物或诊断全集。
+已有 display 优先，成功、partial、审阅暂停与无错误详情的返回保持原展示语义。
+display 只投影当前结果，不改执行、台账、交付和恢复决策。
 
 实际执行的review正常结束，仅continue_after_resume=true且stop_after=never两者均成立才继续；
 条件 review 仅在 review_required=true 时应用上述规则；由段门面从实际执行输入计算，技能返回的同名字段不能覆盖。
