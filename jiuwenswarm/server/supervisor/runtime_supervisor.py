@@ -655,6 +655,23 @@ class RuntimeSupervisor:
         budget = self._cancel_budget if request.req_method == ReqMethod.CHAT_CANCEL else self._dispatch_budget
         try:
             with budget.reserve() as reservation:
+                if request.req_method is not None and request.req_method.value.startswith("assets.publish."):
+                    from jiuwenswarm.server.runtime.marketplace.asset_publish_context import (
+                        PublishContextError,
+                        publish_auth_mode,
+                        publish_owner,
+                    )
+
+                    try:
+                        publish_owner(ws, request.params or {}, mode=publish_auth_mode())
+                    except PublishContextError as exc:
+                        code = str(exc)
+                        await self._emit_error(
+                            ws, request, send_lock, code, code=code, persist_worker_error=False,
+                        )
+                        return
+                    # Publish is unary, and its credentials must stay out of stream recovery.
+                    request.is_stream = False
                 payload = dump_agent_request(request)
                 reservation.charge(wire_size(payload, limit=reservation.available_bytes))
                 await self._dispatch_admitted_request(ws, request, send_lock, payload)
