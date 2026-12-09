@@ -2659,6 +2659,18 @@ async def process_team_message_stream(
             request_metadata.setdefault(
                 "enable_routing", request.params.get("enable_routing") is True
             )
+            # 会话血缘：relay handoff 派发随 params 下发主会话 engine session id
+            # （团队根 span → openjiuwen.session.parent_id）。params 未带时显式
+            # 清掉信封 metadata 同键注入（外部 metadata 同键不可信）。
+            _params_parent_session = request.params.get("parent_session_id")
+            if isinstance(_params_parent_session, str) and _params_parent_session.strip():
+                request_metadata["parent_session_id"] = _params_parent_session.strip()
+            else:
+                logger.debug(
+                    "team handoff without parent_session_id: relay did not resolve main engine session "
+                    "(params key absent); team root span will not carry openjiuwen.session.parent_id"
+                )
+                request_metadata.pop("parent_session_id", None)
         # 原生图片输入：team 成员拿不到 adapter 的 agent 属性镜像，上传清单要随
         # build context 到成员侧；这里**覆盖写**（同键可能来自请求 metadata，不能
         # 被外部值当成可信清单），空列表即清除上一轮残留。
