@@ -18,6 +18,7 @@ from openjiuwen.agent_teams.context import reset_session_id, set_session_id
 from openjiuwen.agent_teams.schema.team import TeamRole
 from openjiuwen.agent_teams.spawn.shared_resources import get_shared_db
 from openjiuwen.core.context_engine import ContextEngine
+from openjiuwen.core.foundation.llm import ToolMessage
 from openjiuwen.core.session.agent import create_agent_session
 from openjiuwen.core.session.agent_team import create_agent_team_session
 from openjiuwen.core.session.checkpointer import CheckpointerFactory
@@ -34,8 +35,10 @@ from jiuwenswarm.agents.harness.team.rails.team_smart_permission_rail import (
     TeamSmartPermissionSession, _TeamPermissionBase,
     team_spawn_tasks_drained,
 )
+from jiuwenswarm.common.tool_display import extract_call_goal
 from jiuwenswarm.server.runtime.agent_adapter.permission_continuation import (
-    _SUPERSEDED, discard_restored_permission_batch,
+    _SUPERSEDED, _permission_entries, _same_restored_tool_calls,
+    discard_pending_permission_interrupt_for_target, discard_restored_permission_batch,
     unanswered_permission_batch,
 )
 from jiuwenswarm.server.runtime.session.context_snapshot import (
@@ -87,7 +90,15 @@ async def prepare_team_permission_recovery(
     if any(handle is None or handle.is_alive for handle in state.paused_handles):
         raise ValueError("team_permission_recovery_waiting_for_previous_member")
     if not has_cutover:
-        await retire_abandoned_teammate_approvals(state, team_spec)
+        if state.recover_checkpoints and state.paused_intent is None:
+            def assert_cold_owner() -> None:
+                if (current_state() is not state or state.paused_intent is not None
+                        or not state.recover_checkpoints or request_id not in state.request_ids):
+                    raise ValueError("team_permission_recovery_session_changed")
+
+            await retire_abandoned_teammate_approvals(state, team_spec, assert_cold_owner=assert_cold_owner)
+        else:
+            await retire_abandoned_teammate_approvals(state, team_spec)
     if current_state() is not state:
         raise ValueError("team_permission_recovery_session_changed")
     # Keep the original pause witness throughout all persistence checks.
@@ -149,7 +160,8 @@ async def _read_roster_cards(db, team_name, team, *, require_all=False, require_
     return [(member, AgentCard.model_validate_json(member.agent_card)) for member in native if member.agent_card]
 
 
-async def retire_abandoned_teammate_approvals(state, team_spec) -> None:
+async def retire_abandoned_teammate_approvals(state, team_spec, *,
+                                             assert_cold_owner: Callable[[], None] | None = None) -> None:
     """Use the same member checkpoint and context boundary as SDK startup."""
     session_id, team_name = state.session_id, state.team_name
     token = set_session_id(session_id)
@@ -191,17 +203,14 @@ async def retire_abandoned_teammate_approvals(state, team_spec) -> None:
                 continue
             if counts[card.id] != 1 or not _is_retirable_batch(interruption, card.id) or smart_calls & answerable:
                 raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
-            await _retire_checkpoint(child, session_id)
+            await _discard_checkpoint(child, session_id, assert_cold_owner=assert_cold_owner)
+            logger.info("Retired abandoned Team member Smart approval batch")
     finally:
         reset_session_id(token)
 
 
-async def _retire_checkpoint(child, session_id: str) -> None:
-    await _discard_checkpoint(child, session_id)
-    logger.info("Retired abandoned Team member Smart approval batch")
-
-
-async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prepare_commit=None) -> None:
+async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prepare_commit=None,
+                              assert_cold_owner: Callable[[], None] | None = None) -> None:
     engine = ContextEngine()
     for context_id in child.get_state("context") or ():
         await engine.create_context(session=child, context_id=context_id)
@@ -212,11 +221,14 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
         raise ValueError("team_permission_recovery_context_unavailable")
     wrapper = SimpleNamespace(loop_session=child, _loop_session=child,
                               react_agent=SimpleNamespace(context_engine=engine))
-    if prepare_commit is None and (unanswered_permission_batch(wrapper, session_id, session_id) is None or any(
-        getattr(message, "tool_call_id", None) in child.get_state(INTERRUPTION_KEY).interrupted_tools
-        for message in context.get_messages() or ()
-    )):
-        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    partial = False
+    if prepare_commit is None:
+        partial = unanswered_permission_batch(wrapper, session_id, session_id) is None
+        if (partial and assert_cold_owner is None) or any(
+            getattr(message, "tool_call_id", None) in child.get_state(INTERRUPTION_KEY).interrupted_tools
+            for message in context.get_messages() or ()
+        ):
+            raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
     reference = child.get_state(SNAPSHOT_KEY)
     if reference:
         snapshot = await asyncio.to_thread(load_checkpoint_snapshot, session_id, reference)
@@ -225,6 +237,9 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
         if snapshot is None:
             raise ValueError("team_permission_recovery_context_unavailable")
         bind_recovery_boundary(context, snapshot.cursor, snapshot.covered_requests)
+    if partial:
+        await _retire_partially_completed_batch(wrapper, context, session_id, assert_cold_owner)
+        return
     await discard_restored_permission_batch(wrapper, session_id, session_id)
     if prepare_commit is None:
         saved = await save_context_snapshot(context_engine=engine, session=child)
@@ -235,6 +250,77 @@ async def _discard_checkpoint(child, session_id: str, *, assert_owner=None, prep
         assert_owner()
     if not saved:
         raise ValueError("team_permission_recovery_checkpoint_unavailable")
+
+
+def _completed_batch_tail(interruption, messages: list, session_id: str) -> list:
+    """Prove that every sibling outside the pending subset already has a result."""
+    calls = list(interruption.ai_message.tool_calls or ())
+    by_id = {call.id: call for call in calls}
+    pending = set(interruption.interrupted_tools)
+    if (not pending or not pending < by_id.keys() or len(by_id) != len(calls)
+            or any(not call_id for call_id in by_id)):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    try:
+        for call, key in _permission_entries(interruption):
+            original = by_id[call.id]
+            if (key.tool_call_id != call.id or key.root_session_id != session_id
+                    or key.execution_session_id != session_id or call.name != original.name
+                    or extract_call_goal(call.arguments)[1] != extract_call_goal(original.arguments)[1]):
+                raise ValueError("permission_continuation_identity_mismatch")
+    except ValueError as exc:
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch") from exc
+
+    matching = [i for i, message in enumerate(messages) if any(
+        call.id in by_id for call in getattr(message, "tool_calls", ()) or ()
+    )]
+    if len(matching) != 1:
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    index = matching[0]
+    assistant, *results = messages[index:]
+    completed = by_id.keys() - pending
+    if (assistant.role != "assistant" or not _same_restored_tool_calls(calls, assistant.tool_calls)
+            or len(results) != len(completed) or not all(isinstance(result, ToolMessage) for result in results)
+            or {result.tool_call_id for result in results} != completed
+            or any(getattr(message, "tool_call_id", None) in by_id for message in messages[:index])):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    return messages[index:]
+
+
+async def _retire_partially_completed_batch(wrapper, context, session_id: str,
+                                            assert_owner: Callable[[], None]) -> None:
+    child = wrapper.loop_session
+    interruption = child.get_state(INTERRUPTION_KEY)
+    preserved = _completed_batch_tail(interruption, list(context.get_messages() or ()), session_id)
+    pending = set(interruption.interrupted_tools)
+    agent_id = child.get_agent_id()
+
+    # A writer can retain an earlier step baseline after an uncertain save.
+    # Compare with the persistent checkpoint before mutating the restored Session.
+    durable = await _read_member_state(session_id, agent_id)
+    assert_owner()
+    if _boundary(durable) != _boundary(_state_values(child)):
+        raise ValueError("team_permission_recovery_checkpoint_changed")
+    if not await discard_pending_permission_interrupt_for_target(wrapper, session_id, session_id):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+
+    def prepare_commit() -> None:
+        assert_owner()
+        messages = child.get_state("context")[context.context_id()]["messages"]
+        tail = messages[-(len(preserved) + len(pending)):]
+        cancelled = tail[len(preserved):]
+        if (tail[:len(preserved)] != preserved or len(cancelled) != len(pending)
+                or {m.tool_call_id for m in cancelled
+                    if isinstance(m, ToolMessage) and m.content == _SUPERSEDED} != pending):
+            raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+
+    saved = await save_context_snapshot(context_engine=wrapper.react_agent.context_engine, session=child,
+                                        finish_agent_steps=True, prepare_commit=prepare_commit)
+    if not saved:
+        raise ValueError("team_permission_recovery_checkpoint_unavailable")
+    durable = await _read_member_state(session_id, agent_id)
+    assert_owner()
+    if durable.get(INTERRUPTION_KEY) is not None or _boundary(durable) != _boundary(_state_values(child)):
+        raise ValueError("team_permission_recovery_checkpoint_unconfirmed")
 
 
 def _digest(value: Any) -> str:
