@@ -178,15 +178,18 @@ def _get_service():
         # The constructor accepts no api_base param, so we pass via the wrappers internally.
         # Temporarily set env vars so the wrappers pick them up.
         _orig_base = os.environ.get("API_BASE")
-        if api_base:
-            os.environ["API_BASE"] = api_base
+        try:
+            if api_base:
+                os.environ["API_BASE"] = api_base
 
-        _service = TaskMemoryService(**kwargs)
-
-        if api_base and _orig_base is None:
-            del os.environ["API_BASE"]
-        elif api_base and _orig_base is not None:
-            os.environ["API_BASE"] = _orig_base
+            _service = TaskMemoryService(**kwargs)
+        finally:
+            # Restore the process-wide env var even when construction fails.
+            if api_base:
+                if _orig_base is None:
+                    os.environ.pop("API_BASE", None)
+                else:
+                    os.environ["API_BASE"] = _orig_base
 
         logger.info("[Experience] TaskMemoryService initialized (llm=%s, embed=%s)", llm_model, embedding_model)
     except Exception as exc:
