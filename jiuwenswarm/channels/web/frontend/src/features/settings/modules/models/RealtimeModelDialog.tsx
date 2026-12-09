@@ -3,7 +3,7 @@ import { Form, FormDialog, useForm, useFormState, type FormItem } from '../../..
 import type { ModelConfigDialogExtension } from '../agent/modelConfigDialogExtension';
 import { useSettingsFormDialogClose } from '../../services/useSettingsFormDialogClose';
 import { useModelConfigSave } from '../../services/useModelConfigSave';
-import { realtimeConnection, realtimeProviderOptions } from '../../services/realtimeModelPresets';
+import { realtimeConnection, realtimeProviderLabel, realtimeProviderOptions } from '../../services/realtimeModelPresets';
 import { SettingsConfirmDialog } from '../../components';
 import type { MultimodalConnection } from '../../services/multimodalSettings';
 
@@ -24,6 +24,7 @@ export function RealtimeModelDialog({ initialConnection, extension, titleKey, sa
     {
       name: 'provider', label: t('settingsPanel.realtimeModel.provider'), component: 'select', required: true,
       options: realtimeProviderOptions,
+      placeholder: realtimeProviderLabel(connection.provider),
       onChange: (provider) => {
         const next = realtimeConnection({ provider: String(provider) });
         form.setValues(next);

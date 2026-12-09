@@ -9,6 +9,9 @@ const icons = { qwen_omni: qwenLogo, doubao: doubaoLogo };
 export function realtimeProvider(provider: unknown): RealtimeProvider {
   return provider === 'vllm_omni_ws' ? provider : provider === 'doubao' ? provider : 'qwen_omni';
 }
+export function realtimeProviderLabel(provider: unknown): string {
+  return presets[realtimeProvider(provider)].label;
+}
 export function realtimeProviderIcon(provider: unknown) {
   const selected = realtimeProvider(provider);
   if (selected === 'vllm_omni_ws') return <Server aria-hidden data-testid="settings-video-duplex-model-icon" />;
