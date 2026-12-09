@@ -7,7 +7,7 @@
 | 类型 | spec |
 | 编号 / slug | S_20 / prompt-context |
 | 关联模块 | `jiuwenswarm/extensions_v2/`；`server/runtime/agent_adapter/` |
-| 最近一次修订日期 | 2026-11-05 |
+| 最近一次修订日期 | 2026-12-09 |
 | 关联 feature | [F_34_prompt-context.md](../features/F_34_prompt-context.md) |
 | 设计依据 | `D:/wiki/extension/2026-11-03-jiuwenswarm-prompt-context-event-design.md`、[内置事件开发指南](../designs/builtin-event-development-guide.md) |
 
@@ -29,9 +29,10 @@
 - **user-message carrier：** JiuwenSwarm envelope 中承载未知 blocks 和 `instructionFiles` 的
   `prompt_context` 字段，仍属于当前用户消息。
 - 本期 AgentServer 接入范围是：unary/stream、非空 `session_id`、`ReqMethod.CHAT_SEND`、
-  `external_user_authored` 来源的 session 用户请求，包括 team/team mode/group-chat。补充输入、control、retry、
-  `auto_harness`、A2UI、`InteractiveInput`、内部/跨 session 请求均旁路；
-  这些路径后续如需接入，必须单独定义触发边界和验收。
+  `external_user_authored` 来源的 session 用户请求，包括 team/team mode/group-chat，也包括 Web 页面在回合运行中
+  追加的 steer、follow_up 输入（`input_mode`，经 `deliver_session_input` 投递）。Gateway 排队补发的补充消息
+  （`is_supplement`）、control、retry、`auto_harness`、A2UI、`InteractiveInput`、仅接收消息的 `attach_only` 订阅、
+  内部/跨 session 请求均旁路；这些路径后续如需接入，必须单独定义触发边界和验收。
 
 ### 1.3 复用与适配边界
 
@@ -192,8 +193,9 @@ request
   → inputs["query"]
 ```
 
-本期只有适用的外部用户 `CHAT_SEND`（unary/stream）入口在异步 helper 中触发事件，包括 team/team mode/group-chat；补充输入、control、retry、
-skill rebuild 和其它专用入口即使经过异步 helper，也会在 preparation gate 旁路。同步
+本期只有适用的外部用户 `CHAT_SEND`（unary/stream）入口在异步 helper 中触发事件，包括 team/team mode/group-chat，
+以及经 `deliver_session_input` 投递的 steer、follow_up 输入；`is_supplement` 补充消息、control、retry、
+skill rebuild、`attach_only` 订阅和其它专用入口即使经过异步 helper，也会在 preparation gate 旁路。同步
 `build_inputs()` 仍用于兼容和测试构造，不作为本期事件触发入口。
 
 ## 6. 适用限制与兼容性
@@ -202,8 +204,9 @@ skill rebuild 和其它专用入口即使经过异步 helper，也会在 prepara
   section、attachment 或 provider projection。
 - 只有 `currentDate` 和 `interactionContext` 是宿主默认提供的 block；其它 block 由 Handler 返回并由 carrier 承载。
 - 同步旧调用方可以继续调用 `build_inputs()`，但不会获得异步事件等待语义；生产 AgentServer 不使用该路径。
-- A2UI、`InteractiveInput`、补充输入、control、retry、`auto_harness`、
-  内部/跨 session 消息均不触发本事件。
+- A2UI、`InteractiveInput`、`is_supplement` 补充消息、control、retry、`auto_harness`、
+  `attach_only` 订阅、内部/跨 session 消息均不触发本事件。gate 只按 `is_supplement` 识别补充消息，不检查
+  `input_mode`，所以 Web 页面在回合运行中追加的 steer、follow_up 输入会触发本事件。
 - 本期 gate 放行有非空 session 的外部用户 `CHAT_SEND`（unary/stream），包括 team/team mode/group-chat；扩大范围需要新增专门规约和回归矩阵。
 
 ## 7. 关联规约与验证索引

@@ -225,12 +225,65 @@ async def test_async_build_inputs_applies_prompt_context_to_team_and_group_chat(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "params",
+    [
+        # attach_only is the bypass, not empty text: a prompt with only files still fires.
+        {"query": "", "mode": "agent.work.normal", "files": {"a.png": "/tmp/a.png"}},
+        # Web input added to a running round: the gate checks is_supplement, not input_mode.
+        {"query": "shorter please", "mode": "agent.work.normal", "input_mode": "steer"},
+        {"query": "then the tests", "mode": "agent.work.normal", "input_mode": "follow_up"},
+    ],
+    ids=["files-only", "steer", "follow-up"],
+)
+async def test_async_build_inputs_applies_prompt_context_to_file_only_and_running_round_input(
+    monkeypatch,
+    params: dict,
+) -> None:
+    monkeypatch.setattr(interface_module, "get_config", lambda: {"preferred_language": "zh"})
+    monkeypatch.setattr(interface_module, "get_memory_mode", lambda _config: "disabled")
+
+    bus = ExtensionEventBus()
+    register_prompt_context_events(bus)
+    await bus.trigger(Event(OPS_BUILD_EVENT_TYPE, None))
+    observed = []
+
+    async def observe(event, ops, next_handler):
+        observed.append(ops.session_context.metadata["request_id"])
+        return await next_handler(event)
+
+    bus.register_event_handler(PROMPT_CONTEXT_EVENT, observe, {}, HandlerLevel.USER)
+    monkeypatch.setattr(prompt_context_module, "_get_extension_bus", lambda: bus)
+
+    _, _, turn = await interface_module.JiuWenSwarm().build_inputs_async(
+        AgentRequest(
+            request_id="req-prompt-context-input",
+            channel_id="web",
+            session_id="session-prompt-context",
+            req_method=ReqMethod.CHAT_SEND,
+            params=params,
+        )
+    )
+
+    assert observed == ["req-prompt-context-input"]
+    assert turn.prepared_contexts is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("req_method", "params"),
     [
         (ReqMethod.CHAT_SEND, {"query": "hello", "mode": "auto_harness"}),
         (
             ReqMethod.CHAT_SEND,
             {"query": "hello", "mode": "agent", "is_supplement": True},
+        ),
+        (
+            ReqMethod.CHAT_SEND,
+            {"query": "", "mode": "team", "attach_only": True},
+        ),
+        (
+            ReqMethod.CHAT_SEND,
+            {"query": "continue", "mode": "team", "attach_only": True},
         ),
         (ReqMethod.CHAT_RESUME, {"query": "hello", "mode": "agent"}),
         (ReqMethod.CHAT_ANSWER, {"query": "hello", "mode": "agent"}),

@@ -447,7 +447,7 @@ python -m pytest -q -o addopts= --asyncio-mode=auto --no-cov tests/unit_tests/ag
 ### EXTV2-33 用户消息 prompt.context 事件接入
 
 - **特性/规约：** [F_34 prompt.context](../features/F_34_prompt-context.md)、[S_20](../specs/S_20_prompt-context.md)；依据 `D:/wiki/extension/2026-11-03-jiuwenswarm-prompt-context-event-design.md`。
-- **范围：** 注册 `prompt.context` 事件和恒等 CORE；在 AgentServer unary/stream、非空 session、`CHAT_SEND`、外部用户来源请求的异步输入构造中准备完整 context blocks，team/team mode/group-chat 同样生效，等待事件后绑定到 `UserTurn`；投影 `currentDate`、`interactionContext`、未知 blocks 和 `instructionFiles`。补充、control、retry、`auto_harness`、A2UI、内部/跨 session 路径旁路。
+- **范围：** 注册 `prompt.context` 事件和恒等 CORE；在 AgentServer unary/stream、非空 session、`CHAT_SEND`、外部用户来源请求的异步输入构造中准备完整 context blocks，team/team mode/group-chat 同样生效，等待事件后绑定到 `UserTurn`；投影 `currentDate`、`interactionContext`、未知 blocks 和 `instructionFiles`。`is_supplement` 补充消息、`attach_only` 订阅、control、retry、`auto_harness`、A2UI、内部/跨 session 路径旁路；Web 的 steer、follow_up 输入同样触发。
 - **兼容决策：** `UserTurn.render()` 保持同步纯渲染；同步 `build_inputs()` 保留为 legacy / 测试入口；其它入口即使共用异步 helper，也不因本事件改变原有行为；不修改 openjiuwen 或 Events 内部实现。
 - **验证：** prompt.context、AgentServer 集成和 UserTurn 专项覆盖普通、team/group chat 生效路径与旁路矩阵；相关回归和当前限制见 F_34 第 7 节；Ruff、mypy 和 formatter 按仓库协作约束未执行。
 
