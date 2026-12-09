@@ -8197,35 +8197,20 @@ class SkillManager:
     def _scan_local_skills(self, *, language: str | None = None) -> list[dict]:
         """扫描 agent/skills/ 下的本地 skill（跳过 _marketplace）.
 
-        Also scans connected MCPs' bundled skills (under
-        <workspace>/mcp/skills/<name>/). An MCP's skills surface only while
-        it is connected — toggling it on/off controls whether its skills load.
+        Connector-bundled skills under <workspace>/mcp/skills/<name>/ are NOT
+        included: they belong to the connector and reach agent runs only via
+        the session's selected MCPs, never through skill management.
         """
         results: list[dict] = []
 
         if language is None:
             language = _knowledge_skill_language()
 
-        # 1) user skills under <workspace>/skills/
         if _exists_long(self._skills_dir):
             for child in self._skills_dir.iterdir():
                 if not _is_dir_long(child) or child.name.startswith("_"):
                     continue
                 meta = self._scan_one_skill_dir(child, language=language)
-                if meta is not None:
-                    results.append(meta)
-
-        # 2) connected MCP skill dirs (only connected MCPs). skill_installer
-        # normalizes all MCP skills to the nested shape mcp/skills/<name>/<skill>/,
-        # so each child dir here is one skill (no flat-layout special case).
-        for entry in self._mcp_skills_dirs():
-            cdir = Path(str(entry.get("dir", "")))
-            if not _is_dir_long(cdir):
-                continue
-            for child in cdir.iterdir():
-                if not _is_dir_long(child) or child.name.startswith("_"):
-                    continue
-                meta = self._scan_one_skill_dir(child, source_default="mcp", language=language)
                 if meta is not None:
                     results.append(meta)
 
@@ -10954,13 +10939,14 @@ class SkillManager:
         return self._state.get("installed_plugins", [])
 
     # MCP-bundled skills live under <workspace>/mcp/skills/<name>/<skill>/,
-    # physically isolated from user skills. The scan list is derived from
+    # physically isolated from user skills. The list is derived from
     # state.json's connected records (see state_store.connected_mcp_skill_dirs)
-    # — an MCP's skills surface only while it is connected.
+    # — an MCP's skills surface only while it is connected. This feeds the
+    # per-session agent skill scan (adapter._skill_scan_dirs), not skills.list.
 
     @staticmethod
     def _mcp_skills_dirs() -> list[dict[str, str]]:
-        """MCP skills dirs to scan: derived from state.json's connected records.
+        """MCP skills dirs for per-session agent runs, from connected records.
 
         Returns ``[{"name", "dir"}]`` for each connected MCP whose
         ``mcp/skills/<name>/`` dir exists on disk.
