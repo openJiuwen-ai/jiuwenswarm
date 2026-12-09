@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from jiuwenswarm.common.utils import get_workspace_dir
 from jiuwenswarm.extensions.sdk.connector_source import (
@@ -399,6 +400,31 @@ def _enterprise_preset_card_from_entity(entity: dict[str, Any]) -> dict[str, Any
 _PRESET_TOOL_LIST_TIMEOUT_S = 5.0
 
 
+async def _fetch_preset_tools(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
+
+    token_url = str(entry.get("dynamic_token_url") or "").strip()
+    if not token_url or entry.get("transport") not in ("sse", "streamable-http"):
+        return await fetch_mcp_tools_via_temp_connection(entry)
+
+    from jiuwenswarm.common.mcp_dynamic_token_patch import (
+        SSL_VERIFY_ENTRY_KEY,
+        apply_mcp_dynamic_token_patch,
+        mark_dynamic_token_server,
+        unmark_dynamic_token_server,
+    )
+
+    # A first visit can precede any chat. Scope registration to this connection
+    # so closing a detail card cannot evict a chat or another viewer's provider.
+    apply_mcp_dynamic_token_patch()
+    server_id = f"mcp-detail-{uuid4().hex}"
+    mark_dynamic_token_server(server_id, token_url, ssl_verify=entry.get(SSL_VERIFY_ENTRY_KEY) is not False)
+    try:
+        return await fetch_mcp_tools_via_temp_connection({**entry, "server_id": server_id})
+    finally:
+        unmark_dynamic_token_server(server_id)
+
+
 async def _attach_preset_connector_tools(
     card: dict[str, Any],
     entity: dict[str, Any],
@@ -410,7 +436,6 @@ async def _attach_preset_connector_tools(
     A failed or timed-out listing leaves ``tools`` empty so detail still opens.
     """
     try:
-        from jiuwenswarm.common.mcp_config import fetch_mcp_tools_via_temp_connection
         from jiuwenswarm.enterprise.config.effective.apply_mcp import (
             mcp_entity_to_server_entry,
         )
@@ -419,7 +444,7 @@ async def _attach_preset_connector_tools(
         if not isinstance(fetch_entry, dict):
             return
         fetched = await asyncio.wait_for(
-            fetch_mcp_tools_via_temp_connection(fetch_entry),
+            _fetch_preset_tools(fetch_entry),
             timeout=_PRESET_TOOL_LIST_TIMEOUT_S,
         )
     except Exception:  # noqa: BLE001 - tool listing must not fail mcp.show
