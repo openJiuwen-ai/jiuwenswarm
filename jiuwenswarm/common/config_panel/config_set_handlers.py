@@ -629,7 +629,7 @@ def flatten_skill_retrieval_for_config_panel(raw: dict[str, Any]) -> dict[str, s
     for key, (path, value_type, default) in SKILL_RETRIEVAL_CONFIG_SPECS.items():
         value = get_nested_config_value(section, path, default)
         if value_type == "bool":
-            flat[key] = "true" if bool(value) else "false"
+            flat[key] = "true" if parse_config_switch_bool(value) else "false"
         else:
             flat[key] = str(value)
     return flat
@@ -642,7 +642,7 @@ def flatten_swarmflow_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
         DEFAULT_SWARMFLOW_ENABLED,
     )
     budget = get_nested_config_value(raw, SWARMFLOW_BUDGET_CONFIG_PATH, None)
-    flat = {"swarmflow_enabled": "true" if enabled else "false"}
+    flat = {"swarmflow_enabled": "true" if parse_config_switch_bool(enabled) else "false"}
     if budget is not None:
         flat["swarmflow_budget"] = str(budget)
     worktree_enabled = get_nested_config_value(
@@ -650,7 +650,7 @@ def flatten_swarmflow_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
         SWARMFLOW_WORKTREE_CONFIG_PATH,
         DEFAULT_SWARMFLOW_WORKTREE_ENABLED,
     )
-    flat["swarmflow_worktree"] = "true" if worktree_enabled else "false"
+    flat["swarmflow_worktree"] = "true" if parse_config_switch_bool(worktree_enabled) else "false"
     return flat
 
 
@@ -754,7 +754,7 @@ def flatten_modes_team_for_config_panel(raw: dict[str, Any]) -> dict[str, str]:
         flat[f"{team_prefix}teammate_mode"] = str(team_spec.get("teammate_mode") or "")
         flat[f"{team_prefix}spawn_mode"] = str(team_spec.get("spawn_mode") or "")
         flat[f"{team_prefix}enable_permissions"] = (
-            "true" if bool(team_spec.get("enable_permissions", False)) else "false"
+            "true" if parse_config_switch_bool(team_spec.get("enable_permissions", False)) else "false"
         )
         external_cli_agents = team_spec.get("external_cli_agents")
         flat[f"{team_prefix}external_cli_agents"] = (
