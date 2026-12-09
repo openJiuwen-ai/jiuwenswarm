@@ -1284,6 +1284,7 @@ async def test_welink_authorization_retry_reapplies_a_failed_configuration(colle
 @pytest.mark.asyncio
 async def test_welink_login_does_not_report_saved_when_pending_cleanup_fails(colleague_gateway, monkeypatch, tmp_path):
     import shutil
+    from pathlib import Path
     from agent_gateway.channel_manager.im_platforms.welink import welink_login
 
     gateway = colleague_gateway
