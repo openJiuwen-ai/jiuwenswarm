@@ -537,7 +537,7 @@
       "generate": "生成",
       "material": "素材",
       "removeMaterial": "移除素材",
-      "promptPlaceholder": "本片段画面描述，将与上方参考图一起发给模型",
+      "promptPlaceholder": "本节点的内容描述，将发给模型",
       "promptHint": "发给该节点子代理的提示词。生成前可选编辑；子代理仍可能根据项目情况微调细节。",
       "sceneReferenceMissing": "原场景卡片已丢失，本次生成将不使用场景参考，环境可能与其他镜头不一致。",
       "editPlaceholder": "编辑文本内容…",
