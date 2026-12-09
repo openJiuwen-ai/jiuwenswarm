@@ -5,9 +5,8 @@ host through **window screenshots** and operates native application windows with
 mouse and keyboard input**: Notepad, Office, IDEs, chat clients, system dialogs, settings
 panels, and so on.
 
-The implementation lives in agent-core (`openjiuwen.harness.subagents.cua_agent` and
-`openjiuwen.harness.tools.cua`); this page covers enabling, using, and troubleshooting it
-in JiuwenSwarm. Actual behavior depends on the installed JiuwenSwarm and agent-core versions.
+The [Computer Use](https://gitcode.com/openJiuwen/computer-use) system plugin supplies
+`cua_agent` and its desktop backend.
 
 > **Important:** input is real. While it runs, it moves your mouse and types into whatever
 > window has keyboard focus. Do not use the machine during a task, or enable
@@ -28,57 +27,34 @@ the main agent runs the web part with `browser_agent` first, then the desktop pa
 
 ## 2. Prerequisites
 
-- **OS**: Windows, or Linux on X11 (`DISPLAY` pointing at an X11 server).
-  **macOS and Wayland are not supported.**
-- **Interactive desktop session**: a real display/desktop session is required; headless
-  services, locked screens, or plain SSH sessions will not work.
-- **The `cua` extra (not installed by default)**: the desktop packages (`pyautogui`,
-  `psutil`, plus `pygetwindow` on Windows and `python-xlib` on Linux) ship as an optional
-  extra. Install it into the environment JiuwenSwarm runs in:
+- **JiuwenSwarm** with system plugin support.
+- **OS** — macOS 14 or later (Apple silicon or Intel), Windows x64, or Linux x64 or
+  ARM64 with glibc 2.28 or later. Linux requires an active X11 desktop and a system
+  Python with PyGObject and AT-SPI. Use an interactive, unlocked desktop session.
+- **Python** — the universal ZIP includes backends for standard CPython 3.11–3.14
+  (`cp311` through `cp314`). The plugin selects the backend matching the architecture
+  and Python ABI of the JiuwenSwarm runtime, including the Python bundled with an
+  EXE or DMG. On Linux, the desktop system Python must also use one of these ABIs.
+- **A vision-capable model** selected in JiuwenSwarm for desktop tasks.
 
-  ```bash
-  pip install "workswarm[cua]"
-  # or (repo/dev environment)
-  uv sync --extra cua
-  ```
+## 3. Install and enable
 
-  In a repo checkout, a plain `uv sync` removes these packages again; keep passing
-  `--extra cua`. Do not install it on macOS: there is no macOS backend.
+1. Get the `jiuwenswarm-computer-use-<version>-universal.zip` plugin from your JiuwenSwarm
+   distributor or from [Computer Use releases](https://gitcode.com/openJiuwen/computer-use/releases)
+   when published there. The same ZIP contains the prebuilt backends for all supported platforms.
+   Distributors can assemble the ZIP from the platform wheels with
+   `interface_adapter/plugins/jiuwenswarm/build_plugin.py` in the
+   [Computer Use source](https://gitcode.com/openJiuwen/computer-use/pull/84).
+2. In JiuwenSwarm, go to **Extensions → My Extensions → Plugins → Create → Create from file**
+   and upload the ZIP. Enable **Computer Use** on its system plugin card.
+3. Go to **Settings → Computer Use**, turn on **Enable Computer Use**, and grant the
+   requested OS permissions. On macOS these can include Screen Recording and Accessibility.
+   If the switch is disabled, the settings page shows why.
 
-- **A vision-capable (multimodal) model**: perception is screenshots only; a text-only
-  model cannot complete desktop tasks. At startup JiuwenSwarm sends each model in
-  `models.defaults` a small test image. When the current model is known to reject image
-  input, `cua_agent` is not mounted and the main agent tells you to switch to a model that
-  supports images. If the test was inconclusive, `cua_agent` is mounted as usual. To skip
-  the test, declare the answer on the model entry with
-  `model_client_config.supports_vision: true` (or `false`).
-
-## 3. Enable
-
-Use **Settings → Experimental → Computer control** when the backend's installation
-prerequisites are present. Unsupported platforms, missing optional dependencies or
-missing bundled driver files hide the section without changing saved preferences.
-The check does not start a driver or request OS permissions; visibility does not imply permission grants.
-The persisted `react.subagents.cua_agent.enabled` defaults to `null`, following the
-release default (currently off). Only changing the switch saves `true` or `false`;
-reading settings and upgrading preserve `null` and any explicit user preference.
-
-Install the `cua` extra first (see section 2); enabling `cua_agent` without it fails on
-the first desktop task. Then edit `~/.jiuwenswarm/config/config.yaml` (template: `jiuwenswarm/resources/config.yaml`):
-
-```yaml
-react:
-  subagents:
-    cua_agent:
-      enabled: true              # explicit opt-in; null follows the release default (currently off)
-      # max_iterations: 100      # subagent iteration cap, default 100
-      # snapshot_keep_last_k: 3  # screenshots kept in full in context, default 3
-      pause_on_user_input: false # hold actions while you use mouse/keyboard, resume when idle
-```
-
-The same `enabled` flag applies to single-agent (deep) mode, code mode, and team (swarm)
-members (provider `swarm.cua_agent`); it does not depend on the mode. Restart JiuwenSwarm
-after changing it.
+**Upgrading an older EXE or DMG?** Quit the old app, install a JiuwenSwarm version with
+system plugin support, and reopen it with your existing data and configuration. Then
+import and enable the ZIP as above. The plugin reads your saved desktop automation
+preferences on upgrade.
 
 ## 4. Usage
 
@@ -107,75 +83,58 @@ enabled, the main agent:
 
 ### 4.2 How it works
 
-The subagent finds the target with `list_windows` / `list_apps`, calls `get_window_state`
-to bring that window to the front and capture it, then clicks, types, or scrolls at pixel
-coordinates read off the screenshot. After each input it captures again to verify the
-effect, and it only reports completion when the result is visible on screen.
-
-Tools available by default:
-
-| Category | Tools |
-|---|---|
-| Observe (read-only) | `list_windows`, `list_apps`, `get_window_state`, `zoom`, `get_screen_size`, `get_cursor_position` |
-| Input | `click`, `double_click`, `right_click`, `move_cursor`, `drag`, `scroll`, `type_text`, `press_key`, `hotkey` |
-| Apps | `launch_app`, `bring_to_front` |
-
-`kill_app` (force-terminate a process) is not in the default tool set; `cua_agent` does not
-force-kill applications.
+The subagent uses `cua_repl` to find and inspect the target window, operate it, and
+check the result. It can inspect screenshots and accessibility data when available.
 
 ## 5. Configuration
 
+The plugin stores preferences under `plugins["openjiuwen.computer-use"]` in
+`~/.jiuwenswarm/config/config.yaml`. It uses saved `react.subagents.cua_agent` preferences
+for keys that have no plugin value yet.
+
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `react.subagents.cua_agent.enabled` | boolean / null | `null` (currently off) | Mount `cua_agent`; `null` follows the release default, while explicit `true` / `false` survives upgrades. |
-| `react.subagents.cua_agent.max_iterations` | int | `100` | Subagent iteration cap. The capture-act-verify loop uses many iterations; avoid setting it too low. |
-| `react.subagents.cua_agent.snapshot_keep_last_k` | int ≥ 1 | `3` | Number of recent screenshots kept in full in context. 3 suits tasks that move between two windows; `1` cuts context considerably for single-window tasks. Invalid values are ignored with a warning and the default applies. |
-| `react.subagents.cua_agent.pause_on_user_input` | boolean | `false` | Hold desktop actions while you use the mouse/keyboard and resume after about 5 s idle. If you keep using the machine for about 60 s, the subagent ends the task and reports what it completed. Detection works on Windows and Linux X11 only; elsewhere the option has no effect. |
-| `react.subagents.cua_agent.require_approval` | boolean | `true` | Show a confirmation card each time the main agent hands a task to `cua_agent` (also in full-access mode). Choosing "Always allow" on the card writes `false`, so no session asks again; set it back to `true` to be asked again. |
+| `enabled` | boolean | `false` | Enable desktop automation. Use the switch in settings. |
+| `max_iterations` | int | `100` | Subagent iteration cap. |
+| `snapshot_keep_last_k` | int ≥ 1 | `3` | Number of recent screenshots kept in full in context. |
+| `pause_on_user_input` | boolean | `false` | Wait for the user to be idle before operating the desktop where input detection is available. |
+| `require_approval` | boolean | `true` | Ask before delegating to `cua_agent`. Choosing "Always allow" saves `false`. Set it back to `true` to restore confirmation. |
 
 Environment variable:
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENJIUWEN_SUBAGENT_TASK_TIMEOUT_S` | `720` | Timeout (seconds) for one `task_tool` delegation. Raise it for long desktop tasks; non-positive values are ignored. `cua_agent` wraps up about 20 s before the limit and returns a resumable result. |
+| `OPENJIUWEN_SUBAGENT_TASK_TIMEOUT_S` | `720` | Timeout in seconds for one `task_tool` delegation. Raise it for long desktop tasks. |
 
 ## 6. Safety
 
 - Do not use the mouse or keyboard during a run; your input and the subagent's interfere.
   Enable `pause_on_user_input` if you need to share the machine.
-- **Emergency stop**: fling the mouse into any screen corner. This trips pyautogui's
-  fail-safe and aborts the subagent's next action.
+- To stop desktop automation, click **Stop** on the active JiuwenSwarm task.
 - Close or minimize unrelated windows that show sensitive information; screenshots are sent
   to the model.
 - The subagent can start local programs with `launch_app` and type into any focused window
   with `type_text`. Enable it only for trusted tasks and models.
 - Check carefully when the main agent asks you to confirm an irreversible action.
 - The delegation card is the last check before the subagent takes over your desktop. After
-  Always allow, no session asks again; set `react.subagents.cua_agent.require_approval` back
-  to `true` to restore it.
+  Always allow, set the plugin's `require_approval` back to `true` to restore confirmation.
 
 ## 7. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Main agent never calls `cua_agent`, or says it is unavailable | Not enabled | Set `react.subagents.cua_agent.enabled: true` and restart |
-| Main agent says the desktop agent is unavailable because the model cannot read images | The current model rejected the startup image test, so `cua_agent` was not mounted | Switch to a model that supports image input, or set `supports_vision: true` on its entry if the test was wrong |
-| `No module named 'pyautogui'` / `cua desktop preflight failed` | `cua` extra not installed, or removed by a plain `uv sync` | `pip install "workswarm[cua]"`, or `uv sync --extra cua` in a repo checkout, then restart |
-| `no backend for platform 'darwin'` | Running on macOS | macOS is not supported |
-| `DISPLAY is not set` | No X11 display on Linux, or Wayland session | Run in an X11 desktop session with `DISPLAY` set |
-| Window reported as minimized | Target window is minimized (position near -32000) | The subagent calls `bring_to_front` first; if it still fails, restore the window manually and retry |
+| **Computer Use** is missing from settings | The system plugin is missing or disabled | Import the ZIP and enable its system plugin card |
+| The **Enable Computer Use** switch is disabled | The backend or desktop session is unavailable, or a restart is required | Read the reason shown below the switch and check the platform and Python requirements above |
+| Desktop automation is unavailable with the current model | The model is known to reject image input | Select a model that supports image input |
+| The plugin cannot access apps on macOS | Missing Screen Recording or Accessibility permissions | Check those permissions under **System Settings → Privacy & Security** |
+| No desktop is available on Linux | No active X11 session or missing PyGObject or AT-SPI | Start JiuwenSwarm from an unlocked X11 desktop session with those dependencies installed |
+| Window reported as minimized | Target window is minimized | Restore the window and retry |
 | `could not bring window ... to the foreground` | OS refused the focus change (fullscreen app, system prompt) | Close the blocking fullscreen app or prompt and retry |
 | Clicks miss, repeated actions have no effect | Weak vision model or very small targets | Use a stronger vision model; describe where the target is |
-| Subagent cannot see the UI; delegation quickly ends with "Max iterations reached" | Model does not accept images, but the startup test was inconclusive so `cua_agent` was still mounted | Use a multimodal model |
-| Delegation result has `cua_result.status: "partial"` with an "iteration limit" recovery hint | The run hit `max_iterations` before finishing | Resume the task, or raise `max_iterations` for long tasks |
+| Task reaches the iteration limit | The run hit `max_iterations` before finishing | Resume the task, or raise `max_iterations` for long tasks |
 | Task ends with a timeout | Hit the 720 s delegation ceiling | Set `OPENJIUWEN_SUBAGENT_TASK_TIMEOUT_S`, or split the task |
 
 ## 8. Known limitations
 
-- Windows and Linux X11 only.
 - There is one foreground window and one mouse/keyboard, so desktop tasks cannot run in
   parallel with your own use or with another desktop task.
-- Stopping a run cancels the main flow immediately, but an in-flight `cua_agent` model call
-  may still complete and keep acting until its iteration cap (same as `browser_agent`).
-  Parking the mouse in a screen corner meanwhile makes each of its input actions fail via
-  the fail-safe.
