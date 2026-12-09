@@ -104,6 +104,43 @@ def test_worker_main_starts_output_rotation_before_runtime(
     assert order == ["runtime_logging", "core_logging", "rotation", "runtime"]
 
 
+@pytest.mark.parametrize("identity_valid", [False, True])
+def test_worker_checks_parent_identity_before_sdk_preload(
+    monkeypatch: pytest.MonkeyPatch,
+    restore_process_state: None,
+    identity_valid: bool,
+) -> None:
+    from jiuwenswarm.server.supervisor import identity
+    from jiuwenswarm.server.worker import early_import, service
+
+    order: list[str] = []
+    code_identity = "a" * 64
+    _patch_scaffolding(monkeypatch)
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--identity-from-parent"])
+    monkeypatch.setattr(worker_main, "_activate_managed_external_cli_paths", lambda: None)
+    monkeypatch.setattr(early_import, "start_early_import", lambda: order.append("preload"))
+
+    def read_parent_identity() -> dict[str, str]:
+        order.append("validate")
+        if not identity_valid:
+            raise RuntimeError("Invalid Worker parent identity")
+        return {"code_identity": code_identity}
+
+    async def serve(*_args: object, code_identity_value: str, **_kwargs: object) -> None:
+        assert code_identity_value == code_identity
+        order.append("serve")
+
+    monkeypatch.setattr(identity, "read_launch_payload", read_parent_identity)
+    monkeypatch.setattr(service, "serve_worker", serve)
+    if identity_valid:
+        worker_main.main()
+        assert order == ["validate", "preload", "serve"]
+    else:
+        with pytest.raises(RuntimeError, match="Invalid Worker parent identity"):
+            worker_main._run_worker()
+        assert order == ["validate"]
+
+
 def test_worker_main_survives_activation_failure(
     monkeypatch: pytest.MonkeyPatch,
     restore_process_state: None,

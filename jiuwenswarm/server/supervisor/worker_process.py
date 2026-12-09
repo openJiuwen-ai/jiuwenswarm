@@ -275,10 +275,16 @@ class WorkerProcess:
                         # The Worker's startup root becomes a child of this spawn.
                         worker_env["TRACEPARENT"] = traceparent
             with open_worker_stderr(self._stderr_path) as stderr:
+                # Keep the resident Worker out of the launcher's console Ctrl+C.
+                # The application owner retires it over IPC after Front detaches.
+                creationflags = 0
+                if self._ipc_listener is None and sys.platform == "win32":
+                    creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
                 self._proc = subprocess.Popen(
                     command,
                     env=worker_env,
                     start_new_session=self._ipc_listener is None,
+                    creationflags=creationflags,
                     stdin=subprocess.PIPE,
                     stderr=stderr,
                 )

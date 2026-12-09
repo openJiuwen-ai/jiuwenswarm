@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from openjiuwen.harness.security import (
+    PermissionLevel,
+    PermissionResult,
     merge_file_guard_access_allows,
     merge_file_guard_path_rule,
     merge_permission_allow_rule_into_permissions,
@@ -156,14 +158,63 @@ class PermissionRememberUnavailable(ValueError):
     """A valid approval cannot be represented by a safe reusable rule."""
 
 
+def _run_permission_judgment(coroutine: Any) -> Any:
+    """Run one async manager judgment from sync persist code (d3 host-side change).
+
+    Manager judgments are ``async``; the persist path (and its tests) stays
+    sync. Outside a loop this simply runs the coroutine; inside a running loop
+    the judgment is offloaded to a worker thread with the current context
+    copied, so caller ContextVars stay visible without blocking loop internals.
+    """
+    import asyncio
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coroutine)
+    context = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="permission_persist") as pool:
+        return pool.submit(context.run, asyncio.run, coroutine).result()
+
+
+def _validation_policy_view(
+    permissions: dict[str, Any], root: str | Path | None,
+) -> dict[str, Any]:
+    """Persist-time policy view: context goes through ``runtime.*`` (P1-3).
+
+    develop 复算显式构造 ``workspace_root=root, trusted_dirs=()``；manager 形态下
+    等价改写 ``runtime.workspace_root`` 并清空 ``runtime.trusted_dirs``，判定仍是
+    一次 ``check_permission(config=)``（S3 通道，不登记）。
+    """
+    from copy import deepcopy
+
+    view = deepcopy(permissions)
+    runtime = view.get("runtime")
+    if not isinstance(runtime, dict):
+        runtime = {}
+        view["runtime"] = runtime
+    if root is not None:
+        runtime["workspace_root"] = str(root)
+    runtime["trusted_dirs"] = []
+    return view
+
+
 def _check_approval_accesses(
     permissions: dict[str, Any], name: str, args: dict[str, Any],
     root: str | Path | None,
-) -> tuple[Any, set[tuple[str, str]]]:
-    """Use Core's complete policy and the existing Host access projections."""
-    from openjiuwen.harness.security import PermissionEngine
-    from openjiuwen.harness.security.file_guard import build_file_guard_checker
-    from openjiuwen.harness.security.tiered_policy import strictest
+) -> tuple[PermissionResult, set[tuple[str, str]]]:
+    """Re-check one approval with the current policy in a single manager judgment.
+
+    d3 裁决：develop 的"引擎全局评估 + 独立 file-guard checker 复算 + strictest
+    合并"三段编排收敛为一次 ``check_permission(config=)``——存在 native 路径投影
+    时经 ``bind_native_accesses`` 作用域注入（FileGuard 走投影 accesses），asks
+    取 ``result.ask_accesses``；SEND_FILE 特评留宿主；DENY 抛
+    :class:`PermissionApprovalInvalidated`。
+    """
+    from agent_shield.tool_permission import get_permission_manager
+    from agent_shield.tool_permission.fileguard.native_context import bind_native_accesses
     from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import (
         current_native_path_access,
     )
@@ -171,29 +222,30 @@ def _check_approval_accesses(
         SEND_FILE_TOOL_NAME, SendFilePathGuardEvaluator,
     )
 
-    engine = PermissionEngine(permissions, workspace_root=root, trusted_dirs=())
+    manager = get_permission_manager()
+    config = _validation_policy_view(permissions, root)
     access = current_native_path_access(name, args)
-    level, _ = engine.evaluate_global_policy_directly(
-        name, args, include_external_directory=access is None,
-    )
-    checker = build_file_guard_checker(engine.config, workspace_root=root, trusted_dirs=())
-    guard_name, guard_args = (access.guard_tool, access.guard_args) if access else (name, args)
-    if access is not None and checker is not None:
-        path_result = checker.evaluate(guard_name, guard_args)
-        if path_result is not None:
-            level = path_result.permission if level is None else strictest(level, path_result.permission)
-    asks = set(checker.collect_ask_accesses(guard_name, guard_args) if checker else ())
+
+    async def _judge() -> PermissionResult:
+        if access is None:
+            return await manager.check_permission(name, args, config=config)
+        accesses = [(Path(access.path), access.action)]
+        with bind_native_accesses(accesses):
+            return await manager.check_permission(name, args, config=config)
+
+    result: PermissionResult = _run_permission_judgment(_judge())
+    asks = set(result.ask_accesses or ())
     if name == SEND_FILE_TOOL_NAME:
-        result = SendFilePathGuardEvaluator().evaluate(
-            permissions=engine.config, workspace_root=root, trusted_dirs=(),
+        send_result = SendFilePathGuardEvaluator().evaluate(
+            permissions=config, workspace_root=root, trusted_dirs=(),
             raw_paths=args.get("abs_file_path_list"),
         )
-        if result.status == "unevaluable" or result.level == "deny":
-            raise PermissionApprovalInvalidated(result.reason)
-        asks.update(result.ask_accesses)
-    if getattr(level, "value", level) == "deny":
+        if send_result.status == "unevaluable" or send_result.level == "deny":
+            raise PermissionApprovalInvalidated(send_result.reason)
+        asks.update(send_result.ask_accesses)
+    if result.permission == PermissionLevel.DENY:
         raise PermissionApprovalInvalidated("current_policy_denied")
-    return level, asks
+    return result, asks
 
 
 def persist_exact_permission_allow_rule(
@@ -211,8 +263,6 @@ def persist_exact_permission_allow_rule(
 ) -> bool:
     """Validate one approval and save its standard User or Session increment."""
     from copy import deepcopy
-    from openjiuwen.harness.security.models import PermissionLevel
-    from openjiuwen.harness.security.tiered_policy import evaluate_tiered_policy
     from jiuwenswarm.common.utils import get_workspace_dir
     from jiuwenswarm.agents.harness.common.rails.permissions.permission_compose import (
         compose_host_effective_permissions,
@@ -243,7 +293,7 @@ def persist_exact_permission_allow_rule(
                 )
 
             effective = compose(user, session)
-            current_level, current_asks = _check_approval_accesses(effective, name, args, root)
+            current_result, current_asks = _check_approval_accesses(effective, name, args, root)
             if not current_asks.issubset(set(accesses)):
                 raise PermissionApprovalInvalidated("approval_accesses_changed")
             if validate_only:
@@ -251,10 +301,15 @@ def persist_exact_permission_allow_rule(
 
             # User grants must survive without this session's existing grants.
             baseline = effective if session_only else compose(user, {})
-            if not auto_mode and not session_only and current_level == PermissionLevel.ALLOW:
-                durable_level, durable_asks = _check_approval_accesses(baseline, name, args, root)
-                return durable_level == PermissionLevel.ALLOW and not durable_asks
-            _, target_asks = _check_approval_accesses(baseline, name, args, root)
+            if (
+                not auto_mode and not session_only
+                and current_result.permission == PermissionLevel.ALLOW
+            ):
+                durable_result, durable_asks = _check_approval_accesses(baseline, name, args, root)
+                return (
+                    durable_result.permission == PermissionLevel.ALLOW and not durable_asks
+                )
+            target_result, target_asks = _check_approval_accesses(baseline, name, args, root)
             if not target_asks.issubset(set(accesses)):
                 raise PermissionApprovalInvalidated("approval_target_scope_changed")
             from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import current_shell_paths
@@ -264,8 +319,23 @@ def persist_exact_permission_allow_rule(
                 raise PermissionRememberUnavailable("approval_rule_unavailable")
             current = session if session_only else user
             updated = deepcopy(current)
-            level, _ = evaluate_tiered_policy(baseline, name, args)
-            if level == PermissionLevel.ASK:
+            # 开发语义为"tiered 层仍要求审批时补工具级 allow 规则"。manager 的
+            # 整体判定（target_result）含 file_guard 抬升，tiered 已放行时它也是
+            # ASK；此时 develop 不写工具级 allow，只落 file_guard 路径规则
+            # （approval_overrides 只放宽 ASK、不翻转 DENY）。触发口径必须用
+            # tiered 单层复算，与 develop 等价（P3-8：判定结果与 develop 一致；
+            # P4：core 旧引擎删除后改用 shield 的 manager 级 raw policy query，
+            # 仅 tiered 规则层、不经 meta 展开、不做结构 floor、不受 enabled
+            # 短路，无命中返回 (None, None)——与 develop evaluate_tiered_policy
+            # 同语义入口）。
+            from agent_shield.tool_permission import get_permission_manager
+
+            tiered_level, _tiered_rule = _run_permission_judgment(
+                get_permission_manager().evaluate_tiered_policy_directly(
+                    name, args, config=baseline
+                )
+            )
+            if tiered_level == PermissionLevel.ASK:
                 merged, applied = merge_permission_allow_rule_into_permissions(baseline, name, args)
                 if not applied:
                     raise PermissionRememberUnavailable("approval_rule_unavailable")
@@ -283,8 +353,8 @@ def persist_exact_permission_allow_rule(
                 if not applied:
                     raise PermissionApprovalInvalidated("approval_paths_unavailable")
             proposed = compose(user, updated) if session_only else compose(updated, {})
-            proposed_level, proposed_asks = _check_approval_accesses(proposed, name, args, root)
-            if proposed_level != PermissionLevel.ALLOW or proposed_asks:
+            proposed_result, proposed_asks = _check_approval_accesses(proposed, name, args, root)
+            if proposed_result.permission != PermissionLevel.ALLOW or proposed_asks:
                 raise PermissionApprovalInvalidated("approval_not_covered")
             if updated == current:
                 return True

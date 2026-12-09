@@ -10,7 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from openjiuwen.harness.security.permission_engine.fileguard.path_extract import (
+from agent_shield.tool_permission.fileguard.path_extract import (
     extract_accesses_native,
 )
 
@@ -22,7 +22,7 @@ from jiuwenswarm.agents.harness.common.rails.permissions.tool_capabilities impor
 from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import current_shell_paths
 
 if TYPE_CHECKING:
-    from openjiuwen.harness.security.permission_engine.fileguard.shell_paths import ShellPathAnalysis
+    from agent_shield.tool_permission.fileguard.shell_paths import ShellPathAnalysis
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +181,9 @@ def _core_accesses(
 
     native = current_native_path_access(capability.tool_name, args)
     if native is not None:
+        # native 投影保留适配器冻结的访问路径原形（与执行参数同一身份，见
+        # test_native_path_alignment）；posix 归一只属抽取分支。比较类消费方
+        # 自行做 \ 与 / 归一。
         return ((native.path,), (), True) if native.action == "read" else ((), (native.path,), True)
     if capability.tool_name == "send_file_to_user":
         paths = tuple(dict.fromkeys(str(path) for path in send_paths if str(path)))

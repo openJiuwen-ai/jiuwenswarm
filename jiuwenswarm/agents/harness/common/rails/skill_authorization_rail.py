@@ -71,11 +71,16 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         return self._feature_enabled()
 
     def uses_permission_engine(self, engine) -> bool:
+        """Whether the gate still shares the given rail's permission base.
+
+        manager 架构下 gate 以 ``permission_key`` 寻址判定基座：传入 rail 时比较
+        key；engine-only 过渡构造仍按实例身份比较。
+        """
+        if self._permission_key is not None:
+            return getattr(engine, "permission_key", None) == self._permission_key
         return self._engine is engine
 
     def build_child_rails(self, scope: str, workspace, registry):
-        from openjiuwen.harness.security.core import PermissionEngine
-
         from .subagent_permission_rail import SubagentPermissionRail, build_tool_permission_approval_sender
         from .subagent_skill_authorization_rail import (
             SubagentSkillAuthorizationRail, build_context_approval_sender, build_context_expiry_sender,
@@ -84,17 +89,16 @@ class SkillAuthorizationRail(CoreSkillAuthorizationRail):
         def approval_session():
             return getattr(self, "_approval_stream_session", None)
 
-        engine = PermissionEngine(config=self._config_provider(), workspace_root=workspace)
         expiry = build_context_expiry_sender(approval_session)
         child_gate = SubagentSkillAuthorizationRail(
-            session_id=self.session_id, agent_scope_id=scope, engine=engine,
+            session_id=self.session_id, agent_scope_id=scope, permission_key=self._permission_key,
             grant_store=self.store, skill_resolver=self._skill_resolver, trust_resolver=self._trust_resolver,
             config_provider=self._config_provider, scene_bypass=self._scene_bypass,
             approval_sender=build_context_approval_sender(approval_session),
             approval_expiry_sender=expiry, approval_registry=registry,
         )
         permission = SubagentPermissionRail(
-            session_id=self.session_id, agent_scope_id=scope, engine=engine,
+            session_id=self.session_id, agent_scope_id=scope, workspace_root=workspace,
             grant_store=self.store, config_provider=self._config_provider,
             approval_sender=build_tool_permission_approval_sender(approval_session),
             approval_expiry_sender=expiry, approval_registry=registry,

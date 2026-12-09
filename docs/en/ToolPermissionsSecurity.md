@@ -116,9 +116,20 @@ analysis is unavailable, Smart approval marks the compatibility evidence incompl
 
 Configuring `approval_overrides` without `external_directory` may still result in `ask` on the external-directory dimension; they are commonly used together.
 
+**FileGuard template defaults.** When no more specific path rule applies, reads and execution default to `allow`, and writes default to `ask`. This reduces fallback path prompts for installed programs such as Git Bash and their dependencies. The defaults apply to each execution mode that uses the main template. Migration preserves existing explicit values. Workspace execution still uses `workspace.exec: ask`, and command and sensitive-path rules still apply.
+
 **Two accesses the path guard does not ask about.** A read of a file under a folder of the agent's loaded skills (the folders the skill rail lists), and a write to `/dev/null` (such as `ls 2>/dev/null`). Each is exempt only when the path guard would ask because no path rule matched it and it fell back to `file_guard.defaults`. A rule in `file_guard.paths` (such as `**/.env*` or `**/.ssh/**`) and every `deny` keep their answer, and so do writes and executions under a skill folder. Paths are resolved first, so `..` and a symbolic link that leaves a skill folder are not exempt. Manual and Smart (auto) modes behave the same.
 
 ---
+
+### 4.3 Windows DLL Guard and soft deletion
+
+In the user directory's `config/config.yaml`, set `sandbox.enabled: true`, `sandbox.startup_mode: dll`, and `permissions.enabled: true` to enable local DLL interception and permission checks on Windows x64. Restart Swarm to apply the sandbox mode.
+
+- `permissions.always_on_components` defaults to an empty list, so always-on checks are opt-in. When `permissions.enabled` is off, explicitly listed components continue to check tool calls and DLL runtime operations. Supported entries are `host_guard`, `file_guard`, `deletion_guard`, and `high_risk_command`. Each component still follows its own settings.
+- `permissions.host_guard.enabled` defaults to enabled. Use `protected_patterns` to replace the built-in process-name rules.
+- `permissions.net_guard` defaults to enabled. Unmatched requests use `defaults: allow`. Configure domain or URL rules under `urls`.
+- `permissions.soft_delete.enabled` defaults to disabled. When enabled, file deletions by DLL-guarded commands still go through permission checks. After approval, the DLL tries the Recycle Bin first. If the Recycle Bin is unavailable, it tries an archive on the same volume. Set `archive_dir` to choose the archive or leave it empty to use `.trash` in the session workspace. If both recovery methods fail, the source is kept. `batch_delete_threshold` defaults to `100`. Set it to `0` to disable count-based approval.
 
 ## 5. `approval_overrides` (User "Always Allow" Persistence)
 

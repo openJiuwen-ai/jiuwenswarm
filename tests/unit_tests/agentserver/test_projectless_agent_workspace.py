@@ -33,10 +33,24 @@ from jiuwenswarm.server.agent_ws_server import (
 from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
     JiuWenSwarmDeepAdapter,
 )
+from jiuwenswarm.server.runtime.agent_adapter import interface_deep
 from jiuwenswarm.server.runtime.agent_adapter.interface_code import (
     JiuwenSwarmCodeAdapter,
 )
 from jiuwenswarm.server.runtime.agent_manager import AgentManager
+
+
+def test_windows_internal_sandbox_uses_the_projectless_session_binding(monkeypatch, tmp_path):
+    monkeypatch.setattr(interface_deep.sys, "platform", "win32")
+    monkeypatch.setenv("JIUWENSWARM_TASKS_DIR", str(tmp_path))
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter._parent_session_id = "sandbox-workspace-test"
+    adapter._session_instance_mode = "agent.work.normal"
+    assert adapter._resolve_windows_sandbox_task_workspace(None, "external") is None
+    assert adapter._resolve_windows_sandbox_task_workspace(str(tmp_path), "internal") is None
+
+    workspace = adapter._resolve_windows_sandbox_task_workspace(None, "internal")
+    assert workspace == get_projectless_task_workspace("sandbox-workspace-test")
 
 
 class _FakeAgent:

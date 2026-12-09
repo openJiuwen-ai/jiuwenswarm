@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from openjiuwen.core.runner.callback import AbortError
@@ -19,6 +20,7 @@ from openjiuwen.core.single_agent.interrupt.state import INTERRUPT_AUTO_CONFIRM_
 from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult
 from openjiuwen.harness.rails.security.tool_security_rail import PermissionInterruptRail
+from openjiuwen.harness.security.models import PermissionResult
 
 from jiuwenswarm.agents.harness.common.rails.permissions.permissions_persist import (
     PermissionApprovalInvalidated, PermissionRememberUnavailable,
@@ -32,10 +34,10 @@ from jiuwenswarm.agents.harness.common.rails.permissions.root_permission_queue_r
     root_permission_resume_from_context,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.native_path_context import (
-    NativePathGuardProjection, current_native_path_access,
+    current_native_path_access,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions import (
-    PathGuardExemptions, SkillRootsProvider,
+    SkillRootsProvider,
 )
 from jiuwenswarm.agents.harness.common.rails.permissions.shell_path_context import shell_path_digest
 from jiuwenswarm.common.utils import logger
@@ -84,8 +86,64 @@ _PERMISSION_SNAPSHOT: ContextVar[tuple[Any, Any] | None] = ContextVar(
 )
 
 
+class _ManagerEngineView:
+    """Read-only develop-era engine facade over the manager state of one key.
+
+    P3-2 起判定经 ``get_permission_manager()``，rail 不再持有引擎实例；仍以
+    ``rail._engine`` 私有形态读取引擎态的既有消费方（如 runtime prompt 的可信
+    前缀过滤）经本视图取得等价信息：``config`` 为该 key 已发布策略（含
+    ``runtime`` 补丁），``trusted_dirs`` 为本请求经 ``set_trusted_dirs`` 发布的
+    可信目录，``_file_guard`` 沿用 shield 语义——仅显式 ``enabled is False`` 才
+    视为关闭（缺段默认启用）。
+    """
+
+    def __init__(self, rail: Any) -> None:
+        self._rail = rail
+
+    @property
+    def config(self) -> Mapping[str, Any]:
+        """The published policy for the rail's key as a read-only mapping."""
+        from agent_shield.tool_permission import get_permission_manager
+
+        try:
+            config = get_permission_manager().get_config(self._rail.permission_key)
+        except Exception:  # noqa: BLE001 - unregistered key falls back to the local mirror
+            config = None
+        if isinstance(config, Mapping):
+            return config
+        return MappingProxyType(dict(getattr(self._rail, "_static_config", None) or {}))
+
+    @property
+    def trusted_dirs(self) -> list[Any]:
+        """Per-request trusted dirs published via ``set_trusted_dirs``."""
+        reader = getattr(self._rail, "published_trusted_dirs", None)
+        return list(reader()) if callable(reader) else []
+
+    @property
+    def _file_guard(self) -> Any:
+        """The published file_guard section; ``None`` only when disabled."""
+        section = (getattr(self._rail, "_static_config", None) or {}).get("file_guard")
+        if isinstance(section, Mapping) and section.get("enabled") is False:
+            return None
+        return section if section is not None else {"enabled": True}
+
+
 class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
-    """Permission rail that persists exact rules and marks owned interrupts."""
+    """Permission rail that persists exact rules and marks owned interrupts.
+
+    P3-2 起判定经 core rail 的 ``get_permission_manager()``（按 ``permission_key``
+    寻址，本类不再持有引擎实例）；会话 key 派生见 ``permission_key.py``，
+    发布统一走 ``permission_runtime.update_permission_config``。
+    """
+
+    @property
+    def _engine(self) -> _ManagerEngineView:
+        """Develop-era engine slot, now a read-only view over the manager state."""
+        return _ManagerEngineView(self)
+
+    def published_trusted_dirs(self) -> list[Any]:
+        """Public accessor for the per-request trusted dirs of this rail."""
+        return list(self._runtime_trusted_dirs())
 
     def __init__(
         self,
@@ -95,7 +153,6 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
     ) -> None:
         super().__init__(*args, **kwargs)
         self._exact_persist_callback = exact_persist_callback
-        self._project_native_path_guard()
         scene_hook = self._host.permission_scene_hook
         if exact_persist_callback is not None and scene_hook is not None:
             async def preserve_confirmation(scene_input: Any) -> Any:
@@ -109,30 +166,62 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             self._host.permission_scene_hook = preserve_confirmation
 
     def set_skill_read_roots(self, skill_roots: SkillRootsProvider | None) -> None:
-        """Let the path guard skip its question for reads under the folders ``skill_roots`` returns."""
+        """Let file_guard skip its defaults question for reads under ``skill_roots``.
+
+        The provider's current listing is published per key through the core
+        rail's ``set_skill_read_roots`` (``runtime.skill_read_roots``); shield
+        evaluates the exemption inside the manager. The provider itself is
+        kept for the persist-time checker projection.
+        """
         self._skill_read_roots = skill_roots
-        self._project_native_path_guard()
+        self._publish_skill_read_roots()
 
-    def _project_native_path_guard(self) -> None:
-        # SDK exposes no guard injection API; preserve its checker on each rebuild.
-        checker = self._engine._file_guard  # pylint: disable=protected-access
-        if checker is None:
+    def _publish_skill_read_roots(self) -> None:
+        """Re-publish the provider's listing when it changed since the last check.
+
+        Develop resolved the roots on every check, so a root appended later or
+        a listed folder retargeted as a link takes effect at the next decision.
+        Publishing only on change keeps the per-check freshness without
+        rebuilding the manager engine for every tool call.
+        """
+        provider = getattr(self, "_skill_read_roots", None)
+        if provider is None:
             return
-        projected = isinstance(checker, NativePathGuardProjection)
-        inner = checker.checker if projected else checker
-        if not isinstance(inner, PathGuardExemptions):
-            inner = PathGuardExemptions(inner)
-        inner.set_skill_roots(getattr(self, "_skill_read_roots", None))
-        if projected:
-            checker.checker = inner
-        elif getattr(self, "_exact_persist_callback", None) is not None:
-            checker = NativePathGuardProjection(inner)
-        else:
-            checker = inner
-        self._engine._file_guard = checker  # pylint: disable=protected-access
+        try:
+            raw = provider()
+            items = [raw] if isinstance(raw, (str, Path)) else list(raw or ())
+        except Exception:  # noqa: BLE001 - no roots means no exemption
+            return
+        normalized = sorted(
+            Path(str(item)).expanduser().resolve(strict=False).as_posix()
+            for item in items
+            if str(item or "").strip()
+        )
+        if normalized == getattr(self, "_published_skill_roots", None):
+            return
+        self._published_skill_roots = normalized
+        super().set_skill_read_roots(normalized or None)
 
-    def _sync_engine_workspace_root(self) -> None:
-        """Refresh file_guard workspace when the host resolver changes."""
+    async def _first_permission_check(
+        self,
+        tool_name: str,
+        normalized_name: str,
+        tool_args: dict,
+        session_id: str | None,
+    ) -> PermissionResult:
+        """Refresh the skill-root listing before this call's decision."""
+        self._publish_skill_read_roots()
+        return await super()._first_permission_check(
+            tool_name, normalized_name, tool_args, session_id,
+        )
+
+    def _sync_workspace_root(self) -> None:
+        """Publish the host-resolved workspace into ``runtime.workspace_root``.
+
+        develop 原通过引擎私有字段 ``_workspace_root`` + ``_rebuild_file_guard`` 热替换；
+        manager 架构下统一走 dev-stable 的 ``set_workspace_root`` 通道（写
+        ``runtime.*`` 后重发布），仅在解析结果相对已发布配置变化时发布。
+        """
         host = getattr(self, "_host", None)
         resolver = getattr(host, "resolve_workspace_dir", None) if host is not None else None
         if resolver is None:
@@ -149,11 +238,11 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                 exc_info=True,
             )
             return
-        engine = self._engine
-        current = getattr(engine, "_workspace_root", None)
+        runtime = self._static_config.get("runtime")
+        current = runtime.get("workspace_root") if isinstance(runtime, dict) else None
         if current is not None:
             try:
-                if Path(current).expanduser().resolve(strict=False) == normalized:
+                if Path(str(current)).expanduser().resolve(strict=False) == normalized:
                     return
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.debug(
@@ -161,18 +250,35 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
                     exc,
                     exc_info=True,
                 )
-        engine._workspace_root = normalized  # pylint: disable=protected-access
-        engine._rebuild_file_guard()  # pylint: disable=protected-access
-        self._project_native_path_guard()
+        self.set_workspace_root(normalized)
+
+    def _runtime_workspace_root(self) -> str | None:
+        """The published ``runtime.workspace_root`` for host consumers (P1-3)."""
+        runtime = self._static_config.get("runtime")
+        value = runtime.get("workspace_root") if isinstance(runtime, dict) else None
+        return str(value) if value else None
 
     def update_config(self, *args: Any, **kwargs: Any) -> None:
-        self._sync_engine_workspace_root()
         super().update_config(*args, **kwargs)
-        self._project_native_path_guard()
+        self._sync_workspace_root()
 
-    def set_trusted_dirs(self, *args: Any, **kwargs: Any) -> None:
-        super().set_trusted_dirs(*args, **kwargs)
-        self._project_native_path_guard()
+    def _native_access_binding(self, normalized_name: str, tool_args: dict):
+        """Bind smart native path evidence so file_guard judges the projected access.
+
+        develop 原以 ``NativePathGuardProjection`` 包装引擎 file_guard；manager
+        架构下走 shield 的 ``bind_native_accesses`` 通道（FileGuardComponent 只评
+        绑定访问，与 core rail 的 shell 证据通道同构）。native 投影优先于 shell
+        静态证据，保持 develop 的替换语义。
+        """
+        access = current_native_path_access(normalized_name, tool_args)
+        if access is not None:
+            from agent_shield.tool_permission.fileguard.native_context import (
+                bind_native_accesses,
+            )
+
+            # shield ``evaluate_accesses`` 消费 ``(Path, action)``；投影侧存 str。
+            return bind_native_accesses([(Path(access.path), access.action)])
+        return super()._native_access_binding(normalized_name, tool_args)
 
     def _collect_file_guard_persist_accesses(
         self, normalized_name: str, tool_args: dict, permissions_cfg: Any,
@@ -247,7 +353,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             return
         name, args = self._normalize_tool_name(tool_call.name), self.parse_tool_args(tool_call)
         hook = self._host.get_permissions_snapshot
-        permissions = self._invoke_permissions_hook(hook) if hook else self._engine.config
+        permissions = self._invoke_permissions_hook(hook) if hook else self.installed_permission_config()
         if not isinstance(permissions, dict):
             raise ValueError("permission_snapshot_unavailable")
         request.metadata = {
@@ -410,14 +516,17 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
             _EXACT_PERSIST_ATTEMPT.reset(token)
 
     def _persist_allow_always(
-        self, normalized_name: str, tool_args: dict, *, session_id: str | None = None,
+        self, normalized_name: str, tool_args: dict, ask_accesses: list[tuple[str, str]] | None = None,
+        *, session_id: str | None = None,
     ) -> bool:
         from jiuwenswarm.runtime.run_permissions import RUN_PERMISSIONS
         if RUN_PERMISSIONS.get() is not None:
             return False
         callback = self._exact_persist_callback
         if callback is None:
-            return super()._persist_allow_always(normalized_name, tool_args, session_id=session_id)
+            return super()._persist_allow_always(
+                normalized_name, tool_args, ask_accesses, session_id=session_id,
+            )
         attempt = _EXACT_PERSIST_ATTEMPT.get()
         if attempt is None:
             return False
@@ -478,11 +587,16 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
         )
 
     def _persist_session_allow(
-        self, normalized_name: str, tool_args: dict, *, session_id: str | None = None,
+        self, normalized_name: str, tool_args: dict, ask_accesses: list[tuple[str, str]] | None = None,
+        *, session_id: str | None = None,
     ) -> bool:
         if self._exact_persist_callback is None:
-            return super()._persist_session_allow(normalized_name, tool_args, session_id=session_id)
-        return self._persist_allow_always(normalized_name, tool_args, session_id=session_id)
+            return super()._persist_session_allow(
+                normalized_name, tool_args, ask_accesses, session_id=session_id,
+            )
+        return self._persist_allow_always(
+            normalized_name, tool_args, ask_accesses, session_id=session_id,
+        )
 
     def _persist_merged_allow(self, *args: Any, **kwargs: Any) -> bool:
         from jiuwenswarm.runtime.run_permissions import RUN_PERMISSIONS
@@ -505,7 +619,7 @@ class JiuwenSwarmPermissionInterruptRail(PermissionInterruptRail):
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if plan_hard_rejected(ctx) or root_nonpermission_resume_from_context(ctx) is not None:
             return
-        self._sync_engine_workspace_root()
+        self._sync_workspace_root()
         try:
             await super().before_tool_call(ctx)
         except AbortError as exc:

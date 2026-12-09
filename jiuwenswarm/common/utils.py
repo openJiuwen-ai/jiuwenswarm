@@ -1413,7 +1413,8 @@ def prepare_workspace(
     # agent 子树落点：初始化数据根（缺省或显式传入数据根）时走租户感知 agent 根
     # （个人= profile/agent，企业未绑定= 默认租户根），与运行期读取同源，config/.env
     # 等系统态仍落数据根；显式独立工作区（CLI init 指定目录）沿用该目录下的 agent 根。
-    if workspace_dir.resolve() == get_user_workspace_dir().resolve():
+    is_current_workspace = workspace_dir.resolve() == get_user_workspace_dir().resolve()
+    if is_current_workspace:
         agent_root = get_agent_root_dir()
         agent_group_root = get_agent_teams_dir() / "agent_groups"
     else:
@@ -1457,6 +1458,9 @@ def prepare_workspace(
             overwrite=overwrite,
         ):
             shutil.copy2(config_yaml_src, config_yaml_dest)
+        if is_current_workspace and not had_as_config:
+            # Refresh the resource fallback before the config module captures its path.
+            reset_path_caches()
         if pre_restore_state is not None:
             _restore_previous_external_cli_state(config_yaml_dest, pre_restore_state)
 
@@ -1940,8 +1944,6 @@ def prepare_runtime_workspace(
     )
     if workspace_preparation_needed:
         prepare_workspace(overwrite=False, workspace_dir=workspace_dir, migrate_config=False)
-        if config_missing and config_file.is_file():
-            reset_path_caches()
 
     if migrate_config:
         ensure_config_migrated_from_template(workspace_dir)
