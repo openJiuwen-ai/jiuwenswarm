@@ -8,8 +8,8 @@
 | 编号 / slug | S_19 / cancellation-settlement-and-finalization |
 | 关联模块（agent-core 仓） | 无本体文件——`INTERRUPTION_KEY` 与 `ToolInterruptionState` / `ToolInterruptEntry`（[[S_15]]）是结算对象；`ToolMessage` / `AssistantMessage`（`core/foundation/llm`）是写入载体；`CheckpointerFactory` / `create_agent_session` / `AgentCard` 是持久化结算的装载器 |
 | 关联模块（jiuwenswarm 仓） | `server/runtime/session/permission_interrupt_cancel.py`（取消结算全模块，551 行：三级入口 + 纯 confirm 判定 + pending 收集 + 合法 ToolMessage 写入 + 清键 + 持久化）；`server/runtime/skill_turbo/hitl_dedup.py`（`OuterCallIDDeduplicator`，77 行：`{id}#{n}` 序号代际）；调用方：`agents/harness/team/team_manager.py`（Team cancel 两级结算 `_settle_live_cancelled_permission_interrupt` / `_settle_persisted_cancelled_permission_interrupt`）、`agent_adapter/interface_deep.py`（发卡路径 `next_final_id` 调用点）、`agent_adapter/interface.py`（应答回传 `_build_interactive_input_from_answers` 剥后缀入口） |
-| 最近一次修订日期 | 2026-10-26 |
-| 关联 feature | 暂无 |
+| 最近一次修订日期 | 2026-12-04 |
+| 关联 feature | F_08_checkpointer-jsonl-backend.md（checkpointer 后端可配置） |
 
 ## 范围 / 边界
 
@@ -42,7 +42,7 @@
 - **N8（session state 双写清写）**（@496-531）：blob 通道写入后必须 `update_state({"context": None})` 再 `update_state(context_state)`——直接整量覆盖会与既有键合并残留旧 messages；遍历**全部** blob（非首个命中即停）。
 - **N9（结算序固定）**（@90-139）：读 `INTERRUPTION_KEY`（读失败 False）→ 纯 confirm 判（非纯 False，session 不动）→ 收集 pending → 写 ToolMessage → **清 `INTERRUPTION_KEY`（update None）** → `hitl_handler.clear`（失败仅 debug）→ `_persist_settled_session`（`context_engine.save_contexts` + `session.commit`）→ 返回 True。True 仅当确有纯 confirm 中断被结算。
 - **N10（live 入口解析容错）**（@223-296）：`resolve_live_confirm_interrupt_resources` 全程 getattr 链 best-effort——`harness._native` 缺失用 harness 本体；session 候选序 `harness._interrupt_session()` → `agent_like._session` → `loop_session`，取**首个持 `INTERRUPTION_KEY`** 者（全无则首个候选）；`context_engine` 从 agent_like 或 react_agent 解析；language 从 `system_prompt_builder.language` 解析，缺省 `"cn"`。任一步失败记 debug 降级，不抛。
-- **N11（persisted 入口会话预检）**（@167-220）：`CheckpointerFactory.get_checkpointer().session_exists(sid)` 为 False 时跳过（session_missing）；`exists` 检查本身异常按存在处理继续尝试；重载序 `create_agent_session`（card 缺省 `AgentCard(id="jiuwenswarm", name="jiuwenswarm")`）→ `pre_run` → settle → `post_agent_execute_for_session` → `commit` → `finally post_run`。
+- **N11（persisted 入口会话预检）**（@167-220）：`CheckpointerFactory.get_checkpointer().session_exists(sid)` 为 False 时跳过（session_missing）；`exists` 检查本身异常按存在处理继续尝试；重载序 `create_agent_session`（card 缺省 `AgentCard(id="jiuwenswarm", name="jiuwenswarm")`）→ `pre_run` → settle → `post_agent_execute_for_session` → `commit` → `finally post_run`。该契约对可配置的 `persistence` 与 `jsonl` 后端等价适用（`jsonl` 后端 `session_exists` 保持只读且支持 `ToolInterruptionState` 无损编解码）。
 - **N12（双语占位文案）**（@28-36）：cn 默认 `[工具执行被中断] 工具 {name} 执行过程中被用户打断，没有执行结果。`；language 以 `en` 开头用英文 `[Tool interrupted] Tool {name} was interrupted by the user and has no result.`；工具名空白回退 `"tool"`。文案是 ReAct 协议占位符——模型依赖它理解"被打断、无结果"，措辞变更需过回归。
 - **N13（序号代际语义与 ⛔ 红线）**（hitl_dedup.py @66-77）：同外层 call id 第 N 次中断：首次 `final_id = request_id`，之后 `{request_id}#{seq+1}`；序号计数**挂在 adapter 实例上跨请求存续**（`_outer_call_dedup` 持有，`_ask_user_card_seq` 为 thin delegate）。⛔ 不得改成请求级集合（R3 变种）——跨请求递增是去重代际（[[S_18]] 死卡正判 / 挂起表复用）的根基，改为请求级会让 resume 内二次中断的新卡与旧卡同 id，去重失效。
 - **N14（derive 剥后缀规则）**（@54-64）：`derive_outer_call_id` 用正则 `^(?P<base>.+)#\d+$` 剥 `#数字` 后缀；有后缀取 base，无后缀**保留原值不返回空串**。与 `interface._build_inputs` / `strip_hitl_seq_suffix` 同一套规则——作答回传靠剥后缀把 `{base}#{n}` 对齐 harness 原始 id（TIE 重写后用外层 call id）。

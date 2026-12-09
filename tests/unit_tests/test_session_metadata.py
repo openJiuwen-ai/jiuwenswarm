@@ -326,6 +326,25 @@ class TestUpdateSessionMetadata:
         assert data["message_count"] == 0
 
     @staticmethod
+    def test_preserves_user_id_when_update_has_no_identity(sessions_dir):
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            init_session_metadata,
+            update_session_metadata,
+        )
+
+        init_session_metadata(session_id="sess_owner", user_id="stored_owner")
+        update_session_metadata(
+            session_id="sess_owner",
+            user_id=None,
+            mode="team",
+            sync=True,
+        )
+
+        data = _read_json(sessions_dir / "sess_owner" / "metadata.json")
+        assert data["mode"] == "team"
+        assert data["user_id"] == "stored_owner"
+
+    @staticmethod
     def test_auto_title_on_first_user_message(sessions_dir):
         from jiuwenswarm.server.runtime.session.session_metadata import (
             init_session_metadata,

@@ -19,6 +19,7 @@ from jiuwenswarm.server.runtime.swarm_skill_session import (
     clear_member_skill_allow_lists,
     should_skip_live_template_reconcile,
 )
+from jiuwenswarm.server.runtime.team_binding_store import TeamBindingStore
 
 
 def _write_swarm(root: Path, name: str = "sop-swarm") -> Path:
@@ -103,19 +104,10 @@ async def test_auto_bind_swarm_sets_session_generated_and_open_library(
         def delete_team_directory(self, team_name):
             return True
 
-    binding = SimpleNamespace(team_name="gen_team", template_id="default")
-
-    class FakeBindingStore:
-        def bind_session(self, **kwargs):
-            return binding
-
-        def unbind_session(self, **kwargs):
-            return None
-
-        def delete(self, team_name):
-            return True
+    binding_store = TeamBindingStore(tmp_path / "bindings.json")
 
     async def fake_create(**kwargs):
+        binding = binding_store.create(team_name="gen_team", template_id="default")
         return binding, {"template_id": "default"}
 
     monkeypatch.setattr(chat_handlers, "_sessions_dir_for_request", lambda ctx: sessions_root)
@@ -136,7 +128,7 @@ async def test_auto_bind_swarm_sets_session_generated_and_open_library(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
-        lambda: FakeBindingStore(),
+        lambda: binding_store,
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
@@ -163,7 +155,8 @@ async def test_auto_bind_swarm_sets_session_generated_and_open_library(
     ctx = MagicMock()
     result = await chat_handlers._ensure_auto_team_binding_for_chat(ctx, request)
 
-    assert result is binding
+    assert result == binding_store.find_by_session(request.session_id)
+    assert result.session_ids == (request.session_id,)
     assert meta["team_origin"] == TEAM_ORIGIN_SESSION_GENERATED
     assert meta["skill_id"] == "sop-swarm"
     assert meta["team_template_snapshot"]["agents"]["leader"]["skills"] == []
@@ -259,17 +252,7 @@ async def test_plain_auto_bind_is_not_session_generated(
         )
         meta["skill_id"] = kwargs.get("skill_id", meta.get("skill_id"))
 
-    binding = SimpleNamespace(team_name="plain_gen", template_id="default")
-
-    class FakeBindingStore:
-        def bind_session(self, **kwargs):
-            return binding
-
-        def unbind_session(self, **kwargs):
-            return None
-
-        def delete(self, team_name):
-            return True
+    binding_store = TeamBindingStore(tmp_path / "bindings.json")
 
     class FakeEntityStore:
         def delete_team_directory(self, team_name):
@@ -277,6 +260,7 @@ async def test_plain_auto_bind_is_not_session_generated(
 
     async def fake_create(**kwargs):
         created_kwargs["description"] = kwargs.get("description")
+        binding = binding_store.create(team_name="plain_gen", template_id="default")
         return binding, {"template_id": "default"}
 
     monkeypatch.setattr(chat_handlers, "_sessions_dir_for_request", lambda ctx: sessions_root)
@@ -297,7 +281,7 @@ async def test_plain_auto_bind_is_not_session_generated(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
-        lambda: FakeBindingStore(),
+        lambda: binding_store,
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
@@ -318,7 +302,8 @@ async def test_plain_auto_bind_is_not_session_generated(
         is_stream=False,
     )
     result = await chat_handlers._ensure_auto_team_binding_for_chat(MagicMock(), request)
-    assert result is binding
+    assert result == binding_store.find_by_session(request.session_id)
+    assert result.session_ids == (request.session_id,)
     assert meta.get("team_origin") in ("", None)
     assert meta.get("temporary_team_session") in (False, None)
     assert should_skip_live_template_reconcile(meta) is False
@@ -372,20 +357,11 @@ async def test_swarm_auto_bind_keeps_user_query_for_title_source(
         def delete_team_directory(self, team_name):
             return True
 
-    binding = SimpleNamespace(team_name="gen_team", template_id="default")
-
-    class FakeBindingStore:
-        def bind_session(self, **kwargs):
-            return binding
-
-        def unbind_session(self, **kwargs):
-            return None
-
-        def delete(self, team_name):
-            return True
+    binding_store = TeamBindingStore(tmp_path / "bindings.json")
 
     async def fake_create(**kwargs):
         captured["description"] = kwargs.get("description")
+        binding = binding_store.create(team_name="gen_team", template_id="default")
         return binding, {"template_id": "default"}
 
     monkeypatch.setattr(chat_handlers, "_sessions_dir_for_request", lambda ctx: sessions_root)
@@ -406,7 +382,7 @@ async def test_swarm_auto_bind_keeps_user_query_for_title_source(
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.team_binding_store.get_team_binding_store",
-        lambda: FakeBindingStore(),
+        lambda: binding_store,
     )
     monkeypatch.setattr(
         "jiuwenswarm.server.runtime.team_entity_store.get_team_entity_store",
