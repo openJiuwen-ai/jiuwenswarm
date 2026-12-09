@@ -158,7 +158,9 @@ def read_state(payload: dict[str, Any]) -> dict[str, Any]:
     state = payload.get("state")
     if not isinstance(state, dict) or not isinstance(state.get("active"), list):
         raise ClientError("INVALID_RESPONSE", "查询响应缺少 active 状态，不能判断包是否生效。")
-    if not isinstance(state.get("installed"), list) or any(not isinstance(item, dict) for item in state["active"]):
+    if not isinstance(state.get("installed"), list) or any(
+        not isinstance(item, dict) for item in state["installed"]
+    ):
         raise ClientError("INVALID_RESPONSE", "查询响应中的包状态不完整。")
     if not isinstance(state.get("installed_packages", []), list):
         raise ClientError("INVALID_RESPONSE", "查询响应中的安装副本记录不合法。")
