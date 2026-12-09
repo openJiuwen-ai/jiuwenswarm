@@ -1383,7 +1383,7 @@ def _assert_agent_template_manifest_has_no_todo(package_dir: Path) -> None:
         return
     if "[TODO" in json.dumps(manifest, ensure_ascii=False):
         raise ValueError(
-            "manifest 展示字段仍含 [TODO]；请先完成填充并通过 validate_template.py"
+            "manifest 仍含 [TODO] 占位符；请先完成填充，运行 validate_template.py 通过后再 register_template.py"
         )
 
 
