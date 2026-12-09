@@ -156,6 +156,12 @@ interface TaskItem {
   error?: string;
   /** Persisted attachments (images/documents, incl. PDF); dispatched with the message when the queued task is sent */
   mediaItems?: MediaItem[];
+  /** Original editor state for selected skills. Literal markers in content carry no selection. */
+  skillDraft?: {
+    text: string;
+    selectedSkills: string[];
+    positions: { name: string; offset: number }[];
+  };
 }
 
 export interface QueuedSessionMessage {
@@ -499,7 +505,12 @@ interface ChatState {
   clearMessages: (sessionId: string) => void;
   clearCurrentTurnData: (sessionId: string, requestId?: string) => void;
   prependMessages: (sessionId: string, olderFirst: Message[]) => void;
-  addToTaskQueue: (sessionId: string, content: string, mediaItems?: MediaItem[]) => void;
+  addToTaskQueue: (
+    sessionId: string,
+    content: string,
+    mediaItems?: MediaItem[],
+    skillDraft?: TaskItem['skillDraft'],
+  ) => void;
   claimQueuedTask: (sessionId: string, taskId?: string) => TaskItem | undefined;
   claimTaskInput: (sessionId: string, taskId: string) => TaskItem | undefined;
   bindTaskInputRequest: (sessionId: string, taskId: string, requestId: string) => void;
@@ -2075,7 +2086,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
     });
   },
 
-  addToTaskQueue: (sessionId, content, mediaItems) => {
+  addToTaskQueue: (sessionId, content, mediaItems, skillDraft) => {
     set((state) => {
       const runtime = state.runtimes[sessionId];
       if (!runtime) return state;
@@ -2092,6 +2103,7 @@ export const useChatStore = create<ChatState>()(subscribeWithSelector((set, get)
                 timestamp: Date.now(),
                 status: 'queued',
                 ...(mediaItems && mediaItems.length > 0 ? { mediaItems } : {}),
+                ...(skillDraft ? { skillDraft } : {}),
               },
             ],
           },
