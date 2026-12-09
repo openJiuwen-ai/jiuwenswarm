@@ -6643,12 +6643,14 @@
       "Design": "Design",
       "other": "Other",
       "Office Productivity": "Office Productivity",
+      "Office & Productivity": "Office & Productivity",
       "Software Development": "Software Development",
       "Data Science & Research": "Data Science & Research",
       "Multimodal & Media": "Multimodal & Media",
       "Content Creation": "Content Creation",
       "Lifestyle & Health": "Lifestyle & Health",
       "Finance & Wealth Management": "Finance & Wealth Management",
+      "Finance & Wealth": "Finance & Wealth",
       "Compliance & Legal": "Compliance & Legal"
     },
     "search": {
@@ -6677,6 +6679,20 @@
       "preset": "Preset",
       "custom": "Custom",
       "hub": "From marketplace"
+    },
+    "sourceFilter": {
+      "builtin": "Built-in",
+      "hub": "Marketplace",
+      "installed": "Installed",
+      "uninstalled": "Not installed"
+    },
+    "sort": {
+      "popular": "Popular",
+      "downloads": "Most downloaded",
+      "updateDesc": "Recently updated",
+      "updateAsc": "Least recently updated",
+      "nameAsc": "Name A-Z",
+      "nameDesc": "Name Z-A"
     },
     "create": {
       "menuLabel": "Create",

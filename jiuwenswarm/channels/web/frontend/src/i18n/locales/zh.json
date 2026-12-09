@@ -6640,12 +6640,14 @@
       "Design": "设计创意",
       "other": "其他",
       "Office Productivity": "办公效率",
+      "Office & Productivity": "办公效率",
       "Software Development": "软件开发",
       "Data Science & Research": "数据与科研",
       "Multimodal & Media": "多模态媒体",
       "Content Creation": "内容创作",
       "Lifestyle & Health": "生活与健康",
       "Finance & Wealth Management": "金融与理财",
+      "Finance & Wealth": "金融与理财",
       "Compliance & Legal": "合规与法律"
     },
     "search": {
@@ -6674,6 +6676,20 @@
       "preset": "预置",
       "custom": "自定义",
       "hub": "市场安装"
+    },
+    "sourceFilter": {
+      "builtin": "内置",
+      "hub": "市场",
+      "installed": "已安装",
+      "uninstalled": "未安装"
+    },
+    "sort": {
+      "popular": "热门推荐",
+      "downloads": "最多下载",
+      "updateDesc": "最近更新",
+      "updateAsc": "最早更新",
+      "nameAsc": "名称 A-Z",
+      "nameDesc": "名称 Z-A"
     },
     "create": {
       "menuLabel": "创建",
