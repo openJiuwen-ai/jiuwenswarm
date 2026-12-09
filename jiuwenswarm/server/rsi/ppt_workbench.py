@@ -231,7 +231,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
             _write_workbench(task, workbench)
         except OSError:
             pass
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     revision_param = params.get("brief_revision")
     revision_required = any(key in params for key in ("brief", "question_answers", "outline", "content_pages"))
     if revision_required and revision_param is None:
@@ -248,7 +248,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         _mark_pending(task, updated, "梳理内容中")
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     if "content_pages" in params:
         from openjiuwen.rsi.artifact_rsi.ppt_opt.flow.pipeline import confirm_content
         try:
@@ -256,7 +256,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         _mark_pending(task, updated, "生成中")
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     if "question_answers" in params:
         if not isinstance(params["question_answers"], dict):
             raise RsiBadRequest("question_answers 必须是对象")
@@ -266,7 +266,7 @@ def brief_answer(context: Any, params: dict[str, Any]) -> dict[str, Any]:
         except ValueError as exc:
             raise RsiBadRequest(str(exc)) from exc
         _mark_pending(task, updated, "梳理大纲中")
-        return context.task_service.resume({"task_id": task_id}, worker=context.worker)
+        return context.task_service.resume(params, worker=context.worker)
     if wait_reason == "brief_questions":
         raise RsiBadRequest("请先确认全部问题")
     raise RsiBadRequest("当前没有可确认的问卷、大纲或内容")

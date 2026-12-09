@@ -180,6 +180,8 @@ class RsiTask:
             "model": {
                 "optimizer": (self.model_refs or {}).get("optimizer"),
                 "tester": (self.model_refs or {}).get("tester"),
+                **({"optimizer_source": self.model_refs["optimizer_source"]}
+                   if (self.model_refs or {}).get("optimizer_source") else {}),
             },
             "input_file": self.input_file,
             "max_iterations": self.max_iterations,

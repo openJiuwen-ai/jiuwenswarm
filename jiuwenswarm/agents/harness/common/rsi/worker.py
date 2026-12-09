@@ -66,6 +66,8 @@ class RsiWorker:
         self.artifact_service = artifact_service
         self._push_callbacks = push_callbacks or {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
+        # Relay credentials travel in memory until the execution coroutine takes the task.
+        self._queued_models: dict[str, dict[str, Any]] = {}
         self._running_task_id: str | None = None
         self._run_task: asyncio.Task[Any] | None = None
         self._last_enqueued: str | None = None
@@ -103,6 +105,7 @@ class RsiWorker:
         the registration without implicitly cancelling an asyncio.wait child.
         """
         self._closed = True
+        self._queued_models.clear()
         tasks = {self._run_task, *self._execution_tasks.values(),
                  *self._execution_runners.values(), *self._control_tasks.values(),
                  *self._winding_down}
@@ -128,7 +131,7 @@ class RsiWorker:
         if self._closed:
             raise RsiNotReady("RSI worker is closed")
 
-    def enqueue(self, task_id: str) -> str:
+    def enqueue(self, task_id: str, *, model: dict[str, Any] | None = None) -> str:
         """入队（内部 v3 §4.2 语义）。返回 QUEUED。
 
         - 单一路径：任何非 PAUSED / 非 QUEUED 任务统一 CREATED→QUEUED 并入队；
@@ -149,6 +152,8 @@ class RsiWorker:
             cause="enqueue",
         )
         self._last_enqueued = task_id
+        if model is not None:
+            self._queued_models[task_id] = model
         self._queue.put_nowait(task_id)
         self._ensure_runner()
         return TaskStatus.QUEUED.value
@@ -248,7 +253,7 @@ class RsiWorker:
                 cause="presentation.stop", stop_state="stopped",
             )
 
-    def resume(self, task_id: str, fingerprint_check: bool = True) -> str:
+    def resume(self, task_id: str, fingerprint_check: bool = True, *, model: dict[str, Any] | None = None) -> str:
         """``resume``：校验 + 入队，材料与引擎 fingerprint 由执行路径确认。
 
         暂停来源决定恢复后的执行方式（``run`` vs Provider ``resume``）：
@@ -284,6 +289,8 @@ class RsiWorker:
         # 排队暂停且 Provider 不支持 resume（如 paper 桩实现）→ 不标记 resume，
         # 执行路径按全新 run() 处理，避免卡在 Provider.resume() 上。
         self._last_enqueued = task_id
+        if model is not None:
+            self._queued_models[task_id] = model
         self._queue.put_nowait(task_id)
         self._ensure_runner()
         return TaskStatus.QUEUED.value
@@ -307,8 +314,11 @@ class RsiWorker:
             self._run_task = None
 
     async def _run_loop(self) -> None:
+        from jiuwenswarm.agents.harness.common.rsi.model_resolver import bind_rsi_task_model
+
         while True:
             task_id = await self._queue.get()
+            model = self._queued_models.pop(task_id, None)
             self._running_task_id = task_id
             try:
                 self.store.update_status(
@@ -321,13 +331,15 @@ class RsiWorker:
                 self._resume_task_ids.discard(task_id)
                 generation = self._execution_generations.get(task_id, 0) + 1
                 self._execution_generations[task_id] = generation
-                exec_task = asyncio.create_task(
-                    self._run_until_slot_free(
-                        task_id,
-                        resume=resume,
-                        generation=generation,
+                with bind_rsi_task_model(model):
+                    exec_task = asyncio.create_task(
+                        self._run_until_slot_free(
+                            task_id,
+                            resume=resume,
+                            generation=generation,
+                        )
                     )
-                )
+                model = None
                 self._execution_tasks[task_id] = exec_task
                 await exec_task
             except Exception:  # noqa: BLE001 - 单任务状态冲突/异常不拖垮 worker
@@ -974,6 +986,7 @@ class RsiWorker:
 
     def _dequeue_locked(self, task_id: str) -> None:
         """排队中出队：从队列移除该 task（保持其余顺序）。"""
+        self._queued_models.pop(task_id, None)
         remaining: list[str] = []
         while not self._queue.empty():
             try:

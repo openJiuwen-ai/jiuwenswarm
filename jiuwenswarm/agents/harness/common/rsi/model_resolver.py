@@ -9,6 +9,9 @@ single translation boundary between those two contracts.
 from __future__ import annotations
 
 import hashlib
+import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +23,32 @@ from jiuwenswarm.agents.harness.common.rsi.errors import (
     RsiModelConfigInvalid,
     RsiModelNotFound,
 )
+
+_task_model_entry: ContextVar[dict[str, Any] | None] = ContextVar("rsi_task_model_entry", default=None)
+
+
+@contextmanager
+def bind_rsi_task_model(model: dict[str, Any] | None):
+    """Make the Relay-selected model available only to this task's coroutine."""
+    if model is None:
+        yield
+        return
+
+    from jiuwenswarm.common.local_env_config import bind_task_env_overlay, get_task_env_overlay, reset_task_env_overlay
+
+    entry = {"model_client_config": model, "model_config_obj": {}}
+    token = _task_model_entry.set(entry)
+    env_token = bind_task_env_overlay({
+        **(get_task_env_overlay() or {}),
+        "API_BASE": model["api_base"],
+        "API_KEY": model.get("api_key", ""),
+        "default_headers": json.dumps(model.get("custom_headers", {})),
+    })
+    try:
+        yield
+    finally:
+        reset_task_env_overlay(env_token)
+        _task_model_entry.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +143,9 @@ class RsiModelConfigResolver:
         reference = str(model_ref or "").strip()
         if not reference:
             raise RsiModelNotFound("模型引用不能为空")
+        task_entry = _task_model_entry.get()
+        if task_entry is not None and _matches(task_entry, reference):
+            return task_entry, None
         entries = self.entries()
         if "#" in reference:
             bare_name, _, raw_index = reference.rpartition("#")

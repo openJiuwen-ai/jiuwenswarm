@@ -363,6 +363,9 @@ class RsiTaskService:
             model_refs={
                 "optimizer": optimizer,
                 "tester": str(model_refs.get("tester") or "") or None,
+                **({"optimizer_source": model_refs["optimizer_source"]}
+                   if artifact_type is ArtifactType.PRESENTATION and isinstance(model_refs.get("optimizer_source"), str)
+                   else {}),
             },
             max_iterations=max_iterations,
             search_width=search_width,
@@ -535,8 +538,9 @@ class RsiTaskService:
         task_id = str(params.get("task_id") or "").strip()
         if not task_id:
             raise RsiBadRequest("task_id 必填")
-        self.store.get(task_id)  # 存在性校验 → TASK_NOT_FOUND
-        status = worker.enqueue(task_id)
+        task = self.store.get(task_id)  # 存在性校验 → TASK_NOT_FOUND
+        model_options = _relay_model_options(task, params)
+        status = worker.enqueue(task_id, **model_options)
         return {"status": status}
 
     @staticmethod
@@ -554,7 +558,11 @@ class RsiTaskService:
         task_id = str(params.get("task_id") or "").strip()
         if not task_id:
             raise RsiBadRequest("task_id 必填")
-        status = worker.resume(task_id, fingerprint_check=True)
+        model_options = (
+            _relay_model_options(worker.store.get(task_id), params)
+            if "_relay_model_config" in params else {}
+        )
+        status = worker.resume(task_id, fingerprint_check=True, **model_options)
         return {"status": status}
 
     @staticmethod
@@ -838,6 +846,35 @@ class RsiArtifactDownloadService:
         if not result["is_directory"]:
             result.update(_download_fields(result["path"], params))
         return result
+
+
+def _relay_model_options(task: RsiTask, params: dict[str, Any]) -> dict[str, Any]:
+    model = params.get("_relay_model_config")
+    if model is None:
+        return {}
+    if task.artifact_type != ArtifactType.PRESENTATION.value or not isinstance(model, dict):
+        raise RsiBadRequest("PPT RSI 模型配置无效")
+    optimizer = str((task.model_refs or {}).get("optimizer") or "").strip()
+    name = model.get("model_name")
+    base = model.get("api_base")
+    key = model.get("api_key")
+    headers = model.get("custom_headers")
+    provider = model.get("client_provider")
+    if (
+        not isinstance(name, str) or name.casefold() != optimizer.casefold()
+        or not isinstance(base, str) or not base.startswith(("http://", "https://"))
+        or not isinstance(key, str) or not isinstance(headers, dict)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items())
+        or not (key or headers) or provider not in ("OpenAI", "Anthropic", "Google")
+    ):
+        raise RsiBadRequest("PPT RSI 模型配置无效")
+    return {"model": {
+        "model_name": name,
+        "api_base": base,
+        "api_key": key,
+        "custom_headers": headers,
+        "client_provider": provider,
+    }}
 
 
 def _is_completed_program_artifact(task: Any) -> bool:

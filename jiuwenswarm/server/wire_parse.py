@@ -54,6 +54,8 @@ def _mask_query_for_log(data: dict[str, Any]) -> dict[str, Any]:
         return data
 
     masked_params = dict(params)
+    if "_relay_model_config" in masked_params:
+        masked_params["_relay_model_config"] = "[REDACTED]"
     query = params.get("query")
     if isinstance(query, str) and query:
         masked_params["query"] = _mask_text_for_log(query)

@@ -111,6 +111,40 @@ class TestWorkerEnqueue:
 
 
 class TestWorkerRunLoop:
+    async def test_queued_presentation_resolves_its_model_without_global_registration(self, ctx, monkeypatch):
+        from jiuwenswarm.agents.harness.common.rsi.model_resolver import RsiModelConfigResolver
+
+        resolver = RsiModelConfigResolver(
+            config_loader=lambda: {}, defaults_loader=lambda _: [], zen_loader=lambda: [],
+        )
+        seen = []
+
+        async def execute(task_id, **kwargs):
+            model = ctx.store.get(task_id).model_refs["optimizer"]
+            entry, _ = resolver.resolve(model)
+            seen.append(entry["model_client_config"]["api_key"])
+
+        monkeypatch.setattr(ctx.worker, "_run_until_slot_free", execute)
+        name = "deepseek-v4.1-flash-1017"
+        for key in ("fixture-one", "fixture-two"):
+            task_id = ctx.task_service.create({
+                "name": name, "scenario": "ARTIFACT", "artifact_type": "PRESENTATION",
+                "optimization_instruction": "Make three slides", "model_refs": {"optimizer": name},
+            })["task_id"]
+            ctx.task_service.start({"task_id": task_id, "_relay_model_config": {
+                "model_name": name, "api_key": key, "api_base": "http://example.invalid/v1",
+                "client_provider": "OpenAI", "custom_headers": {},
+            }}, worker=ctx.worker)
+
+        try:
+            await asyncio.wait_for(ctx.worker._queue.join(), timeout=3)
+            assert seen == ["fixture-one", "fixture-two"]
+            assert not resolver.entries()
+        finally:
+            ctx.worker._run_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ctx.worker._run_task
+
     async def test_run_loop_survives_state_conflict(self, ctx, monkeypatch):
         """F2：单个任务状态冲突不拖垮 worker；finally 清理 _running_task_id + task_done。"""
         t = _create(ctx)
