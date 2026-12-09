@@ -213,28 +213,55 @@ async def test_catalog_lists_disabled_installed_agentserver_package(
     )
 
     assert response.ok
-    assert response.payload["packages"] == [
-        {
-            "id": "test.pkg",
-            "packageId": "test.pkg",
-            "assetId": "",
-            "version": "1.0.0",
-            "installedVersion": "1.0.0",
-            "versions": ["1.0.0"],
-            "displayName": {"zh": "test.pkg", "en": "test.pkg"},
-            "displayDescription": {"zh": "", "en": ""},
-            "tags": [],
-            "avatar": None,
-            "source": "local",
-            "origin": "user",
-            "kind": "plugin",
-            "membersCount": 1,
-            "overallStatus": "disabled",
-            "installed": True,
-            "active": False,
-            "enabled": False,
-        }
-    ]
+    assert len(response.payload["packages"]) == 1
+    card = response.payload["packages"][0]
+    assert card.pop("update_time") > 0
+    assert card == {
+        "id": "test.pkg",
+        "packageId": "test.pkg",
+        "assetId": "",
+        "version": "1.0.0",
+        "installedVersion": "1.0.0",
+        "versions": ["1.0.0"],
+        "displayName": {"zh": "test.pkg", "en": "test.pkg"},
+        "displayDescription": {"zh": "", "en": ""},
+        "tags": [],
+        "category": "",
+        "avatar": None,
+        "source": "local",
+        "origin": "user",
+        "kind": "plugin",
+        "membersCount": 1,
+        "overallStatus": "disabled",
+        "installed": True,
+        "active": False,
+        "enabled": False,
+    }
+
+
+async def test_catalog_prefers_hub_update_time_from_install_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = await _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_module, "resolve_install_dir", lambda: manager.install_dir)
+    adapter = PackageManagementAdapter()
+    source = write_package(tmp_path / "source")
+    installed = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_INSTALL, {"paths": [str(archive_package(source))]})
+    )
+    assert installed.payload["reports"][0]["status"] == "SUCCESS"
+
+    store = ExtensionInstallState.for_install_dir(manager.install_dir)
+    record = store.get("test.pkg")
+    assert record is not None
+    store.upsert(replace(record, update_time=1_700_000_000_000))
+
+    response = await adapter.handle(
+        _request(ReqMethod.EXTENSIONS_V2_CATALOG, {"scope": "mine"})
+    )
+
+    assert response.ok
+    assert response.payload["packages"][0]["update_time"] == 1_700_000_000_000
 
 
 async def test_failed_reload_returns_report_and_preserves_old_handler(
