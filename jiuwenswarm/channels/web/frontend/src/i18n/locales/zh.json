@@ -2169,6 +2169,23 @@
     }
   },
   "team": {
+    "delivery": {
+      "requested": "发送模式",
+      "receipt": "接收处理",
+      "receiverDecision": "接收方决策",
+      "handled": "已处理",
+      "pending": "待处理",
+      "unrecorded": "未记录",
+      "unavailable": "尚未获取",
+      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "modes": {
+        "steer": "steer：在工具调用边界通知",
+        "follow_up": "follow_up：当前任务结束后处理",
+        "abort": "abort：立即停止",
+        "drop": "drop：丢弃",
+        "legacy": "legacy：Jev未配置或失败，回退原机制"
+      }
+    },
     "members": "团队成员",
     "quotaUsage": "团队 {{used}}/{{limit}}",
     "orgQuotaUsage": "组织 {{used}}/{{limit}}",
