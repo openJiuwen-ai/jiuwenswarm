@@ -92,7 +92,7 @@ def build_asset_package(
     try:
         source_digest = copy_files_digest(source, files, limits, snapshot)
         for template in snapshot.rglob("*"):
-            filename = template.name.casefold() if app_payload else template.name
+            filename = template.name.casefold()
             if (
                 filename in {".env.example", ".env.template"}
                 and template.is_file()

@@ -18,9 +18,10 @@ import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openjiuwen.core.foundation.tool import ToolCard, ToolExecution, ToolExposure
+if TYPE_CHECKING:
+    from openjiuwen.core.foundation.tool import ToolCard, ToolExecution, ToolExposure
 
 _TOOL_FIELDS = frozenset({"type", "name", "description", "input_schema", "annotations", "host_requirements"})
 _ANNOTATION_FIELDS = frozenset({"mutating", "exposure", "parallel_safe"})
@@ -37,6 +38,8 @@ class ToolAnnotations:
 
     @classmethod
     def parse(cls, name: str, raw: Any) -> "ToolAnnotations":
+        from openjiuwen.core.foundation.tool import ToolExposure
+
         if not isinstance(raw, dict) or set(raw) != _ANNOTATION_FIELDS:
             raise ValueError(f"tool {name} needs annotations with exactly {sorted(_ANNOTATION_FIELDS)}")
         if not isinstance(raw["mutating"], bool) or not isinstance(raw["parallel_safe"], bool):
@@ -56,6 +59,8 @@ class ContractTool:
 
     def card(self) -> ToolCard:
         """A new card for one agent: registering a card qualifies its id with the agent."""
+        from openjiuwen.core.foundation.tool import ToolCard, ToolExecution
+
         return ToolCard(
             name=self.name, description=self.description, input_params=self.input_schema,
             exposure=self.annotations.exposure, execution=ToolExecution.CLIENT,

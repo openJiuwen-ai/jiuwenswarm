@@ -1225,6 +1225,27 @@ export class WebHttpClient {
               void this.interruptChat(sessionId);
             }, 0);
           }
+          // 回复流已接通后又异常断开时补一条错误气泡。刷新/关页不提示；
+          // 尚未 runtime.accepted 时由 sendMessage 的失败分支提示，避免两条。
+          // 已有 chat.error 时不再补。必须先于 processing_status(false)，
+          // 这样收尾不会清掉本轮失败标记。
+          if (
+            !sawChatError &&
+            !shouldSkipEnterpriseAutoInterrupt() &&
+            !this.runtimeAckPending.has(requestId)
+          ) {
+            this.dispatchEvent({
+              type: 'event',
+              event: 'chat.error',
+              request_id: requestId,
+              payload: {
+                session_id: sessionId,
+                request_id: requestId,
+                error: i18n.t('network.connectionClosed'),
+                code: 'HTTP_ABNORMAL_EOF',
+              },
+            });
+          }
           this.dispatchEvent({
             type: 'event',
             event: 'chat.processing_status',

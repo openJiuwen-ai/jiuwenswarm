@@ -80,13 +80,13 @@ _DENIAL_MESSAGE = (
     "[SENSITIVE_MEMORY_BLOCKED] 检测到敏感信息，已阻止写入记忆；请删除或脱敏后再保存。"
 )
 
-_PROMPT_SECTION_NAME = "memory_forbidden"
-_PROMPT_PRIORITY = SystemPromptPriority.MEMORY_FORBIDDEN
+_PROMPT_SECTION_NAME = "sensitive_memory_policy"
+_PROMPT_PRIORITY = SystemPromptPriority.SENSITIVE_MEMORY_POLICY
 
 # agent-core's MemoryRail and CodingMemoryRail both ship a fixed instruction
 # that sensitive information must never be saved.  The product switch owns
-# that policy, so remove only that clause from the base memory section and let
-# ``memory_forbidden`` below add the current on/off rule.  The remaining base
+# that policy, so remove only that clause from the old base memory section and
+# add the current on/off rule. The remaining base
 # memory guidance (temporary data, user opt-out, conflicts, etc.) is preserved.
 _BASE_SENSITIVE_MEMORY_RULES = (
     ("不要记录敏感信息、", "不要记录"),
@@ -196,6 +196,11 @@ class MemoryForbiddenRail(DeepAgentRail):
 
     priority: int = 100
 
+    def uninit(self, agent) -> None:
+        builder = getattr(agent, "system_prompt_builder", None)
+        if builder is not None:
+            builder.remove_section(_PROMPT_SECTION_NAME)
+
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         builder = getattr(
             getattr(self, "_deep_agent", None) or ctx.agent,
@@ -206,6 +211,7 @@ class MemoryForbiddenRail(DeepAgentRail):
             return
 
         _remove_unconditional_sensitive_memory_rule(builder)
+        builder.remove_section("memory_forbidden")
         builder.remove_section(_PROMPT_SECTION_NAME)
         language = getattr(builder, "language", "cn") or "cn"
         content = get_forbidden_memory_prompt(language)

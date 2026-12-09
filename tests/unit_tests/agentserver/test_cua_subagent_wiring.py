@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from filelock import Timeout as FileLockTimeout
-from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+from openjiuwen.core.foundation.tool import ToolInfo
 from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 from openjiuwen.harness.image_modality_probe import (
     probe_cache_key,
@@ -425,7 +425,7 @@ def test_desktop_routing_rules_injected_only_when_cua_agent_is_mounted():
     # Overrides the generic "only delegate when asked" rule, like the browser one.
     assert "overrides generic subagent rules" in text
     # No browser text and no browser-vs-desktop choice when only cua is mounted.
-    assert "Browser Capability Routing Rules" not in text
+    assert "Browser Agent Routing Rules" not in text
     assert "Choosing between browser and desktop" not in text
     assert "桌面能力路由规则" in build_cua_task_prompt("cn")
 
@@ -439,7 +439,9 @@ async def test_parent_task_prompt_preserves_user_intent(language, fidelity_rule,
     rail = BrowserTaskPromptRail()
     rail.system_prompt_builder = SystemPromptBuilder(language=language)
     rail.tools = [SimpleNamespace(card=SimpleNamespace(name="task_tool"))]
-    ctx = AgentCallbackContext(agent=_rail_agent("cua_agent").agent, inputs=None, session=None, extra={})
+    ctx = _rail_agent("cua_agent")
+    ctx.inputs = SimpleNamespace(tools=[ToolInfo(name="task_tool", description="Delegate a synchronous task")])
+    ctx.extra = {}
 
     await rail.before_model_call(ctx)
 
@@ -462,7 +464,7 @@ def test_browser_only_keeps_the_original_browser_section():
     text = rail._task_prompt_extension(_rail_agent("browser_agent"), "en")
 
     assert text is not None
-    assert "## Browser Capability Routing Rules" in text
+    assert "## Browser Agent Routing Rules" in text
     assert "Desktop Capability Routing Rules" not in text
 
 
@@ -472,7 +474,7 @@ def test_both_mounted_adds_a_choice_rule_after_both_sections():
     text = rail._task_prompt_extension(_rail_agent("browser_agent", "cua_agent"), "en")
 
     assert text is not None
-    browser_at = text.index("## Browser Capability Routing Rules")
+    browser_at = text.index("## Browser Agent Routing Rules")
     desktop_at = text.index("## Desktop Capability Routing Rules")
     choice_at = text.index("### Choosing between browser and desktop")
     assert browser_at < desktop_at < choice_at
@@ -636,7 +638,7 @@ def test_mounted_cua_is_found_when_ctx_agent_is_the_inner_react_agent(mocker):
     text = rail._task_prompt_extension(react_ctx, "en")
 
     assert "Desktop Capability Routing Rules" in text
-    assert "## Browser Capability Routing Rules" in text
+    assert "## Browser Agent Routing Rules" in text
     assert "Desktop Capability Unavailable" not in text
 
 

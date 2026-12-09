@@ -1,6 +1,12 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Enterprise user-plane authentication, admission and Gateway proxy."""
+"""Enterprise user backend: instance selection, identity proxy and Gateway proxy.
+
+The Gateway behind this proxy authenticates the platform session, reconciles the
+declared identity and decides instance and Agent admission on every request. The
+proxy therefore forwards data requests unchanged. It still authenticates the user
+for its own control endpoints, which select an instance or list the user's Agents.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +18,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from string import punctuation
+from typing import Any
 from urllib.parse import quote, quote_from_bytes, unquote, urlsplit
 from urllib.request import Request as CookieRequest
 
@@ -35,7 +42,6 @@ _HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "transfer-encoding", "upgrade",
 }
-_SCOPE_FIELDS = {"user_id": "x-user-id", "group_id": "x-group-id", "bot_id": "x-bot-id"}
 
 
 @dataclass(frozen=True)
@@ -121,17 +127,6 @@ def _target(origin: str, path: str, query: bytes) -> httpx.URL:
     # Preserve query delimiters and existing percent escapes while encoding raw bytes.
     encoded_query = quote_from_bytes(query, safe=punctuation)
     return url.copy_with(query=encoded_query.encode("ascii"))
-
-
-def _scope(request: Request | WebSocket, name: str, body: dict | None = None) -> str:
-    values = set(filter(None, [
-        *request.headers.getlist(_SCOPE_FIELDS[name]),
-        *request.query_params.getlist(name),
-        (body or {}).get(name) if isinstance((body or {}).get(name), str) else None,
-    ]))
-    if len(values) > 1:
-        raise HTTPException(403, "conflicting request identity or Agent scope")
-    return next(iter(values), "")
 
 
 def _gateway_origin(raw: str) -> str:
@@ -252,6 +247,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(503, "identity service unavailable") from None
         return User(user_id, orgs)
 
+    async def instance(request: Request | WebSocket) -> Any:
+        # The cookie is set by ``active-cluster``, which has already checked that the
+        # user may use the instance. Looking the instance up again only finds its
+        # Gateway; the Gateway decides admission for each forwarded request.
+        selected = request.cookies.get(_CLUSTER_COOKIE, "")
+        try:
+            async with asyncio.timeout(5), db.connect() as connection:
+                row = await catalog.instance(connection, selected)
+        except (SQLAlchemyError, TimeoutError):
+            raise HTTPException(503, "user access data unavailable") from None
+        if row is None:
+            raise HTTPException(403, "Agent or instance not admitted")
+        return row
+
     async def resolve(request: Request | WebSocket, user: User, bot="", group="", jid=""):
         selected = jid or request.cookies.get(_CLUSTER_COOKIE, "")
         try:
@@ -299,21 +308,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(_CLUSTER_COOKIE, httponly=True, samesite="lax")
         return {"code": 200, "message": "success", "data": {"cleared": True}}
 
-    async def proxy(request: Request, origin: str, path: str, *, surface=False, user=None,
-                    body: bytes | None = None):
+    async def proxy(request: Request, origin: str, path: str, *, surface=False, to_gateway=False):
+        """Forward one HTTP request to ``origin`` with its headers and body as sent."""
         headers = _headers(request.headers, {"host", "x-jiuwen-web-surface"})
         if surface:
             headers.append(("x-jiuwen-web-surface", "user"))
-        if user is not None:
-            headers = [(name, value) for name, value in headers if name != "x-user-id"]
-            headers.append(("x-user-id", user.user_id))
-        content = body
-        if content is None and (
+        content = None
+        if (
             request.headers.get("content-length") or request.headers.get("transfer-encoding")
         ):
             content = request.stream()
         client = app.state.upstream
-        if user is not None and gateway_link is not None:
+        if to_gateway and gateway_link is not None:
             from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
 
             try:
@@ -375,30 +381,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404)
         if root == "gateway-api":
             path = "api" + path[len(root):]
-        user = await current_user(request)
-        payload = None
-        content = None
-        if request.headers.get("content-type", "").split(";", 1)[0] == "application/json":
-            content = await request.body()
-            if content:
-                try:
-                    payload = await request.json()
-                except ValueError:
-                    raise HTTPException(400, "invalid JSON request") from None
-                if not isinstance(payload, dict):
-                    payload = None
-        if _scope(request, "user_id", payload) not in {"", user.user_id}:
-            raise HTTPException(403, "user mismatch")
-        bot = _scope(request, "bot_id", payload)
-        group = _scope(request, "group_id", payload)
-        if (path == "api/v1/sessions" or path.startswith(
-            ("api/v1/chat/", "api/v1/sessions/")
-        )) and not bot:
-            raise HTTPException(403, "Agent scope required")
-        row = await resolve(request, user, bot, group)
+        # Forwarded as-is, including the Authorization header and cookies: the
+        # Gateway uses them to authenticate the request. A declared identity in the
+        # request reaches the Gateway too, which reconciles it with the session.
+        target = await instance(request)
         return await proxy(
-            request, _gateway_origin(row.gateway_http or cfg.default_http), path, user=user,
-            body=content,
+            request, _gateway_origin(target.gateway_http or cfg.default_http), path, to_gateway=True,
         )
 
     @app.websocket("/ws")
@@ -408,23 +396,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await websocket.close(code=1008, reason="Enterprise mTLS requires HTTP/SSE")
             return
         try:
-            user = await current_user(websocket)
-            if _scope(websocket, "user_id") not in {"", user.user_id}:
-                raise HTTPException(403, "user mismatch")
-            bot = _scope(websocket, "bot_id")
-            group = _scope(websocket, "group_id")
-            if path != "git" and not bot:
-                raise HTTPException(403, "Agent scope required")
-            row = await resolve(websocket, user, bot, group)
-            origin = _gateway_origin(row.gateway_ws or cfg.default_ws)
+            target = await instance(websocket)
+            origin = _gateway_origin(target.gateway_ws or cfg.default_ws)
             query = websocket.scope.get("query_string", b"")
             url = _target(origin, "ws/" + path if path else "ws", query)
             url = url.copy_with(scheme="wss" if url.scheme == "https" else "ws")
             headers = []
-            for name, value in _headers(websocket.headers, {"host", "x-user-id"}):
+            for name, value in _headers(websocket.headers, {"host"}):
                 if not name.startswith("sec-websocket-"):
                     headers.append((name, value))
-            headers.append(("x-user-id", user.user_id))
             async with connect_ws(str(url), extra_headers=headers, max_size=None) as upstream:
                 await websocket.accept()
 
@@ -433,11 +413,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         message = await websocket.receive()
                         if message["type"] == "websocket.disconnect":
                             break
-                        try:
-                            fresh_user = await current_user(websocket)
-                            await resolve(websocket, fresh_user, bot, group)
-                        except HTTPException:
-                            return
                         data = message.get("text")
                         await upstream.send(data if data is not None else message["bytes"])
 

@@ -25,6 +25,8 @@ def bundle_data(project_root: Path) -> list[tuple[str, str]]:
 
     root = repository_root()
     executable = build_native(root=root)
+    backend_manifest = root / "backend.json"
+    prebuilt_windows = sys.platform == "win32" and backend_manifest.is_file()
     stage = project_root / "build/computer-use/resources"
     if stage.exists():
         shutil.rmtree(stage)
@@ -36,15 +38,21 @@ def bundle_data(project_root: Path) -> list[tuple[str, str]]:
         macos_bundle.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, macos_bundle, symlinks=True)
     else:
-        for source in (executable, executable.with_name("computer-use-capture.exe"),
-                       executable.with_name("Interop.NativeUIA.dll")):
+        sources = [executable, executable.with_name("computer-use-capture.exe"),
+                   executable.with_name("Interop.NativeUIA.dll")]
+        child_session = executable.with_name("computer-use-child-session.exe")
+        if prebuilt_windows:
+            backend_files = json.loads(backend_manifest.read_bytes()).get("files", {})
+        else:
+            backend_files = {}
+        if child_session.is_file() or child_session.relative_to(root).as_posix() in backend_files:
+            sources.append(child_session)
+        for source in sources:
             destination = stage / source.relative_to(root)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
     assets = root / "os_adapter/assets"
     # Windows wheels can ship only the prebuilt driver bundle and its metadata.
-    backend_manifest = root / "backend.json"
-    prebuilt_windows = sys.platform == "win32" and backend_manifest.is_file()
     if not prebuilt_windows or assets.exists():
         shutil.copytree(assets, stage / "os_adapter/assets")
     if prebuilt_windows:

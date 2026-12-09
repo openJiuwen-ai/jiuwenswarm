@@ -903,7 +903,7 @@
       "quotaLoggedOut": "Sign in to view",
       "signedIn": "Signed in",
       "enabled": "Enabled",
-      "quotaLabel": "Quota",
+      "quotaLabel": "Remaining quota",
       "quotaResetDescription": "{{reset}}, and includes multiple models",
       "quotaDescription": "Includes multiple models; credits are deducted as you use them",
       "loggedInDescription": "Limited-time free models are now available in the chat model dropdown",
@@ -2155,7 +2155,17 @@
       "stopTeam": "Failed to stop team",
       "teamMigrationLinkedPathUnsupported": "Team data migration failed: the team directory contains a linked path that points outside the team home. This link is not supported.",
       "teamMigrationPathLeavesHome": "Team data migration failed: a path is outside the team directory.",
-      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid."
+      "teamMigrationVisibilityNotObject": "Team data migration failed: the Skill visibility declaration is invalid.",
+      "interact": {
+        "notActive": "Team is initializing, please try again later",
+        "sessionMismatch": "Session state mismatch, please refresh and retry",
+        "gateClosed": "Team is shutting down, please try again later",
+        "unknownHumanAgent": "Member not found, please check the name. Note: $ only addresses human members; to reach an AI member, use @member_name instead.",
+        "humanAgentNotEnabled": "Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.",
+        "noTeamBackend": "Team backend not ready, please try again later",
+        "agentUnavailable": "Target member not available, please check the member name",
+        "sendFailed": "Failed to send message, please try again later"
+      }
     }
   },
   "team": {
@@ -5411,6 +5421,27 @@
   "chatUi": {
     "toggleOverview": "Overview",
     "expandDetails": "Details panel",
+    "skillApproval": {
+      "title": "Skill load approval",
+      "trustBuiltin": "builtin",
+      "trustPrebuilt": "enterprise prebuilt",
+      "versionLocal": "local (no version)",
+      "source": "Source",
+      "version": "Version",
+      "hash": "Permissions hash",
+      "cached": "This skill was already approved in this session (previous decision: {{decision}}); confirm to reuse it.",
+      "cachedLocal": "allow once",
+      "cachedSession": "allow for session",
+      "widened": "Permission increases (effective after approval)",
+      "tightened": "Restrictions (applied after approval)",
+      "rejected": "Declarations dropped by security policy (deny cannot be overridden)",
+      "approveOnce": "Allow once",
+      "approveOnceDesc": "Only for this skill activation",
+      "approveSession": "Allow for session",
+      "approveSessionDesc": "Approval cached for this session; revoked when the skill ends",
+      "continueWithout": "Continue without extra permissions",
+      "continueWithoutDesc": "Load the skill without granting additional permissions"
+    },
     "copyMessage": "Copy message",
     "copied": "Copied",
     "usageInput": "Input",

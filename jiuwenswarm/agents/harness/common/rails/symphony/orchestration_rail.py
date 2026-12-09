@@ -25,6 +25,7 @@ from openjiuwen.core.single_agent.rail.base import (
     ToolCallInputs,
 )
 from openjiuwen.harness.prompts import PromptSection
+from openjiuwen.harness.prompts.prompt_attachment_manager import PromptAttachmentContextWriter, PromptAttachmentKind
 from openjiuwen.harness.rails.base import DeepAgentRail
 
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
@@ -158,6 +159,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
 
     priority = 98
     SECTION_NAME = "symphony_orchestration"
+    ATTACHMENT_NAME = "skills.skillpack_status"
     SECTION_PRIORITY = SystemPromptPriority.SYMPHONY
     COMPOSE_TOOL_NAME = "symphony_compose_graph"
 
@@ -166,8 +168,10 @@ class SymphonyOrchestrationRail(DeepAgentRail):
         skillpack_router: SkillPackRouter | None = None,
         automatic_skillpack_enabled: Callable[[], bool] | None = None,
         enable_expert_task_dispatch: bool = False,
+        compact: bool = False,
     ) -> None:
         super().__init__()
+        self._compact = compact
         self._config_base = config_base
         self._skillpack_router = skillpack_router
         self._automatic_skillpack_enabled = automatic_skillpack_enabled
@@ -274,6 +278,9 @@ class SymphonyOrchestrationRail(DeepAgentRail):
 
     async def after_invoke(self, ctx: AgentCallbackContext) -> None:
         """Retain dispatch or SkillPack state across a matching host interruption."""
+        manager = getattr(self._agent, "prompt_attachment_manager", None)
+        if self._compact and manager is not None and ctx.session is not None:
+            await self._clear_guidance_attachment(manager.bind_context(ctx))
 
         outer_context_id = id(ctx)
         with self._paused_states_lock:
@@ -302,10 +309,10 @@ class SymphonyOrchestrationRail(DeepAgentRail):
 
     async def before_model_call(self, ctx: AgentCallbackContext) -> None:
         await self._prepare_pack_route(ctx)
-        if self._sync_pack_route(ctx):
+        if await self._sync_pack_route(ctx):
             return
         self._remove_graph_tools_after_timeout(ctx)
-        self._sync_orchestration_guidance(ctx)
+        await self._sync_orchestration_guidance(ctx)
 
     async def before_tool_call(self, ctx: AgentCallbackContext) -> None:
         if await self._guard_pack_route(ctx):
@@ -447,7 +454,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             # Existing confirmed tokens and explicit selection remain usable.
             route.blocked = True
 
-    def _sync_pack_route(self, ctx: AgentCallbackContext) -> bool:
+    async def _sync_pack_route(self, ctx: AgentCallbackContext) -> bool:
         state = self._active_state_for_ctx(ctx)
         route = state.pack_route if state is not None else None
         if route is None:
@@ -497,11 +504,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
                     continue
                 filtered_tools.append(tool)
             ctx.inputs.tools = filtered_tools
-        if self.system_prompt_builder is not None:
-            language = getattr(self.system_prompt_builder, "language", "cn") or "cn"
-            self.system_prompt_builder.add_section(PromptSection(
-                name=self.SECTION_NAME, content={language: guidance}, priority=self.SECTION_PRIORITY,
-            ))
+        await self._write_guidance(ctx, guidance)
         return True
 
     async def _guard_pack_route(self, ctx: AgentCallbackContext) -> bool:
@@ -1123,7 +1126,7 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             return ""
         return str(extra.get(SYMPHONY_LLM_CONFIG_REF_KEY) or "").strip()
 
-    def _sync_orchestration_guidance(self, ctx: AgentCallbackContext) -> None:
+    async def _sync_orchestration_guidance(self, ctx: AgentCallbackContext) -> None:
         builder = self.system_prompt_builder
         if builder is None:
             return
@@ -1138,15 +1141,41 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             guidance.append(self._build_orchestration_guidance(
                 expert_task_dispatch=self._has_expert_task_tool(ctx),
             ))
-        if not guidance:
+        await self._write_guidance(ctx, "\n\n".join(guidance))
+
+    async def _clear_guidance_attachment(self, writer: PromptAttachmentContextWriter) -> None:
+        if not writer.session_id:
+            logger.warning("Skip clearing Symphony prompt attachment without a session ID")
+            return
+        await writer.clear_section(self.ATTACHMENT_NAME)
+
+    async def _write_guidance(self, ctx: AgentCallbackContext, content: str) -> None:
+        builder = self.system_prompt_builder
+        if builder is None:
+            return
+        if self._compact and ctx.session is not None:
+            manager = getattr(self._agent, "prompt_attachment_manager", None)
+            if manager is not None:
+                writer = manager.bind_context(ctx)
+                if content:
+                    await writer.add_section(
+                        self.ATTACHMENT_NAME, content, PromptAttachmentKind.SKILL,
+                        "jiuwenswarm.symphony", priority=self.SECTION_PRIORITY,
+                    )
+                    builder.remove_section(self.SECTION_NAME)
+                    return
+                else:
+                    await self._clear_guidance_attachment(writer)
+                builder.remove_section(self.SECTION_NAME)
+                return
+        if not content:
             builder.remove_section(self.SECTION_NAME)
             return
-
         language = getattr(builder, "language", "cn") or "cn"
         builder.add_section(
             PromptSection(
                 name=self.SECTION_NAME,
-                content={language: "\n\n".join(guidance)},
+                content={language: content},
                 priority=self.SECTION_PRIORITY,
             )
         )

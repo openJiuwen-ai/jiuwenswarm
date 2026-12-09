@@ -1310,6 +1310,30 @@ test('history preserves diagnostics for an unknown stable error code', () => {
   assert.equal(messages[0].content, 'Unrecognized diagnostic text');
 });
 
+for (const nested of [false, true]) {
+  test(`history localizes interact chat.error from ${nested ? 'event payload' : 'top-level'} detail_key`, () => {
+    const details = {
+      detail_key: 'teams.errors.interact.humanAgentNotEnabled',
+      reason: 'human_agent_not_enabled',
+    };
+    const messages = parseHistoryJsonFileToPreviewMessages([{
+      id: 'interact-err:assistant',
+      role: 'assistant',
+      event_type: 'chat.error',
+      content: 'Human members are not enabled for this team, so $ cannot address a member. To reach an AI member, use @member_name instead.',
+      timestamp: 1,
+      ...(nested ? { event_payload: details } : details),
+    }], sessionId);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].role, 'system');
+    assert.equal(
+      messages[0].content,
+      '团队未启用人类成员，无法使用 $ 指定成员。联系 AI 成员请使用 @成员名。',
+    );
+    assert.equal(messages[0].turnError, messages[0].content);
+  });
+}
+
 test('history skips chat.error with empty content', () => {
   const messages = parseHistoryJsonFileToPreviewMessages([
     {

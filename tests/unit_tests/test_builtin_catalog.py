@@ -670,6 +670,8 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
     template = "references/capabilities/<name>/SKILL.md"
     assert template in prompt
     assert args == {"skill_name": BUILTIN_CATALOG_NAME, "relative_file_path": template.replace("<name>", "xlsx")}
+    assert "jiuwen-system-plugin-dev（系统插件开发、测试、打包及查询生效插件）" in prompt
+    assert "jiuwenswarm extension query --json" not in prompt
 
     tool = SkillTool(operation, rail.get_skills_for_session)
     for name, inputs in (
@@ -679,6 +681,16 @@ async def test_first_turn_catalog_arguments_load_budget_skills(language):
         result = await tool.invoke(inputs)
         assert result.success, result.error
         assert f"\nname: {name}\n" in result.data["skill_content"]
+
+    plugin_path = template.replace("<name>", "jiuwen-system-plugin-dev")
+    plugin = await tool.invoke({**args, "relative_file_path": plugin_path})
+    assert plugin.success, plugin.error
+    assert "列出当前实例生效的系统插件" in plugin.data["skill_content"]
+    query_path = (Path(plugin_path).parent / "references/package-installation.md").as_posix()
+    query = await tool.invoke({**args, "relative_file_path": query_path})
+    assert query.success, query.error
+    assert "jiuwenswarm extension query --json" in query.data["skill_content"]
+    assert "state.active" in query.data["skill_content"]
 
 
 def _catalog_upgrade(tmp_path, monkeypatch):
