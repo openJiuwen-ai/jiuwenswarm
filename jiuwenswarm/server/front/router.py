@@ -344,7 +344,13 @@ class MethodRouter:
         params = request.params if isinstance(request.params, dict) else {}
         session_id = params.get("session_id")
         page_idx = params.get("page_idx")
-        cursor_protocol = "cursor" in params
+        # Query-string transports may keep an empty cursor key; it means "first
+        # page", matching the execution-plane handler in server/handlers/session.py.
+        if isinstance(params.get("cursor"), str) and not str(params.get("cursor")).strip():
+            params = {**params, "cursor": None}
+        cursor_protocol = "cursor" in params or (
+            "limit" in params and page_idx is None
+        )
         request_cursor = params.get("cursor")
         subagent_id = params.get("subagent_id")
         # Re-bind inside worker threads: control plane never hits Runtime bind.
