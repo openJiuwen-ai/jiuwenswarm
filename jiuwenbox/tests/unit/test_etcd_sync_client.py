@@ -10,10 +10,14 @@ import yaml
 
 from jiuwenbox.server.etcd_sync import COMPONENT_NAME, CONFIG_SYNC_KEY
 from jiuwenbox.server.etcd_sync.client import (
+    EtcdError,
+    EtcdJsonClient,
     EtcdKv,
     EtcdRangeResult,
+    EtcdTlsMaterial,
     FetchResult,
     PolicySyncClient,
+    etcd_tls_from_env,
     extract_section,
     parse_etcd_endpoints,
 )
@@ -52,6 +56,64 @@ def test_extract_section_non_mapping_section_returns_empty():
 def test_extract_section_non_mapping_document_returns_empty():
     assert extract_section(None) == ({}, {})
     assert extract_section("string") == ({}, {})
+
+
+def test_etcd_tls_from_env_reads_public_paths():
+    material = etcd_tls_from_env({
+        "JIUWENBOX_ETCD_TLS_CA": "/certs/ca.crt",
+        "JIUWENBOX_ETCD_TLS_CERT": "/certs/client.crt",
+        "JIUWENBOX_ETCD_TLS_KEY": "/certs/client.key",
+        "AGENTOS_CERT_CA": "/agentos/ca.crt",
+        "AGENTOS_CERT_COMMON_CERT": "/agentos/cert.crt",
+        "AGENTOS_CERT_COMMON_KEY": "/agentos/key.pem",
+    })
+    assert material == EtcdTlsMaterial(
+        ca="/certs/ca.crt",
+        cert="/certs/client.crt",
+        key="/certs/client.key",
+    )
+    assert etcd_tls_from_env({}) is None
+
+
+def test_etcd_tls_from_env_rejects_partial_material():
+    with pytest.raises(EtcdError):
+        etcd_tls_from_env({"JIUWENBOX_ETCD_TLS_CA": "/only/ca.crt"})
+
+
+def test_https_client_requires_readable_client_cert(tmp_path, monkeypatch):
+    with pytest.raises(EtcdError):
+        EtcdJsonClient(["https://etcd.test:2379"])
+
+    ca = tmp_path / "ca.crt"
+    cert = tmp_path / "client.crt"
+    key = tmp_path / "client.key"
+    for path in (ca, cert, key):
+        path.write_text("material", encoding="utf-8")
+    captured: dict = {}
+
+    class _FakeAsyncClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "jiuwenbox.server.etcd_sync.client.httpx.AsyncClient",
+        _FakeAsyncClient,
+    )
+    client = EtcdJsonClient(
+        ["https://etcd.test:2379"],
+        tls=EtcdTlsMaterial(ca=str(ca), cert=str(cert), key=str(key)),
+    )
+
+    async def _open() -> None:
+        # getattr avoids pylint protected-access on the client opener.
+        await getattr(client, "_http")()
+
+    asyncio.run(_open())
+    assert captured["verify"] == str(ca)
+    assert captured["cert"] == (str(cert), str(key))
 
 
 def test_parse_etcd_endpoints_csv_and_list():
