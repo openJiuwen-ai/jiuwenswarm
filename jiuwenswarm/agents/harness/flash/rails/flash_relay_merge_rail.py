@@ -51,9 +51,11 @@ logger = logging.getLogger(__name__)
 
 _DELETION_SECTION = "deletion_protocol"
 # 120 删除规范中「删除=回收站 / 不得改判为归档」的两条约束（中英各一组）。
+# 「回收站默认」已由 120 第 2 步覆盖（flash deletion_merge 只保留「不得改判」纠偏），
+# 故回收站标记用第 2 步的通用词「回收站 / Recycle Bin」，而非「移入系统回收站」。
 _DELETION_RULE_MARKERS: tuple[tuple[str, ...], ...] = (
-    ("移入系统回收站", "已处理文件夹"),
-    ("recycle bin", "processed folder"),
+    ("回收站", "已处理文件夹"),
+    ("Recycle Bin", "processed folder"),
 )
 
 

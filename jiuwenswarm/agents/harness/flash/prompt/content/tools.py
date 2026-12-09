@@ -108,7 +108,7 @@ _BASH_CN = """# bash 纪律
 - 严禁静默执行破坏性版本控制命令（如 git reset --hard、git clean -fd 等）；先考虑更安全的替代方案，高危变更须前置请示用户
 - 命令语法必须匹配当前平台 Shell：
   - heredoc（<<EOF）仅在 bash/Git Bash 中使用，cmd/PowerShell 不支持
-  - PowerShell cmdlet 不要包在 bash 里执行
+  - PowerShell cmdlet 走 bash 工具的 shell_type=powershell，不要用 powershell -Command 再包一层
   - Windows 下严禁使用多行引号命令（如多行 python -c），必须改用脚本文件执行（防止被 cmd 静默截断为空返回）
 - 列出/查找文件用 glob 工具（如 `glob(pattern: **/*.xlsx)`）
 """
@@ -121,7 +121,7 @@ _BASH_EN = """# bash Discipline
 - Never silently run destructive version-control commands (e.g. git reset --hard, git clean -fd); consider safer alternatives first and ask the user before high-risk changes
 - Command syntax must match the current platform shell:
   - heredoc (<<EOF) only in bash/Git Bash; cmd/PowerShell do not support it
-  - Do not wrap PowerShell cmdlets inside bash
+  - Run PowerShell cmdlets via the bash tool's shell_type=powershell; do not wrap them again in powershell -Command
   - On Windows, never use multi-line quoted commands (e.g. multi-line python -c); use a script file instead (prevents silent truncation to an empty result by cmd)
 - Use the glob tool (e.g. `glob(pattern: **/*.xlsx)`) to list/find files
 """

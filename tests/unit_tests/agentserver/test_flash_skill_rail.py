@@ -17,6 +17,8 @@ import pytest
 
 from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
     FlashSkillRail,
+    _EXECUTION_RULES_CN,
+    _EXECUTION_RULES_EN,
     _catalog_excerpt,
     _load_enabled_skills,
 )
@@ -144,7 +146,7 @@ async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
     assert "todo_modify" not in content
     assert "todo(action=" in content
     assert "统一批量更新" not in content
-    assert "放弃、跳过或取消任务" in content
+    assert "例外与放弃" in content
 
 
 @pytest.mark.asyncio
@@ -162,34 +164,6 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "todo_create" not in content
     assert "todo_modify" not in content
     assert "3. **严格顺序**" in content
-
-
-@pytest.mark.asyncio
-async def test_730_warns_once_on_discipline_anchor_miss(monkeypatch, tmp_path) -> None:
-    """P3b：730 路径消歧锚点失配时打一次 warning，第二次不打。"""
-    import jiuwenswarm.agents.harness.flash.rails.flash_skill_rail as mod
-
-    calls = []
-    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
-    monkeypatch.setattr(
-        mod,
-        "_build_skill_protocol_section_text",
-        lambda lang: (
-            "随后按 SKILL 工作流执行。\n2. **必须使用 todo**：todo_modify 更新。\n"
-            "3. **严格顺序**：按序。\n"
-        ),
-    )
-    manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(
-        "skills:\n  x:\n    default_enabled: true\n    description: X\n", encoding="utf-8"
-    )
-    builder = _FakeBuilder("cn")
-    agent = _FakeAgent(builder)
-    rail = FlashSkillRail(manifest_path=manifest)
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
@@ -455,3 +429,24 @@ def test_render_catalog_fallback_branches_respect_gate() -> None:
     off = FlashSkillRail(disabled_tools_provider=lambda: ["search_skill"])
     assert "search_skill" not in off._render_catalog(None, "cn")
     assert "search_skill" not in off._render_catalog([], "cn")
+
+
+class TestExecutionRulesOwned:
+    """730 执行规范已剥离为 flash 自有常量（不再从 deep skill_protocol 抽取）。"""
+
+    def test_cn_has_all_nine_rules_and_independent_warning(self) -> None:
+        assert _EXECUTION_RULES_CN.startswith("随后按 SKILL 工作流执行")
+        for i in range(1, 10):
+            assert f"{i}. " in _EXECUTION_RULES_CN
+        # ⚠️ 独立成段（不再并入第 9 条）。
+        assert "⚠️ 用户发 N 条消息 ≠ N 个并发任务" in _EXECUTION_RULES_CN
+        # 不含加载前置两块（经验查询 / 加载 SKILL.md 正文归 720）。
+        assert "经验查询与技能流程的顺序" not in _EXECUTION_RULES_CN
+        assert "加载 SKILL.md 正文" not in _EXECUTION_RULES_CN
+
+    def test_en_has_all_nine_rules_and_independent_warning(self) -> None:
+        assert _EXECUTION_RULES_EN.startswith("Then execute the workflow")
+        for i in range(1, 10):
+            assert f"{i}. " in _EXECUTION_RULES_EN
+        assert "⚠️ N user messages ≠ N parallel tasks" in _EXECUTION_RULES_EN
+        assert "Experience lookup before the skill workflow" not in _EXECUTION_RULES_EN
