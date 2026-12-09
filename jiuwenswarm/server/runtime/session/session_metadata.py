@@ -2426,12 +2426,19 @@ class _KeepPresetMcpApplied:
 _KEEP_PRESET_MCP_APPLIED = _KeepPresetMcpApplied()
 
 
+class _KeepSessionMcp:
+    """Sentinel: ``save_session_equipment`` leaves ``mcp`` unchanged."""
+
+
+_KEEP_SESSION_MCP = _KeepSessionMcp()
+
+
 def save_session_equipment(
     session_id: str,
     *,
     agent_template_name: Any = "",
     plugin_names: Any = None,
-    mcp: Any = None,
+    mcp: Any = _KEEP_SESSION_MCP,
     preset_mcp_applied: Any = _KEEP_PRESET_MCP_APPLIED,
 ) -> None:
     """Persist the effective chat equipment after a successful mount.
@@ -2439,15 +2446,22 @@ def save_session_equipment(
     ``preset_mcp_applied`` records preset connectors whose default-on decision
     has already been made. Omitting it keeps the previously saved list so a
     plugin-only write does not forget which presets the user turned off.
+
+    Omitting ``mcp`` likewise keeps the stored connector list. Pass ``[]`` to
+    record an explicit "all off" choice. A missing key must not be stored as
+    that choice: enterprise chat uses omission for "default the presets on".
     """
     if not isinstance(session_id, str) or not session_id.strip():
         return
+    current = get_session_equipment(session_id, cache_bust=True)
     if preset_mcp_applied is _KEEP_PRESET_MCP_APPLIED:
-        applied = _normalize_session_equipment_names(
-            get_session_equipment(session_id, cache_bust=True).get("preset_mcp_applied")
-        )
+        applied = _normalize_session_equipment_names(current.get("preset_mcp_applied"))
     else:
         applied = _normalize_session_equipment_names(preset_mcp_applied)
+    if mcp is _KEEP_SESSION_MCP:
+        mcp_names = _normalize_session_equipment_names(current.get("mcp"))
+    else:
+        mcp_names = _normalize_session_equipment_names(mcp)
     snapshot = {
         "agent_template_name": (
             agent_template_name.strip()
@@ -2455,7 +2469,7 @@ def save_session_equipment(
             else ""
         ),
         "plugin_names": _normalize_session_equipment_names(plugin_names),
-        "mcp": _normalize_session_equipment_names(mcp),
+        "mcp": mcp_names,
         "preset_mcp_applied": applied,
     }
     if get_session_equipment(session_id, cache_bust=True) == snapshot:

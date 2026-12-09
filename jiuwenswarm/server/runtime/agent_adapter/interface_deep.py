@@ -3655,16 +3655,13 @@ class JiuWenSwarmDeepAdapter:
                 save_session_equipment,
             )
 
+            mcp_value, mcp_extra = await self._persisted_mcp_selection(request)
             save_session_equipment(
                 request.session_id or "",
                 agent_template_name=bound_name,
                 plugin_names=[],
-                mcp=params.get("mcp"),
-                **(
-                    {"preset_mcp_applied": params.get("preset_mcp_applied")}
-                    if "preset_mcp_applied" in params
-                    else {}
-                ),
+                mcp=mcp_value,
+                **mcp_extra,
             )
             return None
 
@@ -3790,16 +3787,13 @@ class JiuWenSwarmDeepAdapter:
             save_session_equipment,
         )
 
+        mcp_value, mcp_extra = await self._persisted_mcp_selection(request)
         await asyncio.to_thread(save_session_equipment,
             request.session_id or "",
             agent_template_name=params.get("agent_template_name"),
             plugin_names=selected_plugins,
-            mcp=params.get("mcp"),
-            **(
-                {"preset_mcp_applied": params.get("preset_mcp_applied")}
-                if "preset_mcp_applied" in params
-                else {}
-            ),
+            mcp=mcp_value,
+            **mcp_extra,
         )
         if app_package is not None and "client_state" in params:
             from jiuwenswarm.server.client_attachments import save_client_state
@@ -24653,6 +24647,40 @@ class JiuWenSwarmDeepAdapter:
             )
             raise
 
+
+    async def _persisted_mcp_selection(
+        self, request: AgentRequest,
+    ) -> tuple[Any, dict[str, Any]]:
+        """Choose the connector list ``save_session_equipment`` should write.
+
+        ``mcp`` on chat.send is tri-state. An explicit list, including ``[]``,
+        is the user's choice and is stored as given. Omission keeps the stored
+        list. Enterprise omission means the routed preset connectors are still
+        on, so the first turn records those names. Writing ``[]`` for that
+        omission makes the extension panel look turned off and the next turn
+        sends an explicit empty list.
+        """
+        from jiuwenswarm.server.runtime.session.session_metadata import (
+            _KEEP_SESSION_MCP,
+        )
+
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        extra: dict[str, Any] = {}
+        if "preset_mcp_applied" in params:
+            extra["preset_mcp_applied"] = params.get("preset_mcp_applied")
+        if "mcp" in params:
+            return params.get("mcp"), extra
+        from jiuwenswarm.enterprise.config.config_provider import (
+            ConfigSource, resolve_config_source,
+        )
+        if resolve_config_source() != ConfigSource.ENTERPRISE:
+            return _KEEP_SESSION_MCP, extra
+        names = await self.load_enterprise_mcp_names(request)
+        if not names:
+            return _KEEP_SESSION_MCP, extra
+        ordered = sorted(names)
+        extra.setdefault("preset_mcp_applied", ordered)
+        return ordered, extra
 
     async def load_enterprise_mcp_names(self, request: AgentRequest) -> set[str] | None:
         """Refresh this adapter's policy cache and return enabled MCP names.

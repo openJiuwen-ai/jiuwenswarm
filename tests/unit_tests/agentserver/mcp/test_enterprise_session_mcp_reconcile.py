@@ -451,3 +451,35 @@ async def test_local_config_keeps_per_message_selection(monkeypatch: pytest.Monk
     child._load_enterprise_config.assert_not_awaited()
     child.register_mcp_by_name.assert_awaited_once_with("picked-mcp")
     child.unregister_mcp_by_name.assert_awaited_once_with("picked-mcp")
+
+
+@pytest.mark.asyncio
+async def test_omitted_mcp_is_persisted_as_enterprise_presets(monkeypatch: pytest.MonkeyPatch):
+    """A first turn that omits mcp records the default-on presets, not []."""
+    monkeypatch.setattr(
+        config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
+    )
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter.load_enterprise_mcp_names = AsyncMock(return_value={"preset-mcp-demo", "mcp-demo"})
+    request = SimpleNamespace(params={"query": "hi"})
+
+    mcp, extra = await adapter._persisted_mcp_selection(request)
+
+    assert mcp == ["mcp-demo", "preset-mcp-demo"]
+    assert extra["preset_mcp_applied"] == ["mcp-demo", "preset-mcp-demo"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_empty_mcp_stays_empty(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        config_provider, "resolve_config_source", lambda: config_provider.ConfigSource.ENTERPRISE,
+    )
+    adapter = object.__new__(JiuWenSwarmDeepAdapter)
+    adapter.load_enterprise_mcp_names = AsyncMock(return_value={"mcp-demo"})
+    request = SimpleNamespace(params={"mcp": [], "preset_mcp_applied": ["mcp-demo"]})
+
+    mcp, extra = await adapter._persisted_mcp_selection(request)
+
+    assert mcp == []
+    assert extra["preset_mcp_applied"] == ["mcp-demo"]
+    adapter.load_enterprise_mcp_names.assert_not_awaited()
