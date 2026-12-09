@@ -74,6 +74,7 @@ generated: true
 | [jiuwenswarm/enterprise/tenant](#module-jiuwenswarm-enterprise-tenant) |
 | [jiuwenswarm/extensions/app_market](#module-jiuwenswarm-extensions-app_market) |
 | [jiuwenswarm/extensions/runtime_management_extension](#module-jiuwenswarm-extensions-runtime_management_extension) |
+| [jiuwenswarm/extensions/tool_revert](#module-jiuwenswarm-extensions-tool_revert) |
 | [jiuwenswarm/extensions_v2](#module-jiuwenswarm-extensions_v2) |
 | [jiuwenswarm/extensions_v2/webui](#module-jiuwenswarm-extensions_v2-webui) |
 | [jiuwenswarm/gateway/channel_manager/web](#module-jiuwenswarm-gateway-channel_manager-web) |
@@ -413,6 +414,7 @@ generated: true
 | [B_20261202_1458_plugin-settings-menu-cache](jiuwenswarm/channels/web/B_20261202_1458_plugin-settings-menu-cache.md) | B | 返回设置时插件菜单延迟出现 | Song Haoran | 无独立 D：沿用 S_18 设置目录契约，调整宿主前端持有目录的生命周期。 |
 | [B_20261202_2305_desktop-export-zip-mime](jiuwenswarm/channels/desktop/B_20261202_2305_desktop-export-zip-mime.md) | B | Windows 桌面端导出 zip 资产保存失败：注册表 MIME 与保存白名单不一致 | CharlesWang2030 | 无独立 D：传输层 MIME 声明与客户端保存白名单的契约对齐修复，无独立设计变更。 |
 | [B_20261207_1815_file-project-rail-boundaries](jiuwenswarm/B_20261207_1815_file-project-rail-boundaries.md) | B | URL 导入、项目授权根与 Rail 扩展执行边界修复 | wudawei | 无独立 D：本次依据外部 POC F-002、F-003、F-006、F-015、F-016 对现有文件与扩展入口作安全修复，无独立设计文档。 |
+| [B_20261209_0843_revert-panel-and-request-errors](jiuwenswarm/channels/web/frontend/B_20261209_0843_revert-panel-and-request-errors.md) | B | 撤销面板的取消与入口、标点和原因的语言、请求错误码 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 | [B_20261208_1105_mcp-unbind-confirm-wording](jiuwenswarm/channels/web/B_20261208_1105_mcp-unbind-confirm-wording.md) | B | 自定义连接器解绑确认弹窗飞行中翻成卸载文案修复 | yuhaiquan | 无独立 D：沿用 2026-08-19 按钮矩阵既定语义（解绑=disconnect 可重连、断联态卸载=delete_custom 不可逆），仅修弹窗语义来源，无独立 D。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend"></a>
@@ -772,6 +774,14 @@ generated: true
 |---|---|---|---|---|
 | [B_20261124_1704_skills-uninstall-missing-name-400](extensions/B_20261124_1704_skills-uninstall-missing-name-400.md) | B | 企业版 Skill 卸载缺 name/null 返回 HTTP 500 改为 400 | meizi6 | 无独立 D：无独立 D；依据现有北向 POST /skills/actions/uninstall 与南向 DELETE /skills/{name} 契约，将路径占位符缺失归类为客户端入参错误。 |
 
+<a id="module-jiuwenswarm-extensions-tool_revert"></a>
+
+## jiuwenswarm/extensions/tool_revert
+
+| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+|---|---|---|---|---|
+| [B_20261209_0849_revert-gateway-plugin-proxy](jiuwenswarm/extensions/tool_revert/B_20261209_0849_revert-gateway-plugin-proxy.md) | B | 撤销的 Gateway 插件改用公共转发、不再改协议枚举、复用开关解析 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+
 <a id="module-jiuwenswarm-extensions_v2"></a>
 
 ## jiuwenswarm/extensions_v2
@@ -892,6 +902,7 @@ generated: true
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
 | [B_20261208_0913_7871-team-stream-cleanup](jiuwenswarm/server/B_20261208_0913_7871-team-stream-cleanup.md) | B | Issue 7871 团队暂停拒绝后输出流回收异常 | kdgmpw | 无独立 D：修复请求输出流资源的释放顺序，并用现有 E2A 错误信封传递轮次校验拒绝。 |
+| [B_20261208_1745_revert-delete-abort](jiuwenswarm/runtime/B_20261208_1745_revert-delete-abort.md) | B | 放弃删除后恢复聊天接纳，向页面说明撤销依赖缺失 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-runtime-session"></a>
 
@@ -996,6 +1007,11 @@ generated: true
 | [B_20261202_0735_bundled-memory-plugin-uninstall-persistence](jiuwenswarm/agents/harness/common/memory/B_20261202_0735_bundled-memory-plugin-uninstall-persistence.md) | B | 卸载内置 Agent Memory 插件后重启被自动重装 | CharlesWang2030 | 无独立 D：无独立设计文档；修复沿用内置 AgentGroup 的 .builtin_seeded 播种契约。 |
 | [B_20261203_2358_expert-batch-metadata-off-loop](jiuwenswarm/server/runtime/B_20261203_2358_expert-batch-metadata-off-loop.md) | B | 批量邀请专家团的会话元数据读写移出事件循环 | yuanyujie1993 | 无独立 D：只把 expert_team_batch.py 中已有的同步会话元数据读写移到工作线程（读用 asyncio.to_thread，写在取消时等待完成），不改 team_helpers、锁、协议与读写顺序。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [B_20261208_1745_revert-delete-abort](jiuwenswarm/runtime/B_20261208_1745_revert-delete-abort.md) | B | 放弃删除后恢复聊天接纳，向页面说明撤销依赖缺失 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_0831_revert-lock-cron-code-mode](jiuwenswarm/server/runtime/B_20261209_0831_revert-lock-cron-code-mode.md) | B | 工具撤销的工作区锁随轮次释放，定时任务不记录，code 模式接入 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_0843_revert-panel-and-request-errors](jiuwenswarm/channels/web/frontend/B_20261209_0843_revert-panel-and-request-errors.md) | B | 撤销面板的取消与入口、标点和原因的语言、请求错误码 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_0947_revert-action-text-in-page-language](jiuwenswarm/server/runtime/B_20261209_0947_revert-action-text-in-page-language.md) | B | 中文页面的撤销单和结果里动作说明、结果消息仍是英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
+| [B_20261209_1031_revert-reason-list](jiuwenswarm/server/runtime/B_20261209_1031_revert-reason-list.md) | B | 中文页面里含分号的撤销原因仍显示英文 | Song Haoran | D-20261129-1937-tool-undo（非本仓或待定位） |
 
 <a id="module-jiuwenswarm-server-runtime-agent_adapter"></a>
 
@@ -1165,6 +1181,7 @@ generated: true
 | [B_20261204_1057_control-thread-isolation](jiuwenswarm/server/ipc/B_20261204_1057_control-thread-isolation.md) | B | 业务阻塞下 ACK 积压和 IPC 心跳隔离补全 | 刘瑜 | 无独立 D：用户明确要求补全 !9604 的 IPC 独立线程隔离；沿既有线程和跨平台传输实现修复，没有独立 D。 |
 | [B_20261204_1102_stream-completion-retention](jiuwenswarm/server/worker/B_20261204_1102_stream-completion-retention.md) | B | Issue 7768 已结束流恢复记录提前回收 | 刘瑜 | 无独立 D：在已接纳流不重复派发的现有契约内补齐完成确认与回收，无独立设计。 |
 | [B_20261207_0902_swarm-request-latency](jiuwenswarm/server/runtime/session/B_20261207_0902_swarm-request-latency.md) | B | 修复请求中的重复记忆读取、会话装配与 checkpoint 等待 | kdgmpw | 无独立 D：Issue 7860 沿用输入接纳和原生 checkpoint 恢复契约，收缩前台工作量。 |
+| [B_20261208_1200_cron-command-replayed-on-chat-reopen](jiuwenswarm/server/worker/B_20261208_1200_cron-command-replayed-on-chat-reopen.md) | B | 重开聊天使已撤销的定时提醒重新出现 | Song Haoran | 无独立 D：修复会话恢复时重复投递定时命令的实际故障。 |
 
 <a id="module-packages-jiuwenswarm-office-addin"></a>
 

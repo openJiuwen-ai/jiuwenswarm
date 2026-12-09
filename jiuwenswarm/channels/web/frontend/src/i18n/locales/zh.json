@@ -8658,5 +8658,118 @@
     "summary": {
       "quotaExpand": "申请配额 {{size}}"
     }
+  },
+  "toolRevert": {
+    "title": "工具撤销",
+    "busy": "智能体正在运行，这一轮结束后才能撤销。",
+    "unavailable": "这个会话不能撤销：{{reason}}",
+    "workspaceAlreadyRecording": "另一个会话正在记录这个工作区的改动。你可以继续编辑，但本会话的操作不会出现在撤销看板中。",
+    "empty": "还没有操作。发一条消息，一轮结束后这里会列出这一轮每次工具调用改了什么。",
+    "round": "第 {{round}} 轮",
+    "revertRound": "撤销本轮",
+    "revertSelected": "撤销所选（{{count}}）",
+    "noChanges": "这一轮没有改动。",
+    "resumed": "（确认后继续）",
+    "revertedBy": "已被 #{{id}} 撤销",
+    "revertedPartlyBy": "已被 #{{id}} 部分撤销",
+    "cannotRevert": "不可撤销",
+    "interrupted": "执行中断",
+    "interruptedReason": "执行中断，改动结果未知：这次 {{tool}} 调用没来得及返回结果，系统不知道它改了什么，无法安全撤销。需要时请自己检查相关文件。",
+    "running": "执行中",
+    "runningReason": "这次调用还在运行，结束后才知道它改了什么。",
+    "byModel": "模型发起",
+    "byHuman": "人发起",
+    "revertOf": "撤销 {{ids}}",
+    "summary": {
+      "createdEnvironment": "创建依赖环境 {{path}}",
+      "changedPackages": "变更 {{path}} 中的依赖包",
+      "createdPath": "新建 {{path}}",
+      "changedPath": "变更 {{path}}",
+      "changedPaths": "变更 {{path}} 等 {{count}} 项",
+      "startedProcess": "启动后台进程 {{path}}",
+      "program": "运行 {{program}}",
+      "shell": "运行终端命令",
+      "code": "运行代码",
+      "tool": "调用 {{tool}} 工具"
+    },
+    "files": "改动：{{files}}",
+    "how": "撤销：{{how}}",
+    "reason": "原因：{{reason}}",
+    "partlyReason": "撤销后仍会留下：{{reason}}",
+    "plan": {
+      "title": "撤销 {{count}} 项操作",
+      "hint": "从新到旧执行；取消勾选的命令不执行。对话不会回退，撤了什么会在下一轮告诉模型。",
+      "loading": "正在生成撤销单…",
+      "pulledIn": "连带：它之后改了相同的东西，一起撤销",
+      "pulledInBy": "连带：它在 #{{id}} 之后也改了 {{objects}}，撤销 #{{id}} 必须先撤销它",
+      "selectedTag": "已选",
+      "pulledInTag": "连带",
+      "irreversible": "撤不回：它在工作区外的效果（如已发出的通知、请求）确认后仍然有效，撤销只恢复它在工作区里的改动",
+      "verified": "我已核实这条命令的效果已完成，按完成记录",
+      "changedAfter": "有人为改动，撤销会覆盖或删除：{{changes}}",
+      "unchecked": "调用后的状态没有记下，无法确认之后有没有人改动；撤销仍会恢复到调用前",
+      "blocker": "撤不了：{{reason}}",
+      "confirm": "确认撤销",
+      "refused": "无法撤销"
+    },
+    "action": {
+      "stop": "停止进程",
+      "command": "执行命令",
+      "remove_env": "删除环境",
+      "restore_env": "恢复依赖",
+      "write": "写回",
+      "delete": "删除",
+      "mode": "恢复权限",
+      "external": "写回外部路径"
+    },
+    "outcome": {
+      "unknown": "执行结果未知，等待人工核实",
+      "reverted": "已完成",
+      "failed": "失败",
+      "pending": "已提交，待确认（效果可能还在）",
+      "cancelled": "已取消",
+      "skipped": "跳过（同一对象的撤销失败）"
+    },
+    "later": {
+      "changed": "改过",
+      "added": "新加",
+      "removed": "删过",
+      "item": "{{what}}（{{kind}}）",
+      "package": "{{env}} 中的包 {{name}}",
+      "separator": "、"
+    },
+    "done": {
+      "stop": "已停止进程",
+      "command": "已执行命令",
+      "remove_env": "已删除环境",
+      "restore_env": "已恢复依赖",
+      "write": "已写回",
+      "delete": "已删除",
+      "mode": "已恢复权限",
+      "external": "已写回外部路径"
+    },
+    "mode": {
+      "plan": "恢复 {{path}} 权限：{{change}}",
+      "done": "已恢复 {{path}} 权限：{{change}}"
+    },
+    "result": {
+      "verified": "已由人工核实",
+      "title": "撤销结果",
+      "completed": "全部完成",
+      "partial": "部分完成",
+      "reverted": "已撤销",
+      "partlyReverted": "部分撤销",
+      "notReverted": "未完全撤销",
+      "pulledInBy": "（连带：它在 #{{id}} 之后也改了 {{objects}}）",
+      "irreversible": "仍然有效、撤不回：它在工作区外的效果没有撤销（{{reason}}）",
+      "blocker": "没有撤销：{{reason}}",
+      "overwrote": "覆盖或删除了之后的人为改动：{{changes}}",
+      "unchecked": "调用后的状态没有记下，无法确认是否覆盖了之后的人为改动",
+      "noteTitle": "下一轮开始时，模型会收到这段说明：",
+      "modeOutcome": "，{{outcome}}",
+      "actionOutcome": "：{{outcome}}",
+      "message": "（{{message}}）",
+      "reasonSeparator": "；"
+    }
   }
 }

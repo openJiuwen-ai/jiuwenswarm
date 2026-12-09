@@ -127,6 +127,18 @@ _PROVIDERS = {
             }
         ),
     ),
+    "tool_revert": (
+        "jiuwenswarm.server.runtime.gateway_adapter.tool_revert_adapter",
+        "ToolRevertAdapter",
+        frozenset(
+            {
+                ReqMethod.REVERT_ROUNDS.value,
+                ReqMethod.REVERT_PLAN.value,
+                ReqMethod.REVERT_APPLY.value,
+                ReqMethod.REVERT_DECLINE.value,
+            }
+        ),
+    ),
     "harmonyos": (
         "jiuwenswarm.server.runtime.gateway_adapter.harmonyos_adapter",
         "HarmonyOSAdapter",

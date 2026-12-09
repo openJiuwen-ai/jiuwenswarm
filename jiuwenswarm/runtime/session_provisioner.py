@@ -1887,6 +1887,9 @@ class RuntimeSessionProvisioner:
                 await self._prepare_delete_lifecycle(target, delete_lifecycle)
                 lifecycle_prepared = True
 
+            from jiuwenswarm.server.runtime import tool_revert_runtime
+
+            await tool_revert_runtime.drain_reverts(target)
             if not session_dir.exists() and (recovering_delete or commit_pending):
                 deleted = True
             elif is_team_session:
@@ -1925,8 +1928,12 @@ class RuntimeSessionProvisioner:
 
                 await Runner.release(result.session_id)
                 deleted = True
-            if deleted and session_dir.exists():
-                shutil.rmtree(session_dir)
+            if deleted:
+                # Journalled deletes reclaim snapshots after runtime_deleted is checkpointed.
+                if not recovering_delete:
+                    await tool_revert_runtime.delete_session(target)
+                if session_dir.exists():
+                    shutil.rmtree(session_dir)
             if deleted and isinstance(metadata.get("npc_member_sessions"), dict):
                 await self._delete_npc_member_sessions(
                     metadata["npc_member_sessions"],
@@ -2285,7 +2292,10 @@ class RuntimeSessionProvisioner:
                 await self._release_participants(entered, target)
 
             destructive_started = True
-            for _result, target, _entered in operations:
+            from jiuwenswarm.server.runtime import tool_revert_runtime
+
+            for result, target, _entered in operations:
+                await tool_revert_runtime.drain_reverts(result.session_id)
                 await controller.dispose_after_resource_release(
                     target,
                     reason="team.delete: ",
@@ -2337,6 +2347,7 @@ class RuntimeSessionProvisioner:
             active_path, archived_path = session_paths(result.session_id)
             session_dir = archived_path if archived_path.exists() else active_path
             try:
+                await tool_revert_runtime.delete_session(result.session_id)
                 if session_dir.exists():
                     shutil.rmtree(session_dir)
                 if result.session_id in lifecycle_prepared:
@@ -2546,13 +2557,14 @@ class RuntimeSessionProvisioner:
                     result.session_id,
                     exc,
                 )
-        if lifecycle_prepared and delete_lifecycle is not None:
-            from jiuwenswarm.server.runtime.session.lifecycle import session_delete_pending
+        from jiuwenswarm.server.runtime import tool_revert_runtime
+        from jiuwenswarm.server.runtime.session.lifecycle import session_delete_pending
 
-            # A failed product delete remains blocked and will be retried. Keep
-            # its prepared heartbeat fence until that operation commits.
-            if session_delete_pending(result.session_id):
-                return
+        # Product deletes are durable and resume on retry; direct deletes can be abandoned.
+        if session_delete_pending(result.session_id):
+            return
+        tool_revert_runtime.unblock_session(result.session_id)
+        if lifecycle_prepared and delete_lifecycle is not None:
             try:
                 await delete_lifecycle.abort_session_delete(
                     result.session_id,

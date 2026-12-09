@@ -185,7 +185,7 @@ Adds optional `project_dir`, `project_id`, and `work_mode`. When omitted, behavi
 
 ### session.delete - Delete session
 
-Deletes the session directory and runtime state.
+Permanent deletion cleans up the session directory, runtime state, tool-revert history, pending confirmations and backup files. Archiving preserves them. For example, deleting a chat leaves the current project order file in place and removes the copies that chat used to restore earlier versions.
 
 **Request params:** `session_id` (string, required)
 
@@ -223,6 +223,31 @@ Pinned sessions are detached from project groups into the global pinned area. Pi
 **Error codes:** `NOT_FOUND`
 
 ---
+
+### Tool revert
+
+With `JIUWENSWARM_TOOL_REVERT=1` and a Core SDK that supports tool revert, the chat toolbar opens the operation list below its revert button. Expand an operation to inspect its recorded command and paths. A person can select operations while the session is idle. The model can request a revert during a turn. Both flows require human confirmation.
+
+Chats in both agent mode and code mode are recorded. When the Gateway and the AgentServer are started separately, set the variable for both processes; with only one set, the page shows no revert button. Revert records are kept on disk and survive a restart, but after a restart the list reappears only once the chat has run a round; until then `revert.rounds` returns `available: false` with a reason.
+
+| Web request | Additional parameters (all requests require `session_id`) | Successful response |
+| --- | --- | --- |
+| `revert.rounds` | None | Availability, workspace `root`, and recorded `rounds`. When unavailable, the response includes `reason`. A workspace held by another session also returns `reason_code: "WORKSPACE_ALREADY_RECORDING"`. |
+| `revert.plan` | `op_ids` | A `plan` listing selected and dependent operations, actions, and later edits the actions will overwrite |
+| `revert.apply` | `plan_id`, optional `cancelled_actions` and `verified_actions` | A `result` with individual outcomes and a summary |
+| `revert.decline` | `plan_id` | The declined `plan` |
+
+When the feature is disabled, all four requests return only `{"enabled": false}`.
+
+A failed request carries a `code`: `BAD_REQUEST` for a malformed request; `REVERT_UNAVAILABLE` when the chat cannot revert right now, for example before its first round since the service started; `REVERT_REFUSED` when the revert is refused, with the reason in `error`, for example while the agent is running; `REVERT_FAILED` when the service failed. The Gateway itself answers `SERVICE_UNAVAILABLE` when it cannot reach the AgentServer, `AGENT_SERVER_TIMEOUT` when no answer comes within 10 minutes, and `INTERNAL_ERROR` when the AgentServer fails without a code. The reasons an operation cannot be reverted appear in the page's language.
+
+When two sessions share a workspace, only one can record operations at a time. A session holds the workspace while one of its rounds, or a revert a person started, is running, and lets go when it ends. For example, a round that chat B starts while a round of chat A is still running can edit files but records nothing, and B's panel says so. B's later rounds record as usual. Operations that went unrecorded are not added retroactively. Cron job runs record nothing and do not hold the workspace.
+
+Recording scans the workspace before and after each call, so it cannot tell who made a change. When chat B runs a tool that may change files while one of chat A's calls is running, that call of A still lists its changes but cannot be reverted, and the list says why. For example, A runs `printf A > a.txt && sleep 7` and meanwhile B creates `b.txt`: A's call lists `a.txt` and `b.txt`, is marked as not revertible, and neither file is deleted. A's later calls that did not overlap B are reverted as usual. Reverting an earlier call of A also leaves the directories and files where those files are: if A ran `mkdir reports` and B later wrote into `reports` during one of A's calls, reverting `mkdir reports` keeps `reports` and the list says why; once those files are deleted, the directory can be reverted. Files that a cron job run, a manual edit, or a background process changes while a call runs still count as that call's changes; check the paths in the list before you confirm a revert.
+
+The confirmation and result views shorten long paths, keeping the beginning and the filename suffix visible. Click a shortened path or overwrite notice to see the full text, and click again to collapse it.
+
+For example, if you edit a quantity after the agent changes an order file, confirmation identifies the file. Applying the plan restores the contents from before the agent's call, including the original quantity. The revert record remains visible and is final. A lost command receipt produces an unknown outcome. After checking its effect, a person can mark that command complete on a new plan. The result identifies cancelled commands, remaining external effects, and requests awaiting a receipt. A model-initiated revert can only be accepted or rejected as a whole; to skip one of its commands, select the operations in the revert panel yourself. A model-initiated revert returns its result in the same turn. A human-initiated revert adds a note to the next turn.
 
 ## 5. Project Interfaces
 
