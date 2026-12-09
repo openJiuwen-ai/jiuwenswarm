@@ -14,6 +14,8 @@ Code 模式独占逻辑全部收敛于此：
 
 from __future__ import annotations
 
+from jiuwenswarm.extensions_v2.subagents import PluginSubagentRail
+
 import asyncio
 import logging
 import os
@@ -72,13 +74,6 @@ from jiuwenswarm.agents.harness.common.a4p.execution_context import (
 from jiuwenswarm.agents.harness.common.browser_defaults import (
     DEFAULT_BROWSER_AGENT_MAX_ITERATIONS,
 )
-from jiuwenswarm.agents.harness.common.cua_defaults import (
-    DEFAULT_CUA_AGENT_MAX_ITERATIONS,
-    build_cua_agent_card,
-    cua_model_rejects_images,
-    resolve_cua_factory_options,
-)
-from jiuwenswarm.agents.harness.common.cua_factory import build_cua_agent_config
 from jiuwenswarm.agents.harness.common.memory.config import get_memory_mode, is_memory_enabled
 from jiuwenswarm.agents.harness.common.memory.external_memory_config import is_builtin_memory_allowed
 from jiuwenswarm.agents.harness.common.memory.jiuwen_rail_builder import (
@@ -113,7 +108,6 @@ from jiuwenswarm.common.coding_memory_paths import (
     resolve_project_coding_memory_dir,
 )
 from jiuwenswarm.common.config import get_config, get_evolution_auto_save_enabled
-from jiuwenswarm.common.cua_config import is_cua_agent_enabled
 from jiuwenswarm.common.runtime_workspace import (
     resolve_bound_runtime_workspace_paths,
     resolve_runtime_workspace_paths,
@@ -718,11 +712,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             )
         mapped = to_runtime_language(raw)
         return resolve_language(mapped)
-
-    def _resolve_cua_card_language(self) -> str:
-        """The cua approval card is read by the user, so it follows the UI
-        language rather than the English code-mode prompt language."""
-        return self._resolve_output_language()
 
     def _session_instance_extra_create_kwargs(self) -> dict[str, Any]:
         """Propagate an explicit Spec through lazy root and session builds."""
@@ -2020,10 +2009,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 self._build_subagent_rail,
                 {"config_base": config_base},
             ),
-            _RailBuildInfo(
-                "_cua_delegation_approval_rail",
-                self._build_cua_delegation_approval_rail,
-            ),
+            _RailBuildInfo("_plugin_subagent_rail", PluginSubagentRail),
         ]
         if mode == "ptc":
             from jiuwenswarm.agents.harness.ptc.rail import PTCRail
@@ -2701,7 +2687,7 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
         """Build subagents for code mode, including the built-in status-line setup agent.
 
         explore_agent / plan_agent 固定挂载（Code 模式核心子代理）。
-        code_agent / browser_agent / cua_agent 按配置启用。
+        code_agent / browser_agent 按配置启用。
 
         每个 spec 都带上主 Agent 的 ``sys_operation``：子 Agent 必须和父 Agent 处在
         同一个文件系统边界里。若留空，``DeepAgent.create_subagent`` 会给子 Agent
@@ -2857,32 +2843,6 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
                 if self._prepare_session_browser_runtime(browser_spec):
                     browser_spec.factory_kwargs["auto_create_workspace"] = False
                     subagents.append(browser_spec)
-
-            # cua_agent (desktop automation via screenshots + real input) — 按配置启用
-            cua_agent_cfg = subagents_cfg.get("cua_agent")
-            cua_agent_cfg = cua_agent_cfg if isinstance(cua_agent_cfg, dict) else {}
-            if is_cua_agent_enabled(cua_agent_cfg) and cua_model_rejects_images(model):
-                logger.warning(
-                    "[JiuwenSwarmCodeAdapter] cua_agent skipped: the model rejects image input "
-                    "and cua_agent sees the screen only through screenshots"
-                )
-            elif is_cua_agent_enabled(cua_agent_cfg):
-                cua_spec = build_cua_agent_config(
-                    model,
-                    card=build_cua_agent_card(resolved_language),
-                    workspace=workspace,
-                    sys_operation=sys_operation,
-                    language=resolved_language,
-                    max_iterations=parse_int(
-                        cua_agent_cfg.get("max_iterations"),
-                        DEFAULT_CUA_AGENT_MAX_ITERATIONS,
-                    ),
-                    rails=[SubagentToolActivityRail()],
-                    **resolve_cua_factory_options(cua_agent_cfg),
-                )
-                if cua_spec is not None:
-                    cua_spec.factory_kwargs["auto_create_workspace"] = False
-                    subagents.append(cua_spec)
 
         # ── 自定义 agent 不加入 deep_config.subagents ──
         # Code 模式下，自定义 agent 由 CodeAgentRail 的 Agent 工具管理，

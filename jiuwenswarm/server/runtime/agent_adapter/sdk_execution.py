@@ -595,16 +595,16 @@ class SDKExecutionDriver:
             (request.params or {}).get("managed_task_request") or ""
         ).strip() if request.channel_id == "video_tool" else ""
         from .managed_subagent_control import (
-            active_cua_executions, cancel_cua_execution, has_active_cua,
+            active_subagent_executions, cancel_subagent_execution, has_active_subagent,
         )
 
-        cua_active = bool(managed_task_request) and has_active_cua(managed_task_request)
+        managed_subagent_active = bool(managed_task_request) and has_active_subagent(managed_task_request)
         if request.channel_id == "video_tool" and intent == "cancel":
             from jiuwenswarm.server.runtime.video_task.execution import managed_request_detached
 
             managed = managed_task_request
             detached = bool(managed and managed_request_detached(owner._voice_agent_task_rail, request)
-                            and not cua_active)
+                            and not managed_subagent_active)
             if managed and (request.params or {}).get("managed_task_probe"):
                 # Probe only: report whether this Core still runs the request.
                 return AgentResponse(
@@ -664,19 +664,19 @@ class SDKExecutionDriver:
         # otherwise block behind that child work and never return an
         # interrupt_result to the TUI.  This does not cancel the registered
         # session stream producer -- cancel_round still owns that lifecycle.
-        cua_cancel_requested = False
-        if cua_active:
+        subagent_cancel_requested = False
+        if managed_subagent_active:
             from jiuwenswarm.server.runtime.video_task.execution import capture_task_execution
             from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 
-            executions = active_cua_executions(managed_task_request)
+            executions = active_subagent_executions(managed_task_request)
             for execution in executions:
                 capture_task_execution(owner._voice_agent_task_rail, request, execution.task)
-            cua_cancel_requested = cancel_cua_execution(managed_task_request)
+            subagent_cancel_requested = cancel_subagent_execution(managed_task_request)
             trace_task("agent_cancel_target_resolved", request_id=managed_task_request,
                        cancel_request_id=request.request_id, core_session_id=request.session_id,
-                       cua_active=True, execution_count=len(executions),
-                       cua_cancel_requested=cua_cancel_requested)
+                       managed_subagent_active=True, execution_count=len(executions),
+                       subagent_cancel_requested=subagent_cancel_requested)
         stopping_tasks = owner._cancel_scheduler_running_tasks()
         # Collect in-flight tools without cancelling the stream producer task —
         # interaction cancel must keep round ownership in cancel_round().
@@ -776,8 +776,8 @@ class SDKExecutionDriver:
             "message": message,
             **({"target_request_id": target} if application_cancel else {}),
         }
-        if cua_cancel_requested:
-            payload["cua_cancel_requested"] = True
+        if subagent_cancel_requested:
+            payload["subagent_cancel_requested"] = True
         if application_cancel_error:
             payload["error"] = application_cancel_error
         elif not continuation_discarded:

@@ -656,25 +656,6 @@ async def test_unary_facade_persists_actual_output(facade):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remembered", [False, True])
-async def test_cua_retains_authorization_and_rejects_new_approval(host, remembered):
-    from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import CuaDelegationApprovalRail
-    from openjiuwen.harness.rails.interrupt.interrupt_base import ApproveResult, RejectResult
-    from jiuwenswarm.runtime.run_context import CURRENT_RUN_CONTEXT, RunContext
-
-    token = CURRENT_RUN_CONTEXT.set(RunContext(supports_permission_approval=False))
-    try:
-        decision = await CuaDelegationApprovalRail().resolve_interrupt(
-            SimpleNamespace(), ToolCall(id="desktop", name="task_tool", type="function",
-                                        arguments='{"subagent_type":"cua_agent","task_description":"open app"}'),
-            None, {"task_tool:cua_agent": True} if remembered else {},
-        )
-    finally:
-        CURRENT_RUN_CONTEXT.reset(token)
-    assert isinstance(decision, ApproveResult if remembered else RejectResult)
-
-
-@pytest.mark.asyncio
 async def test_smart_final_human_confirmation_is_denied_on_real_dispatch(host, tmp_path, monkeypatch):
     from openjiuwen.core.foundation.tool import Tool, ToolCard
     from jiuwenswarm.agents.harness.common.rails.permissions.policy_eval import PolicyEvaluation

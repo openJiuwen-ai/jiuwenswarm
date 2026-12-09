@@ -31,10 +31,6 @@ from jiuwenswarm.agents.harness.code.rails.code_plan_approval_interrupt_rail imp
     is_plan_approval_message,
     strip_inline_plan_approval_choices,
 )
-from jiuwenswarm.agents.harness.common.rails.cua_delegation_approval_rail import (
-    CUA_SUBAGENT_TYPE,
-    is_cua_delegation_approval_message,
-)
 from jiuwenswarm.agents.harness.common.rails.interrupt.permission_options import (
     ALLOW_ONCE,
     ALWAYS_ALLOW,
@@ -1236,8 +1232,6 @@ def _is_permission_interrupt_message(message: str, tool_name: str) -> bool:
         return True
     if normalized.startswith("**工具 `") or normalized.startswith("**Tool `"):
         return True
-    if is_cua_delegation_approval_message(message):
-        return False
     if tool_name and tool_name not in _CONFIRM_INTERRUPT_TOOLS:
         return True
     if normalized in {"", "Please approve or reject?"}:
@@ -1280,6 +1274,8 @@ def _resolve_interrupt_source(value_obj: Any) -> str:
     source = _SOURCE_BY_KIND.get(_interrupt_kind(value_obj))
     if source is not None:
         return source
+    if _extract_interrupt_metadata(value_obj).get("delegated_approval") is True:
+        return "confirm_interrupt"
     tool_name, message, _tool_args = _read_interrupt_fields(value_obj)
     if _is_permission_interrupt_message(message, tool_name):
         return "permission_interrupt"
@@ -1989,12 +1985,9 @@ def _format_question_from_interaction(
     if plan_approval_options:
         header = "Exit Plan and Execute"
         question = strip_inline_plan_approval_choices(message)
-    elif source == "confirm_interrupt" and is_cua_delegation_approval_message(message):
-        # Name the agent that will act, not the internal task_tool it rides on.
-        header = f"操作确认: {CUA_SUBAGENT_TYPE}"
-        question = message
     elif source == "confirm_interrupt":
-        header = f"操作确认: {tool_name}" if tool_name else "操作确认"
+        title = _extract_interrupt_metadata(value_obj).get("approval_title") or tool_name
+        header = f"操作确认: {title}" if title else "操作确认"
         question = message
     else:
         metadata = _extract_interrupt_metadata(value_obj)
@@ -2012,6 +2005,8 @@ def _format_question_from_interaction(
         ),
         "multi_select": False,
     }
+    if source == "confirm_interrupt" and _extract_interrupt_metadata(value_obj).get("delegated_approval") is True:
+        question_data["history_replay"] = False
     if source == "permission_interrupt":
         if is_enterprise():
             metadata = _extract_interaction_metadata(payload)

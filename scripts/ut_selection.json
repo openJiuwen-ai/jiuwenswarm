@@ -62,7 +62,6 @@
         "tests/unit_tests/scripts/",
         "tests/unit_tests/a2ui/test_module_boundaries.py",
         "tests/unit_tests/test_build_config.py",
-        "tests/unit_tests/test_computer_use_packaging.py",
         "tests/unit_tests/test_gateway_adapter_bundle.py",
         "tests/unit_tests/test_gateway_extensions_bundle.py",
         "tests/unit_tests/test_root_regressions.py"
@@ -104,13 +103,6 @@
       "sources": ["scripts/verify_rsi_bundle.py"],
       "tests": ["tests/unit_tests/scripts/test_rsi_bundle.py"]
     },
-    "computer-use-bundle": {
-      "sources": ["scripts/build_computer_use.py", "scripts/verify_computer_use_bundle.py"],
-      "tests": [
-        "tests/unit_tests/test_computer_use_macos_bundle.py",
-        "tests/unit_tests/test_computer_use_packaging.py"
-      ]
-    },
     "desktop-build-runtimes": {
       "sources": ["scripts/build-runtimes.sh", "scripts/build-runtimes.psm1"],
       "tests": [
@@ -149,7 +141,6 @@
         "tests/unit_tests/scripts/test_rsi_bundle.py",
         "tests/unit_tests/scripts/test_scripts_regressions.py",
         "tests/unit_tests/test_build_config.py",
-        "tests/unit_tests/test_computer_use_macos_bundle.py",
         "tests/unit_tests/test_desktop_electron_contract.py",
         "tests/unit_tests/test_desktop_startup_diagnostics.py",
         "tests/unit_tests/test_electron_dmg_runtime.py",

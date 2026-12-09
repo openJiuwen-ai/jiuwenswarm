@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Load-aware subagent prompt extension for browser / desktop delegation."""
+"""Load-aware subagent prompt extension for browser delegation."""
 
 from __future__ import annotations
 
@@ -12,16 +12,10 @@ from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
 from openjiuwen.harness.rails.subagent import SubagentRail
 from openjiuwen.harness.tools.subagent import TaskTool, build_subagent_tools, create_task_tool
 
-from jiuwenswarm.agents.harness.common.cua_defaults import cua_model_rejects_images
 from jiuwenswarm.agents.harness.common.prompt.browser_task_prompt import (
     build_browser_task_prompt,
 )
-from jiuwenswarm.agents.harness.common.prompt.cua_task_prompt import (
-    build_cua_task_prompt,
-    build_cua_unavailable_prompt,
-)
 from jiuwenswarm.agents.harness.common.rails.symphony.task_tool import SymphonyTaskTool, general_purpose_recipe
-from jiuwenswarm.common.cua_config import is_cua_backend_available
 
 if TYPE_CHECKING:
     from openjiuwen.harness.deep_agent import DeepAgent
@@ -52,18 +46,15 @@ except ImportError:
 
 
 class BrowserTaskPromptRail(SubagentRail):
-    """Append browser / desktop routing policy for the mounted subagents."""
+    """Append browser routing policy for the mounted subagents."""
 
     def __init__(
         self,
         *,
         enable_async_subagent: bool = False,
         enable_subagent_runtime: bool = False,
-        cua_agent_enabled: bool = False,
         symphony_tasks_enabled: Callable[[], bool] | None = None,
     ) -> None:
-        self._cua_agent_enabled = cua_agent_enabled
-        self._cua_backend_available = cua_agent_enabled and is_cua_backend_available()
         self._channel: str | None = None
         self._deep_agent: DeepAgent | None = None
         self._symphony_tasks_enabled = symphony_tasks_enabled
@@ -73,10 +64,7 @@ class BrowserTaskPromptRail(SubagentRail):
             enable_async_subagent=enable_async_subagent,
             enable_subagent_runtime=enable_subagent_runtime,
             task_prompt_extension=self._task_prompt_extension,
-            # Both stay on the synchronous task_tool even when the persistent
-            # subagent runtime is on: agent-core's TaskTool owns their explicit
-            # resume handling (browser_result / cua_result payloads).
-            synchronous_subagent_types={"browser_agent", "cua_agent"},
+            synchronous_subagent_types={"browser_agent"},
         )
         self.tools = None
 
@@ -200,10 +188,6 @@ class BrowserTaskPromptRail(SubagentRail):
         agent = self._deep_agent if self._deep_agent is not None else ctx.agent
         mounted = self._mounted_subagent_names(agent)
         has_browser = "browser_agent" in mounted
-        # The adapter mounts cua_agent against the config default model; the
-        # request model swapped in afterwards may still reject images.
-        current_model = getattr(getattr(agent, "deep_config", None), "model", None)
-        has_cua = "cua_agent" in mounted and not cua_model_rejects_images(current_model)
         sections: list[str] = []
         if has_browser:
             sections.append(
@@ -211,14 +195,6 @@ class BrowserTaskPromptRail(SubagentRail):
                     language,
                     search_fallback_enabled=not is_paid_search_enabled() and not is_free_search_enabled(),
                 )
-            )
-        if has_cua:
-            sections.append(
-                build_cua_task_prompt(language, browser_available=has_browser)
-            )
-        elif self._cua_agent_enabled:
-            sections.append(
-                build_cua_unavailable_prompt(language, backend_available=self._cua_backend_available)
             )
         if not sections:
             return None

@@ -11,7 +11,7 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.video_task.checkpoint import TaskCheckpoint
 from jiuwenswarm.server.runtime.video_task.diagnostics import trace_task
 from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
-    active_cua_executions,
+    active_subagent_executions,
     bind_managed_task_request,
     bind_managed_task_session,
     reset_managed_task_request,
@@ -56,7 +56,7 @@ class TaskExecutionBinding(TaskCheckpoint):
         self.output_stream = None
 
     def capture_execution(self, *, in_callback=True):
-        for execution in active_cua_executions(self.request_id):
+        for execution in active_subagent_executions(self.request_id):
             self.native_executions.add(execution.task)
             self.cancellation_executions.add(execution.task)
         # A Core output stream can close before its cancelled scheduler task drains.
@@ -201,7 +201,7 @@ async def bind_task_execution(request, adapter, inputs):
         for native in checkpoint.native_executions:
             if not invocation_cancelled or native in checkpoint.cancellation_executions or native.cancelling():
                 pending_executions.add(native)
-        # Output cancellation alone does not prove that CUA cleanup has ended.
+        # Output cancellation alone does not prove that subagent cleanup has ended.
 
         def retain_reporter(reporter):
             # Round-only evidence has no done callback. Sweep it on admission so

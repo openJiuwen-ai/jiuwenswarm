@@ -8,7 +8,7 @@
 #   复用后端: .\scripts\build-electron-exe.ps1 -NoSign -SkipInstaller -ReuseBackend
 #
 # 打包流程:
-# 1. 安装 Python 依赖 (uv sync --extra dev --extra cua) [跳过: FrontendOnly]
+# 1. 安装 Python 依赖 (uv sync --extra dev) [跳过: FrontendOnly]
 # 2. 构建前端 (vite build with ELECTRON=true)
 # 3. 安装 Electron 桌面端依赖 (npm install in channels/desktop/electron)
 # 4. PyInstaller 打包后端 (jiuwenswarm.spec)           [跳过: FrontendOnly / ReuseBackend]
@@ -547,7 +547,7 @@ Write-Host "PTC native packaging: $PtcBuildEnabled" -ForegroundColor Gray
 # ── 1. Install Python dependencies ────────────────────────────────────────────
 if (-not $FrontendOnly) {
     Write-Host "`n[1/6] Installing Python dependencies for Windows x64..." -ForegroundColor Yellow
-    uv sync --locked --extra dev --extra cua --python-platform x86_64-pc-windows-msvc
+    uv sync --locked --extra dev --python-platform x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($PtcBuildEnabled) {
         $PtcPythonPath = (uv run --no-sync python -c "import sys; print(sys.executable)").Trim()
@@ -697,17 +697,6 @@ if ($FrontendOnly) {
         -NoNewWindow
     if ($ExtensionsVerifyProcess.ExitCode -ne 0) {
         throw "Frozen Gateway extensions bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
-    }
-
-    $CuaVerifier = Join-Path $ProjectRoot "scripts\verify_computer_use_bundle.py"
-    $CuaVerifyProcess = Start-Process `
-        -FilePath $FrozenExe `
-        -ArgumentList @("`"$CuaVerifier`"") `
-        -Wait `
-        -PassThru `
-        -NoNewWindow
-    if ($CuaVerifyProcess.ExitCode -ne 0) {
-        throw "Frozen Computer Use bundle verification failed. See ~/.jiuwenswarm/logs/$BuildErrorLogName"
     }
 
     # The PyInstaller spec intentionally allows platforms for which gitcode-cli

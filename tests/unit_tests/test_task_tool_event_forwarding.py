@@ -31,8 +31,8 @@ from jiuwenswarm.server.runtime.agent_adapter.task_tool_events import (
 )
 from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
     bind_managed_task_session,
-    cancel_cua_execution,
-    has_active_cua,
+    cancel_subagent_execution,
+    has_active_subagent,
     unbind_managed_task_session,
 )
 
@@ -353,7 +353,12 @@ def test_patch_applies_once_and_wraps_seam() -> None:
 
 
 @pytest.mark.parametrize("stream_closed", [True, False])
-async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) -> None:
+async def test_managed_plugin_cancellation_survives_repeated_stop(stream_closed, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.extensions_v2.subagents.contribution_binding",
+        lambda agent, name: SimpleNamespace(contribution=SimpleNamespace(managed_cancellation=True))
+        if name == "extension_agent" else None,
+    )
     session = _RecordingSession()
     persisted = []
     loop = asyncio.get_running_loop()
@@ -374,14 +379,14 @@ async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) ->
                 task_tool,
                 _blocking_original,
                 _FakeSubagent(),
-                _kwargs(session, normalized_type="cua_agent"),
+                _kwargs(session, normalized_type="extension_agent"),
                 persist_roster_history=persist,
             )
         )
         await task_tool.started.wait()
         session._always_fail = stream_closed
-        assert has_active_cua("managed-request-1")
-        assert cancel_cua_execution("managed-request-1") is True
+        assert has_active_subagent("managed-request-1")
+        assert cancel_subagent_execution("managed-request-1") is True
         await asyncio.wait_for(write_started.wait(), timeout=5)
         invocation.cancel()
         release_write.set()
@@ -390,7 +395,7 @@ async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) ->
     finally:
         release_write.set()
         unbind_managed_task_session(binding)
-    assert not has_active_cua("managed-request-1")
+    assert not has_active_subagent("managed-request-1")
     assert session.write_attempts == 2
     running, *terminal_frames = _roster_payloads(session)
     if stream_closed:
@@ -405,7 +410,7 @@ async def test_managed_cua_cancellation_survives_repeated_stop(stream_closed) ->
     assert cancelled["turn_outcome"] == "cancelled"
 
 
-async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None:
+async def test_non_plugin_delegation_is_not_registered_for_special_cancel() -> None:
     session = _RecordingSession()
     task_tool: Any = SimpleNamespace(started=asyncio.Event())
     persisted: list[dict[str, Any]] = []
@@ -421,8 +426,8 @@ async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None
             )
         )
         await task_tool.started.wait()
-        assert not has_active_cua("managed-request-2")
-        assert cancel_cua_execution("managed-request-2") is False
+        assert not has_active_subagent("managed-request-2")
+        assert cancel_subagent_execution("managed-request-2") is False
         invocation.cancel()
         with pytest.raises(asyncio.CancelledError):
             await invocation
@@ -433,7 +438,11 @@ async def test_non_cua_delegation_is_not_registered_for_special_cancel() -> None
     assert _roster_payloads(session)[-1]["turn_outcome"] == "failed"
 
 
-async def test_managed_session_registers_cua_when_scheduler_drops_context() -> None:
+async def test_managed_session_registers_plugin_when_scheduler_drops_context(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "jiuwenswarm.extensions_v2.subagents.contribution_binding",
+        lambda agent, name: SimpleNamespace(contribution=SimpleNamespace(managed_cancellation=True)),
+    )
     session = _RecordingSession()
     task_tool: Any = SimpleNamespace(started=asyncio.Event())
     binding = bind_managed_task_session("parent-sess-1", "managed-request-3")
@@ -442,33 +451,33 @@ async def test_managed_session_registers_cua_when_scheduler_drops_context() -> N
             task_tool,
             _blocking_original,
             _FakeSubagent(),
-            _kwargs(session, normalized_type="cua_agent"),
+            _kwargs(session, normalized_type="extension_agent"),
         ),
         context=None,
     )
     try:
         await task_tool.started.wait()
-        assert has_active_cua("managed-request-3")
+        assert has_active_subagent("managed-request-3")
         invocation.cancel()
         with pytest.raises(asyncio.CancelledError):
             await invocation
     finally:
         unbind_managed_task_session(binding)
 
-    assert not has_active_cua("managed-request-3")
+    assert not has_active_subagent("managed-request-3")
 
 
-async def test_two_cua_delegations_of_one_request_are_both_tracked_and_cancelled() -> None:
+async def test_two_plugin_delegations_of_one_request_are_both_tracked_and_cancelled() -> None:
     from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
-        register_cua_execution,
-        unregister_cua_execution,
+        register_subagent_execution,
+        unregister_subagent_execution,
     )
 
     started = [asyncio.Event(), asyncio.Event()]
     registrations = []
 
     async def run(index):
-        registrations.append(register_cua_execution(
+        registrations.append(register_subagent_execution(
             parent_session_id="parent", sub_session_id=f"sub-{index}",
         ))
         started[index].set()
@@ -480,10 +489,10 @@ async def test_two_cua_delegations_of_one_request_are_both_tracked_and_cancelled
     second = asyncio.create_task(run(1))
     await started[0].wait()
     await started[1].wait()
-    unregister_cua_execution(registrations[1])
-    still_tracked = has_active_cua("managed-request-many")
-    unregister_cua_execution(registrations[0])
-    assert still_tracked and not has_active_cua("managed-request-many")
+    unregister_subagent_execution(registrations[1])
+    still_tracked = has_active_subagent("managed-request-many")
+    unregister_subagent_execution(registrations[0])
+    assert still_tracked and not has_active_subagent("managed-request-many")
 
     registrations.clear()
     first.cancel()
@@ -495,21 +504,21 @@ async def test_two_cua_delegations_of_one_request_are_both_tracked_and_cancelled
     second = asyncio.create_task(run(1))
     await started[0].wait()
     await started[1].wait()
-    assert cancel_cua_execution("managed-request-many") is True
+    assert cancel_subagent_execution("managed-request-many") is True
     await asyncio.wait({first, second}, timeout=1)
     both = first.cancelled() and second.cancelled()
     first.cancel()
     second.cancel()
     for registration in registrations:
-        unregister_cua_execution(registration)
+        unregister_subagent_execution(registration)
     unbind_managed_task_session(binding)
     assert both
 
 
-async def test_repeated_cancel_preserves_all_cua_cleanup_tasks() -> None:
+async def test_repeated_cancel_preserves_all_plugin_cleanup_tasks() -> None:
     from jiuwenswarm.server.runtime.agent_adapter.managed_subagent_control import (
-        register_cua_execution,
-        unregister_cua_execution,
+        register_subagent_execution,
+        unregister_subagent_execution,
     )
 
     started = [asyncio.Event(), asyncio.Event()]
@@ -517,7 +526,7 @@ async def test_repeated_cancel_preserves_all_cua_cleanup_tasks() -> None:
     release = asyncio.Event()
 
     async def run(index):
-        registration = register_cua_execution(parent_session_id="cleanup-parent", sub_session_id=f"child-{index}")
+        registration = register_subagent_execution(parent_session_id="cleanup-parent", sub_session_id=f"child-{index}")
         started[index].set()
         try:
             await asyncio.Event().wait()
@@ -526,21 +535,21 @@ async def test_repeated_cancel_preserves_all_cua_cleanup_tasks() -> None:
             try:
                 await release.wait()
             finally:
-                unregister_cua_execution(registration)
+                unregister_subagent_execution(registration)
 
     binding = bind_managed_task_session("cleanup-parent", "cleanup-request")
     tasks = [asyncio.create_task(run(index)) for index in range(2)]
     try:
         await asyncio.gather(*(event.wait() for event in started))
-        assert cancel_cua_execution("cleanup-request") is True
+        assert cancel_subagent_execution("cleanup-request") is True
         await asyncio.gather(*(event.wait() for event in cleaning))
-        assert has_active_cua("cleanup-request")
-        assert cancel_cua_execution("cleanup-request") is True
+        assert has_active_subagent("cleanup-request")
+        assert cancel_subagent_execution("cleanup-request") is True
         assert all(task.cancelling() == 1 and not task.done() for task in tasks)
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
         assert all(task.cancelled() for task in tasks)
-        assert not has_active_cua("cleanup-request")
+        assert not has_active_subagent("cleanup-request")
     finally:
         release.set()
         for task in tasks:

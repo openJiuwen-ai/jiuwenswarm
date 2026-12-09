@@ -140,19 +140,6 @@ export const experimentalModule: SettingsModuleDefinition = {
       ],
     },
     {
-      id: 'computer-control',
-      titleKey: 'settingsPanel.experimental.computerControl',
-      items: [
-        {
-          id: 'cua-agent-enabled',
-          component: 'switch',
-          key: 'cua_agent_enabled',
-          availableWhen: 'cua_backend_available',
-          unavailableReasonKey: 'cua_backend_unavailable_reason',
-        },
-      ],
-    },
-    {
       id: 'design-mode',
       titleKey: 'settingsPanel.experimental.designMode',
       items: [

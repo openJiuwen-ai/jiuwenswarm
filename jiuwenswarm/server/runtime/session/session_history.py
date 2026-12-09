@@ -2059,8 +2059,8 @@ def enqueue_ask_user_stop(
     return receipt
 
 
-def persist_cua_cancellation_in_parent_history(payload: dict[str, Any]) -> bool:
-    """Persist the CUA terminal roster even when the parent stream has closed."""
+def persist_subagent_cancellation_in_parent_history(payload: dict[str, Any]) -> bool:
+    """Persist the terminal subagent roster even when the parent stream has closed."""
     updated_at_ms = payload.get("updated_at_ms") or payload.get("updated_at")
     prepared = prepare_history_record(
         session_id=payload["parent_session_id"],
@@ -2080,7 +2080,7 @@ def persist_cua_cancellation_in_parent_history(payload: dict[str, Any]) -> bool:
         _enqueue_history_item(prepared.session_id, prepared.record, receipt=receipt)
         receipt.result()
     except Exception as exc:
-        logger.warning("CUA cancellation could not be written to parent history: %s", exc)
+        logger.warning("Subagent cancellation could not be written to parent history: %s", exc)
         return False
     return True
 

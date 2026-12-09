@@ -470,9 +470,9 @@ class StreamResponsePipeline:
             et = str(data.payload.get("event_type"))
             self.history_committer.note_goal_stream_payload(et, data.payload)
             should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
-            if et == "chat.subtask_update" and data.payload.get("_cua_cancel_history_persisted"):
+            if et == "chat.subtask_update" and data.payload.get("_subagent_cancel_history_persisted"):
                 payload = dict(data.payload)
-                payload.pop("_cua_cancel_history_persisted")
+                payload.pop("_subagent_cancel_history_persisted")
                 data = replace(data, payload=payload)
                 should_record = False
             final_segment_started_at: float | None = None
@@ -771,9 +771,9 @@ class StreamResponsePipeline:
         et = str(data.get("event_type"))
         self.history_committer.note_goal_stream_payload(et, data)
         should_record = (et.startswith("chat.") and et != "chat.moa_status") or et == "context.usage"
-        if et == "chat.subtask_update" and data.get("_cua_cancel_history_persisted"):
+        if et == "chat.subtask_update" and data.get("_subagent_cancel_history_persisted"):
             data = dict(data)
-            data.pop("_cua_cancel_history_persisted")
+            data.pop("_subagent_cancel_history_persisted")
             should_record = False
         final_segment_started_at = None
         if not should_record and et == EventType.TEAM_MESSAGE.value:
