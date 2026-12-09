@@ -43,7 +43,7 @@ export function MultimodalModelDialog({
   } });
   const { hasUnsavedChanges } = useFormState(form);
   const values = form.getValues();
-  const nameSyncedFromModel = useRef(model?.connection.model_name ?? '');
+  const nameSyncedFromModel = useRef(typeof model?.connection.model_name === 'string' ? model.connection.model_name : '');
   const connection = useRef<Record<string, unknown>>({ ...model?.connection });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const onDraftChange = useCallback((updates: Record<string, string>) => {
