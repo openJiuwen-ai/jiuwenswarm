@@ -92,8 +92,9 @@ async def prepare_team_permission_recovery(
     if not has_cutover:
         if state.recover_checkpoints and state.paused_intent is None:
             def assert_cold_owner() -> None:
-                if (current_state() is not state or state.paused_intent is not None
-                        or not state.recover_checkpoints or request_id not in state.request_ids):
+                if current_state() is not state or state.paused_intent is not None:
+                    raise ValueError("team_permission_recovery_session_changed")
+                if not state.recover_checkpoints or request_id not in state.request_ids:
                     raise ValueError("team_permission_recovery_session_changed")
 
             await retire_abandoned_teammate_approvals(state, team_spec, assert_cold_owner=assert_cold_owner)
@@ -257,29 +258,36 @@ def _completed_batch_tail(interruption, messages: list, session_id: str) -> list
     calls = list(interruption.ai_message.tool_calls or ())
     by_id = {call.id: call for call in calls}
     pending = set(interruption.interrupted_tools)
-    if (not pending or not pending < by_id.keys() or len(by_id) != len(calls)
-            or any(not call_id for call_id in by_id)):
+    if not pending or not pending < by_id.keys():
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    if len(by_id) != len(calls) or any(not call_id for call_id in by_id):
         raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
     try:
         for call, key in _permission_entries(interruption):
             original = by_id[call.id]
             if (key.tool_call_id != call.id or key.root_session_id != session_id
-                    or key.execution_session_id != session_id or call.name != original.name
+                    or key.execution_session_id != session_id):
+                raise ValueError("permission_continuation_identity_mismatch")
+            if (call.name != original.name
                     or extract_call_goal(call.arguments)[1] != extract_call_goal(original.arguments)[1]):
                 raise ValueError("permission_continuation_identity_mismatch")
     except ValueError as exc:
         raise ValueError("team_permission_recovery_mixed_or_unmatched_batch") from exc
 
-    matching = [i for i, message in enumerate(messages) if any(
-        call.id in by_id for call in getattr(message, "tool_calls", ()) or ()
-    )]
+    matching = []
+    for index, message in enumerate(messages):
+        tool_calls = getattr(message, "tool_calls", ()) or ()
+        if any(call.id in by_id for call in tool_calls):
+            matching.append(index)
     if len(matching) != 1:
         raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
     index = matching[0]
     assistant, *results = messages[index:]
     completed = by_id.keys() - pending
     if (assistant.role != "assistant" or not _same_restored_tool_calls(calls, assistant.tool_calls)
-            or len(results) != len(completed) or not all(isinstance(result, ToolMessage) for result in results)
+            or len(results) != len(completed)):
+        raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
+    if (not all(isinstance(result, ToolMessage) for result in results)
             or {result.tool_call_id for result in results} != completed
             or any(getattr(message, "tool_call_id", None) in by_id for message in messages[:index])):
         raise ValueError("team_permission_recovery_mixed_or_unmatched_batch")
