@@ -1350,12 +1350,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     if (!(webClient instanceof WebHttpClient)) return;
     const httpClient: WebHttpClient = webClient;
     const sessionId = activeSessionId ?? '';
-    if (
-      !isEnterprise()
-      || activeSessionMode !== 'team'
-      || !sessionId
-      || sessionId === NEW_CONVERSATION_ID
-    ) {
+    // 团队过程靠这条直播。普通对话没有常驻 WebSocket，回答结束后的
+    // prompt_suggestion.ready 也只能从这里送到页面。
+    if (!isEnterprise() || !sessionId || sessionId === NEW_CONVERSATION_ID) {
       httpClient.closeSessionLive();
       return;
     }
@@ -1363,7 +1360,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return () => {
       httpClient.closeSessionLive();
     };
-  }, [activeSessionId, activeSessionMode, isConnected]);
+  }, [activeSessionId, isConnected]);
 
   const flushPendingStreamDelta = useCallback((sessionId: string) => {
     const streamId = useChatStore.getState().getRuntime(sessionId)?.currentStreamId;

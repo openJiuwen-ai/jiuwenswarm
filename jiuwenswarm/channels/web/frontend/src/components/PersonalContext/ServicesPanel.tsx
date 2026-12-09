@@ -43,8 +43,6 @@ import './ServicesPanel.css';
 const POLL_INTERVAL_MS = 5000;
 /** 图谱节点数刷新间隔：stream_graph 为全量流式拉取，开销大于轻量状态轮询，独立用更长周期。 */
 const GRAPH_REFRESH_INTERVAL_MS = 15000;
-/** 失败卡片最多逐条展示的失败项，其余用「另有 N 条」概括，避免长列表撑爆卡片。 */
-const MAX_VISIBLE_ITEM_ERRORS = 5;
 /** 后端 last_error_stage 的稳定标识，未知值统一回退到 unknown 文案。 */
 const FAILURE_STAGES = new Set(['scan', 'fetch', 'pipeline', 'publish', 'config', 'state', 'timeout', 'unknown']);
 
@@ -586,10 +584,8 @@ const ServiceCard = memo(function ServiceCard({
   const failureStageRaw = resultRun?.last_error_stage ?? '';
   const failureStage = FAILURE_STAGES.has(failureStageRaw) ? failureStageRaw : '';
   const failureCode = resultRun?.last_error_code ?? '';
-  const itemErrors = (resultRun?.item_errors ?? []).slice(0, MAX_VISIBLE_ITEM_ERRORS);
-  const omittedItemErrors = resultRun
-    ? Math.max(resultRun.omitted_item_errors ?? 0, (resultRun.item_errors?.length ?? 0) - MAX_VISIBLE_ITEM_ERRORS)
-    : 0;
+  const itemErrors = resultRun?.item_errors ?? [];
+  const omittedItemErrors = resultRun?.omitted_item_errors ?? 0;
   const showFailureDetail = !isStopping && !isCollecting
     && (lastRunPartial || (lastRunFailed && !!errorText) || (resultRun?.failed_items ?? 0) > 0 || itemErrors.length > 0);
   const failureDetailId = useId();
@@ -802,7 +798,15 @@ const ServiceCard = memo(function ServiceCard({
               failed: resultRun?.failed_items ?? 0,
             })}
           </div>
-          {itemErrors.length > 0 && (
+          {service.provider === 'local_files' && lastRunFailed && failureStage === 'pipeline' && (
+            <div className="pc-services__failure-message">
+              {t('personalContext.services.failureFileUnknown')}
+            </div>
+          )}
+          {service.provider === 'local_files' && (itemErrors.length > 0 || omittedItemErrors > 0) && (
+            <div>{t('personalContext.services.quarantinedFiles')}</div>
+          )}
+          {(itemErrors.length > 0 || omittedItemErrors > 0) && (
             <ul className="pc-services__failure-items">
               {itemErrors.map((item) => (
                 <li key={`${item.item_ref}:${item.failed_at}`} className="pc-services__failure-item">

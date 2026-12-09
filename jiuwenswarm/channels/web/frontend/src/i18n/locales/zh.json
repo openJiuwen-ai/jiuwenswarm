@@ -2169,6 +2169,23 @@
     }
   },
   "team": {
+    "delivery": {
+      "requested": "发送模式",
+      "receipt": "接收处理",
+      "receiverDecision": "接收方决策",
+      "handled": "已处理",
+      "pending": "待处理",
+      "unrecorded": "未记录",
+      "unavailable": "尚未获取",
+      "evidenceTip": "模式来自原生消息元数据。已处理仅表示消息已消费，不保证任务完成；旧广播可能缺少具体模式。",
+      "modes": {
+        "steer": "steer：在工具调用边界通知",
+        "follow_up": "follow_up：当前任务结束后处理",
+        "abort": "abort：立即停止",
+        "drop": "drop：丢弃",
+        "legacy": "legacy：Jev未配置或失败，回退原机制"
+      }
+    },
     "members": "团队成员",
     "quotaUsage": "团队 {{used}}/{{limit}}",
     "orgQuotaUsage": "组织 {{used}}/{{limit}}",
@@ -4050,6 +4067,8 @@
       },
       "failureCode": "错误码 {{code}}",
       "failureCounts": "扫描 {{total}} 项 · 成功 {{completed}} 项 · 失败 {{failed}} 项",
+      "failureFileUnknown": "本次内容处理失败，采集记录未指出具体文件。",
+      "quarantinedFiles": "待重试文件（含此前采集记录）",
       "failureOmitted": "另有 {{count}} 条失败项未展示，可查看运行日志了解详情",
       "stateWaiting": "等待采集",
       "stateStopped": "已停止",
@@ -4098,6 +4117,7 @@
       "dateRangeTitle": "选择日期范围",
       "dateRangePlaceholder": "请选择日期范围",
       "dateRangeRequired": "请选择自定义时间范围",
+      "dateRangeInvalid": "日期格式不正确，请使用 YYYY-MM-DD（如 2026-12-08）",
       "addUrl": "+ 添加",
       "frequencyLabel": "自动采集频率",
       "frequencyHour": "每 {{n}} 小时",
@@ -5202,6 +5222,7 @@
       "subtitle": "创建一个可复用的专家定义",
       "createOnly": "仅支持创建",
       "createTabsLabel": "创建类型",
+      "unsavedTabConfirm": "当前编辑器有未保存的内容，切换会丢弃。确定切换吗？",
       "createAgentTab": "创建专家",
       "basic": "基本信息",
       "idLabel": "运行标识",
@@ -7157,6 +7178,7 @@
     "sectionError": "错误",
     "charUnit": "字符",
     "clickToViewDetail": "点击查看详情",
+    "waitingForHumanFallback": "该步骤正在等待你的输入（详情未加载完成，可点击重试）",
     "runIdTooltip": "运行 ID：{{id}}",
     "executorTooltip": "当前由 {{name}} 执行",
     "forkFromSession": "从会话 {{name}} 分叉",

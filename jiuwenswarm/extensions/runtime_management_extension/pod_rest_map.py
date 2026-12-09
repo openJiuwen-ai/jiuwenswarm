@@ -61,6 +61,7 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("session.switch", "POST", "/sessions/{session_id}/actions/switch"),
     # 企业版模型下拉持久化：与 Gateway southbound rest_map / 北向 mapped 对齐。
     ("session.selection.set", "POST", "/sessions/{session_id}/actions/selection"),
+    ("recommendation.job", "POST", "/sessions/{session_id}/recommendation"),
     ("session.fork", "POST", "/sessions/{session_id}/actions/fork"),
     ("session.rewind", "POST", "/sessions/{session_id}/actions/rewind"),
     ("session.rewind_and_restore", "POST", "/sessions/{session_id}/actions/rewind-restore"),
@@ -254,6 +255,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.rules.create", "POST", "/permissions/rules"),
     ("permissions.rules.update", "PATCH", "/permissions/rules/{rule_id}"),
     ("permissions.rules.delete", "DELETE", "/permissions/rules/{rule_id}"),
+    ("permissions.policy.get", "GET", "/permissions/policy"),
+    ("permissions.policy.set", "PUT", "/permissions/policy"),
     ("permissions.approval_overrides.get", "GET", "/permissions/approval-overrides"),
     ("permissions.approval_overrides.delete", "DELETE", "/permissions/approval-overrides/{override_id}"),
     ("permissions.file_guard.workspace.rw_enabled.get", "GET", "/permissions/file-guard/workspace"),

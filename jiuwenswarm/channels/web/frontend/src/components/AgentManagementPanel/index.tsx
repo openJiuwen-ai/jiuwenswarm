@@ -14,6 +14,7 @@ import { DefinitionUploadDialog } from './AgentGroupUploadDialog';
 import { GroupCatalogPage } from './GroupCatalogPage';
 import { PendingConnectorModals, usePendingConnectorFlow } from '../ConnectorMarket/usePendingConnectorFlow';
 import { useConnectorStore } from '../../stores/connectorStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { seedAgentCatalog } from '../../stores/agentCatalogStore';
 import { seedSelectedAgentGroup } from '../../stores/agentGroupCatalogSeed';
 import {
@@ -1204,6 +1205,14 @@ export function AgentManagementPanel({
     void loadSkills({ includeTeamMarketplace: true });
   };
 
+  // 编辑器顶部页签互切直接走 openCreate/openGroupCreate，会 setDraft(EMPTY) 丢掉
+  // 当前草稿——与空壳不同时先确认，避免一键切换静默丢弃未保存内容。
+  // window.confirm 与同文件卸载组/删除入口的确认做法一致；draft 是无方法纯数据
+  // 对象，键序随更新保持稳定，stringify 相等比较可靠。
+  const confirmEditorSwitch = (dirty: boolean, proceed: () => void) => {
+    if (!dirty || window.confirm(t('agentManagement.form.unsavedTabConfirm'))) proceed();
+  };
+
   const handleEdit = async (id: string) => {
     setActionNotice(null);
     setCreateError(null);
@@ -1313,6 +1322,19 @@ export function AgentManagementPanel({
     setActionNotice(null);
     try {
       await client.deleteDefinition(id);
+      // 会话页可能还选着这个专家：不清的话输入栏会一直挂着已删除的专家，发消息也会
+      // 因为携带不存在的专家 id 而报错。「使用/快捷输入」入口写入的是
+      // runtimePackageName，所以按定义 id + runtimePackageName 双标识匹配。
+      // 放在 loadCatalog 之前：删除成功即生效，不依赖目录刷新结果。
+      const deletedItem = catalogRef.current.find(
+        (entry) => entry.id === id || entry.runtimePackageName === id,
+      );
+      const identities = [...new Set(
+        [id, deletedItem?.runtimePackageName].filter(
+          (value): value is string => typeof value === 'string' && value.trim().length > 0,
+        ),
+      )];
+      useSessionStore.getState().clearAgentSelectionForAgent(identities);
       await loadCatalog();
       setView('mine');
       showActionSuccess(t('agentManagement.states.deleteSuccess', { name }));
@@ -1725,7 +1747,10 @@ export function AgentManagementPanel({
           onReloadMcps={loadMcps}
           onInstallSkill={(skill) => handleInstallSkill(skill, showActionError)}
           installingSkillId={busySkillId}
-          onCreateGroup={openGroupCreate}
+          onCreateGroup={() => confirmEditorSwitch(
+            JSON.stringify(draft) !== JSON.stringify(EMPTY_DRAFT),
+            openGroupCreate,
+          )}
           onCancel={() => {
             setEditingId(null);
             setDraft(EMPTY_DRAFT);
@@ -1782,7 +1807,10 @@ export function AgentManagementPanel({
           installingSkillId={busySkillId}
           onInstallAgent={(id) => { void handleInstall(id, { includeTeamCompatibility: true }); }}
           installingAgentIds={busyIds}
-          onCreateAgent={openCreate}
+          onCreateAgent={() => confirmEditorSwitch(
+            JSON.stringify(groupDraft) !== JSON.stringify(EMPTY_GROUP_DRAFT),
+            openCreate,
+          )}
           onCancel={() => { setActionNotice(null); setView('mine'); setMineKind('group'); }}
           onSave={handleGroupCreate}
         />

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from agent_gateway.common.mode_matrix import is_code_profile_mode
+
 
 @dataclass(frozen=True, slots=True)
 class SlashCommand:
@@ -116,9 +118,14 @@ def parse_slash_command(value: str) -> ParsedSlashCommand | None:
     )
 
 
-def resolve_mode_target(value: str) -> str | None:
-    """Resolve one non-plan Process CLI mode to Runtime's canonical value."""
-    return _MODE_TARGETS.get(value.strip().lower())
+def resolve_mode_target(value: str, current_mode: str | None = None) -> str | None:
+    """Resolve role aliases within the current work/code environment."""
+    token = value.strip().lower()
+    if current_mode and token in {"agent", "team"}:
+        environment = "code" if is_code_profile_mode(current_mode) else "work"
+        phase = "plan" if current_mode.endswith(".plan") else "normal"
+        return f"{token}.{environment}.{phase}"
+    return _MODE_TARGETS.get(token)
 
 
 def matching_slash_commands(prefix: str) -> tuple[SlashCommand, ...]:

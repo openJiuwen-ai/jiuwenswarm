@@ -66,10 +66,10 @@ const planApprovalKind = "plan_approval";
 const modeItems = buildModeAutocompleteItems();
 // 6 行：2 组头 + 4 子项，无 .plan 段
 assert.equal(modeItems.length, 6);
-assert.ok(modeItems.some((item) => item.value === "agent.work" && item.label === "agent"));
+assert.ok(modeItems.some((item) => item.value === "agent" && item.label === "agent"));
 assert.ok(modeItems.some((item) => item.value === "agent.work" && item.label === "  agent.work"));
 assert.ok(modeItems.some((item) => item.value === "agent.code" && item.label === "  agent.code"));
-assert.ok(modeItems.some((item) => item.value === "team.work" && item.label === "team"));
+assert.ok(modeItems.some((item) => item.value === "team" && item.label === "team"));
 assert.ok(modeItems.some((item) => item.value === "team.work" && item.label === "  team.work"));
 assert.ok(modeItems.some((item) => item.value === "team.code" && item.label === "  team.code"));
 assert.equal(modeItems.some((item) => item.value === "team.plan.normal"), false);
@@ -602,6 +602,35 @@ for (const normalMode of normalModeCases) {
     normalJoined.includes("◐ Plan"),
     false,
     `${normalMode}: plan hint must not appear in non-plan mode`,
+  );
+}
+
+// 现象一：question 卡被 slice(-height) 截出屏幕后必须仍可见一行（防隐形模态吞键）
+{
+  const questionLines = ["┌ 问题卡标题", "│ 请确认是否继续执行", "└ 按 Enter 确认 / Esc 取消"];
+  const questionTail = questionLines[questionLines.length - 1];
+  const tallOptions = {
+    ...teamLayoutOptions,
+    questionLines,
+    editorLines: Array.from({ length: 12 }, (_, i) => `editor line ${i}`),
+    composerPreviewLines: Array.from({ length: 12 }, (_, i) => `preview line ${i}`),
+  };
+  // 固定区行数 ≥ height 时触发溢出截断：question 卡整卡在截断窗口外
+  const fullLines = buildAppScreenLines(teamSnapshot, tallOptions);
+  const smallHeight = Math.min(10, fullLines.length - 1);
+  const clippedLines = buildAppScreenLines(teamSnapshot, { ...tallOptions, height: smallHeight });
+  assert.equal(clippedLines.length, smallHeight, "overflow render must be clipped to height");
+  const firstLine = stripAnsi(clippedLines[0]);
+  assert.equal(
+    firstLine.includes(questionTail),
+    true,
+    `overflow render must keep question card tail visible as first line, got: ${firstLine}`,
+  );
+  const clippedJoined = clippedLines.map(stripAnsi).join("\n");
+  assert.equal(
+    clippedJoined.includes(questionLines[0]),
+    false,
+    "overflow must clip question card to its tail line only",
   );
 }
 
@@ -1508,7 +1537,7 @@ await projectInitCommand.action(
     },
     request: async (method, params) => {
       projectInitRequests.push({ method, params });
-      if (method === "mode.set") return {};
+      if (method === "session.rebind_project") return {};
       if (method === "harmonyos.project_init") {
         return {
           ok: true,
@@ -1545,7 +1574,7 @@ assert.equal(activeProjectDir, "/workspace/demo");
 assert.equal(projectInitMode, "agent.code.normal");
 assert.deepEqual(
   projectInitRequests.map((entry) => entry.method),
-  ["harmonyos.project_init", "mode.set"],
+  ["harmonyos.project_init", "session.rebind_project"],
 );
 assert.equal(
   projectInitRequests.some((entry) => entry.method === "command.mcp"),

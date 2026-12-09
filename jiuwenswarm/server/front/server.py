@@ -17,6 +17,8 @@ from jiuwenswarm.server.gateway_push.wire import build_server_push_wire
 from jiuwenswarm.server.lifecycle import Readiness, ReadinessState
 
 logger = logging.getLogger(__name__)
+_wire_logger = logging.getLogger(f"{__name__}.wire")
+_wire_logger.setLevel(logging.INFO)
 
 
 class AgentServerFront:
@@ -82,6 +84,7 @@ class AgentServerFront:
                 self.connection,
                 self._host,
                 self._port,
+                logger=_wire_logger,
                 process_request=process_handshake,
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
@@ -94,6 +97,7 @@ class AgentServerFront:
                 self.connection,
                 self._host,
                 self._port,
+                logger=_wire_logger,
                 process_request=process_handshake,
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,

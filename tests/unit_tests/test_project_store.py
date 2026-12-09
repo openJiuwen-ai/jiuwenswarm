@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -301,6 +302,27 @@ class TestCreateProjectChecked:
         create_project_checked("P1", "E:\\p")
         with pytest.raises(ProjectDirConflict):
             create_project_checked("P2", "E:\\p")
+
+    @staticmethod
+    @pytest.mark.skipif(os.name != "nt", reason="Windows trailing-dot/space alias semantics")
+    @pytest.mark.parametrize("suffix", [".", " ", " ."])
+    def test_windows_alias_conflicts_after_canonicalization(
+        project_store_dir, tmp_path, suffix
+    ):
+        from jiuwenswarm.server.runtime.session.project_store import (
+            ProjectDirConflict,
+            create_project_checked,
+        )
+
+        project_dir = tmp_path / "alpha"
+        project_dir.mkdir()
+        project, restored = create_project_checked("P1", str(project_dir))
+
+        assert restored is False
+        assert project.project_dir == str(project_dir.resolve())
+        with pytest.raises(ProjectDirConflict):
+            create_project_checked("P2", str(project_dir) + suffix)
+        assert _read_projects(project_store_dir) == [project.to_dict()]
 
     @staticmethod
     def test_name_conflict_on_create(project_store_dir):

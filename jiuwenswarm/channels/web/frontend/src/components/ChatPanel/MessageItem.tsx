@@ -1,3 +1,4 @@
+import { MessageDeliveryInfo } from '../teamArea/MessageDeliveryInfo';
 import { gatewayFetch } from '../../services/gatewayFetch';
 import { GatewayImage, GatewayVideo, needsGatewayResource, downloadGatewayResource } from '../../features/webui/client/GatewayResources';
 /**
@@ -1016,6 +1017,7 @@ export const MessageItem = memo(function MessageItem({
 	                       {t('chat.teamBroadcastTarget')}
 	                     </span>
 	                   )}
+	                   <MessageDeliveryInfo event={event} />
 	                   <MarkdownMessageBody
 	                     content={event.content}
 	                     className="team-message-markdown team-message-markdown--inline" data-testid="chat-panel-team-event-card-body"

@@ -670,7 +670,12 @@ def _team_input_run_context(request: Any) -> dict[str, Any]:
         parent_message_id=str(inherited.get("message_id") or "").strip(),
         hop_count=hop_count,
     )
+    from jiuwenswarm.agents.harness.common.memory.channel_access import (
+        with_memory_access,
+    )
+
     routed_inputs = with_session_messaging_route({}, route)
+    routed_inputs = with_memory_access(routed_inputs, getattr(request, "metadata", None) or {})
     run = routed_inputs.get("run")
     if not isinstance(run, dict):
         return {}
@@ -1708,6 +1713,79 @@ def _resolve_session_team_leader_harness(
             )
         return persisted
     return requested if requested is not None else persisted
+
+
+def _resolve_team_model_selection(
+    params: dict | None,
+    *,
+    session_id: str,
+) -> dict[str, Any] | None:
+    """Resolve the model selection a Team request should carry.
+
+    A request selection wins; a stored Team-binding/session selection fills in
+    otherwise. Personal edition restores a cron session's selection against
+    the local config catalog so a deleted model falls back to the default.
+    Enterprise selections are Gateway template UUIDs that never exist in that
+    catalog: restore would misread every one as deleted and silently replace
+    it with the unresolvable config placeholder default. Enterprise therefore
+    passes selections through untouched — the same convention as the deep
+    adapter's enterprise branch — and the spec build resolves them against the
+    enterprise config (``team_runtime_config``).
+    """
+    from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
+    from jiuwenswarm.enterprise.edition import is_enterprise
+
+    model_selection = params.get("model_selection") if isinstance(params, dict) else None
+    if model_selection is not None:
+        # Request params are client-controlled, so they carry only the stable
+        # business reference; the server resolves and compiles it (a
+        # caller-supplied compiled payload with runtime credentials is never
+        # accepted).
+        model_selection = SwarmModelSelection.model_validate(model_selection).model_dump()
+        if (
+            not is_enterprise()
+            and get_session_metadata(session_id, cache_bust=True).get("cron_id")
+        ):
+            from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+
+            selected = SwarmModelSelection.model_validate(model_selection)
+            model_selection = ModelSelectionResolver().restore(selected).model_dump()
+        return model_selection
+    current_metadata = get_session_metadata(session_id, cache_bust=True)
+    stored_selection = None
+    team_name_for_selection = str(current_metadata.get("team_name") or "").strip()
+    if team_name_for_selection:
+        try:
+            from jiuwenswarm.server.runtime.team_binding_store import get_team_binding_store
+            stored_selection = get_team_binding_store().get_team_selection(
+                team_name_for_selection
+            )
+        except Exception:
+            stored_selection = None
+    if not isinstance(stored_selection, dict):
+        from jiuwenswarm.server.runtime.session.model_selection_store import (
+            get_session_model_selection,
+        )
+
+        try:
+            stored = get_session_model_selection(session_id)
+        except ValueError:
+            stored = None
+        stored_selection = (
+            stored.model_dump(exclude_none=True) if stored is not None else None
+        )
+    if isinstance(stored_selection, dict):
+        from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+
+        selected = SwarmModelSelection.model_validate(stored_selection)
+        # Enterprise selections are absent from the local catalog as well;
+        # pass through and let the enterprise-resolved config resolve them.
+        model_selection = (
+            selected.model_dump()
+            if is_enterprise()
+            else ModelSelectionResolver().restore(selected).model_dump()
+        )
+    return model_selection
 
 
 def _framework_bootstrap_will_build(session_id: str) -> bool:
@@ -5641,49 +5719,10 @@ async def _process_team_message_stream(
         explicit_model_selection = (
             isinstance(params_obj, dict) and "model_selection" in params_obj
         )
-        model_selection = params_obj.get("model_selection") if isinstance(params_obj, dict) else None
-        # Request params are client-controlled, so they carry only the stable
-        # business reference; the server resolves and compiles it (a
-        # caller-supplied compiled payload with runtime credentials is never
-        # accepted).
-        if model_selection is not None:
-            from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
-            model_selection = SwarmModelSelection.model_validate(model_selection).model_dump()
-            if get_session_metadata(session_id, cache_bust=True).get("cron_id"):
-                from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
-
-                selected = SwarmModelSelection.model_validate(model_selection)
-                model_selection = ModelSelectionResolver().restore(selected).model_dump()
-        if model_selection is None:
-            current_metadata = get_session_metadata(session_id, cache_bust=True)
-            stored_selection = None
-            team_name_for_selection = str(current_metadata.get("team_name") or "").strip()
-            if team_name_for_selection:
-                try:
-                    from jiuwenswarm.server.runtime.team_binding_store import get_team_binding_store
-                    stored_selection = get_team_binding_store().get_team_selection(
-                        team_name_for_selection
-                    )
-                except Exception:
-                    stored_selection = None
-            if not isinstance(stored_selection, dict):
-                from jiuwenswarm.server.runtime.session.model_selection_store import (
-                    get_session_model_selection,
-                )
-
-                try:
-                    stored = get_session_model_selection(session_id)
-                except ValueError:
-                    stored = None
-                stored_selection = (
-                    stored.model_dump(exclude_none=True) if stored is not None else None
-                )
-            if isinstance(stored_selection, dict):
-                from agent_gateway.common.model_selection import ModelSelection as SwarmModelSelection
-                from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
-
-                selected = SwarmModelSelection.model_validate(stored_selection)
-                model_selection = ModelSelectionResolver().restore(selected).model_dump()
+        model_selection = _resolve_team_model_selection(
+            params_obj if isinstance(params_obj, dict) else None,
+            session_id=session_id,
+        )
         runtime_model_selection = model_selection
         # Provider-based assembly: build members from the shared config source,
         # no pre-built parent DeepAgent required.

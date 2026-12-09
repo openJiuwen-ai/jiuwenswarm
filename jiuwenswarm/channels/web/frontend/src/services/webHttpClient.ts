@@ -169,6 +169,29 @@ const ROUTES: Record<string, RouteRow> = {
     path: '/sessions/{session_id}/actions/selection',
     kind: 'unary',
   },
+  // 企业 HTTP：缺此行会在客户端直接 METHOD_NOT_FOUND，切回会话时读不到推荐词。
+  'prompt_suggestion.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/prompt-suggestions',
+    kind: 'unary',
+  },
+  'prompt_suggestion.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/prompt-suggestions/events',
+    kind: 'unary',
+  },
+  // 企业 HTTP：缺这些行时欢迎页话题卡片 / 设置页模型配置会在发请求前 METHOD_NOT_FOUND。
+  'topic_starters.get': {
+    verb: 'GET',
+    path: '/sessions/{session_id}/topic-starters',
+    kind: 'unary',
+  },
+  'topic_starters.event': {
+    verb: 'POST',
+    path: '/sessions/{session_id}/topic-starters/events',
+    kind: 'unary',
+  },
+  // status / select_model 不走企业 HTTP：个人版设置页走 WebSocket；企业模型用模板 id。
   'history.get': { verb: 'GET', path: '/sessions/{session_id}/history', kind: 'history-stream' },
   'chat.send': { verb: 'POST', path: '/chat/completions', kind: 'sse' },
   'chat.interrupt': { verb: 'POST', path: '/chat/{session_id}/actions/interrupt', kind: 'unary' },
@@ -1430,7 +1453,6 @@ export class WebHttpClient {
       getGatewayHttpBase(),
       `/sessions/${encodeURIComponent(sessionId)}/live`,
     );
-    let connectedOnce = false;
     while (!controller.signal.aborted && generation === this.sessionLiveGeneration) {
       const requestId = this.generateRequestId();
       let latestProcessing: boolean | null = null;
@@ -1448,13 +1470,9 @@ export class WebHttpClient {
           throw new Error('session live failed');
         }
         setTeamSessionLive(sessionId, true);
-        if (connectedOnce) {
-          // Live SSE reconnects independently of the control connection. Read
-          // the current execution so a missed start cannot leave it behind the
-          // previous round's settlement barrier. Never resubmit chat input.
-          void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
-        }
-        connectedOnce = true;
+        // 订上或重连时用服务端 is_processing 校正本地标志。切走会漏掉
+        // processing_status，工具仍在跑时应保持 true，回答结束后才变 false。
+        void this.recoverSessionLive(sessionId, controller, generation).catch(() => {});
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -1490,20 +1508,41 @@ export class WebHttpClient {
     }
   }
 
+  private applyProcessingFromMetadata(sessionId: string, metadata: Record<string, unknown>): void {
+    const runtime = isRecord(metadata) ? metadata.runtime : undefined;
+    const processing = isRecord(runtime) && typeof runtime.is_processing === 'boolean'
+      ? runtime.is_processing
+      : (typeof metadata.is_processing === 'boolean' ? metadata.is_processing : null);
+    if (typeof processing !== 'boolean') return;
+    const turnRevision = useChatStore.getState().getRuntime(sessionId)?.turnRevision ?? 0;
+    this.dispatchEvent({
+      type: 'event',
+      event: 'chat.processing_status',
+      payload: {
+        session_id: sessionId,
+        is_processing: processing,
+        runtime_recovery_revision: turnRevision,
+      },
+    });
+  }
+
   private async recoverSessionLive(
     sessionId: string,
     controller: AbortController,
     generation: number,
   ): Promise<void> {
+    let latest: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (controller.signal.aborted || generation !== this.sessionLiveGeneration) return;
       const metadata = await this.request<Record<string, unknown>>(
         'session.get_metadata', { session_id: sessionId }, { signal: controller.signal },
       );
-      const runtime = isRecord(metadata) ? metadata.runtime : undefined;
-      if (!isRecord(runtime) || runtime.recovery_pending !== true) return;
+      latest = isRecord(metadata) ? metadata : null;
+      const runtime = latest ? latest.runtime : undefined;
+      if (!isRecord(runtime) || runtime.recovery_pending !== true) break;
       if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 300));
     }
+    if (latest) this.applyProcessingFromMetadata(sessionId, latest);
   }
 
   /** 把定时任务监听流上的帧送进现有 chat.* 处理。 */

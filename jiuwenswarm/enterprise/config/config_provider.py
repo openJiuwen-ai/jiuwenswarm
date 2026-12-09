@@ -179,6 +179,9 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
     from jiuwenswarm.enterprise.config.effective.apply_a2ui_config import (
         apply_enterprise_a2ui_config_to_config,
     )
+    from jiuwenswarm.enterprise.config.effective.apply_recommendation_config import (
+        apply_enterprise_recommendation_config_to_config,
+    )
     from jiuwenswarm.enterprise.config.effective.apply_advanced_config import (
         apply_enterprise_advanced_config_to_config,
     )
@@ -202,6 +205,8 @@ def _apply_enterprise_policy(base: dict, loaded: Any, *, bind_request_credential
     merged, _ = apply_enterprise_advanced_config_to_config(merged, loaded)
     # a2ui 模板 → config.a2ui；无启用模板 fail closed（enabled=false）
     merged, _ = apply_enterprise_a2ui_config_to_config(merged, loaded)
+    # recommendation 模板 → config.recommendation；无启用模板 fail closed
+    merged, _ = apply_enterprise_recommendation_config_to_config(merged, loaded)
     if bind_request_credentials:
         apply_dispatched_credentials(loaded)
     # expert_package_template.swarmflow → config.modes.team.jiuwen_team.swarmflow.*

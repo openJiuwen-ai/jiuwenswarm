@@ -435,8 +435,15 @@ class HeartbeatController:
             "disabled",
         }
         if target_enabled and (schedule_changed or terminal_job_reactivated):
+            raw_schedule = patch.get("schedule")
+            if raw_schedule is None:
+                raw_schedule = existing.schedule.to_dict()
+                if "timezone" in patch and raw_schedule.get("type") == "cron":
+                    # ``to_dict`` always persists the old cron timezone, which
+                    # would otherwise shadow a timezone-only patch.
+                    raw_schedule = {**raw_schedule, "timezone": str(patch["timezone"])}
             merged_sched = HeartbeatSchedule.from_dict(
-                patch.get("schedule", existing.schedule.to_dict()),
+                raw_schedule,
                 default_timezone=str(patch.get("timezone") or existing.timezone),
             )
             next_run_at = self._scheduler.compute_next_run(
@@ -445,6 +452,7 @@ class HeartbeatController:
             if next_run_at is None:
                 raise ValueError("schedule has no future run; update run_at before enabling")
             patch["next_run_at"] = next_run_at
+            patch["schedule"] = merged_sched.to_dict()
 
         updated = await self._store.update_job(str(job_id), patch)
         await self._scheduler.reload()

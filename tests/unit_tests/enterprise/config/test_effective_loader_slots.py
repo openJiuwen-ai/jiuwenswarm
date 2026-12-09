@@ -242,6 +242,38 @@ async def test_load_degrades_when_advanced_config_query_fails(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
+async def test_load_degrades_when_recommendation_query_fails(monkeypatch) -> None:
+    """recommendation_template 表未建时跳过该槽位，其余槽位仍加载。"""
+    _stub_db(monkeypatch)
+
+    async def _recommendation_query_boom(slot: str, template_ids: list[str]):
+        if slot == "recommendation":
+            raise RuntimeError("no such table: recommendation_template")
+        if slot == "mcp":
+            return [{"template_id": "m1", "data": {}}]
+        return []
+
+    monkeypatch.setattr(
+        loader.db_queries,
+        "fetch_templates_by_slot",
+        _recommendation_query_boom,
+    )
+    monkeypatch.setattr(
+        loader.db_queries,
+        "list_records",
+        _fake_list_records_with_refs({"recommendation": ["rec1"], "mcp": ["m1"]}),
+    )
+
+    result = await load_effective_enterprise_config(
+        _request(), DEFAULT_AGENT_LOAD_SLOTS
+    )
+
+    assert result is not None
+    assert result.recommendation is None
+    assert result.mcp == [{"template_id": "m1", "data": {}}]
+
+
+@pytest.mark.asyncio
 async def test_load_with_mixed_enum_and_str_slots(monkeypatch) -> None:
     """混合槽位集合（枚举 + react 裸字符串）能完整走通加载流程。
 
@@ -262,6 +294,7 @@ async def test_load_with_mixed_enum_and_str_slots(monkeypatch) -> None:
     assert "react" in result.debug["load_slots"]
     assert "execution_guard" in result.debug["load_slots"]
     assert "advanced_config" in result.debug["load_slots"]
+    assert "recommendation" in result.debug["load_slots"]
 
 
 @pytest.mark.asyncio
@@ -382,3 +415,20 @@ async def test_load_swarmflow_unconfigured_returns_none(monkeypatch) -> None:
     assert result is not None
     assert result.swarmflow is None
     assert result.swarmflow_load_failed is False
+
+
+def test_literal_slot_map_truncates_single_value_slots() -> None:
+    """高级配置 / A2UI / 推荐为单值槽位，多引用时只保留首条。"""
+    out = loader._literal_slot_template_id_map(
+        {
+            "advanced_config": ["ac1", "ac2"],
+            "a2ui": ["ui1", "ui2"],
+            "recommendation": ["rec1", "rec2"],
+            "mcp": ["m1", "m2"],
+        }
+    )
+    assert out["advanced_config"] == ["ac1"]
+    assert out["a2ui"] == ["ui1"]
+    assert out["recommendation"] == ["rec1"]
+    # 多值槽位保持原样
+    assert out["mcp"] == ["m1", "m2"]

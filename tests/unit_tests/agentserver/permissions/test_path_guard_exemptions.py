@@ -226,3 +226,35 @@ async def test_team_skill_roots_follow_current_member_visibility(guard):
     disabled.add(guard.skill.name)
     await skill_rail.reload_skills()
     assert await _level(guard, "read_file", {"file_path": str(guard.guide)}) == PermissionLevel.ASK
+
+
+@pytest.mark.parametrize("evidence", ["defaults", "rule", "count", "path", "action", "duplicate"])
+def test_exemptions_require_agreement_with_the_original_call(tmp_path, evidence):
+    from unittest.mock import Mock
+    from jiuwenswarm.agents.harness.common.rails.permissions.path_guard_exemptions import PathGuardExemptions
+
+    root = str(tmp_path / "skills")
+    path = root + "/guide.md"
+    args = {"command": f"cat {path}"}
+    rule, paths, asks = "file_guard:defaults", [path], [(path, "read")]
+    if evidence == "rule":
+        rule = "file_guard:glob"
+    elif evidence == "count":
+        paths = [path, path]
+    elif evidence == "path":
+        paths = [path + ".other"]
+    elif evidence == "action":
+        asks = [(path, "exec")]
+    elif evidence == "duplicate":
+        rule += "|file_guard:defaults"
+        paths = [path, path]
+        asks = [(path, "read"), (path, "write")]
+    result = SimpleNamespace(permission=PermissionLevel.ASK, matched_rule=rule, external_paths=paths)
+    sdk = Mock()
+    sdk.evaluate.return_value = result
+    sdk.collect_ask_accesses.return_value = asks
+    guard = PathGuardExemptions(sdk, lambda: [root])
+
+    assert guard.evaluate("bash", args) is (None if evidence == "defaults" else result)
+    assert guard.collect_ask_accesses("bash", args) == ([] if evidence == "defaults" else asks)
+    assert all(call.args == ("bash", args) for call in sdk.evaluate.call_args_list)

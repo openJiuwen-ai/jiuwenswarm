@@ -237,7 +237,7 @@ test('a partial run keeps counts and item errors in collapsed details without ho
   assert.equal(card.failureHidden, true);
   assert.equal(card.detailsExpanded, 'false');
   assert.equal(card.failureCounts, 'personalContext.services.failureCounts:20/19/1');
-  assert.equal(card.failureItems.length, 5);
+  assert.equal(card.failureItems.length, 7);
   assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:3');
   assert.ok(card.failure);
   assert.ok(card.result.includes('personalContext.services.createdNodes:7/7'));
@@ -393,6 +393,38 @@ test('details toggle per card, survive same-run polling and reset for a new run 
         'personalContext.services.failureCounts:10/8/2');
     },
   });
+});
+
+test('local collection lists every reported relative path in live and historical failures', async () => {
+  const refs = Array.from({ length: 8 }, (_, index) => `folder-${index}/会议纪要.docx`);
+  const result = {
+    item_errors: refs.map(item_ref => ({ item_ref, code: 154002, message: 'read failed', failed_at: '2026-12-04' })),
+    omitted_item_errors: 2,
+  };
+  for (const currentRun of [undefined, { run_state: 'idle' }]) {
+    const card = await renderStatus({ runState: 'failed', failed: 10, result, currentRun });
+    assert.deepEqual(card.failureItems.map(item => item.ref), refs);
+    assert.equal(card.failureOmitted, 'personalContext.services.failureOmitted:2');
+  }
+});
+
+test('local batch processing failures without item diagnostics explain the missing file attribution', async () => {
+  const card = await renderStatus({ runState: 'failed', result: { last_error_stage: 'pipeline' } });
+  assert.ok(card.markup.includes('personalContext.services.failureFileUnknown'));
+  assert.deepEqual(card.failureItems, []);
+});
+
+test('pipeline failure stays distinct from previously quarantined files', async () => {
+  const result = {
+    last_error_stage: 'pipeline',
+    item_errors: [{ item_ref: 'old/notes.md', code: 154002, message: 'read failed', failed_at: '2026-11-24' }],
+  };
+  for (const currentRun of [undefined, { run_state: 'idle' }]) {
+    const card = await renderStatus({ runState: 'failed', failed: 0, result, currentRun });
+    assert.ok(card.markup.includes('personalContext.services.failureFileUnknown'));
+    assert.ok(card.markup.includes('personalContext.services.quarantinedFiles'));
+    assert.equal(card.failureItems[0].ref, 'old/notes.md');
+  }
 });
 
 test('a successful run renders no failure panel', async () => {

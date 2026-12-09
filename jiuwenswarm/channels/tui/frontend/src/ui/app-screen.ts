@@ -3711,7 +3711,7 @@ export class AppScreen implements Component, Focusable {
       // /memory（无参）及 /memory <edit|status|toggle|open>（无后续参数）
       // 打开 MemoryView 页签控制台；带参数的形式（/memory edit <path>、/memory toggle <key>）
       // 不匹配，继续走命令分发器（保留 completion）。
-      const memMatch = text.match(/^\/memory(?:\s+(edit|status|toggle|open))?$/);
+      const memMatch = text.match(/^\/(?:memory|mem)(?:\s+(edit|status|toggle|open))?$/);
       if (memMatch) {
         this.editor.addToHistory(text);
         this.editor.setText("");
@@ -9707,6 +9707,32 @@ export class AppScreen implements Component, Focusable {
       isPermissionRequest(pendingQuestion.source, question.question);
     const lines: string[] = [];
 
+    // 现象一修复：长问题文本按终端剩余高度截断，保住标题行和选项区，
+    // 防止 buildAppScreenLines 的 slice(-height) 把整张卡从屏幕顶部切没
+    // 后键盘路由仍被 questionList 占据（隐形模态吞键）。
+    const reservedRows = 6; // editor + status + shortcut 提示行
+    const questionTextBudget = Math.max(
+      1,
+      this.tui.terminal.rows - reservedRows - (question.options.length > 0 ? 2 : 0),
+    );
+    const wrapQuestionText = (text: string): string[] => {
+      const wrapped = wrapPlainText(text, width).map((line) =>
+        padToWidth(palette.status.warning(line), width),
+      );
+      if (wrapped.length <= questionTextBudget) {
+        return wrapped;
+      }
+      return [
+        ...wrapped.slice(0, questionTextBudget - 1),
+        padToWidth(
+          palette.status.warning(
+            wrapPlainText(text, width).slice(questionTextBudget - 1)[0]?.slice(0, -1) + "…",
+          ),
+          width,
+        ),
+      ];
+    };
+
     if (planApprovalRequest && !this.otherInputMode) {
       const title = getPendingQuestionTitle(
         pendingQuestion.source,
@@ -9715,9 +9741,7 @@ export class AppScreen implements Component, Focusable {
         total,
         pendingQuestion.planApprovalKind,
       );
-      lines.push(
-        ...wrapPlainText(title, width).map((line) => padToWidth(palette.status.warning(line), width)),
-      );
+      lines.push(...wrapQuestionText(title));
     } else if (permissionRequest && !this.otherInputMode) {
       const summary = parsePermissionSummary(question.question);
       const title = getPendingQuestionTitle(
@@ -9730,10 +9754,7 @@ export class AppScreen implements Component, Focusable {
       lines.push(...renderPermissionBlock(width, summary, title));
     } else if (this.otherInputMode) {
       lines.push(
-        ...wrapPlainText(
-          `[${question.header || "Question"}${progress}] ${question.question}`,
-          width,
-        ).map((line) => padToWidth(palette.status.warning(line), width)),
+        ...wrapQuestionText(`[${question.header || "Question"}${progress}] ${question.question}`),
       );
       if (question.options.length > 0) {
         lines.push("");
@@ -9764,17 +9785,31 @@ export class AppScreen implements Component, Focusable {
       );
     } else {
       lines.push(
-        ...wrapPlainText(
-          `[${question.header || "Question"}${progress}] ${question.question}`,
-          width,
-        ).map((line) => padToWidth(palette.status.warning(line), width)),
+        ...wrapQuestionText(`[${question.header || "Question"}${progress}] ${question.question}`),
       );
     }
 
     if (this.questionCheckboxList !== null) {
+      // 现象一修复：选项窗口按终端剩余高度收缩，禁止卡片总高度超过一屏
+      const checkboxList = this.questionCheckboxList as unknown as { maxVisible: number };
+      checkboxList.maxVisible = Math.max(
+        1,
+        Math.min(checkboxList.maxVisible, Math.max(1, this.tui.terminal.rows - lines.length - 8)),
+      );
       const checkboxLines = this.questionCheckboxList.render(width);
       lines.push(...checkboxLines);
     } else if (this.questionList !== null) {
+      // 现象一修复：同上，SelectList 窗口收缩（含 preview/details 拼接后的总行数封顶）
+      const baseMaxVisible =
+        pendingQuestion.source === "permission_interrupt" ||
+        pendingQuestion.source === "confirm_interrupt"
+          ? 4
+          : 20;
+      const questionList = this.questionList as unknown as { maxVisible: number };
+      questionList.maxVisible = Math.max(
+        1,
+        Math.min(baseMaxVisible, Math.max(1, this.tui.terminal.rows - lines.length - 8)),
+      );
       const wrappedOptions =
         pendingQuestion.source === "ask_user_interrupt"
           ? renderWrappedQuestionOptions(
@@ -9797,6 +9832,8 @@ export class AppScreen implements Component, Focusable {
         if (hasPreview || hasDetails) {
           const previewIndent = "  ";
           const detailIndent = "              ";
+          // 现象一修复：preview/details 子行封顶，防止一张大 markdown 卡把整屏挤爆
+          const subLineBudget = Math.max(1, this.tui.terminal.rows - lines.length - 10);
           const subLines: string[] = [];
           // Markdown preview (ASCII mockups / code snippets) rendered with the
           // same renderer as assistant messages so monospace alignment survives.
@@ -9816,6 +9853,10 @@ export class AppScreen implements Component, Focusable {
                 ...renderWrappedText(Math.max(1, width), `${detailIndent}${d}`, palette.text.dim),
               );
             }
+          }
+          if (subLines.length > subLineBudget) {
+            subLines.length = subLineBudget;
+            subLines.push(previewIndent + "…");
           }
           // SelectList.render() layout: [visible item 0..N-1, (scroll indicator?)]
           // Replicate its scroll-window calculation to find where the selected

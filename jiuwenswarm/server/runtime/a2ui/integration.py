@@ -172,12 +172,21 @@ def begin_enterprise_a2ui(adapter: Any):
 
     返回值交给 :func:`end_enterprise_a2ui`。本轮中途用
     :func:`refresh_enterprise_a2ui` 就地更新，不要再 begin 一次。
+
+    同一份 Agent config 也挂到 recommendation 快照，让话题/提示开关读企业模板。
     """
     if not _is_enterprise_edition():
         return None
+    from jiuwenswarm.common.recommendation_config_source import (
+        begin_recommendation_snapshot,
+    )
     from jiuwenswarm.server.runtime.a2ui.config import begin_a2ui_snapshot
 
-    return begin_a2ui_snapshot(_adapter_config(adapter))
+    config = _adapter_config(adapter)
+    return (
+        begin_a2ui_snapshot(config),
+        begin_recommendation_snapshot(config),
+    )
 
 
 def refresh_enterprise_a2ui(adapter: Any):
@@ -187,9 +196,17 @@ def refresh_enterprise_a2ui(adapter: Any):
     """
     if not _is_enterprise_edition():
         return None
+    from jiuwenswarm.common.recommendation_config_source import (
+        refresh_recommendation_snapshot,
+    )
     from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_snapshot
 
-    return refresh_a2ui_snapshot(_adapter_config(adapter))
+    config = _adapter_config(adapter)
+    a2ui = refresh_a2ui_snapshot(config)
+    recommendation = refresh_recommendation_snapshot(config)
+    if a2ui is None and recommendation is None:
+        return None
+    return (a2ui, recommendation)
 
 
 def use_enterprise_a2ui_config(config: dict[str, Any] | None):
@@ -199,17 +216,33 @@ def use_enterprise_a2ui_config(config: dict[str, Any] | None):
     """
     if not _is_enterprise_edition():
         return None
+    from jiuwenswarm.common.recommendation_config_source import (
+        refresh_recommendation_snapshot,
+    )
     from jiuwenswarm.server.runtime.a2ui.config import refresh_a2ui_snapshot
 
-    return refresh_a2ui_snapshot(config if isinstance(config, dict) else None)
+    payload = config if isinstance(config, dict) else None
+    a2ui = refresh_a2ui_snapshot(payload)
+    recommendation = refresh_recommendation_snapshot(payload)
+    if a2ui is None and recommendation is None:
+        return None
+    return (a2ui, recommendation)
 
 
 def end_enterprise_a2ui(snapshot: Any) -> None:
     """结束 begin / use 返回的快照。None（个人版或只是就地更新）为空操作。"""
     if snapshot is None:
         return
+    from jiuwenswarm.common.recommendation_config_source import (
+        end_recommendation_snapshot,
+    )
     from jiuwenswarm.server.runtime.a2ui.config import end_a2ui_snapshot
 
+    # 新路径返回 (a2ui, recommendation)；旧单快照仍兼容。
+    if isinstance(snapshot, tuple) and len(snapshot) == 2:
+        end_a2ui_snapshot(snapshot[0])
+        end_recommendation_snapshot(snapshot[1])
+        return
     end_a2ui_snapshot(snapshot)
 
 

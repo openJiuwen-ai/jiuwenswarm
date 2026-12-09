@@ -22,6 +22,8 @@ from .schemas import (
     SOURCE_CONFIG_SLOT,
     A2UI_ENTITY_TABLE,
     A2UI_SLOT,
+    RECOMMENDATION_ENTITY_TABLE,
+    RECOMMENDATION_SLOT,
     SLOT_ENTITY_TABLE,
     TemplateRefSlot,
 )
@@ -43,6 +45,9 @@ def _resolve_slot_storage(slot: str) -> tuple[str, str]:
     if slot == A2UI_SLOT:
         # e2a 协议包尚未登记 A2UI 槽位，仓内字符串接线。
         return A2UI_ENTITY_TABLE, "template_id"
+    if slot == RECOMMENDATION_SLOT:
+        # e2a 协议包尚未登记 RECOMMENDATION 槽位，仓内字符串接线。
+        return RECOMMENDATION_ENTITY_TABLE, "template_id"
     try:
         slot_key = TemplateRefSlot(slot)
     except ValueError as exc:

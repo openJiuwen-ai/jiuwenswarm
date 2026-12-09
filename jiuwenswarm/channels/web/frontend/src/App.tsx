@@ -15,7 +15,11 @@ import { ApplicationConversationRuntimes } from './applicationPlugins/Applicatio
 import { AssetPublishHost } from './components/AssetPublishDrawer';
 import { PluginReplacementDialog } from './components/ConnectorMarket/PluginReplacementDialog';
 import { isEnterprise, ENTERPRISE_HIDDEN_NAV_ITEMS, PERSONAL_HIDDEN_NAV_ITEMS } from './edition';
-import { isTeamSessionLive, retainBubblesArrivedDuringHistory } from './services/sessionLive';
+import {
+  isTeamSessionLive,
+  mergeLiveTeamMessagesDuringHistory,
+  retainBubblesArrivedDuringHistory,
+} from './services/sessionLive';
 
 function isAuthRequiredError(error: unknown): boolean {
   const value = error as { code?: unknown; status?: unknown; payload?: unknown } | undefined;
@@ -3609,11 +3613,14 @@ function AppContent({
           ),
         );
         const previousMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
-        const replacement = retainBubblesArrivedDuringHistory(
-          restored,
-          idsAtHistoryStart,
+        const replacement = mergeLiveTeamMessagesDuringHistory(
+          retainBubblesArrivedDuringHistory(
+            restored,
+            idsAtHistoryStart,
+            previousMessages,
+            isTeamSessionLive(sessionId),
+          ),
           previousMessages,
-          isTeamSessionLive(sessionId),
         );
         const replacementIds = new Set(replacement.map((message) => message.id));
         const removedIds = previousMessages
@@ -3671,15 +3678,19 @@ function AppContent({
         pendingCronUserSeedsRef.current.delete(sessionId);
         historyAutoRetryRef.current.delete(sessionId);
         if (!alreadyRestored) {
+          const currentMessages = useChatStore.getState().getRuntime(sessionId)?.messages ?? [];
           replaceHistoryMessages(
             sessionId,
-            retainBubblesArrivedDuringHistory(
-              mergePersistedGoalCompletionMessages(
-                sessionId, mergeCronRunUserSeed([], sessionId, seed),
+            mergeLiveTeamMessagesDuringHistory(
+              retainBubblesArrivedDuringHistory(
+                mergePersistedGoalCompletionMessages(
+                  sessionId, mergeCronRunUserSeed([], sessionId, seed),
+                ),
+                idsAtHistoryStart,
+                currentMessages,
+                isTeamSessionLive(sessionId),
               ),
-              idsAtHistoryStart,
-              useChatStore.getState().getRuntime(sessionId)?.messages ?? [],
-              isTeamSessionLive(sessionId),
+              currentMessages,
             ),
             true,
           );
@@ -6213,6 +6224,9 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
                     chat={(
                       <ChatPanel
                         promptSuggestionBox={promptSuggestionBox}
+                        topicRecommendationEnabled={normalizeConfigBoolean(
+                          serverConfig?.topic_recommendation_enabled,
+                        )}
                         onOpenGeneralSettings={() => requestSettingsModule('general')}
                         onSendMessage={handleSendMessage}
                         onEnsureSession={ensureApplicationPluginSession}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 import copy
+from collections.abc import Callable
 import contextvars
 from concurrent.futures import Future
 from dataclasses import dataclass, field as dataclass_field, replace as dataclass_replace
@@ -28,6 +29,7 @@ from agent_gateway.common.mode_matrix import (
     deprecate_mode,
     is_new_canonical_mode,
     is_team_mode,
+    is_team_plan_mode,
 )
 
 from jiuwenswarm.common.cron_session import cron_session_has_job_identity
@@ -369,6 +371,7 @@ def compare_and_set_session_mode(
     *,
     channel_id: str,
     user_id: str,
+    recheck_team_plan: Callable[[], None] | None = None,
 ) -> tuple[str | None, dict[str, Any], bool]:
     """Commit a mode change while keeping the Session's project index fixed."""
     from jiuwenswarm.server.runtime.session import lifecycle as lc
@@ -412,6 +415,10 @@ def compare_and_set_session_mode(
                     raise SessionModeConflictError(
                         f"session mode changed from {expected_mode!r} to {previous_mode!r}"
                     )
+            if is_team_plan_mode(target_mode):
+                if recheck_team_plan is None:
+                    raise SessionModeConflictError("Team Plan admission must be verified. Retry the request.")
+                recheck_team_plan()
             revision = _mode_revision(current.get("mode_revision")) + 1
             options = _MetadataWriteOptions(
                 merge_fields=frozenset({"mode", "mode_revision"}),
@@ -1337,7 +1344,7 @@ def _merge_rebound_fields(current: dict[str, Any], metadata: dict[str, Any]) -> 
     rebind。这里以磁盘当前值为准覆盖这几个字段, 其余字段仍用快照值。
     """
     merged = metadata.copy()
-    for field in ("project_id", "project_dir", "work_mode", "channel_metadata"):
+    for field in ("project_id", "project_dir", "work_mode", "mode", "channel_metadata"):
         if field in current:
             merged[field] = current[field]
     return merged
@@ -2284,8 +2291,11 @@ def sync_session_request_metadata(
         if is_chat_turn:
             metadata["last_message_at"] = _current_timestamp()
 
+    changed_fields = _changed_fields(before, metadata)
+    # Commit explicit TUI role changes before a subsequent project rebind reads the disk.
     _enqueue_write(session_id, metadata, preserve_pin_fields=True,
-                   merge_fields=_changed_fields(before, metadata))
+                   sync_write=channel_id == "tui" and "mode" in changed_fields,
+                   merge_fields=changed_fields)
     # Execution fallback may come from legacy metadata rather than the request.
     if not is_agentos_workspace_fallback(
         channel_id=channel_id,
@@ -2715,6 +2725,10 @@ def rebind_session_project(
     metadata["project_id"] = (project_id or "").strip()
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
+    current_mode = normalize_switchable_session_mode(metadata.get("mode"))
+    if current_mode is not None:
+        role, _, phase = current_mode.split(".")
+        metadata["mode"] = f"{role}.{metadata['work_mode']}.{phase}"
     # 同步 channel_metadata.project_dir / cwd：/resume 的 current-dir 过滤
     # 优先读 channel_metadata（见 resolve_tui_session_project_path），只改顶层
     # project_dir 会导致会话仍被归到旧目录。
@@ -2745,7 +2759,7 @@ def rebind_session_project(
         metadata,
         sync_write=True,
         preserve_pin_fields=True,
-        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "channel_metadata"}),
+        merge_fields=frozenset({"project_id", "project_dir", "work_mode", "mode", "channel_metadata"}),
     )
     return metadata
 

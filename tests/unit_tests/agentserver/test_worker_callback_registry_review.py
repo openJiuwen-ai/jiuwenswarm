@@ -112,14 +112,8 @@ async def test_cleanup_cancellation_preserves_original_startup_error(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_app_services", [True, False])
 async def test_worker_enforce_surfaces_http_startup_failure(
-    monkeypatch, worker_callback_framework, missing_app_services,
+    monkeypatch, missing_app_services, worker_callback_framework,
 ):
-    """Startup failure cleanup must not close the process-wide ResourceKernel.
-
-    ``start_worker_runtime`` calls ``WorkerRuntime.shutdown`` on failure, which
-    closes ``process_kernel()``. Isolate the singleton like the other startup-
-    failure cases in this module so xdist workers are not poisoned.
-    """
     from jiuwenswarm.agents.harness.common.rails import session_token_usage_rail
     from jiuwenswarm.common import config, credentials
     from jiuwenswarm.extensions_v2 import assembly

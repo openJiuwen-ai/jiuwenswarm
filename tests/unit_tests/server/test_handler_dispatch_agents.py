@@ -465,7 +465,7 @@ class TestExtensionHandlers:
         assert extensions_handlers._harness_error_code(ValueError("native package")) == "BAD_REQUEST"
 
 
-def _install_fake_permissions_rpc(monkeypatch: pytest.MonkeyPatch, dispatch) -> None:
+def _install_fake_permissions_rpc(monkeypatch: pytest.MonkeyPatch, dispatch, serve=None) -> None:
     """挡住会拉起重依赖的权限包，只留这次测试要用的分发函数。"""
     rpc_name = "jiuwenswarm.agents.harness.common.rails.permissions.permissions_config_rpc"
     for name in (
@@ -476,8 +476,13 @@ def _install_fake_permissions_rpc(monkeypatch: pytest.MonkeyPatch, dispatch) -> 
             package = types.ModuleType(name)
             package.__path__ = []
             monkeypatch.setitem(sys.modules, name, package)
+
+    async def _serve(_request, _schedule_reload):
+        return None
+
     rpc = types.ModuleType(rpc_name)
     rpc.dispatch_permissions_config_request = dispatch
+    rpc.serve_permission_policy = serve or _serve
     monkeypatch.setitem(sys.modules, rpc_name, rpc)
 
 
@@ -526,6 +531,40 @@ class TestPermissionAndOpsHandlers:
         await permissions_handlers.handle_permissions_config(ctx)
         assert sink.responses[0].ok is True
         assert calls == [{"captured": True}]
+
+    async def test_policy_response_returns_without_dispatch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[object] = []
+        dispatched: list[object] = []
+
+        def _dispatch(request: AgentRequest) -> AgentResponse:
+            dispatched.append(request.req_method)
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={"updated": True},
+            )
+
+        async def _serve(request: AgentRequest, _schedule_reload) -> AgentResponse:
+            return AgentResponse(
+                request_id=request.request_id,
+                channel_id=request.channel_id,
+                ok=True,
+                payload={"rules": []},
+            )
+
+        _install_fake_permissions_rpc(monkeypatch, _dispatch, _serve)
+        services = SimpleNamespace(
+            agent_manager=SimpleNamespace(
+                schedule_permissions_reload=lambda config: calls.append(config)
+            )
+        )
+        ctx, sink = _ctx(ReqMethod.PERMISSIONS_POLICY_GET, services=services)
+        await permissions_handlers.handle_permissions_config(ctx)
+        assert sink.responses[0].ok is True
+        assert sink.responses[0].payload == {"rules": []}
+        assert dispatched == []
+        assert calls == []
 
     async def test_prewarm_rejects_a_missing_channel_list(self) -> None:
         ctx, sink = _ctx(ReqMethod.AGENT_PREWARM_SYNC, {})

@@ -242,10 +242,13 @@ def test_partial_missing_and_actual_zero_remain_distinct(sessions, kind):
 
 @pytest.mark.parametrize("raw", ['{broken', '[]\n', '42\n'])
 def test_corrupt_history_is_not_silent_zero(sessions, raw):
-    path = _save(sessions, "s1", [])
-    path.write_text(raw, encoding="utf-8")
+    path = _save(sessions, "s1", [{"role": "user", "request_id": "r1"}])
+    with path.open("a", encoding="utf-8") as source:
+        source.write(raw)
     with pytest.raises(stats.SessionStatisticsError):
         stats.read_session_turns("s1")
+    with pytest.raises(stats.SessionStatisticsError):
+        stats.read_session_usage("s1")
 
 
 @pytest.mark.parametrize("bad", [-1, float("nan"), float("inf"), True, "12"])
@@ -263,12 +266,34 @@ def test_write_queue_timeout_is_not_empty_success(sessions, monkeypatch):
 
 
 def test_io_failure_is_not_silent_zero(sessions, monkeypatch):
-    def denied(session_id):
+    def denied(_session_id):
         raise PermissionError("unreadable")
 
-    monkeypatch.setattr(stats, "read_committed_main_history", denied)
+    monkeypatch.setattr(history, "get_read_history_path", denied)
     with pytest.raises(stats.SessionStatisticsError):
         stats.read_session_turns("s1")
+
+
+@pytest.mark.parametrize("reader", [stats.read_session_turns, stats.read_session_usage])
+def test_iteration_failure_is_not_silent_zero(sessions, monkeypatch, reader):
+    _save(sessions, "s1", [{"role": "user", "request_id": "r1"}])
+
+    def unreadable(_lines):
+        yield {"role": "user", "request_id": "r1"}
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(history, "_iter_strict_history_jsonl", unreadable)
+    with pytest.raises(stats.SessionStatisticsError):
+        reader("s1")
+    assert not history.FILE_LOCK.locked()
+
+
+def test_unfinished_snapshot_is_not_a_partial_transcript(sessions):
+    _save(sessions, "s1", [{"role": "user", "request_id": "r1"}, {"role": "user", "request_id": "r2"}])
+    with pytest.raises(ValueError, match="consumed fully"):
+        with history.open_committed_main_history("s1") as records:
+            next(iter(records))
+    assert not history.FILE_LOCK.locked()
 
 
 def test_deleted_session_and_statistics_reload_need_no_cache(sessions):
@@ -287,12 +312,12 @@ async def test_query_cancellation_has_no_business_write(sessions, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
 
-    def wait_read(session_id):
+    def wait_read(timeout=10):
         entered.set()
         assert release.wait(5)
-        return []
+        return True
 
-    monkeypatch.setattr(stats, "read_committed_main_history", wait_read)
+    monkeypatch.setattr(history, "flush_pending_writes", wait_read)
     task = asyncio.create_task(session_turns(_ops()))
     try:
         assert await asyncio.to_thread(entered.wait, 5)

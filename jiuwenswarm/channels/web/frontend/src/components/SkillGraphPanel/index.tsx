@@ -1347,6 +1347,7 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
   useEffect(() => {
     let frame = 0;
     let mounted = true;
+    let running = false;
 
     const stepSimulation = () => {
       const nodes = visibleRef.current.nodes;
@@ -1540,15 +1541,37 @@ export const SkillGraphPanel = forwardRef<SkillGraphPanelHandle, SkillGraphPanel
     };
 
     const tick = () => {
-      if (!mounted) return;
+      if (!mounted || !running) return;
       stepSimulation();
       draw();
       frame = window.requestAnimationFrame(tick);
     };
-    tick();
+    const start = () => {
+      if (!mounted || running) return;
+      running = true;
+      frame = window.requestAnimationFrame(tick);
+    };
+    const stop = () => {
+      running = false;
+      window.cancelAnimationFrame(frame);
+    };
+    // 面板持久挂载（离开 skills 导航仅 display:none），rAF 是页面级的——画布不可见时
+    // 循环仍以 60fps 全量重绘烧 CPU。按画布可见性门控：不可见暂停、重新可见恢复；
+    // 环境无 IntersectionObserver（老 jsdom 等）时保持旧行为持续运行。
+    let visibilityObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver === 'function') {
+      visibilityObserver = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) start();
+        else stop();
+      }, { threshold: 0 });
+      const canvas = canvasRef.current;
+      if (canvas) visibilityObserver.observe(canvas);
+    }
+    start();
     return () => {
       mounted = false;
-      window.cancelAnimationFrame(frame);
+      stop();
+      visibilityObserver?.disconnect();
     };
   }, []);
 
