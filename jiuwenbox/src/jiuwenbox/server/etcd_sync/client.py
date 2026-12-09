@@ -11,14 +11,21 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 from urllib.parse import urlparse
 
 import httpx
 import yaml
 
-from jiuwenbox.server.etcd_sync import COMPONENT_NAME, CONFIG_SYNC_KEY
+from jiuwenbox.server.etcd_sync import (
+    COMPONENT_NAME,
+    CONFIG_SYNC_KEY,
+    ETCD_TLS_CA_ENV,
+    ETCD_TLS_CERT_ENV,
+    ETCD_TLS_KEY_ENV,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +47,61 @@ def _unb64(text: str | None) -> bytes:
     if not text:
         return b""
     return base64.b64decode(text.encode("ascii"))
+
+
+@dataclass(frozen=True)
+class EtcdTlsMaterial:
+    """Client certificate material for an mTLS etcd JSON gateway."""
+
+    ca: str
+    cert: str
+    key: str
+
+
+def _tls_trio(env: Mapping[str, str], keys: tuple[str, str, str]) -> EtcdTlsMaterial | None:
+    values = tuple((env.get(key) or "").strip() for key in keys)
+    if not any(values):
+        return None
+    if not all(values):
+        raise EtcdError(
+            "etcd TLS material is incomplete; set " + ", ".join(keys) + " together"
+        )
+    return EtcdTlsMaterial(ca=values[0], cert=values[1], key=values[2])
+
+
+def etcd_tls_from_env(env: Mapping[str, str] | None = None) -> EtcdTlsMaterial | None:
+    """Load the caller-supplied etcd client certificate.
+
+    The three paths are ``JIUWENBOX_ETCD_TLS_CA``, ``JIUWENBOX_ETCD_TLS_CERT``,
+    and ``JIUWENBOX_ETCD_TLS_KEY``. This reader does not look up a deployment's
+    own certificate layout.
+    """
+    source = os.environ if env is None else env
+    return _tls_trio(
+        source,
+        (ETCD_TLS_CA_ENV, ETCD_TLS_CERT_ENV, ETCD_TLS_KEY_ENV),
+    )
+
+
+def resolve_etcd_tls(
+    endpoints: list[str],
+    tls: EtcdTlsMaterial | None,
+) -> EtcdTlsMaterial | None:
+    """Require a complete client certificate when every endpoint is HTTPS."""
+    schemes = {urlparse(endpoint).scheme for endpoint in endpoints}
+    if len(schemes) > 1:
+        raise EtcdError("etcd endpoints must all use http or all use https")
+    if "https" not in schemes:
+        return None
+    if tls is None:
+        raise EtcdError(
+            "https etcd endpoints require client certificates "
+            f"({ETCD_TLS_CA_ENV}, {ETCD_TLS_CERT_ENV}, {ETCD_TLS_KEY_ENV})"
+        )
+    for label, path in (("CA", tls.ca), ("cert", tls.cert), ("key", tls.key)):
+        if not os.path.isfile(path) or not os.access(path, os.R_OK):
+            raise EtcdError(f"etcd TLS {label} is not a readable file: {path}")
+    return tls
 
 
 def _normalize_endpoint(url: str) -> str:
@@ -88,11 +150,13 @@ class EtcdJsonClient:
         endpoints: list[str],
         *,
         timeout: float = _DEFAULT_FETCH_TIMEOUT,
+        tls: EtcdTlsMaterial | None = None,
     ) -> None:
         self._endpoints = [
             ep for ep in (_normalize_endpoint(item) for item in endpoints) if ep
         ]
         self._timeout = float(timeout)
+        self._tls = resolve_etcd_tls(self._endpoints, tls)
         self._index = 0
         self._client: httpx.AsyncClient | None = None
 
@@ -109,7 +173,11 @@ class EtcdJsonClient:
 
     async def _http(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self._timeout)
+            kwargs: dict[str, Any] = {"timeout": self._timeout}
+            if self._tls is not None:
+                kwargs["verify"] = self._tls.ca
+                kwargs["cert"] = (self._tls.cert, self._tls.key)
+            self._client = httpx.AsyncClient(**kwargs)
         return self._client
 
     async def aclose(self) -> None:
@@ -299,10 +367,12 @@ class PolicySyncClient:
         key: str = CONFIG_SYNC_KEY,
         fetch_timeout_seconds: float = _DEFAULT_FETCH_TIMEOUT,
         etcd_client_factory: Callable[..., EtcdJsonClient] | None = None,
+        tls: EtcdTlsMaterial | None = None,
     ) -> None:
         self._endpoints = parse_etcd_endpoints(etcd_endpoints)
         self._key = key or CONFIG_SYNC_KEY
         self._timeout = float(fetch_timeout_seconds)
+        self._tls = resolve_etcd_tls(self._endpoints, tls)
         self._factory = etcd_client_factory or EtcdJsonClient
         self._client: EtcdJsonClient | None = None
 
@@ -312,7 +382,14 @@ class PolicySyncClient:
 
     def _ensure_client(self) -> EtcdJsonClient:
         if self._client is None:
-            self._client = self._factory(self._endpoints, timeout=self._timeout)
+            if self._factory is EtcdJsonClient:
+                self._client = EtcdJsonClient(
+                    self._endpoints,
+                    timeout=self._timeout,
+                    tls=self._tls,
+                )
+            else:
+                self._client = self._factory(self._endpoints, timeout=self._timeout)
         return self._client
 
     async def aclose(self) -> None:
@@ -394,8 +471,11 @@ __all__ = [
     "EtcdJsonClient",
     "EtcdKv",
     "EtcdRangeResult",
+    "EtcdTlsMaterial",
     "FetchResult",
     "PolicySyncClient",
+    "etcd_tls_from_env",
     "extract_section",
     "parse_etcd_endpoints",
+    "resolve_etcd_tls",
 ]
