@@ -6036,7 +6036,6 @@ class SkillManager:
             "prebuilt_not_removable",
             "SKILL_REFERENCED_BY_PACK",
             "SKILL_REMOVE_FAILED",
-            "SKILL_STATE_SAVE_FAILED",
             "SKILL_INVENTORY_BUSY",
             "not_found",
         }
@@ -7852,6 +7851,10 @@ class SkillManager:
             _log_rejected_name("skills.marketplace.remove", "marketplace", name, exc)
             return {"success": False, "detail": str(exc)}
 
+        # 未登记的源不触碰磁盘，避免删除同名但不受该接口管理的目录。
+        if not any(m.get("name") == name for m in self._get_marketplaces()):
+            return {"success": False, "detail": f"marketplace 不存在: {name}"}
+
         # 先删缓存，成功后再清账本：否则缓存删不掉时记录已被清，用户
         # 没有任何入口重试清理。缓存目录不存在时不算失败。
         cache_removed = False
@@ -7873,8 +7876,15 @@ class SkillManager:
                     }
 
         removed = self._remove_marketplace(name)
-        if not removed:
-            return {"success": False, "detail": f"marketplace 不存在: {name}"}
+        if removed is False:
+            result = self._skill_state_save_failed_result(name)
+            result["cache_removed"] = cache_removed
+            result["detail"] = (
+                "marketplace 缓存已删除，但源记录保存失败，重启后可能重新出现。请稍后重试。"
+                if cache_removed
+                else result["detail"]
+            )
+            return result
 
         return {
             "success": True,
@@ -10744,6 +10754,8 @@ class SkillManager:
             return {"success": False, "detail": "缺少参数: name"}
         ok = self._set_plugin_enabled(name, True)
         if not ok:
+            if self._find_skill_installation(name=name):
+                return self._skill_state_save_failed_result(name)
             return {"success": False, "detail": f"未找到插件: {name}"}
         return {"success": True, "detail": f"插件 {name} 已启用，请执行 /reload-plugins 使其生效"}
 
@@ -10754,6 +10766,8 @@ class SkillManager:
             return {"success": False, "detail": "缺少参数: name"}
         ok = self._set_plugin_enabled(name, False)
         if not ok:
+            if self._find_skill_installation(name=name):
+                return self._skill_state_save_failed_result(name)
             return {"success": False, "detail": f"未找到插件: {name}"}
         return {"success": True, "detail": f"插件 {name} 已禁用，请执行 /reload-plugins 使其生效"}
 
@@ -10893,18 +10907,33 @@ class SkillManager:
     def _add_marketplace(self, marketplace: dict) -> bool:
         """Append one marketplace source; ``False`` means the write failed."""
         with _get_local_state_lock(self._state_file):
-            self._state.setdefault("marketplaces", []).append(marketplace)
-            self._state["marketplaces"] = self.normalize_marketplaces(self._state.get("marketplaces", []))
-            return self._save_state()
+            current = self._state.get("marketplaces", [])
+            before = list(current) if isinstance(current, list) else []
+            self._state["marketplaces"] = self.normalize_marketplaces(
+                [*before, marketplace]
+            )
+            if not self._save_state():
+                self._state["marketplaces"] = before
+                return False
+            return True
 
-    def _remove_marketplace(self, name: str) -> bool:
+    def _remove_marketplace(self, name: str) -> bool | None:
+        """Remove one marketplace source.
+
+        Returns ``None`` when no record matches, ``False`` when the record was
+        removed in memory but could not be persisted (memory is rolled back),
+        and ``True`` on success.
+        """
         with _get_local_state_lock(self._state_file):
             marketplaces = self._state.get("marketplaces", [])
             kept = [m for m in marketplaces if m.get("name") != name]
             if len(kept) == len(marketplaces):
-                return False
+                return None
+            before = list(marketplaces) if isinstance(marketplaces, list) else []
             self._state["marketplaces"] = self.normalize_marketplaces(kept)
-            self._save_state()
+            if not self._save_state():
+                self._state["marketplaces"] = before
+                return False
             return True
 
     def _set_marketplace_enabled(self, name: str, enabled: bool) -> bool:
@@ -11201,8 +11230,19 @@ class SkillManager:
     def set_skill_enabled(self, skill_name: str, enabled: bool) -> bool:
         """Persist one skill's enabled flag; ``False`` means the write failed."""
         with _get_local_state_lock(self._state_file):
+            configs = self._state.get("skill_configs")
+            had_config = isinstance(configs, dict) and skill_name in configs
+            previous = configs.get(skill_name) if isinstance(configs, dict) else None
             set_skill_enabled(self._state, skill_name, enabled)
-            return self._save_state()
+            if not self._save_state():
+                configs = self._state.get("skill_configs")
+                if isinstance(configs, dict):
+                    if had_config:
+                        configs[skill_name] = previous
+                    else:
+                        configs.pop(skill_name, None)
+                return False
+            return True
 
     def remove_skill_config(self, skill_name: str) -> None:
         with _get_local_state_lock(self._state_file):
@@ -11311,21 +11351,28 @@ class SkillManager:
         """设置插件的启用/禁用状态。传入 origin 时按来源精确匹配。"""
         with _get_local_state_lock(self._state_file):
             plugins = self._state.get("installed_plugins", [])
-            updated = False
+            target: dict[str, Any] | None = None
             for p in plugins:
                 if origin is not None:
                     rec_origin = str(p.get("origin") or "").strip()
                     if rec_origin and rec_origin == origin and p.get("name") == name:
-                        p["enabled"] = bool(enabled)
-                        updated = True
+                        target = p
                         break
                 elif p.get("name") == name:
-                    p["enabled"] = bool(enabled)
-                    updated = True
+                    target = p
                     break
-            if not updated:
+            if target is None:
                 return False
-            return self._save_state()
+            had_enabled = "enabled" in target
+            previous = target.get("enabled")
+            target["enabled"] = bool(enabled)
+            if not self._save_state():
+                if had_enabled:
+                    target["enabled"] = previous
+                else:
+                    target.pop("enabled", None)
+                return False
+            return True
 
     @staticmethod
     def _normalize_plugin(p: dict) -> dict:
@@ -14030,7 +14077,9 @@ class SkillManager:
         self._state["installed_plugins"] = [
             item for item in records if item is not record
         ]
-        self._save_state()
+        if not self._save_state():
+            self._state["installed_plugins"] = records
+            return False
         return True
 
     @_state_transactional
@@ -14066,11 +14115,15 @@ class SkillManager:
                 f"failed to remove skill directory: {entity_dir}"
             )
 
-        return self.remove_skill_installation(
+        if not self.remove_skill_installation(
             name=name,
             origin=origin,
             expected_source_type=expected,
-        )
+        ):
+            raise SkillEntityRemoveError(
+                f"failed to persist installation ledger: {entity_dir}"
+            )
+        return True
 
     @_state_transactional
     def _commit_skill_update_statuses(
