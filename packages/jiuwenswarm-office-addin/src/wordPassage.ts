@@ -171,11 +171,15 @@ Promise<Word.Range | undefined> {
       + 'them in separate edits instead.');
   }
   const first = targets[0].range.getRange(targets[0].where === 'After' ? 'End' : 'Start');
-  let last: Word.Range | undefined;
+  const last = targets.at(-1)!;
+  const replacedEnd = last.where === 'Replace' ? last.range.getRange('End') : undefined;
+  const inserted: Word.Range[] = [];
   for (let index = targets.length - 1; index >= 0; index--) {
-    const inserted = targets[index].range.insertText(hunks[index].text, targets[index].where);
-    last ??= inserted;
+    inserted[index] = targets[index].range.insertText(hunks[index].text, targets[index].where);
   }
   await context.sync();
-  return first.expandTo(last!.getRange('End'));
+  // Word moves an empty range past text inserted where it stands, and keeps a tracked deletion after the text
+  // inserted in its place, so the span is taken from the inserted text and both markers.
+  const span = first.expandTo(inserted[0]).expandTo(inserted.at(-1)!.getRange('End'));
+  return replacedEnd ? span.expandTo(replacedEnd) : span;
 }

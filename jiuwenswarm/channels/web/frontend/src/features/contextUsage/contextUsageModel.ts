@@ -123,17 +123,11 @@ export function formatContextPercent(ratio: number): string {
   return `${Number((ratio * 100).toFixed(1))}%`;
 }
 
+/** Used and limit tokens share one decimal base so the pair rendered side by side stays comparable. */
 export function formatContextTokens(value: number): string {
   if (value < 1_000) return String(value);
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`;
   return `${Number((value / 1_000).toFixed(1))}K`;
-}
-
-export function formatContextLimitTokens(value: number): string {
-  if (value < 1_000) return String(value);
-  if (value >= 1024 * 1024) {
-    return `${Number((value / (1024 * 1024)).toFixed(1))}M`;
-  }
-  return `${Number((value / 1024).toFixed(1))}K`;
 }
 
 /** Only the finite ring geometry is bounded; the displayed occupancy may exceed 100%. */

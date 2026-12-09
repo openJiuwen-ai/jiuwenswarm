@@ -17,6 +17,11 @@ def sync_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return importlib.import_module("sync_documents")
 
 
+def document_identity(sync_module: ModuleType, name: str):
+    """Use a synthetic creator email in isolated document fixtures."""
+    return sync_module.GitIdentity(name, "writer@example.invalid")
+
+
 def write_doc(root: Path, relative: str, content: str) -> Path:
     """Write a document inside an isolated asset root."""
     path = root / relative
@@ -33,10 +38,10 @@ def metadata(path: Path) -> dict:
 def test_explicit_git_author_is_preserved_on_later_sync(sync_module: ModuleType, tmp_path: Path) -> None:
     """Capture the creator once without reassigning later editors."""
     doc = write_doc(tmp_path, "specs/S_01_contract.md", "---\nauthor: null\n---\n\n# Contract\n\nOriginal body.\n")
-    identity = sync_module.GitIdentity("first-writer")
+    identity = document_identity(sync_module, "first-writer")
     sync_module.synchronize(tmp_path, identity, doc)
     assert metadata(doc)["author"] == "first-writer"
-    second = sync_module.GitIdentity("later-editor")
+    second = document_identity(sync_module, "later-editor")
     sync_module.synchronize(tmp_path, second, doc)
     assert metadata(doc)["author"] == "first-writer"
     assert "Original body." in doc.read_text(encoding="utf-8")
@@ -45,7 +50,7 @@ def test_explicit_git_author_is_preserved_on_later_sync(sync_module: ModuleType,
 def test_historical_owner_is_preserved_as_author(sync_module: ModuleType, tmp_path: Path) -> None:
     """Rename historical owner to author while retaining its exact value."""
     doc = write_doc(tmp_path, "specs/S_01_legacy.md", "---\nowner: '@old-dri'\n---\n\n# Legacy\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("importer"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "importer"), paths=["."])
     data = metadata(doc)
     assert "owner" not in data
     assert data["author"] == "@old-dri"
@@ -58,15 +63,15 @@ def test_indexes_link_features_and_bugs_to_designs(sync_module: ModuleType, tmp_
     write_doc(tmp_path, "designs/proposals/D-20261026-1200-topic/design.md", "---\nid: D-20261026-1200-topic\ntitle: Topic\nstage: proposals\nstatus: draft\nmodules: [runtime]\n---\n\n# Topic\n")
     for folder, prefix in (("features", "F"), ("bugfix", "B")):
         write_doc(tmp_path, f"{folder}/{prefix}_20261026_1200_topic.md", "---\nmodules: [runtime]\nfiles: [src/runtime.py]\ndesigns: [D-20261026-1200-topic]\n---\n\n# Change\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     for section in ("features", "bugfix"):
         index = tmp_path / section / "INDEX.md"
         text = index.read_text(encoding="utf-8")
         assert "../designs/proposals/D-20261026-1200-topic/design.md" in text
         assert "src/runtime.py" not in text and "runtime" in text
-        assert metadata(index)["author"] == "sync_documents.py"
-        assert "author_email" not in metadata(index)
+        assert metadata(index)["author"] == identity.name
+        assert metadata(index)["author_email"] == identity.email
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*.md")}
     sync_module.synchronize(tmp_path, identity, paths=["."])
     after = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*.md")}
@@ -77,7 +82,7 @@ def test_explicit_no_design_and_unknown_history_are_distinct(sync_module: Module
     """An unknown relationship cannot silently become an assertion of no design."""
     unknown = write_doc(tmp_path, "features/F_01_old.md", "# Old\n")
     current = write_doc(tmp_path, "features/F_02_fix.md", "---\ndesigns: []\ndesign_note: Small correction to existing contract\n---\n\n# Fix\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), current, paths=["features/F_01_old.md"])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), current, paths=["features/F_01_old.md"])
     assert metadata(unknown)["designs"] is None
     assert metadata(current)["designs"] == []
     text = (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
@@ -90,7 +95,7 @@ def test_invalid_design_declaration_does_not_write_partial_metadata(sync_module:
     invalid = write_doc(tmp_path, "features/F_02_invalid.md", "---\ndesigns: []\n---\n\n# Invalid\n")
     original = first.read_bytes()
     with pytest.raises(ValueError, match="design_note"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), invalid)
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), invalid)
     assert first.read_bytes() == original
     assert not (tmp_path / "INDEX.md").exists()
 
@@ -99,7 +104,7 @@ def test_legacy_nested_features_remain_discoverable(sync_module: ModuleType, tmp
     """Keep historical paths while new feature records use the flat root."""
     legacy = write_doc(tmp_path, "features/harness/F_01_old.md", "# Legacy\n")
     current = write_doc(tmp_path, "features/F_20261026_1200_new.md", "---\nmodules: [openjiuwen/harness]\ndesigns: []\ndesign_note: Direct implementation of existing contract\n---\n\n# New\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), current)
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), current)
     text = (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
     assert "harness/F_01_old.md" in text
     assert "F_20261026_1200_new.md" in text
@@ -114,7 +119,7 @@ def test_explicit_root_is_independent_of_current_directory(sync_module: ModuleTy
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    sync_module.synchronize(assets, sync_module.GitIdentity("writer"), doc)
+    sync_module.synchronize(assets, document_identity(sync_module, "writer"), doc)
     assert (assets / "INDEX.md").is_file()
     assert not (elsewhere / "INDEX.md").exists()
 
@@ -122,13 +127,16 @@ def test_explicit_root_is_independent_of_current_directory(sync_module: ModuleTy
 def test_testing_document_gets_author_but_stays_out_of_formal_indexes(sync_module: ModuleType, tmp_path: Path) -> None:
     """Apply authorship to local handoff documents without exposing them in indexes."""
     doc = write_doc(tmp_path, "designs/testing/topic/testing.md", "---\nauthor: null\n---\n\n# Local handoff\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), doc)
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), doc)
     assert metadata(doc)["author"] == "writer"
     assert "Local handoff" not in (tmp_path / "INDEX.md").read_text(encoding="utf-8")
     assert "Local handoff" not in (tmp_path / "designs/INDEX.md").read_text(encoding="utf-8")
 
 
-def test_cli_reads_git_identity_for_the_target_document_root(sync_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("relative", [False, True])
+def test_cli_reads_git_identity_for_the_target_document_root(
+    sync_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool,
+) -> None:
     """An explicit asset root uses its own repository-effective identity."""
     doc = write_doc(tmp_path, "specs/S_01_contract.md", "# Contract\n")
     observed: list[Path] = []
@@ -136,18 +144,21 @@ def test_cli_reads_git_identity_for_the_target_document_root(sync_module: Module
     def target_identity(path: Path) -> object:
         """Record the identity lookup context without changing Git configuration."""
         observed.append(path)
-        return sync_module.GitIdentity("target-writer")
+        return document_identity(sync_module, "target-writer")
 
     monkeypatch.setattr(sync_module, "git_identity", target_identity)
-    assert sync_module.main(["--root", str(tmp_path), "--document", str(doc)]) == 0
+    monkeypatch.chdir(tmp_path.parent)
+    document = doc.relative_to(tmp_path.parent) if relative else doc
+    assert sync_module.main(["--root", str(tmp_path), "--document", str(document), "--scope", "specs"]) == 0
     assert observed == [tmp_path.resolve()]
     assert metadata(doc)["author"] == "target-writer"
+    assert metadata(doc)["author_email"] == "writer@example.invalid"
 
 
 def test_history_without_owner_or_author_remains_unconfirmed(sync_module: ModuleType, tmp_path: Path) -> None:
     """Leave genuinely unattributed history explicit instead of assigning an importer."""
     doc = write_doc(tmp_path, "specs/S_01_unknown.md", "# Unknown\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("importer"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "importer"), paths=["."])
     assert metadata(doc)["author"] is None
     assert metadata(doc)["author_note"]
 
@@ -157,7 +168,7 @@ def test_conflicting_author_and_legacy_owner_do_not_lose_either_identity(sync_mo
     doc = write_doc(tmp_path, "specs/S_01_conflict.md", "---\nowner: '@original'\nauthor: explicit-author\n---\n\n# Conflict\n")
     before = doc.read_bytes()
     with pytest.raises(ValueError, match="conflicts"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("importer"), paths=["."])
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "importer"), paths=["."])
     assert doc.read_bytes() == before
 
 
@@ -165,7 +176,7 @@ def test_module_groups_list_shared_documents_without_global_totals(sync_module: 
     """Retain module navigation and shared entries without document counts."""
     write_doc(tmp_path, "features/F_01_shared.md", "---\nmodules: [runtime, gateway, runtime]\nfiles: [src/shared.py]\ndesigns: []\ndesign_note: Existing contract\n---\n\n# Shared\n")
     write_doc(tmp_path, "features/F_02_runtime.md", "---\nmodules: [runtime]\n---\n\n# Runtime\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), paths=["."])
     text = (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
     assert "共 2 篇文档" not in text
     assert "总数" not in text
@@ -182,7 +193,7 @@ def test_missing_module_is_visible_in_last_group(sync_module: ModuleType, tmp_pa
     """Keep unclassified documents discoverable without guessing a module."""
     write_doc(tmp_path, "specs/S_01_runtime.md", "---\nmodules: [runtime]\n---\n\n# Runtime\n")
     write_doc(tmp_path, "specs/S_02_unknown.md", "# Unknown\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), paths=["."])
     text = (tmp_path / "specs/INDEX.md").read_text(encoding="utf-8")
     assert text.index("## runtime") < text.index("## 未分类")
     assert "[S_02_unknown]" in text.split("## 未分类", 1)[1]
@@ -192,7 +203,7 @@ def test_grouping_keeps_author_and_design_links(sync_module: ModuleType, tmp_pat
     """Changing navigation must retain attribution and exact design targets."""
     write_doc(tmp_path, "designs/proposals/D-20261026-1200-topic/design.md", "---\nid: D-20261026-1200-topic\nstatus: draft\nstage: proposals\nmodules: [runtime]\n---\n\n# Topic\n")
     doc = write_doc(tmp_path, "features/F_01_change.md", "---\nauthor: '@original'\nmodules: [runtime]\ndesigns: [D-20261026-1200-topic]\n---\n\n# Change\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), paths=["."])
     text = (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
     assert "## runtime" in text
     assert "@original" in text
@@ -211,7 +222,7 @@ def test_adding_a_module_only_inserts_lines(sync_module: ModuleType, tmp_path: P
     write_doc(tmp_path, "designs/proposals/D-20261026-1200-zeta/design.md", "---\nid: D-20261026-1200-zeta\nstatus: draft\nstage: proposals\nmodules: [zeta/sub]\n---\n\n# Zeta\n")
     write_doc(tmp_path, "features/F_01_zeta.md", "---\nmodules: [zeta/sub]\ndesigns: []\ndesign_note: Existing contract\n---\n\n# Zeta\n")
     write_doc(tmp_path, "specs/S_01_unknown.md", "# Unknown\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     indexes = ("INDEX.md", "designs/INDEX.md", "features/INDEX.md")
     before = {name: (tmp_path / name).read_text(encoding="utf-8").splitlines() for name in indexes}
@@ -230,21 +241,21 @@ def test_indexes_do_not_depend_on_who_regenerates_them(sync_module: ModuleType, 
     """Regenerating under another Git identity or later time leaves indexes untouched."""
     write_doc(tmp_path, "designs/proposals/D-20261026-1200-topic/design.md", "---\nid: D-20261026-1200-topic\nstatus: draft\nstage: proposals\nmodules: [runtime]\n---\n\n# Topic\n")
     write_doc(tmp_path, "features/F_01_change.md", "---\nauthor: original\nmodules: [runtime]\ndesigns: []\ndesign_note: Existing contract\n---\n\n# Change\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("first"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "first"), paths=["."])
     before = {path: path.read_bytes() for path in tmp_path.rglob("INDEX.md")}
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("second"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "second"), paths=["."])
     after = {path: path.read_bytes() for path in tmp_path.rglob("INDEX.md")}
     assert before == after
     for content in after.values():
         text = content.decode("utf-8")
         assert "generated-at" not in text
-        assert "example.invalid" not in text
+        assert "author_email: writer@example.invalid" in text
 
 
 def test_indexes_do_not_list_code_files(sync_module: ModuleType, tmp_path: Path) -> None:
     """Keep rows short; code files and modules are not repeated per group."""
     write_doc(tmp_path, "features/F_01_shared.md", "---\nmodules: [runtime, gateway]\nfiles: [src/shared.py]\ndesigns: []\ndesign_note: Existing contract\n---\n\n# Shared\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("writer"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "writer"), paths=["."])
     root_text = (tmp_path / "INDEX.md").read_text(encoding="utf-8")
     section_text = (tmp_path / "features/INDEX.md").read_text(encoding="utf-8")
     assert "src/shared.py" not in root_text
@@ -259,7 +270,7 @@ def test_indexes_do_not_list_code_files(sync_module: ModuleType, tmp_path: Path)
 def test_check_detects_missing_and_stale_indexes_without_writes(sync_module: ModuleType, tmp_path: Path, relative: str) -> None:
     """Every generated view participates in the same read-only freshness check."""
     write_doc(tmp_path, "designs/proposals/D-20261105-1200-topic/design.md", "---\nid: D-20261105-1200-topic\nstatus: draft\n---\n\n# Topic\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     assert sync_module.check_documents(tmp_path, identity)[3] == []
     index = tmp_path / relative
@@ -279,7 +290,7 @@ def test_check_detects_missing_and_stale_indexes_without_writes(sync_module: Mod
 def test_check_reports_pending_metadata_without_assigning_authorship(sync_module: ModuleType, tmp_path: Path) -> None:
     """Checking unprepared history cannot fill metadata or create indexes."""
     source = write_doc(tmp_path, "specs/S_01_contract.md", "---\nmodules: [runtime]\n---\n\n# Contract\n")
-    result = sync_module.check_documents(tmp_path, sync_module.GitIdentity("writer"))
+    result = sync_module.check_documents(tmp_path, document_identity(sync_module, "writer"))
     assert any(str(source) in issue for issue in result[3])
     assert source.read_text(encoding="utf-8") == "---\nmodules: [runtime]\n---\n\n# Contract\n"
     assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()) == ["specs/S_01_contract.md"]
@@ -292,7 +303,7 @@ def test_check_validates_real_links_and_anchors_but_ignores_examples(sync_module
     write_doc(tmp_path, "manual page.md", '# API `run()`\n\n## 中文标题\n\n<a id="explicit"></a>\n')
     (tmp_path / "image.png").write_bytes(b"image")
     (tmp_path / "image(copy).png").write_bytes(b"image")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     assert not sync_module.check_documents(tmp_path, identity)[3]
     with source.open("a", encoding="utf-8") as stream:
@@ -310,7 +321,7 @@ def test_check_includes_skills_and_root_agents_with_normal_asset_layout(sync_mod
     source = write_doc(root.parent, "skills/example/SKILL.md", "# Skill\n\n[external](../../../../other/contract.md#current)\n")
     write_doc(tmp_path, "other/contract.md", "# Current\n")
     entrypoint = write_doc(root.parent.parent, "AGENTS.md", "# AGENTS\n\n[missing](missing.md)\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     target = write_doc(root.parent.parent, "missing.md", "# Existing\n")
     sync_module.synchronize(root, identity, paths=["."])
     target.unlink()
@@ -321,7 +332,7 @@ def test_check_includes_skills_and_root_agents_with_normal_asset_layout(sync_mod
 
 def test_check_cli_exit_codes_and_no_repair(sync_module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     """Clean, stale and invalid roots have distinct exit codes and never call writers."""
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     write_doc(tmp_path, "specs/S_01_contract.md", "---\nmodules: [runtime]\n---\n\n# Contract\n")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     monkeypatch.setattr(sync_module, "git_identity", lambda root: identity)
@@ -352,7 +363,7 @@ def test_check_handles_balanced_paths_and_markdown_heading_forms(sync_module: Mo
     """Common Markdown syntax must not make existing files or headings look missing."""
     source = write_doc(tmp_path, "specs/S_01_contract.md", "---\nmodules: [runtime]\n---\n\n# Contract\n\n" + link + "\n")
     target = write_doc(tmp_path, "report(v2).md", "Setext title\n============\n\n# [Reference title][ref]\n\n[ref]: specs/S_01_contract.md\n\n## API `<T>`\n\nSetext title\n------------\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     assert not sync_module.check_documents(tmp_path, identity)[3]
@@ -365,7 +376,7 @@ def test_check_handles_balanced_paths_and_markdown_heading_forms(sync_module: Mo
 def test_check_distinguishes_indented_examples_from_nested_list_links(sync_module: ModuleType, tmp_path: Path) -> None:
     """Ignore indented code while retaining links inside real nested lists."""
     source = write_doc(tmp_path, "specs/S_01_contract.md", "---\nmodules: [runtime]\n---\n\n# Contract\n\n    [code example](missing-example.md)\n\n- Parent\n\n    - [nested list](missing-real.md)\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     source.write_text(source.read_text(encoding="utf-8").replace("(missing-real.md)", "(#contract)"), encoding="utf-8")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     source.write_text(source.read_text(encoding="utf-8").replace("(#contract)", "(missing-real.md)"), encoding="utf-8")
@@ -386,7 +397,7 @@ def test_duplicate_frontmatter_keys_are_rejected_by_all_readers(
     assert "duplicate" in (lib.parse_frontmatter(raw)[2] or "").lower()
     for action in (sync_module.check_documents, sync_module.synchronize):
         with pytest.raises((ValueError, yaml.YAMLError), match="duplicate"):
-            action(tmp_path, sync_module.GitIdentity("editor"))
+            action(tmp_path, document_identity(sync_module, "editor"))
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
@@ -426,10 +437,10 @@ def test_new_document_fills_inherited_null_author_without_rewriting_merge(
 ) -> None:
     raw = "---\nmodules: [runtime]\ndefaults: &defaults {author: null}\n<<: *defaults\n---\n\n# Original\n"
     doc = write_doc(tmp_path, "specs/S_20261108_1234_original.md", raw)
-    identity = sync_module.GitIdentity("editor")
+    identity = document_identity(sync_module, "editor")
     sync_module.synchronize(tmp_path, identity, doc)
     data = metadata(doc)
-    assert data["author"] == identity.name and "author_email" not in data
+    assert data["author"] == identity.name and data["author_email"] == identity.email
     assert "defaults: &defaults {author: null}" in doc.read_text(encoding="utf-8")
     assert "<<: *defaults" in doc.read_text(encoding="utf-8")
     assert not sync_module.check_documents(tmp_path, identity)[3]
@@ -441,7 +452,7 @@ def test_unsafe_legacy_owner_merge_migration_stops_all_writes(
     write_doc(tmp_path, "specs/S_01_original.md", "---\nmodules: [runtime]\ndefaults: &defaults {owner: original}\n<<: *defaults\n---\n\n# Original\n")
     write_doc(tmp_path, "specs/S_02_pending.md", "---\nmodules: [runtime]\n---\n\n# Pending\n")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-    identity = sync_module.GitIdentity("editor")
+    identity = document_identity(sync_module, "editor")
     with pytest.raises(ValueError, match="safely"):
         sync_module.synchronize(tmp_path, identity, paths=["."])
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
@@ -458,7 +469,7 @@ def test_reference_preflight_rejects_new_metadata_without_any_writes(
         "---\nmodules: [runtime]\nauthor: null\n---\n\n# Contract\n",
     )
     target = write_doc(tmp_path, "manual.md", "# Manual\n\n## Available\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     if existing_indexes:
         sync_module.synchronize(tmp_path, identity, source)
         index = tmp_path / "specs/INDEX.md"
@@ -484,7 +495,7 @@ def test_reference_preflight_accepts_links_to_unwritten_candidate_indexes(
         "---\nmodules: [runtime]\n---\n\n# Contract\n\n"
         "[All modules](../INDEX.md#module-runtime)\n[Specs](INDEX.md#module-runtime)\n",
     )
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     findings = sync_module.check_documents(tmp_path, identity)[3]
     assert any("Needs synchronization" in issue for issue in findings)
@@ -503,7 +514,7 @@ def test_candidate_reference_failure_blocks_writer_and_is_visible_to_readonly_ch
         tmp_path, "specs/S_01_contract.md",
         "---\nmodules: [runtime]\n---\n\n# Contract\n\n[Modules](../INDEX.md#module-runtime)\n",
     )
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     original = sync_module.render_index
 
@@ -541,7 +552,7 @@ def test_shifted_reference_diagnostics_merge_views_and_keep_all_line_numbers(
         f"[First]({target})\n\n[Second]({target})\n",
     )
     write_doc(tmp_path, "manual.md", "# Available\n")
-    identity = sync_module.GitIdentity("writer")
+    identity = document_identity(sync_module, "writer")
     _, proposed = sync_module.planned_outputs(tmp_path, identity)
     disk_lines = [i for i, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1) if target in line]
     candidate_lines = [i for i, line in enumerate(proposed[source].splitlines(), 1) if target in line]
@@ -1028,27 +1039,27 @@ def test_markdown_cache_shares_bodies_but_retains_candidate_lines_and_anchors(
 
 
 @pytest.mark.parametrize("author", ["Public Writer", "@gitcode-writer", "GitHub: known-writer"])
-def test_new_documents_and_indexes_record_public_name_without_email(sync_module, tmp_path, author):
+def test_new_documents_and_indexes_record_creator_name_and_email(sync_module, tmp_path, author):
     doc = write_doc(tmp_path, "specs/S_20261108_1234_contract.md", "---\nmodules: [runtime]\nauthor: null\n---\n\n# Contract\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity(author), doc)
+    sync_module.synchronize(tmp_path, document_identity(sync_module, author), doc)
     assert metadata(doc)["author"] == author
     for path in tmp_path.rglob("*.md"):
-        assert "author_email" not in metadata(path)
-    assert not sync_module.check_documents(tmp_path, sync_module.GitIdentity(author))[3]
+        assert metadata(path)["author_email"] == "writer@example.invalid"
+    assert not sync_module.check_documents(tmp_path, document_identity(sync_module, author))[3]
 
 
 @pytest.mark.parametrize("header", [
     "author: Original Writer\nauthor_email: original@example.invalid\n",
     "defaults: &defaults {author: Original Writer, author_email: original@example.invalid}\n<<: *defaults\n",
 ])
-def test_legacy_email_removal_is_read_only_until_authorized_sync(sync_module, tmp_path, header):
+def test_existing_email_survives_check_and_sync(sync_module, tmp_path, header):
     doc = write_doc(tmp_path, "specs/S_01_contract.md", "---\nmodules: [runtime]\n" + header + "---\n\n# Contract\n\nOriginal technical evidence.\n")
     before = doc.read_bytes()
-    assert sync_module.check_documents(tmp_path, sync_module.GitIdentity("Editor"))[3]
+    assert sync_module.check_documents(tmp_path, document_identity(sync_module, "Editor"))[3]
     assert doc.read_bytes() == before
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), paths=["."])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["."])
     assert metadata(doc)["author"] == "Original Writer"
-    assert "author_email" not in doc.read_text(encoding="utf-8")
+    assert metadata(doc)["author_email"] == "original@example.invalid"
     assert "Original technical evidence." in doc.read_text(encoding="utf-8")
     if "&defaults" in header:
         assert "&defaults" in doc.read_text(encoding="utf-8")
@@ -1063,11 +1074,11 @@ def test_single_document_sync_keeps_unrelated_legacy_sources_and_indexes(sync_mo
     history = write_doc(tmp_path, "history/original.md", "Opaque original evidence.\n")
     current = write_doc(tmp_path, "specs/S_01_current.md", "---\nauthor: null\nmodules: [runtime]\n---\n\n# Current\n")
     protected = {path: path.read_bytes() for path in (legacy, bug_index, design_index, history)}
-    assert sync_module.synchronize(tmp_path, sync_module.GitIdentity("Current"), current) == 1
+    assert sync_module.synchronize(tmp_path, document_identity(sync_module, "Current"), current) == 1
     assert metadata(current)["author"] == "Current"
-    assert "author_email" not in metadata(current)
+    assert metadata(current)["author_email"] == "writer@example.invalid"
     assert all(path.read_bytes() == original for path, original in protected.items())
-    findings = sync_module.check_documents(tmp_path, sync_module.GitIdentity("Current"))[3]
+    findings = sync_module.check_documents(tmp_path, document_identity(sync_module, "Current"))[3]
     assert any("missing target missing.md" in issue for issue in findings)
     assert any("Needs synchronization" in issue and str(legacy) in issue for issue in findings)
     assert any("Needs synchronization" in issue and str(bug_index) in issue for issue in findings)
@@ -1076,18 +1087,18 @@ def test_single_document_sync_keeps_unrelated_legacy_sources_and_indexes(sync_mo
 def test_index_only_sync_never_migrates_legacy_authors(sync_module, tmp_path):
     legacy = write_doc(tmp_path, "specs/S_01_old.md", "---\nowner: '@original'\nowner_email: old@example.invalid\n---\n\n# Original\n[old](missing.md)\n")
     before = legacy.read_bytes()
-    assert sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor")) == 0
+    assert sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor")) == 0
     assert legacy.read_bytes() == before
     assert "@original" in (tmp_path / "specs/INDEX.md").read_text(encoding="utf-8")
-    assert any("missing target" in issue for issue in sync_module.check_documents(tmp_path, sync_module.GitIdentity("Editor"))[3])
+    assert any("missing target" in issue for issue in sync_module.check_documents(tmp_path, document_identity(sync_module, "Editor"))[3])
 
 
 def test_repeated_metadata_scopes_clean_only_selected_files(sync_module, tmp_path, monkeypatch):
     documents = [write_doc(tmp_path, f"specs/S_0{i}_old.md", "---\nauthor: Original\nauthor_email: old@example.invalid\n---\n\n# Original\n") for i in range(1, 4)]
     untouched = documents[2].read_bytes()
-    monkeypatch.setattr(sync_module, "git_identity", lambda root: sync_module.GitIdentity("Editor"))
+    monkeypatch.setattr(sync_module, "git_identity", lambda root: document_identity(sync_module, "Editor"))
     assert sync_module.main(["--root", str(tmp_path), "--scope", "specs/S_01_old.md", "--scope", "specs/S_02_old.md"]) == 0
-    assert all("author_email" not in metadata(path) for path in documents[:2])
+    assert all(metadata(path)["author_email"] == "old@example.invalid" for path in documents[:2])
     assert documents[2].read_bytes() == untouched
 
 
@@ -1095,7 +1106,7 @@ def test_subtree_scope_does_not_adopt_or_clean_other_types(sync_module, tmp_path
     selected = write_doc(tmp_path, "features/module/F_01_old.md", "---\nowner: '@feature-author'\nowner_email: old@example.invalid\ndesigns: null\n---\n\n# Feature\n")
     other = write_doc(tmp_path, "bugfix/B_01_old.md", "---\nauthor: Bug Author\nauthor_email: old@example.invalid\ndesigns: null\n---\n\n# Bug\n")
     before = other.read_bytes()
-    assert sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), paths=["features"]) == 1
+    assert sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["features"]) == 1
     assert metadata(selected)["author"] == "@feature-author"
     assert "owner_email" not in metadata(selected)
     assert other.read_bytes() == before
@@ -1106,19 +1117,19 @@ def test_selected_existing_reference_error_still_blocks_all_writes(sync_module, 
     write_doc(tmp_path, "specs/S_01_old.md", "---\nauthor: Original\nauthor_email: old@example.invalid\n---\n\n# Contract\n" + link + "\n")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     with pytest.raises(ValueError, match="missing target|missing anchor"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), paths=["specs"])
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["specs"])
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
 def test_scoped_sync_rejects_new_breakage_in_an_unselected_consumer(sync_module, tmp_path):
     selected = write_doc(tmp_path, "specs/S_01_current.md", "---\nmodules: [runtime]\n---\n\n# Current\n")
     write_doc(tmp_path, "manual.md", "---\nmodules: [other]\n---\n\n# Manual\n[Runtime](INDEX.md#module-runtime)\n")
-    identity = sync_module.GitIdentity("Writer")
+    identity = document_identity(sync_module, "Writer")
     sync_module.synchronize(tmp_path, identity, paths=["."])
     selected.write_text(selected.read_text(encoding="utf-8").replace("modules: [runtime]", "modules: [renamed]"), encoding="utf-8")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     with pytest.raises(ValueError, match="missing anchor"):
-        sync_module.synchronize(tmp_path, identity, selected)
+        sync_module.synchronize(tmp_path, identity, paths=[selected.relative_to(tmp_path)])
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
@@ -1127,7 +1138,7 @@ def test_index_creation_cannot_disguise_a_changed_failure_as_a_baseline_issue(sy
     write_doc(tmp_path, "manual.md", "# Manual\n[Unresolved](INDEX.md#absent)\n")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     with pytest.raises(ValueError, match="missing anchor"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Writer"), current)
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Writer"), current)
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
@@ -1139,14 +1150,14 @@ def test_metadata_scopes_fail_closed_without_writes(sync_module, tmp_path, scope
     (tmp_path / "empty").mkdir()
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     with pytest.raises(ValueError):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Writer"), paths=[scope])
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Writer"), paths=[scope])
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
 def test_author_adoption_requires_explicit_scope_and_check_rejects_write_options(sync_module, tmp_path, monkeypatch):
     write_doc(tmp_path, "specs/S_01_current.md", "# Contract\n")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-    monkeypatch.setattr(sync_module, "git_identity", lambda root: sync_module.GitIdentity("Writer"))
+    monkeypatch.setattr(sync_module, "git_identity", lambda root: document_identity(sync_module, "Writer"))
     assert sync_module.main(["--root", str(tmp_path), "--adopt-legacy-author"]) == 2
     with pytest.raises(SystemExit) as exc:
         sync_module.main(["--root", str(tmp_path), "--check", "--scope", "specs"])
@@ -1159,16 +1170,17 @@ def test_standalone_design_index_tolerates_only_unrelated_baseline_errors(sync_m
     legacy = write_doc(tmp_path, "bugfix/B_01_old.md", "---\nauthor_email: old@example.invalid\n---\n\n# Old\n[bad](missing.md)\n")
     originals = {p: p.read_bytes() for p in (design, legacy)}
     generator = importlib.import_module("generate_index")
+    monkeypatch.setattr(generator, "git_identity", lambda _: document_identity(sync_module, "Index creator"))
     assert generator.main(["--root", str(tmp_path / "designs")]) == 0
     assert all(p.read_bytes() == value for p, value in originals.items())
     assert not (tmp_path / "INDEX.md").exists()
     index = tmp_path / "designs/INDEX.md"
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     render = generator.render_design_index
-    monkeypatch.setattr(generator, "render_design_index", lambda records: render(records) + "\n[bad](missing-generated.md)\n")
+    monkeypatch.setattr(generator, "render_design_index", lambda *args: render(*args) + "\n[bad](missing-generated.md)\n")
     assert generator.main(["--root", str(tmp_path / "designs")]) == 2
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-    assert index.is_file()
+    assert metadata(index)["author_email"] == "writer@example.invalid"
 
 
 def test_real_repository_documents_support_scoped_and_index_only_operations(sync_module, tmp_path, monkeypatch):
@@ -1186,23 +1198,24 @@ def test_real_repository_documents_support_scoped_and_index_only_operations(sync
         return destination
 
     shutil.copytree(actual, root, copy_function=copy_bytes)
+    pending = write_doc(root, "specs/S_01_pending-regression.md", "# Pending regression\n[Old](missing-regression.md)\n")
     current = write_doc(root, "specs/S_01_scope-regression.md", "---\nauthor: null\nmodules: [regression-fixture]\n---\n\n# Scoped regression\n")
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    monkeypatch.setattr(sync_module, "git_identity", lambda path: sync_module.GitIdentity("Regression fixture"))
+    monkeypatch.setattr(sync_module, "git_identity", lambda path: document_identity(sync_module, "Regression fixture"))
     assert sync_module.main(["--root", str(root), "--document", str(current)]) == 0
     allowed = {current, root / "INDEX.md", root / "specs/INDEX.md"}
     assert all(p.read_bytes() == value for p, value in before.items() if p not in allowed)
     assert metadata(current)["author"] == "Regression fixture"
-    assert "author_email" not in metadata(current)
+    assert metadata(current)["author_email"] == "writer@example.invalid"
     sources = {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and p.name != "INDEX.md"}
     assert sync_module.main(["--root", str(root)]) == 0
     assert all(p.read_bytes() == value for p, value in sources.items())
     generator = importlib.import_module("generate_index")
     assert generator.main(["--root", str(root / "designs")]) == 0
     assert all(p.read_bytes() == value for p, value in sources.items())
-    findings = sync_module.check_documents(root, sync_module.GitIdentity("Regression fixture"))[3]
-    assert any("Needs synchronization" in item for item in findings)
-    assert any("missing target" in item for item in findings)
+    findings = sync_module.check_documents(root, document_identity(sync_module, "Regression fixture"))[3]
+    assert any("Needs synchronization" in item and pending.name in item for item in findings)
+    assert any("missing target" in item and "missing-regression.md" in item for item in findings)
 
 
 
@@ -1212,7 +1225,7 @@ def test_unlocated_preflight_errors_cannot_be_ignored_as_unrelated_history(sync_
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     monkeypatch.setattr(sync_module, "reference_findings", lambda *args, **kwargs: (0, 0, ["Unlocated preflight failure"]))
     with pytest.raises(ValueError, match="Unlocated preflight failure"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Writer"), source)
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Writer"), source)
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
@@ -1229,9 +1242,9 @@ def test_unlocated_preflight_errors_cannot_be_ignored_as_unrelated_history(sync_
     'author_email: original@example.invalid\nliteral: "{author_email: literal evidence, keep: evidence}" # retained comment\n',
     'defaults: &defaults {keep: one, second: two}\ndetails: {copy: *defaults, author_email: original@example.invalid} # retained comment\n',
 ])
-def test_yaml_field_cleanup_preserves_unrelated_values_comments_and_body(sync_module, tmp_path, attribution):
+def test_yaml_attribution_update_preserves_unrelated_values_comments_and_body(sync_module, tmp_path, attribution):
     doc = write_doc(tmp_path, "specs/S_01_original.md", "---\nauthor: Original\nmodules: [runtime]\n" + attribution + 'audit: |\n  author_email: literal evidence\n  owner_email: literal evidence\n---\n\n# Contract\n\nOriginal body.\n')
-    identity = sync_module.GitIdentity("Editor")
+    identity = document_identity(sync_module, "Editor")
     original = doc.read_text(encoding="utf-8")
     original_consumer = metadata(doc)
     before = sync_module.read_document(doc, tmp_path)
@@ -1240,6 +1253,7 @@ def test_yaml_field_cleanup_preserves_unrelated_values_comments_and_body(sync_mo
     sync_module.synchronize(tmp_path, identity, paths=["specs"])
     result = doc.read_text(encoding="utf-8")
     assert sync_module.read_document(doc, tmp_path).metadata == expected
+    assert attribution in result
     assert metadata(doc)["audit"] == original_consumer["audit"]
     assert sync_module.read_document(doc, tmp_path).body == expected_body
     assert '# retained comment' in result
@@ -1260,29 +1274,28 @@ def test_yaml_field_cleanup_preserves_unrelated_values_comments_and_body(sync_mo
 def test_yaml_quoted_owner_and_commented_null_author_keep_source_spelling(sync_module, tmp_path):
     owner = write_doc(tmp_path, "specs/S_01_owner.md", '---\n"owner": "@original" # owner comment\nmodules: [runtime]\n---\n\n# Owner\n')
     current = write_doc(tmp_path, "specs/S_02_current.md", '---\n"author": null # author comment\nmodules: [runtime]\n---\n\n# Current\n')
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), current, paths=["specs"])
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), current, paths=["specs"])
     assert metadata(owner)["author"] == "@original"
     assert '# owner comment' in owner.read_text(encoding="utf-8")
     assert '"author": Editor # author comment' in current.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("header", [
-    'author: Original\nauthor_email: [original@example.invalid]\n',
-    'author: Original\nauthor_email: {address: original@example.invalid}\n',
-    'author: Original\naddress: &address original@example.invalid\nauthor_email: *address\n',
-    'author: Original\nauthor_email: &address original@example.invalid\ncontact: *address\n',
-    'author: Original\n? author_email\n: original@example.invalid\n',
-    'author: Original\ncontributors:\n  - author_email: original@example.invalid\n',
-    '{author: Original, modules: [runtime], author_email: original@example.invalid}\n',
-    'author: Original\ncycle: &cycle {self: *cycle}\nauthor_email: original@example.invalid\n',
+    'author: Original\nowner_email: [original@example.invalid]\n',
+    'author: Original\nowner_email: {address: original@example.invalid}\n',
+    'author: Original\naddress: &address original@example.invalid\nowner_email: *address\n',
+    'author: Original\nowner_email: &address original@example.invalid\ncontact: *address\n',
+    'author: Original\n? owner_email\n: original@example.invalid\n',
+    '{author: Original, modules: [runtime], owner_email: original@example.invalid}\n',
+    'author: Original\ncycle: &cycle {self: *cycle}\nowner_email: original@example.invalid\n',
 ])
 def test_ambiguous_yaml_attribution_stops_before_any_file_write(sync_module, tmp_path, header):
     source = write_doc(tmp_path, "specs/S_01_ambiguous.md", "---\n" + header + "---\n\n# Ambiguous\n")
     write_doc(tmp_path, "specs/S_02_pending.md", "---\nauthor: null\n---\n\n# Pending\n")
     write_doc(tmp_path, "INDEX.md", "# Stale index\n")
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-    with pytest.raises(ValueError, match="cannot safely"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), paths=["specs"])
+    with pytest.raises(ValueError, match="cannot safely|legacy owner_email"):
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["specs"])
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     assert source.is_file()
 
@@ -1291,7 +1304,7 @@ def test_ambiguous_yaml_attribution_stops_before_any_file_write(sync_module, tmp
 def test_agents_scan_does_not_promote_unselected_skill_errors(sync_module, tmp_path, monkeypatch, operation):
     repo = tmp_path / "repo"
     root = repo / ".agents/agent-docs"
-    source = write_doc(root, "specs/S_01_current.md", "---\nmodules: [runtime]\nauthor: Original\n---\n\n# Current\n")
+    source = write_doc(root, "specs/S_01_current.md", "---\nmodules: [runtime]\nauthor: Original\nauthor_email: original@example.invalid\n---\n\n# Current\n")
     skill = write_doc(repo, ".agents/skills/example/SKILL.md", "# Skill\n[Old](missing.md)\n[Anchor](#missing)\n")
     entry = write_doc(repo, "AGENTS.md", "# Guide\n[Old](missing-guide.md)\n")
     unrelated = write_doc(root, "bugfix/B_01_old.md", "---\nauthor: Original\nauthor_email: original@example.invalid\ndesigns: null\n---\n\n# Old\n[Old](missing-bug.md)\n")
@@ -1299,8 +1312,9 @@ def test_agents_scan_does_not_promote_unselected_skill_errors(sync_module, tmp_p
     if operation == "design-index":
         write_doc(root, "designs/proposals/D-20261108-1234-current/design.md", "---\nid: D-20261108-1234-current\nstatus: draft\ntitle: Current\nmodules: [runtime]\n---\n\n# Design\n")
     protected = {p: p.read_bytes() for p in (skill, entry, unrelated, bug_index)}
-    monkeypatch.setattr(sync_module, "git_identity", lambda _: sync_module.GitIdentity("Editor"))
+    monkeypatch.setattr(sync_module, "git_identity", lambda _: document_identity(sync_module, "Editor"))
     if operation == "design-index":
+        monkeypatch.setattr(sync_module.generate_index, "git_identity", sync_module.git_identity)
         assert importlib.import_module("generate_index").main(["--root", str(root / "designs")]) == 0
     else:
         args = ["--root", str(root)]
@@ -1309,7 +1323,7 @@ def test_agents_scan_does_not_promote_unselected_skill_errors(sync_module, tmp_p
     for p, raw in protected.items():
         if operation != "indexes" or p != bug_index:
             assert p.read_bytes() == raw
-    issues = sync_module.check_documents(root, sync_module.GitIdentity("Editor"))[3]
+    issues = sync_module.check_documents(root, document_identity(sync_module, "Editor"))[3]
     assert any("missing.md" in issue and str(skill) in issue for issue in issues)
     assert any("missing anchor #missing" in issue for issue in issues)
     assert any("missing-guide.md" in issue for issue in issues)
@@ -1324,7 +1338,7 @@ def test_changed_generated_output_errors_are_not_treated_as_unrelated_history(sy
     render = sync_module.render_index
     monkeypatch.setattr(sync_module, "render_index", lambda path, *args: render(path, *args) + ("\n[Bad](missing-index-target.md)\n" if path == index else ""))
     with pytest.raises(ValueError, match="missing-index-target"):
-        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), source if selected else None)
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), source if selected else None)
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
@@ -1333,7 +1347,7 @@ def test_unselected_complex_attribution_does_not_block_an_unrelated_operation(sy
     old = write_doc(tmp_path, "bugfix/B_01_old.md", "---\nauthor: Original\nauthor_email: {address: original@example.invalid}\ndesigns: null\n---\n\n# Old\n[Old](missing.md)\n")
     current = write_doc(tmp_path, "specs/S_01_current.md", "---\nauthor: null\n---\n\n# Current\n")
     original = old.read_bytes()
-    assert sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), None if index_only else current) == (0 if index_only else 1)
+    assert sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), None if index_only else current) == (0 if index_only else 1)
     assert old.read_bytes() == original
     assert metadata(old)["author_email"] == {"address": "original@example.invalid"}
 
@@ -1345,9 +1359,9 @@ def test_unselected_complex_attribution_does_not_block_an_unrelated_operation(sy
 def test_new_generated_anchor_breakage_in_a_skill_or_entrypoint_blocks_all_writes(sync_module, tmp_path, consumer_path, target):
     repo = tmp_path / "repo"
     root = repo / ".agents/agent-docs"
-    source = write_doc(root, "specs/S_01_current.md", "---\nauthor: Original\nmodules: [runtime]\n---\n\n# Current\n")
+    source = write_doc(root, "specs/S_01_current.md", "---\nauthor: Original\nauthor_email: original@example.invalid\nmodules: [runtime]\n---\n\n# Current\n")
     consumer = write_doc(repo, consumer_path, "# Consumer\n[Current](" + target + ")\n[Old](missing-consumer.md)\n")
-    identity = sync_module.GitIdentity("Editor")
+    identity = document_identity(sync_module, "Editor")
     sync_module.synchronize(root, identity, source)
     source.write_text(source.read_text(encoding="utf-8").replace("modules: [runtime]", "modules: [renamed]"), encoding="utf-8")
     before = {p: p.read_bytes() for p in repo.rglob("*") if p.is_file()}
@@ -1361,7 +1375,7 @@ def test_new_generated_anchor_breakage_in_a_skill_or_entrypoint_blocks_all_write
 def test_empty_or_comment_only_yaml_header_retains_body_and_comment(sync_module, tmp_path, header):
     current = write_doc(tmp_path, "specs/S_01_current.md", "---\n" + header + "---\n\n# Current\n")
     body = sync_module.read_document(current, tmp_path).body
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), current)
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), current)
     assert metadata(current)["author"] == "Editor"
     assert sync_module.read_document(current, tmp_path).body == body
     if "# Original comment" in header:
@@ -1369,10 +1383,243 @@ def test_empty_or_comment_only_yaml_header_retains_body_and_comment(sync_module,
 
 
 def test_attribution_update_preserves_inline_historical_comments(sync_module, tmp_path):
-    current = write_doc(tmp_path, "specs/S_01_current.md", "---\nauthor: null # original creator unconfirmed\nauthor_email: original@example.invalid # attribution source unconfirmed\nmodules: [runtime]\n---\n\n# Current\n")
-    sync_module.synchronize(tmp_path, sync_module.GitIdentity("Editor"), current)
+    current = write_doc(tmp_path, "specs/S_01_current.md", "---\nauthor: null # original creator unconfirmed\nauthor_email: writer@example.invalid # attribution source unconfirmed\nmodules: [runtime]\n---\n\n# Current\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), current)
     assert metadata(current)["author"] == "Editor"
-    assert "author_email" not in metadata(current)
+    assert metadata(current)["author_email"] == "writer@example.invalid"
     text = current.read_text(encoding="utf-8")
     assert "author: Editor # original creator unconfirmed" in text
     assert "# attribution source unconfirmed" in text
+
+
+def test_document_identity_reads_effective_name_and_email(sync_module, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    identity_module = importlib.import_module("document_identity")
+    calls = []
+    values = {"user.name": "@document-writer", "user.email": "writer@example.invalid"}
+    def configured_identity(command, **kwargs):
+        calls.append(command[-1])
+        return SimpleNamespace(returncode=0, stdout=values[command[-1]] + "\n")
+    monkeypatch.setattr(identity_module.subprocess, "run", configured_identity)
+    identity = identity_module.git_identity(tmp_path)
+    assert identity.name == "@document-writer"
+    assert identity.email == "writer@example.invalid"
+    assert calls == ["user.name", "user.email"]
+
+
+@pytest.mark.parametrize("missing", ["user.name", "user.email"])
+def test_missing_creator_git_identity_fails_without_writing_config(sync_module, tmp_path, monkeypatch, missing):
+    from types import SimpleNamespace
+    module = importlib.import_module("document_identity")
+    def configured_identity(command, **kwargs):
+        assert command[:4] == ["git", "-C", str(tmp_path), "config"]
+        assert command[4] == "--get"
+        value = "" if command[-1] == missing else "writer@example.invalid" if command[-1] == "user.email" else "Writer"
+        return SimpleNamespace(returncode=0 if value else 1, stdout=value)
+    monkeypatch.setattr(module.subprocess, "run", configured_identity)
+    with pytest.raises(ValueError, match=missing):
+        module.git_identity(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_historical_missing_email_is_not_filled_from_the_editor(sync_module, tmp_path):
+    doc = write_doc(tmp_path, "specs/S_01_original.md", "---\nauthor: Original\nmodules: [runtime]\n---\n\n# Original\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["."])
+    assert metadata(doc)["author"] == "Original"
+    assert metadata(doc).get("author_email") is None
+
+
+def test_legacy_owner_email_moves_with_its_original_author_and_comment(sync_module, tmp_path):
+    doc = write_doc(tmp_path, "specs/S_01_original.md", "---\nowner: '@original' # original owner\nowner_email: original@example.invalid # original mailbox\nmodules: [runtime]\n---\n\n# Original\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["."])
+    fields = metadata(doc)
+    assert fields["author"] == "@original" and fields["author_email"] == "original@example.invalid"
+    assert "owner" not in fields and "owner_email" not in fields
+    assert "# original mailbox" in doc.read_text(encoding="utf-8")
+
+
+def test_email_conflict_prevents_partial_writes(sync_module, tmp_path):
+    write_doc(tmp_path, "specs/S_01_conflict.md", "---\nowner: Original\nowner_email: original@example.invalid\nauthor_email: other@example.invalid\nmodules: [runtime]\n---\n\n# Conflict\n")
+    write_doc(tmp_path, "specs/S_02_pending.md", "---\nmodules: [runtime]\n---\n\n# Pending\n")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(ValueError, match="conflicts"):
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["."])
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("email", [None, "", "invalid", 42, "writer@example.invalid"])
+def test_strict_email_check_targets_only_the_selected_design(sync_module, tmp_path, email):
+    validator = importlib.import_module("validate_frontmatter")
+    header = yaml.safe_dump({"author": "Writer", "author_email": email})
+    path = write_doc(tmp_path, "proposals/D-20261026-1200-topic/design.md", f"---\n{header}---\n\n# Topic\n")
+    write_doc(tmp_path, "proposals/D-20261026-1201-old/design.md", "---\nauthor: Original\n---\n\n# Old\n")
+    _, findings = validator.run(tmp_path, None, document=path)
+    errors = [item for item in findings if item.code in ("missing-author-email", "author-email-format")]
+    assert len(errors) == (0 if email == "writer@example.invalid" else 1)
+
+
+def test_declared_mailbox_conflict_stops_creation(sync_module, tmp_path):
+    doc = write_doc(tmp_path, "specs/S_01_current.md", "---\nauthor: null\nauthor_email: old@example.invalid\n---\n# Current\n")
+    before = doc.read_bytes()
+    with pytest.raises(ValueError, match="conflicts"):
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), doc)
+    assert doc.read_bytes() == before
+    assert not list(tmp_path.rglob("INDEX.md"))
+
+
+def test_existing_index_keeps_unknown_email_and_comments(sync_module, tmp_path):
+    index = write_doc(tmp_path, "specs/INDEX.md", "---\ntitle: Old title\nauthor: Original # historical\ngenerated: true\n---\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"))
+    assert metadata(index)["author"] == "Original"
+    assert "author_email" not in metadata(index)
+    assert "# historical" in index.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("email", ["", "missing-domain@", "two@@hosts", "two words@example.invalid", "a..b@example.invalid", "x@-bad.example"])
+def test_invalid_creator_email_prevents_all_writes(sync_module, tmp_path, email):
+    doc = write_doc(tmp_path, "specs/S_01_current.md", "# Current\n")
+    before = doc.read_bytes()
+    with pytest.raises(ValueError, match="user.email"):
+        sync_module.synchronize(tmp_path, sync_module.GitIdentity("Writer", email), doc)
+    assert doc.read_bytes() == before
+    assert not list(tmp_path.rglob("INDEX.md"))
+
+
+def test_scoped_sync_skips_conflicting_unselected_index(sync_module, tmp_path):
+    index = write_doc(tmp_path, "bugfix/INDEX.md",
+                      "---\nowner_email: old@example.invalid\nauthor_email: other@example.invalid\n---\n# Old\n")
+    original = index.read_bytes()
+    doc = write_doc(tmp_path, "specs/S_01_current.md", "# Current\n")
+    identity = document_identity(sync_module, "Writer")
+    sync_module.synchronize(tmp_path, identity, doc)
+    assert index.read_bytes() == original
+    with pytest.raises(ValueError, match="conflicts"):
+        sync_module.synchronize(tmp_path, identity)
+
+
+def test_refresh_existing_indexes_without_creator_config(sync_module, tmp_path, monkeypatch):
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Writer"))
+    before = {path: path.read_bytes() for path in tmp_path.rglob("INDEX.md")}
+    monkeypatch.setattr(sync_module, "git_identity", lambda _: pytest.fail("unexpected Git identity lookup"))
+    assert sync_module.main(["--root", str(tmp_path)]) == 0
+    assert before == {path: path.read_bytes() for path in tmp_path.rglob("INDEX.md")}
+
+
+@pytest.mark.parametrize("section", ["designs", "features", "bugfix", "specs"])
+def test_unresolved_template_blocks_scoped_write_and_is_reported_by_check(sync_module, tmp_path, section):
+    path = "designs/proposals/D-20261026-1200-topic/design.md" if section == "designs" else f"{section}/new.md"
+    doc = write_doc(tmp_path, path, "---\nauthor: null\nauthor_email: null\ndesigns: []\ndesign_note: Independent\n---\n# New\n")
+    other = write_doc(tmp_path, "guide.md", "# Pending\n")
+    before = {p: p.read_bytes() for p in (doc, other)}
+    identity = document_identity(sync_module, "Writer")
+    with pytest.raises(ValueError, match="unresolved author.*--document"):
+        sync_module.synchronize(tmp_path, identity, paths=["."])
+    findings = sync_module.check_documents(tmp_path, None)[3]
+    assert any(str(doc) in issue and "unresolved author" in issue for issue in findings)
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*.md")}
+    sync_module.synchronize(tmp_path, identity, doc)
+    assert metadata(doc)["author_email"] == identity.email
+
+
+@pytest.mark.parametrize("header", ["author: Original", "author: null\nauthor_note: Imported history"])
+def test_selected_history_keeps_unknown_mailbox(sync_module, tmp_path, header):
+    doc = write_doc(tmp_path, "specs/old.md", f"---\n{header}\n---\n# Old\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), doc)
+    assert metadata(doc).get("author_email") is None
+    assert header in doc.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("empty", ['""', '"  "', "null"])
+def test_owner_migration_preserves_note_and_removes_empty_lines(sync_module, tmp_path, empty):
+    doc = write_doc(tmp_path, "guide.md",
+                    f"---\ntitle: Guide\nowner: Original\nowner_email: {empty}\nauthor_note: Verified source\n---\n# Guide\n")
+    identity = document_identity(sync_module, "Editor")
+    sync_module.synchronize(tmp_path, identity, paths=["guide.md"])
+    assert metadata(doc) == {"title": "Guide", "author": "Original", "author_note": "Verified source"}
+    assert "title: Guide\nauthor_note: Verified source" in doc.read_text(encoding="utf-8")
+    before = doc.read_bytes()
+    sync_module.synchronize(tmp_path, identity, paths=["guide.md"])
+    assert doc.read_bytes() == before
+
+
+def test_flow_index_rebuild_preserves_attribution_and_extra_fields(sync_module, tmp_path):
+    index = write_doc(tmp_path, "INDEX.md",
+                      "---\n{title: Old, owner: Original, owner_email: first@example.invalid, version: 3}\n---\n# Old\n")
+    identity = document_identity(sync_module, "Editor")
+    sync_module.synchronize(tmp_path, identity)
+    assert metadata(index)["author"] == "Original"
+    assert metadata(index)["author_email"] == "first@example.invalid"
+    assert metadata(index)["version"] == 3
+    before = index.read_bytes()
+    sync_module.synchronize(tmp_path, identity)
+    assert index.read_bytes() == before
+
+
+@pytest.mark.parametrize("header", ["---\n- invalid\n---", "---\nauthor: A\nauthor: B\n---",
+                                     "---\nauthor: Original", "---\n{title: Old} # evidence\n---"])
+def test_unsafe_index_reports_repair_path_before_writing(sync_module, tmp_path, header):
+    index = write_doc(tmp_path, "INDEX.md", header + "\n# Old\n")
+    before = index.read_bytes()
+    with pytest.raises(ValueError, match=r"(?s)INDEX.md: cannot refresh index safely.*repair the header") as error:
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"))
+    assert str(index) in str(error.value)
+    assert before == index.read_bytes()
+    assert list(tmp_path.rglob("*.md")) == [index]
+
+
+@pytest.mark.parametrize("email", ["writer@localhost", "作者@example.invalid"])
+def test_creator_requires_ascii_local_part_and_dotted_domain(sync_module, email):
+    with pytest.raises(ValueError, match="user.email"):
+        sync_module.author_fields(sync_module.GitIdentity("Writer", email))
+
+
+def test_scoped_template_creation_and_check_preserve_history(sync_module, tmp_path, monkeypatch):
+    header = "---\nauthor: null\nauthor_email: null\nauthor_pending: true\ndesigns: []\ndesign_note: Independent\n---\n# New\n"
+    new = [write_doc(tmp_path, f"{section}/new.md", header) for section in ("features", "bugfix", "specs")]
+    old = write_doc(tmp_path, "specs/old.md", "---\nauthor: Original\n---\n# Old\n")
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.md")}
+    monkeypatch.setattr(sync_module, "git_identity", lambda _: pytest.fail("read-only Git lookup"))
+    assert sync_module.main(["--root", str(tmp_path), "--check"]) == 1
+    assert before == {path: path.read_bytes() for path in tmp_path.rglob("*.md")}
+    identity = document_identity(sync_module, "Creator")
+    sync_module.synchronize(tmp_path, identity, paths=["."])
+    for doc in new:
+        fields = metadata(doc)
+        assert fields["author"] == identity.name and fields["author_email"] == identity.email
+        assert "author_pending" not in fields
+    assert metadata(old)["author"] == "Original" and "author_email" not in metadata(old)
+    assert not sync_module.check_documents(tmp_path, None)[3]
+
+
+@pytest.mark.parametrize("email", ["null", "invalid", "other@localhost"])
+def test_pending_named_creator_requires_own_mailbox(sync_module, tmp_path, email):
+    doc = write_doc(tmp_path, "specs/new.md",
+                    f"---\nauthor: Original\nauthor_email: {email}\nauthor_pending: true\n---\n# New\n")
+    before = doc.read_bytes()
+    with pytest.raises(ValueError, match="author_email"):
+        sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["."])
+    assert doc.read_bytes() == before and not list(tmp_path.rglob("INDEX.md"))
+
+
+def test_named_template_preserves_declared_creator_without_git_lookup(sync_module, tmp_path):
+    doc = write_doc(tmp_path, "specs/new.md",
+                    "---\nauthor: Original\nauthor_email: first@example.invalid\nauthor_pending: true\nmodules: []\n---\n# New\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"))
+    sync_module.synchronize(tmp_path, lambda: pytest.fail("unexpected Git lookup"), paths=["specs"])
+    assert metadata(doc)["author"] == "Original"
+    assert metadata(doc)["author_email"] == "first@example.invalid"
+    assert "author_pending" not in metadata(doc)
+
+
+def test_design_validation_reports_pending_creator(sync_module, tmp_path):
+    validator = importlib.import_module("validate_frontmatter")
+    doc = write_doc(tmp_path, "proposals/D-20261026-1200-topic/design.md",
+                    "---\nauthor: Original\nauthor_email: first@example.invalid\nauthor_pending: true\n---\n# New\n")
+    _, findings = validator.run(tmp_path, None, document=doc)
+    assert any(item.code == "pending-author" for item in findings)
+
+
+def test_terminal_legacy_fields_leave_no_blank_line(sync_module, tmp_path):
+    doc = write_doc(tmp_path, "guide.md", "---\ntitle: Guide\nowner: Original\nowner_email: old@example.invalid\n---\n# Guide\n")
+    sync_module.synchronize(tmp_path, document_identity(sync_module, "Editor"), paths=["guide.md"])
+    assert "title: Guide\n---\n# Guide" in doc.read_text(encoding="utf-8")

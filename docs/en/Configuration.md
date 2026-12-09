@@ -447,7 +447,7 @@ The user configuration is `~/.jiuwenswarm/config/config.yaml`. The `symphony` no
 
 ### Directories and rebuilding
 
-If `capability.sources` is omitted, Swarm uses the workspace `skills` directory. An explicit list replaces that default. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`, overridable through `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>` inside that root. Existing single-Skill artifacts retain their paths.
+If `capability.sources` is omitted, Swarm uses the workspace `skills` directory and any existing `plugins/agent_templates/local` and `plugins/agent_templates/built_in` directories. An explicit list replaces these defaults. An empty `storage.artifact_root` resolves to workspace `symphony/runtime`, overridable through `SYMPHONY_ARTIFACT_ROOT`. Collections with multiple directories or expert sources build their taxonomy under `taxonomy_collections/<scope_id>` inside that root. Existing single-Skill artifacts retain their paths.
 
 Old top-level `paths`, `fingerprint`, `build`, `skill_retrieval`, `evolution` and model-backend nodes are rejected. Old signatures and layouts are not reused. Rebuild with the new configuration; old directories are neither migrated nor deleted automatically. Failed refreshes preserve the last published version; cancellation prevents publication.
 

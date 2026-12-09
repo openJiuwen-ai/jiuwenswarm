@@ -903,7 +903,7 @@
       "quotaLoggedOut": "登录后查看",
       "signedIn": "已登录",
       "enabled": "已开启",
-      "quotaLabel": "额度",
+      "quotaLabel": "剩余额度",
       "weeklyQuotaDescription": "每周一8点刷新额度，包含多个模型",
       "loggedInDescription": "限时免费模型已可在对话的模型下拉中选用",
       "endedTitle": "活动已结束",
@@ -2154,7 +2154,17 @@
       "stopTeam": "停止团队失败",
       "teamMigrationLinkedPathUnsupported": "团队数据迁移失败：团队目录中存在指向团队主目录之外的链接路径，暂不支持该链接。",
       "teamMigrationPathLeavesHome": "团队数据迁移失败：存在超出团队目录的路径。",
-      "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。"
+      "teamMigrationVisibilityNotObject": "团队数据迁移失败：技能可见性声明格式无效。",
+      "interact": {
+        "notActive": "团队正在初始化，请稍后再试",
+        "sessionMismatch": "会话状态不一致，请刷新后重试",
+        "gateClosed": "团队正在关闭，请稍后再试",
+        "unknownHumanAgent": "未找到该成员，请检查名称。注意：$ 仅用于指定人类成员；联系 AI 成员请使用 @成员名。",
+        "humanAgentNotEnabled": "团队未启用人类成员，无法使用 $ 指定成员。联系 AI 成员请使用 @成员名。",
+        "noTeamBackend": "团队后端尚未就绪，请稍后再试",
+        "agentUnavailable": "目标成员不可用，请检查成员名称",
+        "sendFailed": "消息发送失败，请稍后再试"
+      }
     }
   },
   "team": {
@@ -5407,6 +5417,27 @@
   "chatUi": {
     "toggleOverview": "缩略栏",
     "expandDetails": "详情面板",
+    "skillApproval": {
+      "title": "Skill 加载审批",
+      "trustBuiltin": "内置",
+      "trustPrebuilt": "企业预置",
+      "versionLocal": "本地（无版本）",
+      "source": "来源",
+      "version": "版本",
+      "hash": "权限声明摘要",
+      "cached": "该 Skill 已在本会话获批（上次决策：{{decision}}），确认后复用审批记录。",
+      "cachedLocal": "本次允许",
+      "cachedSession": "会话内允许",
+      "widened": "放宽项（批准后生效）",
+      "tightened": "收紧项（批准后生效）",
+      "rejected": "被安全策略丢弃的声明（deny 不可突破）",
+      "approveOnce": "本次允许",
+      "approveOnceDesc": "仅本次 Skill 激活期有效",
+      "approveSession": "会话内允许",
+      "approveSessionDesc": "会话内保留审批记录，Skill 结束后失活",
+      "continueWithout": "仅加载不授权",
+      "continueWithoutDesc": "仅加载 Skill，不授予额外权限"
+    },
     "copyMessage": "复制消息",
     "copied": "已复制",
     "usageInput": "输入",

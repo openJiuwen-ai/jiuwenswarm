@@ -27,7 +27,7 @@ _FILE_LOCK_TIMEOUT_SEC = 10.0
 
 
 class FileCronJobStore:
-    """Persist cron jobs to ~/.jiuwenswarm/agent/home/cron_jobs.json.
+    """Persist cron jobs to the configured Gateway cron file.
 
     并发安全:
       - ``asyncio.Lock``：同进程协程互斥；
@@ -42,10 +42,12 @@ class FileCronJobStore:
         path: Path | None = None,
         *,
         file_lock_timeout: float = _FILE_LOCK_TIMEOUT_SEC,
+        persist_migration: bool = True,
     ) -> None:
         self._path = path or get_cron_jobs_path()
         self._lock = asyncio.Lock()
         self._file_lock_timeout = float(file_lock_timeout)
+        self._persist_migration = persist_migration
 
     @property
     def path(self) -> Path:
@@ -92,7 +94,7 @@ class FileCronJobStore:
                 return []
 
             jobs_raw, changed = migrate_work_mode_on_items(jobs_raw)
-            if changed:
+            if changed and self._persist_migration:
                 data["jobs"] = jobs_raw
                 try:
                     self._write_json_unlocked(data)

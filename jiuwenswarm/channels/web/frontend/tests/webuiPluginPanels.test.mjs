@@ -33,6 +33,7 @@ import {
   activateDraftNativeWebUIPanel,
   activateNativeWebUIPanel,
   adoptConversationPanelState,
+  clearConversationPluginPanelTabs,
   createWebUIPluginPanelTabsStore,
   getWebUIPluginPanelTabsStore,
   resetDraftConversationPanelState,
@@ -483,6 +484,39 @@ test('activateNativeWebUIPanel requires a real sessionId and activateDraftNative
   } finally {
     draftStore.reset();
     sessionStore.reset();
+    restoreDom();
+  }
+});
+
+test('panel preferences use localStorage in Electron and sessionStorage in browsers', () => {
+  const restoreDom = installPanelDom();
+  const browserSession = 'storage-browser-session';
+  const desktopSession = 'storage-electron-session';
+  const key = (id) => `jiuwenswarm:conversation-panel:state:${id}`;
+  try {
+    const browserStore = getWebUIPluginPanelTabsStore('conversation.panel.right', browserSession);
+    browserStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.a|files'));
+    browserStore.setExpanded(true);
+    assert.ok(window.sessionStorage.getItem(key(browserSession)));
+    assert.equal(window.localStorage.getItem(key(browserSession)), null);
+    clearConversationPluginPanelTabs(browserSession);
+    assert.equal(window.sessionStorage.getItem(key(browserSession)), null);
+
+    window.jiuwenDesktop = { isElectron: true };
+    const desktopStore = getWebUIPluginPanelTabsStore('conversation.panel.right', desktopSession);
+    desktopStore.update((state) => chooseWebUIPluginPanel(state, '', 'pkg.b|preview'));
+    desktopStore.setExpanded(true);
+    assert.ok(window.localStorage.getItem(key(desktopSession)));
+    assert.equal(window.sessionStorage.getItem(key(desktopSession)), null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(desktopSession).getPreference(), {
+      expanded: true,
+      panelId: 'pkg.b|preview',
+      panelIds: ['pkg.b|preview'],
+    });
+    clearConversationPluginPanelTabs(desktopSession);
+    assert.equal(window.localStorage.getItem(key(desktopSession)), null);
+  } finally {
+    delete window.jiuwenDesktop;
     restoreDom();
   }
 });

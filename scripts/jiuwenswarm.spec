@@ -10,6 +10,7 @@ r"""JiuwenSwarm PyInstaller 打包配置。
 
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import runpy
@@ -21,6 +22,24 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 block_cipher = None
+
+PTC_TRUE_VALUES = frozenset(("1", "true", "yes", "on", "enabled"))
+PTC_FALSE_VALUES = frozenset(("0", "false", "no", "off", "disabled"))
+
+
+def is_ptc_packaging_enabled():
+    raw_value = os.environ.get("JIUWENSWARM_PTC_ENABLED", "").strip().lower()
+    if not raw_value:
+        return False
+    if raw_value in PTC_TRUE_VALUES:
+        return True
+    if raw_value in PTC_FALSE_VALUES:
+        return False
+    return False
+
+
+ptc_packaging_requested = is_ptc_packaging_enabled()
+ptc_packaging_enabled = sys.platform == "win32" and ptc_packaging_requested
 
 SPEC_DIR = os.path.abspath(globals().get("SPECPATH", os.getcwd()))
 project_root = os.path.abspath(os.path.join(SPEC_DIR, os.pardir))
@@ -332,6 +351,16 @@ for lazy_package in (
     lazy_runtime_submodules += collect_submodules(lazy_package)
 
 hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_submodules + ["jiuwenswarm.server.supervisor.shutdown"] + webview_hiddenimports + http2_submodules + [
+    # server/worker/management_adapters.py registers _PROVIDERS by module name
+    # and loads them with import_module(), which PyInstaller cannot follow. The
+    # webui and voice adapters have no other importer; the package adapter is
+    # reached only through an unrelated import, and the jiuwenmate one is built
+    # by the execution host. Every registered module is declared so the rule
+    # stays checkable (tests/unit_tests/scripts/test_frozen_management_adapters.py).
+    "jiuwenswarm.extensions_v2.management.adapter",
+    "jiuwenswarm.extensions_v2.webui.adapter",
+    "jiuwenswarm.server.jiuwenmate.web_adapter",
+    "jiuwenswarm.server.runtime.video_task.server_adapter",
     "jiuwenswarm.channels.cli.extension",  # Shared extension command in frozen subprocesses.
     "jiuwenswarm.common.extension_cli",
     # Installed Gateway packages import WebUI ops outside the entry point graph.
@@ -368,6 +397,11 @@ hiddenimports = collect_submodules("jiuwenswarm.server.worker") + lazy_runtime_s
     # The extension loader opens extension.py from disk in frozen builds.
     *collect_submodules("jiuwenswarm.extensions.app_market"),
     "jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",
+    "jiuwenswarm.gateway.channel_manager.web.speech_handlers",
+    "jiuwenswarm.common.service_errors",
+    "jiuwenswarm.common.speech",
+    "jiuwenswarm.runtime.tool_calls",
+    "jiuwenswarm.server.runtime.video_task.files",
     "loguru",
     "dotenv",
     "webview",
@@ -421,6 +455,30 @@ icon_path = os.path.join(
 # the binary placed here.
 import sysconfig as _sysconfig
 _bundled_binaries = []
+_upx_exclude = []
+
+if ptc_packaging_enabled:
+    _ptc_spec = importlib.util.find_spec("jiuwenswarm_ptc_v8")
+    if _ptc_spec is None or not _ptc_spec.origin or not os.path.isfile(_ptc_spec.origin):
+        raise SystemExit(
+            "PTC packaging is enabled, but jiuwenswarm_ptc_v8 is not installed "
+            "in the PyInstaller environment."
+        )
+    _ptc_package_dir = os.path.dirname(_ptc_spec.origin)
+    _ptc_binary_candidates = sorted(
+        glob.glob(os.path.join(_ptc_package_dir, "jiuwenswarm_ptc_v8*.pyd"))
+    )
+    if not _ptc_binary_candidates:
+        raise SystemExit(
+            "PTC packaging is enabled, but the jiuwenswarm_ptc_v8 .pyd "
+            "was not found in the PyInstaller environment."
+        )
+    _ptc_binary = _ptc_binary_candidates[0]
+    hiddenimports.extend(
+        ["jiuwenswarm_ptc_v8", "jiuwenswarm_ptc_v8.jiuwenswarm_ptc_v8"]
+    )
+    _bundled_binaries.append((_ptc_binary, "jiuwenswarm_ptc_v8"))
+    _upx_exclude.append(os.path.basename(_ptc_binary))
 
 # Gateway discovers extension directories and loads extension.py from disk.
 # Keep physical Python sources as well as package data and hidden imports.
@@ -645,7 +703,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=_upx_exclude,
     runtime_tmpdir=None,
     exclude_binaries=True,
     console=False,
@@ -669,7 +727,7 @@ mcp_exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=_upx_exclude,
     runtime_tmpdir=None,
     exclude_binaries=True,
     console=False,
@@ -687,7 +745,7 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=_upx_exclude,
     name=build_config.dist_dir_name,
 )
 

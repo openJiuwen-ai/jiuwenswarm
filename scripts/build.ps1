@@ -4,8 +4,11 @@
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path $PSScriptRoot -Parent
+Import-Module (Join-Path $PSScriptRoot "build-ptc-v8.psm1") -Force
+$PtcBuildEnabled = Get-PtcBuildEnabled
 
 Write-Host "[build] 项目根目录: $ProjectRoot" -ForegroundColor Cyan
+Write-Host "[build] PTC 原生扩展打包: $PtcBuildEnabled" -ForegroundColor Gray
 
 # 1. 编译前端
 $WebDir = Join-Path (Join-Path $ProjectRoot "jiuwenswarm\channels\web\frontend") ""
@@ -44,6 +47,14 @@ if (-not (Test-Path $DistDir)) {
 }
 Write-Host "[build] 前端编译完成: $DistDir" -ForegroundColor Green
 
+if ($PtcBuildEnabled) {
+    $PtcPythonPath = (python -c "import sys; print(sys.executable)").Trim()
+    $PtcWheelPath = Invoke-PtcNativeBuild -ProjectRoot $ProjectRoot -PythonPath $PtcPythonPath
+} else {
+    $PtcWheelPath = $null
+    Write-Host "[build] PTC 原生扩展未启用，跳过 Rust/V8 构建" -ForegroundColor Gray
+}
+
 # 临时移走 node_modules，避免被打包进 wheel
 $NodeModules = Join-Path $WebDir "node_modules"
 $NodeModulesBak = Join-Path $WebDir "node_modules.bak"
@@ -78,7 +89,11 @@ if (-not (Test-Path $DistOutput)) {
     Write-Host "[build] 创建 dist 目录: $DistOutput" -ForegroundColor Gray
 }
 Write-Host "[build] 完成! wheel 包位于: $DistOutput" -ForegroundColor Green
-Get-ChildItem $DistOutput -Filter "*.whl" | ForEach-Object { Write-Host "  - $($_.Name)" }
+Get-ChildItem $DistOutput -Filter "*.whl" -File -Recurse |
+    ForEach-Object { Write-Host "  - $($_.FullName.Substring($DistOutput.Length + 1))" }
+if ($PtcWheelPath) {
+    Write-Host "[build] PTC native wheel: $PtcWheelPath" -ForegroundColor Green
+}
 } finally {
     # 恢复 node_modules
     if ($NodeModulesMoved -and (Test-Path $NodeModulesBak)) {

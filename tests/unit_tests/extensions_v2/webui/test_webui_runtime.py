@@ -224,6 +224,33 @@ async def test_delivery_failure_restores_revision(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["shutdown", "package_unloaded", "session_closed", "requested"])
+async def test_lifecycle_clear_serializes_the_documented_reason(tmp_path: Path, reason: str) -> None:
+    transport = FakeTransport()
+    runtime, manager = await _runtime(tmp_path, transport)
+    target = RenderTarget("s1", SLOT, PACKAGE, INSTANCE)
+    try:
+        delivered = await runtime.render(UiRenderInput(target=target, root=RenderNode("Text", {"value": "hello"})))
+        assert delivered is not None and delivered.status is RenderStatus.DELIVERED
+
+        if reason == "shutdown":
+            await runtime.shutdown()
+        elif reason == "package_unloaded":
+            await runtime.drop_package(PACKAGE)
+        elif reason == "session_closed":
+            await runtime.drop_session(target.session_id)
+        else:
+            await runtime.render(UiRenderInput(target=target, mode=RenderMode.CLEAR))
+
+        assert len(transport.clears) == 1
+        assert transport.clears[0].to_payload()["reason"] == reason
+        assert runtime.registry.get(target) is None
+    finally:
+        await runtime.shutdown()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_clear_removes_instance_and_next_frame_starts_at_one(tmp_path: Path) -> None:
     transport = FakeTransport()
     runtime, _manager = await _runtime(tmp_path, transport)

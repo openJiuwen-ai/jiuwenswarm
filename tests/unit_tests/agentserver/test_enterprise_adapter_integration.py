@@ -32,6 +32,8 @@ async def test_enterprise_prewarm_hydrates_missing_catalog_without_hiding_denial
         config=configured, policy=SimpleNamespace(models={"main": "tenant-model"}),
     ))
     adapter._update_permission_rail = MagicMock()
+    adapter._ensure_permission_rail_live_registered = AsyncMock()
+    adapter._ensure_skill_authorization_registered = AsyncMock()
     adapter._create_model = MagicMock()
     request = SimpleNamespace()
     if code == MODEL_SELECTION_FORBIDDEN:
@@ -40,11 +42,14 @@ async def test_enterprise_prewarm_hydrates_missing_catalog_without_hiding_denial
         assert error.value.code == code
         adapter._load_enterprise_config.assert_not_awaited()
         adapter._create_model.assert_not_called()
+        adapter._ensure_skill_authorization_registered.assert_not_awaited()
     else:
         await adapter._ensure_enterprise_models(request)
         adapter._load_enterprise_config.assert_awaited_once_with(request, base={})
         adapter._create_model.assert_called_once_with(configured)
         adapter._update_permission_rail.assert_called_once_with(configured)
+        adapter._ensure_permission_rail_live_registered.assert_awaited_once_with()
+        adapter._ensure_skill_authorization_registered.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

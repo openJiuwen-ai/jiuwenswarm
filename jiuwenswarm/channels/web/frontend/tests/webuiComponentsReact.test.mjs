@@ -87,7 +87,7 @@ const {
   WebUIPageHost,
   WebUIBackgroundHost,
   ApplicationPresentationHost, SystemPluginRecoverySettings,
-  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate,
+  setFavicon, WebUIAppearanceHost, appearanceModule, splashModule, brandModule, WebUISplashGate, SplashGateContext,
   WelcomeHeading, WelcomeMascot, BEE_ANIMATION_DURATION, SidebarBrandLogo,
 } = await import('../node_modules/.cache/webui-components/components.mjs');
 
@@ -5790,6 +5790,185 @@ test('a fresh right panel restores its own plugin and keeps the saved choice aft
     for (const id of [sessionId, otherSessionId, lateSessionId]) {
       clearConversationPluginPanelTabs(id);
     }
+  }
+});
+
+test('right panel restore timer waits for splash gate and connection, and shutdown clear survives reconnect', async (t) => {
+  const sessionId = 'shutdown-reconnect-panel';
+  const slotId = 'conversation.panel.right';
+  const panelId = 'pkg.preview|web';
+  const previousStore = createWebUIPluginPanelTabsStore(sessionId);
+  previousStore.update((current) => chooseWebUIPluginPanel(current, '', panelId));
+  previousStore.setExpanded(true);
+
+  const setTimeout = window.setTimeout.bind(window);
+  let expireRestore = null;
+  let restoreTimerCount = 0;
+  t.mock.method(window, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 5000) {
+      restoreTimerCount += 1;
+      expireRestore = callback;
+    }
+    return setTimeout(callback, delay, ...args);
+  });
+
+  const transport = createMockTransport({ initialConnectionState: 'disconnected' });
+  const runtime = createWebUIRuntime({ transport, catalog: componentCatalog });
+  runtime.start();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  let panel;
+  function Panel() {
+    const store = getWebUIPluginPanelTabsStore(slotId, sessionId);
+    const expanded = useSyncExternalStore(store.subscribe, store.getPreference).expanded ?? false;
+    const discovery = useWebUIPanels({ slotId, sessionId });
+    const tabs = useWebUIPluginPanelTabs({ slotId, sessionId, expanded, ...discovery });
+    panel = { expanded, ...tabs };
+    return expanded ? tabs.tabs.find((tab) => tab.key === tabs.activeTabKey)?.content ?? null : null;
+  }
+  const render = (splashOpen) => act(async () => {
+    root.render(createElement(
+      WebUIProvider,
+      { runtime, registry: componentRendererRegistry },
+      createElement(SplashGateContext.Provider, { value: splashOpen }, createElement(Panel)),
+    ));
+  });
+  const discover = (revision = 1) => act(async () => {
+    transport.injectRenderFrame({
+      target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+      revision,
+      mode: 'replace',
+      schema_version: 1,
+      root: {
+        component: 'Panel',
+        props: { title: 'Preview' },
+        children: [{ component: 'Text', props: { value: `Rev ${revision}` } }],
+      },
+    });
+  });
+  const clear = (revision, reason) => act(async () => {
+    transport.injectClearFrame({
+      target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+      revision,
+      reason,
+    });
+  });
+
+  try {
+    await render(false);
+    assert.equal(restoreTimerCount, 0, 'timer must not start while splash is closed and disconnected');
+
+    await act(async () => transport.setConnectionState('connected'));
+    assert.equal(restoreTimerCount, 0, 'timer must wait for splash gate to open');
+
+    await render(true);
+    assert.equal(restoreTimerCount, 1, 'timer starts once both splash gate and connection are ready');
+    assert.equal(typeof expireRestore, 'function');
+
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+    assert.match(container.textContent, /Rev 1/);
+
+    // Backend graceful shutdown clears the instance before dropping the connection.
+    await clear(2, 'shutdown');
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'shutdown clear preserves persisted preference');
+
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => transport.setConnectionState('connected'));
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`, 'shutdown tab restores after reconnect');
+    assert.match(container.textContent, /Rev 1/);
+
+    // A fast reconnect can finish before React processes the contribution removal.
+    await act(async () => {
+      transport.injectClearFrame({
+        target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+        revision: 2,
+        reason: 'shutdown',
+      });
+      transport.setConnectionState('disconnected');
+      transport.setConnectionState('connected');
+    });
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'a batched shutdown and reconnect preserves persisted preference');
+    await discover(1);
+    assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`, 'batched reconnect restores the active tab');
+    assert.match(container.textContent, /Rev 1/);
+
+    // Non-shutdown clear permanently removes the tab and persisted preference.
+    await clear(2, 'package_unloaded');
+    assert.equal(panel.activeTabKey, null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId: null, panelIds: [],
+    });
+
+    for (const timing of ['clear-before-disconnect', 'clear-during-reconnect']) {
+      await discover(1);
+      await act(async () => {
+        getWebUIPluginPanelTabsStore(slotId, sessionId)
+          .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+      });
+      assert.equal(panel.activeTabKey, `webui:plugin:${panelId}`);
+
+      if (timing === 'clear-during-reconnect') {
+        await act(async () => transport.setConnectionState('disconnected'));
+      }
+      await act(async () => {
+        transport.injectClearFrame({
+          target: { session_id: sessionId, slot_id: slotId, package_id: 'pkg.preview', instance_key: 'web' },
+          revision: 2,
+          reason: 'package_unloaded',
+        });
+        transport.setConnectionState(timing === 'clear-before-disconnect' ? 'disconnected' : 'connected');
+      });
+      await act(async () => transport.setConnectionState('connected'));
+      assert.equal(panel.activeTabKey, null, timing);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: [],
+      }, `${timing} still removes the persisted tab`);
+    }
+
+    // Shutdown belongs to the old instance lifetime; later clears must use their own reason.
+    for (const reason of ['requested', 'session_closed', 'evicted', '', 'custom_cleanup']) {
+      await discover(1);
+      await act(async () => {
+        getWebUIPluginPanelTabsStore(slotId, sessionId)
+          .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+      });
+      await clear(2, reason);
+      assert.equal(panel.activeTabKey, null, `permanent clear: ${reason}`);
+      assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+        expanded: true, panelId: null, panelIds: [],
+      }, `permanent clear removes the saved tab: ${reason}`);
+    }
+
+    // Losing discovery without a clear is not proof of permanent removal.
+    await discover(1);
+    await act(async () => {
+      getWebUIPluginPanelTabsStore(slotId, sessionId)
+        .update((current) => chooseWebUIPluginPanel(current, '', panelId));
+    });
+    await act(async () => transport.setConnectionState('disconnected'));
+    await act(async () => runtime.resetRequestContext());
+    await act(async () => transport.setConnectionState('connected'));
+    await render(true);
+    assert.ok(container.querySelector('[data-testid="tool-panel-plugin-loading"]'));
+    await act(async () => expireRestore());
+    assert.equal(panel.activeTabKey, null, 'missing discovery falls back to the native page');
+    assert.deepEqual(panel.tabs, [], 'fallback removes the loading placeholder from the tab bar');
+    assert.equal(container.querySelector('[data-testid="tool-panel-plugin-loading"]'), null);
+    assert.deepEqual(createWebUIPluginPanelTabsStore(sessionId).getPreference(), {
+      expanded: true, panelId, panelIds: [panelId],
+    }, 'missing discovery preserves the saved preference for a later reload');
+    await discover(1);
+    assert.equal(panel.activeTabKey, null, 'a late discovery does not override the native fallback');
+  } finally {
+    await act(async () => root.unmount());
+    runtime.dispose();
+    clearConversationPluginPanelTabs(sessionId);
   }
 });
 

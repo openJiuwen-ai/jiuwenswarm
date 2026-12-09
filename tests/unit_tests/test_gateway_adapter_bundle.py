@@ -39,13 +39,18 @@ def test_verifier_resolves_lazy_exports_before_backend_import(monkeypatch, missi
         assert imports[-1] == "extensions"
 
 
-def test_spec_collects_lazy_gateway_adapters():
+def test_spec_collects_lazy_gateway_modules():
     source = (Path(__file__).resolve().parents[2] / "scripts/jiuwenswarm.spec").read_text(encoding="utf-8")
     compact = "".join(source.split())
     assert 'collect_submodules("jiuwenswarm.server.runtime.gateway_adapter")' in compact
     assert compact.count("gateway_adapter_submodules=") == 1
     assert "+gateway_adapter_submodules" in compact
     assert '"jiuwenswarm.gateway.channel_manager.web.rea_setup_handlers",' in compact
+    assert '"jiuwenswarm.gateway.channel_manager.web.speech_handlers",' in compact
+    assert '"jiuwenswarm.common.service_errors",' in compact
+    assert '"jiuwenswarm.common.speech",' in compact
+    assert '"jiuwenswarm.runtime.tool_calls",' in compact
+    assert '"jiuwenswarm.server.runtime.video_task.files",' in compact
 
 
 def test_verifier_rejects_missing_rea_handler(monkeypatch):

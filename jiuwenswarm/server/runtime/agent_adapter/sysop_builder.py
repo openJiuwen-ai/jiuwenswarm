@@ -27,6 +27,7 @@ from jiuwenswarm.common.config import (
     get_sandbox_startup_mode,
 )
 from jiuwenswarm.common.agentos_runtime import is_agentos_runtime
+from jiuwenswarm.common.paths import get_profile_data_dir
 from jiuwenswarm.common.projectless_workspace import get_projectless_tasks_dir
 from jiuwenswarm.common.utils import (
     get_agent_root_dir,
@@ -44,7 +45,7 @@ PreserveFileSharingMode = Literal["mount"]
 _PRESERVE_FILE_SHARING_MODE: PreserveFileSharingMode = "mount"
 # Bump when auto bind mounts / filesystem_policy shape changes so idle
 # sandboxes with the previous mount set are not reused.
-_SANDBOX_MOUNT_POLICY_SUFFIX = "cron_ro_sessions_ro"
+_SANDBOX_MOUNT_POLICY_SUFFIX = "profile_cron_ro_sessions_ro"
 
 
 def _normalize_fs_entry(entry: Any) -> dict[str, str] | None:
@@ -230,14 +231,16 @@ def _resolve_config_ro_path() -> Path | None:
 
 
 def _is_jiuwenswarm_data_root(resolved: Path) -> bool:
-    """Skip the data root only with AgentOS's dedicated workspace mount."""
-    if not is_agentos_runtime():
+    """Keep the installation-wide data roots outside tenant project mounts."""
+    if not (is_agentos_runtime() or is_enterprise()):
         return False
     try:
-        data_root = get_user_workspace_dir().expanduser().resolve()
+        return resolved in {
+            get_user_workspace_dir().expanduser().resolve(),
+            get_profile_data_dir().expanduser().resolve(),
+        }
     except OSError:
         return False
-    return resolved == data_root
 
 
 def _resolve_project_dir(override: str | Path | None) -> Path | None:
@@ -307,11 +310,16 @@ def _resolve_project_dir(override: str | Path | None) -> Path | None:
 
 
 def _sandbox_isolation_custom_id(project_dir: str | Path | None) -> str:
-    """Stable SysOperation isolation key suffix for per-project sandbox sharing."""
-    resolved = _resolve_project_dir(project_dir)
-    if resolved is None:
+    """Share a sandbox only when its project and tenant workspace match."""
+    project = _resolve_project_dir(project_dir)
+    if is_enterprise():
+        workspace = get_agent_workspace_dir().expanduser().resolve()
+        material = f"{workspace}\0{project or ''}"
+    elif project is not None:
+        material = str(project)
+    else:
         return "project_default"
-    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
     return f"project_{digest}"
 
 
@@ -416,6 +424,31 @@ def _build_agentos_workspace_mounts() -> tuple[list[dict[str, Any]], str]:
     return mounts, workspace_str
 
 
+def _authorization_state_paths() -> tuple[Path, ...]:
+    if not is_enterprise():
+        return ()
+    return (
+        get_agent_sessions_dir().resolve(),
+        (get_profile_data_dir() / ".skill_authorization").resolve(),
+    )
+
+
+def _authorization_read_only_overlays(
+    source: str, target: str, protected: tuple[Path, ...],
+) -> set[Path]:
+    """Reject writable aliases and protect state underneath a writable mount."""
+    if not protected:
+        return set()
+    host = Path(source).resolve()
+    destination = Path(target)
+    if any(host.is_relative_to(path) or destination.is_relative_to(path) for path in protected):
+        raise ValueError("sandbox mount cannot write service-owned authorization state")
+    nested = {path for path in protected if path.is_relative_to(host)}
+    if nested and host != destination:
+        raise ValueError("sandbox mount cannot alias service-owned authorization state")
+    return nested
+
+
 def _build_adx_extra_params() -> dict[str, Any]:
     """Carry the existing tool configuration and workspace mapping into ADX."""
     endpoint = get_sandbox_endpoint()
@@ -455,6 +488,18 @@ def _build_adx_extra_params() -> dict[str, Any]:
             mounts.append(dict(entry))
         elif workspace_mount != entry:
             raise ValueError(f"ADX mount cannot replace a workspace mount at {target}")
+    protected = _authorization_state_paths()
+    read_only_paths: set[Path] = set()
+    for mount in mounts:
+        if "ro" not in mount.get("options", []):
+            read_only_paths.update(_authorization_read_only_overlays(
+                mount["host_path"], mount["target"], protected,
+            ))
+    for path in sorted(read_only_paths):
+        existing = next((entry for entry in mounts if entry["target"] == str(path)), None)
+        if existing is None:
+            path.mkdir(parents=True, exist_ok=True)
+            mounts.append({"host_path": str(path), "target": str(path), "options": ["ro"]})
     extra["mounts"] = mounts
     extra["workdir"] = str(endpoint.get("workdir") or default_workdir)
     _apply_tool_sandbox_env_overrides(extra)
@@ -892,12 +937,20 @@ def build_filesystem_policy(
 
     cron_dir = get_gateway_cron_dir().resolve()
     cron_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    protected = _authorization_state_paths()
+    read_only_paths: set[Path] = set()
     for mount in bind_mounts:
         if mount["mode"] != "rw":
             continue
         host = Path(mount["host_path"]).resolve()
         if host.is_relative_to(cron_dir):
             raise ValueError("Gateway cron data cannot be mounted writable")
+        read_only_paths.update(_authorization_read_only_overlays(
+            mount["host_path"], mount["sandbox_path"], protected,
+        ))
+    for path in sorted(read_only_paths - {resolved_sessions}):
+        path.mkdir(parents=True, exist_ok=True)
+        _record_ro_resource_bind(str(path), str(path))
     cron_path = str(cron_dir)
     _record_ro_resource_bind(cron_path, cron_path)
 

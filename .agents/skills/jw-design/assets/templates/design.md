@@ -5,7 +5,8 @@ slug: <kebab-slug>
 status: draft # draft / in-review / changes-requested / approved / rejected
 stage: proposals # proposals / active / archive
 author: null # Filled from the repository Git identity when the document is created.
-author_email: null # Filled together with author; do not invent attribution.
+author_email: null  # Use the creator Git email on creation.
+author_pending: true
 reviewers: [] # Actual participants; fill when a review takes place.
 created: YYYY-MM-DD
 updated: YYYY-MM-DD

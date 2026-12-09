@@ -30,7 +30,7 @@ from jiuwenswarm.extensions_v2.webui.call_context import (
     bind_connection,
     current_connection,
 )
-from jiuwenswarm.extensions_v2.webui.constants import SlotScope, WebUIEvent, slot_spec
+from jiuwenswarm.extensions_v2.webui.constants import CLEAR_REASON_SHUTDOWN, SlotScope, WebUIEvent, slot_spec
 from jiuwenswarm.extensions_v2.webui.contributions import WebUICatalogService
 from jiuwenswarm.extensions_v2.webui.core_handlers.action_core import build_action_core_handler
 from jiuwenswarm.extensions_v2.webui.core_handlers.render_core import build_render_core_handler, clear_frame
@@ -544,7 +544,7 @@ class WebUIRuntime:
         for connection in tuple(self._connections.values()):
             connection.closed = True
         for instance in self.registry.snapshot():
-            await self.transport.send_clear(clear_frame(instance, reason="shutdown"))
+            await self.transport.send_clear(clear_frame(instance, reason=CLEAR_REASON_SHUTDOWN))
             self.registry.drop_instance(instance.target)
             self._drop_state_target(instance.target)
         self.registry.clear()
