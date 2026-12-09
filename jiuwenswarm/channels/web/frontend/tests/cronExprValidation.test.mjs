@@ -48,3 +48,17 @@ test('accepts L inside the day list', () => {
   assert.deepEqual(validateCronExpr('0 0 9 1,L * ? *'), { valid: true });
   assert.deepEqual(validateCronExpr('0 0 9 L * ? *'), { valid: true });
 });
+
+test('accepts standard five-field crontab expressions', () => {
+  assert.deepEqual(validateCronExpr('0 9 * * *'), { valid: true });
+  assert.deepEqual(validateCronExpr('*/5 * * * *'), { valid: true });
+  assert.deepEqual(validateCronExpr('0 9 * * 1-5'), { valid: true });
+  assert.deepEqual(validateCronExpr('30 15 9 5 9 *'), { valid: false, error: 'cron.errors.cronFormat' });
+});
+
+test('applies seven-field range rules to five-field input', () => {
+  assert.equal(validateCronExpr('60 9 * * *').error, 'cron.errors.cronSecondOrMinute');
+  assert.equal(validateCronExpr('0 24 * * *').error, 'cron.errors.cronHour');
+  assert.equal(validateCronExpr('0 9 32 * *').error, 'cron.errors.cronDay');
+  assert.equal(validateCronExpr('0 9 * 13 *').error, 'cron.errors.cronMonth');
+});
