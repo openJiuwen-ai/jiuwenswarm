@@ -248,10 +248,93 @@ _PERSISTENT_CHECKPOINTER_READY = False
 _shared_checkpoint_checkpointer: Any = None
 _shared_mysql_checkpoint_engine: Any = None
 _shared_postgresql_checkpoint_engine: Any = None
+_JSONL_CHECKPOINTER_BY_ROOT: dict[str, tuple[Any, dict[str, Any]]] = {}
+_JSONL_CHECKPOINTER_INFLIGHT: dict[str, asyncio.Future[Any]] = {}
+
+
+def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
+    raw_root = conf.get("root")
+    if raw_root is None or not str(raw_root).strip():
+        return ""
+    return str(Path(str(raw_root)).expanduser().resolve())
+
+
+async def create_or_reuse_checkpointer(
+    checkpoint_type: str,
+    conf: dict[str, Any],
+) -> Any:
+    """Create a checkpointer, reusing one process-local instance per root for ``jsonl``.
+
+    For ``type="jsonl"``, opening the same ``root`` directory via two distinct
+    ``JsonlCheckpointer`` instances inside one process triggers ``flock`` /
+    ``msvcrt`` self-contention (``SessionLockConflictError``). Deduplicating by
+    resolved ``root`` ensures shared and adapter entries share one handle pool
+    while preserving full isolation across distinct tenant directories.
+    """
+    cp_type = (checkpoint_type or DEFAULT_CHECKPOINT_TYPE).strip().lower()
+    if cp_type != "jsonl":
+        return await CheckpointerFactory.create(
+            CheckpointerConfig(type=cp_type, conf=conf),
+        )
+
+    root_key = _normalize_jsonl_root_key(conf)
+    if not root_key:
+        return await CheckpointerFactory.create(
+            CheckpointerConfig(type=cp_type, conf=conf),
+        )
+
+    incoming_opts = {key: value for key, value in conf.items() if key != "root"}
+    while True:
+        cached = _JSONL_CHECKPOINTER_BY_ROOT.get(root_key)
+        if cached is not None:
+            cached_cp, cached_opts = cached
+            if cached_opts != incoming_opts:
+                logger.warning(
+                    "[JiuWenSwarmDeepAdapter] reusing jsonl checkpointer for root=%s "
+                    "with different options (cached=%r, incoming=%r)",
+                    root_key,
+                    cached_opts,
+                    incoming_opts,
+                )
+            return cached_cp
+
+        inflight = _JSONL_CHECKPOINTER_INFLIGHT.get(root_key)
+        if inflight is not None:
+            try:
+                return await asyncio.shield(inflight)
+            except asyncio.CancelledError:
+                if not inflight.cancelled():
+                    raise
+                continue
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Any] = loop.create_future()
+        _JSONL_CHECKPOINTER_INFLIGHT[root_key] = future
+        try:
+            checkpointer = await CheckpointerFactory.create(
+                CheckpointerConfig(type=cp_type, conf=conf),
+            )
+        except BaseException as exc:
+            if not future.done():
+                if isinstance(exc, asyncio.CancelledError):
+                    future.cancel()
+                else:
+                    future.set_exception(exc)
+                    # Mark retrieved so solo callers never emit "Future exception was never retrieved".
+                    future.exception()
+            raise
+        else:
+            _JSONL_CHECKPOINTER_BY_ROOT[root_key] = (checkpointer, dict(incoming_opts))
+            if not future.done():
+                future.set_result(checkpointer)
+            return checkpointer
+        finally:
+            if _JSONL_CHECKPOINTER_INFLIGHT.get(root_key) is future:
+                _JSONL_CHECKPOINTER_INFLIGHT.pop(root_key, None)
 
 
 def reset_shared_checkpoint_for_tests() -> None:
-    """Reset process-wide checkpoint singleton (tests only)."""
+    """Reset process-wide checkpoint singleton and jsonl root cache (tests only)."""
     global _shared_checkpoint_checkpointer, _PERSISTENT_CHECKPOINTER_READY
     global _PERSISTENT_CHECKPOINTER_LOCK, _PERSISTENT_CHECKPOINTER_LOCK_LOOP
     global _shared_mysql_checkpoint_engine, _shared_postgresql_checkpoint_engine
@@ -261,6 +344,8 @@ def reset_shared_checkpoint_for_tests() -> None:
     _PERSISTENT_CHECKPOINTER_LOCK_LOOP = None
     _shared_mysql_checkpoint_engine = None
     _shared_postgresql_checkpoint_engine = None
+    _JSONL_CHECKPOINTER_BY_ROOT.clear()
+    _JSONL_CHECKPOINTER_INFLIGHT.clear()
 
 
 def _gateway_db_pool_kwargs() -> dict[str, Any]:
@@ -620,8 +705,9 @@ async def ensure_persistent_checkpointer() -> Any:
                 conf,
             )
 
-            checkpointer = await CheckpointerFactory.create(
-                CheckpointerConfig(type=checkpoint_type, conf=conf),
+            checkpointer = await create_or_reuse_checkpointer(
+                checkpoint_type,
+                conf,
             )
             # [PERF] 打点:包一层计时,定位每轮 checkpoint restore/save 的真实耗时
             import functools as _perf_ft
