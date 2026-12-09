@@ -1,31 +1,15 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""skill_protocol 段 flash 侧正文转换纯函数：todo 工具名改写 + todo 禁用删规则。"""
+"""skill_protocol 段 flash 侧正文转换纯函数：todo 禁用删规则。
+
+730 / 45 段正文已终态化（todo 工具名直接用 ``todo(action=…)``、todo 消歧已 bake 进
+``content/skill.py``），本模块只留 todo 禁用时的运行时条件分支：删「必须使用 todo」
+整条（规则 2）+ 规则 9 引用改中性。
+"""
 
 from __future__ import annotations
 
 import re
-
-
-def _rewrite_todo_names(text: str) -> str | None:
-    """Deep 旧 todo 名 → flash 统一 todo(action=…)，三步收敛不引入双括号；无旧名返回 None。"""
-    if "todo_create" not in text and "todo_modify" not in text:
-        return None
-
-    rewritten = text
-    # 任意子动作映射为 modify_action（update/cancel/delete/append 等），避免重复 action 键。
-    rewritten = re.sub(
-        r'todo_modify\(action="([^"]+)"',
-        r'todo(action="modify", modify_action="\1"',
-        rewritten,
-    )
-    # 带括号的其它形态：补 action、不造双括号（todo_modify(x) → todo(action="modify", x)）。
-    rewritten = rewritten.replace("todo_modify(", 'todo(action="modify", ')
-    rewritten = rewritten.replace("todo_create(", 'todo(action="create", ')
-    # 裸名：此时带括号形态已收敛，补 action + 括号不会双括号。
-    rewritten = rewritten.replace("todo_modify", 'todo(action="modify")')
-    rewritten = rewritten.replace("todo_create", 'todo(action="create")')
-    return rewritten
 
 
 def _strip_todo_rules(text: str, language: str) -> str | None:
@@ -50,94 +34,25 @@ def _strip_todo_rules(text: str, language: str) -> str | None:
 
     if language == "cn":
         text = text.replace(
-            "先用 `todo_modify` 把所有 `in_progress`/`pending` 项标为 `cancelled`，再回应新请求。",
+            "先用 `todo(action=\"modify\")` 把所有 `in_progress`/`pending` 项标为 `cancelled`，再回应新请求。",
             "直接回应新请求。",
         )
         text = text.replace(
-            "按第 2 条的适用规则处理 todo，不要沿用旧 todo。",
+            "不要沿用旧 todo。",
             "不要沿用旧任务步骤。",
         )
     else:
         text = re.sub(
-            r"abandoned: first call\s+`todo_modify` to mark every "
+            r"abandoned: first call\s+`todo\(action=\"modify\"\)` to mark every "
             r"`in_progress`/`pending` item `cancelled`, then respond to the new request\.",
             "abandoned: respond to the new request directly.",
             text,
         )
-        text = re.sub(
-            r"handle todos under the applicable rules in item 2\s+instead of reusing the old one\.",
+        text = text.replace(
+            "do not reuse the old todos.",
             "do not reuse the old task steps.",
-            text,
         )
     return text
-
-
-# ── todo 状态纪律消歧（PR 11000：批量更新句删除 + 例外句扩展）──────────────
-_BATCH_UPDATE_LINE = {
-    "cn": (
-        "   - 批量更新仅限补标已完成项的 completed；若同轮已开始执行下一项任务，"
-        "必须在同一次 `todo_modify` 里把该项置为 in_progress——"
-        "**禁止出现没有任何 in_progress 项的空窗**。\n"
-    ),
-    "en": (
-        "   - Batched updates may only backfill `completed` for finished items. "
-        "If you have already started the next task, the same `todo_modify` MUST set it "
-        "to `in_progress` — never leave a window where no item is `in_progress`.\n"
-    ),
-}
-
-_SOLE_ROUND_OLD = {
-    "cn": (
-        "   - 唯一例外：纯文本最终回复的前一轮。若仍有 `in_progress`，这一轮必须单独调 "
-        "`todo_modify`，不要在这一轮写给用户的正文。"
-    ),
-    "en": (
-        "   - The ONLY exception: the turn immediately before the plain-text final reply. "
-        "If any item is still `in_progress`, that turn MUST call `todo_modify` alone and must "
-        "not contain the user-facing answer."
-    ),
-}
-
-_SOLE_ROUND_NEW = {
-    "cn": (
-        "   - 例外（`todo_modify` 可独占一轮）：① 纯文本最终回复的前一轮——若仍有 "
-        "`in_progress`，这一轮必须单独调 `todo_modify`，不要在这一轮写给用户的正文；"
-        "② 放弃、跳过或取消任务且本轮没有可搭便车的工作工具时（如用户说「不生成 PPT 了」，"
-        "或第 9 条的用户打断）——必须立即用 `todo_modify` 标为 `cancelled`，允许独占一轮。"
-        "搭便车是省轮次的效率约束，状态正确性优先；其它段若明确要求逐个串行推进，按该段执行。"
-    ),
-    "en": (
-        "   - Exceptions (a standalone `todo_modify` round is allowed): (1) the turn immediately "
-        "before the plain-text final reply — if any item is still `in_progress`, that turn MUST "
-        "call `todo_modify` alone and must not contain the user-facing answer; (2) abandoning, "
-        "skipping or cancelling work when no work tool is available to piggyback on in that round "
-        "(e.g. the user says not to generate the PPT, or the user-interruption cases in rule 9) — "
-        "you **must** mark it `cancelled` right away, and a standalone round is allowed. "
-        "Piggybacking is an efficiency constraint to save rounds; status correctness takes "
-        "precedence. If another section explicitly requires strictly serial steps, follow that "
-        "section."
-    ),
-}
-
-
-def _fix_todo_status_discipline(text: str, language: str) -> tuple[str, bool]:
-    """删批量更新句 + 扩例外句，best-effort；返回 (new_text, anchors_complete)。"""
-    complete = True
-
-    batch = _BATCH_UPDATE_LINE.get(language)
-    if batch and batch in text:
-        text = text.replace(batch, "")
-    else:
-        complete = False
-
-    old = _SOLE_ROUND_OLD.get(language)
-    new = _SOLE_ROUND_NEW.get(language)
-    if old and new and old in text:
-        text = text.replace(old, new)
-    else:
-        complete = False
-
-    return text, complete
 
 
 # ── 改动7：参考按需读（治 A 技能仪式兔子洞，纯提示词层信号，不治本）──────────────
@@ -159,7 +74,5 @@ _REFERENCE_ON_DEMAND_EN = (
 __all__ = [
     "_REFERENCE_ON_DEMAND_CN",
     "_REFERENCE_ON_DEMAND_EN",
-    "_fix_todo_status_discipline",
-    "_rewrite_todo_names",
     "_strip_todo_rules",
 ]

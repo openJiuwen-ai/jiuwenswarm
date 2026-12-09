@@ -85,7 +85,7 @@ def test_offline_section_carriers(language: str) -> None:
 def test_safety_relay_merge_present() -> None:
     cn = build_prompt_snapshot(assemble("cn"), language="cn")
     text = {s.name: s.text for s in cn.sections}["deletion_protocol"]
-    assert "移入系统回收站" in text
+    assert "已处理文件夹" in text
     assert "同卷软删除回退" in text
 
 

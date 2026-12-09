@@ -73,11 +73,15 @@ from jiuwenswarm.agents.harness.flash.prompt.content.safety import (
     _SAFETY_PRODUCED_NAMES,
     _transform_safety,
 )
+from jiuwenswarm.agents.harness.flash.prompt.content.skill import (
+    _EXECUTION_RULES_CN,
+    _EXECUTION_RULES_EN,
+    _LOADING_CN,
+    _LOADING_EN,
+)
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
     _REFERENCE_ON_DEMAND_CN,
     _REFERENCE_ON_DEMAND_EN,
-    _fix_todo_status_discipline,
-    _rewrite_todo_names,
     _strip_todo_rules,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.subagent import FLASH_TASK_SECTION
@@ -252,25 +256,18 @@ def _render_subagent(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
 
 
 def _render_skill_protocol(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
-    # 消歧（批量句删除 + 例外扩展）→ 工具名改写；todo 禁用时删「必须使用 todo」。
-    # 守卫命中（new_text is None）返回空，保留源段。
+    # 45 段 fallback：回退原生技能域时用 flash 自有正文（720 加载 + 730 执行规范，
+    # 均已终态化）；todo 禁用时删「必须使用 todo」。
     if "skill_protocol" not in ctx.source_texts:
         return ()
-    source = ctx.source_texts["skill_protocol"]
+    cn = ctx.is_cn
+    loading = _LOADING_CN if cn else _LOADING_EN
+    execution = _EXECUTION_RULES_CN if cn else _EXECUTION_RULES_EN
     if ctx.todo_disabled:
-        new_text = _strip_todo_rules(source, ctx.lang)
-    else:
-        fixed_text, _ = _fix_todo_status_discipline(source, ctx.lang)
-        rewritten = _rewrite_todo_names(fixed_text)
-        if rewritten is not None:
-            new_text = rewritten
-        elif fixed_text != source:
-            # 工具名守卫命中但消歧有改动：保留消歧结果（PR 11000 changed 语义）。
-            new_text = fixed_text
-        else:
-            new_text = None
-    if new_text is None:
-        return ()
+        neutralized = _strip_todo_rules(execution, ctx.lang)
+        if neutralized is not None:
+            execution = neutralized
+    new_text = loading + "\n\n" + execution
     # 改动7：参考按需读，追加到 skill_protocol 段末尾（纯提示词，不依赖 skill 文档改动）。
     ref = _REFERENCE_ON_DEMAND_CN if ctx.is_cn else _REFERENCE_ON_DEMAND_EN
     new_text = new_text + ref

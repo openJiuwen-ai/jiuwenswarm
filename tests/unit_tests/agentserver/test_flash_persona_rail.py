@@ -6,8 +6,8 @@
 1. ``_split_identity`` 纯函数：零内容损失（按切分序拼接 == 原内容）、段名/段号正确、
    相邻同段自动合并（workspace_model 三块合一）；
 2. 守卫：标题缺失 / 乱序 / 空内容 → 返回 None（整体回退保留原生 identity 段）；
-3. ``_maybe_split_identity``：拆分成功后 200/220 改写为 §七 正文、400 改写为通用+场景化准则、
-   020 注入六级裁决表、210/420/460 原样保留；幂等（第二次调用不重拆）。
+3. ``_maybe_split_identity``：拆分成功后 200/220/460 改写、400 改写为通用+场景化准则、
+   020 注入六级裁决表、210/420 原样保留；幂等（第二次调用不重拆）。
 """
 
 from __future__ import annotations
@@ -244,10 +244,10 @@ class TestMaybeSplitIdentity:
         assert not intro.content["en"].startswith("# 身份")
 
 
-def test_exec_principles_include_time_anchor_alignment() -> None:
-    """400 执行质量准则：含「时间锚点对齐」认知规则（防回退）。
+def test_exec_principles_include_fact_checking_scenario() -> None:
+    """400 执行质量准则：场景化准则含「事实核实」（年份/届次事实题，防回退）。
 
     回答年份/届次事实题前先对齐目标时间与当前时间/事件周期，目标不存在时先核实或明说无法确认。
     """
-    assert "时间锚点对齐" in _EXEC_PRINCIPLES_CN
-    assert "Time-anchor alignment" in _EXEC_PRINCIPLES_EN
+    assert "事实核实" in _EXEC_PRINCIPLES_CN
+    assert "Fact-checking" in _EXEC_PRINCIPLES_EN

@@ -1,18 +1,13 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""FlashSkillProtocolRail 单元测试。
+"""FlashSkillProtocolRail 单元测试（终态化后：45 段 fallback 用 flash 自有正文）。
 
-覆盖（对齐 rail 的守卫改写语义）：
-1. ``_rewrite_todo_names`` 纯函数：
-   - ``todo_modify(action="update", …)`` 示例 → ``todo(action="modify", modify_action="update", …)``；
-   - 裸 ``todo_modify`` / ``todo_create`` → ``todo(action="modify"/"create")``；
-   - 无旧工具名 → 返回 None（守卫未命中）。
-2. ``before_model_call``：
-   - 命中即改写并保留 priority / category / 段名；
-   - 同时改写 ``skill_execution_rules``（730，接管路径）与 ``skill_protocol``（回退路径）；
-   - 守卫未命中（无旧工具名）→ 保留原段、不重注入；
-   - 源段缺失 → no-op；
-   - 非 dict content → no-op。
+锁定：
+1. ``_strip_todo_rules`` 在终态化正文（content.skill）上删「必须使用 todo」整条 +
+   规则 9 引用改中性；锚点缺失返回 None；
+2. ``_render_skill_protocol`` 产出 ``_LOADING_* + _EXECUTION_RULES_*``（不再依赖 deep 源文）；
+   todo 禁用时对执行规范做 strip；无源文时返回空；
+3. ``before_model_call`` 用 flash 自有正文替换 ``skill_protocol`` 段，保留 priority/category。
 """
 
 from __future__ import annotations
@@ -21,14 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
-    _build_skill_protocol_section_text,
+from jiuwenswarm.agents.harness.flash.prompt.content.skill import (
+    _EXECUTION_RULES_CN,
+    _EXECUTION_RULES_EN,
+    _LOADING_CN,
+    _LOADING_EN,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
-    _BATCH_UPDATE_LINE,
     _REFERENCE_ON_DEMAND_CN,
-    _fix_todo_status_discipline,
-    _rewrite_todo_names,
+    _REFERENCE_ON_DEMAND_EN,
+    _strip_todo_rules,
 )
 from jiuwenswarm.agents.harness.flash.prompt.registry import (
     PromptRenderContext,
@@ -40,8 +37,6 @@ from jiuwenswarm.agents.harness.flash.rails.flash_skill_protocol_rail import (
 
 
 class _FakeBuilder:
-    """add_section 按名覆盖，get_section 按名取，get_all_sections 返回段列表。"""
-
     def __init__(self) -> None:
         self.sections: list = []
 
@@ -70,37 +65,80 @@ def _sec(name, priority, content) -> SimpleNamespace:
     return SimpleNamespace(name=name, content=content, priority=priority, category="cat-x")
 
 
-# ── 1. _rewrite_todo_names 纯函数 ─────────────────────────────────
-def test_rewrite_example_modify_update() -> None:
-    text = '调用 todo_modify(action="update", task_id=..., status="done") 更新'
-    out = _rewrite_todo_names(text)
-    assert out == '调用 todo(action="modify", modify_action="update", task_id=..., status="done") 更新'
+# ── 1. _strip_todo_rules 在终态化正文上 ─────────────────────────────
+def test_strip_todo_rules_removes_mandatory_todo() -> None:
+    cn = _strip_todo_rules(_EXECUTION_RULES_CN, "cn")
+    en = _strip_todo_rules(_EXECUTION_RULES_EN, "en")
+    assert "必须使用 todo" not in cn
+    assert "无需维护 todo" in cn
+    assert "3. **严格顺序**" in cn
+    assert "Use todo (mandatory)" not in en
+    assert "No todo needed" in en
 
 
-def test_rewrite_bare_modify_and_create() -> None:
-    text = "先 todo_create 建条目，再 todo_modify 改它"
-    out = _rewrite_todo_names(text)
-    assert out == '先 todo(action="create") 建条目，再 todo(action="modify") 改它'
+def test_strip_todo_rules_neutralizes_rule9_reference() -> None:
+    cn = _strip_todo_rules(_EXECUTION_RULES_CN, "cn")
+    assert "先用 `todo(action=\"modify\")` 把所有" not in cn
+    assert "直接回应新请求" in cn
+    assert "不要沿用旧任务步骤" in cn
 
 
-def test_rewrite_guard_miss_returns_none() -> None:
-    assert _rewrite_todo_names("这里没有旧工具名，只有 todo(action=…)") is None
+def test_strip_todo_rules_guard_miss_returns_none() -> None:
+    assert _strip_todo_rules("只有一段正文", "cn") is None
+    assert _strip_todo_rules("", "cn") is None
 
 
-def test_rewrite_preserves_unrelated_text() -> None:
-    text = "技能加载走 skill_tool；todo_create 后按 SKILL.md 执行。"
-    out = _rewrite_todo_names(text)
-    assert "skill_tool" in out
-    assert "todo(action=\"create\")" in out
-    assert "todo_create" not in out
+# ── 2. 终态化正文无旧 todo 名（bake 到位）────────────────────────────
+def test_baked_execution_rules_have_no_legacy_todo_names() -> None:
+    assert "todo_create" not in _EXECUTION_RULES_CN
+    assert "todo_modify" not in _EXECUTION_RULES_CN
+    assert "todo(action=" in _EXECUTION_RULES_CN
+    assert "todo_create" not in _EXECUTION_RULES_EN
+    assert "todo_modify" not in _EXECUTION_RULES_EN
+    assert "todo(action=" in _EXECUTION_RULES_EN
 
 
-# ── 2. before_model_call 改写 + 保留 priority ─────────────────────
+# ── 3. _render_skill_protocol（45 段 fallback 用 flash 自有正文）────
+def _ctx(todo_disabled: bool) -> PromptRenderContext:
+    return PromptRenderContext(
+        lang="cn",
+        todo_disabled=todo_disabled,
+        source_texts={"skill_protocol": "任意源文（终态化后不再使用）"},
+    )
+
+
+def test_render_skill_protocol_uses_baked_content() -> None:
+    sections = _render_skill_protocol(_ctx(False))
+    assert len(sections) == 1
+    assert sections[0].name == "skill_protocol"
+    text = next(iter(sections[0].content.values()))
+    assert text == _LOADING_CN + "\n\n" + _EXECUTION_RULES_CN + _REFERENCE_ON_DEMAND_CN
+
+
+def test_render_skill_protocol_no_source_returns_empty() -> None:
+    ctx = PromptRenderContext(lang="cn", todo_disabled=False, source_texts={})
+    assert _render_skill_protocol(ctx) == ()
+
+
+def test_render_skill_protocol_strips_when_todo_disabled() -> None:
+    sections = _render_skill_protocol(_ctx(True))
+    text = next(iter(sections[0].content.values()))
+    assert text.startswith(_LOADING_CN)
+    assert "必须使用 todo" not in text
+    assert "无需维护 todo" in text
+
+
+def test_render_skill_protocol_en() -> None:
+    ctx = PromptRenderContext(lang="en", todo_disabled=False, source_texts={"skill_protocol": "src"})
+    sections = _render_skill_protocol(ctx)
+    text = next(iter(sections[0].content.values()))
+    assert text == _LOADING_EN + "\n\n" + _EXECUTION_RULES_EN + _REFERENCE_ON_DEMAND_EN
+
+
+# ── 4. before_model_call 用 flash 自有正文替换 skill_protocol 段 ──────
 @pytest.mark.asyncio
-async def test_before_model_call_rewrites_and_preserves_priority() -> None:
-    agent = _FakeAgent([
-        _sec("skill_protocol", 45, {"cn": "先 todo_create，再 todo_modify(action=\"update\", id=1)"}),
-    ])
+async def test_before_model_call_replaces_with_baked_content() -> None:
+    agent = _FakeAgent([_sec("skill_protocol", 45, {"cn": "旧源文 todo_create"})])
     rail = FlashSkillProtocolRail()
     rail.init(agent)
     await rail.before_model_call(SimpleNamespace(agent=agent))
@@ -108,41 +146,19 @@ async def test_before_model_call_rewrites_and_preserves_priority() -> None:
     section = agent.system_prompt_builder.get_section("skill_protocol")
     assert section.priority == 45
     assert section.category == "cat-x"
-    assert section.content["cn"] == (
-        '先 todo(action="create")，再 todo(action="modify", modify_action="update", id=1)'
-        + _REFERENCE_ON_DEMAND_CN
-    )
+    assert section.content["cn"] == _LOADING_CN + "\n\n" + _EXECUTION_RULES_CN + _REFERENCE_ON_DEMAND_CN
 
 
 @pytest.mark.asyncio
-async def test_before_model_call_rewrites_only_skill_protocol() -> None:
-    """730 段（skill_execution_rules）不改写（归 FlashSkillRail），只改 skill_protocol。"""
-    agent = _FakeAgent([
-        _sec("skill_execution_rules", 730, {"cn": "先 todo_create"}),
-        _sec("skill_protocol", 45, {"cn": "再 todo_modify"}),
-    ])
-    rail = FlashSkillProtocolRail()
+async def test_before_model_call_strips_todo_when_disabled() -> None:
+    agent = _FakeAgent([_sec("skill_protocol", 45, {"cn": "旧源文"})])
+    rail = FlashSkillProtocolRail(disabled_tools_provider=lambda: ["todo"])
     rail.init(agent)
     await rail.before_model_call(SimpleNamespace(agent=agent))
 
-    exec_sec = agent.system_prompt_builder.get_section("skill_execution_rules")
-    proto_sec = agent.system_prompt_builder.get_section("skill_protocol")
-    assert exec_sec.content["cn"] == '先 todo_create'  # 730 不改写（归 FlashSkillRail）
-    assert proto_sec.content["cn"] == '再 todo(action="modify")' + _REFERENCE_ON_DEMAND_CN
-
-
-@pytest.mark.asyncio
-async def test_before_model_call_guard_miss_keeps_original() -> None:
-    original = {"cn": "全新文案，没有旧工具名"}
-    agent = _FakeAgent([_sec("skill_protocol", 45, original)])
-    rail = FlashSkillProtocolRail()
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-
-    # 未改写：content 仍指向原 dict，且未重注入（段列表仍只有一段，且是原对象）。
     section = agent.system_prompt_builder.get_section("skill_protocol")
-    assert section.content is original
-    assert len(agent.system_prompt_builder.get_all_sections()) == 1
+    assert "必须使用 todo" not in section.content["cn"]
+    assert "无需维护 todo" in section.content["cn"]
 
 
 @pytest.mark.asyncio
@@ -162,150 +178,3 @@ async def test_before_model_call_non_dict_content_noop() -> None:
     await rail.before_model_call(SimpleNamespace(agent=agent))
     section = agent.system_prompt_builder.get_section("skill_protocol")
     assert section.content == "not-a-dict"
-
-
-# ── 3. todo 禁用时删掉「必须使用 todo」整条（评审 #2） ─────────────────────
-def test_strip_todo_rules_removes_mandatory_todo() -> None:
-    """flash 本地 _strip_todo_rules 去掉 todo 强制规则（评审 #2）。"""
-    from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
-        _build_skill_protocol_section_text,
-    )
-    from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
-        _strip_todo_rules,
-    )
-
-    cn = _strip_todo_rules(_build_skill_protocol_section_text("cn"), "cn")
-    en = _strip_todo_rules(_build_skill_protocol_section_text("en"), "en")
-    assert "必须使用 todo" not in cn
-    assert "todo_create" not in cn and "todo_modify" not in cn
-    assert "Use todo (mandatory)" not in en
-    assert "todo_create" not in en and "todo_modify" not in en
-    # 未剥离时保留规则 2。
-    assert "必须使用 todo" in _build_skill_protocol_section_text("cn")
-    assert "Use todo (mandatory)" in _build_skill_protocol_section_text("en")
-
-
-@pytest.mark.asyncio
-async def test_before_model_call_strips_todo_rules_when_disabled() -> None:
-    """disabled_tools_provider 报告 todo 被禁时，整段删掉 todo 规则而非只改工具名。"""
-    from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
-        _build_skill_protocol_section_text,
-    )
-
-    content = _build_skill_protocol_section_text("cn")  # 完整正文（含规则 2）
-    agent = _FakeAgent([_sec("skill_protocol", 45, {"cn": content})])
-    rail = FlashSkillProtocolRail(disabled_tools_provider=lambda: ["todo"])
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-
-    section = agent.system_prompt_builder.get_section("skill_protocol")
-    assert "必须使用 todo" not in section.content["cn"]
-    assert "todo_create" not in section.content["cn"]
-    assert "todo_modify" not in section.content["cn"]
-    assert "3. **严格顺序**" in section.content["cn"]
-
-
-# ── 4. todo 状态纪律消歧（冲突清单 4/5，PR 11000）─────────────────────────────
-def _protocol_text(language: str) -> str:
-    return _build_skill_protocol_section_text(language)
-
-
-def test_fix_discipline_removes_batch_update_line() -> None:
-    """4：删掉「可批量统一更新」——与 430「立即更新、不积攒」及工具描述对齐。"""
-    cn, cn_complete = _fix_todo_status_discipline(_protocol_text("cn"), "cn")
-    en, en_complete = _fix_todo_status_discipline(_protocol_text("en"), "en")
-
-    assert cn_complete and en_complete
-    assert "统一批量更新" not in cn
-    assert "back-to-back and update statuses" not in en
-    # 其余状态纪律保留。
-    assert "判定粒度" in cn
-    assert "Judge each step on its own" in en
-
-
-def test_fix_discipline_expands_sole_round_exception() -> None:
-    """5：例外清单补「放弃/跳过/取消且本轮无可搭便车工作工具」。"""
-    cn, _ = _fix_todo_status_discipline(_protocol_text("cn"), "cn")
-    en, _ = _fix_todo_status_discipline(_protocol_text("en"), "en")
-
-    assert "唯一例外" not in cn
-    assert "放弃、跳过或取消任务" in cn
-    assert "状态正确性优先" in cn
-    assert "纯文本最终回复的前一轮" in cn
-    assert "第 9 条的用户打断" in cn
-
-    assert "The ONLY exception" not in en
-    assert "abandoning, skipping or cancelling work" in en
-    assert "the turn immediately before the plain-text final reply" in en
-
-
-def test_fix_discipline_best_effort_on_missing_anchors() -> None:
-    """锚点缺失时原样返回、不阻断后续工具名改写。"""
-    text = "先 todo_create，再 todo_modify 改它"
-    fixed, complete = _fix_todo_status_discipline(text, "cn")
-    assert fixed == text
-    assert complete is False
-
-
-# ── 4b. 打卡纪律收紧（B_15：开始执行显式置 in_progress + 批量空窗禁止）──────
-def test_base_protocol_requires_explicit_in_progress() -> None:
-    """底座：开始执行某项任务的当轮必须显式置 in_progress，不再依赖自动推进。"""
-    cn = _protocol_text("cn")
-    en = _protocol_text("en")
-
-    assert "显式置为 in_progress" in cn
-    assert "不得依赖系统自动推进" in cn
-    assert "禁止出现没有任何 in_progress 项的空窗" in cn
-    assert "系统会在工作工具被调用时自动将 pending 推进为 in_progress" not in cn
-
-    assert "explicitly set it to `in_progress`" in en
-    assert "never rely on automatic advancement" in en
-    assert "never leave a window where no item is `in_progress`" in en
-
-
-def test_correct_example_carries_next_in_progress() -> None:
-    """「✅ 正确」示例必须与严格规则一致：同轮 todo_modify 同时带下一项 in_progress。"""
-    for text in (_protocol_text("cn"), _protocol_text("en")):
-        example_lines = [ln for ln in text.splitlines() if "✅" in ln and "todo_modify" in ln]
-        assert example_lines, "找不到 ✅ todo_modify 示例行"
-        assert all('"status":"in_progress"' in ln for ln in example_lines)
-
-
-def test_fix_discipline_removes_restricted_batch_line() -> None:
-    """flash 消歧仍整体删除收紧后的批量句；显式 in_progress 纪律保留不删。"""
-    cn, cn_complete = _fix_todo_status_discipline(_protocol_text("cn"), "cn")
-    en, en_complete = _fix_todo_status_discipline(_protocol_text("en"), "en")
-
-    assert cn_complete and en_complete
-    assert "批量更新仅限补标已完成项" not in cn
-    assert "Batched updates may only backfill" not in en
-    assert "显式置为 in_progress" in cn
-    assert "explicitly set it to `in_progress`" in en
-
-
-# ── 5. CR-11000-02：改写守卫未命中时保留消歧结果 ─────────────────────────
-def test_render_skill_protocol_keeps_disambiguation_on_rewrite_guard_miss() -> None:
-    """改写守卫未命中（消歧后无旧 todo 名）时仍保留消歧结果（elif fixed_text != source）。"""
-    source = _BATCH_UPDATE_LINE["cn"] + "其它执行纪律不涉及 todo 工具名。\n"
-    ctx = PromptRenderContext(lang="cn", todo_disabled=False, source_texts={"skill_protocol": source})
-    sections = _render_skill_protocol(ctx)
-    assert sections, "消歧有改动时应保留结果，不应整体回退"
-    text = next(iter(sections[0].content.values()))
-    assert "统一批量更新" not in text
-    assert "todo_modify" not in text
-    assert "其它执行纪律不涉及 todo 工具名" in text
-
-
-@pytest.mark.asyncio
-async def test_warns_once_on_discipline_anchor_miss(monkeypatch) -> None:
-    """P3b：消歧锚点失配时打一次 warning，第二次不打。"""
-    import jiuwenswarm.agents.harness.flash.rails.flash_skill_protocol_rail as mod
-
-    calls = []
-    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
-    agent = _FakeAgent([_sec("skill_protocol", 45, {"cn": "先 todo_create，再 todo_modify 改它"})])
-    rail = FlashSkillProtocolRail()
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1

@@ -179,11 +179,10 @@ _EXEC_PRINCIPLES_CN = """# 执行质量准则
 - **交付前自检**：交付前逐条核对全部条件是否满足——有无错纳漏纳、时间/数值/单位是否精确、既有数据是否完好、格式是否与模板一致。不过关先修正再交付。
 - **拒绝盲信写入**：写文件工具返回 success 不代表文件内容真写对了，以 read_file 读回来的实际内容为准。
   若 read_file 只显示默认空表头（如 ## Sheet1）而无实际数据行，即使工具调用未报错、你认为任务"应该"成功了，也必须如实判定生成失败并重新构建。切勿凭空脑补文件内容。
-- **时间锚点对齐**：回答任何涉及具体年份/届次的事实题前，先把目标时间与当前时间、该事件的可推算周期对齐（如世界杯、奥运每 4 年一届；赛事、会议、产品版本等有固定周期或本身可能不存在的事件同理）。目标年份/届次对不上、被取消、或本身不存在时，先检索核实或直接说明无法确认，不要用相邻时间的事实填空。
 
 ## 场景化准则
 
-以下准则在任务涉及对应场景时生效。判断依据是任务实际内容（有没有给模板、涉不涉及时间、查不查数据库），不是任务标签。
+以下准则在任务涉及对应场景时生效。判断依据是任务实际内容（有没有给模板、涉不涉及时间/年份届次事实题、查不查数据库），不是任务标签。
 
 - **沿用模板**（任务提供了输出文件/模板/示例时）：
   先读取并严格沿用其表头、列名、列序与形态，只填数据。
@@ -192,6 +191,8 @@ _EXEC_PRINCIPLES_CN = """# 执行质量准则
   先认清来源时区并全程保持一致。加减运算基于带时区的精确值。
   写入外部系统时，偏移内联在时间值里（如 `2025-10-01T16:59:00+08:00`），
   不用裸时间，不依赖独立的 timeZone 字段。除非要求换算，优先保留来源时区。
+- **事实核实**（任务涉及具体年份/届次的事实题时）：
+  回答前先把目标时间与当前时间、该事件的可推算周期对齐（如世界杯、奥运每 4 年一届；赛事、会议、产品版本等有固定周期或本身可能不存在的事件同理）。目标年份/届次对不上、被取消、或本身不存在时，先检索核实或直接说明无法确认，不要用相邻时间的事实填空。
 - **聚合优先**（任务涉及数据库或批量数据检索时）：
   优先用聚合查询（如 `GROUP BY`、`COUNT`）或批量过滤一次取回所需结果，
   避免拉取全表逐行遍历、循环单条查询及重复读取同一数据源。
@@ -214,11 +215,10 @@ The following principles apply to any task and are the basic baseline for delive
 - **Self-check before delivery**: Before delivering, check item by item that all conditions hold — no wrong inclusion/omission, time/number/unit exact, existing data intact, and format matching the template. Fix first before delivering.
 - **Reject blind writes**: A write-file tool returning success does not mean the file content is actually correct; the actual content read back via read_file is authoritative.
   If read_file only shows a default empty header (e.g. `## Sheet1`) with no actual data rows, even if the tool call reported no error and you think the task "should" have succeeded, you must truthfully judge it a generation failure and rebuild. Never fabricate file content from your imagination.
-- **Time-anchor alignment**: Before answering any factual question about a specific year/edition, align the target time with the current time and the event's derivable cycle (e.g. the World Cup and the Olympics are held every four years; the same applies to events, conferences, or product versions that follow a fixed cycle or may not exist at all). When the target year/edition does not line up, has been cancelled, or does not exist, verify by search first or say plainly that you cannot confirm; do not fill in facts from an adjacent time.
 
 ## Scenario-based principles
 
-The following principles take effect when a task involves the corresponding scenario. The basis for judgment is the task's actual content (whether a template is given, whether time is involved, whether a database is queried), not the task label.
+The following principles take effect when a task involves the corresponding scenario. The basis for judgment is the task's actual content (whether a template is given, whether time/year-edition facts are involved, whether a database is queried), not the task label.
 
 - **Follow the template** (when the task provides an output file/template/example):
   Read it first and strictly reuse its header, column names, column order, and shape, filling in data only.
@@ -227,6 +227,8 @@ The following principles take effect when a task involves the corresponding scen
   Identify the source timezone first and keep it consistent throughout. Do arithmetic on timezone-aware precise values.
   When writing to an external system, inline the offset in the time value (e.g. `2025-10-01T16:59:00+08:00`),
   do not use a naked time, and do not rely on a separate timeZone field. Unless conversion is required, preserve the source timezone.
+- **Fact-checking** (when the task involves a factual question about a specific year/edition):
+  Before answering, align the target time with the current time and the event's derivable cycle (e.g. the World Cup and the Olympics are held every four years; the same applies to events, conferences, or product versions that follow a fixed cycle or may not exist at all). When the target year/edition does not line up, has been cancelled, or does not exist, verify by search first or say plainly that you cannot confirm; do not fill in facts from an adjacent time.
 - **Aggregate first** (when the task involves a database or batch data retrieval):
   Prefer aggregate queries (e.g. `GROUP BY`, `COUNT`) or batch filtering to fetch the required results in one shot,
   and avoid pulling the whole table for row-by-row traversal, per-row single queries, and repeatedly reading the same data source.
@@ -288,7 +290,6 @@ _PATH_PERMISSION_CN = """# 路径与权限
 - 一次 Bash 调用内的 `cd` 不影响后续工具调用的工作目录；相对路径基于 cwd 解析。
 - 项目文件搜索、读取、编辑、测试、构建与 Git 操作限制在当前项目目录内；不要在 Agent 内部数据目录中搜索、运行或修改用户项目文件，也不要把项目中的 `config/` 自动当作 JiuwenSwarm 启动配置目录。
 - 操作涉及当前项目目录与已授权目录之外的路径时，先向用户确认再继续。
-- 权限被拒绝时停止重试，不要更换语法反复尝试；沙箱可写范围以运行时提供的授权目录为准。
 """
 
 _PATH_PERMISSION_EN = """# Paths & Permissions
@@ -297,7 +298,6 @@ _PATH_PERMISSION_EN = """# Paths & Permissions
 - A `cd` inside one Bash call does not affect the working directory of later calls; resolve relative paths against cwd.
 - Restrict project file search, read, edit, test, build and git operations to the current project directory; do not search, run or modify user project files inside the Agent internal data directory, and do not treat a project's `config/` as the JiuwenSwarm startup configuration directory.
 - For operations touching paths outside the current project directory and other authorized directories, confirm with the user before continuing.
-- When access is denied, stop retrying and do not try alternate syntax repeatedly; the sandbox write scope is whatever authorized directories are provided at runtime.
 """
 
 

@@ -232,10 +232,12 @@ class TestFlashSection:
         section = builder.sections[-1]
         assert section.name == SectionName.TASK_TOOL
         content = section.content["cn"]
-        # flash 段标志：按上下文压力自主判断 + 需并行时一次发全 + 单干快路径 carve-out
+        # flash 段标志：按上下文压力自主判断 + 单干快路径 carve-out
         assert "按上下文压力自主判断" in content
-        assert "在同一条消息中一次性发出全部 task_tool 调用" in content
         assert "直接执行更快" in content
+        # 并行规则 / task_description 自包含 / 隔离上下文说明已归 310 工具描述，不再在 440 重复。
+        assert "在同一条消息中一次性发出全部 task_tool 调用" not in content
+        assert "task_description" not in content
         # 不携带 stock 段的强制委派条款（强模型拖慢源）
         assert "必须委派独立子代理处理，不得用 read_file 自行逐篇读取" not in content
 
@@ -257,12 +259,14 @@ class TestFlashCopyConstants:
         assert set(FLASH_TASK_SECTION) >= {"cn", "en"}
         assert set(FLASH_TASK_TOOL_DESCRIPTION) >= {"cn", "en"}
         for text in FLASH_TASK_SECTION.values():
-            # 用语言无关的参数名 "task_description" 作为正文正确性的标志。
-            assert "task_description" in text
-            # 440 是独立顶层段，段顶标题必须 H1（# ），与其余 flash 段一致。
+            # 440 是独立顶层段，段顶标题必须 H1（# ），与其余 flash 段一致；
+            # 标题含语言无关的 task_tool 作为正文正确性标志。
             assert text.startswith("# ")
+            assert "task_tool" in text
         for text in FLASH_TASK_TOOL_DESCRIPTION.values():
             assert "{available_agents}" in text
+            # task_description 自包含说明只留在 310 工具描述，不再在 440 重复。
+            assert "task_description" in text
 
 
 class TestRailTableConstruction:

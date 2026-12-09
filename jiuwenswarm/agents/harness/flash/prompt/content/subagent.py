@@ -8,17 +8,15 @@ available_agents 文案，供声明式注册表（registry）与 FlashSubagentRa
 
 from __future__ import annotations
 
+# 440 子代理委派段（瘦身改写）：隔离上下文说明、并行规则、task_description 自包含
+# 三点与 310 工具描述（FLASH_TASK_TOOL_DESCRIPTION）重复，已归 310；440 只留委派
+# 决策（何时/不委派）+ 结果不可见。
 FLASH_TASK_SECTION_CN = """# 子代理委派（task_tool）
-
-子代理在独立上下文中运行：其全部中间工具调用结果不进入你的主上下文，仅最终摘要返回。\
-这是长任务保持主上下文清晰、避免能力随上下文膨胀而下降的关键手段。
 
 何时委派（按上下文压力自主判断，非强制）：
 - 任务的中间结果会显著膨胀主上下文：逐页深度研究（产出多篇研究文件）、\
 大规模抓取/解析/转换、多轮迭代的修复循环
 - 主上下文已经较长时，新的大块独立工作优先委派
-- 多个互不依赖的子任务必须并行执行：在同一条消息中一次性发出全部 task_tool 调用；\
-每条消息只发一个调用等于串行等待，会成倍拉长总耗时
 
 何时不委派（直接执行更快）：
 - 一次性读取少量规范/配置/技能文档（SKILL.md 与若干 references 属于此列）
@@ -26,23 +24,15 @@ FLASH_TASK_SECTION_CN = """# 子代理委派（task_tool）
 - 需要完整对话历史作为背景、或需要实时向用户流式输出的任务
 
 使用要点：
-- task_description 必须完整自包含——子代理没有本次对话的任何记忆
 - 子代理结果对用户不可见；需要向用户展示时，另行发送文字总结
 """
 
 FLASH_TASK_SECTION_EN = """# Subagent Delegation (task_tool)
 
-Subagents run in an isolated context: none of their intermediate tool results \
-enter your main context; only the final summary returns. This is the key lever \
-for keeping the main context clean on long tasks.
-
 When to delegate (judge autonomously by context pressure, not by mandate):
 - The subtask's intermediate results would significantly bloat your context: \
 per-page deep research, large-scale fetch/parse/transform, multi-round fix loops
 - When your context is already long, prefer delegating new large independent work
-- Multiple independent subtasks must run in parallel: issue ALL task_tool \
-calls together in a single message; one call per message serializes execution \
-and multiplies wall-clock time
 
 When NOT to delegate (doing it yourself is faster):
 - Reading a handful of spec/config/skill documents (SKILL.md plus a few references)
@@ -50,8 +40,6 @@ When NOT to delegate (doing it yourself is faster):
 - Tasks needing full conversation history, or live streaming to the user
 
 Notes:
-- task_description must be fully self-contained — the subagent has no memory \
-of this conversation
 - Subagent results are not visible to the user; send a text summary when needed
 """
 

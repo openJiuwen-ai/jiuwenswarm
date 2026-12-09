@@ -17,6 +17,8 @@ import pytest
 
 from jiuwenswarm.agents.harness.flash.rails.flash_skill_rail import (
     FlashSkillRail,
+    _EXECUTION_RULES_CN,
+    _EXECUTION_RULES_EN,
     _catalog_excerpt,
     _load_enabled_skills,
 )
@@ -144,7 +146,7 @@ async def test_730_execution_rules_rewrite_todo_tool_names(tmp_path) -> None:
     assert "todo_modify" not in content
     assert "todo(action=" in content
     assert "统一批量更新" not in content
-    assert "放弃、跳过或取消任务" in content
+    assert "例外与放弃" in content
 
 
 @pytest.mark.asyncio
@@ -162,34 +164,6 @@ async def test_730_execution_rules_strip_todo_when_disabled() -> None:
     assert "todo_create" not in content
     assert "todo_modify" not in content
     assert "3. **严格顺序**" in content
-
-
-@pytest.mark.asyncio
-async def test_730_warns_once_on_discipline_anchor_miss(monkeypatch, tmp_path) -> None:
-    """P3b：730 路径消歧锚点失配时打一次 warning，第二次不打。"""
-    import jiuwenswarm.agents.harness.flash.rails.flash_skill_rail as mod
-
-    calls = []
-    monkeypatch.setattr(mod.logger, "warning", lambda *a, **k: calls.append(a[0] if a else ""))
-    monkeypatch.setattr(
-        mod,
-        "_build_skill_protocol_section_text",
-        lambda lang: (
-            "随后按 SKILL 工作流执行。\n2. **必须使用 todo**：todo_modify 更新。\n"
-            "3. **严格顺序**：按序。\n"
-        ),
-    )
-    manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(
-        "skills:\n  x:\n    default_enabled: true\n    description: X\n", encoding="utf-8"
-    )
-    builder = _FakeBuilder("cn")
-    agent = _FakeAgent(builder)
-    rail = FlashSkillRail(manifest_path=manifest)
-    rail.init(agent)
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    await rail.before_model_call(SimpleNamespace(agent=agent))
-    assert sum("todo 消歧锚点缺失" in c for c in calls) == 1
 
 
 def test_load_enabled_skills_returns_none_on_bad_structure(tmp_path) -> None:
@@ -356,3 +330,123 @@ async def test_hot_reload_toggles_catalog(tmp_path) -> None:
     await rail.before_model_call(SimpleNamespace(agent=agent2))
     assert "skills" not in builder2.removed
     assert builder2.sections == {}
+
+
+# ── search_skill 可见性门控（评审：按 search_skill 工具实际可见性 react.disabled_tools，
+#    而非 flash.skill_selection.enabled）──
+
+
+def _manifest(tmp_path):
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "skills:\n  xlsx-craft:\n    default_enabled: true\n    description: Excel\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_default_hides_guidance(tmp_path) -> None:
+    """缺省（无 disabled_tools_provider）→ search_skill 视为不可见，总则不含引导。"""
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path))
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    overview = builder.sections["skill_overview"].content["cn"]
+    assert "search_skill" not in overview
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_visible_includes_guidance(tmp_path) -> None:
+    """search_skill 不在 disabled_tools → 可见，总则含 search_skill 引导。"""
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path), disabled_tools_provider=lambda: [])
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    overview = builder.sections["skill_overview"].content["cn"]
+    assert "search_skill" in overview
+    assert "暂不可检索" not in overview
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_provider_error_falls_back_hidden(tmp_path) -> None:
+    """disabled_tools_provider 抛异常 → 回退视为不可见。"""
+
+    def _boom():
+        raise RuntimeError("boom")
+
+    builder = _FakeBuilder("cn")
+    agent = _FakeAgent(builder)
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path), disabled_tools_provider=_boom)
+    rail.init(agent)
+    await rail.before_model_call(SimpleNamespace(agent=agent))
+
+    overview = builder.sections["skill_overview"].content["cn"]
+    assert "search_skill" not in overview
+
+
+@pytest.mark.asyncio
+async def test_search_skill_gating_hot_reload(tmp_path) -> None:
+    """search_skill 可见性每轮现读：翻禁用后总则不再引导。"""
+    state = {"disabled": []}
+    rail = FlashSkillRail(manifest_path=_manifest(tmp_path), disabled_tools_provider=lambda: state["disabled"])
+
+    b1 = _FakeBuilder("cn")
+    a1 = _FakeAgent(b1)
+    rail.init(a1)
+    await rail.before_model_call(SimpleNamespace(agent=a1))
+    assert "search_skill" in b1.sections["skill_overview"].content["cn"]
+
+    state["disabled"] = ["search_skill"]
+    b2 = _FakeBuilder("cn")
+    a2 = _FakeAgent(b2)
+    await rail.before_model_call(SimpleNamespace(agent=a2))
+    assert "search_skill" not in b2.sections["skill_overview"].content["cn"]
+
+
+def test_render_catalog_hidden_tail_respects_gate() -> None:
+    """截断尾注：search_skill 可见时提示检索，不可见时提示仅展示前 N 条。"""
+    skills = [("a", "A"), ("b", "B")]
+    on = FlashSkillRail(catalog_max_entries=1, disabled_tools_provider=lambda: [])
+    assert "search_skill" in on._render_catalog(skills, "cn")
+
+    off = FlashSkillRail(catalog_max_entries=1, disabled_tools_provider=lambda: ["search_skill"])
+    text_off = off._render_catalog(skills, "cn")
+    assert "search_skill" not in text_off
+    assert "仅展示前 1 条" in text_off
+
+
+def test_render_catalog_fallback_branches_respect_gate() -> None:
+    """兜底分支（清单缺失 / 无启用技能）：search_skill 不可见时不再引导。"""
+    on = FlashSkillRail(disabled_tools_provider=lambda: [])
+    assert "search_skill" in on._render_catalog(None, "cn")
+    assert "search_skill" in on._render_catalog([], "cn")
+
+    off = FlashSkillRail(disabled_tools_provider=lambda: ["search_skill"])
+    assert "search_skill" not in off._render_catalog(None, "cn")
+    assert "search_skill" not in off._render_catalog([], "cn")
+
+
+class TestExecutionRulesOwned:
+    """730 执行规范已剥离为 flash 自有常量（不再从 deep skill_protocol 抽取）。"""
+
+    def test_cn_has_all_nine_rules_and_independent_warning(self) -> None:
+        assert _EXECUTION_RULES_CN.startswith("随后按 SKILL 工作流执行")
+        for i in range(1, 10):
+            assert f"{i}. " in _EXECUTION_RULES_CN
+        # ⚠️ 独立成段（不再并入第 9 条）。
+        assert "⚠️ 用户发 N 条消息 ≠ N 个并发任务" in _EXECUTION_RULES_CN
+        # 不含加载前置两块（经验查询 / 加载 SKILL.md 正文归 720）。
+        assert "经验查询与技能流程的顺序" not in _EXECUTION_RULES_CN
+        assert "加载 SKILL.md 正文" not in _EXECUTION_RULES_CN
+
+    def test_en_has_all_nine_rules_and_independent_warning(self) -> None:
+        assert _EXECUTION_RULES_EN.startswith("Then execute the workflow")
+        for i in range(1, 10):
+            assert f"{i}. " in _EXECUTION_RULES_EN
+        assert "⚠️ N user messages ≠ N parallel tasks" in _EXECUTION_RULES_EN
+        assert "Experience lookup before the skill workflow" not in _EXECUTION_RULES_EN
