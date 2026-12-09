@@ -504,6 +504,8 @@ class ReqMethod(Enum):
     PERMISSIONS_APPROVAL_OVERRIDES_DELETE = "permissions.approval_overrides.delete"
     PERMISSIONS_OWNER_SCOPES_GET = "permissions.owner_scopes.get"
     PERMISSIONS_OWNER_SCOPES_SET = "permissions.owner_scopes.set"
+    PERMISSIONS_POLICY_GET = "permissions.policy.get"
+    PERMISSIONS_POLICY_SET = "permissions.policy.set"
 
     MEMORY_FORBIDDEN_GET = "memory.forbidden.get"
     MEMORY_FORBIDDEN_SET = "memory.forbidden.set"

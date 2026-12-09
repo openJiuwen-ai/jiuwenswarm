@@ -255,6 +255,8 @@ _ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ("permissions.rules.create", "POST", "/permissions/rules"),
     ("permissions.rules.update", "PATCH", "/permissions/rules/{rule_id}"),
     ("permissions.rules.delete", "DELETE", "/permissions/rules/{rule_id}"),
+    ("permissions.policy.get", "GET", "/permissions/policy"),
+    ("permissions.policy.set", "PUT", "/permissions/policy"),
     ("permissions.approval_overrides.get", "GET", "/permissions/approval-overrides"),
     ("permissions.approval_overrides.delete", "DELETE", "/permissions/approval-overrides/{override_id}"),
     ("permissions.file_guard.workspace.rw_enabled.get", "GET", "/permissions/file-guard/workspace"),
