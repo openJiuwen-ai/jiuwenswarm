@@ -1,5 +1,5 @@
-// 7段式 cron 表达式校验（croniter 语法，second_at_beginning=True），原样搬自旧 CronPanel/index.tsx，
-// i18n.errors.cron* key 沿用；周字段范围已按 croniter 实测结果修正（见下方说明）。
+// Cron 表达式校验（标准 5 段 crontab + 7 段 Quartz，croniter 语法，second_at_beginning=True），
+// 原样搬自旧 CronPanel/index.tsx，i18n.errors.cron* key 沿用；周字段范围已按 croniter 实测结果修正（见下方说明）。
 
 // .js 扩展是 Node 原生 ESM 加载器（node --test 使用）的必需项；tsc --module ES2020 不会自动添加扩展名。
 import { normalizeWeekAlphas } from './cronWeekAlpha.js';
@@ -93,7 +93,11 @@ function isValidWeekField(value: string): { valid: boolean; error?: string } {
 }
 
 export function validateCronExpr(expr: string): { valid: boolean; error?: string } {
-  const parts = expr.trim().split(/\s+/);
+  const rawParts = expr.trim().split(/\s+/);
+  // 与后端 normalize_cron_expr 保持一致：5 段标准 crontab（分 时 日 月 周）
+  // 补成 7 段（second=0、year=*）后复用同一套字段范围校验；7 段直接校验。
+  // 之前只接受 7 段，把后端/TUI 都支持的 5 段表达式误判成格式错误。
+  const parts = rawParts.length === 5 ? ['0', ...rawParts, '*'] : rawParts;
   if (parts.length !== 7) {
     return { valid: false, error: 'cron.errors.cronFormat' };
   }
