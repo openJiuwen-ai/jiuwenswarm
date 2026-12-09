@@ -138,6 +138,8 @@ swarm 子类只做四件事：
 
 归属判定链：SkillUseRail 会话绑定（core `get_current_skill_name`）→ `get_session_active_skill`（本模块 active state）→ last_skill 兜底。
 
+技能名归一化（统一成 `skills/<dir>` 目录名）：工具结果声明的 `skill_directory` → 目录名（查只列目录名的索引，命中后只 stat 该候选的 SKILL.md，大小写变体映射回真实目录名）→ SKILL.md frontmatter 显示名别名。别名表要读全部 SKILL.md（约 400 个技能约 0.1s，跑在事件循环上），因此只在目录名未命中时才构建；两份缓存 TTL 均为 300s，目录名始终优先于显示名。
+
 持久化：`SkillCallCounter`（`workspace/.skill_sleep/call_counts.json`，线程锁 + portalocker）；`last_skills.json`（`{session_id: {skill, ts}}`，只携带"中途暂停任务"的归属）——**多个 rail（每会话适配器各一个）共享该文件**，写入按 dirty-session 合并（读-合并-剪枝-临时文件-`os.replace` + portalocker）；`forget_session` 在会话 teardown 冲账并删除条目。
 
 `SkillSleepRunner`（skill_sleep/runner.py）：后台非阻塞训练启动器；每 runner / 每 state_dir / 每 skills 目录三重并发互斥（失败回滚计数、指数退避 600s→24h）；注入轨迹目录（OTel `.trace`）、skills 目录与模型规格。是否真正跑由 per-skill selfEvolution 配置裁决。
