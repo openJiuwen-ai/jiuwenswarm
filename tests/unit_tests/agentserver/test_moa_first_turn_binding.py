@@ -108,7 +108,9 @@ async def test_plan_preparation_only_runs_for_effective_moa(monkeypatch, moa_con
     monkeypatch.setattr(session_metadata, "get_session_metadata", metadata)
     monkeypatch.setattr(interface_deep, "get_config", lambda: moa_config)
     monkeypatch.setattr(adapter, "_get_cached_session_adapter", lambda sid: None)
-    monkeypatch.setattr(adapter, "resolve_runtime_binding", lambda *args: {"kind": "deep_agent"})
+    binding = {"kind": "deep_agent"}
+    resolver = AsyncMock(return_value=binding)
+    monkeypatch.setattr(adapter, "resolve_runtime_binding", resolver)
     prepare = AsyncMock(return_value=existing)
     monkeypatch.setattr(adapter, "prepare_live_session_instance", prepare)
 
@@ -122,19 +124,25 @@ async def test_plan_preparation_only_runs_for_effective_moa(monkeypatch, moa_con
     assert live and agent is existing
     assert prepare.await_count == int(expected)
     assert ensure.call_count == int(expected)
-    if not expected:
+    if expected:
+        resolver.assert_awaited_once_with(sid, request.params)
+        assert prepare.await_args.kwargs["runtime_binding"] is binding
+        assert request.trusted_runtime_binding is binding
+    else:
+        resolver.assert_not_called()
         assert request.trusted_runtime_binding is None
     if case in {"ordinary", "team", "cron", "legacy_name"}:
         metadata.assert_not_called()
 
 
+@pytest.mark.parametrize("resolver_type", [Mock, AsyncMock])
 @pytest.mark.asyncio
-async def test_external_binding_keeps_legacy_preparation_and_request_metadata(monkeypatch):
+async def test_external_binding_keeps_legacy_preparation_and_request_metadata(monkeypatch, resolver_type):
     request = _request()
     existing = _live(request.session_id)[0]
     adapter = SimpleNamespace(
         requires_moa_plan_session=lambda request: True,
-        resolve_runtime_binding=lambda *args: {"kind": "external_harness"},
+        resolve_runtime_binding=resolver_type(return_value={"kind": "external_harness"}),
         prepare_live_session_instance=AsyncMock(),
     )
     facade = JiuWenSwarm()
@@ -143,6 +151,7 @@ async def test_external_binding_keeps_legacy_preparation_and_request_metadata(mo
     monkeypatch.setattr(facade, "get_live_session_instance", lambda sid: existing)
     agent, _, live = await PlanModeController.open_state_session(facade, request.session_id, request=request)
     assert agent is existing and live
+    adapter.resolve_runtime_binding.assert_called_once_with(request.session_id, request.params)
     adapter.prepare_live_session_instance.assert_not_awaited()
     assert request.trusted_runtime_binding is None
 

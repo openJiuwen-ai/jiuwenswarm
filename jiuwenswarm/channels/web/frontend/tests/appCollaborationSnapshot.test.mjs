@@ -32,6 +32,10 @@ const updateCallback = appSource.slice(updateStart, updateEnd + 1);
 await build({
   stdin: {
     contents: `
+      import { parseSwarmflowGate, parseSwarmflowDefaultEnabled, useSessionStore } from './src/stores/sessionStore';
+      import { NEW_CONVERSATION_ID } from './src/multi-session/state/newConversationLifecycle';
+      import { setTeamLeaderHarnessConfig, getTeamLeaderHarnessConfig } from './src/features/teamDispatch/leaderHarness';
+      export { useSessionStore, setTeamLeaderHarnessConfig, getTeamLeaderHarnessConfig };
       export function createAppFetchConfig({ ${dependencyNames.join(', ')} }) { return ${callback}; }
       export function createAppStartupUpdateEffect({ isEnterprise, FEATURE_APP_UPDATER_UI, isConnected,
         startupUpdateCheckRef, window, request, CustomEvent }) { return ${updateCallback}; }
@@ -43,10 +47,21 @@ await build({
   platform: 'node',
   format: 'esm',
   packages: 'external',
+  define: { 'import.meta.env': '{"DEV":false}' },
   outfile: 'node_modules/.cache/app-collaboration-snapshot.mjs',
 });
-const { createAppFetchConfig, createAppStartupUpdateEffect } =
-  await import('../node_modules/.cache/app-collaboration-snapshot.mjs');
+const {
+  createAppFetchConfig,
+  createAppStartupUpdateEffect,
+  useSessionStore,
+  setTeamLeaderHarnessConfig,
+  getTeamLeaderHarnessConfig,
+} = await import('../node_modules/.cache/app-collaboration-snapshot.mjs');
+const initialSessionState = useSessionStore.getState();
+test.afterEach(() => {
+  useSessionStore.setState(initialSessionState, true);
+  setTeamLeaderHarnessConfig({});
+});
 
 function deferred() {
   let resolve, reject;
@@ -88,14 +103,21 @@ function appFixture(reads, { enterprise = false, preview = false, guideEvaluated
     methods, ready, errors, guide, guideSteps, dependencies };
 }
 
-test('App config reads retain upstream scheduled dispatch synchronization', async () => {
+test('App config reads retain scheduled dispatch, leader harness and SwarmFlow settings', async () => {
   const enabledRead = deferred();
   const disabledRead = deferred();
   const app = appFixture([enabledRead, disabledRead]);
   const enabling = app.fetchConfig();
-  enabledRead.resolve({ team_scheduled_dispatch_enabled: true });
+  enabledRead.resolve({
+    team_scheduled_dispatch_enabled: true,
+    team_leader_harness: 'codex',
+    external_cli_agent_codex_enabled: true,
+    swarmflow_allowed: 'false',
+  });
   await enabling;
   assert.deepEqual(app.dispatchSnapshots, [true]);
+  assert.equal(getTeamLeaderHarnessConfig().defaultHarness, 'codex');
+  assert.equal(useSessionStore.getState().swarmflowGate, false);
   const disabling = app.fetchConfig();
   disabledRead.resolve({ team_scheduled_dispatch_enabled: false });
   await disabling;

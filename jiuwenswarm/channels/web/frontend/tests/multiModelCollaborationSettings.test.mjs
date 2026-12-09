@@ -82,7 +82,6 @@ await build({
             'ExternalCliCustomAgentsItem',
             'REASetting',
             'RSISetting',
-            'REASetting',
             'TaskAsrSetting',
             'TaskFullDuplexSetting',
             'TrajectoryDiagnosisSetting',

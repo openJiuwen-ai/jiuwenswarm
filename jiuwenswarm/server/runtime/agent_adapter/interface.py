@@ -4111,6 +4111,8 @@ class JiuWenSwarm:
         if request.req_method is ReqMethod.CHAT_SEND and callable(resolver):
             params = request.params if isinstance(request.params, dict) else {}
             binding = resolver(request.session_id or "default", params)
+            if inspect.isawaitable(binding):
+                binding = await binding
             if isinstance(binding, dict) and binding.get("kind") == "external_harness":
                 return NotImplemented
             request.trusted_runtime_binding = binding
