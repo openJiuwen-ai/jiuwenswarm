@@ -85,7 +85,9 @@ export function withArtifactReferences(message: Message): Message {
     try { event = JSON.parse(content.slice(11)); content = event?.event?.content || ''; } catch { return message; }
   }
   const files: FileDownloadItem[] = [...(message.fileItems || [])];
-  const next = content.replace(/(?:\*\*|`)?(\/(?:[^\s`*<>"]+\/)?team-workspace\/artifacts\/[^\s`*<>"]+\.[a-zA-Z0-9]+)(?:\*\*|`)?/g, (_match, path: string) => {
+  // Keep prose boundaries and list separators out of paths without rejecting punctuation in filenames.
+  // Truncated paths, relative paths and URL suffixes must still stay as text.
+  const next = content.replace(/(?:\*\*|`)?(?<![^\s`*<>"'\[({：:，,；;、。！？（）【】「」『』!?=)\]}])(\/(?!\/)(?:(?:(?![、。！？]\/)[^\s`*<>"])+\/)?team-workspace\/artifacts\/(?:(?![、。！？]\/)[^\s`*<>"])+\.[a-zA-Z0-9]+)(?:\*\*|`)?/g, (_match, path: string) => {
     const name = path.split('/').pop()!;
     if (!files.some(f => f.path === path)) files.push({ name, path, size: 0, mime_type: '', download_url: '', download_token: '' });
     return name;
