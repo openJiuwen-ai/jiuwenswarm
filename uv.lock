@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
@@ -3336,7 +3336,7 @@ wheels = [
 [[package]]
 name = "openjiuwen"
 version = "0.1.22"
-source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=405f42082e971f22eaa0dce205c5a25693e28dcc#405f42082e971f22eaa0dce205c5a25693e28dcc" }
+source = { git = "https://gitcode.com/openJiuwen/agent-core.git?rev=1e211051bd26dd9ef4d1f4e0d14bad5d441270e5#1e211051bd26dd9ef4d1f4e0d14bad5d441270e5" }
 dependencies = [
     { name = "agentdescent" },
     { name = "aiofiles" },
@@ -6586,8 +6586,8 @@ requires-dist = [
     { name = "mutagen", specifier = ">=1.47.0,<2" },
     { name = "mutagen", marker = "extra == 'harmony'", specifier = ">=1.47.0" },
     { name = "numpy", specifier = ">=1.24.0,<3" },
-    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=405f42082e971f22eaa0dce205c5a25693e28dcc" },
-    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=405f42082e971f22eaa0dce205c5a25693e28dcc" },
+    { name = "openjiuwen", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=1e211051bd26dd9ef4d1f4e0d14bad5d441270e5" },
+    { name = "openjiuwen", marker = "extra == 'harmony'", git = "https://gitcode.com/openJiuwen/agent-core.git?rev=1e211051bd26dd9ef4d1f4e0d14bad5d441270e5" },
     { name = "openjiuwen", extras = ["claude"], marker = "extra == 'claude'", specifier = "==0.1.22" },
     { name = "openjiuwen", extras = ["codex"], marker = "extra == 'codex'", specifier = "==0.1.22" },
     { name = "openjiuwen", extras = ["cua"], marker = "extra == 'cua'", specifier = "==0.1.22" },
