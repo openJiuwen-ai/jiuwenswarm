@@ -925,18 +925,38 @@ def iter_history_jsonl_rows(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def _read_history_jsonl(path: Path) -> list[dict[str, Any]]:
+    return _collect_history_records(iter_history_jsonl_rows(path))
+
+
+def _collect_history_records(records: list[dict[str, Any]] | Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
+    if isinstance(records, list):
+        return records
     try:
-        return list(iter_history_jsonl_rows(path))
+        return list(records)
     except Exception as exc:  # noqa: BLE001
         logger.warning("读取 history.jsonl 失败，已忽略: %s", exc)
         return []
 
 
+def _history_records_from_path(path: Path) -> list[dict[str, Any]] | Iterator[dict[str, Any]]:
+    if path.suffix.lower() == ".jsonl":
+        return iter_history_jsonl_rows(path)
+    return _read_history(path)
+
+
 def load_history_records(session_id: str, *, subagent_id: str | None = None) -> list[dict[str, Any]]:
     path = get_read_history_path(session_id, subagent_id=subagent_id)
-    if path.suffix.lower() == ".jsonl":
-        return _read_history_jsonl(path)
-    return _read_history(path)
+    return _collect_history_records(_history_records_from_path(path))
+
+
+def iter_history_records(session_id: str) -> Iterator[dict[str, Any]]:
+    """Iterate session history, propagating JSONL read errors to the caller."""
+    records = _history_records_from_path(get_read_history_path(session_id))
+    try:
+        yield from records
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取 history.jsonl 失败，已忽略: %s", exc)
+        raise
 
 
 def flush_history_writes() -> None:

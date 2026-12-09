@@ -29,8 +29,7 @@ def gateway_proxy_app(monkeypatch, tmp_path):
     ))
 
     def identity(request):
-        assert request.url.path == "/v1/auth/user-session"
-        return httpx.Response(200, json={"user_id": "alice", "orgs": []})
+        pytest.fail(f"unexpected identity request: {request.url.path}")
 
     async_client = httpx.AsyncClient
     identity_transport = httpx.MockTransport(identity)
@@ -102,6 +101,7 @@ async def test_enforced_gateway_proxy_uses_bound_client(monkeypatch, gateway_pro
         assert response.text == "data: ok\n\n"
         request = setup.gateway.call_args.args[0]
         assert str(request.url) == "https://gateway.example:19000/api/v1/events/stream?scope=alice"
+        assert request.headers["authorization"] == "Bearer fixture"
         assert request.headers.get_list("x-jiuwenswarm-mtls-binding-id") == ["trusted"]
         assert request.headers.get_list("x-jiuwenswarm-mtls-binding-epoch") == ["7"]
 

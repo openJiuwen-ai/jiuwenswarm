@@ -238,6 +238,12 @@ generated: true
 
 ## jiuwenswarm/common
 
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1641-server-memory-optimization](proposals/D-20261208-1641-server-memory-optimization/design.md) | Server 内存优化设计 | draft | kdgmpw | core | 2026-12-08 |
+
 ### 开发中 (active)
 
 | ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
@@ -354,6 +360,12 @@ generated: true
 <a id="module-jiuwenswarm-server"></a>
 
 ## jiuwenswarm/server
+
+### 开发前 (proposals)
+
+| ID | 标题 | 状态 | 作者 | 领域 | 更新日期 |
+|---|---|---|---|---|---|
+| [D-20261208-1641-server-memory-optimization](proposals/D-20261208-1641-server-memory-optimization/design.md) | Server 内存优化设计 | draft | kdgmpw | core | 2026-12-08 |
 
 ### 开发中 (active)
 
