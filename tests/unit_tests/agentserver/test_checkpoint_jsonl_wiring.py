@@ -1043,6 +1043,83 @@ async def test_jsonl_single_flight_deduplicates_concurrent_creation_and_warns_dr
     finally:
         await _close_checkpointer_if_possible(cp_recovered)
 
+    # Group cancellation path: cancelling both creator and waiter must not swallow waiter cancellation.
+    checkpoint_db.reset_shared_checkpoint_for_tests()
+    group_root = tmp_path / "group_cancel_cp"
+    group_gate = asyncio.Event()
+    group_calls = 0
+
+    async def _group_cancel_create(cfg: CheckpointerConfig):
+        nonlocal group_calls
+        group_calls += 1
+        await group_gate.wait()
+        return await orig_create(cfg)
+
+    monkeypatch.setattr(CheckpointerFactory, "create", _group_cancel_create)
+    group_conf = {"root": str(group_root), "fsync": False}
+    group_creator = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", group_conf)
+    )
+    group_waiter = asyncio.create_task(
+        checkpoint_db.create_or_reuse_checkpointer("jsonl", group_conf)
+    )
+    await asyncio.sleep(0)
+    group_creator.cancel()
+    group_waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await group_creator
+    with pytest.raises(asyncio.CancelledError):
+        await group_waiter
+    assert group_calls == 1
+    assert not checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT
+
+
+def test_jsonl_rebuilds_cache_and_clears_stale_inflight_across_event_loops(
+    tmp_path: Path,
+):
+    """Entries cached or left inflight on a closed transient loop are rebuilt on the running loop."""
+    root_dir = tmp_path / "cross_loop_cp"
+    conf = {"root": str(root_dir), "fsync": False}
+
+    async def _run_in_transient_loop():
+        cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", conf)
+        await _close_checkpointer_if_possible(cp)
+        return cp
+
+    stale_cp = asyncio.run(_run_in_transient_loop())
+
+    async def _run_in_main_loop():
+        fresh_cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", conf)
+        try:
+            assert isinstance(fresh_cp, JsonlCheckpointer)
+            assert fresh_cp is not stale_cp
+            sess = AgentSession(session_id="cross-loop-sid", config=Config())
+            sess.agent_id = MagicMock(return_value="agent-loop")
+            sess.state().update({"ok": True})
+            await fresh_cp.post_agent_execute(sess)
+            assert (root_dir / "cross-loop-sid.jsonl").is_file()
+        finally:
+            await _close_checkpointer_if_possible(fresh_cp)
+
+        # Stale inflight future from a closed transient loop is discarded without cross-loop error.
+        checkpoint_db.reset_shared_checkpoint_for_tests()
+        inflight_root = tmp_path / "cross_loop_inflight_cp"
+        inflight_conf = {"root": str(inflight_root), "fsync": False}
+        closed_loop = asyncio.new_event_loop()
+        stale_future = closed_loop.create_future()
+        closed_loop.close()
+        root_key = str(inflight_root.expanduser().resolve())
+        checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT[root_key] = (closed_loop, stale_future)
+
+        recovered_cp = await checkpoint_db.create_or_reuse_checkpointer("jsonl", inflight_conf)
+        try:
+            assert isinstance(recovered_cp, JsonlCheckpointer)
+            assert not checkpoint_db._JSONL_CHECKPOINTER_INFLIGHT
+        finally:
+            await _close_checkpointer_if_possible(recovered_cp)
+
+    asyncio.run(_run_in_main_loop())
+
 
 @pytest.mark.asyncio
 async def test_jsonl_distinct_roots_keep_isolated_instances(tmp_path: Path):

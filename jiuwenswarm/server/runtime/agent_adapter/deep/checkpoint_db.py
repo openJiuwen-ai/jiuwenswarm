@@ -248,8 +248,12 @@ _PERSISTENT_CHECKPOINTER_READY = False
 _shared_checkpoint_checkpointer: Any = None
 _shared_mysql_checkpoint_engine: Any = None
 _shared_postgresql_checkpoint_engine: Any = None
-_JSONL_CHECKPOINTER_BY_ROOT: dict[str, tuple[Any, dict[str, Any]]] = {}
-_JSONL_CHECKPOINTER_INFLIGHT: dict[str, asyncio.Future[Any]] = {}
+_JSONL_CHECKPOINTER_BY_ROOT: dict[
+    str, tuple[asyncio.AbstractEventLoop, Any, dict[str, Any]]
+] = {}
+_JSONL_CHECKPOINTER_INFLIGHT: dict[
+    str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]
+] = {}
 
 
 def _normalize_jsonl_root_key(conf: dict[str, Any]) -> str:
@@ -283,33 +287,51 @@ async def create_or_reuse_checkpointer(
             CheckpointerConfig(type=cp_type, conf=conf),
         )
 
+    loop = asyncio.get_running_loop()
     incoming_opts = {key: value for key, value in conf.items() if key != "root"}
     while True:
         cached = _JSONL_CHECKPOINTER_BY_ROOT.get(root_key)
         if cached is not None:
-            cached_cp, cached_opts = cached
-            if cached_opts != incoming_opts:
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] reusing jsonl checkpointer for root=%s "
-                    "with different options (cached=%r, incoming=%r)",
-                    root_key,
-                    cached_opts,
-                    incoming_opts,
+            cached_loop, cached_cp, cached_opts = cached
+            if cached_loop is loop:
+                if cached_opts != incoming_opts:
+                    logger.warning(
+                        "[JiuWenSwarmDeepAdapter] reusing jsonl checkpointer for root=%s "
+                        "with different options (cached=%r, incoming=%r)",
+                        root_key,
+                        cached_opts,
+                        incoming_opts,
+                    )
+                return cached_cp
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] discarding jsonl checkpointer cached on foreign "
+                "event loop for root=%s",
+                root_key,
+            )
+            _JSONL_CHECKPOINTER_BY_ROOT.pop(root_key, None)
+
+        inflight_entry = _JSONL_CHECKPOINTER_INFLIGHT.get(root_key)
+        if inflight_entry is not None:
+            inflight_loop, inflight = inflight_entry
+            if inflight_loop is loop:
+                try:
+                    return await asyncio.shield(inflight)
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                    if not inflight.cancelled():
+                        raise
+                    continue
+            if inflight_loop.is_closed():
+                _JSONL_CHECKPOINTER_INFLIGHT.pop(root_key, None)
+            else:
+                return await CheckpointerFactory.create(
+                    CheckpointerConfig(type=cp_type, conf=conf),
                 )
-            return cached_cp
 
-        inflight = _JSONL_CHECKPOINTER_INFLIGHT.get(root_key)
-        if inflight is not None:
-            try:
-                return await asyncio.shield(inflight)
-            except asyncio.CancelledError:
-                if not inflight.cancelled():
-                    raise
-                continue
-
-        loop = asyncio.get_running_loop()
         future: asyncio.Future[Any] = loop.create_future()
-        _JSONL_CHECKPOINTER_INFLIGHT[root_key] = future
+        _JSONL_CHECKPOINTER_INFLIGHT[root_key] = (loop, future)
         try:
             checkpointer = await CheckpointerFactory.create(
                 CheckpointerConfig(type=cp_type, conf=conf),
@@ -324,12 +346,13 @@ async def create_or_reuse_checkpointer(
                     future.exception()
             raise
         else:
-            _JSONL_CHECKPOINTER_BY_ROOT[root_key] = (checkpointer, dict(incoming_opts))
+            _JSONL_CHECKPOINTER_BY_ROOT[root_key] = (loop, checkpointer, dict(incoming_opts))
             if not future.done():
                 future.set_result(checkpointer)
             return checkpointer
         finally:
-            if _JSONL_CHECKPOINTER_INFLIGHT.get(root_key) is future:
+            current_entry = _JSONL_CHECKPOINTER_INFLIGHT.get(root_key)
+            if current_entry is not None and current_entry[1] is future:
                 _JSONL_CHECKPOINTER_INFLIGHT.pop(root_key, None)
 
 

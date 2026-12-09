@@ -7,7 +7,7 @@
 | 日期 | 2026-12-09 |
 | 严重程度 | 高——云端单 runtime（及个人版同目录）开启 `type="jsonl"` 后，`StreamEventRail._maybe_early_checkpoint` 必然自撞文件锁失败 |
 | 范围 | `jiuwenswarm/server/runtime/agent_adapter/deep/checkpoint_db.py`、`jiuwenswarm/server/runtime/agent_adapter/interface_deep.py`、`tests/unit_tests/agentserver/test_checkpoint_jsonl_wiring.py` |
-| 测试基线 | `test_checkpoint_jsonl_wiring.py` + `test_checkpointer_jsonl_e2e_acceptance.py` + `test_permission_interrupt_cancel.py`（42 passed）；`test_flash_checkpoint_startup.py` + `test_checkpoint_singleton.py`（`CHECKPOINT_TYPE=persistence`，12 passed）；合计 54 passed，变更行 `ruff check` 0 告警 |
+| 测试基线 | `test_checkpoint_jsonl_wiring.py` + `test_checkpointer_jsonl_e2e_acceptance.py` + `test_permission_interrupt_cancel.py`（43 passed）；`test_flash_checkpoint_startup.py` + `test_checkpoint_singleton.py`（`CHECKPOINT_TYPE=persistence`，12 passed）；合计 55 passed，变更行 `ruff check` 0 告警 |
 | 关联 spec | `S_03_runtime-agent-management.md` |
 
 ## 现象
@@ -40,7 +40,7 @@
 - **在 `checkpoint_db.py` 新增统一装配入口 `create_or_reuse_checkpointer(checkpoint_type, conf)`**：
   - 仅针对 `type == "jsonl"`，按规范化绝对路径 `Path(conf["root"]).expanduser().resolve()` 在进程内缓存并复用唯一 `JsonlCheckpointer` 实例；`persistence` 与 `in_memory` 保持原有每次 `CheckpointerFactory.create()` 行为不变，零回归风险；
   - 缓存同时记录非 `root` 参数快照，命中复用时若传入参数与缓存不一致则记录 `logger.warning`，防止静默配置漂移；
-  - 并发首次创建使用按 `root` 隔离的轻量 single-flight（`asyncio.Future`），避免与 `ensure_persistent_checkpointer()` 已持有的 `_PERSISTENT_CHECKPOINTER_LOCK` 发生不可重入死锁；异常路径区分 `CancelledError`（`future.cancel()`，且等待方在确认是创建方被取消时自动重试而不被连带取消）与普通异常（`future.set_exception(exc)` 后调用 `future.exception()` 消除未取回告警），确保并发等待方不会永久挂起；
+  - 并发首次创建使用按 `root` 隔离的轻量 single-flight（`asyncio.Future`），避免与 `ensure_persistent_checkpointer()` 已持有的 `_PERSISTENT_CHECKPOINTER_LOCK` 发生不可重入死锁；缓存与 inflight 元数据均记录所属事件循环并在命中前校验 `asyncio.get_running_loop()`（过期异 loop 缓存/inflight 自动丢弃重建，对齐 `_get_persistent_checkpointer_lock` 约定）；异常路径区分自身取消（`Task.cancelling()` 优先上抛，不吞统一取消）、创建方取消（等待方安全重试）与普通异常（`future.set_exception(exc)` 后调用 `future.exception()` 消除未取回告警）；
   - `reset_shared_checkpoint_for_tests()` 同步清空进程内 root 缓存与 inflight 表，保证测试隔离。
 - **双入口统一收敛**：`checkpoint_db.ensure_persistent_checkpointer()` 与 `interface_deep.JiuWenSwarmDeepAdapter.set_checkpoint()` 均切换为调用 `create_or_reuse_checkpointer()`；`set_checkpoint()` 继续保持不覆盖全局默认的原则，确保不同目录的多租户实例完全隔离。
 - **连带收益**：同目录场景下 `_reload_cron_interrupt` 的候选列表 `(primary, adapter_cp, factory_cp)` 通过既有 `is` 判重自动收敛为单一实例；`proactive_actions` 通过默认实例 `release()` 能够真正释放共享句柄；Adapter 重建/reload 指向同目录时也不再自撞锁。
@@ -60,7 +60,7 @@
   - 多租户不同目录仍返回独立实例；
   - `_reload_cron_interrupt` 候选收敛为单一实例且仅调用一次 `pre_agent_execute`；
   - 共享实例经默认入口 `release()` 后，用独立 `SessionFileLock` 实证 OS 文件锁已释放，随后 Adapter 入口重新打开并写入无锁冲突。
-- 全量回归：`test_checkpoint_jsonl_wiring.py`、`test_checkpointer_jsonl_e2e_acceptance.py`、`test_permission_interrupt_cancel.py`（42 passed）与 `test_flash_checkpoint_startup.py`、`test_checkpoint_singleton.py`（`CHECKPOINT_TYPE=persistence`，12 passed），合计 54 passed，变更行 `ruff check` 与静态门禁零告警。
+- 全量回归：`test_checkpoint_jsonl_wiring.py`、`test_checkpointer_jsonl_e2e_acceptance.py`、`test_permission_interrupt_cancel.py`（43 passed）与 `test_flash_checkpoint_startup.py`、`test_checkpoint_singleton.py`（`CHECKPOINT_TYPE=persistence`，12 passed），合计 55 passed，变更行 `ruff check` 与静态门禁零告警。
 
 ## 已知遗留
 
