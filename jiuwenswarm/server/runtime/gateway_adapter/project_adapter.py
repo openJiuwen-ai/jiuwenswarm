@@ -58,10 +58,11 @@ def _rename_project(
         return None, "default project cannot be renamed", "FORBIDDEN"
     try:
         updated = project_store.rename_project(project_id, name)
-    except project_store.ProjectNameConflict:
-        return None, "project name already exists", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
+    except project_store.ProjectDirConflict:
+        # 可见项目不能与同目录的可见项目同名,否则与创建时的规则不一致
+        return None, "project name already exists in this directory", "CONFLICT"
     if updated is None:
         return None, "project not found", "NOT_FOUND"
     return {
@@ -133,9 +134,8 @@ def _create_project(
             name, project_dir, work_mode
         )
     except project_store.ProjectDirConflict:
-        return None, "project_dir already exists", "CONFLICT"
-    except project_store.ProjectNameConflict:
-        return None, "project name already exists", "CONFLICT"
+        # 仅剩「同 work_mode 下同名同目录的可见项目」这一种重复创建,提示换名
+        return None, "project name already exists in this directory", "CONFLICT"
     except ValueError as exc:
         return None, str(exc), "BAD_REQUEST"
 
@@ -396,14 +396,9 @@ def _restore_project(
     affected = _count_project_conversations(project_id)
     try:
         restored = project_store.restore_project(project_id)
-    except project_store.ProjectNameConflict:
-        # 与撤销归档的连带恢复(session_archive._restore_hidden_project)同码,
-        # 前端用同一套 i18n 文案提示"先重命名占用方再重试"。
-        return (
-            None,
-            "a project with this name exists; rename it before restoring",
-            "PROJECT_NAME_CONFLICT",
-        )
+    except project_store.ProjectDirConflict:
+        # 同目录已有同名可见项目,恢复后会与它无法区分
+        return None, "project name already exists in this directory", "CONFLICT"
     if restored is None:
         return None, "project is not hidden", "CONFLICT"
     return {
