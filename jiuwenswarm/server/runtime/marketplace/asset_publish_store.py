@@ -26,6 +26,8 @@ _SAFE_ERRORS = frozenset(
         "upload_timeout",
         "upload_failed",
         "network_error",
+        "auth_required",
+        "publish_forbidden",
         "unauthorized",
         "permission_denied",
         "checksum_required",
@@ -467,14 +469,15 @@ class PublishStore:
             ).fetchall()
             return [self._record(row) for row in rows]
 
-    def local_status(self, kind: str, local_id: str) -> str:
+    def local_status(self, kind: str, local_id: str, *, scope: str | None = None) -> str:
         """Workspace asset summary only; never expose account-scoped records or IDs."""
         with self._lock:
             rows = self._db.execute(
                 """SELECT o.execution_status, o.result_json FROM publish_operations o
                 JOIN publish_drafts d USING(draft_id)
-                WHERE d.kind=? AND d.local_id=? ORDER BY o.created_at DESC, o.rowid DESC""",
-                (kind, local_id),
+                WHERE d.kind=? AND d.local_id=? AND (? IS NULL OR o.scope=?)
+                ORDER BY o.created_at DESC, o.rowid DESC""",
+                (kind, local_id, scope, scope),
             ).fetchall()
         completed = [
             json.loads(row["result_json"])

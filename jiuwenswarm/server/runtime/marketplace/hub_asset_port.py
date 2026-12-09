@@ -130,11 +130,16 @@ def create_default_hub_asset_port() -> HubAssetPort:
     return HubClient()
 
 
+def hub_tls_verification_enabled() -> bool:
+    """Read the AgentServer Hub TLS setting."""
+    return os.getenv("TEAM_SKILLS_HUB_VERIFY_SSL", "").strip().lower() not in {"false", "0", "no", "off"}
+
+
 def verify_package_hub_tls(kind: HubAssetKind) -> bool:
     """Apply the AgentServer Hub TLS setting to experts and expert teams."""
     if kind not in {"agent_template", "agent_group"}:
         return True
-    return os.getenv("TEAM_SKILLS_HUB_VERIFY_SSL", "").strip().lower() not in {"false", "0", "no", "off"}
+    return hub_tls_verification_enabled()
 
 
 def create_package_hub_port(kind: HubAssetKind) -> HubAssetPort:
