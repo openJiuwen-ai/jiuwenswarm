@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 from pathlib import Path, PureWindowsPath
 
-from jiuwenswarm.common.paths import get_user_workspace_dir
+from jiuwenswarm.common.paths import get_market_apps_dir, get_user_workspace_dir
 
 
 def path_contains(root: Path, target: Path) -> bool:
@@ -64,7 +64,15 @@ def resolve_project_dir(project_dir: str | Path) -> Path:
     if resolved == home:
         raise ValueError("project_dir must not be a home, system, credential, or application data directory")
 
-    protected: list[Path] = [get_user_workspace_dir()]
+    # Installed market apps live under <profile>/apps/<app_dir>. Allow those
+    # per-app subdirectories as project roots without exposing the apps root
+    # itself or any sibling state inside the workspace data directory.
+    market_apps_root = get_market_apps_dir().expanduser().resolve(strict=False)
+    is_market_app_dir = resolved != market_apps_root and path_contains(market_apps_root, resolved)
+
+    protected: list[Path] = []
+    if not is_market_app_dir:
+        protected.append(get_user_workspace_dir())
     for variable in ("SystemRoot", "WINDIR", "ProgramData", "ProgramFiles", "ProgramFiles(x86)"):
         value = os.environ.get(variable, "").strip()
         if value:
@@ -100,7 +108,8 @@ def resolve_project_dir(project_dir: str | Path) -> Path:
     # A project may legitimately contain code or .git metadata, but credentials
     # and unrelated account-wide state must never become a readable project root.
     sensitive_names = {".aws", ".config", ".gnupg", ".jiuwenswarm", ".kube", ".ssh"}
-    if any(part.lower() in sensitive_names for part in resolved.parts):
+    parts_to_check = resolved.relative_to(market_apps_root).parts if is_market_app_dir else resolved.parts
+    if any(part.lower() in sensitive_names for part in parts_to_check):
         raise ValueError("project_dir must not contain a credential directory")
     for root in (Path.home(), get_user_workspace_dir()):
         home = root.expanduser().resolve(strict=False)
