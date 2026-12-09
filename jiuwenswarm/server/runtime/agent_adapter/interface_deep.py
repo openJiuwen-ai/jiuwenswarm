@@ -2520,6 +2520,9 @@ class JiuWenSwarmDeepAdapter:
     _subagent_progress_batches: dict[str, list[str]] = {}
     _subagent_progress_batches_lock = threading.Lock()
     _RUNTIME_STATE_WRITE_LIMIT = threading.BoundedSemaphore(2)
+    # instance.abort() 协作式取消的有界等待上限：在途 LLM HTTP 请求若不响应取消，
+    # 超时后强杀 _stream_process_task 放行 interrupt（见 _halt_deep_agent_execution）。
+    _INSTANCE_ABORT_WAIT_TIMEOUT_S: float = 15.0
     # Goal stream bookkeeping (see __init__ for what each one tracks). Declared
     # on the class as well so the goal helpers stay safe to call on an instance
     # that has not run through __init__.
@@ -5240,33 +5243,53 @@ class JiuWenSwarmDeepAdapter:
         #   → _stream_process_task stuck in LLM request
         #   → LLM request cancelled by _cancel_scheduler_running_tasks()
         #   → but _cancel_scheduler_running_tasks() was AFTER abort() → deadlock.
+        # 须先 cancel scheduler tasks 才能让 abort() 尽快返回；之后 abort 本身
+        # 再等一个有界窗口。若在途 LLM HTTP 请求仍不肯退出（网关不响应取消），
+        # 直接强杀 _stream_process_task 并放行 interrupt，绝不让 Enter 排队
+        # 无界等待 —— 修复"追加输入卡 2-37s"（现象二）的服务器侧上限。
         self._cancel_scheduler_running_tasks()
+        abort_task = asyncio.ensure_future(self._instance.abort())
         try:
-            try:
-                # asyncio.shield protects abort() from re-injected CancelledError
-                # when called from a CancelledError handler — a second task.cancel()
-                # would otherwise interrupt abort() mid-execution, leaving the
-                # DeepAgent in a partially-aborted state.  shield() ensures abort()
-                # runs to completion even if the outer task is re-cancelled.
-                await asyncio.shield(self._instance.abort())
-                completed = True
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] interrupt(%s): 已终止 DeepAgent 任务循环",
-                    reason,
-                )
-            except asyncio.CancelledError:
-                # shield() absorbed the re-cancellation; abort() completed.
-                logger.info(
-                    "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 在 shield 下完成"
-                    "（外层 task 被二次 cancel）",
-                    reason,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 失败: %s",
-                    reason,
-                    exc,
-                )
+            await asyncio.wait_for(
+                asyncio.shield(abort_task),
+                timeout=self._INSTANCE_ABORT_WAIT_TIMEOUT_S,
+            )
+            completed = True
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): 已终止 DeepAgent 任务循环",
+                reason,
+            )
+        except asyncio.TimeoutError:
+            stream_task = getattr(self._instance, "_stream_process_task", None)
+            stream_task_ref = None
+            if stream_task is not None and not stream_task.done():
+                stream_task.cancel()
+                stream_task_ref = stream_task
+            # abort_task 仍在后台等 stream task；强杀后它会自行收尾。
+            # 挂个 callback 消掉 "exception was never retrieved" 噪音。
+            abort_task.add_done_callback(
+                lambda t: t.cancelled() or t.exception()
+            )
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 等待 %.0fs 超时，"
+                "强杀 stream producer task（in-flight LLM HTTP 未及时退出）stream_task=%s",
+                reason,
+                self._INSTANCE_ABORT_WAIT_TIMEOUT_S,
+                stream_task_ref,
+            )
+        except asyncio.CancelledError:
+            # shield() absorbed the re-cancellation; abort() completed.
+            logger.info(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 在 shield 下完成"
+                "（外层 task 被二次 cancel）",
+                reason,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[JiuWenSwarmDeepAdapter] interrupt(%s): instance.abort 失败: %s",
+                reason,
+                exc,
+            )
         finally:
             # Safety net: cancel again in case new scheduler tasks were spawned
             # between the first cancel and abort().
