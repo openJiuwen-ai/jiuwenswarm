@@ -3771,3 +3771,55 @@ def test_resolve_session_language_is_read_only(sessions_dir, monkeypatch):
     assert _resolve_session_language("lang-readonly", "en") == "en"
     assert writes == []
     assert not (sessions_dir / "lang-readonly" / "metadata.json").exists()
+
+
+@pytest.mark.parametrize("role", ["agent", "team"])
+@pytest.mark.parametrize("phase", ["normal", "plan"])
+def test_rebind_preserves_role_and_phase_when_changing_environment(sessions_dir, role, phase):
+    from jiuwenswarm.server.runtime.session import session_metadata as metadata
+
+    metadata.init_session_metadata(
+        session_id="rebind-mode", channel_id="tui", mode=f"{role}.work.{phase}", work_mode="work",
+    )
+    _drain_queue()
+    before = metadata.get_session_metadata("rebind-mode", cache_bust=True)
+    metadata.rebind_session_project(
+        session_id="rebind-mode", project_id="new", project_dir="/next", work_mode="code",
+    )
+    assert metadata.get_session_metadata("rebind-mode")["mode"] == f"{role}.code.{phase}"
+    # A queued snapshot must not restore the old environment or canonical mode.
+    metadata._write_metadata_sync(
+        "rebind-mode", before, metadata._MetadataWriteOptions(preserve_rebound_fields=True),
+    )
+    saved = metadata.get_session_metadata("rebind-mode", cache_bust=True)
+    assert saved["mode"] == f"{role}.code.{phase}"
+    assert saved["project_dir"] == "/next"
+
+
+@pytest.mark.parametrize("role,other", [("agent", "team"), ("team", "agent")])
+@pytest.mark.parametrize("phase", ["normal", "plan"])
+def test_tui_role_commit_precedes_rebind_and_stale_queue(sessions_dir, monkeypatch, role, other, phase):
+    from queue import Queue
+    from jiuwenswarm.server.runtime.session import session_metadata as metadata
+
+    metadata.init_session_metadata(session_id="role-commit", channel_id="tui",
+                                   mode=f"{role}.work.{phase}", work_mode="work")
+    _drain_queue()
+    queue = Queue()
+    monkeypatch.setattr(metadata, "_METADATA_QUEUE", queue)
+    monkeypatch.setattr(metadata, "_ensure_worker_started", lambda: None)
+    metadata.update_session_metadata(session_id="role-commit", title="Pending title")
+    metadata.sync_session_request_metadata(session_id="role-commit", channel_id="tui",
+                                           mode=f"{other}.work.{phase}", explicit_mode_provided=True)
+    disk = sessions_dir / "role-commit" / "metadata.json"
+    assert json.loads(disk.read_text())["mode"] == f"{other}.work.{phase}"
+    metadata.rebind_session_project(session_id="role-commit", project_id="new",
+                                    project_dir="/next", work_mode="code")
+    while not queue.empty():
+        sid, snapshot, options = queue.get_nowait()
+        metadata._write_queued_metadata(sid, snapshot, options)
+        queue.task_done()
+    saved = json.loads(disk.read_text())
+    assert saved["mode"] == f"{other}.code.{phase}"
+    assert saved["project_dir"] == "/next"
+    assert saved["title"] == "Pending title"

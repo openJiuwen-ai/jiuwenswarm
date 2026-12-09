@@ -4717,8 +4717,19 @@ class AgentRuntime:
             if not (is_single_agent_mode(deprecate_mode(resolved_mode)) or is_team_mode(resolved_mode)):
                 return request, metadata
             requested_mode = resolve_request_runtime_mode(request, work_mode=work_mode)
+            if request.channel_id == "tui":
+                if request.req_method in cls._chat_turn_methods():
+                    requested_environment = "code" if is_code_profile_mode(requested_mode.canonical_mode) else "work"
+                    if requested_environment != work_mode:
+                        raise SessionModeSwitchError(
+                            "Use a new session to change the TUI work/code environment",
+                            code="TUI_ENVIRONMENT_MISMATCH",
+                        )
+                    # TUI commits the selected role on the next turn, without Web mode.set.
+                    return request, metadata
+                # Control requests must address the persisted route even if the client is stale.
             # A committed mode.set fixes the route; chat may only drift plan state.
-            if request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
+            elif request.channel_id in MODE_SWITCH_CHANNELS and "mode_revision" in metadata:
                 if base_mode_without_plan(requested_mode.canonical_mode) == base_mode_without_plan(
                     resolved_mode
                 ):
@@ -4732,7 +4743,7 @@ class AgentRuntime:
             )
         normalized_params = dict(params)
         normalized_params["mode"] = resolved_mode
-        if not normalized_params.get("work_mode") and metadata.get("work_mode"):
+        if metadata.get("work_mode") and (request.channel_id == "tui" or not normalized_params.get("work_mode")):
             normalized_params["work_mode"] = metadata["work_mode"]
         return replace(request, params=normalized_params), metadata
 

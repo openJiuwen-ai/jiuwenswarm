@@ -14,9 +14,8 @@ import {
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { type TUI, type SelectItem, SelectList } from "@mariozechner/pi-tui";
-import { addError, addInfo } from "../core/commands/helpers.js";
+import { addInfo } from "../core/commands/helpers.js";
 import type { CliPiAppState } from "../app-state.js";
-import { isTeamMode } from "../core/modes.js";
 import {
   getEditorEnvironmentHint,
   getEditorInfo,
@@ -75,6 +74,9 @@ export interface MVStatus {
   auto_coding_memory?: boolean | null;
   storage_mode: string;
   engine: string;
+  document_root?: string;
+  project?: string;
+  team?: string;
   project_memory?: { files_count: number; total_chars: number; max_chars: number; project_dir?: string };
   coding_memory?: { files_count: number; total_chars: number; dir: string };
   auto_memory?: { files_count: number; total_chars: number; dir: string };
@@ -83,6 +85,7 @@ export interface MVStatus {
 
 export interface MVOpen {
   memory_dir: string;
+  directories?: { label: string; path: string }[];
   project_memory_dir: string;
   project_dir?: string;
   coding_memory_dir?: string;
@@ -200,16 +203,7 @@ export class MemoryViewController {
     this.editingPath = null;
     const ctx = this.appState.getCommandContext();
     const fullMode = ctx.mode ?? "agent.code.normal";
-    if (isTeamMode(fullMode)) {
-      this.appState.addItem(
-        addError(
-          this.appState.getSnapshot().sessionId,
-          "Memory management is not supported in Team mode. Please switch to Agent or Code mode.",
-        ),
-      );
-      return;
-    }
-    const projectDir = ctx.getCurrentProjectDir() || process.cwd();
+    let projectDir = ctx.getCurrentProjectDir() || process.cwd();
     const initialTab: MemoryViewTab = tab ?? "edit";
 
     // 立即展示 loading 状态，不阻塞用户界面
@@ -241,6 +235,7 @@ export class MemoryViewController {
 
     if (!this.state) return; // 用户可能已关闭
 
+    projectDir = collected.projectDir;
     const files = collected.files;
     this.state = {
       tab: initialTab,
@@ -481,7 +476,10 @@ export class MemoryViewController {
     const items: SelectItem[] = [
       { value: "__display__", label: "Engine", description: `${status.engine} (${status.storage_mode})` },
     ];
-    for (const t of this.togglesForMode(mode)) {
+    for (const [label, value] of [["Document root", status.document_root], ["Project", status.project], ["Team", status.team]]) {
+      if (value) items.push({ value: "__display__", label: label!, description: value });
+    }
+    for (const t of this.togglesForMode(mode, status)) {
       items.push({ value: "__display__", label: t.label, description: t.read(status) ? "✓ on" : "✗ off" });
     }
     if (cat === "agent") {
@@ -500,7 +498,7 @@ export class MemoryViewController {
 
   private buildToggleItems(status: MVStatus | null, mode: string): SelectItem[] {
     if (!status) return [{ value: "__display__", label: "Failed to load status", description: "" }];
-    const toggles = this.togglesForMode(mode);
+    const toggles = this.togglesForMode(mode, status);
     const maxKeyLen = Math.max(...toggles.map((t) => t.key.length));
     return toggles.map((t) => ({
       value: t.key,
@@ -517,7 +515,9 @@ export class MemoryViewController {
     const fmt = (p: string) => (
       this.showFullPath ? formatMemoryPathForDisplay(p) : getDisplayPath(p, projectDir, gitRoot)
     );
-    const items: SelectItem[] = [];
+    const items: SelectItem[] = (openP.directories ?? []).map((directory) => ({
+      value: directory.path, label: directory.label, description: fmt(directory.path),
+    }));
     if (cat === "agent") items.push({ value: openP.memory_dir, label: "Memory Dir", description: fmt(openP.memory_dir) });
     if (cat === "code" && openP.coding_memory_dir) items.push({ value: openP.coding_memory_dir, label: "Coding Memory Dir", description: fmt(openP.coding_memory_dir) });
     items.push({ value: openP.project_memory_dir, label: "Project Dir", description: fmt(openP.project_memory_dir) });
@@ -528,6 +528,17 @@ export class MemoryViewController {
   private async handleSelect(tab: MemoryViewTab, item: SelectItem, mode: string, _projectDir: string): Promise<void> {
     if (tab === "edit" && item.value && item.value !== "__display__") {
       const filePath = item.value;
+      const selected = this.state?.files.find((file) => memoryPathKey(file.path) === memoryPathKey(filePath));
+      if (selected?.kind === "profile" || selected?.kind.startsWith("document_")) {
+        try {
+          const result = await this.appState.request<{ editable: boolean; reason?: string }>("memory.edit", { path: filePath });
+          if (!result.editable) throw new Error(result.reason || "Document is outside the current scope");
+        } catch (error) {
+          this.statusMessage = `Cannot edit: ${error instanceof Error ? error.message : String(error)}`;
+          this.tui.requestRender();
+          return;
+        }
+      }
       let created = false;
       if (!existsSync(filePath)) {
         const selectedFile = this.state?.files.find(
@@ -602,12 +613,12 @@ export class MemoryViewController {
       const before = this.state?.statusPayload;
       const oldVal = before ? this.togglesForMode(mode).find((t) => t.key === key)?.read(before) ?? false : false;
       try {
-        await this.appState.request("memory.toggle", { key, mode: this.shortMode(mode) });
+        const result = await this.appState.request<{ needs_restart?: boolean }>("memory.toggle", { key, mode: this.shortMode(mode) });
         const statusPayload = await this.appState.request<MVStatus>("memory.status", { mode: this.shortMode(mode) }).catch(() => null);
         const newVal = statusPayload ? this.togglesForMode(mode).find((t) => t.key === key)?.read(statusPayload) ?? oldVal : oldVal;
         const label = this.togglesForMode(mode).find((t) => t.key === key)?.label ?? key;
         // 底部通知行：新覆盖旧，不累积到 transcript
-        this.statusMessage = `${label}: ${oldVal ? "on" : "off"} → ${newVal ? "on" : "off"} (restart session to apply)`;
+        this.statusMessage = `${label}: ${oldVal ? "on" : "off"} → ${newVal ? "on" : "off"} ${result.needs_restart ? "(restart session to apply)" : "(applies to the next turn)"}`;
         if (this.state) {
           this.state.statusPayload = statusPayload;
           this.rebuildTabList();
@@ -676,26 +687,23 @@ export class MemoryViewController {
   // ── 辅助方法 ──
 
   private shortMode(mode: string): string {
-    // 新三段命名 agent.code.* / team.code.* 也是 code profile（旧实现落到 "code.normal"，
-    // modeCategory 归到 agent，导致 code 会话不显示 auto_coding_memory 开关）。
-    if (mode.startsWith("code") || mode.startsWith("agent.code") || mode.startsWith("team.code")) return "code";
-    // agent.work.* / agent.plan 归到 canonical "agent"，避免发送 "work.normal" 等非 canonical 值。
-    if (mode.startsWith("agent")) return "agent";
     return mode;
   }
 
   private modeCategory(mode: string): "agent" | "code" {
-    return this.shortMode(mode) === "code" ? "code" : "agent";
+    return mode === "code" || mode.startsWith("code.") || mode.includes(".code.") ? "code" : "agent";
   }
 
-  private togglesForMode(mode: string): { key: string; label: string; desc: string; read: (s: MVStatus) => boolean }[] {
+  private togglesForMode(mode: string, status = this.state?.statusPayload): { key: string; label: string; desc: string; read: (s: MVStatus) => boolean }[] {
     const cat = this.modeCategory(mode);
     const all = [
-      { key: "memory_enabled", label: "Memory", cats: ["agent", "code"], desc: "记忆功能总开关", read: (s: MVStatus) => s.enabled },
-      // { key: "memory_proactive", label: "Proactive memory", cats: ["agent"], desc: "对话中自动搜索和记录", read: (s: MVStatus) => s.proactive },
-      { key: "auto_coding_memory", label: "Auto coding memory", cats: ["code"], desc: "每轮对话后自动提取记忆（需总开关开启）", read: (s: MVStatus) => s.auto_coding_memory ?? false },
+      { key: "memory_enabled", label: "Memory", cats: ["agent", "code"], desc: "当前会话的记忆插件", read: (s: MVStatus) => s.enabled },
       { key: "memory_forbidden_enabled", label: "Forbidden filter", cats: ["agent", "code"], desc: "过滤敏感信息", read: (s: MVStatus) => s.forbidden_enabled },
     ];
+    if (status && status.engine !== "jiuwen") {
+      all[0].desc = "当前模式的记忆开关";
+      all.splice(1, 0, { key: "auto_coding_memory", label: "Auto coding memory", cats: ["code"], desc: "每轮自动提取记忆", read: (s: MVStatus) => !!s.auto_coding_memory });
+    }
     return all.filter((t) => t.cats.includes(cat)).map((t) => ({ key: t.key, label: t.label, desc: t.desc, read: t.read }));
   }
 

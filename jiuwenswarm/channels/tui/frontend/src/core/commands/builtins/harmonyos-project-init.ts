@@ -103,7 +103,7 @@ export function createHarmonyOSProjectInitCommand(): SlashCommand {
           throw new Error("backend returned an incomplete HarmonyOS project report");
         }
 
-        const switched = await switchMode(ctx, "agent.code.normal", { announce: false });
+        const switched = await switchMode(ctx, "agent.code.normal", { announce: false, projectDir: projectPath });
         if (!switched) {
           ctx.addItem(
             addInfo(
