@@ -298,6 +298,10 @@ _HIGH_FREQ_RETURN_TYPES: dict[str, str] = {
     "glob": "{ filenames: string[]; matching_files: string[]; numFiles: number; truncated: boolean }",
     "read_file": "{ content: string; start_line: number; end_line: number; next_offset: number; file_path: string }",
     "bash": "{ content: string }",
+    "tool_search": (
+        "{ query: string; results: Array<{ name: string; description: string; "
+        "parameters: Record<string, any> }>; count: number }"
+    ),
 }
 
 

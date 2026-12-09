@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 PTC_PROMPT_SECTION_NAME = "ptc_programmatic_tools"
 _CONFLICTING_PROMPT_SECTIONS = ("progressive_tool_rules", "tool_retrieval")
+_PROGRESSIVE_NESTED_TOOL_CALL_KEY = "__progressive_nested_tool_call__"
 
 
 def _list_ability_tool_cards(ability_manager: Any) -> list[Any]:
@@ -272,7 +273,33 @@ class PTCRail(DeepAgentRail):
                     agent=agent,
                     session=effective_session,
                 )
-            res = await execute_fn(exec_ctx, tc, session=effective_session)
+            # PTC dispatches deferred tools from inside the run_code host
+            # callback instead of through AgentCore's tool_call wrapper.  Keep
+            # the same marker on the callback context so ProgressiveToolRail
+            # recognizes this as an authorized nested call after tool_search.
+            extra = getattr(exec_ctx, "extra", None)
+            if not isinstance(extra, dict):
+                extra = {}
+                try:
+                    exec_ctx.extra = extra
+                except Exception:  # noqa: BLE001 - lightweight test contexts may be immutable
+                    extra = None
+            marker_was_present = extra is not None and _PROGRESSIVE_NESTED_TOOL_CALL_KEY in extra
+            previous_marker = (
+                extra.get(_PROGRESSIVE_NESTED_TOOL_CALL_KEY)
+                if marker_was_present and extra is not None
+                else None
+            )
+            if extra is not None:
+                extra[_PROGRESSIVE_NESTED_TOOL_CALL_KEY] = True
+            try:
+                res = await execute_fn(exec_ctx, tc, session=effective_session)
+            finally:
+                if extra is not None:
+                    if marker_was_present:
+                        extra[_PROGRESSIVE_NESTED_TOOL_CALL_KEY] = previous_marker
+                    else:
+                        extra.pop(_PROGRESSIVE_NESTED_TOOL_CALL_KEY, None)
             raw_result: Any = res
             if isinstance(res, list) and len(res) == 1:
                 entry = res[0]
