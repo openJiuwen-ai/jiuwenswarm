@@ -9,15 +9,20 @@ const icons = { qwen_omni: qwenLogo, doubao: doubaoLogo };
 export function realtimeProvider(provider: unknown): RealtimeProvider {
   return provider === 'vllm_omni_ws' ? provider : provider === 'doubao' ? provider : 'qwen_omni';
 }
+export function realtimeProviderLabel(provider: unknown): string {
+  return presets[realtimeProvider(provider)].label;
+}
 export function realtimeProviderIcon(provider: unknown) {
   const selected = realtimeProvider(provider);
   if (selected === 'vllm_omni_ws') return <Server aria-hidden data-testid="settings-video-duplex-model-icon" />;
   return <img src={icons[selected]} alt="" aria-hidden data-testid="settings-video-duplex-model-icon" />;
 }
-export const realtimeProviderOptions = Object.entries(presets).map(([provider, preset]) => ({
-  value: provider,
-  label: <><span className="settings-select__icon">{realtimeProviderIcon(provider)}</span>{preset.label}</>,
-}));
+export const realtimeProviderOptions = Object.entries(presets)
+  .filter(([provider]) => provider !== 'vllm_omni_ws')
+  .map(([provider, preset]) => ({
+    value: provider,
+    label: <><span className="settings-select__icon">{realtimeProviderIcon(provider)}</span>{preset.label}</>,
+  }));
 export function realtimeConnection(initial: Partial<MultimodalConnection> = {}): MultimodalConnection {
   const provider = realtimeProvider(initial.provider);
   const preset = presets[provider];
