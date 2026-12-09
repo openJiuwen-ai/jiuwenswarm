@@ -382,8 +382,8 @@ async def test_persona_disable_restores_identity_on_same_builder() -> None:
     assert builder.get_section("identity").priority == 10  # 原始 identity 恢复
     for name in (
         "execution_priority", "path_permission", "workspace_model",
-        "output_placement", "execution_principles", "artifact_format",
-        "file_delivery", "runtime_environment",
+        "output_placement", "execution_principles", "artifact_display",
+        "runtime_environment",
     ):
         assert builder.get_section(name) is None  # 派生段清空
 

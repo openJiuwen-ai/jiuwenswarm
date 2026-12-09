@@ -89,17 +89,15 @@ def test_safety_relay_merge_present() -> None:
     assert "同卷软删除回退" in text
 
 
-def test_thinking_discipline_three_contradictions_applied() -> None:
-    # 410：三矛盾修正（修复.md ①-⑤）已落地——「写文件轮」限定为「终稿落盘轮」、
-    # 无条件句改条件触发句、病句修正、错别字修正；「严禁誊写产物」硬规则仍在（⑤ 重复保留）。
+def test_thinking_discipline_short_anchor_guidance() -> None:
+    # 410 方案 A：引导式表述 + 短锚点；「终稿落盘轮」小节已删除。
     cn = build_prompt_snapshot(assemble("cn"), language="cn")
     text = {s.name: s.text for s in cn.sections}["thinking_discipline"]
-    assert "终稿落盘轮" in text
+    assert "终稿落盘轮" not in text
     assert "写文件轮" not in text
-    assert "当你已完成素材收集、方案与模板均已在前文确定、本轮只做终稿落盘时" in text
-    assert "随后立即结束思考、发起工具调用" in text
-    assert "将要写入工具参数的具体内容" in text
+    assert "要写入工具参数的具体内容" in text
     assert "严禁誊写产物" in text
+    assert "当任务收束时，无需大量思考，简单梳理思路即可" in text
 
 
 def test_tool_selection_exploration_vs_execution() -> None:
@@ -211,25 +209,23 @@ def test_deletion_scope_disambiguation_present() -> None:
 
 
 def test_response_language_field_note_removed() -> None:
-    """语言字段说明已删：语言口径只看运行时语言；JSON 示例字段本身保留。"""
+    """语言字段说明已删：语言口径只看运行时语言；字段名本身在正文说明里保留。"""
     for language in LANGUAGES:
         snapshot = build_prompt_snapshot(assemble(language), language=language)
         text = {s.name: s.text for s in snapshot.sections}["response"]
-        assert '"preferred_response_language"' in text
+        assert "preferred_response_language" in text
         assert "用户期望的回复语言" not in text
         assert "The user's preferred response language" not in text
 
 
-def test_final_reply_restate_disambiguation_present() -> None:
-    """520「完整复述」与思考纪律「严禁复述上下文」作用域消歧，且不引用段号。"""
+def test_final_reply_scope_disambiguation_present() -> None:
+    """520「最终正文」与思考过程作用域消歧，且不引用段号。"""
     cn = build_prompt_snapshot(assemble("cn"), language="cn")
     text_cn = {s.name: s.text for s in cn.sections}["final_visible_reply"]
-    assert "与「思考纪律」一节不冲突" in text_cn
-    assert "reasoning_content" in text_cn
+    assert "思考仍按思考纪律来" in text_cn
     assert "410" not in text_cn
 
     en = build_prompt_snapshot(assemble("en"), language="en")
     text_en = {s.name: s.text for s in en.sections}["final_visible_reply"]
-    assert '"Thinking discipline" section' in text_en
-    assert "reasoning_content" in text_en
+    assert "thinking still follows the thinking discipline" in text_en
     assert " 410" not in text_en

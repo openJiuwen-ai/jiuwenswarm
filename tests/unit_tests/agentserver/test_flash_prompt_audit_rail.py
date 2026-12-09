@@ -132,7 +132,7 @@ class TestDuplicateChecks:
 
 class TestUnrenderedVars:
     def test_detects_unrendered_placeholder(self) -> None:
-        agent = _FakeAgent(_CLEAN + [_sec("幽灵段", 420, "请参考 {unknown_placeholder}。")])
+        agent = _FakeAgent(_CLEAN + [_sec("幽灵段", 530, "请参考 {unknown_placeholder}。")])
         report = _make_rail(agent).check_compliance()
 
         assert not report.ok
@@ -219,7 +219,7 @@ class TestStaticHashBaseline:
         await rail.before_model_call(SimpleNamespace())  # 记 seed
 
         # 改动静态区：新增一个静态段
-        agent.system_prompt_builder.add_section(_sec("新准则", 460, "新增的静态段。"))
+        agent.system_prompt_builder.add_section(_sec("新准则", 530, "新增的静态段。"))
         report = rail.check_compliance()
 
         assert report.static_hash_drift
@@ -240,7 +240,7 @@ class TestStaticHashBaseline:
         assert rail.system_prompt_builder is agent.system_prompt_builder
 
         # 热重载：新 agent 带新 builder（内容不同，模拟重建）。
-        rebuilt = _FakeAgent(_CLEAN + [_sec("新准则", 460, "新增的静态段。")])
+        rebuilt = _FakeAgent(_CLEAN + [_sec("新准则", 530, "新增的静态段。")])
         await rail.before_model_call(SimpleNamespace(agent=rebuilt))
 
         assert rail.system_prompt_builder is rebuilt.system_prompt_builder
@@ -427,7 +427,7 @@ class TestFailClosed:
 
         # 第 2 轮：指纹变（合法配置变更）+ 静态内容变 → 重置基线，不抛。
         state["fp"] = "v2"
-        agent.system_prompt_builder.add_section(_sec("新准则", 460, "新增静态段。"))
+        agent.system_prompt_builder.add_section(_sec("新准则", 530, "新增静态段。"))
         await rail.before_model_call(SimpleNamespace(agent=agent))  # 指纹变化 → 不抛
 
         # 第 3 轮：指纹和内容都不变 → 不抛。

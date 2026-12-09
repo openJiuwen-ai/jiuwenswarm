@@ -43,6 +43,11 @@ _KNOWN_SAFE_PLACEHOLDERS = frozenset({
     "description",
     "available_agents",
     "target_channels",
+    # 510 消息说明正文里的消息字段名（非工具名）；幽灵工具检查一并豁免。
+    "files_updated_by_user",
+    "skills_to_use",
+    "file_handling_hint",
+    "trusted_dirs",
 })
 
 # 未渲染变量：``{...}`` 且花括号内是「标识符形态」的模板变量。收紧为标识符语法

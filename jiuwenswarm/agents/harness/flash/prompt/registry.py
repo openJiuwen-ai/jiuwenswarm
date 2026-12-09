@@ -38,16 +38,20 @@ from jiuwenswarm.agents.harness.flash.prompt.content.response import (
     _THINKING_EN,
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.persona import (
+    _ARTIFACT_DISPLAY_CN,
+    _ARTIFACT_DISPLAY_EN,
     _DIRECTORY_MODEL_CN,
     _DIRECTORY_MODEL_EN,
     _EXEC_PRINCIPLES_CN,
     _EXEC_PRINCIPLES_EN,
     _EXEC_PRIORITY_CN,
     _EXEC_PRIORITY_EN,
+    _NAME_ARTIFACT_DISPLAY,
     _NAME_EXEC_PRIORITY,
     _NAME_PATH_PERMISSION,
     _PATH_PERMISSION_CN,
     _PATH_PERMISSION_EN,
+    _PRIO_ARTIFACT_DISPLAY,
     _PRIO_EXEC_PRIORITY,
     _PRIO_PATH_PERMISSION,
     _WRITE_LOCATION_CN,
@@ -318,7 +322,8 @@ def _render_persona(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
 
 
 def _render_persona_rewrites(ctx: PromptRenderContext) -> tuple[PromptSection, ...]:
-    # 条件段 200/220/400：源段（identity 拆分后）存在才 add，reconcile 不产出。
+    # 条件段 200/220/400/530：源段（identity 拆分后）存在才 add，reconcile 不产出。
+    # 530 整段替换 identity 拆出的「产物格式偏好 + 文件发送」合并块（原 420/460）。
     cn = ctx.is_cn
     return (
         PromptSection(
@@ -335,6 +340,11 @@ def _render_persona_rewrites(ctx: PromptRenderContext) -> tuple[PromptSection, .
             name="execution_principles",
             content={ctx.lang: _EXEC_PRINCIPLES_CN if cn else _EXEC_PRINCIPLES_EN},
             priority=400,
+        ),
+        PromptSection(
+            name=_NAME_ARTIFACT_DISPLAY,
+            content={ctx.lang: _ARTIFACT_DISPLAY_CN if cn else _ARTIFACT_DISPLAY_EN},
+            priority=_PRIO_ARTIFACT_DISPLAY,
         ),
     )
 

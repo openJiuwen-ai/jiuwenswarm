@@ -26,6 +26,7 @@ from jiuwenswarm.agents.harness.common.rails.skill_protocol_prompt_rail import (
 )
 from jiuwenswarm.agents.harness.flash.prompt.content.skill_protocol import (
     _BATCH_UPDATE_LINE,
+    _REFERENCE_ON_DEMAND_CN,
     _fix_todo_status_discipline,
     _rewrite_todo_names,
 )
@@ -107,7 +108,10 @@ async def test_before_model_call_rewrites_and_preserves_priority() -> None:
     section = agent.system_prompt_builder.get_section("skill_protocol")
     assert section.priority == 45
     assert section.category == "cat-x"
-    assert section.content["cn"] == '先 todo(action="create")，再 todo(action="modify", modify_action="update", id=1)'
+    assert section.content["cn"] == (
+        '先 todo(action="create")，再 todo(action="modify", modify_action="update", id=1)'
+        + _REFERENCE_ON_DEMAND_CN
+    )
 
 
 @pytest.mark.asyncio
@@ -124,7 +128,7 @@ async def test_before_model_call_rewrites_only_skill_protocol() -> None:
     exec_sec = agent.system_prompt_builder.get_section("skill_execution_rules")
     proto_sec = agent.system_prompt_builder.get_section("skill_protocol")
     assert exec_sec.content["cn"] == '先 todo_create'  # 730 不改写（归 FlashSkillRail）
-    assert proto_sec.content["cn"] == '再 todo(action="modify")'
+    assert proto_sec.content["cn"] == '再 todo(action="modify")' + _REFERENCE_ON_DEMAND_CN
 
 
 @pytest.mark.asyncio
