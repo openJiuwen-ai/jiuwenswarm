@@ -121,6 +121,11 @@ class SDKExecutionDriver:
         return self._owner
 
     def parse_background_output(self, chunk: Any) -> Any:
+        from jiuwenswarm.server.utils.stream_utils import decode_session_output_phase
+
+        phase = decode_session_output_phase(chunk)
+        if phase is not None:
+            return phase
         return self._owner._parse_stream_chunk(chunk, _parent_session_id=self._owner._parent_session_id)
 
     async def start(self, session_id: str) -> None:

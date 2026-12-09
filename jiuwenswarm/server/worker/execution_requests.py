@@ -1986,6 +1986,7 @@ class ExecutionRequests:
         rid, sid = request.request_id, request.session_id
         origin = {"message_origin": BACKGROUND_NOTIFICATION, "source": "system", "turn_request_id": rid}
         phase = f"background:{rid}"
+        phase_marker: dict[str, Any] = {"event_type": "chat.output_phase", "applied_input_ids": []}
         emitted = False
         final_seen = False
         failed = False
@@ -2028,6 +2029,14 @@ class ExecutionRequests:
                     if not isinstance(payload, dict):
                         continue
                     event_type = payload.get("event_type")
+                    if event_type == "chat.output_phase":
+                        phase_id = payload.get("output_phase_id")
+                        if isinstance(phase_id, str) and phase_id:
+                            phase = phase_id
+                            phase_marker = payload
+                            if emitted:
+                                await emit(phase_marker)
+                        continue
                     if event_type in ("execution.error", "chat.error"):
                         failed = True
                         payload = {**payload, "event_type": "chat.error",
@@ -2049,6 +2058,8 @@ class ExecutionRequests:
                     if not emitted:
                         emitted = True
                         await push({"event_type": "chat.processing_status", "is_processing": True, "is_complete": False})
+                        # Announce the phase before any phase-scoped output.
+                        await emit(phase_marker)
                     if event_type == "chat.delta" and isinstance(payload.get("content"), str):
                         deltas.append(payload["content"])
                     if event_type == "chat.final":

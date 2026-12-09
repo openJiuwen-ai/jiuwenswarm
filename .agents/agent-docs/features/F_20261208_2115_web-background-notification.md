@@ -39,3 +39,7 @@ design_note: 依据跨仓开发稿《后台工具执行与会话通知详细设�
 
 - Windows / Python 3.11，隔离数据目录。Core 两类输出读端使用受控模型；Swarm worker 回归覆盖用户执行优先、旧读端屏障、系统请求 ID 重试及助手事件／历史顺序。Web 历史回归验证不恢复内部消息气泡。
 - 使用 agent-core 候选源码定向验证：Core 58 项、Swarm 后端 100 项、Web 历史 4 项通过。未运行真实浏览器会话、外部模型或全量 CI。
+
+## 后续修复
+
+- 空闲系统轮实时输出的阶段接线修复，见[后台结果实时回复被阶段过滤丢弃](../bugfix/jiuwenswarm/server/runtime/agent_adapter/B_20261209_1046_background-output-phase.md)。
