@@ -50,10 +50,19 @@ class AgentOSPolicyTest(unittest.IsolatedAsyncioTestCase):
         from jiuwenbox.server.policy_engine import PolicyEngine
 
         with patch.dict(os.environ, {"JIUWENBOX_RUNTIME_PROFILE": "agentos" if agentos else ""}):
-            return self.Manager(runtime=Mock(), policy_engine=PolicyEngine(self.base / "policies"),
-                                policy_reader=SimpleNamespace(load_policy=lambda: SecurityPolicy()),
-                                state_dir=self.base / "state",
-                                update_policy_path=self.base / "update.yaml" if agentos else None)
+            manager = self.Manager(runtime=Mock(), policy_engine=PolicyEngine(self.base / "policies"),
+                                   policy_reader=SimpleNamespace(load_policy=lambda: SecurityPolicy()),
+                                   state_dir=self.base / "state",
+                                   update_policy_path=self.base / "update.yaml" if agentos else None)
+        # create_sandbox persists state/policy on a detached task; drain it
+        # before the TemporaryDirectory cleanup removes the same paths.
+        self.addAsyncCleanup(self._drain_persist_tasks, manager)
+        return manager
+
+    @staticmethod
+    async def _drain_persist_tasks(manager):
+        while manager._persist_tasks:
+            await asyncio.gather(*manager._persist_tasks, return_exceptions=True)
 
     async def test_default_policy_snapshot_survives_restart_and_partial_updates(self):
         manager = self.manager(agentos=True)
