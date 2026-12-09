@@ -97,7 +97,7 @@ RUN fetch_source() { \
     && uv pip install --system \
         -e . \
         /tmp/build/agent-core \
-        "openjiuwen-e2a @ git+${AGENT_PROTOCOL_REPOS}@${AGENT_PROTOCOL_COMMIT}#subdirectory=openjiuwen-e2a" \
+        "openjiuwen-e2a @ git+${AGENT_PROTOCOL_REPOS}@${AGENT_PROTOCOL_COMMIT}#subdirectory=e2a-python-sdk" \
         "openjiuwen-security @ git+${AGENT_SECURITY_REPOS}@${AGENT_SECURITY_COMMIT}" \
         "openjiuwen-runtime-foundation @ git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=foundation" \
         "openjiuwen-runtime-management @ git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=management" \

@@ -26,7 +26,7 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/python -m pip install --no-cache-dir \
         -r /tmp/requirements-web-server.txt ${PIP_EXTRA_ARGS} \
     && /opt/venv/bin/python -m pip install --no-cache-dir --no-deps \
-        "openjiuwen-e2a @ git+${AGENT_PROTOCOL_REPOS}@${AGENT_PROTOCOL_COMMIT}#subdirectory=openjiuwen-e2a" ${PIP_EXTRA_ARGS} \
+        "openjiuwen-e2a @ git+${AGENT_PROTOCOL_REPOS}@${AGENT_PROTOCOL_COMMIT}#subdirectory=e2a-python-sdk" ${PIP_EXTRA_ARGS} \
     && /opt/venv/bin/python -m pip install --no-cache-dir \
         "openjiuwen-runtime-foundation @ git+${AGENT_RUNTIME_REPOS}@${AGENT_RUNTIME_BRANCH}#subdirectory=foundation" ${PIP_EXTRA_ARGS} \
     && rm /tmp/requirements-web-server.txt
