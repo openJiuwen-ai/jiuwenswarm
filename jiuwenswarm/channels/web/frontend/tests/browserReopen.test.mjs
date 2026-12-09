@@ -363,7 +363,7 @@ test('the hook does not change ordinary web clients', async () => {
   assert.deepEqual(opened, []);
 });
 
-async function mountPane() {
+async function mountPane(browserOverrides = {}) {
   const visibleCalls = [];
   Object.assign(window.jiuwenDesktop.browser, {
     setVisible: async (visible, id) => { visibleCalls.push({ visible, id }); },
@@ -372,6 +372,7 @@ async function mountPane() {
     onStateChanged: () => () => {},
     hideDownloadBubble: async () => {},
     onDownloadBubbleChanged: () => () => {},
+    ...browserOverrides,
   });
   window.jiuwenDesktop.onLayoutInvalidated = () => () => {};
   container = document.createElement('div');
@@ -380,6 +381,47 @@ async function mountPane() {
   await act(async () => root.render(createElement(DesktopBrowserPane, { sessionId: 'one' })));
   return visibleCalls;
 }
+
+test('page state updates both selected and background member busy icons without switching tabs', async () => {
+  panels = [panel('one', 'alice'), panel('one', 'bob')];
+  let onState;
+  await mountPane({ onStateChanged: listener => { onState = listener; return () => {}; } });
+  const spinning = id => !!container.querySelector(`[data-variant="${id}"] .desktop-browser-loading`);
+  assert.equal(spinning('alice'), true);
+  assert.equal(spinning('bob'), true);
+  await act(async () => onState({ ...panels[1], busy: false }));
+  assert.equal(spinning('bob'), false);
+  assert.equal(spinning('alice'), true);
+  assert.equal(container.querySelector('[aria-selected="true"]').getAttribute('data-variant'), 'alice');
+  await act(async () => onState({ ...panels[0], sessionId: 'another-session', busy: false }));
+  assert.equal(spinning('alice'), true);
+  await act(async () => onState({ ...panels[0], busy: false }));
+  assert.equal(spinning('alice'), false);
+});
+
+test('late getState cannot restore a busy icon after a newer idle state event', async () => {
+  panels = [panel('one', 'alice')];
+  let onState;
+  let resolveState;
+  await mountPane({
+    onStateChanged: listener => { onState = listener; return () => {}; },
+    getState: () => new Promise(resolve => { resolveState = resolve; }),
+  });
+  await act(async () => onState({ ...panels[0], busy: false }));
+  await act(async () => resolveState(panels[0]));
+  assert.equal(container.querySelector('.desktop-browser-loading'), null);
+});
+
+test('late getState cannot overwrite a newer panels snapshot', async () => {
+  panels = [panel('one', 'alice')];
+  const oldState = panels[0];
+  let resolveState;
+  await mountPane({ getState: () => new Promise(resolve => { resolveState = resolve; }) });
+  await act(async () => emit([{ ...oldState, busy: false }]));
+  assert.equal(container.querySelector('.desktop-browser-loading'), null);
+  await act(async () => resolveState(oldState));
+  assert.equal(container.querySelector('.desktop-browser-loading'), null);
+});
 
 test('pane waits for existing targets and opens a busy member without creating a default page', async () => {
   let resolve;

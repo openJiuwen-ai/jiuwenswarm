@@ -1593,10 +1593,17 @@ async def test_repository_pat_first_authorization_creates_minimal_stopped_config
         "model_id": None,
         "provider_credentials": {"github": {"token": "first-token"}},
     }
-    # The capacity setting ships on agent-core release/v0.1.21 but not yet on
-    # develop; expect it only when the installed core's config declares it.
+    # The host serializes the defaults declared by the installed SDK.
     if "max_context_size_mb" in PersonalContextConfig.model_fields:
         expected["max_context_size_mb"] = 50
+    if "vision_mode" in PersonalContextConfig.model_fields:
+        expected.update({
+            "vision_mode": "auto",
+            "native_image_support": False,
+            "vision_model_config": None,
+            "vision_model_client": None,
+            "vision_model_request": None,
+        })
     assert saved == expected
     assert "provider_credentials" not in await host.get_runtime_config()
 
