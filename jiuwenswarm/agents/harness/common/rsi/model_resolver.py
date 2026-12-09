@@ -265,13 +265,35 @@ def select_rsi_model_entry(
 
 def _matches(entry: dict[str, Any], requested: str) -> bool:
     name = _model_name(entry)
-    alias = str(entry.get("alias") or "").strip()
-    return requested == name or (bool(alias) and requested == alias)
+    alias = _resolved_text(entry.get("alias") if isinstance(entry, dict) else None)
+    # Marketplace / Relay model ids often differ only by case from the
+    # AgentServer env-expanded ``MODEL_NAME`` (e.g. DeepSeek-V4.1-Flash-1017 vs
+    # deepseek-v4.1-flash-1017). Keep exact match first, then casefold.
+    if requested == name or (bool(alias) and requested == alias):
+        return True
+    req = requested.casefold()
+    return bool(req) and (req == name.casefold() or (bool(alias) and req == alias.casefold()))
+
+
+def _resolved_text(value: Any) -> str:
+    """Strip and expand ``${ENV}`` placeholders used in models.defaults."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "${" not in text:
+        return text
+    try:
+        from jiuwenswarm.common.config import resolve_env_vars
+
+        return str(resolve_env_vars(text) or "").strip()
+    except Exception:
+        return text
 
 
 def _model_name(entry: dict[str, Any]) -> str:
     mcc = entry.get("model_client_config") if isinstance(entry, dict) else None
-    return str((mcc or {}).get("model_name") or "").strip() if isinstance(mcc, dict) else ""
+    raw = (mcc or {}).get("model_name") if isinstance(mcc, dict) else None
+    return _resolved_text(raw)
 
 
 def _dump_model_part(value: Any) -> Any:
