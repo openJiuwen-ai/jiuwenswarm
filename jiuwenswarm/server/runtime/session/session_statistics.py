@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 import logging
 import math
 
@@ -13,7 +14,7 @@ from openjiuwen.core.context_engine.usage import ContextUsageSnapshot
 from agent_gateway.common.mode_matrix import is_team_mode
 from agent_gateway.common.protocol_ids import is_valid_session_id
 from agent_gateway.common.session_message import SESSION_MESSAGE_ORIGIN
-from jiuwenswarm.server.runtime.session.session_history import read_committed_main_history
+from jiuwenswarm.server.runtime.session.session_history import open_committed_main_history
 from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
 
 SESSION_USAGE_INFO_KEY = "session_usage_info"
@@ -24,22 +25,33 @@ class SessionStatisticsError(RuntimeError):
     """Committed statistics could not be read without inventing missing facts."""
 
 
-def _read_records(session_id: str) -> list[dict] | None:
+@contextmanager
+def _committed_records(session_id: str) -> Iterator[Iterable[dict] | None]:
+    """Open the committed snapshot shared by the statistics readers."""
     if not is_valid_session_id(session_id):
         raise ValueError("invalid session_id")
     try:
-        return read_committed_main_history(session_id)
+        with open_committed_main_history(session_id) as records:
+            yield records
     except (OSError, ValueError) as exc:
         raise SessionStatisticsError("cannot read committed session statistics") from exc
 
 
+def _read_records(session_id: str) -> list[dict] | None:
+    with _committed_records(session_id) as records:
+        return None if records is None else list(records)
+
+
 def read_session_turns(session_id: str) -> int | None:
     """Count distinct committed primary user inputs in the retained history."""
-    records = _read_records(session_id)
-    if records is None:
-        return None
-    keys: set[tuple[str, object]] = set()
-    for index, record in enumerate(records):
+    with _committed_records(session_id) as records:
+        return None if records is None else _count_session_turns(records)
+
+
+def _count_session_turns(records: Iterable[dict]) -> int:
+    keys: set[tuple[str, str]] = set()
+    legacy_inputs = 0
+    for record in records:
         if record.get("role") not in ("user", "human"):
             continue
         metadata = record.get("metadata")
@@ -61,8 +73,8 @@ def read_session_turns(session_id: str) -> int | None:
         elif isinstance(record_id, str) and record_id:
             keys.add(("record", record_id))
         else:
-            keys.add(("legacy", index))
-    return len(keys)
+            legacy_inputs += 1
+    return len(keys) + legacy_inputs
 
 
 def _number(value: object, field: str) -> int | float | None:
