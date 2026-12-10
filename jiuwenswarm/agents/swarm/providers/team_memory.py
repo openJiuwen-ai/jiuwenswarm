@@ -98,7 +98,9 @@ class TeamMemoryPluginMount(DeepAgentRail):
                 return
             try:
                 if self._rail is None or self._rail.closed:
-                    self._rail = _build_plugin_rail(self._context, ctx.agent, self._enabled)
+                    self._rail = await asyncio.to_thread(
+                        _build_plugin_rail, self._context, ctx.agent, self._enabled,
+                    )
                 if ctx.agent not in self._rail.attached_agents:
                     await ctx.agent.register_rail(self._rail)
             except Exception as exc:

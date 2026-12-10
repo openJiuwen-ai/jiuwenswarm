@@ -103,7 +103,7 @@ async def _membership_client(config=None, *, create=False, sdk_media_globals=Non
     if builder.get_jiuwen_builtin_mode(config) == "local":
         from jiuwen_memory_adapter.jiuwenswarm.agent_memory_provider import AgentMemoryMemoryProvider
 
-        options, _ = builder.memory_connection_options(config)
+        options, _ = await asyncio.to_thread(builder.memory_connection_options, config)
         provider = AgentMemoryMemoryProvider(**options, portal={"enabled": False})
         try:
             await provider.initialize()
@@ -128,7 +128,9 @@ async def _membership_client(config=None, *, create=False, sdk_media_globals=Non
         return
     http = builder.get_jiuwen_builtin_mode(config) == "http"
     org, space, user = builder.get_collective_memory_owner(config)
-    options, root = builder.memory_connection_options(config, sdk_media_globals=sdk_media_globals)
+    options, root = await asyncio.to_thread(
+        builder.memory_connection_options, config, sdk_media_globals=sdk_media_globals,
+    )
     has_members_db = bool(root) and (Path(root) / "memory" / ".shadow" / "members.db").is_file()
     if not create and not http and not has_members_db:
         yield None
