@@ -1649,7 +1649,6 @@
       "teamOrganization": "Swarm Organization",
       "teamScheduledDispatch": "调度模式",
       "skillPack": "技能包",
-      "multiModelCollaboration": "多模型协同",
       "toolOptimize": "工具检索优化",
       "designMode": "设计模式",
       "computerControl": "电脑操控"
@@ -2070,24 +2069,6 @@
       "external_cli_agent_codex_cli_path": {
         "title": "Codex CLI 路径"
       },
-      "moa_execution_score_threshold": {
-        "title": "执行质量阈值",
-        "description": "执行质量分低于此值时咨询参考模型，范围为 0–1，默认 0.5。",
-        "placeholder": "0.5"
-      },
-      "moa_proposal_score_threshold": {
-        "title": "参考建议质量阈值",
-        "description": "保留达到此分数的建议并按质量排序，范围为 0–1，默认 0.7。",
-        "placeholder": "0.7"
-      },
-      "moa_persist_reference_proposals": {
-        "title": "将参考建议保存到历史上下文",
-        "description": "默认开启。主动咨询通过工具结果返回，周期咨询通过内部消息追加。关闭后仅临时注入；已保存的历史仍保留。"
-      },
-      "moa_verifier_interval": {
-        "title": "验证间隔（轮）",
-        "description": "默认每 10 个完整工具轮次进行一次周期检查，可自定义间隔；主动咨询不受此间隔限制。"
-      },
       "moa_jev_api_base": {
         "title": "API 地址",
         "description": "独立的 JEV 服务地址。",
@@ -2120,8 +2101,7 @@
       "clearKeyConfirm": "清除 JEV 密钥并关闭 JEV 决策？后续验证将使用模型组的组内默认模型。",
       "errors": {
         "apiBaseInvalid": "请输入有效的 HTTP 或 HTTPS 地址，且不包含登录凭据。",
-        "scoreInvalid": "请输入 0 到 1 之间的有限数值。",
-        "intervalInvalid": "请输入大于 0 的整数。"
+        "scoreInvalid": "请输入 0 到 1 之间的有限数值。"
       }
     }
   },
