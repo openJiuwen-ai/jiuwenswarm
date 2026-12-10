@@ -2742,6 +2742,7 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
         download_name: str | None = None,
     ) -> None:
         """Stream a token-verified legacy single-user file with Range support."""
+        headers_sent = False
         try:
             file_size = os.path.getsize(file_path)
             file_name = os.path.basename(str(download_name or "").replace("\\", "/"))
@@ -2786,6 +2787,11 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
             self._apply_raw_file_security_headers(secured_mime)
             if byte_range is not None:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            # Set the flag BEFORE the flush: end_headers() writes the buffered
+            # head to the socket (possibly across several writes) and can fail
+            # midway (client disconnect, BrokenPipe). Once the flush has
+            # started, no second response may ever be appended to this stream.
+            headers_sent = True
             self.end_headers()
             if self.command != "HEAD":
                 with open(file_path, "rb") as file_handle:
@@ -2799,6 +2805,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
                         remaining -= len(chunk)
         except Exception as exc:  # noqa: BLE001
             self.log_error("file download error: %s", exc)
+            if headers_sent:
+                # The response head (and likely a partial body) already went out
+                # on this socket. Writing a second response — an error JSON —
+                # would corrupt the download stream, so mark the connection for
+                # closure; the truncation itself is the client-visible failure
+                # signal. Same contract as ``_proxy_file_download``.
+                self.close_connection = True
+                return
             self._write_json(500, {"error": "download_failed", "detail": str(exc)})
 
     def _proxy_file_download(self, token: str, *, inline: bool = False) -> bool:
