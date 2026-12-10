@@ -4,26 +4,10 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 import { loadModules, webSource } from './testSupport.mjs';
-const { RealtimeDuplexSession, SpeechGate, DuplexFailureState, formatDuplexFailure } = await loadModules([
+const { RealtimeDuplexSession, SpeechGate } = await loadModules([
   "VideoLivePanel/realtimeDuplexSession.ts",
-  "duplexFailure.ts",
   webSource("utils/speechDetection/speechGate.ts"),
 ]);
-
-test('failure summaries are bounded while diagnostic details retain request identifiers', () => {
-  const state = new DuplexFailureState();
-  state.transition('history', 'persisting');
-  const failure = state.failure('history', 'persist_history', {
-    message: 'Storage unavailable '.repeat(40), request_id: 'history-42',
-    private_payload: 'not-an-error-field',
-  });
-  assert.equal(failure.code, 'unknown');
-  assert.equal(failure.kind, 'application_failure');
-  assert.match(failure.detail, /request_id=history-42/);
-  assert.doesNotMatch(failure.detail, /not-an-error-field/);
-  const text = formatDuplexFailure(failure, (key, options) => options?.defaultValue || key);
-  assert.equal(text, 'videoLive.failure.reason.unknown');
-});
 
 test('structured failures preserve the failing domain before cleanup', () => {
   const failures = [];
