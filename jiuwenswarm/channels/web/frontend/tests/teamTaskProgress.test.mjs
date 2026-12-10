@@ -241,3 +241,19 @@ test('member idle freezes only its ordinary unfinished tasks without changing ta
   assert.equal(resumed[0], tasks[0]);
   assert.equal(hasRunningTask([resumed[0]], [], true), true);
 });
+
+for (const status of ['idle', 'cancelled', 'completed', 'failed', 'interrupted', 'stopped', 'timed_out']) {
+  test(`member ${status} freezes its task presentation`, () => {
+    const tasks = [{ task_id: 'work', assignee: 'writer', status: 'in_progress' }];
+    const shown = withMemberExecutionState(tasks, [{ member_id: 'writer', execution_status: status }]);
+    assert.equal(shown[0].progress_frozen, true);
+    assert.equal(hasRunningTask(shown, [], true), false);
+  });
+}
+
+for (const status of [undefined, null, '', 'unknown', 'starting', 'running', 'cancel_requested', 'cancelling', 'completing']) {
+  test(`member ${String(status)} does not imply stopped execution`, () => {
+    const task = { task_id: 'work', assignee: 'writer', status: 'in_progress' };
+    assert.equal(withMemberExecutionState([task], [{ member_id: 'writer', execution_status: status }])[0], task);
+  });
+}

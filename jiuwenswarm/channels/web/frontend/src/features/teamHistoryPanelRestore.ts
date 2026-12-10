@@ -387,7 +387,7 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
       status: existing?.status || 'idle',
       timestamp: Math.max(existing?.timestamp || 0, timestamp),
       name: existing?.name,
-      execution_status: existing?.execution_status || 'idle',
+      execution_status: existing?.execution_status,
       mode: existing?.mode,
       role: existing?.role,
       cli_agent: existing?.cli_agent,
@@ -792,7 +792,8 @@ function collectTeamState(records: Record<string, unknown>[], sessionId: string)
         status: pickString(event, ['status', 'new_status']) || 'idle',
         timestamp: eventTimestamp,
         name: pickString(event, ['name']) || knownMember?.name || undefined,
-        execution_status: pickString(event, ['execution_status', 'new_status']) || 'idle',
+        execution_status: pickString(event, memberEventType === 'team.member.execution_changed'
+          ? ['execution_status', 'new_status'] : ['execution_status']) || knownMember?.execution_status || undefined,
         mode: pickString(event, ['mode']) || knownMember?.mode || undefined,
         role: pickString(event, ['role']) || knownMember?.role || undefined,
         cli_agent: pickString(event, ['cli_agent']) || knownMember?.cli_agent || undefined,
