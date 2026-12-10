@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type K
 import { AlertCircle, ChevronDown, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
+import SSF from 'ssf';
 import { categoryCenter, categoryPoint, clusteredCategoryBand, ensureNonZeroAxisSpan, linearPosition, spanFromBaseline } from './chartGeometry';
 import {
   MAX_SPREADSHEET_PREVIEW_BYTES,
@@ -510,6 +511,39 @@ function drawingStyle(anchor: SpreadsheetDrawingAnchor, rowOffsets: Float64Array
   return { left, top, width, height };
 }
 
+function scatterPlot(series: SpreadsheetChart['series'], left: number, right: number) {
+  let minimum = Infinity;
+  let maximum = -Infinity;
+  const points = series.map(item => {
+    const xs = item.categories.map(text => text.trim() ? Number(text) : NaN);
+    const numeric = xs.some((x, index) => Number.isFinite(x) && Number.isFinite(item.values[index]));
+    return item.values.flatMap((y, index) => {
+      if (!Number.isFinite(y) || (xs.length > 0 && !item.categories[index]?.trim())) return [];
+      // An absent or entirely textual X range uses the original observation numbers.
+      const x = numeric ? xs[index] : index + 1;
+      if (!Number.isFinite(x)) return [];
+      minimum = Math.min(minimum, x);
+      maximum = Math.max(maximum, x);
+      return [{ x, y }];
+    });
+  });
+  if (minimum === Infinity) return { points, ticks: [], xAt: () => left };
+  if (minimum === maximum) {
+    const padding = Math.max(1, Math.abs(minimum) * 0.05);
+    minimum -= padding;
+    maximum += padding;
+  }
+  const xAt = (value: number) => linearPosition(value, minimum, maximum, left, right);
+  const dateAxis = series.find(item => item.scatterXDateFormat)?.scatterXDateFormat;
+  const ticks = Array.from({ length: 6 }, (_, index) => {
+    const fraction = index / 5;
+    const value = minimum + (maximum - minimum) * fraction;
+    const label = dateAxis ? SSF.format(dateAxis.format, value, { date1904: dateAxis.date1904 }) : String(Number(value.toPrecision(12)));
+    return { label, x: left + (right - left) * fraction };
+  });
+  return { points, ticks, xAt };
+}
+
 export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style: CSSProperties }) {
   const width = Math.max(240, Number(style.width) || 240);
   const height = Math.max(160, Number(style.height) || 160);
@@ -519,9 +553,6 @@ export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style
     seriesIndex,
     label: item.name || `Series ${seriesIndex + 1}`,
   }));
-  const values = series.flatMap(item => item.values);
-  if (values.length === 0) return null;
-
   const viewWidth = 800;
   const viewHeight = 400;
   const chartLabel = chart.title || 'Chart';
@@ -533,6 +564,9 @@ export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style
     right: viewWidth - 42 - legendWidth,
     bottom: viewHeight - 62 - bottomLegendReserve,
   };
+  const scatter = chart.type === 'scatter' ? scatterPlot(series, plot.left, plot.right) : undefined;
+  const values = scatter ? scatter.points.flatMap(points => points.map(point => point.y)) : series.flatMap(item => item.values);
+  if (values.length === 0) return null;
   const minValue = Math.min(0, ...values);
   const maxValue = Math.max(0, ...values);
   const span = Math.max(1, maxValue - minValue);
@@ -545,10 +579,11 @@ export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style
   const categoryCount = Math.max(1, ...series.map(item => Math.max(item.categories.length, item.values.length)));
   const categories = series.find(item => item.categories.length > 0)?.categories ?? Array.from({ length: categoryCount }, (_, index) => String(index + 1));
   const xAtCategory = (index: number) =>
-    chart.type === 'line' || chart.type === 'scatter'
+    chart.type === 'line'
       ? categoryPoint(index, categoryCount, plot.left, plot.right)
       : categoryCenter(index, categoryCount, plot.left, plot.right);
   const yAtCategory = (index: number) => categoryCenter(index, categoryCount, plot.top, plot.bottom);
+  const xLabels = scatter?.ticks ?? categories.map((label, index) => ({ label, x: xAtCategory(index) }));
   const xAtValue = (value: number) => linearPosition(value, axisMin, axisMax, plot.left, plot.right);
   const yAtValue = (value: number) => linearPosition(value, axisMin, axisMax, plot.bottom, plot.top);
   const zeroX = xAtValue(0);
@@ -607,9 +642,9 @@ export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style
             <>
               <line x1={plot.left} x2={plot.left} y1={plot.top} y2={plot.bottom} stroke="#666666" />
               <line x1={plot.left} x2={plot.right} y1={zeroY} y2={zeroY} stroke="#666666" />
-              {categories.map((category, index) => (
-                <text key={`${category}:${index}`} x={xAtCategory(index)} y={plot.bottom + 25} textAnchor="middle" fontSize="12" fill="#111111">
-                  {category}
+              {xLabels.map(({ label, x }, index) => (
+                <text key={`${label}:${index}`} x={x} y={plot.bottom + 25} textAnchor="middle" fontSize="12" fill="#111111">
+                  {label}
                 </text>
               ))}
             </>
@@ -630,6 +665,7 @@ export function WorkbookChart({ chart, style }: { chart: SpreadsheetChart; style
           colors={colors}
           plot={plot}
           categoryCount={categoryCount}
+          scatter={scatter}
           xAtCategory={xAtCategory}
           xAtValue={xAtValue}
           yAtValue={yAtValue}
@@ -658,6 +694,7 @@ function ChartMarks({
   colors,
   plot,
   categoryCount,
+  scatter,
   xAtCategory,
   xAtValue,
   yAtValue,
@@ -667,6 +704,7 @@ function ChartMarks({
   colors: string[];
   plot: { left: number; top: number; right: number; bottom: number };
   categoryCount: number;
+  scatter?: ReturnType<typeof scatterPlot>;
   xAtCategory: (index: number) => number;
   xAtValue: (value: number) => number;
   yAtValue: (value: number) => number;
@@ -713,12 +751,17 @@ function ChartMarks({
     <>
       {series.map((item, seriesIndex) => {
         const color = item.color ?? colors[seriesIndex % colors.length];
-        const points = item.values.map((value, index) => `${xAtCategory(index)},${yAtValue(value)}`).join(' ');
+        const points = scatter
+          ? scatter.points[seriesIndex].map(({ x, y }) => ({ x: scatter.xAt(x), y: yAtValue(y) }))
+          : item.values.map((value, index) => ({ x: xAtCategory(index), y: yAtValue(value) }));
         return (
           <g key={`${item.name ?? seriesIndex}:marks`}>
-            <polyline points={points} fill="none" stroke={color} strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-            {chart.type === 'scatter' &&
-              item.values.map((value, index) => <circle key={index} cx={xAtCategory(index)} cy={yAtValue(value)} r="4" fill={color} />)}
+            {(!scatter || item.scatterLine !== false) && (
+              <polyline points={points.map(({ x, y }) => `${x},${y}`).join(' ')}
+                fill="none" stroke={color} strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+            )}
+            {scatter && item.scatterMarkers !== false &&
+              points.map(({ x, y }, index) => <circle key={index} cx={x} cy={y} r="4" fill={color} />)}
           </g>
         );
       })}
