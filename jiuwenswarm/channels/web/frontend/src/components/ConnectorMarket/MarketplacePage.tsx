@@ -518,17 +518,26 @@ export function MarketplacePage({
   // 桌面端 Office 加载项套件：状态接口每列出一个套件就出一张本地卡片，置顶，不依赖 Hub。
   // 不是插件包（安装发生在本机系统和 Office 里，不在 agent 服务端），但跟插件卡片走同一套
   // 搜索/安装状态/分类筛选；已安装的同时出现在"我的扩展 / 插件"里。
+  // 加载项只属于本机（相当于来源 local），来源筛选选中 builtin/hub/preset 时不展示，
+  // 避免看起来像内置或市场插件。
   const officeCards = useMemo(() => {
     if (!officeSuites || !isAgentPluginTab) return [];
+    if (topTab === 'my') {
+      if (sourceFilter !== 'all' && sourceFilter !== 'local') return [];
+    } else if (sourceFilter === 'builtin' || sourceFilter === 'hub') {
+      return [];
+    }
     return (Object.entries(officeSuites) as [SuiteId, SuiteStatus][]).filter(([suite, status]) => {
       if (topTab === 'my' && !status.installed) return false;
+      if (topTab !== 'my' && sourceFilter === 'installed' && !status.installed) return false;
+      if (topTab !== 'my' && sourceFilter === 'uninstalled' && status.installed) return false;
       if (topTab !== 'my' && pluginCategory !== 'all') {
         // Office suites carry a fixed named category; the "other" bucket means uncategorized.
         if (pluginCategory === 'other' || !isOfficeSuiteCategory(pluginCategory)) return false;
       }
       return matchesAssetName(query, [t(`officeAddins.suites.${suite}.title`), t(`officeAddins.suites.${suite}.what`)]);
     });
-  }, [officeSuites, isAgentPluginTab, topTab, pluginCategory, query, t]);
+  }, [officeSuites, isAgentPluginTab, topTab, sourceFilter, pluginCategory, query, t]);
 
   const filteredSystemPlugins = useMemo(() => {
     if (!isSystemPluginTab) return [];

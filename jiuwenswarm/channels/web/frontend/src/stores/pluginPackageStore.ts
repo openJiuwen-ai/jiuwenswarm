@@ -174,6 +174,12 @@ export type PluginInstallOutcome =
   | { status: 'replacement'; conflict: PluginReplacementConflict | null }
   | { status: 'busy' };
 
+/** One edit attempt's outcome. A failure keeps the backend code so the editor can
+ *  tell "connectors not connected yet" apart from other errors. */
+export type PluginUpdateOutcome =
+  | { status: 'updated' }
+  | { status: 'failed'; error: string; code?: string };
+
 interface PluginPackageState {
   packages: PluginPackageSummary[];
   /** filter='local' 的独立结果，供 ExtensionPickerPanel.tsx 用（见文件头 2026-08-18 注释）。 */
@@ -233,7 +239,7 @@ interface PluginPackageState {
     description?: string;
     skills?: string[];
     mcps?: string[];
-  }) => Promise<boolean>;
+  }) => Promise<PluginUpdateOutcome>;
   deletePackage: (id: string) => Promise<boolean>;
   /** 组件层的连接续跑走完/用户取消后调用，清掉 installPendingMap[id]，不留残留状态。 */
   clearInstallPending: (id: string, preserveReplacement?: boolean) => void;
@@ -614,6 +620,8 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
   },
 
   // 可修改名称/ID/描述/技能/连接器；ID 变更后后端会重命名包目录。
+  // 新增的 connector 未连接时后端不落盘，返回 PLUGIN_CONNECTOR_NOT_READY；这里只把失败结果
+  // 和 code 交给编辑页，不在 store 里维护中间状态。
   update: async (params) => {
     try {
       const response = await pluginPackagesApi.update(params);
@@ -625,10 +633,16 @@ export const usePluginPackageStore = create<PluginPackageState>((set, get) => ({
         return { detailCache: nextDetailCache, successMessage: successKey.pluginUpdated };
       });
       await get().loadList('mine', { silent: true, reuseParams: true });
-      return true;
+      return { status: 'updated' } as const;
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error) });
-      return false;
+      const message = error instanceof Error ? error.message : String(error);
+      const rawCode = (error as { payload?: { code?: unknown } } | undefined)?.payload?.code;
+      set({ error: message });
+      return {
+        status: 'failed',
+        error: message,
+        code: typeof rawCode === 'string' ? rawCode : undefined,
+      } as const;
     }
   },
 

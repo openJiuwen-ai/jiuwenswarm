@@ -7035,6 +7035,7 @@
     "plugin": {
       "editTitle": "Edit plugin",
       "updateError": "Failed to save. Please retry later.",
+      "connectorAuthIncomplete": "Connector setup did not finish; the plugin was not saved",
       "packageMcps": "Package MCPs"
     },
     "common": {
