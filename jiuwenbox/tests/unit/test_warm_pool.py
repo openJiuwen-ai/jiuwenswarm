@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import logging
 import os
@@ -107,6 +108,60 @@ def test_warm_pool_mismatches_landlock_mode_without_disabling_it():
     assert warm_pool_mismatches(template, request) == [
         "landlock.compatibility request='hard_requirement' template='best_effort'",
     ]
+
+
+def _without_host_routes(monkeypatch) -> None:
+    monkeypatch.setattr("jiuwenbox.supervisor.network._route_networks", lambda: [])
+
+
+def test_warm_pool_accepts_explicit_subnet_in_the_auto_pool(monkeypatch):
+    _without_host_routes(monkeypatch)
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = "100.64.0.0/10"
+
+    assert warm_pool_mismatches(template, request) == []
+    assert warm_pool_compatible(template, request)
+
+
+def test_warm_pool_rejects_subnet_from_another_pool(monkeypatch):
+    _without_host_routes(monkeypatch)
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = "10.55.0.0/24"
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == [
+        "network.uplink.subnet request='10.55.0.0/24' template=''",
+    ]
+
+
+def test_warm_pool_rejects_subnet_when_the_auto_pool_is_fully_routed(monkeypatch):
+    monkeypatch.setattr(
+        "jiuwenbox.supervisor.network._route_networks",
+        lambda: [ipaddress.ip_network("100.64.0.0/10")],
+    )
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.subnet = "100.64.0.0/10"
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == [
+        "network.uplink.subnet request='100.64.0.0/10' template=''",
+    ]
+
+
+def test_warm_pool_rejects_uplink_nat_change():
+    template = SecurityPolicy()
+    request = template.model_copy(deep=True)
+    request.network.uplink.nat = False
+
+    reasons = warm_pool_mismatches(template, request)
+
+    assert reasons == ["network.uplink.nat request=False template=True"]
+    assert not warm_pool_compatible(template, request)
 
 
 def test_warm_pool_rejects_network_or_disabled_landlock():
