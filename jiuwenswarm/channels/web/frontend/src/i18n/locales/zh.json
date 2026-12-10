@@ -6433,7 +6433,7 @@
       "workspaceDirectoryMissing": "找不到文件夹，请重新添加",
       "nameField": "项目名称",
       "newChatsOnly": "目录更改对新建聊天生效。",
-      "sourceFolders": "项目文件夹",
+      "sourceFolders": "源文件夹",
       "addDirectory": "添加文件夹",
       "waitingForFolder": "请在系统窗口中选择文件夹…",
       "browseDirectory": "选择目录",

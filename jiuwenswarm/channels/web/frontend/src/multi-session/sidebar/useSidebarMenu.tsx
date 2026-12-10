@@ -32,7 +32,7 @@ import { DeleteDialog } from '../dialogs/Dialogs';
 import { ProjectArchiveDialog, resolveProjectArchiveSessionCount } from './ProjectArchiveDialog';
 import { projectCreateErrorKey } from './projectCreateErrors';
 import { isLikelyAbsolutePath } from '../../features/workspace/projectDirectoryPicker';
-import { ProjectDirectoryList } from './ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
 import type { SidebarMenuItem } from './SidebarMenu.types';
 import { getProjectMenuItems, getSessionMenuItems } from './sidebarMenuSchema';
 import DeleteIcon from '../../assets/work-mode/delete.svg?react';
@@ -217,6 +217,7 @@ function RenameDialog({
   const [primary, setPrimary] = useState(project?.primary ?? '');
   const [directories, setDirectories] = useState(project?.directories ?? []);
 
+  const NameInput = project ? ProjectNameField : 'input';
   return (
     <div className="conversation-path-dialog-backdrop" style={hidden ? { display: 'none' } : undefined} role="presentation" data-testid="multi-session-path-dialog-backdrop">
       <form
@@ -236,8 +237,8 @@ function RenameDialog({
           <X size={16} aria-hidden />
         </button>}
         <div className="conversation-path-dialog__title" data-testid="multi-session-path-dialog-title">{title}</div>
-        {project && <label className="project-editor__label" htmlFor="multi-session-path-dialog-input">{t('multiSession.project.nameField')}</label>}
-          <input id="multi-session-path-dialog-input"
+        <NameInput
+          id="multi-session-path-dialog-input"
           className="conversation-path-dialog__input"
           data-testid="multi-session-path-dialog-input"
           value={value}

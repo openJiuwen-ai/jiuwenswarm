@@ -6436,7 +6436,7 @@
       "workspaceDirectoryMissing": "Folder unavailable. Add it again.",
       "nameField": "Project name",
       "newChatsOnly": "Folder changes apply to new chats.",
-      "sourceFolders": "Project folders",
+      "sourceFolders": "Source folders",
       "addDirectory": "Add folder",
       "waitingForFolder": "Choose a folder in the system window…",
       "browseDirectory": "Browse for directory",

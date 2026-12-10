@@ -53,9 +53,9 @@ In both personal and enterprise editions, Gateway forwards `session.list`, `sess
 
 Choose **Create project** from the sidebar or the project menu in the chat composer. Enter a project name and select **Add folder**. The first folder becomes the primary working directory. You can add more folders or provide only a name to have WorkSwarm create a default directory.
 
-![Create a project with a primary and an additional folder](../images/web-project-folders.png)
+![Edit project with the promotion action visible on the hovered folder](../images/web-project-folders.png)
 
-Open **Edit project** and use a folder’s **…** menu to promote or remove it. Save and start a new chat in the project to use the updated folders. Existing chats keep their original directories, including after a page refresh or session restore.
+Open **Edit project** and hover over an additional folder to select **Use as primary**. Select the × at the end of a row to remove that folder. New projects appear first in the sidebar’s Projects list. Save and start a new chat in the project to use the updated folders. Existing chats keep their original directories, including after a page refresh or session restore.
 
 For example, promoting `orders-web` above `orders-api` starts new chats in `orders-web` with `orders-api` as an additional folder. Ordinary Web chats read `AGENTS.md` from their primary directory. File operations continue to use the session’s permissions.
 

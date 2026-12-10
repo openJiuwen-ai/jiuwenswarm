@@ -32,7 +32,7 @@ import { toggleSessionPin } from './useSidebarMenu';
 import {
   isLikelyAbsolutePath,
 } from '../../features/workspace/projectDirectoryPicker';
-import { ProjectDirectoryList } from './ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField } from './ProjectDirectoryList';
 import { toDisplaySessionTitle } from '../../utils/documentMessage';
 import './ConversationSidebar.css';
 import '../dialogs/dialogs.css';
@@ -605,8 +605,7 @@ function ProjectCreateDialog({
         >
           {t('multiSession.project.createBlank')}
         </div>
-        <label className="project-editor__label" htmlFor="multi-session-project-create-dialog-name">{t('multiSession.project.nameField')}</label>
-          <input id="multi-session-project-create-dialog-name"
+        <ProjectNameField id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
           value={name}
@@ -888,7 +887,8 @@ export function ConversationSidebar({
     [projects],
   );
   const regularProjects = useMemo(
-    () => projects.filter((project) => !project.pinned && !isDefaultProject(project)),
+    () => projects.filter((project) => !project.pinned && !isDefaultProject(project))
+      .sort((a, b) => b.created_at - a.created_at),
     [projects],
   );
   const sortedProjectSessions = useMemo(() => {

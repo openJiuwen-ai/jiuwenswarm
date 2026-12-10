@@ -56,7 +56,7 @@ import { OverwriteGoalConfirmModal } from '../GoalBar/OverwriteGoalConfirmModal'
 import { AgentMode, MediaItem, Permission, type ProjectInfo } from '../../types';
 import { NEW_CONVERSATION_ID } from '../../multi-session/state/newConversationLifecycle';
 import { attachmentDraftsBySession, useAttachmentDraftClearNonce } from '../../features/sessionAssets/attachmentDraftRegistry';
-import { ProjectDirectoryList } from '../../multi-session/sidebar/ProjectDirectoryList';
+import { ProjectDirectoryList, ProjectNameField } from '../../multi-session/sidebar/ProjectDirectoryList';
 import { projectCreateErrorKey } from '../../multi-session/sidebar/projectCreateErrors';
 import {
   AGENT_MODE_OPTIONS,
@@ -6213,8 +6213,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 <div className="chat-work-dialog__title" data-testid="chat-panel-work-dialog-title">
                   {t('multiSession.project.createBlank')}
                 </div>
-                <label className="project-editor__label" htmlFor="chat-panel-work-dialog-name-input">{t('multiSession.project.nameField')}</label>
-          <input id="chat-panel-work-dialog-name-input"
+                <ProjectNameField id="chat-panel-work-dialog-name-input"
                   className="chat-work-dialog__input"
                   data-testid="chat-panel-work-dialog-name-input"
                   value={projectNameDraft}

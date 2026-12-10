@@ -1091,93 +1091,128 @@
 
 .project-editor.conversation-path-dialog,
 .project-editor.chat-work-dialog {
-  width: min(500px, calc(100vw - 32px));
+  width: min(520px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
-  padding: 24px;
-  gap: 12px;
-  border-radius: 16px;
+  padding: 20px;
+  gap: 14px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--color-surface-popover) 82%, var(--color-surface-muted));
 }
 
-.project-editor [class$="__title"] {
-  font-size: 20px;
-  line-height: 28px;
+.project-editor [class$="__title"] { font-size: 20px; line-height: 28px; }
+.project-editor__name {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  background: var(--color-surface-card);
+  overflow: hidden;
 }
-
-.project-editor__label, .project-folders__header {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-text-primary);
+.project-editor__name:focus-within { border-color: var(--color-control-emphasis); }
+.project-editor__name > span {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  flex: none;
+  border-inline-end: 1px solid var(--color-border-default);
 }
-
-.project-editor input[class$="__input"] {
+.project-editor__name input[class$="__input"] {
+  flex: 1;
+  min-width: 0;
   width: 100%;
-  height: 40px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 39px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
   font: inherit;
   font-size: 14px;
 }
-
 .project-folders {
   display: grid;
   min-width: 0;
-  margin: 4px 0;
+  margin: 0;
   padding: 0;
   gap: 8px;
   border: 0;
 }
-
-.project-folders__header, .project-folders__item,
-.project-folders__add, .conversation-project-directories__row {
+.project-folders__header { font-size: 13px; font-weight: 600; color: var(--color-text-primary); }
+.project-folders__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-border-default);
+  border-radius: 10px;
+  background: var(--color-surface-card);
+  overflow: auto;
+  max-height: 44vh;
+}
+.project-folders__list li + li { border-top: 1px solid var(--color-border-default); }
+.project-folders__item, .project-folders__add, .conversation-project-directories__row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-
-.project-folders__header { justify-content: space-between; }
-.project-folders__add, .project-folders__more, .conversation-project-directories__button {
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  color: var(--color-text-secondary);
-  padding: 5px;
-  cursor: pointer;
+.project-folders__item, .project-folders__add {
+  min-height: 47px;
+  padding: 7px 14px;
+  color: var(--color-text-primary);
+  font-size: 14px;
 }
-.project-folders button:hover { background: var(--color-surface-hover); }
-.project-folders__list {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  border: 1px solid var(--color-border-default);
-  border-radius: 10px;
-  overflow: auto;
-  max-height: 36vh;
-}
-.project-folders__item {
-  min-height: 62px;
-  padding: 8px 12px;
-  color: var(--color-text-secondary);
-}
-.project-folders__item + .project-folders__item { border-top: 1px solid var(--color-border-default); }
-.project-folders__details { flex: 1; min-width: 0; }
-.project-folders__details strong, .project-folders__details small {
-  display: block;
+.project-folders svg { flex: none; color: var(--color-text-secondary); }
+.project-folders__details {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.project-folders__details strong { font-size: 14px; font-weight: 500; color: var(--color-text-primary); }
-.project-folders__details small, .project-editor__hint { font-size: 12px; color: var(--color-text-secondary); }
-.project-folders__badge { font-size: 12px; border-radius: 6px; padding: 2px 6px; background: var(--color-surface-hover); }
-.project-folders__more { display: inline-flex; }
+.project-folders__details small, .project-editor__hint { display: block; font-size: 12px; color: var(--color-text-secondary); }
 .project-editor__hint { margin: 0; }
-.project-editor [class$="__actions"] { margin-top: 8px; }
-.project-editor [class$="__actions"] button { height: 32px; }
-.project-editor .conversation-project-remove-action {
+.project-folders button { border: 0; cursor: pointer; font-family: inherit; }
+.project-folders button:focus-visible,
+.project-editor [class$="__actions"] button:focus-visible {
+  outline: 2px solid var(--color-border-strong);
+  outline-offset: -2px;
+}
+.project-folders__badge, .project-folders__promote {
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 18px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.project-folders__badge { color: var(--color-text-secondary); border: 1px solid var(--color-border-default); }
+.project-folders__promote { color: var(--color-text-primary); background: var(--color-surface-muted); }
+@media (hover: hover) {
+  .project-folders__promote { opacity: 0; pointer-events: none; }
+  .project-folders__item:hover .project-folders__promote,
+  .project-folders__promote:focus-visible { opacity: 1; pointer-events: auto; }
+}
+.project-folders__remove { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; }
+.project-folders__remove:disabled { opacity: .35; cursor: default; }
+.project-folders__remove:enabled:hover, .project-folders__add:hover { background: var(--color-surface-hover); }
+.project-folders__add { width: 100%; justify-content: flex-start; background: transparent; text-align: start; }
+.conversation-project-directories__row input { min-width: 0; flex: 1; }
+.conversation-project-directories__button { padding: 5px 8px; border-radius: 6px; background: var(--color-surface-muted); color: var(--color-text-primary); }
+.project-editor [class$="__actions"] { margin-top: 6px; }
+.project-editor [class$="__actions"] button {
   width: auto;
+  min-height: 32px;
+  height: auto;
+  padding-inline: 14px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+}
+.project-editor [class$="__actions"] button[type="submit"] { background: var(--color-control-emphasis); color: var(--color-action-primary-text); }
+.project-editor [class$="__actions"] .conversation-project-remove-action {
   margin-inline-end: auto;
-  padding-inline: 8px;
-  border-color: transparent;
+  background: color-mix(in srgb, var(--color-feedback-danger) 13%, var(--color-surface-card));
   color: var(--color-feedback-danger);
 }
