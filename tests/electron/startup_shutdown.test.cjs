@@ -115,8 +115,9 @@ for (const platform of ['darwin', 'win32']) {
   for (const preparationExit of [0, 1]) {
     test(`${platform}: Quit wins a queued workspace exit (${preparationExit}) without launching backend`, async () => {
       const f = fixture(platform);
-      const webProcess = f.context.spawnService('web', ports);
-      const starting = f.context.startBackendServices({ ports, webProcess, webReady: Promise.resolve() });
+      // 迁移已提升到启动入口（web 之前）：退出抢占排队中的迁移时，
+      // 任何服务（web/recovery/agent/gateway）都不得启动。
+      const preparePromise = f.context.prepareRuntimeWorkspace().catch(() => {});
       const preparation = f.context.serviceProcesses.get('workspace-prepare');
       assert.ok(preparation);
       // OS exit precedes Quit, but Node dispatches its completion after the shutdown snapshot.
@@ -124,8 +125,9 @@ for (const platform of ['darwin', 'win32']) {
       f.quit();
       f.quit();
       preparation.emit('exit', preparationExit);
-      await Promise.all([starting, f.context.finalShutdownPromise]);
+      await Promise.all([preparePromise, f.context.finalShutdownPromise]);
       assert.deepEqual(f.launches.filter(item => item.duringShutdown), []);
+      assert.equal(f.launches.some(item => item.args.includes('--desktop-run-web')), false);
       assert.equal(f.launches.some(item => item.args.includes('--desktop-run-agent')), false);
       assert.equal(f.launches.some(item => item.args.includes('--desktop-run-gateway')), false);
       assert.equal(f.helpers.filter(item => item.args.includes('--shutdown-worker')).length, 1);
@@ -162,11 +164,13 @@ for (const platform of ['darwin', 'win32']) {
   test(`${platform}: ready and detached Front still shut down the same deployment`, async () => {
     for (const frontGone of [false, true]) {
       const f = fixture(platform);
-      const webProcess = f.context.spawnService('web', ports);
-      const starting = f.context.startBackendServices({ ports, webProcess, webReady: Promise.resolve() });
+      const preparePromise = f.context.prepareRuntimeWorkspace();
       const preparation = f.context.serviceProcesses.get('workspace-prepare');
       preparation.exitCode = 0;
       preparation.emit('exit', 0);
+      await preparePromise;
+      const webProcess = f.context.spawnService('web', ports);
+      const starting = f.context.startBackendServices({ ports, webProcess, webReady: Promise.resolve() });
       await starting;
       assert.equal(f.watched, 1);
       const agent = f.context.serviceProcesses.get('agent');
@@ -183,12 +187,14 @@ for (const platform of ['darwin', 'win32']) {
 
   test(`${platform}: backend startup failure keeps Web and recovery available`, async () => {
     const f = fixture(platform);
-    const webProcess = f.context.spawnService('web', ports);
-    f.failGatewayStart();
-    const starting = f.context.startBackendServices({ ports, webProcess, webReady: Promise.resolve() });
+    const preparePromise = f.context.prepareRuntimeWorkspace();
     const preparation = f.context.serviceProcesses.get('workspace-prepare');
     preparation.exitCode = 0;
     preparation.emit('exit', 0);
+    await preparePromise;
+    const webProcess = f.context.spawnService('web', ports);
+    f.failGatewayStart();
+    const starting = f.context.startBackendServices({ ports, webProcess, webReady: Promise.resolve() });
 
     await starting;
 
@@ -204,10 +210,12 @@ for (const platform of ['darwin', 'win32']) {
     const f = fixture(platform);
     let ready;
     const webReady = new Promise(resolve => { ready = resolve; });
-    const starting = f.context.startBackendServices({ ports, webReady });
+    const preparePromise = f.context.prepareRuntimeWorkspace();
     const preparation = f.context.serviceProcesses.get('workspace-prepare');
     preparation.exitCode = 0;
     preparation.emit('exit', 0);
+    await preparePromise;
+    const starting = f.context.startBackendServices({ ports, webReady });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(f.context.serviceProcesses.has('agent'));
     f.quit();

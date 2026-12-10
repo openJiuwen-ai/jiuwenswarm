@@ -39,6 +39,8 @@ from jiuwenswarm.common.utils import (
     get_root_dir,
     get_user_workspace_dir,
     is_package_installation,
+    is_windows_installer_restore,
+    migrate_profile_data_root_layout,
 )
 from jiuwenswarm.common.process_supervision import application_shutdown, terminate_service_tree
 from jiuwenswarm.common.process_identity import ProcessIdentity, read_process_identity
@@ -71,6 +73,18 @@ from jiuwenswarm.instance_manager import (
 # - source mode: repository root
 # - package mode: ~/.jiuwenswarm
 DATA_ROOT = get_root_dir()
+
+# start_services is the single first mover for the workspace layout migration:
+# it spawns app/web as sibling processes, so migration must complete here
+# before any child starts. Children are launched with
+# JIUWENSWARM_RUNTIME_WORKSPACE_READY=1 (see _start_process) and skip both the
+# import-time migration and any concurrent legacy-lock cleanup that would
+# otherwise kill the just-started sibling on Windows (WinError 32/5). The
+# explicit call (instead of relying on the import-time hook alone) also keeps
+# migration correct when this launcher itself is started with the ready flag
+# already set in its environment.
+if not is_windows_installer_restore():
+    migrate_profile_data_root_layout()
 
 # Package source root:
 # - source mode: <repo>/jiuwenswarm
@@ -693,6 +707,13 @@ def _start_process(
     env = os.environ.copy()
     _inherit_system_proxy(env)
     env["JIUWENSWARM_START_CMD"] = json.dumps(sys.argv[:])
+    # This process already completed the workspace migration (module import
+    # time). app/web must not re-run it concurrently: on Windows the legacy
+    # lock cleanup scans files held by other processes and force-kills them,
+    # and a sibling would otherwise be a victim. Children still keep
+    # prepare_runtime_workspace as their fallback where their entrypoint
+    # calls it explicitly.
+    env["JIUWENSWARM_RUNTIME_WORKSPACE_READY"] = "1"
     if ports:
         # Inject the resolved port group and mark the child so
         # load_dotenv_runtime(override=True) cannot clobber it with a stale
