@@ -1,0 +1,54 @@
+---
+id: B_20261210_1507_compose-audio-edges
+title: 修复断开音乐连线后成片仍混入 BGM
+type: B
+author: 一个不留意
+author_email: fhfuih@outlook.com
+modules:
+  - jiuwenswarm/common/schema
+  - jiuwenswarm/server/runtime/designer
+  - jiuwenswarm/channels/web/frontend/src/features/designer
+files:
+  - jiuwenswarm/common/schema/designer_graph.py
+  - jiuwenswarm/server/runtime/designer/handlers/compose.py
+  - jiuwenswarm/server/runtime/designer/node_agent.py
+  - jiuwenswarm/channels/web/frontend/src/features/designer/designerCanvasNodes.ts
+  - jiuwenswarm/channels/web/frontend/src/features/designer/designerStore.ts
+designs: []
+design_note: 用户明确要求以当前连边作为所有音乐来源参与成片的唯一拓扑依据，直接修复 Issue 8081，无独立设计。
+---
+
+# 断连音乐仍混入成片
+
+## 现象与根因
+
+[Issue #8081](https://gitcode.com/openJiuwen/jiuwenswarm/issues/8081) 报告：删除 `n_music -> n_compose` 后重新执行成片，仍产生音乐对齐和混音文件。
+
+在上游 `develop` 基线 `993de1370e1e1298c1e934e7a8da96a79a2bfc9a` 核对：
+
+1. 前端 `removeEdges` 只改 `edges`，未更新目标 `config.inputs`；后端音频收集将两者取并集。`e628d626e` 引入该兼容读取，后续 `159f7b07a` 的音乐对齐复用了它。
+2. `5a65b8c7e` 中的混音兜底在无上游音轨时读取全局上传音频，无音轨的成片还会自动生成配乐。只清理缓存仍无法满足断连语义。
+3. `expand_shot_nodes` 按固定名称补回音乐/语音边，既会恢复用户删除的默认音乐边，也会丢失手工音频边。
+4. 旧节点工具的成片准备检查合并所有成片的音频依赖，可能被另一个成片的音乐阻塞。
+
+这些是确定的错误输入选择，不能归因于模型随机决定是否混音，也不能据 Git 作者字段推断个人当时的完整设计意图。
+
+## 修复决策与契约
+
+统一使用直接数据入边解析音频来源；运行时不信任缓存，前端编辑与后端归一化维护缓存一致性。取消有图上下文的全局音频和静音补乐兜底；分镜扩展只保留原有音频边；依赖检查指定目标成片。普通音频按类型识别，不依赖 ID 前缀。
+
+Issue 建议的“清理 inputs + edges 权威”方向正确，但必须同时覆盖配乐预处理、对齐、隐式兜底和图重建。`audio_policy` 保留创作信息，不再作为隐式 BGM 输入开关，避免制造第二个事实源。
+
+当前契约见 [S_01_compose-audio-edges](../../../../../specs/jiuwenswarm/server/runtime/designer/S_01_compose-audio-edges.md)。这是新的独立故障记录；已有参考图绑定文档继续有效。
+
+## 验证与适用范围
+
+使用 Python 3.12 与仓库锁定依赖验证；测试音频由本地 FFmpeg 生成，无付费模型调用。
+
+- 现有后端用例覆盖已连接音乐的混音、上传替换、音乐生成与对齐、全局 BGM 布线及图编译就绪性；`test_compose_supplied_music.py` 增加断开后不再混音的断言。
+- 前端 `test:designer-store-save` 覆盖断线、改连、重连、删除音乐节点和平行边移除；`test:designer-canvas-nodes` 验证节点映射。
+- 人工核对执行路径：配乐对齐、成片音轨收集和节点依赖检查均读取目标成片的直接数据入边；分镜扩展保留现有音频边，不补回已断开的默认音乐边。
+
+已连线的视频输入保留原有顺序；音乐成员资格和混音顺序只取直接数据边。没有新增图字段、模型调用或用户可见控件。原视频中已经烘焙的音乐不属于此次修复范围。
+
+文档索引仅增加本次 B、S 文档对应的条目。中英文设计使用文档没有改动。
