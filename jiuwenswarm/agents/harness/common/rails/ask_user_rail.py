@@ -555,14 +555,14 @@ class StructuredAskUserRail(AskUserRail):
                         "The user skipped the question. Continue the original task with the tools allowed "
                         "in the current mode if the available information is sufficient, and state the "
                         "assumptions used. If the missing answer is required to determine scope, "
-                        "implementation, data structure, or acceptance criteria, do not use a default: "
-                        "explain the blocker and wait for the user."
+                        "implementation, data structure, acceptance criteria, or authorization, do not use "
+                        "a default: tell the user what information is missing and end the turn."
                     )
                 else:
                     answer_text += (
                         "如现有信息足够，请使用当前模式允许的工具继续原任务，并在结果中说明所用假设。"
-                        "若缺少该回答就无法确定范围、实现口径、数据结构或验收基准，不要采用默认值；"
-                        "请说明阻塞并等待用户补充。"
+                        "若缺少该回答就无法确定范围、实现口径、数据结构、验收基准或是否授权，"
+                        "不要采用默认值；请向用户说明缺少的信息并结束本轮。"
                     )
         elif is_structured:
             answer_text = response.to_readable_text()

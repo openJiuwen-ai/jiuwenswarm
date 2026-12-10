@@ -191,7 +191,7 @@ async def test_explicit_skipped_keeps_readable_default():
 @pytest.mark.asyncio
 async def test_skipped_continue_after_skip_does_not_authorize_default():
     """A skip must not become an unconditional licence to use a default."""
-    rail = StructuredAskUserRail(continue_after_skip=True)
+    rail = StructuredAskUserRail(language="cn", continue_after_skip=True)
     tc = _make_tool_call(
         {
             "query": "Choose",
@@ -211,6 +211,8 @@ async def test_skipped_continue_after_skip_does_not_authorize_default():
     assert "用户已跳过本次问答" in decision.tool_result
     assert "说明所用假设" in decision.tool_result
     assert "不要采用默认值" in decision.tool_result
+    assert "是否授权" in decision.tool_result
+    assert "结束本轮" in decision.tool_result
     assert "有安全的默认选项时可采用" not in decision.tool_result
 
 
@@ -235,6 +237,9 @@ async def test_skipped_continue_after_skip_english_does_not_authorize_default():
     assert isinstance(decision, RejectResult)
     assert "state the assumptions used" in decision.tool_result
     assert "do not use a default" in decision.tool_result
+    assert "authorization" in decision.tool_result
+    assert "end the turn" in decision.tool_result
+    assert "wait for the user" not in decision.tool_result
     assert "Use a safe default" not in decision.tool_result
 
 
