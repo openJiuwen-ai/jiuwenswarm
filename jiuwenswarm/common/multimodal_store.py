@@ -177,9 +177,9 @@ class MultimodalStore:
         state["realtime_imported"] = True
         return updates
 
-    def read(self, model_id: str | None = None) -> dict:
+    def read(self, model_id: str | None = None, *, lock_timeout: float = 10.0) -> dict:
         path = get_config_file()
-        with config_write_lock(config_path=path):
+        with config_write_lock(config_path=path, lock_timeout=lock_timeout):
             _, state = self._load(path)
             if model_id is None:
                 return public_snapshot(state)
