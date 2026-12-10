@@ -36,6 +36,59 @@ def test_global_default_selection_and_explicit_memory_options(monkeypatch):
     assert not managed._inherits_default_model({})
 
 
+def test_local_model_update_uses_current_installation(tmp_path, monkeypatch):
+    from jiuwen_memory_entry.local import client, discovery, home
+    from jiuwenswarm.agents.harness.common.memory import plugin
+
+    config = model_config("selected")
+    install_id = "jiuwenswarm-local"
+    config["memory"] = {"builtin": {"jiuwen": {"connection": "local", "install_id": install_id}}}
+    local_home = home.MemoryHome(tmp_path)
+    token_path = local_home.installs_dir / install_id / "token"
+    token_path.parent.mkdir(parents=True)
+    token_path.write_text("synthetic-token", encoding="utf-8")
+    service = object()
+    monkeypatch.setenv("JIUWEN_MEMORY_HOME", str(tmp_path))
+    monkeypatch.setattr(managed, "get_config", lambda: config)
+    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
+    monkeypatch.setattr(plugin, "memory_plugin_default_enabled", lambda: True)
+    monkeypatch.setattr(discovery, "ensure_service", lambda _: service)
+    service_client = Mock()
+    service_client.return_value.update_model_defaults.return_value = {"applied": True}
+    monkeypatch.setattr(client, "ServiceClient", service_client)
+
+    settings = managed._default_model_settings(config)
+    managed.ManagedMemoryHttp()._sync_local_model_settings(settings)
+
+    service_client.assert_called_once_with(service, "synthetic-token")
+    service_client.return_value.update_model_defaults.assert_called_once_with(settings)
+
+
+def test_explicit_chat_model_is_resolved_for_capture_only(monkeypatch):
+    from agent_gateway.common.model_selection import ModelSelection, ResolvedModel
+    from jiuwenswarm.common import model_routing_registry, model_selection_store
+
+    selection = ModelSelection(type="model", id="chat-model")
+    monkeypatch.setattr(
+        model_selection_store, "get_session_model_selection",
+        lambda session_id: selection if session_id == "chosen" else None,
+    )
+    resolver = Mock()
+    resolver.resolve.return_value = ResolvedModel(
+        model_id="chat-model", source="defaults", model_name="chosen",
+        provider="OpenAI", api_base="https://chosen.invalid/v1", api_key="fixture-key",
+    )
+    monkeypatch.setattr(model_routing_registry, "ModelSelectionResolver", lambda: resolver)
+
+    assert managed.session_memory_model("chosen") == {
+        "llm.default.target": "openai", "llm.default.params.llm_model": "chosen",
+        "llm.default.params.llm_base_url": "https://chosen.invalid/v1",
+        "llm.default.params.llm_api_key": "fixture-key",
+    }
+    assert managed.session_memory_model("another") == {}
+    resolver.resolve.assert_called_once_with(selection)
+
+
 def test_live_memory_inheritance_and_explicit_override(tmp_path, monkeypatch):
     pytest.importorskip("jiuwen_memory.api")
     if not managed.supports_managed_memory_portal():

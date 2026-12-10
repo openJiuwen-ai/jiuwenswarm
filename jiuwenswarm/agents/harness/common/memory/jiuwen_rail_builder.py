@@ -63,6 +63,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from inspect import signature
 from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
@@ -80,6 +81,7 @@ _DEFAULT_BASE_URL = "http://127.0.0.1:8137"
 _DEFAULT_USER = "__default__"
 _DEFAULT_SCOPE = "__default__"
 _DEFAULT_PROJECT = "default"
+_LOCAL_MEMORY_CONNECT_LOCK = Lock()
 _DOCUMENT_TOOLS = {"agent_memory_read_md_file", "agent_memory_edit_md_file"}
 _PROJECT_TOOLS = _DOCUMENT_TOOLS | {
     "agent_memory_search", "agent_memory_conclude", "agent_memory_video_submit",
@@ -171,6 +173,27 @@ def local_memory_install_id(settings: Mapping[str, Any]) -> str:
     """Read the installation ID required to use the Local transport."""
     install_id = settings.get("install_id")
     return install_id.strip() if isinstance(install_id, str) else ""
+
+
+def local_memory_install_credentials_exist(install_id: str) -> bool:
+    """Check for a non-empty Local install token without starting the service."""
+    if not install_id or install_id in {".", ".."} or Path(install_id).name != install_id:
+        return False
+    from jiuwen_memory_entry.local.home import resolve_home
+
+    token_path = resolve_home().installs_dir / install_id / "token"
+    try:
+        return bool(token_path.is_file() and token_path.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeError):
+        return False
+
+
+def local_memory_install_credentials_valid(install_id: str) -> bool:
+    """Check the configured Swarm installation against the Local service at startup."""
+    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.install import swarm_installation_credentials_valid
+
+    return swarm_installation_credentials_valid(resolve_home(), install_id)
 
 
 LOCAL_MEMORY_DEPENDENCY_ERROR = "The installed jiuwenmemory package does not support Swarm Local memory"
@@ -684,11 +707,11 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
     settings = get_jiuwen_builtin_config(config)
     mode = get_jiuwen_builtin_mode(config)
     if mode == "local":
-        install_id = local_memory_install_id(settings)
-        if not install_id:
-            raise ValueError("Connect Swarm to Local memory with jiuwen-memory connect jiuwenswarm")
         if not supports_local_memory():
             raise ValueError(LOCAL_MEMORY_DEPENDENCY_ERROR)
+        install_id = local_memory_install_id(settings)
+        if not local_memory_install_credentials_exist(install_id):
+            install_id = ensure_local_memory_connection(settings)
         return {"connection": "local", "install_id": install_id, "local_scene": True}, None
     if mode == "http":
         from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
@@ -720,6 +743,130 @@ def memory_connection_options(config, *, sdk_media_globals=None, security_provid
         "security_provider": (security_provider_factory() if security_provider_factory is not None
                               else _build_security_provider(scope["org"], scope["user"])),
     }, str(root) if root else None
+
+
+def ensure_local_memory_connection(settings: Mapping[str, Any]) -> str:
+    """Initialize a fresh Local home, then connect Swarm on first Local use."""
+    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.install import connect
+    from jiuwenswarm.common.config import config_write_lock
+    from jiuwenswarm.common.paths import get_config_file
+
+    home = resolve_home()
+    _initialize_local_memory_service_home(home)
+
+    config_path = get_config_file()
+    if config_path.parent.name == "resources":
+        raise RuntimeError(
+            "JiuwenSwarm user config is not initialized; refusing to modify the packaged template"
+        )
+    config_path = config_path.resolve()
+    with _LOCAL_MEMORY_CONNECT_LOCK:
+        previous_config = os.environ.get("JIUWEN_SWARM_CONFIG")
+        os.environ["JIUWEN_SWARM_CONFIG"] = str(config_path)
+        try:
+            result = connect(
+                home,
+                "jiuwenswarm",
+                project=str(settings.get("project") or _DEFAULT_PROJECT),
+                confirm=None,
+                repair_token=True,
+                host_config_lock=lambda: config_write_lock(config_path=config_path),
+            )
+        finally:
+            if previous_config is None:
+                os.environ.pop("JIUWEN_SWARM_CONFIG", None)
+            else:
+                os.environ["JIUWEN_SWARM_CONFIG"] = previous_config
+    if result.state != "complete" or not result.install_id:
+        raise RuntimeError(f"Local memory auto-connect failed: {result.message}")
+
+    logger.info(
+        "[JiuwenRailBuilder] Local memory connected automatically install_id=%s",
+        result.install_id,
+    )
+    return result.install_id
+
+
+def reconcile_local_memory_config(install_id: str) -> str:
+    """Repair the three persisted settings for an already validated installation."""
+    from jiuwen_memory_entry.local.home import resolve_home
+    from jiuwen_memory_entry.local.install import select_installation
+    from jiuwenswarm.common.config import update_config
+    from jiuwenswarm.common.paths import get_config_file
+
+    install = select_installation(resolve_home(), "jiuwenswarm", install_id=install_id)
+    if install is None:
+        raise RuntimeError("Local memory installation disappeared during startup")
+    path = get_config_file()
+    if path.parent.name == "resources":
+        raise RuntimeError("JiuwenSwarm user config is not initialized")
+    values = {"connection": "local", "project": install.project, "install_id": install_id}
+
+    def reconcile(config):
+        settings = config.setdefault("memory", {}).setdefault("builtin", {}).setdefault("jiuwen", {})
+        if all(settings.get(key) == value for key, value in values.items()):
+            return None
+        settings.update(values)
+        return config
+
+    update_config(reconcile, config_path=path.resolve())
+    return install.project
+
+
+def local_memory_service_bootstrap_state(home=None) -> str:
+    """Return initialized, fresh, existing-without-config, or unavailable."""
+    import stat
+
+    from jiuwen_memory_entry.local.home import resolve_home
+
+    home = home or resolve_home()
+    try:
+        if home.service_config.is_file():
+            return "initialized"
+        root_stat = home.root.lstat()
+        if not stat.S_ISDIR(root_stat.st_mode):
+            return "existing-without-config"
+        try:
+            next(home.root.iterdir())
+        except StopIteration:
+            return "fresh"
+        return "existing-without-config"
+    except FileNotFoundError:
+        return "fresh"
+    except OSError:
+        return "unavailable"
+
+
+def _initialize_local_memory_service_home(home) -> None:
+    """Initialize only a genuinely empty home, under a cross-process lock."""
+    from jiuwen_memory_entry.local.home import (
+        DEFAULT_MODEL,
+        default_document_root,
+        init_home,
+    )
+    from jiuwen_memory_entry.local.locks import file_lock
+
+    home.root.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = home.root.parent / f".{home.root.name}.jiuwen-memory-init.lock"
+    with file_lock(
+        lock_path,
+        timeout=120.0,
+        conflict_message="another process is initializing the Local memory service",
+    ):
+        state = local_memory_service_bootstrap_state(home)
+        if state == "initialized":
+            return
+        if state != "fresh":
+            raise RuntimeError(
+                "Local memory data already exists but service.yaml is missing; "
+                "automatic initialization was stopped to protect existing data"
+            )
+        init_home(
+            home,
+            document_root=default_document_root(),
+            model=DEFAULT_MODEL,
+        )
 
 
 def memory_provider_identity(config: dict[str, Any], agent_name: str | None = None) -> dict[str, str]:
@@ -872,6 +1019,7 @@ def _instantiate_memory_provider(
             return super()._ensure_client()
 
         async def initialize(self, **kwargs: Any) -> None:
+            was_initialized = self.is_initialized
             if markdown_root:
                 _archive_stock_memory_template(markdown_root)
             try:
@@ -880,6 +1028,14 @@ def _instantiate_memory_provider(
                 if options.get("managed_http"):
                     await self.shutdown()
                 raise
+            if self.is_initialized and not was_initialized and options.get("connection") == "local":
+                from jiuwenswarm.common.config import get_config
+                from jiuwenswarm.server.runtime.managed_memory_http import managed_memory_http
+
+                try:
+                    managed_memory_http.schedule_default_model(get_config())
+                except Exception as exc:  # noqa: BLE001 - Model updates must not prevent memory use.
+                    logger.warning("Local memory model scheduling failed (%s)", type(exc).__name__)
             if self.is_initialized and scene != "team" and portal.get("enabled", True):
                 bound = self.bound_scope()
                 expected = get_jiuwen_memory_scope(config)
@@ -974,6 +1130,16 @@ def _instantiate_memory_provider(
             try:
                 if options.get("connection") == "local":
                     self._local_turn_kwargs(kwargs)
+                    session = kwargs.get("host_session_id") or kwargs.get("session_id")
+                    if session:
+                        from jiuwenswarm.server.runtime.managed_memory_http import session_memory_model
+
+                        try:
+                            model = await asyncio.to_thread(session_memory_model, str(session))
+                            if model:
+                                kwargs["request_model"] = model
+                        except Exception as exc:
+                            logger.debug("Session memory model unavailable (%s)", type(exc).__name__)
                 if scene == "team":
                     from .forbidden import contains_forbidden_memory_content
                     sources = kwargs.get("sources") or [
@@ -1041,10 +1207,12 @@ def _instantiate_memory_provider(
 
                     session = get_current_session()
                     turn = local_turn.get()
-                    session_id = session.get_session_id() if session is not None else (
-                        turn[0] if turn is not None else None
+                    session_id = turn[0] if turn else (
+                        session.get_session_id() if session is not None else None
                     )
-                    result = await super().handle_tool_call(tool_name, args, host_session_id=session_id)
+                    result = await super().handle_tool_call(
+                        tool_name, args, host_session_id=session_id, host_turn_id=turn[1] if turn else "",
+                    )
                     return _normalize_legacy_tool_error(result)
                 return _normalize_legacy_tool_error(await super().handle_tool_call(tool_name, args))
             finally:
