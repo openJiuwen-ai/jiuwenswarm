@@ -1716,6 +1716,10 @@
         "description": "",
         "placeholder": ""
       },
+      "vision_model_ref": {
+        "title": "辅助视觉模型",
+        "description": "整理模型不能看图时使用，每次选择都会重新校验。"
+      },
       "vision_enabled": {
         "title": "图片处理",
         "description": "启用后使用所选模型处理对应媒体；关闭后保留模型选择。"
@@ -4227,6 +4231,17 @@
     }
   },
   "personalContext": {
+    "vision": {
+      "none": "未配置",
+      "unavailable": "已保存的模型（请重新选择）",
+      "checking": "正在校验，尚未生效",
+      "unconfirmed": "保存结果尚未确认，请稍后重新进入设置核对。",
+      "saved": "已保存",
+      "failed": "未能保存，原设置保持不变，请重试。",
+      "textSucceededImageFailed": "文字成功，图像失败",
+      "imagesSucceeded": "已理解 {{count}} 张图片",
+      "imagesFailed": "{{count}} 张图片处理失败"
+    },
     "intro": {
       "title": "个人上下文，让知识自动交织成网",
       "subtitle": "把零散的本地文档与网络来源，一键转化为清晰可视的结构化知识大脑。",

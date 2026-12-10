@@ -2,6 +2,7 @@
 """Persistence and RPC tests inspect files independently of returned snapshots."""
 
 from copy import deepcopy
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from io import StringIO
@@ -22,6 +23,25 @@ from jiuwenswarm.common.schema.message import ReqMethod
 from jiuwenswarm.server.runtime.gateway_adapter.config_adapter import ConfigAdapter
 from jiuwenswarm.server.runtime.gateway_adapter.multimodal_config_adapter import MultimodalConfigAdapter
 from tests.unit_tests.test_multimodal_models import model_for
+
+
+def test_read_keeps_default_lock_budget_and_accepts_short_optional_budget(monkeypatch):
+    budgets = []
+
+    @contextmanager
+    def lock(*, config_path, lock_timeout):
+        budgets.append(lock_timeout)
+        yield
+
+    monkeypatch.setattr(multimodal_store, "config_write_lock", lock)
+    monkeypatch.setattr(multimodal_store.MultimodalStore, "_load", lambda self, path: ({}, {
+        "models": [{"model_id": "chosen"}],
+        "tools": {tool: {"model_id": None} for tool in CAPABILITIES},
+    }))
+    store = multimodal_store.MultimodalStore()
+    assert store.read("chosen")["model"]["model_id"] == "chosen"
+    assert store.read("chosen", lock_timeout=0.05)["model"]["model_id"] == "chosen"
+    assert budgets == [10.0, 0.05]
 
 
 @pytest.mark.parametrize("existing", [False, True])

@@ -10,6 +10,38 @@ from collections.abc import Mapping
 
 _LOGGER = logging.getLogger(__name__)
 _MESSAGES = {
+    "vision_model_invalid": (
+        "视觉模型不可用，请从已配置的模型中重新选择。",
+        "The vision model is unavailable. Select a configured model again.",
+    ),
+    "vision_protocol_unsupported": (
+        "当前辅助读图支持 OpenAI 兼容接口，请选择对应配置的模型。",
+        "Auxiliary image reading supports OpenAI-compatible endpoints. Select a model with that configuration.",
+    ),
+    "vision_unsupported": (
+        "该模型不支持图片输入，原设置保持不变。",
+        "This model does not support image input. The previous setting is unchanged.",
+    ),
+    "vision_connection_failed": (
+        "视觉模型连接或鉴权失败，原设置保持不变，可重新选择后重试。",
+        "Vision connection or authentication failed. The previous setting is unchanged. Select again to retry.",
+    ),
+    "vision_timeout": (
+        "视觉校验超时，原设置保持不变，可重新选择后重试。",
+        "Vision validation timed out. The previous setting is unchanged. Select again to retry.",
+    ),
+    "vision_unconfirmed": (
+        "未能确认模型可以理解图片，原设置保持不变，可重新选择后重试。",
+        "Image understanding could not be confirmed. The previous setting is unchanged. Select again to retry.",
+    ),
+    "vision_model_changed": (
+        "校验期间模型配置已改变，请重新选择并校验。",
+        "The model configuration changed during validation. Select it again to validate.",
+    ),
+    "vision_selection_superseded": (
+        "已忽略较早的视觉模型选择。",
+        "An older vision model selection was ignored.",
+    ),
     "config_invalid": (
         "PersonalContext 配置无效，请检查来源、时间范围和采集参数。",
         "Invalid PersonalContext configuration. Check the source, time range and collection settings.",

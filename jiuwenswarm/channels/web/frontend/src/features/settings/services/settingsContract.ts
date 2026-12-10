@@ -287,6 +287,8 @@ export const OPENAI_ACCOUNT_RPC = {
 
 export const OPEN_SOURCE_SETTINGS_REQUEST_METHODS = [
   'memory.portal.open',
+  'personal_context.runtime.get_config',
+  'personal_context.runtime.patch_config',
   'multimodal.models.list',
   'multimodal.models.get',
   'multimodal.models.upsert',
