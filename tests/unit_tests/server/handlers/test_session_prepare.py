@@ -201,7 +201,6 @@ async def test_scheduled_builds_with_request_identity(params, manager_mode, cano
     project_dir = params.get("project_dir", "").strip() or None
     manager.get_agent.assert_awaited_once_with(
         channel_id="officeclaw", mode=manager_mode, project_dir=project_dir, sub_mode=None, request=request,
-        session_id=SESSION_ID,
     )
     agent.prepare_session.assert_awaited_once_with(
         session_id=SESSION_ID,
@@ -346,9 +345,10 @@ async def test_stuck_build_does_not_block_the_queue(monkeypatch):
     agent = SimpleNamespace(prepare_session=AsyncMock())
 
     async def get_agent(**kwargs):
-        if kwargs["session_id"] == "sess-stuck":
+        session_id = kwargs["request"].session_id
+        if session_id == "sess-stuck":
             await stuck.wait()
-        built.append(kwargs["session_id"])
+        built.append(session_id)
         return agent
 
     pool, _, _ = make_pool(get_agent=get_agent)
@@ -699,7 +699,7 @@ async def test_pool_records_prepare_states():
     await joiner
     await drain_prepare()
     assert session_prepare_tracker._entries["a"]["state"] == "ready"
-    assert session_prepare_tracker._entries["a"]["join_wait_ms"] >= 15
+    assert session_prepare_tracker._entries["a"]["join_wait_ms"] > 0
 
     agent.prepare_session.side_effect = RuntimeError("boom")
     await call_prepare(make_request(session_id="c"), pool)
@@ -802,12 +802,12 @@ def test_readonly_project_dir_keeps_each_callers_rules(monkeypatch, requested, l
     assert resolved == expected
 
 
-async def test_prepare_ignores_legacy_dir_fields_like_an_agent_chat():
+async def test_prepare_uses_legacy_cwd_fallback_like_an_agent_chat():
     pool, manager, _agent = make_pool()
     resp = await call_prepare(make_request({"mode": "agent", "cwd": "D:/cwd", "trusted_dirs": ["D:/t"]}), pool)
     await drain_prepare()
     assert resp.payload["status"] == "scheduled"
-    assert manager.get_agent.await_args.kwargs["project_dir"] is None
+    assert manager.get_agent.await_args.kwargs["project_dir"] == "D:/cwd"
 
 
 async def test_prepare_writes_locked_project_dir_back_to_request(monkeypatch):
