@@ -45,7 +45,11 @@ export function useRpcSettingsSource(getMethod: string, updateMethod: string, fi
       setLocal({ source: confirmed, values: next });
       setError('');
     } catch (cause) {
-      if (mounted.current && current === revision.current) setError(String(cause));
+      if (mounted.current && current === revision.current) {
+        setLocal((previous) => previous.source === confirmed
+          ? previous : { source: confirmed, values: confirmed.values ?? {} });
+        setError(String(cause));
+      }
     } finally {
       if (mounted.current && current === revision.current) setLoading(false);
     }
