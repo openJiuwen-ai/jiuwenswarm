@@ -31,6 +31,7 @@ import {
 import { requestSettingsModule } from '../../features/settings/settingsNavigation';
 import { toast } from '../../components/ui/Toast/toastStore';
 import { AddContentDrawer } from './AddContentDrawer';
+import { visionRunResultMessages } from './visionRunResult';
 import localFilesIcon from '../../assets/settings/channels/local-files.svg';
 import edgeBookmarksIcon from '../../assets/settings/channels/edge-bookmarks.svg';
 import zhihuIcon from '../../assets/settings/channels/zhihu.svg';
@@ -651,6 +652,9 @@ const ServiceCard = memo(function ServiceCard({
   ].filter(Boolean).join(' · ');
 
   const percent = progress?.progress_percent;
+  const visionResultText = terminalRun
+    ? visionRunResultMessages(resultRun).map((message) => t(message.key, { count: message.count })).join(' · ')
+    : '';
   // 采集中即展示进度条（含 0%），避免后端尚未上报总量时进度条消失，让用户看到"采集中"进度占位。
   const hasProgress = activeRun && !runPending && typeof percent === 'number';
 
@@ -822,6 +826,9 @@ const ServiceCard = memo(function ServiceCard({
             </ul>
           )}
         </div>
+      )}
+      {visionResultText && (
+        <div className="pc-services__result" data-testid="personal-context-service-vision-result">{visionResultText}</div>
       )}
       {manualRunBlockedReason && !activeRun && (
         <div

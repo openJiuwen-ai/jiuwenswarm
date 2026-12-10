@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loading } from '../../../components/ui';
 import type { SettingValue, SettingsSource } from '../registry/types';
@@ -10,11 +10,14 @@ import { useSettingsConfig } from './useSettingsConfig';
 import { applyBrowserDisplaySettings, browserDisplayRevision } from '../../desktopBrowserDisplay';
 import { usePersonalContextStore } from '../../../stores/personalContextStore';
 import { parseContextCapacity } from '../modules/personalContext/capacitySetting';
+import { PersonalContextVisionSettings, personalContextVisionModelOptions } from './personalContextVisionSettings';
+import { useSessionStore } from '../../../stores/sessionStore';
 
 export type SettingsSourceOption = { value: SettingValue; label: string; title?: string; icon?: ReactNode };
 
 export type SettingsSourceController = {
   optionsFor?: (key: string) => readonly SettingsSourceOption[];
+  feedbackFor?: (key: string) => { message: string; error?: boolean } | undefined;
   requiresConfiguration?: (key: string) => boolean;
   values: Readonly<Record<string, unknown>>;
   savingKeys: ReadonlySet<string>;
@@ -320,23 +323,48 @@ function MultimodalSourceProvider({ children }: { children: ReactNode }) {
 
 function PersonalContextSourceProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
+  const { request, isConnected } = useSettingsServices();
+  const models = useSessionStore((state) => state.chatAvailableModels);
+  const store = useMemo(() => new PersonalContextVisionSettings(request), [request]);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  useEffect(() => { if (isConnected) void store.load(); }, [isConnected, store]);
   const config = usePersonalContextStore((state) => state.config);
   const pending = usePersonalContextStore((state) => state.pendingWrites);
   const setMaxContextSize = usePersonalContextStore((state) => state.setMaxContextSize);
   const save = useCallback(async (updates: Record<string, SettingValue>) => {
+    if (!Object.hasOwn(updates, 'max_context_size_mb')) return store.save(updates);
     const size = parseContextCapacity(updates.max_context_size_mb);
     if (Object.keys(updates).length !== 1 || size === null) {
       throw new Error(t('settingsPanel.fields.max_context_size_mb.invalid'));
     }
     await setMaxContextSize(size);
-  }, [setMaxContextSize, t]);
-  const value = useMemo<SettingsSourceController>(() => ({
-    values: { max_context_size_mb: config.max_context_size_mb ?? 50 },
-    savingKeys: new Set(Object.keys(pending).filter((key) => pending[key])),
+  }, [setMaxContextSize, store, t]);
+  const controller = useMemo<SettingsSourceController>(() => ({
+    values: { ...state.values, ...state.pending, max_context_size_mb: config.max_context_size_mb ?? 50 },
+    savingKeys: new Set([
+      ...Object.keys(pending).filter((key) => pending[key]),
+      ...(state.loading ? ['vision_model_ref'] : Object.keys(state.pending)),
+    ]),
     save,
     patchLocal: () => undefined,
-  }), [config.max_context_size_mb, pending, save]);
-  return <SettingsSourceContext.Provider value={value}>{children}</SettingsSourceContext.Provider>;
+    optionsFor: (key) => {
+      if (key !== 'vision_model_ref') return [];
+      const options = [{ value: '', label: t('personalContext.vision.none') }, ...personalContextVisionModelOptions(models)];
+      const selected = state.values.vision_model_ref;
+      if (typeof selected === 'string' && selected && !options.some((option) => option.value === selected)) {
+        options.push({ value: selected, label: t('personalContext.vision.unavailable') });
+      }
+      return options;
+    },
+    feedbackFor: (key) => state.feedback?.key === key ? {
+      message: (state.feedback.state === 'error'
+        ? state.feedback.code === 'REQUEST_TIMEOUT' ? t('network.requestTimeout') : state.feedback.message || t('personalContext.vision.failed')
+        : t(`personalContext.vision.${state.feedback.state}`))
+        + (state.feedback.unconfirmed ? ` ${t('personalContext.vision.unconfirmed')}` : ''),
+      error: state.feedback.state === 'error',
+    } : undefined,
+  }), [config.max_context_size_mb, models, pending, save, state, t]);
+  return <SettingsSourceContext.Provider value={controller}>{children}</SettingsSourceContext.Provider>;
 }
 
 export function SettingsSourceProvider({ source, children }: { source?: SettingsSource; children: ReactNode }) {
