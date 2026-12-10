@@ -675,7 +675,9 @@ def is_subagent_runtime_enabled(config: dict[str, Any] | None = None) -> bool:
     cfg = config or get_config()
     react = cfg.get("react") if isinstance(cfg, dict) else None
     runtime_cfg = react.get("subagent_runtime") if isinstance(react, dict) else None
-    return bool(runtime_cfg.get("enabled")) if isinstance(runtime_cfg, dict) else False
+    if not isinstance(runtime_cfg, dict):
+        return False
+    return coerce_config_bool(runtime_cfg.get("enabled"), False)
 
 
 def get_progressive_tool_enabled(config: dict[str, Any] | None = None) -> bool:
@@ -2293,7 +2295,7 @@ def _normalize_model_entry(entry: dict[str, Any]) -> dict[str, Any]:
         if key in saved:
             mcc[key] = saved.pop(key)
     if "verify_ssl" in saved:
-        mcc["verify_ssl"] = bool(saved.pop("verify_ssl"))
+        mcc["verify_ssl"] = coerce_config_bool(saved.pop("verify_ssl"), False)
     for key in ("endpoint_profile", "vendor_key", "plan"):
         if key not in saved:
             continue
@@ -4006,7 +4008,7 @@ def upsert_mcp_server(
     from jiuwenswarm.common.external_providers import provider
     mcp_state = provider("mcp_state")
     prior = _mcp_name_in_state(name)
-    enabled = bool(server.get("enabled", True)) if "enabled" in server else None
+    enabled = coerce_config_bool(server.get("enabled"), False) if "enabled" in server else None
     rec = mcp_state.upsert_mcp_record(name, server, state=state,
                             integration_type=_integration_type_for(server),
                             enabled=enabled)
@@ -4014,7 +4016,7 @@ def upsert_mcp_server(
     entry = dict(rec)
     entry["name"] = name
     if "enabled" not in entry:
-        entry["enabled"] = bool(server.get("enabled", True))
+        entry["enabled"] = coerce_config_bool(server.get("enabled", True), False)
     return entry, (not prior)
 
 
@@ -4953,7 +4955,7 @@ def get_sandbox_token_config() -> tuple[str, bool]:
     if not isinstance(sandbox, dict):
         sandbox = {}
     token = str(sandbox.get("token") or "").strip()
-    use_random = bool(sandbox.get("use_random_token", False))
+    use_random = coerce_config_bool(sandbox.get("use_random_token", False), False)
     return token, use_random
 
 

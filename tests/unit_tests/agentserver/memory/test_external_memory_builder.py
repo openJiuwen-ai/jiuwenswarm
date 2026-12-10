@@ -350,6 +350,17 @@ def test_mem0_yaml_takes_precedence(monkeypatch):
     }
 
 
+def test_mem0_string_false_rerank_disables_it(monkeypatch):
+    for var in ("MEM0_API_KEY", "MEM0_USER_ID", "MEM0_AGENT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    cfg = {"memory": {"engine": "external", "external": {
+        "provider": "mem0",
+        "mem0": {"api_key": "k", "rerank": "false"},
+    }}}
+    assert emb.build_external_memory_rail(cfg) is not None
+    assert _FakeMem0Provider.last_init_kwargs["rerank"] is False
+
+
 def test_mem0_env_fallback_when_yaml_empty(monkeypatch):
     monkeypatch.setenv("MEM0_API_KEY", "env-key")
     monkeypatch.setenv("MEM0_USER_ID", "env-user")
