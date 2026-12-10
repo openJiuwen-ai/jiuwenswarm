@@ -928,6 +928,14 @@ class JiuwenSwarmCodeAdapter(JiuWenSwarmDeepAdapter):
             )
         )
 
+        # 回合级终态帧（S3 契约 §5.2，改造点 J2）：单 agent code 模式挂载，
+        # 待办读写走 _code_task_planning_rail 的 todo 工具；team profile 由 swarm
+        # 装配，任务段语义不同，不挂。
+        if normalized_sub_mode in {"normal", "plan"}:
+            rail_infos.append(
+                _RailBuildInfo("_turn_finalizer_rail", self._build_turn_finalizer_rail)
+            )
+
         return self._instantiate_rails(rail_infos, config_base)
 
     def _build_progressive_tool_rail(
