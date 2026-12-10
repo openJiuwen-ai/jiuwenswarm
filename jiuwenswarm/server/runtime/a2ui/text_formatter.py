@@ -29,6 +29,116 @@ def _literal_value(value: Any) -> str | None:
     return None
 
 
+_CHART_SUMMARY_MAX_ITEMS = 8
+_CHART_SUMMARY_MAX_TEXT = 128
+_CHART_SUMMARY_MAX_VALUE = 32
+_CHART_SUMMARY_MAX_LINE = 240
+
+
+def _truncate_summary_text(value: Any, limit: int = _CHART_SUMMARY_MAX_TEXT) -> str:
+    text = str(value)
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}..."
+
+
+def _bounded_line(line: str) -> str:
+    return _truncate_summary_text(line, _CHART_SUMMARY_MAX_LINE)
+
+
+def _chart_literal_string(spec: Any) -> str | None:
+    if not isinstance(spec, dict):
+        return None
+    value = spec.get("literalString")
+    return value if isinstance(value, str) else None
+
+
+def _chart_literal_array(spec: Any) -> list[Any] | None:
+    if not isinstance(spec, dict):
+        return None
+    value = spec.get("literalArray")
+    return value if isinstance(value, list) else None
+
+
+def _chart_binding_path(spec: Any) -> str | None:
+    if not isinstance(spec, dict):
+        return None
+    value = spec.get("path")
+    return value if isinstance(value, str) else None
+
+
+def _chart_sample(values: list[Any], limit: int = _CHART_SUMMARY_MAX_TEXT) -> str:
+    shown = [_truncate_summary_text(value, limit) for value in values[:_CHART_SUMMARY_MAX_ITEMS]]
+    if len(values) > _CHART_SUMMARY_MAX_ITEMS:
+        shown.append("...")
+    return ", ".join(shown)
+
+
+def _chart_series_summary(item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return None
+    name = item.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    label = _truncate_summary_text(name)
+    data = item.get("data")
+    if isinstance(data, list):
+        sample = _chart_sample(data, _CHART_SUMMARY_MAX_VALUE)
+        return f"{label} [{sample}]"
+    return label
+
+
+def _summarize_chart_props(props: dict[str, Any]) -> list[str]:
+    chart_type = props.get("type")
+    type_label = chart_type if isinstance(chart_type, str) else "unknown"
+    title = _chart_literal_string(props.get("title"))
+    title_path = _chart_binding_path(props.get("title"))
+    header = f"Chart ({type_label})"
+    if title:
+        header = f"{header}: {_truncate_summary_text(title, 256)}"
+    elif title_path:
+        header = f"{header}: title bound to {_truncate_summary_text(title_path)}"
+    lines = [_bounded_line(header)]
+
+    categories = _chart_literal_array(props.get("categories"))
+    categories_path = _chart_binding_path(props.get("categories"))
+    series = _chart_literal_array(props.get("series"))
+    series_path = _chart_binding_path(props.get("series"))
+
+    if categories is not None:
+        line = f"categories ({len(categories)})"
+        if categories:
+            line = f"{line}: {_chart_sample(categories)}"
+        lines.append(_bounded_line(line))
+    elif categories_path:
+        lines.append(
+            _bounded_line(f"categories bound to {_truncate_summary_text(categories_path)}")
+        )
+
+    if series is not None:
+        total_points = 0
+        for item in series:
+            if isinstance(item, dict) and isinstance(item.get("data"), list):
+                total_points += len(item["data"])
+        summaries = [
+            summary
+            for summary in (_chart_series_summary(item) for item in series[:_CHART_SUMMARY_MAX_ITEMS])
+            if summary
+        ]
+        if len(series) > _CHART_SUMMARY_MAX_ITEMS:
+            summaries.append("...")
+        line = f"series ({len(series)})"
+        if summaries:
+            line = f"{line}: {', '.join(summaries)}"
+        lines.append(_bounded_line(line))
+        lines.append(f"total points: {total_points}")
+    elif series_path:
+        lines.append(
+            _bounded_line(f"series bound to {_truncate_summary_text(series_path)}")
+        )
+    return lines
+
+
 def _extract_component_text(component_node: dict[str, Any]) -> list[str]:
     component = component_node.get("component")
     if not isinstance(component, dict):
@@ -56,6 +166,8 @@ def _extract_component_text(component_node: dict[str, Any]) -> list[str]:
             action = props.get("action")
             if isinstance(action, dict) and action.get("name"):
                 snippets.append(f"Action: {action['name']}")
+        elif component_name == "Chart":
+            snippets.extend(_summarize_chart_props(props))
     return snippets
 
 
