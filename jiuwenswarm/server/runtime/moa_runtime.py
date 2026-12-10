@@ -156,6 +156,9 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
     core_group = ResolvedModelGroup.model_validate(resolved.model_dump())
     candidate: dict[str, Any] = {"model_group_id": selected.id, "aggregator_route_id": core_group.routes[0].route_id}
     if len(core_group.routes) > 1:
+        from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+
+        store = ConsultationPolicyStore()
         connection = _resolve_moa_jev_connection(config)
         experimental = build_moa_config_from_frontend(
             {}, config, resolve_value=resolve_env_vars, validate_connection=False,
@@ -163,7 +166,7 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
         settings = experimental["multi_model_collaboration"]
         verifier = {"type": "group_model", "interval": settings["verifier_interval"]}
         candidate.update({
-            "consultation_skill_dir": None,
+            "consultation_skill_dir": str(store.root.resolve() / store.directory.name),
             "verifier": verifier,
             "persist_reference_proposals": settings["persist_reference_proposals"],
             "reference_timeout": settings["reference_timeout"],
@@ -181,10 +184,6 @@ def resolve_moa_settings(config: dict[str, Any], selection: ModelSelection | dic
             },
         })
         if connection is not None:
-            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
-
-            store = ConsultationPolicyStore()
-            candidate["consultation_skill_dir"] = str(store.root.resolve() / store.directory.name)
             candidate["jev"] = connection
             verifier.update({
                 "type": "jev",
@@ -317,10 +316,13 @@ async def build_moa_runtime(config: dict[str, Any], selection: ModelSelection | 
         scorer.progress = progress
         runtime.config = MoAConfig(
             reference_models=references, mode="verifier_routed", scorer=scorer,
-            verifier=VerifierConfig(interval=verifier["interval"], n_evaluations=3),
+            verifier=VerifierConfig(
+                interval=verifier["interval"], n_evaluations=3, consultation_on_demand=True,
+            ),
             persist_reference_proposals=candidate["persist_reference_proposals"],
             reference_timeout=candidate["reference_timeout"] + 5.0,
             reference_context_builder=context_builder,
+            consultation_skill_dir=candidate["consultation_skill_dir"],
         )
         return runtime
 

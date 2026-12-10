@@ -663,8 +663,14 @@ async def test_restored_selection_drives_moa_independently_of_archival_bool(rout
 
 
 @pytest.mark.asyncio
-async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_approval(router, monkeypatch):
-    parent, config, metadata, _, _ = router
+async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_approval(
+    router, monkeypatch, tmp_path,
+):
+    from openjiuwen.harness.moa.skillopt import PolicyEdit
+
+    from jiuwenswarm.server.runtime import moa_policy
+
+    parent, config, metadata, _, warmup = router
     primary = config["models"]["defaults"][0]
     primary["model_client_config"].update({
         "client_provider": "OpenAI", "api_base": "https://example.test/v1", "api_key": "fixture-key",
@@ -676,24 +682,68 @@ async def test_restored_group_switches_verifier_on_new_task_but_retains_it_for_a
     config["models"]["groups"][0]["routes"].append({"route_id": "reference", "model_id": "model-b"})
     monkeypatch.setattr(moa_runtime, "resolve_moa_settings", resolve_moa_settings)
     monkeypatch.setattr("jiuwenswarm.common.config.get_crypto_provider", lambda: None)
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
-    metadata["restored"] = {"moa_enabled": True, "model_selection": GROUP}
+    monkeypatch.setattr(moa_policy, "get_user_workspace_dir", lambda: tmp_path)
+    store = moa_policy.ConsultationPolicyStore()
+    session_id = "restored"
+    metadata[session_id] = {"moa_enabled": True, "model_selection": GROUP}
+    create_child = parent._new_session_scoped_adapter
+    runtimes = []
 
-    fallback_settings, _, fallback_fingerprint = resolve_moa_settings(config, GROUP)
-    assert fallback_settings["verifier"]["type"] == "group_model"
-    fallback = await parent._get_or_create_session_adapter("restored")
-    assert fallback._moa_fingerprint == fallback_fingerprint
-    assert await parent._get_or_create_session_adapter("restored") is fallback
+    def new_child(sid):
+        assert sid == session_id
+        child = create_child(sid)
+        create_instance = child.create_instance
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
-    assert await parent._get_or_create_session_adapter("restored", retain_moa_snapshot=True) is fallback
-    fallback.cleanup.assert_not_awaited()
-    jev_settings, _, jev_fingerprint = resolve_moa_settings(config, GROUP)
-    assert jev_settings["verifier"]["type"] == "jev"
-    next_task = await parent._get_or_create_session_adapter("restored")
-    assert next_task is not fallback and next_task._moa_fingerprint == jev_fingerprint
-    fallback.cleanup.assert_awaited_once()
-    assert metadata["restored"]["model_selection"] == GROUP
+        async def create(overrides, **kwargs):
+            await create_instance(overrides, **kwargs)
+            child._moa_runtime = await moa_runtime.build_moa_runtime(
+                overrides["moa_config_snapshot"], overrides["moa_model_selection"],
+            )
+            runtimes.append(child._moa_runtime)
+            child.cleanup.side_effect = child._moa_runtime.aclose
+
+        child.create_instance = create
+        return child
+
+    parent._new_session_scoped_adapter = new_child
+    try:
+        monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
+        initial = await parent._get_or_create_session_adapter(session_id)
+        initial_runtime = initial._moa_runtime
+        assert initial_runtime.config.mode == "jev_routed"
+        shared_path = str(store.directory.resolve())
+        assert initial_runtime.config.consultation_skill_dir == shared_path
+        assert store.publish(1, PolicyEdit("early_direction", "check_then_consult"))
+        published = store.read()
+
+        monkeypatch.delenv("TYPESAFE_API_KEY")
+        assert await parent._get_or_create_session_adapter(session_id, retain_moa_snapshot=True) is initial
+        initial.cleanup.assert_not_awaited()
+        fallback = await parent._get_or_create_session_adapter(session_id)
+        assert fallback is not initial
+        assert fallback._moa_runtime.config.mode == "verifier_routed"
+        assert fallback._moa_runtime.config.consultation_skill_dir == shared_path
+        assert fallback._moa_fingerprint != initial._moa_fingerprint
+        assert await parent._get_or_create_session_adapter(session_id) is fallback
+        initial.cleanup.assert_awaited_once()
+        assert store.read() == published
+
+        monkeypatch.setenv("TYPESAFE_API_KEY", "fixture-jev-key")
+        assert await parent._get_or_create_session_adapter(session_id, retain_moa_snapshot=True) is fallback
+        fallback.cleanup.assert_not_awaited()
+        restored = await parent._get_or_create_session_adapter(session_id)
+        assert restored is not initial and restored is not fallback
+        assert restored._moa_runtime.config.mode == "jev_routed"
+        assert restored._moa_runtime.config.consultation_skill_dir == shared_path
+        assert restored._moa_fingerprint == initial._moa_fingerprint
+        fallback.cleanup.assert_awaited_once()
+        assert metadata[session_id]["model_selection"] == GROUP
+        assert store.read() == published
+        assert store.revision_hint() == 2
+        assert [call.kwargs["session_id"] for call in warmup.await_args_list] == [session_id] * 3
+    finally:
+        for runtime in runtimes:
+            await runtime.aclose()
 
 
 @pytest.mark.asyncio

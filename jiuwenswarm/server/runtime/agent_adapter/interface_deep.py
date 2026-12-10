@@ -8807,23 +8807,29 @@ class JiuWenSwarmDeepAdapter:
         return getattr(getattr(runtime, "config", None), "consultation_skill_dir", None)
 
     async def _attach_moa_product_rails(self) -> None:
-        """Attach task capture to the JEV execution root."""
+        """Prepare the consultation baseline and attach JEV-only task capture."""
         instance = self._instance
         if instance is None or getattr(self, "_moa_product_rails_instance", None) is instance:
             return
         skill_dir = self._consultation_skill_dir()
         if skill_dir is None:
             return
-        from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
-        from jiuwenswarm.server.runtime.moa_policy_evolution import PolicyCaptureRail, PolicyTaskOwner
+        from jiuwenswarm.server.runtime.moa_policy import PolicyBaselineRail
 
         directory = Path(skill_dir)
-        owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
-        # Core's MoA retirement hook reads this optional host-owned binding.
-        setattr(instance, "_moa_scope_owner", owner)
-        capture = PolicyCaptureRail(owner, directory)
-        instance.add_rail(capture)
-        self._moa_root_rails = (capture,)
+        migration = PolicyBaselineRail(directory)
+        instance.add_rail(migration)
+        self._moa_root_rails = (migration,)
+        if self._moa_runtime.config.mode == "jev_routed":
+            from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+            from jiuwenswarm.server.runtime.moa_policy_evolution import PolicyCaptureRail, PolicyTaskOwner
+
+            owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
+            # Core's MoA retirement hook reads this optional host-owned binding.
+            setattr(instance, "_moa_scope_owner", owner)
+            capture = PolicyCaptureRail(owner)
+            instance.add_rail(capture)
+            self._moa_root_rails += (capture,)
         self._moa_product_rails_instance = instance
 
 
