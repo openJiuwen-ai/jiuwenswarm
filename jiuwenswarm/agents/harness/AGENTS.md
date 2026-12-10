@@ -61,7 +61,7 @@ DeepResearch 主研究 SDK 与 runner 日志由 [[S_24]] 维护，包含日志�
 
 | 术语 | 含义 |
 | --- | --- |
-| 用户画像刷新 | 保留冷缓存首次等待，正常空结果按同步周期检查，失败短暂冷却，同身份并发合并 [[S_27]] |
+| 用户画像刷新 | 过期缓存先用旧内容并后台刷新，冷缓存首次最多等 1 秒，正常空结果按同步周期检查，失败短暂冷却，同身份并发合并 [[S_27]] |
 | todo 主链 | `TodoStatus` 四值 `pending` / `in_progress` / `completed` / `cancelled`，todo.json 整表覆盖式存储 [[S_01]] |
 | 变体存储 | `TodoToolkit` 用独立枚举 `waiting` / `running` / `completed` / `cancelled`（`running` 从未被写入），与主链两种存储互不混用 [[S_01]] |
 | 代际 token | 会话级版本号。bump 后旧代 todo 在**执行层被过滤、展示层保留**（backlog）；agent-core 侧只读打标，写侧唯一 bump 点在 `todo_resume.bump_todo_generation_token` [[S_01]] [[S_05]] |

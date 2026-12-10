@@ -458,6 +458,10 @@ class SkillSleepRail(DeepAgentRail):
         # folded display/alias name -> skills/<dir> directory name (TTL cache)
         self._alias_cache: dict[str, str] | None = None
         self._alias_ts = 0.0
+        # folded directory name -> (skills dir, directory name) candidates,
+        # listing only (TTL cache); see _resolve_folded_identity.
+        self._dir_index_cache: dict[str, list[tuple[str, str]]] | None = None
+        self._dir_index_ts = 0.0
         self._load_last_skills()
 
     @property
@@ -714,7 +718,7 @@ class SkillSleepRail(DeepAgentRail):
         if _SKILL_IDENTITY_RE.match(name):
             folded = _fold_identity(name)
             if folded:
-                resolved = self._skill_dir_aliases().get(folded)
+                resolved = self._resolve_folded_identity(folded)
                 if resolved:
                     return resolved
             return name
@@ -722,10 +726,56 @@ class SkillSleepRail(DeepAgentRail):
         #    else falls back to the raw name (legacy behaviour).
         folded = _fold_identity(name)
         if folded:
-            resolved = self._skill_dir_aliases().get(folded)
+            resolved = self._resolve_folded_identity(folded)
             if resolved:
                 return resolved
         return name
+
+    def _resolve_folded_identity(self, folded: str) -> str:
+        """Map a folded name to its ``skills/<dir>`` directory name.
+
+        Directory names are tried first against a listing-only index (one
+        ``scandir`` per skills dir, no file reads), stat-ing ``SKILL.md`` of the
+        matching candidate only. The full frontmatter alias scan reads every
+        SKILL.md (~0.1s for ~400 skills, on the event loop), so it runs only
+        when no directory matches, i.e. for display titles.
+        """
+        for base, dir_name in self._skill_dir_index().get(folded, ()):
+            if os.path.isfile(os.path.join(base, dir_name, "SKILL.md")):
+                return dir_name
+        return self._skill_dir_aliases().get(folded, "")
+
+    def _skill_dir_index(self) -> dict[str, list[tuple[str, str]]]:
+        """Folded directory name -> ``(skills dir, directory name)`` candidates.
+
+        Same order as the alias scan's directory pass (skills dirs in
+        registration order, entries sorted), so the first candidate that holds
+        a SKILL.md is the one that scan would pick. Any failure yields an empty
+        index; the caller then falls back to the alias scan.
+        """
+        now = time.monotonic()
+        if (
+            self._dir_index_cache is not None
+            and now - self._dir_index_ts < _SKILL_DIR_ALIAS_TTL_SEC
+        ):
+            return self._dir_index_cache
+        index: dict[str, list[tuple[str, str]]] = {}
+        try:
+            for base in self._runner.current_skills_dirs() or []:
+                base_text = str(base)
+                try:
+                    with os.scandir(base_text) as it:
+                        names = sorted(entry.name for entry in it if entry.is_dir())
+                except OSError:
+                    continue
+                for dir_name in names:
+                    index.setdefault(_fold_identity(dir_name), []).append(
+                        (base_text, dir_name)
+                    )
+        except Exception:
+            logger.debug("[SkillSleepRail] skill dir index scan failed", exc_info=True)
+        self._dir_index_cache, self._dir_index_ts = index, now
+        return index
 
     def _attributed_skill(self, ctx: AgentCallbackContext, session_id: str) -> str:
         active = _resolve_active_skill_name(ctx, session_id)

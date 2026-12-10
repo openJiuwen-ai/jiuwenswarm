@@ -33,4 +33,5 @@ class AgentServerHookEvents(HookEventBase):
     BEFORE_MCP_HTTP = HookEventBase.get_event("before_mcp_http")
     IMAGE_ARTIFACT_POST_PROCESS = HookEventBase.get_event("image_artifact_post_process")
     ARTIFACT_POST_PROCESS = HookEventBase.get_event("artifact_post_process")
+    ARTIFACT_NOTIFY = HookEventBase.get_event("artifact_notify")
     AGENT_RELOAD_CONFIG = HookEventBase.get_event("agent_reload_config")
