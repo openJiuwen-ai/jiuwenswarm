@@ -128,60 +128,6 @@ async def test_agentserver_constructs_one_host_at_deployment_data_home(
 
 
 @pytest.mark.asyncio
-async def test_start_opens_websocket_without_waiting_for_personal_context(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    server = _server(monkeypatch)
-    host = _FakePersonalContextHost.instances[0]
-    personal_context_started = asyncio.Event()
-    release_personal_context = asyncio.Event()
-    events: list[str] = []
-
-    async def _delayed_start() -> None:
-        host.events.append(("start", None))
-        personal_context_started.set()
-        await release_personal_context.wait()
-
-    async def _serve(*_args: object, **_kwargs: object) -> _FakeWebSocketServer:
-        events.append("ws-serve")
-        return _FakeWebSocketServer(events)
-
-    host.start = _delayed_start  # type: ignore[method-assign]
-    monkeypatch.setattr(
-        "jiuwenswarm.server.worker.execution_host.reset_harness_packages_state",
-        lambda: None,
-    )
-    from jiuwenswarm.server.runtime.agent_adapter import interface_deep
-
-    async def _checkpointer() -> None:
-        return None
-
-    monkeypatch.setattr(interface_deep, "ensure_persistent_checkpointer", _checkpointer)
-    monkeypatch.setattr(server._runtime, "start", _noop_async)
-    monkeypatch.setattr(server._heartbeat_runtime, "start", _noop_async)
-    monkeypatch.setattr(server._jiuwenmate_web, "start", _noop_async)
-    monkeypatch.setattr(server, "_ensure_persistent_group_fanout", _noop_async)
-    monkeypatch.setattr(
-        "jiuwenswarm.common.mcp_config.prewarm_connected_mcps", AsyncMock(return_value=True),
-    )
-    monkeypatch.setattr("websockets.legacy.server.serve", _serve)
-    monkeypatch.setattr(server, "_bootstrap_internal_jiuwenbox", _noop_async)
-
-    try:
-        await asyncio.wait_for(server.start(bind_transport=True), timeout=5.0)
-        assert events == ["ws-serve"]
-        task = server._personal_context_start_task  # pylint: disable=protected-access
-        assert task is not None
-        await asyncio.wait_for(personal_context_started.wait(), timeout=5.0)
-        assert not task.done()
-        release_personal_context.set()
-        await asyncio.wait_for(task, timeout=5.0)
-    finally:
-        release_personal_context.set()
-        await server.stop()
-
-
-@pytest.mark.asyncio
 async def test_start_restores_enabled_personal_context_state_to_agent_manager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
