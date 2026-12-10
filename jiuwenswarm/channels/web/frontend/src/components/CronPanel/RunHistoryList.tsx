@@ -38,6 +38,9 @@ type RunStatusKey = 'completed' | 'aborted' | 'timeout' | 'failed' | 'awaiting_a
 
 const RUN_STATUS_ORDER: RunStatusKey[] = ['completed', 'aborted', 'timeout', 'failed', 'awaiting_approval', 'running', 'skipped'];
 
+/** 终态运行：跳转按历史会话打开（历史恢复）。 */
+const TERMINAL_RUN_STATUSES = new Set<string>(['completed', 'aborted', 'timeout', 'failed', 'skipped']);
+
 function runStatusKey(status: string): RunStatusKey {
   const raw = String(status || '').trim().toLowerCase();
   return (RUN_STATUS_ORDER as string[]).includes(raw) ? (raw as RunStatusKey) : 'failed';
@@ -314,11 +317,20 @@ export default function RunHistoryList({ jobs, focusJobId, onSelectSession }: Ru
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              // 跳历史会话：终态运行走历史恢复（否则会走进
-                              // 立即执行的 keep-live 逻辑，页面停在「执行中」）；
-                              // running 的运行仍走直播。
+                              // 跳历史会话按运行状态分三路：终态（completed/
+                              // aborted/timeout/failed/skipped）走通知跳转通道
+                              // 做历史恢复——否则会走进立即执行的 keep-live
+                              // 逻辑，页面停在「执行中」；running 走直播；
+                              // 待审批走既有 reusePendingApproval 路径回放
+                              // 审批卡，用户能看到并处理待审批卡片。
+                              if (run.status === 'awaiting_approval') {
+                                onSelectSession(run.exec_session_id || '', {
+                                  reusePendingApproval: true,
+                                });
+                                return;
+                              }
                               onSelectSession(run.exec_session_id || '', {
-                                historyView: run.status !== 'running',
+                                historyView: TERMINAL_RUN_STATUSES.has(run.status),
                                 job_id: run.job_id || '',
                                 job_name: jobs.find((job) => job.id === run.job_id)?.name,
                               });
