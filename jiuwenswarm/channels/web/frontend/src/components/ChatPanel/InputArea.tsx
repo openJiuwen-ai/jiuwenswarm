@@ -5394,33 +5394,39 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                                   <span className="chat-mode-select__label">{t('swarmflow.toggleLabel')}</span>
                                 </span>
                                 <div className="chat-mode-select__option-actions">
-                                  <button
-                                    ref={swarmflowConfigBtnRef}
-                                    type="button"
-                                    className={cx(
-                                      'chat-mode-select__config-btn',
-                                      !swarmflowActive && 'chat-mode-select__config-btn--disabled',
-                                    )}
-                                    aria-haspopup="menu"
-                                    aria-expanded={swarmflowConfigPanelOpen}
-                                    data-testid="chat-panel-input-attach-menu-swarmflow-config"
-                                    title={t('swarmflow.configTitle')}
-                                    disabled={!swarmflowActive}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (!swarmflowActive) return;
-                                      if (!swarmflowConfigPanelOpen) {
-                                        if (swarmflowConfigBtnRef.current) {
-                                          setSwarmflowConfigAnchor(
-                                            swarmflowConfigBtnRef.current.getBoundingClientRect(),
-                                          );
+                                  {/* 企业版隐藏配置入口：配置面板只有 token 预算一项，
+                                      而企业部署的会话内预算上限由管理面
+                                      （team_swarmflow_policy.swarmflow_budget）下发，
+                                      用户面不配置——隐藏按钮而非面板内留白。 */}
+                                  {!enterprise && (
+                                    <button
+                                      ref={swarmflowConfigBtnRef}
+                                      type="button"
+                                      className={cx(
+                                        'chat-mode-select__config-btn',
+                                        !swarmflowActive && 'chat-mode-select__config-btn--disabled',
+                                      )}
+                                      aria-haspopup="menu"
+                                      aria-expanded={swarmflowConfigPanelOpen}
+                                      data-testid="chat-panel-input-attach-menu-swarmflow-config"
+                                      title={t('swarmflow.configTitle')}
+                                      disabled={!swarmflowActive}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!swarmflowActive) return;
+                                        if (!swarmflowConfigPanelOpen) {
+                                          if (swarmflowConfigBtnRef.current) {
+                                            setSwarmflowConfigAnchor(
+                                              swarmflowConfigBtnRef.current.getBoundingClientRect(),
+                                            );
+                                          }
                                         }
-                                      }
-                                      setSwarmflowConfigPanelOpen((open) => !open);
-                                    }}
-                                  >
-                                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                                  </button>
+                                        setSwarmflowConfigPanelOpen((open) => !open);
+                                      }}
+                                    >
+                                      <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                   <Switch
                                     checked={swarmflowActive}
                                     disabled={swarmflowToggleDisabled}
@@ -6312,7 +6318,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
               </form>
             </div>
           ) : null}
+          {/* 企业版不配置会话内预算：配置按钮已隐藏，面板渲染再加一道
+              兜底，防止状态残留导致空面板打开。 */}
           {swarmflowConfigPanelOpen &&
+            !enterprise &&
             swarmflowConfigAnchor &&
             activeSessionId &&
             swarmflowAllowed &&
