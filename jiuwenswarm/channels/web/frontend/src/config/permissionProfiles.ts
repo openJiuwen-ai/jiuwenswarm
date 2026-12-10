@@ -18,6 +18,16 @@ export function effectivePermissionProfile(
   return persistedProfile;
 }
 
+/** Resolve the Web config facade using the permission boundary as the authority. */
+export function resolveComposerPermissionProfile(config?: Readonly<Record<string, unknown>> | null): Permission {
+  const enabled = config?.permissions_enabled;
+  if (enabled === false || enabled === 'false') return 'full_access';
+  if (enabled === true || enabled === 'true') {
+    return config?.permissions_profile === 'automatic' ? 'automatic' : 'default';
+  }
+  return config?.permissions_profile === 'full_access' ? 'full_access' : 'default';
+}
+
 const TEAM_PERMISSION_SELECTION_KEY = 'jiuwenswarm.teamPermissionSelection.';
 
 /** An initial WebUI preference, used only for displaying the read-only picker. */

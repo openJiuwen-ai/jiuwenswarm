@@ -1,3 +1,4 @@
+import { resolveComposerPermissionProfile } from './config/permissionProfiles';
 import { MemoryPage } from './features/memory/MemoryPage';
 import { applyMemorySnapshot, getMemoryRevision, useMemoryEnabled } from './features/memory/featureConfig';
 import { gatewayFetch } from './services/gatewayFetch';
@@ -755,13 +756,7 @@ function AppContent({
   );
   const loadPersonalContextConfig = usePersonalContextStore((s) => s.loadConfig);
   const [serverConfig, setServerConfig] = useState<Record<string, unknown> | null>(null);
-  const composerPermissionProfile = (
-    serverConfig?.permissions_profile === 'automatic'
-      ? 'automatic'
-      : serverConfig?.permissions_enabled === 'false'
-        ? 'full_access'
-        : 'default'
-  );
+  const composerPermissionProfile = resolveComposerPermissionProfile(serverConfig);
   const trajectoryDiagnosisEnabled = useTrajectoryDiagnosisEnabled();
   const [configError, setConfigError] = useState<string | null>(null);
   const [configReady, setConfigReady] = useState(false);
