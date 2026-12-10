@@ -386,7 +386,8 @@ async def test_handle_command_compact_attributes_team_work_to_live_leader(server
         lambda channel_id, session_id: MockAgent(),
     )
     monkeypatch.setattr(team_package, "get_team_manager", lambda channel_id: team_manager)
-    monkeypatch.setattr(agent_observability, "sync_agent_observability", lambda: None)
+    # 新契约下 sync 返回本请求的观测判定；本用例关注开启观测时的归因。
+    monkeypatch.setattr(agent_observability, "sync_agent_observability", lambda: True)
     monkeypatch.setattr(
         harness_observability,
         "open_agent_run_span",

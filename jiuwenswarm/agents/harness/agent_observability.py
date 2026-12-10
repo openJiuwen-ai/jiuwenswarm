@@ -171,7 +171,7 @@ def _release_file_exporter_fanout(runtime: str) -> None:
             logger.warning("[AgentObservability] file exporter fan-out shutdown failed: %s", exc)
 
 
-def sync_agent_observability(*, force: bool = False) -> None:
+def sync_agent_observability(*, force: bool = False) -> bool:
     """Synchronize single-agent observability state with current config.
 
     Called before each ``Runner.run_agent_streaming`` / ``Runner.run_agent`` so
@@ -191,6 +191,14 @@ def sync_agent_observability(*, force: bool = False) -> None:
     ``_force_ever_enabled``) to avoid init/shutdown churn across alternating
     requests; the normal config hot-reload teardown is unchanged when evolution
     is disabled.
+
+    Returns:
+        Whether observability should be open for *this* request. Callers that
+        gate a run root span on the verdict must not consult the process-wide
+        tracing flag directly: a remote member run may legitimately hold the
+        engine tracing flag (team-only observability) while ordinary sessions
+        run with observability disabled, so this per-request config verdict is
+        authoritative for whether a root span may be opened.
     """
     global _agent_observability_active, _force_ever_enabled
 
@@ -215,7 +223,7 @@ def sync_agent_observability(*, force: bool = False) -> None:
             logger.warning("[AgentObservability] trajectory runtime stop failed: %s", exc)
         if _agent_observability_active:
             shutdown_agent_observability()
-        return
+        return False
 
     try:
         traces_dir = str(cfg.get("traces_dir") or get_user_workspace_dir() / ".trace")
@@ -262,6 +270,7 @@ def sync_agent_observability(*, force: bool = False) -> None:
                 "Agent evolution observability initialization failed"
             ) from exc
         logger.warning("[AgentObservability] init failed: %s", exc)
+    return True
 
 
 def shutdown_agent_observability() -> None:

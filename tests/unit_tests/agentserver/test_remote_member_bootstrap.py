@@ -1596,18 +1596,29 @@ def test_open_member_run_root_span_binds_trace_attributes(monkeypatch):
         fake_bind,
     )
 
-    span = _mod._open_member_run_root_span(
+    span, tracing_acquired = _mod._open_member_run_root_span(
         session_id="s-1",
         channel_id="default",
         assembly_mode="agent.code.normal",
     )
 
-    assert opened == {"session_id": "s-1", "mode": "agent.code.normal"}
-    assert span is not None and span.name == "sentinel-root"
-    assert bound["span"] is span
-    assert bound["session_id"] == "s-1"
-    assert bound["mode"] == "agent.code.normal"
-    assert bound["channel_id"] == "default"
+    try:
+        assert opened == {"session_id": "s-1", "mode": "agent.code.normal"}
+        assert span is not None and span.name == "sentinel-root"
+        # 默认测试环境引擎观测未初始化，桥接不会 acquire demand。
+        assert tracing_acquired is False
+        assert bound["span"] is span
+        assert bound["session_id"] == "s-1"
+        assert bound["mode"] == "agent.code.normal"
+        assert bound["channel_id"] == "default"
+    finally:
+        # 环境异常导致桥接真的持有 demand 时也必须释放，避免泄漏到其他用例。
+        if tracing_acquired:
+            from jiuwenswarm.agents.harness.agent_observability import (
+                release_member_run_tracing,
+            )
+
+            release_member_run_tracing(True)
 
 
 def test_open_member_run_root_span_skips_binding_without_span(monkeypatch):
@@ -1621,14 +1632,24 @@ def test_open_member_run_root_span_skips_binding_without_span(monkeypatch):
         lambda span, **kwargs: bound.append(span),
     )
 
-    span = _mod._open_member_run_root_span(
+    span, tracing_acquired = _mod._open_member_run_root_span(
         session_id="s-1",
         channel_id="default",
         assembly_mode="agent",
     )
 
-    assert span is None
-    assert bound == []
+    try:
+        assert span is None
+        # 默认测试环境引擎观测未初始化，桥接不会 acquire demand。
+        assert tracing_acquired is False
+        assert bound == []
+    finally:
+        if tracing_acquired:
+            from jiuwenswarm.agents.harness.agent_observability import (
+                release_member_run_tracing,
+            )
+
+            release_member_run_tracing(True)
 
 
 def test_open_member_run_root_span_swallows_errors(monkeypatch):
@@ -1637,14 +1658,22 @@ def test_open_member_run_root_span_swallows_errors(monkeypatch):
 
     monkeypatch.setattr("openjiuwen.harness.observability.open_agent_run_span", fake_open)
 
-    assert (
-        _mod._open_member_run_root_span(
-            session_id="s-1",
-            channel_id="default",
-            assembly_mode="",
-        )
-        is None
+    span, tracing_acquired = _mod._open_member_run_root_span(
+        session_id="s-1",
+        channel_id="default",
+        assembly_mode="",
     )
+    try:
+        assert span is None
+        # 默认测试环境引擎观测未初始化，桥接不会 acquire demand。
+        assert tracing_acquired is False
+    finally:
+        if tracing_acquired:
+            from jiuwenswarm.agents.harness.agent_observability import (
+                release_member_run_tracing,
+            )
+
+            release_member_run_tracing(True)
 
 
 def test_close_member_run_root_span_closes_engine_span(monkeypatch):

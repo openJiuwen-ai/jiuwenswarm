@@ -577,3 +577,188 @@ def test_member_run_root_span_covers_team_only_observability():
             module.release_member_run_tracing(True)
         shutdown_observability()
         provider.shutdown()
+
+
+def _patch_ordinary_session_config(monkeypatch, module, *, enabled: bool) -> None:
+    """桩掉 ``sync_agent_observability`` 的配置来源与运行时副作用。
+
+    模拟普通 agent/code 会话的观测配置：trajectory UI、技能演进与 debug
+    force 全部关闭，仅 ``agent_observability.enabled`` 由参数决定。
+    """
+    from types import SimpleNamespace
+
+    from openjiuwen.extensions.observability.config import ObservabilityConfig
+
+    monkeypatch.setattr(
+        module, "get_config", lambda: {"agent_observability": {"enabled": enabled}}
+    )
+    monkeypatch.setattr(
+        module,
+        "load_trajectory_store_settings",
+        lambda config: SimpleNamespace(enabled=False),
+    )
+    monkeypatch.setattr(module, "get_skill_evolution_enabled", lambda config: False)
+    monkeypatch.setattr(module, "sync_trajectory_runtime", lambda settings, demand=None: None)
+    monkeypatch.setattr(module, "shutdown_trajectory_runtime", lambda demand="agent": True)
+    # 引擎 acquire 在 provider 已存在时仍会读取 config.enabled，必须返回真实
+    # ObservabilityConfig，不能用裸 object()。
+    monkeypatch.setattr(
+        module, "build_observability_config", lambda *args, **kwargs: ObservabilityConfig()
+    )
+    monkeypatch.setattr(module, "bind_agentarts_tracer_provider", lambda obs_cfg: None)
+    monkeypatch.setattr(module, "_force_ever_enabled", False)
+    monkeypatch.setattr(module, "_agent_observability_active", False)
+
+
+def test_sync_agent_observability_returns_false_when_disabled(monkeypatch):
+    """关闭观测的普通会话：sync 判定为 False（评审复查意见 4 的门控依据）。"""
+    module = _agent_observability_module()
+    _patch_ordinary_session_config(monkeypatch, module, enabled=False)
+    shutdown_calls = []
+    monkeypatch.setattr(
+        module, "shutdown_agent_observability", lambda: shutdown_calls.append("shutdown")
+    )
+
+    assert module.sync_agent_observability() is False
+    # active 为 False 时不会触发热卸载。
+    assert shutdown_calls == []
+
+
+def test_sync_agent_observability_returns_true_when_enabled(monkeypatch):
+    """开启观测的普通会话：sync 判定为 True 并 acquire provider。"""
+    module = _agent_observability_module()
+    _patch_ordinary_session_config(monkeypatch, module, enabled=True)
+    acquired = []
+    monkeypatch.setattr(
+        module, "acquire_observability", lambda obs_cfg: acquired.append(obs_cfg) or True
+    )
+
+    try:
+        assert module.sync_agent_observability() is True
+        assert acquired
+    finally:
+        module._agent_observability_active = False
+
+
+def test_sync_agent_observability_force_overrides_disabled_config(monkeypatch):
+    """/debug force 可以越过 disabled 配置拉起观测（sticky 开关置位）。"""
+    module = _agent_observability_module()
+    _patch_ordinary_session_config(monkeypatch, module, enabled=False)
+    acquired = []
+    monkeypatch.setattr(
+        module, "acquire_observability", lambda obs_cfg: acquired.append(obs_cfg) or True
+    )
+
+    try:
+        assert module.sync_agent_observability(force=True) is True
+        assert acquired
+        # force 置位 sticky 开关；monkeypatch teardown 会恢复原值。
+        assert module._force_ever_enabled is True
+    finally:
+        module._agent_observability_active = False
+
+
+def test_ordinary_session_stays_dark_while_member_run_holds_tracing(monkeypatch):
+    """评审复查意见 4 回归：team 成员运行期间，普通会话仍关闭观测。
+
+    仅 team 观测开启（agent_observability.enabled=false）时，成员桥接会
+    持有引擎 tracing 开关直到成员轮结束。普通 agent/code 请求（interface_deep
+    / commands 的调用模式）必须以自己的 sync 判定门控根 span，不能读到被
+    成员打开的全局开关而意外建 span；enabled 配置的正常采集不受门控影响。
+    """
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    import openjiuwen.harness.observability as agent_engine
+    from openjiuwen.agent_teams.observability import (
+        ObservabilityConfig,
+        init_observability,
+        shutdown_observability,
+    )
+    from openjiuwen.harness.observability import (
+        close_agent_run_span,
+        open_agent_run_span,
+    )
+
+    module = _agent_observability_module()
+
+    # 归一化全局状态：其他用例可能已动过 team/agent 观测生命周期。
+    shutdown_observability()
+    if agent_engine.is_tracing_enabled():
+        try:
+            agent_engine.release_observability()
+        except Exception:  # noqa: BLE001 - 归一化兜底，失败不阻断用例
+            pass
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    init_observability(
+        ObservabilityConfig(enabled=True, backend="otlp"),
+        tracer_provider_override=provider,
+        owns_provider=False,
+    )
+    tracing_bridged = False
+    ordinary_acquired = False
+    try:
+        # 普通会话的关闭配置（agent 观测/轨迹/技能演进全关）。
+        _patch_ordinary_session_config(monkeypatch, module, enabled=False)
+
+        # interface_deep / commands 修复后的门控模式：sync 判定 + 条件 open。
+        enabled = module.sync_agent_observability()
+        assert enabled is False
+        ordinary_span = (
+            open_agent_run_span(session_id="normal-s-1", mode="agent") if enabled else None
+        )
+        assert ordinary_span is None
+
+        # 成员桥接持有引擎开关（team-only 冷启动成员轮的等价状态）。
+        tracing_bridged = module.acquire_member_run_tracing()
+        assert tracing_bridged is True
+        # 引擎全局开关确实是开的：若普通入口不门控就会误建 span。
+        assert agent_engine.is_tracing_enabled()
+
+        # 成员运行期间普通会话仍关闭：配置判定 False → 不 open。
+        enabled = module.sync_agent_observability()
+        assert enabled is False
+        ordinary_span = (
+            open_agent_run_span(session_id="normal-s-2", mode="agent") if enabled else None
+        )
+        assert ordinary_span is None
+        assert not any("normal-s" in span.name for span in exporter.get_finished_spans())
+
+        # 成员自己的根 span 不受门控影响（桥接仍有效）。
+        member_span = open_agent_run_span(session_id="member-s-1", mode="agent")
+        assert member_span is not None
+        close_agent_run_span(member_span, session_id="member-s-1")
+        assert any("member-s-1" in span.name for span in exporter.get_finished_spans())
+
+        # 成员结束后释放桥接，开关归位，普通会话依旧关闭。
+        module.release_member_run_tracing(True)
+        tracing_bridged = False
+        assert not agent_engine.is_tracing_enabled()
+        assert module.sync_agent_observability() is False
+
+        # 对照：同一环境切 enabled 配置后门控放行，正常采集不回归。
+        _patch_ordinary_session_config(monkeypatch, module, enabled=True)
+        enabled = module.sync_agent_observability()
+        assert enabled is True
+        ordinary_acquired = agent_engine.is_tracing_enabled()
+        ordinary_span = (
+            open_agent_run_span(session_id="normal-s-3", mode="agent") if enabled else None
+        )
+        assert ordinary_span is not None
+        close_agent_run_span(ordinary_span, session_id="normal-s-3")
+        assert any("normal-s-3" in span.name for span in exporter.get_finished_spans())
+    finally:
+        module._agent_observability_active = False
+        if tracing_bridged:
+            module.release_member_run_tracing(True)
+        if ordinary_acquired:
+            try:
+                agent_engine.release_observability()
+            except Exception:  # noqa: BLE001 - 归一化兜底，失败不阻断用例
+                pass
+        shutdown_observability()
+        provider.shutdown()

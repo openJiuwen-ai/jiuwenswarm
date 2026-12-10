@@ -554,7 +554,7 @@ async def handle_command_compact(ctx: RequestContext) -> None:
             raise ValueError("Failed to get agent")
 
         await agent.ensure_instance()
-        await asyncio.to_thread(sync_agent_observability)
+        observability_enabled = await asyncio.to_thread(sync_agent_observability)
         execution_subject = None
         if is_team_mode(canonical_mode):
             from jiuwenswarm.agents.harness.team import get_team_manager
@@ -562,12 +562,18 @@ async def handle_command_compact(ctx: RequestContext) -> None:
             team_agent = get_team_manager(channel_id).get_team_agent(session_id)
             if team_agent is not None:
                 execution_subject = team_agent.observability_execution_subject(session_id)
-        run_span = open_agent_run_span(
-            session_id=session_id,
-            mode=params.get("mode", "agent"),
-            request_id=request.request_id,
-            run_id=request.request_id,
-            execution_subject=execution_subject,
+        # 仅 team 观测时远程成员会临时持有引擎 tracing 开关，这里以本次请求
+        # 自己的 sync 判定为准，成员运行期间关闭观测的 compact 也不建根 span。
+        run_span = (
+            open_agent_run_span(
+                session_id=session_id,
+                mode=params.get("mode", "agent"),
+                request_id=request.request_id,
+                run_id=request.request_id,
+                execution_subject=execution_subject,
+            )
+            if observability_enabled
+            else None
         )
         result_data = await agent.compress_context(session_id=session_id, return_state=True)
 
