@@ -1714,6 +1714,10 @@
         "description": "",
         "placeholder": ""
       },
+      "vision_model_ref": {
+        "title": "Auxiliary vision model",
+        "description": "Used when the organizing model cannot see images. Every selection validates again."
+      },
       "vision_enabled": {
         "title": "Image processing",
         "description": "Use the selected model for this media type. Turning this off retains the model selection."
@@ -4229,6 +4233,17 @@
     }
   },
   "personalContext": {
+    "vision": {
+      "none": "Not configured",
+      "unavailable": "Saved model (select again)",
+      "checking": "Validating; not yet applied",
+      "unconfirmed": "The save result is not yet confirmed. Reopen settings later to check.",
+      "saved": "Saved",
+      "failed": "Could not save. The previous setting is unchanged. Retry.",
+      "textSucceededImageFailed": "Text succeeded, images failed",
+      "imagesSucceeded": "Understood {{count}} images",
+      "imagesFailed": "{{count}} images could not be processed"
+    },
     "intro": {
       "title": "Personal Context — weaving knowledge into a network",
       "subtitle": "Turn scattered local documents and web sources into a clear, visual, structured knowledge brain in one click.",

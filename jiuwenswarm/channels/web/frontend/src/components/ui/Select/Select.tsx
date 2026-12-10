@@ -27,6 +27,7 @@ export type SelectOption = {
 type SelectBaseProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onChange' | 'value' | 'defaultValue'> & {
   options: readonly SelectOption[];
   invalid?: boolean;
+  allowReselect?: boolean;
   /** 无匹配选项时触发器显示的占位文案；不注入选项列表，仅影响触发器显示 */
   placeholder?: string;
   /** 面板顶部渲染的非交互头部（如分组标题）；不参与键盘导航与选项匹配 */
@@ -51,7 +52,7 @@ const EXIT_DURATION_MS = 120;
 
 /** 自定义下拉：面板挂到所属 dialog 或 body，样式复用 ui-dropdown-menu。 */
 export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select(
-  { options, invalid = false, className, onChange, value, defaultValue, multiple, disabled, onBlur, id, placeholder, panelHeader, showSelectedCheck = false, triggerLabel, maxPanelWidth, ...props },
+  { options, invalid = false, allowReselect = false, className, onChange, value, defaultValue, multiple, disabled, onBlur, id, placeholder, panelHeader, showSelectedCheck = false, triggerLabel, maxPanelWidth, ...props },
   forwardedRef,
 ) {
   const isControlled = value !== undefined;
@@ -170,7 +171,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
       return;
     }
     // 点击已选中项不重复触发 onChange（与原生 select 一致），仅关闭面板
-    if (option.value !== selected) {
+    if (option.value !== selected || allowReselect) {
       if (!isControlled) setInternalValue(option.value);
       onChange?.(option.value);
     }
