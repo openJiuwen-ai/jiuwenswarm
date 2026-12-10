@@ -99,8 +99,11 @@ def test_bundled_and_builtin_memory_agree_on_local_mode(monkeypatch, settings, e
 
 
 @pytest.mark.parametrize("install_id", [None, "  ", "jiuwenswarm-test"])
+@pytest.mark.parametrize("credential_present", [False, True])
 @pytest.mark.parametrize("supported", [False, True])
-def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install_id, supported):
+def test_local_memory_plugin_resolution_and_public_settings(
+    monkeypatch, install_id, credential_present, supported,
+):
     monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
     monkeypatch.setattr(plugin, "supports_local_memory", lambda: supported)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: supported)
@@ -111,19 +114,110 @@ def test_local_memory_plugin_resolution_and_public_settings(monkeypatch, install
     monkeypatch.setattr(managed, "get_config", lambda: host)
     monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: (package, {}))
     configured = bool(install_id and install_id.strip())
+    monkeypatch.setattr(
+        jiuwen_rail_builder,
+        "local_memory_service_bootstrap_state",
+        lambda: "initialized" if configured else "fresh",
+    )
+    monkeypatch.setattr(plugin, "ensure_local_memory_connection", lambda _: "jiuwenswarm-auto")
+    monkeypatch.setattr(
+        plugin, "local_memory_install_credentials_exist", lambda _: credential_present,
+    )
     assert managed.bundled_memory_uses_local(host)
-    assert managed.bundled_memory_available(host) == (configured and supported)
+    assert managed.bundled_memory_available(host) is supported
     assert managed.public_memory_plugin_settings() == {
         "mode": "local", "configured": configured, "supported": supported,
     }
-    if configured and supported:
+    if supported:
+        expected_install_id = (
+            install_id.strip()
+            if configured and credential_present
+            else "jiuwenswarm-auto"
+        )
         assert plugin.resolve_memory_plugin_options(host, package, {}) == {
-            "connection": "local", "install_id": install_id, "project": "integration-project",
+            "connection": "local", "install_id": expected_install_id,
+            "project": "integration-project",
         }
     else:
-        error = "does not support Swarm Local memory" if configured else "jiuwen-memory connect jiuwenswarm"
-        with pytest.raises(ValueError, match=error):
+        with pytest.raises(ValueError, match="does not support Swarm Local memory"):
             plugin.resolve_memory_plugin_options(host, package, {})
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_local_startup_checks_configured_credential(monkeypatch, valid):
+    monkeypatch.setattr(plugin, "is_enterprise", lambda: False)
+    monkeypatch.setattr(plugin, "supports_local_memory", lambda: True)
+    checked = []
+
+    def validate(install_id):
+        checked.append(install_id)
+        return valid
+
+    monkeypatch.setattr(plugin, "local_memory_install_credentials_valid", validate)
+    monkeypatch.setattr(plugin, "local_memory_install_credentials_exist", lambda _: True)
+    monkeypatch.setattr(plugin, "ensure_local_memory_connection", lambda _: "jiuwenswarm-current")
+    reconciled = []
+
+    def reconcile(install_id):
+        reconciled.append(install_id)
+        return "default"
+
+    monkeypatch.setattr(plugin, "reconcile_local_memory_config", reconcile)
+    options = plugin.resolve_memory_plugin_options(
+        {}, {"connection": "local", "install_id": "jiuwenswarm-saved"}, {},
+        validate_local_credentials=True,
+    )
+    assert reconciled == (["jiuwenswarm-saved"] if valid else [])
+    assert checked == ["jiuwenswarm-saved"]
+    assert options["install_id"] == ("jiuwenswarm-saved" if valid else "jiuwenswarm-current")
+
+
+def test_backfill_valid_install_preserves_current_swarm_yaml(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import yaml
+    from jiuwen_memory_entry.local import install
+    from jiuwenswarm.common import paths
+
+    path = tmp_path / "config.yaml"
+    original = {
+        "models": {"defaults": [{"alias": "separately-saved-model"}]},
+        "memory": {"builtin": {"jiuwen": {"install_id": "jiuwenswarm-saved", "hooks": True}}},
+    }
+    path.write_text(yaml.safe_dump(original), encoding="utf-8")
+    monkeypatch.setattr(paths, "get_config_file", lambda: path)
+    monkeypatch.setattr(install, "select_installation", lambda *_args, **_kw: SimpleNamespace(
+        project="default",
+    ))
+    assert jiuwen_rail_builder.reconcile_local_memory_config("jiuwenswarm-saved") == "default"
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["models"] == original["models"]
+    assert saved["memory"]["builtin"]["jiuwen"] == {
+        "install_id": "jiuwenswarm-saved", "hooks": True, "connection": "local", "project": "default",
+    }
+
+
+@pytest.mark.parametrize(
+    ("supported", "state", "reason"),
+    [
+        (False, "initialized", "does not support Swarm Local memory"),
+        (True, "existing-without-config", "data exists but service.yaml is missing"),
+    ],
+)
+def test_local_memory_gate_rejects_unsupported_or_existing_uninitialized_home(
+    monkeypatch, supported, state, reason,
+):
+    host = {"memory": {"builtin": {"jiuwen": {"mode": "local"}}}}
+    package = {"mode": "http"}
+    monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: (package, {}))
+    monkeypatch.setattr(
+        jiuwen_rail_builder, "local_memory_service_bootstrap_state", lambda: state,
+    )
+    monkeypatch.setattr(plugin, "supports_local_memory", lambda: supported)
+    monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: supported)
+
+    assert managed.bundled_memory_available(host) is False
+    assert reason in managed.bundled_memory_unavailable_reason(host)
 
 
 @pytest.mark.asyncio
@@ -137,6 +231,11 @@ async def test_unavailable_local_plugin_does_not_block_chat(tmp_path, monkeypatc
     monkeypatch.setattr(plugin, "get_config", lambda: host)
     monkeypatch.setattr(managed, "_bundled_memory_plugin_settings", lambda _: ({}, {}))
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: not install_id)
+    monkeypatch.setattr(
+        jiuwen_rail_builder,
+        "local_memory_service_bootstrap_state",
+        lambda: "existing-without-config",
+    )
     plugin.ensure_memory_plugin_installed()
     adapter = interface_deep.JiuWenSwarmDeepAdapter()
     adapter._config_base_cache = host
@@ -176,6 +275,7 @@ async def test_local_team_memory_uses_provider_membership_contract(monkeypatch, 
     )
     monkeypatch.setattr(agent_memory_provider, "AgentMemoryMemoryProvider", lambda **_: provider)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: True)
+    monkeypatch.setattr(jiuwen_rail_builder, "local_memory_install_credentials_exist", lambda _: True)
     config = {"memory": {"builtin": {"provider": "jiuwen", "jiuwen": {
         "mode": "local", "install_id": "jiuwenswarm-test",
     }}}}
@@ -199,10 +299,15 @@ async def test_unavailable_local_memory_does_not_fail_member_change(monkeypatch,
                           memory_project="test-project", config={"memory": {"builtin": {
                               "provider": "jiuwen", "jiuwen": {"mode": "local"},
                           }}})
+
+    def fail_without_local_service(_settings):
+        raise RuntimeError("Local memory service is not initialized")
+
+    monkeypatch.setattr(jiuwen_rail_builder, "ensure_local_memory_connection", fail_without_local_service)
     await team_memory_members.change_expert_membership(ctx, "expert", {}, added=added)
     assert (
         f"Memory membership change failed for expert (team=test-team, project=test-project, "
-        f"added={added}): ValueError"
+        f"added={added}): RuntimeError"
     ) in caplog.text
 
 
@@ -237,6 +342,7 @@ async def test_local_revocations_reach_the_local_membership(monkeypatch):
     monkeypatch.setenv("JIUWENSWARM_EDITION", "personal")
     monkeypatch.setattr(agent_memory_provider, "AgentMemoryMemoryProvider", lambda **_: provider)
     monkeypatch.setattr(jiuwen_rail_builder, "supports_local_memory", lambda: True)
+    monkeypatch.setattr(jiuwen_rail_builder, "local_memory_install_credentials_exist", lambda _: True)
     monkeypatch.setattr(managed, "managed_memory_http", NoJournal())
     monkeypatch.setattr(
         "jiuwenswarm.common.team_memory_binding.resolve_expert_memory_subject", lambda *args: "expert:poster",
