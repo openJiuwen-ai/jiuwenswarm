@@ -126,8 +126,11 @@ def _enumerate_probe_targets(config_base: dict[str, Any]) -> dict[tuple[str, str
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import (
         build_model_from_entry,
     )
+    from jiuwenswarm.common.model_config_validation import apply_global_stream_timeouts_to_entries
 
-    entries = [entry for entry in get_default_models(config_base) if isinstance(entry, dict)]
+    entries = apply_global_stream_timeouts_to_entries(
+        [entry for entry in get_default_models(config_base) if isinstance(entry, dict)], config_base,
+    )
     logger.info("[ImageModalityWarmup] enumerating %d configured model entry(ies)", len(entries))
 
     targets: dict[tuple[str, str], _ProbeTarget] = {}

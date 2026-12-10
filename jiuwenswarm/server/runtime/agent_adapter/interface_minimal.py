@@ -242,6 +242,7 @@ class MinimalAdapter:
             session_selection=stored,
             legacy_model_name=str(params.get("model_name") or "").strip() or None,
             can_access=self._model_selection_can_access,
+            single_agent_stream_defaults=True,
         ))
         identity = hashlib.sha256(resolved.model_dump_json().encode()).hexdigest()
         scope = resolve_scope(sid)

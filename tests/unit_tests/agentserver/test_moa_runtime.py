@@ -134,6 +134,20 @@ async def test_group_parameters_and_member_overrides_survive_compilation(moa_con
     await runtime.aclose()
 
 
+def test_single_agent_moa_models_use_global_stream_timeouts(moa_config):
+    from jiuwenswarm.server.runtime.moa_runtime import resolve_authorized_moa_group
+
+    moa_config["models"].update({"stream_first_chunk_timeout": 237, "stream_idle_timeout": 143})
+    moa_config["models"]["defaults"][1]["model_client_config"]["stream_idle_timeout"] = 90
+    original = deepcopy(moa_config)
+
+    group = resolve_authorized_moa_group(moa_config, SELECTION)
+
+    assert [route.model.client_options["stream_idle_timeout"] for route in group.routes] == [143, 90, 143]
+    assert all(route.model.client_options["stream_first_chunk_timeout"] == 237 for route in group.routes)
+    assert moa_config == original
+
+
 @pytest.mark.parametrize("jev_enabled", [False, True])
 @pytest.mark.parametrize("transport", ["auto", "stream", "invoke"])
 @pytest.mark.asyncio
