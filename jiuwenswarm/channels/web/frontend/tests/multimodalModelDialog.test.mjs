@@ -658,6 +658,7 @@ test('realtime saves a self-hosted vLLM-Omni model without an API key', async (t
     provider: 'vllm_omni_ws', protocol: 'realtime', api_base: 'ws://localhost:18809/v1/duplex',
     api_key: '', model_name: 'served-model', voice: '',
   } });
+  assert.equal(fieldNode('provider').querySelector('button').textContent, 'vLLM-Omni WebSocket');
   const button = get('settings-realtime-model-dialog-save-btn');
   assert.equal(button.disabled, false);
   await act(async () => button.click());
@@ -689,6 +690,20 @@ for (const language of ['zh','en']) {
     await act(async()=>button.click());
     assert.equal(state.writes.length,1);
     assert.equal(state.closed(),1);
+  });
+}
+
+for (const language of ['zh', 'en']) {
+  test(`realtime hides vLLM from provider choices (${language})`, async (t) => {
+    await mountDialog(t, 'understanding', language, { add: true });
+    await selectPurpose('realtime');
+    const provider = fieldNode('provider').querySelector('button');
+    assert.ok(provider.textContent.includes('Qwen Omni'));
+    await act(async () => provider.click());
+    const choices = [...document.querySelectorAll('[role="option"]')];
+    assert.deepEqual(choices.map((choice) => choice.getAttribute('data-variant')), ['qwen_omni', 'doubao']);
+    await act(async () => choices[1].click());
+    assert.ok(provider.textContent.includes('Doubao Seed-Realtime'));
   });
 }
 
