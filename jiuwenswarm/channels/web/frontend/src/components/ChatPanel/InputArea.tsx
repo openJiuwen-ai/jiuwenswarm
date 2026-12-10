@@ -6042,7 +6042,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     }
                     disabled={isWorkContextLocked}
                     data-tooltip={
-                      displayedProject?.project_dir ||
+                      activeSession?.project_dir || displayedProject?.project_dir ||
                       (isWorkContextLocked
                         ? t('multiSession.project.lockedProjectTitle')
                         : t('multiSession.project.chooseProjectDirectory'))
@@ -6189,7 +6189,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
           {workDialogOpen ? (
             <div className="chat-work-dialog-backdrop" role="presentation" data-testid="chat-panel-work-dialog">
               <form
-                className="chat-work-dialog"
+                className="chat-work-dialog project-editor"
                 data-testid="chat-panel-work-dialog-form"
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -6213,7 +6213,8 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                 <div className="chat-work-dialog__title" data-testid="chat-panel-work-dialog-title">
                   {t('multiSession.project.createBlank')}
                 </div>
-                <input
+                <label className="project-editor__label" htmlFor="chat-panel-work-dialog-name-input">{t('multiSession.project.nameField')}</label>
+          <input id="chat-panel-work-dialog-name-input"
                   className="chat-work-dialog__input"
                   data-testid="chat-panel-work-dialog-name-input"
                   value={projectNameDraft}
@@ -6247,7 +6248,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
                     data-testid="chat-panel-work-dialog-confirm"
                     disabled={!projectNameDraft.trim()}
                   >
-                    {t('multiSession.project.confirm')}
+                    {t('multiSession.project.createBlank')}
                   </button>
                 </div>
               </form>

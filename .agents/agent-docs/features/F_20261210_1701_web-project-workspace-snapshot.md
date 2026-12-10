@@ -1,0 +1,28 @@
+---
+id: F_20261210_1701_web-project-workspace-snapshot
+title: Web 项目多目录与聊天目录快照
+type: F
+author: zhongxiaotian
+author_email: zhongxiaotian@huawei.com
+modules: [jiuwenswarm/channels/web/frontend, jiuwenswarm/server/runtime/session, jiuwenswarm/runtime]
+files:
+  - jiuwenswarm/server/runtime/session/project_store.py
+  - jiuwenswarm/runtime/session_provisioner.py
+  - jiuwenswarm/server/runtime/session/session_metadata.py
+  - jiuwenswarm/agents/harness/common/rails/runtime_prompt_rail.py
+  - jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ProjectDirectoryList.tsx
+  - tests/unit_tests/runtime/test_session_create_provisioner.py
+designs: [D-20261208-1508-multi-root-workspace]
+---
+
+# Web 项目多目录与聊天目录快照
+
+项目登记表保存按顺序排列的主目录和附加目录。两个 Web 新建入口和侧栏编辑器共用文件夹列表。编辑通过既有 `project.rename` 方法提交，服务端在同一把锁内检查版本、同模式同目录同名冲突、目录边界并保存。未指定版本的客户端仍可改名。
+
+创建 Web 聊天时，服务端把 `cwd` 和有序的 `workspace_roots` 存入会话的 `metadata.json`。恢复和后续请求以会话快照为准。只有原主目录的历史聊天保留原主目录。权限组件继续接收本次会话的目录；普通 Web 用户消息中的项目路径由运行时环境块提供。
+
+`runtime.paths` 在 `<environment_context>` 中列出实际 cwd 和目录清单，保留 develop 的其他路径提示。运行时从主目录读取有长度限制的 `AGENTS.md`，沿用已有项目技能发现逻辑。
+
+回归用例 `test_web_project_roots_survive_promotion_and_cold_restore` 创建两个真实项目目录，在 S1 首条消息前交换主附目录，然后新建 S2。它清除会话缓存，检查两者的磁盘数据、请求输入和模型调用前渲染出的提示。
+
+已在独立实例中用 Edge 验证侧栏新建、输入区新建入口、添加和提升目录、取消和保存编辑。通过 Web 网关创建 S1，编辑主目录，刷新后创建 S2，两份会话元数据依次保存了 `orders-api` 和 `orders-web` 作为 cwd。

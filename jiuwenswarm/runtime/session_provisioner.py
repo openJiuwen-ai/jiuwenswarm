@@ -826,10 +826,7 @@ class RuntimeSessionProvisioner:
                     )
                 if channel_id == "web" and project.project_dir:
                     project_dir = project.project_dir
-                    workspace_snapshot = {
-                        "cwd": project_dir,
-                        "workspace_roots": [d["path"] for d in project_store.project_directories(project)],
-                    }
+                    workspace_snapshot = project_store.project_workspace_snapshot(project)
 
                 project_work_mode = project.work_mode or DEFAULT_WEB_WORK_MODE
                 if has_explicit_work_mode and project_work_mode != binding.work_mode:
@@ -1077,6 +1074,7 @@ class RuntimeSessionProvisioner:
                                 mode=canonical_mode,
                                 project_dir=project_dir,
                                 project_id=project_id,
+                                workspace_snapshot=workspace_snapshot,
                                 persist_session=False,
                                 work_mode=final_work_mode,
                                 model=leader_model,

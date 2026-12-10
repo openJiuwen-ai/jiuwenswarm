@@ -660,6 +660,8 @@ def _apply_metadata_defaults_with_inference(
         if sanitized != metadata["title"]:
             metadata["title"] = sanitized
 
+    from agent_gateway.common.work_mode import is_default_project_id
+
     # 常量默认字段:不触发写盘
     metadata.setdefault("project_dir", "")
     metadata.setdefault("project_id", "")
@@ -820,6 +822,14 @@ def _apply_metadata_defaults_with_inference(
                         changed = True
                         changed_fields.add("project_id")
                         break
+
+    if (metadata.get("channel_id") == "web" and metadata.get("project_id")
+            and not is_default_project_id(metadata["project_id"]) and metadata.get("project_dir")
+            and "workspace_snapshot" not in metadata):
+        primary = metadata["project_dir"]
+        metadata["workspace_snapshot"] = {"cwd": primary, "workspace_roots": [primary]}
+        changed = True
+        changed_fields.add("workspace_snapshot")
 
     # 确定性推断成功时异步写盘(不阻塞读路径)
     if changed and background_writeback:
@@ -1277,6 +1287,9 @@ def _write_metadata_unfenced(
 
         # Recheck after merging so partial writes follow the current binding.
         to_write = to_write.copy()
+        if (current and current.get("workspace_snapshot") and options.merge_fields is None
+                and current.get("project_id") == to_write.get("project_id")):
+            to_write["workspace_snapshot"] = current["workspace_snapshot"]
         _repair_session_project_dir(to_write)
 
         # A stale ordinary-chat snapshot must never downgrade a persistent group.
@@ -2736,7 +2749,11 @@ def rebind_session_project(
         return None
     clean_dir = (project_dir or "").strip()
     metadata["project_id"] = (project_id or "").strip()
-    metadata.pop("workspace_snapshot", None)
+    if metadata.get("channel_id") == "web":
+        from jiuwenswarm.server.runtime.session import project_store
+
+        project = project_store.get_project_by_id(metadata["project_id"], cache_bust=True)
+        metadata["workspace_snapshot"] = project_store.project_workspace_snapshot(project) if project and project.project_dir else None
     metadata["project_dir"] = clean_dir
     metadata["work_mode"] = normalize_work_mode(work_mode)
     current_mode = normalize_switchable_session_mode(metadata.get("mode"))

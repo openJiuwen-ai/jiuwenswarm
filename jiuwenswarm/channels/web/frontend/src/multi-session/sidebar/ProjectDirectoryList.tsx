@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Folder, FolderPlus, X } from 'lucide-react';
+import { Folder, FolderPlus, MoreHorizontal } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui';
 import type { ProjectDirectory } from '../../features/workspace/projectTypes';
 import { getDirectoryName, isLikelyAbsolutePath, selectProjectDirectory } from '../../features/workspace/projectDirectoryPicker';
 
@@ -22,15 +23,21 @@ export function ProjectDirectoryList({
   directoryInfo?: ProjectDirectory[];
 }) {
   const { t } = useTranslation();
+  const [menuPath, setMenuPath] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [manualPath, setManualPath] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState<'unsupported' | 'failed' | null>(null);
   const revision = useRef(0);
   useEffect(() => () => { revision.current += 1; }, []);
+  const headingId = useId();
   const paths = primary ? [primary, ...directories] : directories;
 
   function add(path: string) {
-    if (paths.includes(path)) return;
+    // Windows folder selection and manual entry may use different separators or case.
+    const key = (value: string) => /^[a-z]:[\\/]|^\\\\/i.test(value)
+      ? value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+      : value.replace(/\/+$/, '');
+    if (paths.some((value) => key(value) === key(path))) return;
     if (!primary) onPrimaryChange(path);
     else onChange([...directories, path]);
   }
@@ -71,54 +78,46 @@ export function ProjectDirectoryList({
   }
 
   return (
-    <fieldset className="conversation-project-directories" disabled={picking}>
-      <legend>{t('multiSession.project.sourceFolders')}</legend>
-      {paths.map((path, index) => {
-        const info = directoryInfo?.find((folder) => folder.path === path);
-        const status = info?.available ? 'workspaceDirectoryAccess' : 'workspaceDirectoryMissing';
-        return (
-          <div className="conversation-project-directories__row" key={info?.directory_id ?? path} data-testid={index === 0 ? primaryTestId : undefined}>
-            <Folder size={16} aria-hidden />
-            <span className="conversation-project-directories__name" title={path}>
-              {info?.name || getDirectoryName(path) || path}
-              {info && <small className="conversation-project-directories__status">{t(`multiSession.project.${status}`)}</small>}
-            </span>
-            {paths.length === 1 ? null : index === 0 ? (
-              <span className="conversation-project-directories__primary">{t('multiSession.project.primaryDirectory')}</span>
-            ) : (
-              <button
-                type="button"
-                className="conversation-project-directories__button"
-                data-testid="multi-session-project-promote-directory"
-                onClick={() => {
-                  onPrimaryChange(path);
-                  onChange(directories.map((value, i) => i === index - 1 ? primary : value));
-                }}
-              >
-                {t('multiSession.project.makePrimary')}
-              </button>
-            )}
-            <button
-              type="button"
-              className="conversation-project-directories__button"
-              aria-label={t('multiSession.project.removeDirectory')}
-              title={t('multiSession.project.removeDirectory')}
-              disabled={requireDirectory && paths.length === 1}
-              data-testid="multi-session-project-remove-directory"
-              onClick={() => remove(index)}
-            >
-              <X size={16} aria-hidden />
-            </button>
-          </div>
-        );
-      })}
-      <div className="conversation-project-directories__row">
-        <button type="button" className="conversation-project-directories__button conversation-project-directories__add"
-          data-testid="multi-session-project-add-directory" onClick={() => void browse()}>
-          <FolderPlus size={16} aria-hidden />
+    <fieldset className="project-folders" disabled={picking} aria-labelledby={headingId}>
+      <div className="project-folders__header">
+        <span id={headingId}>{t('multiSession.project.sourceFolders')}</span>
+        <button type="button" className="project-folders__add" data-testid="multi-session-project-add-directory" onClick={() => void browse()}>
+          <FolderPlus size={15} aria-hidden />
           {t(picking ? 'multiSession.project.waitingForFolder' : 'multiSession.project.addDirectory')}
         </button>
       </div>
+      {paths.length > 0 && <ul className="project-folders__list">
+        {paths.map((path, index) => {
+          const info = directoryInfo?.find((folder) => folder.path === path);
+          const name = info?.name || getDirectoryName(path) || path;
+          return (
+            <li key={path} className="project-folders__item" data-testid={index === 0 ? primaryTestId : undefined}>
+              <Folder size={18} aria-hidden />
+              <span className="project-folders__details">
+                <strong>{name}</strong>
+                <small title={path}>{path}</small>
+                {info?.available === false && <small role="status">{t('multiSession.project.workspaceDirectoryMissing')}</small>}
+              </span>
+              {index === 0 && paths.length > 1 && <span className="project-folders__badge">{t('multiSession.project.primaryDirectory')}</span>}
+              <DropdownMenu open={menuPath === path} onOpenChange={(open) => setMenuPath(open ? path : null)}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className="project-folders__more" aria-label={name + ' · ' + t('multiSession.moreActions')}>
+                    <MoreHorizontal size={18} aria-hidden />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {index > 0 && <DropdownMenuItem testId="multi-session-project-promote-directory" onSelect={() => {
+                    onPrimaryChange(path);
+                    onChange(directories.map((item, i) => i === index - 1 ? primary : item));
+                  }}>{t('multiSession.project.makePrimary')}</DropdownMenuItem>}
+                  <DropdownMenuItem disabled={requireDirectory && paths.length === 1} testId="multi-session-project-remove-directory"
+                    onSelect={() => remove(index)}>{t('multiSession.project.removeDirectory')}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </li>
+          );
+        })}
+      </ul>}
       {manualPath !== null && (
         <div className="conversation-project-directories__row">
           <input

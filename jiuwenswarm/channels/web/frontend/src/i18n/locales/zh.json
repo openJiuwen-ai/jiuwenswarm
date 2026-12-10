@@ -6431,6 +6431,8 @@
       "primaryDirectory": "主目录",
       "workspaceDirectoryAccess": "项目读写范围内，操作按会话权限检查",
       "workspaceDirectoryMissing": "找不到文件夹，请重新添加",
+      "nameField": "项目名称",
+      "newChatsOnly": "目录更改对新建聊天生效。",
       "sourceFolders": "项目文件夹",
       "addDirectory": "添加文件夹",
       "waitingForFolder": "请在系统窗口中选择文件夹…",

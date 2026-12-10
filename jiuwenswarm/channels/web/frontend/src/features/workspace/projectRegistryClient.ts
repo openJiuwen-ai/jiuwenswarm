@@ -46,7 +46,7 @@ export const projectRegistryClient = {
       project: ProjectInfo;
     }>('project.create', { name, project_dir: projectDir, work_mode: workMode, additional_dirs: additionalDirs }),
   rename: (projectId: string, name: string, additionalDirs?: string[], primary?: string, expectedUpdatedAt?: number) =>
-    webRequest<Record<string, never>>('project.rename', {
+    webRequest<Pick<ProjectInfo, 'project_id' | 'name' | 'project_dir' | 'work_mode'>>('project.rename', {
       project_id: projectId, name, additional_dirs: additionalDirs, project_dir: primary,
       expected_updated_at: expectedUpdatedAt,
     }),

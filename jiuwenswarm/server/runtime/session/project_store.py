@@ -1121,9 +1121,14 @@ def _distinct_additional_dirs(primary: str, directories: list[str]) -> list[str]
     return result
 
 
-def project_directories(project: Project, *, session_primary: str | None = None) -> list[dict[str, Any]]:
+def project_workspace_snapshot(project: Project) -> dict[str, Any]:
+    """Capture the saved order, including any folder currently offline."""
+    return {"cwd": project.project_dir, "workspace_roots": [project.project_dir, *project.additional_dirs]}
+
+
+def project_directories(project: Project) -> list[dict[str, Any]]:
     """Describe project directories using the same order as the execution scope."""
-    primary = project.project_dir if session_primary is None else session_primary
+    primary = project.project_dir
     paths = ([primary] if primary else []) + project.additional_dirs
     directories = []
     seen: set[str] = set()

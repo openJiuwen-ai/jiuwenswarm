@@ -1,6 +1,6 @@
 import { createElement, useRef, useState, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { Archive } from 'lucide-react';
+import { Archive, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '../../components/ui';
 import {
@@ -220,7 +220,7 @@ function RenameDialog({
   return (
     <div className="conversation-path-dialog-backdrop" style={hidden ? { display: 'none' } : undefined} role="presentation" data-testid="multi-session-path-dialog-backdrop">
       <form
-        className="conversation-path-dialog"
+        className={project ? "conversation-path-dialog project-editor" : "conversation-path-dialog"}
         data-testid="multi-session-path-dialog"
         onSubmit={(event) => {
           event.preventDefault();
@@ -232,8 +232,12 @@ function RenameDialog({
           }
         }}
       >
+        {project && <button type="button" className="conversation-path-dialog__close" aria-label={t('common.close')} onClick={onCancel}>
+          <X size={16} aria-hidden />
+        </button>}
         <div className="conversation-path-dialog__title" data-testid="multi-session-path-dialog-title">{title}</div>
-        <input
+        {project && <label className="project-editor__label" htmlFor="multi-session-path-dialog-input">{t('multiSession.project.nameField')}</label>}
+          <input id="multi-session-path-dialog-input"
           className="conversation-path-dialog__input"
           data-testid="multi-session-path-dialog-input"
           value={value}
@@ -243,6 +247,10 @@ function RenameDialog({
           autoFocus
         />
         {project ? <ProjectDirectoryList primary={primary} onPrimaryChange={setPrimary} primaryTestId="multi-session-project-edit-primary" requireDirectory directoryInfo={project.directoryInfo} directories={directories} onChange={setDirectories} /> : null}
+        {project && (primary !== project.primary || directories.length !== project.directories.length
+          || directories.some((path, i) => path !== project.directories[i])) && (
+          <p className="project-editor__hint" role="status">{t('multiSession.project.newChatsOnly')}</p>
+        )}
         {error ? <div className="conversation-path-dialog__error" data-testid="multi-session-path-dialog-error">{error}</div> : null}
         <div className="conversation-path-dialog__actions" data-testid="multi-session-path-dialog-actions">
           {onRemove && <button type="button" className="conversation-project-remove-action" onClick={onRemove}

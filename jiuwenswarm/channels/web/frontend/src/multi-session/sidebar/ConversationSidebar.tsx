@@ -581,7 +581,7 @@ function ProjectCreateDialog({
       data-testid="multi-session-project-create-dialog-backdrop"
     >
       <form
-        className="conversation-path-dialog"
+        className="conversation-path-dialog project-editor"
         data-testid="multi-session-project-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
@@ -605,7 +605,8 @@ function ProjectCreateDialog({
         >
           {t('multiSession.project.createBlank')}
         </div>
-        <input
+        <label className="project-editor__label" htmlFor="multi-session-project-create-dialog-name">{t('multiSession.project.nameField')}</label>
+          <input id="multi-session-project-create-dialog-name"
           className="conversation-path-dialog__input"
           data-testid="multi-session-project-create-dialog-name"
           value={name}
@@ -626,7 +627,7 @@ function ProjectCreateDialog({
             {t('multiSession.project.cancel')}
           </button>
           <button type="submit" disabled={!canSubmit} data-testid="multi-session-project-create-dialog-confirm">
-            {t('multiSession.project.confirm')}
+            {t('multiSession.project.createBlank')}
           </button>
         </div>
       </form>
