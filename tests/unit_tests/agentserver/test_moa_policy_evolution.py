@@ -20,13 +20,13 @@ from openjiuwen.core.session.agent import Session
 from openjiuwen.core.single_agent.rail.base import RunKind
 from openjiuwen.core.sys_operation import SysOperation, SysOperationCard
 from openjiuwen.harness import Workspace, create_deep_agent
-from openjiuwen.harness.moa import JevConfig, MoAConfig, skillopt
+from openjiuwen.harness.moa import JevConfig, MoAConfig, VerifierConfig, skillopt
 from openjiuwen.harness.moa.builtin_skills import get_builtin_skill_dir
 from openjiuwen.harness.moa.skillopt import PolicyEdit, apply_policy_edit
 from openjiuwen.harness.schema.interaction import SendInputRequest
 
 from jiuwenswarm.server.runtime import moa_policy_evolution as evolution
-from jiuwenswarm.server.runtime.moa_policy import SKILL_NAME, ConsultationPolicyStore
+from jiuwenswarm.server.runtime.moa_policy import SKILL_NAME, ConsultationPolicyStore, PolicyBaselineRail
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def _tool_call(name, args):
 def test_policy_capture_only_runs_on_the_root_agent(policy, smart):
     from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
 
-    capture = evolution.PolicyCaptureRail(evolution.PolicyTaskOwner(policy, _model()), policy.directory)
+    capture = evolution.PolicyCaptureRail(evolution.PolicyTaskOwner(policy, _model()))
     shared_rail = SimpleNamespace()
     child_rails = JiuWenSwarmDeepAdapter()._general_purpose_rails([shared_rail, capture], smart=smart)
 
@@ -125,9 +125,9 @@ async def test_completed_task_updates_skill_in_same_running_agent(policy, edits,
         legacy_candidate.write_text("previous candidate", encoding="utf-8")
         monkeypatch.setenv("JIUWENSWARM_MOA_ISOLATED", "0")
     owner = evolution.PolicyTaskOwner(policy, model)
-    rail = evolution.PolicyCaptureRail(owner, policy.directory)
+    rail = evolution.PolicyCaptureRail(owner)
     agent = create_deep_agent(
-        model=model, rails=[rail],
+        model=model, rails=[PolicyBaselineRail(policy.directory), rail],
         moa=MoAConfig(
             mode="jev_routed", jev=JevConfig(client=client, interval=10),
             reference_models=(SimpleNamespace(invoke=AsyncMock()),),
@@ -239,10 +239,82 @@ def test_migrates_only_previously_managed_skill_baseline(policy):
         {"name": SKILL_NAME, "directory": str(unrelated)},
     ]}
     session = SimpleNamespace(get_state=lambda key: state, update_state=Mock())
-    rail = evolution.PolicyCaptureRail(evolution.PolicyTaskOwner(policy, _model()), policy.directory)
+    rail = PolicyBaselineRail(policy.directory)
     rail._migrate_skill_baseline(session)
     updated = session.update_state.call_args.args[0]["skill_use"]["baseline_skills"]
     assert updated == [{**state["baseline_skills"][0], "directory": str(policy.directory)}, state["baseline_skills"][1]]
+    state["baseline_skills"] = [state["baseline_skills"][1]]
+    session.update_state.reset_mock()
+    rail._migrate_skill_baseline(session)
+    session.update_state.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_version", [False, True], ids=["builtin", "versioned"])
+async def test_fallback_reads_published_skill_without_starting_references_or_optimization(
+    policy, edits, tmp_path, monkeypatch, legacy_version,
+):
+    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
+
+    old = get_builtin_skill_dir(SKILL_NAME)
+    if legacy_version:
+        legacy_root = tmp_path / "legacy" / SKILL_NAME
+        monkeypatch.setattr("jiuwenswarm.server.runtime.moa_policy.legacy_policy_root", lambda: legacy_root)
+        old = legacy_root / "v1" / SKILL_NAME
+
+    assert policy.publish(1, edits)
+    optimization = Mock()
+    monkeypatch.setattr(evolution, "_enqueue", optimization)
+    owner = Mock()
+    monkeypatch.setattr(evolution, "PolicyTaskOwner", owner)
+    model = _model()
+    model.invoke = AsyncMock(side_effect=[
+        _tool_call("skill_tool", {"skill_name": SKILL_NAME}),
+        AssistantMessage(content="Done"),
+    ])
+
+    async def stream_reply(messages, **kwargs):
+        answer = await model.invoke(messages, **kwargs)
+        yield AssistantMessageChunk(content=answer.content, tool_calls=answer.tool_calls)
+
+    model.stream = stream_reply
+    reference = SimpleNamespace(invoke=AsyncMock())
+    config = MoAConfig(
+        mode="verifier_routed",
+        scorer=AsyncMock(),
+        verifier=VerifierConfig(interval=10, n_evaluations=3, consultation_on_demand=True),
+        reference_models=(reference,),
+        consultation_skill_dir=str(policy.directory),
+    )
+    agent = create_deep_agent(
+        model=model, moa=config,
+        workspace=Workspace(root_path=tmp_path / "workspace"),
+        sys_operation=SysOperation(SysOperationCard(id=uuid4().hex)),
+        auto_create_workspace=False, enable_read_image_multimodal=False,
+        enable_model_anomaly_detection_rail=False, enable_tool_resilience_rail=False,
+    )
+    adapter = JiuWenSwarmDeepAdapter()
+    adapter._instance = agent
+    adapter._moa_runtime = SimpleNamespace(config=config, aggregator=model)
+    await adapter._attach_moa_product_rails()
+    assert len(adapter._moa_root_rails) == 1
+    assert isinstance(adapter._moa_root_rails[0], PolicyBaselineRail)
+
+    session = Session(session_id=uuid4().hex, card=agent.card)
+    await session.pre_run(inputs={})
+    session.update_state({"skill_use": {"schema_version": 1, "baseline_skills": [{
+        "name": SKILL_NAME, "description": "Previous description", "directory": str(old),
+    }]}})
+    result = await agent.invoke({"query": "Read the policy", "run": {"kind": "normal"}}, session=session)
+
+    assert result["output"] == "Done"
+    assert "moa-timing:early_direction" in str(model.invoke.call_args_list[-1])
+    config.scorer.assert_not_awaited()
+    assert session.get_state("skill_use")["baseline_skills"][0]["directory"] == str(policy.directory.resolve())
+    reference.invoke.assert_not_awaited()
+    owner.assert_not_called()
+    optimization.assert_not_called()
+    assert policy.revision_hint() == 2
 
 
 @pytest.mark.asyncio
