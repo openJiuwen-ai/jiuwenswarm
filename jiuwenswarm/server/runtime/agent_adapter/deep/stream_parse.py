@@ -3,6 +3,7 @@
 from __future__ import annotations
 import logging
 from typing import Any
+from jiuwenswarm.server.runtime.agent_adapter.abort_marker_scrub import scrub_abort_markers
 from jiuwenswarm.server.runtime.agent_adapter.refusal_text_scrub import is_refusal_scrub_control
 from jiuwenswarm.server.runtime.agent_adapter.todo_close_text_hold import is_todo_close_control
 from jiuwenswarm.agents.harness.common.tools.deepresearch.deepresearch_rewrite_fast_path import (
@@ -137,6 +138,13 @@ def _drain_final_content_to_deltas(
     if parsed.get("event_type") != "chat.final":
         return []
     content = str(parsed.get("content") or "")
+    # agent-core abort placeholders are context-integrity devices, not replies.
+    # Scrub before the empty/dedup checks so a marker-only final is treated as
+    # (scrubbed) content rather than being forwarded verbatim to the bubble.
+    scrubbed = scrub_abort_markers(content)
+    if scrubbed != content:
+        content = scrubbed
+        parsed["content"] = scrubbed
     stripped = content.strip()
     if not stripped:
         return []
