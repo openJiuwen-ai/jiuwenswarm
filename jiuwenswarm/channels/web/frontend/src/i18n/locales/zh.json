@@ -3728,7 +3728,6 @@
     "clickSettings": "点击「设置」继续",
     "acknowledge": "我知道了",
     "skip": "跳过",
-    "open": "配置指引",
     "steps": {
       "1": {
         "title": "配置你的首个模型",
