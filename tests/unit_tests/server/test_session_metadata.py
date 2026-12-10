@@ -56,6 +56,23 @@ def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def test_legacy_evaluation_session_reads_as_normal(sessions_dir):
+    from jiuwenswarm.server.runtime.session.session_metadata import (
+        get_session_metadata,
+        normalize_switchable_session_mode,
+    )
+
+    session_dir = sessions_dir / "legacy-evaluation"
+    session_dir.mkdir()
+    path = session_dir / "metadata.json"
+    path.write_text(json.dumps({"mode": "minimal", "work_mode": "code"}), encoding="utf-8")
+
+    assert get_session_metadata(session_dir.name, enable_writeback=False)["mode"] == "normal"
+    assert _read_json(path)["mode"] == "minimal"
+    assert normalize_switchable_session_mode("normal") is None
+    assert normalize_switchable_session_mode("minimal") is None
+
+
 @pytest.mark.parametrize("backend", ["server.runtime"])
 @pytest.mark.parametrize("identity", [{}, {"session_id": None}, {"session_id": ""}])
 @pytest.mark.parametrize("reader", ["single", "paged", "aggregate"])

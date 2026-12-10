@@ -28,6 +28,7 @@ from agent_gateway.common.mode_matrix import (
 
 from e2a.acp.protocol import build_acp_initialize_result
 from jiuwenswarm.common.config import get_available_models, get_config
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_normal_mode
 from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
 from jiuwenswarm.common.version import get_runtime_version
 from jiuwenswarm.agents.harness.common.rails.permissions.auto_config import (
@@ -65,6 +66,8 @@ def _normalize_channel_id(channel_id: str | None) -> str:
 
 
 def _normalize_mode(mode: str | None) -> str:
+    if is_normal_mode(mode):
+        return NORMAL_MODE
     return str(mode or "agent").strip() or "agent"
 
 
@@ -709,7 +712,7 @@ class AgentManager:
             await asyncio.to_thread(
                 importlib.import_module,
                 "jiuwenswarm.server.runtime.agent_adapter.interface_code" if mode_key == "code"
-                else "jiuwenswarm.server.runtime.agent_adapter.interface_minimal" if mode_key == "minimal"
+                else "jiuwenswarm.server.runtime.agent_adapter.interface_minimal" if mode_key == NORMAL_MODE
                 else "jiuwenswarm.server.runtime.agent_adapter.interface_deep",
             )
         # 用并轨后的子模式装配实例，和缓存键保持同一套语义。

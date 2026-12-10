@@ -382,7 +382,7 @@ def convert_code_config_to_deep_agent_spec(
         workspace=WorkspaceSpec(root_path=workspace_root or "./", language=language),
         sys_operation=_sys_operation_spec(sys_operation, sys_operation_card),
         language=language,
-        enable_read_image_multimodal=False if eval_mode else enable_read_image_multimodal,
+        enable_read_image_multimodal=enable_read_image_multimodal,
         # Preserve create_deep_agent()'s historical default for code mode.
         restrict_to_sandbox=True,
         context_engine_config=context_engine_config,
@@ -390,7 +390,7 @@ def convert_code_config_to_deep_agent_spec(
         auto_create_workspace=False,
         completion_timeout=completion_timeout,
         progressive_tool=ProgressiveToolSpec(
-            enabled=not eval_mode and get_progressive_tool_enabled(config_snapshot)
+            enabled=get_progressive_tool_enabled(config_snapshot)
         ),
         **subagent_event_kwargs,
     )

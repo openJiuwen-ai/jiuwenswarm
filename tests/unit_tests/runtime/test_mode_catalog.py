@@ -23,7 +23,7 @@ def test_mode_catalog_is_single_agent_only_and_stably_ordered() -> None:
         "agent.work.plan",
         "agent.code.normal",
         "agent.code.plan",
-        "minimal",
+        "normal",
     ]
     assert [item.work_mode for item in catalog.modes] == [
         "work",
@@ -41,7 +41,7 @@ def test_custom_agent_capabilities_match_runtime_execution_modes() -> None:
     catalog = list_mode_capabilities()
 
     for item in catalog.modes:
-        if item.mode == "minimal":
+        if item.mode == "normal":
             assert not item.supports_custom_agent_definitions
             continue
         assert item.supports_custom_agent_definitions
@@ -53,7 +53,8 @@ def test_custom_agent_capabilities_match_runtime_execution_modes() -> None:
 
 
 def test_mode_resolution_accepts_legacy_single_agent_values_only() -> None:
-    assert resolve_mode_capability("minimal").mode == "minimal"
+    assert resolve_mode_capability("normal").mode == "normal"
+    assert resolve_mode_capability("minimal").mode == "normal"
     assert resolve_mode_capability("agent").mode == "agent.work.normal"
     assert resolve_mode_capability("code.normal").mode == "agent.code.normal"
 

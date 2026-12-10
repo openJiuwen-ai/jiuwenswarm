@@ -1665,9 +1665,12 @@ _EVAL_WORK_RAILS = frozenset({
     "_filesystem_rail",
     "_stream_event_rail",
     "_context_processor_rail",
+    "_multimodal_image_rail",
+    "_task_planning_rail",
 })
-_EVAL_FILESYSTEM_TOOLS = frozenset({
+_EVAL_TOOLS = frozenset({
     "bash", "powershell", "read_file", "write_file", "edit_file", "glob", "grep", "list_files",
+    "todo_write", "tool_search", "tool_call",
 })
 _WORK_SHARED_TOOLS = (read_pdf, read_docx, read_spreadsheet, read_pptx, inspect_archive, extract_archive, diff_files)
 _AGENT_BUILD_SLOTS: weakref.WeakKeyDictionary[
@@ -8734,6 +8737,15 @@ class JiuWenSwarmDeepAdapter:
             infos.append(info)
         return infos
 
+    def _prepare_startup_tool_retrieval(self, config_base: dict[str, Any]) -> None:
+        """Prepare the configured disclosure rail before startup indexes are built."""
+        if is_eval_mode() and is_tool_retrieval_enabled(config_base):
+            # Evaluation skips the general tool providers that normally add
+            # the optimized rail's tool_search. Mount only that tool here.
+            self._sync_tool_retrieval_tools_for_runtime(config_base)
+        self._drop_pending_progressive_tool_rail()
+        self._register_tool_retrieval_prompt_rail()
+
     def _drop_pending_progressive_tool_rail(self) -> None:
         """Remove openjiuwen's bundled ProgressiveToolRail before rail init.
 
@@ -15509,7 +15521,7 @@ class JiuWenSwarmDeepAdapter:
             # Enables AbilityManager deferred-tool assignment (whitelist-based).
             # The bundled ProgressiveToolRail this also mounts is replaced in
             # create_instance with our ToolRetrievalPromptRail.
-            progressive_tool_enabled=not eval_mode and get_progressive_tool_enabled(config_base),
+            progressive_tool_enabled=get_progressive_tool_enabled(config_base),
             enable_task_loop=self._resolve_enable_task_loop(config, config_base),
             enable_subagent_runtime=not eval_mode and self._resolve_enable_subagent_runtime(config_base),
             add_general_purpose_agent=False,
@@ -15583,7 +15595,7 @@ class JiuWenSwarmDeepAdapter:
                 kv_cache_affinity_config=kv_cache_affinity_config,
                 vision_model_config=self._vision_model_config,
                 audio_model_config=self._audio_model_config,
-                enable_read_image_multimodal=not eval_mode and self._resolve_enable_read_image_multimodal(config),
+                enable_read_image_multimodal=self._resolve_enable_read_image_multimodal(config),
                 **({"enable_security_rail": False, "enable_tool_resilience_rail": False} if eval_mode else {}),
                 enable_model_anomaly_detection_rail=not eval_mode and (
                     (config_base.get("execution_guard") or {})
@@ -15607,9 +15619,7 @@ class JiuWenSwarmDeepAdapter:
         # session-scoped ToolRetrievalPromptRail. Drop it from the
         # pending queue before ensure_initialized() runs rail init, so its
         # meta tools are never registered and no cleanup is needed.
-        if not eval_mode:
-            self._drop_pending_progressive_tool_rail()
-            self._register_tool_retrieval_prompt_rail()
+        self._prepare_startup_tool_retrieval(config_base)
 
         # Group attachments only for the built-in Work Normal prompt.
         if prompt_sections is not None:
@@ -15711,7 +15721,7 @@ class JiuWenSwarmDeepAdapter:
         if is_eval_mode():
             # Core needs its completion rail for the interaction loop. Its
             # goal tools are not part of the evaluation model's tool set.
-            tools = _EVAL_FILESYSTEM_TOOLS if tools == "*" else _EVAL_FILESYSTEM_TOOLS.intersection(tools)
+            tools = _EVAL_TOOLS if tools == "*" else _EVAL_TOOLS.intersection(tools)
         if tools != "*":
             from jiuwenswarm.runtime.tool_allowlist import install_tool_allowlist
 
@@ -16393,7 +16403,7 @@ class JiuWenSwarmDeepAdapter:
 
     async def _update_agent_rails(self, *, config_base: dict[str, Any] | None = None) -> None:
         """agent 模式：注册 agent 专属 rails（原 plan 档能力并集）。"""
-        if self._task_planning_rail is None and not is_eval_mode():
+        if self._task_planning_rail is None:
             self._task_planning_rail = self._build_task_planning_rail()
             if self._task_planning_rail is not None:
                 await self._instance.register_rail(self._task_planning_rail)

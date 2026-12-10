@@ -264,7 +264,7 @@ def test_code_spec_materializes_through_registered_providers(
             language="en",
             context_engine_config=None,
             kv_cache_affinity_config=None,
-            enable_read_image_multimodal=False,
+            enable_read_image_multimodal=True,
             completion_timeout=45.0,
             reuse_owned_config=reuse_owned_config,
         )
@@ -285,7 +285,7 @@ def test_code_spec_materializes_through_registered_providers(
             assert not spec.enable_model_anomaly_detection_rail
             assert not spec.enable_tool_resilience_rail
             assert not spec.enable_subagent_runtime
-            assert not spec.progressive_tool.enabled
+            assert spec.progressive_tool.enabled
         else:
             assert adapter.calls == ["rails", "subagents"]
             assert adapter.rail_names == ["SkillUseRail"]
@@ -300,6 +300,7 @@ def test_code_spec_materializes_through_registered_providers(
         assert agent.deep_config.card.id == "code-spec-runtime"
         assert agent.deep_config.workspace.root_path == str(tmp_path)
         assert agent.deep_config.completion_timeout == 45.0
+        assert agent.deep_config.enable_read_image_multimodal is True
     finally:
         Runner.resource_mgr.remove_sys_operation(sysop_card.id)
 

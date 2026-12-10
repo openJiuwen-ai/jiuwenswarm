@@ -48,7 +48,7 @@ from jiuwenswarm.agents.harness.minimal.spec import (
     RAILS_PROVIDER, TOOLS_PROVIDER, build_minimal_spec, register_minimal_spec_providers,
 )
 from jiuwenswarm.common.config import get_config, get_sandbox_endpoint, get_sandbox_runtime
-from jiuwenswarm.common.eval_mode import is_eval_mode
+from jiuwenswarm.common.eval_mode import NORMAL_MODE, is_eval_mode, is_normal_mode
 from jiuwenswarm.common.model_catalog import ModelCatalog
 from jiuwenswarm.common.model_routing_registry import ModelExecutionContext, ModelSelectionResolver
 from jiuwenswarm.common.opencode_go import inject_session_into_selection, resolve_scope
@@ -79,7 +79,7 @@ def _build_session_tools(operation: Any, get_skills: Any) -> list[Any]:
         get_skills: Callable returning the enabled skill list for SkillTool.
     """
     tools = [BashTool(operation, language="en"),
-             ReadFileTool(operation, language="en", enable_image_multimodal=not is_eval_mode())]
+             ReadFileTool(operation, language="en", enable_image_multimodal=True)]
     tools[0].card.description = BASH_DESCRIPTION
     tools[1].card.description = READ_FILE_DESCRIPTION
     tools[1].card.input_params["properties"]["limit"]["description"] = READ_FILE_LIMIT_DESCRIPTION
@@ -127,13 +127,13 @@ class MinimalAdapter:
         self._permissions_changed_notifier = notifier
 
     async def create_instance(
-        self, config: dict[str, Any] | None = None, *, mode: str = "minimal",
+        self, config: dict[str, Any] | None = None, *, mode: str = NORMAL_MODE,
         sub_mode: str | None = None, agent_definition: dict[str, Any] | None = None,
     ) -> None:
-        if mode != "minimal" or sub_mode:
-            raise ValueError("MinimalAdapter only supports minimal")
+        if not is_normal_mode(mode) or sub_mode:
+            raise ValueError("MinimalAdapter only supports normal")
         if agent_definition is not None:
-            raise ValueError("minimal does not accept custom Agent definitions")
+            raise ValueError("normal does not accept custom Agent definitions")
         self._overrides = deepcopy(config or {})
         self._config_cache = get_config()
         register_minimal_spec_providers()
@@ -293,6 +293,8 @@ class MinimalAdapter:
         return skills
 
     def _permission_rail(self, *, model: Any, sid: str, paths: Any, operation: Any, channel: str) -> Any:
+        if is_eval_mode():
+            return None
         rail = build_permission_rail(
             self._config_cache, llm=model, model_name=model.model_config.model_name,
             session_id=sid, workspace_root=paths.runtime_workspace_root,
@@ -321,9 +323,11 @@ class MinimalAdapter:
         return "\n\n".join(blocks)
 
     async def _session(self, request: AgentRequest, inputs: dict[str, Any] | None = None) -> _MinimalSession:
+        if str(request.channel_id or "").strip().lower() == "web":
+            raise ValueError("normal mode is only available to server evaluation clients")
         sid = _normalize_session_id(request.session_id)
         if not sid:
-            raise ValueError("minimal requires a session_id")
+            raise ValueError("normal requires a session_id")
         lock = self._locks.setdefault(sid, asyncio.Lock())
         async with lock:
             state = self._sessions.get(sid)
@@ -374,16 +378,14 @@ class MinimalAdapter:
                 else "auto (POSIX shell; use bash.shell_type for Bash)"
             ), platform_name="sandbox" if sandboxed else None)
             tools = _build_session_tools(operation, self._skills)
-            permission = None
-            if not is_eval_mode():
-                try:
-                    permission = self._permission_rail(
-                        model=model, sid=sid, paths=paths, operation=operation,
-                        channel=request.channel_id or "web",
-                    )
-                except BaseException:
-                    Runner.resource_mgr.remove_sys_operation(card.id)
-                    raise
+            try:
+                permission = self._permission_rail(
+                    model=model, sid=sid, paths=paths, operation=operation,
+                    channel=request.channel_id or "web",
+                )
+            except BaseException:
+                Runner.resource_mgr.remove_sys_operation(card.id)
+                raise
             queue = RootPermissionQueue()
             if is_eval_mode():
                 # Evaluation runs are unattended: no approval rails or
@@ -459,7 +461,9 @@ class MinimalAdapter:
             owner_token = setup_permission_context(request)
             root_token = bind_root_permission_request(root_session_id=request.session_id,
                 request_id=request.request_id, enabled=True, queue=state.permission_queue)
-            authorization = build_authorization_execution_context(request, agent_id="jiuwenswarm.minimal", mode="minimal")
+            authorization = build_authorization_execution_context(
+                request, agent_id="jiuwenswarm.minimal", mode=NORMAL_MODE,
+            )
             AUTHORIZATION_EXECUTION_CONTEXTS.activate(authorization)
             answer = None
             try:
@@ -581,7 +585,7 @@ class MinimalAdapter:
         state = self._sessions.get(request.session_id)
         intent = (request.params or {}).get("intent", "cancel")
         if intent != "cancel":
-            return self._unsupported(request, "Only cancel is supported by minimal")
+            return self._unsupported(request, "Only cancel is supported by normal")
         if state is not None:
             await self.cancel_session_tasks(request.session_id)
             async with state.lock:
@@ -609,10 +613,10 @@ class MinimalAdapter:
         return deepcopy(state.pending) if state is not None else []
 
     async def handle_heartbeat(self, request: AgentRequest) -> AgentResponse:
-        return self._unsupported(request, "minimal has no heartbeat execution")
+        return self._unsupported(request, "normal has no heartbeat execution")
 
     async def handle_swarmflow_reply(self, request: AgentRequest) -> AgentResponse:
-        return self._unsupported(request, "minimal has no swarmflow execution")
+        return self._unsupported(request, "normal has no swarmflow execution")
 
     @staticmethod
     def _unsupported(request: AgentRequest, message: str) -> AgentResponse:

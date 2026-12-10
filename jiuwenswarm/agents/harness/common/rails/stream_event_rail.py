@@ -1436,7 +1436,7 @@ class JiuSwarmStreamEventRail(DeepAgentRail):
         conv_id = self._conversation_ids.get(sid, "")
         if not conv_id:
             return
-        if tool_name in _TODO_TOOL_NAMES:
+        if tool_name == "todo_write":
             # Publish the main agent's task-list snapshot from its workspace.
             # A resumed or supplemented turn may use a different stream session.
             await self._emit_todo_updated(session, conv_id)

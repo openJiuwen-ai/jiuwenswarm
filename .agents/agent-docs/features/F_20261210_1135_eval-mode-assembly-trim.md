@@ -127,3 +127,21 @@ Windows 项目 `.venv`（本地 core `786194219`）使用本机 mock 模型进�
   另行配置 `permissions.enabled: false`。
 - 仅覆盖 Work/Code/Minimal 单 agent 装配；team 多智能体模式不在本次范围。
 - ask_user 下架后模型无法发起澄清，含"询问用户"引导的提示词可能产生行为偏差。
+
+## 实施修订：Normal 服务端评测入口
+
+将独立模式的公开值改为 `normal`，沿用 MinimalAdapter 和原会话资源标识。运行时统一归一旧请求和会话数据中的 `minimal`，以保持既有评测会话可恢复。Web 的会话创建、切换、模式切换和执行入口不开放此模式。Gateway 的 Work、Code 和 Plan 模式组合继续由依赖提供，独立评测路由由 Swarm 解析。
+
+模式值选择独立适配器，环境变量继续控制三个模式的能力裁剪。切换模型时，Normal 在评测配置下保持只有 Bash 和文本读文件，并继续跳过权限审批。当前契约见 [Normal 服务端评测规约](../../../jiuwenswarm/agents/harness/minimal/docs/specs/S_01_minimal-mode.md)。
+
+## 恢复原有任务执行能力
+
+参考 DSH Standard 的任务执行能力，恢复 Work 与 Code 原有的待办 Rail 和 `todo_write`，Code 恢复现有的 `agent.md`、`claude.md` 指令注入，并沿用 Work、Code 原有的图片读取配置与 Normal 的原生图片读取。Normal 继续装配 Bash 和 ReadFile，保留显式 Skill 附件。流式事件沿用原有待办更新流程，触发工具改用当前的 `todo_write`。评测首轮继续裁剪权限审批、记忆、扩展、子代理和技能库。
+
+Windows 项目 `.venv` 中，评测装配、Code Spec、项目指令 Rail、待办事件与 Normal 图片输入的定向用例共 41 项通过。图片用例验证了本地模型替身实际收到图片输入。未运行真实数据集或复测延迟。
+
+## 保留渐进式工具披露
+
+Work 和 Code 的评测装配沿用 `progressive_tool_enabled` 与 `progressive_tool_optimize`。标准路径保留 Core 的渐进式披露 Rail，优化路径单独装配现有 `tool_search` 和披露 Rail。两个路径都只从评测白名单读取已注册的 deferred 工具，并由同一白名单校验执行。Normal 沿用原有的直接工具装配。
+
+Windows 项目 `.venv` 定向用例共 17 项通过，覆盖 Work 和 Code 的标准、优化检索路径以及白名单外工具的检索和执行限制。

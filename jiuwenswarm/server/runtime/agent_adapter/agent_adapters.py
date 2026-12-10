@@ -14,6 +14,7 @@ import os
 from typing import Any, AsyncIterator, Protocol, runtime_checkable
 
 from jiuwenswarm.common.runtime_workspace import RuntimeWorkspacePaths
+from jiuwenswarm.common.eval_mode import is_normal_mode
 from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse, AgentResponseChunk
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ def create_adapter(sdk: str | None = None, *, mode: str = "agent") -> AgentAdapt
     sdk_name = sdk or resolve_sdk_choice()
 
     if sdk_name == "harness":
-        if mode == "minimal":
+        if is_normal_mode(mode):
             from jiuwenswarm.server.runtime.agent_adapter.interface_minimal import MinimalAdapter
             return MinimalAdapter()
         if mode == "code":

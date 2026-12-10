@@ -10,6 +10,12 @@ from __future__ import annotations
 import os
 
 EVAL_MODE_ENV = "JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY"
+NORMAL_MODE = "normal"
+
+
+def is_normal_mode(mode: object) -> bool:
+    """Recognize the server evaluation mode and its legacy persisted name."""
+    return isinstance(mode, str) and mode.strip().lower() in {NORMAL_MODE, "minimal"}
 
 
 def is_eval_mode() -> bool:

@@ -20,6 +20,12 @@ from agent_gateway.common.mode_matrix import (
 
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.message import Mode
+from jiuwenswarm.runtime.request import prepare_chat_turn, resolve_runtime_mode
+from jiuwenswarm.runtime.session_provisioner import (
+    RuntimeSessionProvisioner,
+    SessionCreateInput,
+    SessionProvisionError,
+)
 from jiuwenswarm.server.agent_ws_server import (
     _apply_resolved_mode_to_request,
     resolve_agent_request_mode,
@@ -31,16 +37,29 @@ def _resolve(params):
 
 
 @pytest.mark.parametrize("work_mode", [None, "work", "code"])
-def test_minimal_is_an_independent_non_plan_profile(work_mode):
-    resolved = _resolve({"mode": "minimal", "work_mode": work_mode, "plan_mode": True})
-    assert (resolved.manager_mode, resolved.sub_mode, resolved.canonical_mode) == ("minimal", None, "minimal")
+@pytest.mark.parametrize("mode", ["normal", "minimal"])
+def test_normal_is_an_independent_non_plan_profile(mode, work_mode):
+    resolved = resolve_runtime_mode({"mode": mode, "work_mode": work_mode, "plan_mode": True})
+    assert (resolved.manager_mode, resolved.sub_mode, resolved.canonical_mode) == ("normal", None, "normal")
     assert not resolved.is_code_profile
     assert not resolved.is_plan
     assert not resolved.is_team
-    assert is_single_agent_mode("minimal")
-    request = AgentRequest(request_id="minimal-route", params={"mode": "minimal", "work_mode": work_mode})
-    assert _apply_resolved_mode_to_request(request, work_mode=work_mode) == ("minimal", None)
-    assert request.params["mode"] == "minimal"
+    request = AgentRequest(request_id="normal-route", params={"mode": mode, "work_mode": work_mode})
+    assert _apply_resolved_mode_to_request(request, work_mode=work_mode) == ("normal", None)
+    assert request.params["mode"] == "normal"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["normal", "minimal"])
+async def test_web_cannot_create_or_run_evaluation_mode(mode):
+    provisioner = RuntimeSessionProvisioner(agent_manager=None, plan_controller=None)
+    with pytest.raises(SessionProvisionError, match="only available to server evaluation clients") as error:
+        await provisioner.prepare_session_create(SessionCreateInput(channel_id="web", mode=mode))
+    assert error.value.code == "BAD_REQUEST"
+
+    request = AgentRequest(request_id="web-eval", channel_id="web", params={"mode": mode})
+    with pytest.raises(ValueError, match="only available to server evaluation clients"):
+        await prepare_chat_turn(None, request, "web")
 
 
 def test_request_preserves_original_mode_when_web_composition_rewrites_it():
