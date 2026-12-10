@@ -1,11 +1,14 @@
 # coding: utf-8
 """YAML timeout values reach core without creating default per-tool entries."""
 
+from importlib.resources import files
+
 import pytest
 import yaml
 from pydantic import ValidationError
 
 from jiuwenswarm.common.tool_timeouts import deep_agent_timeout_kwargs
+from openjiuwen.core.foundation.tool.timeout import SubagentTimeouts
 from openjiuwen.core.foundation.tool import ToolCard, McpToolCard
 from openjiuwen.core.foundation.tool.mcp.base import mcp_model_tool_name
 from openjiuwen.core.single_agent.ability_manager import AbilityManager
@@ -84,3 +87,41 @@ subagents:
 def test_invalid_values_fail_before_agent_creation(raw):
     with pytest.raises(ValidationError):
         deep_agent_timeout_kwargs(raw)
+
+
+def test_browser_tiers_round_trip_only_for_browser():
+    react = yaml.safe_load("""
+subagents:
+  browser_agent: {simple_task_timeout_s: 900, complex_task_timeout_s: 1800}
+  cua_agent: {simple_task_timeout_s: 3, task_timeout_s: 77}
+""")
+    if "simple_task_timeout_s" not in SubagentTimeouts.model_fields:
+        # Pinned SDKs without tiers must not silently accept an ineffective override.
+        with pytest.raises(ValueError, match="SDK with browser deadline support"):
+            deep_agent_timeout_kwargs(react)
+        return
+    spec = DeepAgentSpec(**deep_agent_timeout_kwargs(react))
+    entries = DeepAgentSpec.model_validate_json(spec.model_dump_json()).subagent_timeouts
+    assert entries["browser_agent"].model_dump() == {"simple_task_timeout_s": 900, "complex_task_timeout_s": 1800}
+    assert entries["cua_agent"].model_dump() == {"task_timeout_s": 77}
+
+
+def test_packaged_template_runs_on_an_sdk_without_tier_support(monkeypatch):
+    class LegacyTimeouts:
+        model_fields = {}
+
+    template = files("jiuwenswarm").joinpath("resources", "config.yaml")
+    settings = yaml.safe_load(template.read_text(encoding="utf-8"))["react"]["subagents"]["browser_agent"]
+    assert settings["simple_task_timeout_s"] is None and settings["complex_task_timeout_s"] is None
+    react = {"subagents": {"browser_agent": settings}}
+    monkeypatch.setattr("jiuwenswarm.common.tool_timeouts.SubagentTimeouts", LegacyTimeouts)
+    assert deep_agent_timeout_kwargs(react)["subagent_timeouts"] == {}
+    settings["simple_task_timeout_s"] = 900
+    with pytest.raises(ValueError, match="SDK with browser deadline support"):
+        deep_agent_timeout_kwargs(react)
+
+
+@pytest.mark.parametrize("invalid", [0, -1, False, True, float("nan"), float("inf"), "300s"])
+def test_invalid_browser_tier_does_not_reach_dispatch(invalid):
+    with pytest.raises(ValueError):
+        deep_agent_timeout_kwargs({"subagents": {"browser_agent": {"simple_task_timeout_s": invalid}}})
