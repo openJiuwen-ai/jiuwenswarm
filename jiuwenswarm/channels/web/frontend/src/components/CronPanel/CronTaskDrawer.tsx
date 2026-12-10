@@ -10,8 +10,9 @@ import SimpleSelect from './SimpleSelect';
 import TemplateClusterIcon from './TemplateClusterIcon';
 import { validateCronExpr } from './cronExprValidation';
 import { normalizeWakeOffsetSeconds } from './cronWakeOffset';
+import { isTimeoutSecondsInValidRange } from './cronTimeout';
 import { cronExprToSchedule, isOnceScheduleExpired } from './scheduleConvert';
-import { TIMEZONE_OPTIONS } from './constants';
+import { TIMEZONE_OPTIONS, CRON_TIMEOUT_MIN_SECONDS, CRON_TIMEOUT_MAX_SECONDS } from './constants';
 import { isDefaultLikeProject } from './cronProjectDisplay';
 import { modelNameForSelection, resolveCronDefaultHint } from './cronModelSelection';
 import type { CronTaskUI, CronTemplateUI } from '../../types/cron';
@@ -58,6 +59,8 @@ export interface CronTaskFormValue {
   cronExpr: string;
   /** 提前唤醒秒数，对应后端 CronJob.wake_offset_seconds；0 表示到点执行 */
   wakeOffsetSeconds: number;
+  /** 执行超时秒数，对应后端 CronJob.timeout_seconds；null 表示用后端默认 3600 */
+  timeoutSeconds: number | null;
   timezone: string;
   effectiveDate: string | null; // 【backend-requests.md #3】仅前端展示，不下发
   enabled: boolean;
@@ -76,6 +79,7 @@ function emptyForm(): CronTaskFormValue {
     targets: 'web',
     cronExpr: '',
     wakeOffsetSeconds: 0,
+    timeoutSeconds: null,
     timezone: 'Asia/Shanghai',
     effectiveDate: null,
     enabled: true,
@@ -95,6 +99,7 @@ export function jobToForm(job: CronTaskUI): CronTaskFormValue {
     targets: job.deliveryChannel,
     cronExpr: job.cronExpr,
     wakeOffsetSeconds: normalizeWakeOffsetSeconds(job.wakeOffsetSeconds),
+    timeoutSeconds: job.timeoutSeconds ?? null,
     timezone: job.timezone,
     effectiveDate: null,
     enabled: job.enabled,
@@ -114,6 +119,7 @@ export function templateToForm(tpl: CronTemplateUI, title: string, description: 
     targets: 'web',
     cronExpr: tpl.cronExpr,
     wakeOffsetSeconds: 0,
+    timeoutSeconds: null,
     timezone: 'Asia/Shanghai',
     effectiveDate: null,
     enabled: true,
@@ -258,13 +264,23 @@ export default function CronTaskDrawer({
   // 单独提示（而不是塞进"还需要填写"的缺失字段列表里，语义对不上）
   const parsedSchedule = form.cronExpr.trim() ? cronExprToSchedule(form.cronExpr) : null;
   const scheduleAlreadyExpired = parsedSchedule ? isOnceScheduleExpired(parsedSchedule, form.timezone) : false;
-  const canSubmit = deriveDrawerCanSubmit(missingFieldLabels, scheduleAlreadyExpired, submitting);
+  // 执行超时越界（非空且 <60 或 >259200）：同样属于"已填但非法"，单独提示并禁用提交，
+  // 而不是塞进"还需要填写"的缺失字段列表（语义对不上）。范围判定唯一来源 isTimeoutSecondsInValidRange
+  // （cronTimeout.ts），与 ScheduleEditor 的输入框即时红字提示共用，避免值原样下发到后端才被拒绝。
+  const timeoutRangeInvalid = form.timeoutSeconds != null && !isTimeoutSecondsInValidRange(form.timeoutSeconds);
+  const canSubmit =
+    deriveDrawerCanSubmit(missingFieldLabels, scheduleAlreadyExpired, submitting) && !timeoutRangeInvalid;
   const missingFieldsHint =
     missingFieldLabels.length > 0
       ? t('cron.drawer.missingFieldsHint', { fields: missingFieldLabels.join(t('cron.schedule.listSeparator')) })
       : scheduleAlreadyExpired
         ? t('cron.drawer.scheduleAlreadyExpiredHint')
-        : undefined;
+        : timeoutRangeInvalid
+          ? t('cron.schedule.timeoutRangeError', {
+              min: CRON_TIMEOUT_MIN_SECONDS,
+              max: CRON_TIMEOUT_MAX_SECONDS,
+            })
+          : undefined;
   interface SelectFieldConfig {
     testId: string;
     label: string;
@@ -499,6 +515,8 @@ export default function CronTaskDrawer({
               timezone={form.timezone}
               wakeOffsetSeconds={form.wakeOffsetSeconds}
               onWakeOffsetSecondsChange={(wakeOffsetSeconds) => setForm({ ...form, wakeOffsetSeconds })}
+              timeoutSeconds={form.timeoutSeconds}
+              onTimeoutSecondsChange={(timeoutSeconds) => setForm({ ...form, timeoutSeconds })}
             />
 
             {/* Effective date (currently hidden, see CRON_EFFECTIVE_DATE_UI_ENABLED) */}

@@ -4051,7 +4051,12 @@
       },
       "wakeOffset": "Wake early",
       "wakeOffsetUnit": "minutes",
-      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time"
+      "wakeOffsetHelp": "Start the agent this many minutes before the scheduled push time; 0 means run at the scheduled time",
+      "timeout": "Execution timeout (seconds)",
+      "timeoutPlaceholder": "default 3600",
+      "timeoutHelp": "Range 60-259200 seconds; leave empty to use the default 3600",
+      "timeoutRangeError": "Value must be between {{min}} and {{max}} seconds (or leave empty to use the default)",
+      "timeoutPasteNotice": "Non-digit characters ignored (only digits kept)"
     },
     "timePicker": {
       "hour": "Hr",

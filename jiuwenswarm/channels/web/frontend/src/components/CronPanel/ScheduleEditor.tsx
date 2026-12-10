@@ -9,6 +9,8 @@ import {
   wakeOffsetMinutesToSeconds,
   wakeOffsetSecondsToMinutes,
 } from './cronWakeOffset';
+import { parseTimeoutSecondsInput, isTimeoutSecondsInValidRange } from './cronTimeout';
+import { CRON_TIMEOUT_MIN_SECONDS, CRON_TIMEOUT_MAX_SECONDS } from './constants';
 import { scheduleToCronExpr, cronExprToSchedule, nowWallClock } from './scheduleConvert';
 import { useAdaptiveTooltip } from '../../hooks/useAdaptiveTooltip';
 import type { CronSchedule, CronScheduleKind } from '../../types/cron';
@@ -22,6 +24,9 @@ interface ScheduleEditorProps {
   onWakeOffsetSecondsChange?: (seconds: number) => void;
   /** Optionally lock the wake-offset control. */
   wakeOffsetDisabled?: boolean;
+  /** 执行超时秒数（后端 CronJob.timeout_seconds）；null 表示留空用后端默认 */
+  timeoutSeconds?: number | null;
+  onTimeoutSecondsChange?: (seconds: number | null) => void;
 }
 
 type TopMode = 'period' | 'interval' | 'once' | 'cronExpr';
@@ -118,6 +123,8 @@ export default function ScheduleEditor({
   wakeOffsetSeconds = 0,
   onWakeOffsetSecondsChange,
   wakeOffsetDisabled = false,
+  timeoutSeconds = null,
+  onTimeoutSecondsChange,
 }: ScheduleEditorProps) {
   const { t } = useTranslation();
   const initialParsed = cronExprToSchedule(value);
@@ -130,6 +137,31 @@ export default function ScheduleEditor({
   useEffect(() => {
     setWakeOffsetMinutesText(String(wakeMinutesFromProps));
   }, [wakeMinutesFromProps]);
+  // 超时秒数输入单独用文本态，便于清空重输；只保留数字，空串回写 null（后端用默认 3600）
+  const [timeoutSecondsText, setTimeoutSecondsText] = useState(() => String(timeoutSeconds ?? ''));
+  useEffect(() => {
+    setTimeoutSecondsText(String(timeoutSeconds ?? ''));
+  }, [timeoutSeconds]);
+  // 超时范围即时校验：非空且越界（<60 或 >259200）时在输入框下方常驻红字（对齐"按间隔"的常驻提示约定），
+  // 留空合法（走后端默认 3600）不报错。isTimeoutSecondsInValidRange 是范围判定的唯一来源（cronTimeout.ts），
+  // 同时被 CronTaskDrawer 的提交前校验复用，不再是仅测试消费的死代码。
+  const timeoutSecondsParsed = parseTimeoutSecondsInput(timeoutSecondsText);
+  const timeoutOutOfRange = timeoutSecondsText.trim() !== '' && !isTimeoutSecondsInValidRange(timeoutSecondsParsed);
+  // 超时粘贴反馈：粘贴内容含被剔除非数字（如 "60.5"→"605"、"1,000"→"1000"）时短暂提示"已忽略非数字字符"，
+  // 避免"用户看到的和实际下发的是两个数且无提示"的静默改写（对齐"按间隔"输入的源头拦截思路，见本文件
+  // interval 输入的 onKeyDown/onPaste）。
+  const [timeoutPasteNotice, setTimeoutPasteNotice] = useState(false);
+  const timeoutPasteNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (timeoutPasteNoticeTimer.current) clearTimeout(timeoutPasteNoticeTimer.current);
+    };
+  }, []);
+  function showTimeoutPasteNotice() {
+    setTimeoutPasteNotice(true);
+    if (timeoutPasteNoticeTimer.current) clearTimeout(timeoutPasteNoticeTimer.current);
+    timeoutPasteNoticeTimer.current = setTimeout(() => setTimeoutPasteNotice(false), 2500);
+  }
   // 默认 tab：能解析出结构化 schedule 就跟它走；解析不出来时，创建任务（value 为空）默认落在
   // "周期"而不是"Cron表达式"（更符合大多数人的心智，表达式 tab 留给"手写/编辑一条解析不了的旧
   // 表达式"这种进阶场景）；编辑一条解析不出来的已有表达式（value 非空但 parse 失败）则仍然落在
@@ -145,6 +177,10 @@ export default function ScheduleEditor({
   const { tooltip: scheduleHelpTooltip, handlers: scheduleHelpTooltipHandlers } = useAdaptiveTooltip({ placement: 'top' });
   const { tooltip: cronExprHelpTooltip, handlers: cronExprHelpTooltipHandlers } = useAdaptiveTooltip({ placement: 'top' });
   const { tooltip: wakeOffsetHelpTooltip, handlers: wakeOffsetHelpTooltipHandlers } = useAdaptiveTooltip({
+    placement: 'top',
+    maxWidth: 400,
+  });
+  const { tooltip: timeoutHelpTooltip, handlers: timeoutHelpTooltipHandlers } = useAdaptiveTooltip({
     placement: 'top',
     maxWidth: 400,
   });
@@ -598,40 +634,136 @@ export default function ScheduleEditor({
         </div>
       )}
 
-      {/* 提前唤醒：与 cron_expr 同属执行计划；对话创建任务常带 300s（5 分钟），面板需可改/可清零 */}
-      {onWakeOffsetSecondsChange && (
+      {/* 提前唤醒 + 超时时长：同属执行计划，放同一行。两个输入块各自按自身回调存在性渲染（解耦：
+          超时框不再隐式依赖唤醒回调存在——见检视 NT-12194-R1-002）。超时框宽度取 w-56（唤醒 w-28 的 2 倍）。 */}
+      {(onWakeOffsetSecondsChange || onTimeoutSecondsChange) && (
         <div className="mt-3">
-          <div className="mb-2 flex items-center gap-1 font-bold form-label">
-            <span data-testid="cron-schedule-wake-offset-label">{t('cron.schedule.wakeOffset')}</span>
-            <span
-              className="inline-flex h-4 w-4 items-center justify-center align-middle rounded-full border border-border text-[10px] font-normal text-text-muted"
-              data-tooltip={t('cron.schedule.wakeOffsetHelp') ?? undefined}
-              data-testid="cron-schedule-wake-offset-help"
-              {...wakeOffsetHelpTooltipHandlers}
-            >
-              ?
-            </span>
-            {wakeOffsetHelpTooltip}
-          </div>
-          <div className="flex flex-nowrap items-center gap-2">
-            <input
-              type="text"
-              inputMode="numeric"
-              value={wakeOffsetMinutesText}
-              disabled={wakeOffsetDisabled}
-              title={wakeOffsetDisabled ? (t('cron.autoManagedToggleDisabled') ?? undefined) : undefined}
-              onChange={(e) => {
-                const normalized = normalizeWakeOffsetMinutesInput(e.target.value);
-                setWakeOffsetMinutesText(normalized);
-                onWakeOffsetSecondsChange(wakeOffsetMinutesToSeconds(normalized));
-              }}
-              placeholder="0"
-              data-testid="cron-schedule-wake-offset-input"
-              className="w-28 shrink-0 rounded-md border-input bg-card px-3 py-1.5 text-sm text-text outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            />
-            <span className="shrink-0 text-sm text-text-muted" data-testid="cron-schedule-wake-offset-unit-label">
-              {t('cron.schedule.wakeOffsetUnit')}
-            </span>
+          <div className="flex flex-nowrap items-start gap-6">
+            {/* 提前唤醒 */}
+            {onWakeOffsetSecondsChange && (
+              <div>
+                <div className="mb-2 flex items-center gap-1 font-bold form-label">
+                  <span data-testid="cron-schedule-wake-offset-label">{t('cron.schedule.wakeOffset')}</span>
+                  <span
+                    className="inline-flex h-4 w-4 items-center justify-center align-middle rounded-full border border-border text-[10px] font-normal text-text-muted"
+                    data-tooltip={t('cron.schedule.wakeOffsetHelp') ?? undefined}
+                    data-testid="cron-schedule-wake-offset-help"
+                    {...wakeOffsetHelpTooltipHandlers}
+                  >
+                    ?
+                  </span>
+                  {wakeOffsetHelpTooltip}
+                </div>
+                <div className="flex flex-nowrap items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={wakeOffsetMinutesText}
+                    disabled={wakeOffsetDisabled}
+                    title={wakeOffsetDisabled ? (t('cron.autoManagedToggleDisabled') ?? undefined) : undefined}
+                    onChange={(e) => {
+                      const normalized = normalizeWakeOffsetMinutesInput(e.target.value);
+                      setWakeOffsetMinutesText(normalized);
+                      onWakeOffsetSecondsChange(wakeOffsetMinutesToSeconds(normalized));
+                    }}
+                    placeholder="0"
+                    data-testid="cron-schedule-wake-offset-input"
+                    className="w-28 shrink-0 rounded-md border-input bg-card px-3 py-1.5 text-sm text-text outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                  <span className="shrink-0 text-sm text-text-muted" data-testid="cron-schedule-wake-offset-unit-label">
+                    {t('cron.schedule.wakeOffsetUnit')}
+                  </span>
+                </div>
+              </div>
+            )}
+            {/* 超时时长（秒）：与提前唤醒同一行；w-56 = 唤醒 w-28 的 2 倍；maxLength=6（259200 恰 6 位）防粘贴超长数字串视觉溢出 */}
+            {onTimeoutSecondsChange && (
+              <div>
+                <div className="mb-2 flex items-center gap-1 font-bold form-label">
+                  <span data-testid="cron-schedule-timeout-label">{t('cron.schedule.timeout')}</span>
+                  <span
+                    className="inline-flex h-4 w-4 items-center justify-center align-middle rounded-full border border-border text-[10px] font-normal text-text-muted"
+                    data-tooltip={t('cron.schedule.timeoutHelp') ?? undefined}
+                    data-testid="cron-schedule-timeout-help"
+                    {...timeoutHelpTooltipHandlers}
+                  >
+                    ?
+                  </span>
+                  {timeoutHelpTooltip}
+                </div>
+                <div className="flex flex-nowrap items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={timeoutSecondsText}
+                    onKeyDown={(e) => {
+                      // 执行超时只接受整数秒：在按键这一刻就挡掉非数字字符，而不是等 onChange 里"事后剔除"——
+                      // 之前允许小数点/逗号/负号先短暂插入、再被静默过滤，用户敲"60.5"会被拼成"605"、
+                      // "-300"变"300"，看到的与下发的是两个数且无任何提示（与"按间隔"输入 bug002 同源，
+                      // 见本文件 interval 输入的 onKeyDown 源头拦截）。
+                      // 放行：数字键、编辑/导航类控制键、以及 Ctrl/Cmd 组合的编辑快捷键（全选/复制/粘贴/剪切/撤销）。
+                      if (e.ctrlKey || e.metaKey || e.altKey) return;
+                      const allowedControlKeys = [
+                        'Backspace',
+                        'Delete',
+                        'ArrowLeft',
+                        'ArrowRight',
+                        'ArrowUp',
+                        'ArrowDown',
+                        'Tab',
+                        'Home',
+                        'End',
+                        'Enter',
+                        'Escape',
+                      ];
+                      if (allowedControlKeys.includes(e.key)) return;
+                      if (!/^\d$/.test(e.key)) e.preventDefault();
+                    }}
+                    onPaste={(e) => {
+                      // 粘贴走单独的剪贴板事件，不经过 onKeyDown；同样只保留数字字符并封顶 maxLength，
+                      // 避免"60.5"/"1,000"这类字符串被 onChange 静默拼接成无关整数；剔除非数字时给一次轻反馈。
+                      e.preventDefault();
+                      const raw = e.clipboardData.getData('text');
+                      const hadNonDigit = raw.trim() !== '' && /\D/.test(raw);
+                      if (hadNonDigit) showTimeoutPasteNotice();
+                      const digitsOnly = raw.replace(/\D/g, '').slice(0, 6);
+                      if (!digitsOnly) {
+                        setTimeoutSecondsText('');
+                        onTimeoutSecondsChange(null);
+                        return;
+                      }
+                      const parsed = parseTimeoutSecondsInput(digitsOnly);
+                      setTimeoutSecondsText(String(parsed));
+                      onTimeoutSecondsChange(parsed);
+                    }}
+                    onChange={(e) => {
+                      // onKeyDown/onPaste 已在源头挡掉非数字；这里的过滤是兜底（浏览器自动填充、IME 等
+                      // 不经过 onKeyDown 的路径），parseTimeoutSecondsInput 内部剔除非数字（单一来源）。
+                      const parsed = parseTimeoutSecondsInput(e.target.value);
+                      setTimeoutSecondsText(parsed === null ? '' : String(parsed));
+                      onTimeoutSecondsChange(parsed);
+                    }}
+                    placeholder={t('cron.schedule.timeoutPlaceholder')}
+                    data-testid="cron-schedule-timeout-input"
+                    className="w-56 shrink-0 rounded-md border-input bg-card px-3 py-1.5 text-sm text-text outline-none"
+                  />
+                </div>
+                {timeoutPasteNotice && (
+                  <p className="mt-1 text-xs text-text-muted" data-testid="cron-schedule-timeout-paste-notice">
+                    {t('cron.schedule.timeoutPasteNotice')}
+                  </p>
+                )}
+                {timeoutOutOfRange && (
+                  <p className="mt-1 text-xs text-danger" data-testid="cron-schedule-timeout-error">
+                    {t('cron.schedule.timeoutRangeError', {
+                      min: CRON_TIMEOUT_MIN_SECONDS,
+                      max: CRON_TIMEOUT_MAX_SECONDS,
+                    })}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
