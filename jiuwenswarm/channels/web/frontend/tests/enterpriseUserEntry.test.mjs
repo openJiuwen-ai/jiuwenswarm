@@ -23,7 +23,7 @@ await i18n.use(initReactI18next).init({
 await build({
   stdin: {
     contents:
-      "export { EnterpriseEntry } from './src/EnterpriseEntry'; export { useEnterpriseContext } from './src/services/enterpriseContext';",
+      "export { EnterpriseEntry } from './src/EnterpriseEntry'; export { EnterpriseContextSwitcher } from './src/components/SessionSidebar/EnterpriseContextSwitcher'; export { useEnterpriseContext } from './src/services/enterpriseContext';",
     resolveDir: process.cwd(),
     loader: 'tsx',
   },
@@ -37,7 +37,7 @@ await build({
   alias: { 'virtual:login-auth-simulate-provider': './src/auth/simulate/available.ts' },
   outfile: 'node_modules/.cache/enterprise/userEntry.mjs',
 });
-const { EnterpriseEntry, useEnterpriseContext } = await import('../node_modules/.cache/enterprise/userEntry.mjs');
+const { EnterpriseEntry, EnterpriseContextSwitcher, useEnterpriseContext } = await import('../node_modules/.cache/enterprise/userEntry.mjs');
 const context = { user_id: 'u', group_id: 'g', bot_id: 'b', cluster_id: 'cluster' };
 
 async function render(backend, run, enterprise = true, simulate = false, pathname = '/chat/new') {
@@ -57,6 +57,7 @@ async function render(backend, run, enterprise = true, simulate = false, pathnam
   dom.window.__JIUWEN_LOGIN_AUTH_SIMULATE__ = String(simulate);
   Object.assign(globalThis, {
     window: browser,
+    HTMLElement: dom.window.HTMLElement,
     document: dom.window.document,
     localStorage: dom.window.localStorage,
     sessionStorage: dom.window.sessionStorage,
@@ -67,7 +68,7 @@ async function render(backend, run, enterprise = true, simulate = false, pathnam
   const calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push([url, init]);
-    const [status, body] = backend(url, init);
+    const [status, body] = await backend(url, init);
     return new Response(JSON.stringify(body), { status });
   };
   let enterpriseContext;
@@ -83,7 +84,7 @@ async function render(backend, run, enterprise = true, simulate = false, pathnam
   const root = createRoot(document.getElementById('root'));
   try {
     await act(async () => {
-      root.render(React.createElement(EnterpriseEntry, null, React.createElement(Probe)));
+      root.render(React.createElement(EnterpriseEntry, null, React.createElement(Probe), React.createElement(EnterpriseContextSwitcher)));
     });
     await run(calls, () => enterpriseContext, navigations);
   } finally {
@@ -242,4 +243,60 @@ test('dev-stable simulated enterprise login needs neither Identity nor Manager',
     true,
     true,
   );
+});
+
+test('reopening the Agent picker in an existing chat discovers a new grant without switching sessions', async () => {
+  const added = { ...context, bot_id: 'new-bot', agent_name: 'New Agent' };
+  let contexts = [context];
+  let available = true;
+  await render(url => {
+    if (!url.endsWith('/agent-contexts')) return success(url);
+    return available ? [200, { code: 200, data: { contexts } }] : [503, { message: 'Unavailable' }];
+  }, async (calls, getContext, navigations) => {
+    const click = testId => act(async () => document.querySelector(`[data-testid="${testId}"]`).click());
+    const toggle = () => click('session-sidebar-editable-combobox-toggle');
+    const labels = () => [...document.querySelectorAll('[role="option"]')].map(node => node.textContent);
+    await click('session-sidebar-enterprise-context-button');
+    await toggle();
+    assert.equal(labels().length, 1);
+    await toggle();
+    contexts = [context, added];
+    await toggle();
+    assert.ok(labels().some(label => label.includes('New Agent')), JSON.stringify(labels()));
+    assert.equal(getContext().selected.bot_id, context.bot_id);
+    assert.equal(window.location.pathname, `${appBase}/chat/existing-session`);
+    assert.equal(calls.filter(([url]) => url.endsWith('/active-cluster')).length, 1);
+    assert.deepEqual(navigations, []);
+    await toggle();
+    available = false;
+    await toggle();
+    assert.ok(labels().some(label => label.includes('New Agent')));
+    await act(async () => document.querySelectorAll('[role="option"]')[1].click());
+    assert.equal(navigations.length, 1);
+    assert.equal(new URL(navigations[0], window.location.origin).searchParams.get('bot_id'), added.bot_id);
+  }, true, false, '/chat/existing-session');
+});
+
+test('a late reply from a closed Agent picker cannot replace the newly opened list', async () => {
+  let finishFirstOpen;
+  let requests = 0;
+  const added = { ...context, bot_id: 'late-grant' };
+  await render(url => {
+    if (!url.endsWith('/agent-contexts')) return success(url);
+    requests += 1;
+    if (requests === 2) return new Promise(resolve => { finishFirstOpen = () => resolve(success(url)); });
+    if (requests === 3) return [200, { code: 200, data: { contexts: [context, added] } }];
+    return success(url);
+  }, async (_calls, getContext) => {
+    const click = testId => act(async () => document.querySelector(`[data-testid="${testId}"]`).click());
+    await click('session-sidebar-enterprise-context-button');
+    const toggle = () => click('session-sidebar-editable-combobox-toggle');
+    await toggle();
+    await toggle();
+    await toggle();
+    assert.equal(getContext().contexts.length, 2);
+    await act(async () => { finishFirstOpen(); });
+    assert.equal(getContext().contexts[1].bot_id, added.bot_id);
+    assert.equal(getContext().selected.bot_id, context.bot_id);
+  });
 });
