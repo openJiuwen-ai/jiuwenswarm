@@ -405,6 +405,11 @@ class _ActiveTeamRound:
     saw_flow_terminal: bool = False
     # Terminal replays must not hide execution that continued after the flow.
     continued_after_flow: bool = False
+    # HITL rounds (plan approval, ask_user, permission approval) settle via
+    # chat.ask_user_question + team.idle without emitting chat.final or team
+    # tasks; tracking this per round lets the #7303 close-up guard recognize
+    # their team.idle close-up as this round's own terminal (#7920).
+    awaiting_user_input: bool = False
     open_archive_tasks: set[str] = field(default_factory=set)
     completion_state: dict[str, Any] = field(
         default_factory=new_cron_team_round_state
@@ -1041,9 +1046,13 @@ class TeamManager:
                 # separate completion chain (the grace finisher emits their
                 # terminal), so dropping costs a short delay instead of a
                 # truncated round. Prefer dropping over mis-attribution.
-                has_work = current_round.completion_state.get("leader_final_seen") or (
-                    current_round.completion_state.get("tasks_ever_created")
-                    and not current_round.completion_state.get("open_team_tasks")
+                has_work = (
+                    current_round.completion_state.get("leader_final_seen")
+                    or current_round.awaiting_user_input
+                    or (
+                        current_round.completion_state.get("tasks_ever_created")
+                        and not current_round.completion_state.get("open_team_tasks")
+                    )
                 )
                 if not has_work:
                     # Dropped frame note (self-healing paths): a round that
@@ -1360,8 +1369,21 @@ class TeamManager:
         from jiuwenswarm.enterprise.edition import is_enterprise
 
         apply_cron_team_round_event(current_round.completion_state, event)
+        kind = str(event.get("event_type") or "")
+        role = str(event.get("role") or "").strip().lower()
+        if kind == "chat.ask_user_question":
+            current_round.awaiting_user_input = True
+        elif kind == "chat.ask_user_question_expired" or (
+            role != "teammate"
+            and kind in {
+                "chat.delta",
+                "chat.reasoning",
+                "chat.tool_call",
+                "chat.final",
+            }
+        ):
+            current_round.awaiting_user_input = False
         if is_enterprise():
-            kind = str(event.get("event_type") or "")
             if kind == "chat.ask_user_question" or "permission" in kind:
                 current_round.completion_state["waiting_user"] = True
             elif kind in {
@@ -1454,6 +1476,7 @@ class TeamManager:
         current = self._active_rounds.get(session_id)
         if current is None:
             return
+        current.awaiting_user_input = False
         current.completion_state["waiting_user"] = False
         current.completion_state["leader_final_seen"] = False
         pending_task = current.completion_task
