@@ -74,7 +74,13 @@ async function mount(run, { language = 'zh', keyEnv = 'TYPESAFE_API_KEY', save, 
   await i18n.init({ lng: language, fallbackLng: 'en', resources, interpolation: { escapeValue: false } });
   let services;
   let browser = { chrome_path: '', headless: true, decision_mode: 'llm', jev_key_configured: false };
-  let config = { multi_model_collaboration_enabled: 'true', moa_jev_enabled: 'false', moa_verifier_interval: '3' };
+  let config = {
+    moa_execution_score_threshold: '0.4',
+    moa_proposal_score_threshold: '0.8',
+    moa_persist_reference_proposals: 'false',
+    moa_verifier_interval: '5',
+    progressive_tool_optimize: 'false',
+  };
   const writes = [];
   const request = async (method, params) => {
     if (method === 'config.get') return { ...config };
@@ -98,7 +104,8 @@ async function mount(run, { language = 'zh', keyEnv = 'TYPESAFE_API_KEY', save, 
     id: 'feedback-test', compositionMode: 'base', accessPolicy: { evaluate: () => ({ level: 'editable' }) },
     modules: [browserModule, {
       ...experimentalModule,
-      sections: experimentalModule.sections.filter(section => section.id === 'multi-model-collaboration'),
+      sections: experimentalModule.sections.filter(section =>
+        ['multi-model-collaboration', 'tool-optimize'].includes(section.id)),
     }, {
       id: 'models', titleKey: 'settingsPanel.categories.models', icon: () => null,
       sections: [{ id: 'models', items: [{ id: 'models', component: 'custom', render: () => null }] }],
@@ -194,15 +201,24 @@ test('pending saves still block navigation and valid Jev settings can be saved',
   }, { save: params => new Promise(done => { resolve = () => done(params); }) });
 });
 
-test('experimental settings have MoA parameters without activation switches', async () => {
-  await mount(async () => {
-    assert.equal(get('settings-switch', 'multi-model-collaboration-enabled'), null);
-    assert.equal(get('settings-switch', 'collaboration-jev-enabled'), null);
-    assert.ok(get('settings-collaboration-interval-input'));
-    assert.ok(get('settings-inline-input-field', 'moa-execution-score-threshold'));
-    assert.ok(get('settings-switch', 'moa-persist-reference-proposals'));
-  }, { initialModule: 'experimental' });
-});
+for (const [language, heading] of [['zh', '多模型协同'], ['en', 'Multi-model collaboration']]) {
+  test(`experimental settings hide the MoA section and preserve saved values in ${language}`, async () => {
+    await mount(async ({ services, writes, remount }) => {
+      assert.ok(get('settings-module', 'experimental'));
+      assert.ok(!Array.from(document.querySelectorAll('h2')).some(element => element.textContent === heading));
+      assert.ok(!get('settings-inline-input-field', 'moa-execution-score-threshold'));
+      assert.ok(!get('settings-inline-input-field', 'moa-proposal-score-threshold'));
+      assert.ok(!get('settings-switch', 'moa-persist-reference-proposals'));
+      assert.ok(!get('settings-collaboration-interval-input'));
+      const before = await services.request('config.get');
+      assert.deepEqual(writes, []);
+      await click('settings-switch', 'progressive-tool-optimize-enabled');
+      await remount();
+      assert.deepEqual(writes, [{ progressive_tool_optimize: 'true' }]);
+      assert.deepEqual(await services.request('config.get'), { ...before, progressive_tool_optimize: 'true' });
+    }, { initialModule: 'experimental', language });
+  });
+}
 
 test('temporarily hiding settings preserves errors from ordinary browser settings', async () => {
   await mount(async ({ render }) => {
