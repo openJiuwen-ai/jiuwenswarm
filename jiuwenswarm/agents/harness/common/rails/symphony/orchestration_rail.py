@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Callable
 
 from openjiuwen.core.single_agent.rail.base import (
@@ -82,9 +83,12 @@ class SymphonyOrchestrationRail(DeepAgentRail):
             return
 
         args["candidate_skill_ids"] = shortlisted
-        ctx.inputs.tool_args = args
+        # ToolCall.arguments 是 str 契约；写回 JSON 字符串，避免 dict 在
+        # ability_manager 回写后被检查点解码拒绝（与凭据注入 rail 同源问题）。
+        serialized = json.dumps(args, ensure_ascii=False)
+        ctx.inputs.tool_args = serialized
         if ctx.inputs.tool_call is not None:
-            ctx.inputs.tool_call.arguments = args
+            ctx.inputs.tool_call.arguments = serialized
 
     def _remember_successful_skill_view(
         self,
@@ -161,11 +165,21 @@ normally without Symphony.
 
     @staticmethod
     def _tool_args(inputs: ToolCallInputs) -> dict[str, Any]:
-        if isinstance(inputs.tool_args, dict):
-            return dict(inputs.tool_args)
-        raw_args = getattr(inputs.tool_call, "arguments", None)
-        if isinstance(raw_args, dict):
-            return dict(raw_args)
+        # 生产链路的 tool_args / tool_call.arguments 是 JSON 字符串；必须解析，
+        # 否则注入候选时会丢掉 query 等原始参数，并把 dict 写回执行侧。
+        for raw_args in (
+            inputs.tool_args,
+            getattr(inputs.tool_call, "arguments", None),
+        ):
+            if isinstance(raw_args, dict):
+                return dict(raw_args)
+            if isinstance(raw_args, str) and raw_args.strip():
+                try:
+                    parsed = json.loads(raw_args)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(parsed, dict):
+                    return dict(parsed)
         return {}
 
     @staticmethod
