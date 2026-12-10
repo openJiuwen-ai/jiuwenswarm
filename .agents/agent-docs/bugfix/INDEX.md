@@ -672,6 +672,7 @@ generated: true
 | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
 |---|---|---|---|---|
 | [B_20261112_1716_affinity-status-read](jiuwenswarm/server/control/B_20261112_1716_affinity-status-read.md) | B | 控制面遗漏亲和状态导致开关与说明不一致 | MengHan18 | 无独立 D：修复 F_20261110_2026_affinity-settings 的读入口遗漏及用户反馈的开启交互。 |
+| [B_20261210_1031_voice-model-selection-cache](jiuwenswarm/channels/web/frontend/B_20261210_1031_voice-model-selection-cache.md) | B | 语音设置切页保留已确认的实时模型 | yzdnh123 | 无独立 D：根据用户确认的保留已确认值、后台刷新及首次加载状态方案，复用设置数据源和 Select 渲染器。 |
 
 <a id="module-jiuwenswarm-channels-web-frontend-src-features-settings-modules-models"></a>
 
