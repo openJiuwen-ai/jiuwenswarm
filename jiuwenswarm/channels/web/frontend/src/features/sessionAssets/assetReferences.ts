@@ -1,3 +1,5 @@
+import { detectQueryLanguage } from '../../utils/queryLanguage';
+
 /** findReferencedAssets/withAssetReferenceNote 只用得到这三个字段，所以入参放宽成这个形状：
  *  已经登记到后端的 SessionAsset 天然满足它，还没登记完（这条消息刚上传、正在落盘）的文件也
  *  能现拼一个出来传进去，不用等注册往返打完才能被 @ 引用。 */
@@ -40,13 +42,53 @@ export function findReferencedAssets<T extends NamedAsset>(text: string, assets:
   return found;
 }
 
+export const ASSET_REFERENCE_HEADER_ZH = '[引用素材]';
+export const ASSET_REFERENCE_HEADER_EN = '[Referenced assets]';
+
+/** Drop an appended asset-reference note (Chinese or English header) from display text. */
+export function stripAssetReferenceNotes(content: string): string {
+  if (!content || (!content.includes(ASSET_REFERENCE_HEADER_ZH) && !content.includes(ASSET_REFERENCE_HEADER_EN))) {
+    return content;
+  }
+  return content
+    .replace(/\n*\[引用素材\][\s\S]*$/u, '')
+    .replace(/\n*\[Referenced assets\][\s\S]*$/u, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function assetReferenceHeader(language: 'zh' | 'en'): string {
+  return language === 'en' ? ASSET_REFERENCE_HEADER_EN : ASSET_REFERENCE_HEADER_ZH;
+}
+
+/** User text only. Upload and asset-reference blocks are protocol, not the query. */
+function textForQueryLanguage(text: string): string {
+  return text
+    .replace(/\n*\[引用素材\][\s\S]*$/u, '')
+    .replace(/\n*\[Referenced assets\][\s\S]*$/u, '')
+    .replace(/(?:^|\r?\n)【上传文档】(?:\r?\n|$)[\s\S]*$/u, '')
+    .replace(/(?:^|\r?\n)【上传文档[:：][^\r\n]*(?:\r?\n|$)[\s\S]*$/u, '')
+    .replace(/(?:^|\r?\n)\[Uploaded documents\](?:\r?\n|$)[\s\S]*$/u, '')
+    .replace(/(?:^|\s)【上传文档】\s+@[\s\S]*$/u, '')
+    .replace(/(?:^|\s)\[Uploaded documents\]\s+@[\s\S]*$/u, '')
+    .trim();
+}
+
 /** 提交给 agent 的文本：在原文后面附上每个被引用素材对应的文件路径，agent 据此把文件当作
- *  参考图/首帧等传给生成工具。没有引用时原样返回。 */
-export function withAssetReferenceNote<T extends NamedAsset>(text: string, assets: readonly T[]): string {
+ *  参考图/首帧等传给生成工具。没有引用时原样返回。头跟本轮 query 语言；`language` 只在
+ *  query 检测不出语言时作偏好兜底。 */
+export function withAssetReferenceNote<T extends NamedAsset>(
+  text: string,
+  assets: readonly T[],
+  language?: 'zh' | 'en',
+): string {
   const referenced = findReferencedAssets(text, assets);
   if (referenced.length === 0) return text;
   const lines = referenced.map((asset) => `@${asset.name} = ${asset.path} (${asset.kind})`);
-  return `${text}\n\n[引用素材]\n${lines.join('\n')}`;
+  const header = assetReferenceHeader(
+    detectQueryLanguage(textForQueryLanguage(text)) ?? language ?? 'zh',
+  );
+  return `${text}\n\n${header}\n${lines.join('\n')}`;
 }
 
 /** 文件名去掉扩展名，作为素材默认名字——和后端 register 里的默认命名规则（Path(path).stem）一致，

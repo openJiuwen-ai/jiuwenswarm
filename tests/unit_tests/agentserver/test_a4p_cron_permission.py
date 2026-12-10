@@ -85,7 +85,7 @@ async def test_cron_a4p_scope_miss_is_denied_without_session_fallback(
     assert "[A4P_CRON_SCOPE_DENIED]" in response.feedback
     assert "job=job-1" in response.feedback
     assert "tool=bash" in response.feedback
-    assert "不要原样重试" in response.feedback
+    assert "do not retry" in response.feedback
 
 
 @pytest.mark.asyncio

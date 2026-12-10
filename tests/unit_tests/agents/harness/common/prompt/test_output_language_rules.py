@@ -1,13 +1,12 @@
 """Regression tests for the Output Language rules.
 
 Pins that reply language follows ``preferred_response_language`` when it is
-``en`` / ``zh``, and matches this turn's ``content`` when the field is
-``match`` or omitted — not the UI ``preferred_language``.
+not ``auto``, and matches this turn's ``content`` when the field is ``auto``
+or omitted — not the UI ``preferred_language``.
 
-Also pins that visible thinking / reasoning narration follows the same
-output-language section, and the normalization behaviour of the section
-builders so that raw settings such as ``"zh"`` / ``"EN"`` cannot silently
-fall into the English branch.
+Also pins that reasoning need not match the final reply language, and the
+normalization behaviour of the section builders so that raw settings such as
+``"zh"`` / ``"EN"`` cannot silently fall into the English branch.
 """
 
 import pytest
@@ -19,16 +18,22 @@ from jiuwenswarm.agents.harness.common.prompt.prompt_builder import (
 
 OLD_CN_FALLBACK = "当前消息未提供该字段时，默认使用简体中文。"
 OLD_EN_FALLBACK = "If the current message omits this field, default to English."
-NEW_CN_MATCH = (
+OLD_CN_MATCH = (
     "`match` 或未提供该字段时与本轮消息 `content` 同语"
 )
-NEW_EN_MATCH = (
+OLD_EN_MATCH = (
     "`match` or a missing field for the same language as this turn's `content`"
 )
-CN_THINKING_RULE = (
+NEW_CN_HARD = "非 `auto` 时用该语种，不要跟随 `content`"
+NEW_CN_FOLLOW = "为 `auto` 或未提供该字段时跟随 `content`"
+NEW_EN_HARD = "when it is not `auto`, use that language and do not follow `content`"
+NEW_EN_FOLLOW = "when it is `auto` or a missing field, follow `content`"
+CN_THINKING_RULE = "思考与推理不必与最终回复使用同一语言。"
+EN_THINKING_RULE = "Reasoning need not use the same language as the final reply."
+OLD_CN_THINKING = (
     "可见的思考过程与推理叙述也遵循本小节，与最终回复同语；不得因模型习惯改用语种。"
 )
-EN_THINKING_RULE = (
+OLD_EN_THINKING = (
     "Visible thinking and reasoning narration follow this section and match "
     "the final reply language; do not switch language out of model habit."
 )
@@ -39,46 +44,54 @@ def _text(section) -> str:
     return next(iter(section.content.values()))
 
 
-def test_zh_output_rules_match_content_when_not_pinned():
+def test_zh_output_rules_follow_envelope_auto():
     text = _text(_output_prompt("cn"))
 
     assert "`preferred_response_language`" in text
     assert "`en` 用英文" in text
     assert "`zh` 用简体中文" in text
-    assert NEW_CN_MATCH in text
+    assert NEW_CN_HARD in text
+    assert NEW_CN_FOLLOW in text
+    assert OLD_CN_MATCH not in text
     assert OLD_CN_FALLBACK not in text
     assert CN_THINKING_RULE in text
+    assert OLD_CN_THINKING not in text
     assert "## 思考 / 推理语言" not in text
     assert "`reasoning_content`" not in text
     assert "不得默认使用英文思考" not in text
-    assert text.count(NEW_CN_MATCH) == 1
+    assert text.count(NEW_CN_HARD) == 1
 
 
-def test_en_output_rules_match_content_when_not_pinned():
+def test_en_output_rules_follow_envelope_auto():
     text = _text(_output_prompt("en"))
 
     assert "`preferred_response_language`" in text
     assert "`en` for English" in text
     assert "`zh` for Simplified Chinese" in text
-    assert NEW_EN_MATCH in text
+    assert NEW_EN_HARD in text
+    assert NEW_EN_FOLLOW in text
+    assert OLD_EN_MATCH not in text
     assert OLD_EN_FALLBACK not in text
     assert EN_THINKING_RULE in text
+    assert OLD_EN_THINKING not in text
     assert "## Reasoning / Thinking Language" not in text
     assert "`reasoning_content`" not in text
     assert "Do not default to English thinking" not in text
-    assert text.count(NEW_EN_MATCH) == 1
+    assert text.count(NEW_EN_HARD) == 1
 
 
-def test_zh_input_docs_list_match_value():
+def test_zh_input_docs_list_auto_value():
     text = _text(_input_prompt("cn"))
 
-    assert "en、zh 或 match" in text
+    assert "en、zh 或 auto" in text
+    assert "match" not in text
 
 
-def test_en_input_docs_list_match_value():
+def test_en_input_docs_list_auto_value():
     text = _text(_input_prompt("en"))
 
-    assert "en, zh, or match" in text
+    assert "en, zh, or auto" in text
+    assert "match" not in text
 
 
 @pytest.mark.parametrize(("language", "expected_key"), [("cn", "cn"), ("en", "en")])

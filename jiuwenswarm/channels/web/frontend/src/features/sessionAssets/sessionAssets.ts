@@ -157,6 +157,7 @@ export {
   normalizePath,
   resolveAssetDisplayNames,
   stemFilename,
+  stripAssetReferenceNotes,
   withAssetReferenceNote,
   type NamedAsset,
 } from './assetReferences';

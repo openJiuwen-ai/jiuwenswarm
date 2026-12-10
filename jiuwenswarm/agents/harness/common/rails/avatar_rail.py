@@ -26,6 +26,20 @@ _MEMORY_WRITE_TOOLS = frozenset({"write_memory", "edit_memory"})
 _AVATAR_PROMPT_PRIORITY = SystemPromptPriority.AVATAR_IDENTITY
 
 
+def _normalize_rail_language(language: object) -> str:
+    """Map ``zh`` / ``cn`` onto the Chinese rail branch and everything else to ``en``."""
+    from jiuwenswarm.common.i18n import to_runtime_language
+
+    return "cn" if to_runtime_language(language) == "cn" else "en"
+
+
+def _permission_denial(message_id: str, language: object) -> str:
+    from jiuwenswarm.common.i18n import t
+
+    runtime = _normalize_rail_language(language)
+    return f"[PERMISSION_DENIED] {t(message_id, language=runtime)}"
+
+
 class AvatarPromptRail(DeepAgentRail):
     """数字分身 Rail — 处理所有 per-request 的 avatar 逻辑。
 
@@ -53,7 +67,7 @@ class AvatarPromptRail(DeepAgentRail):
             builder.remove_section(name)
         self._injected_sections.clear()
 
-        language = getattr(builder, "language", "cn") or "cn"
+        language = _normalize_rail_language(getattr(builder, "language", "cn") or "cn")
 
         perm_ctx = TOOL_PERMISSION_CONTEXT.get()
         if perm_ctx is None:
@@ -152,13 +166,27 @@ class AvatarPromptRail(DeepAgentRail):
                 "write_memory", "edit_memory", "read_memory", "memory_search", "memory_get"
             })
             if tool_name in all_memory_tools:
-                self._reject_tool(ctx, "[PERMISSION_DENIED] 记忆系统已禁用，禁止访问")
+                self._reject_tool(
+                    ctx,
+                    _permission_denial("tools.memory.access_forbidden", self._tool_language(ctx)),
+                )
             return
 
         # 场景1：群聊数字分身模式 - 只禁止写入
         if is_group_digital_avatar and tool_name in _MEMORY_WRITE_TOOLS:
-            self._reject_tool(ctx, "[PERMISSION_DENIED] 群聊模式下禁止写入/编辑记忆文件")
+            self._reject_tool(
+                ctx,
+                _permission_denial("tools.memory.group_write_edit_forbidden", self._tool_language(ctx)),
+            )
             return
+
+    def _tool_language(self, ctx: AgentCallbackContext) -> str:
+        builder = getattr(
+            getattr(self, "_deep_agent", None) or getattr(ctx, "agent", None),
+            "system_prompt_builder",
+            None,
+        )
+        return _normalize_rail_language(getattr(builder, "language", None) or "cn")
 
     @staticmethod
     def _reject_tool(ctx: AgentCallbackContext, message: str) -> None:
@@ -172,6 +200,7 @@ class AvatarPromptRail(DeepAgentRail):
 
 def _build_avatar_prompt(principal_user_id: str | None, language: str) -> str:
     """数字分身身份提示词。文案复用自 agentserver/prompt_builder.py 的 _avatar_prompt()。"""
+    language = _normalize_rail_language(language)
     if language == "cn":
         if principal_user_id:
             identity = f"你当前正在群聊场景中作为 **{principal_user_id}** 的数字分身发言。"
@@ -230,6 +259,7 @@ def _build_avatar_prompt(principal_user_id: str | None, language: str) -> str:
 
 def _build_memory_disabled_prompt(language: str) -> str:
     """记忆写入禁用提示词（保留读能力，与 React 链路行为一致）。"""
+    language = _normalize_rail_language(language)
     if language == "cn":
         return """## 记忆系统 - 写入已禁用
 
@@ -251,6 +281,7 @@ def _build_memory_disabled_prompt(language: str) -> str:
 
 def _build_memory_fully_disabled_prompt(language: str) -> str:
     """记忆完全禁用提示词（禁止读取和写入）。"""
+    language = _normalize_rail_language(language)
     if language == "cn":
         return """## 记忆系统 - 已完全禁用
 
@@ -279,6 +310,7 @@ __all__ = [
 
 
 def _build_interaction_prompt(language: str) -> str:
+    language = _normalize_rail_language(language)
     if language == "cn":
         return """## 多轮交互指引
 

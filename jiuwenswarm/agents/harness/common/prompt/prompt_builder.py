@@ -110,7 +110,7 @@ def _input_prompt(language: str) -> PromptSection:
 ```json
 {
   "channel": "【频道来源，如 feishu / telegram / web】",
-  "preferred_response_language": "【en、zh 或 match】",
+  "preferred_response_language": "【en、zh 或 auto】",
   "content": "【用户消息内容】",
   "source": "user"
 }
@@ -121,7 +121,7 @@ def _input_prompt(language: str) -> PromptSection:
 ```json
 {
   "type": "【系统消息类型，如 cron / notify】",
-  "preferred_response_language": "【en、zh 或 match】",
+  "preferred_response_language": "【en、zh 或 auto】",
   "content": "【任务信息】",
   "source": "system"
 }
@@ -134,7 +134,7 @@ def _input_prompt(language: str) -> PromptSection:
     else:
         content = (
             "# Input Instructions\nInput content may be a JSON envelope. User fields: channel, "
-            "preferred_response_language (en, zh, or match), content, source=user. System-task fields: type "
+            "preferred_response_language (en, zh, or auto), content, source=user. System-task fields: type "
             "(cron=scheduled task, notify=notification), preferred_response_language, content, "
             "source=system.\n"
         )
@@ -214,10 +214,9 @@ def _output_prompt(
 
 ## 输出语言
 
-- 优先使用用户明确指定的回复语言。
-- 用户未明确指定时，按当前消息的 `preferred_response_language` 处理：`en` 用英文，`zh` 用简体中文，`match` 或未提供该字段时与本轮消息 `content` 同语。
+- 最终回复的语言看 `preferred_response_language`：非 `auto` 时用该语种，不要跟随 `content`；为 `auto` 或未提供该字段时跟随 `content`。`en` 用英文，`zh` 用简体中文。
 - 技术术语、代码标识符、路径和工具名称保持原本的语言。
-- 可见的思考过程与推理叙述也遵循本小节，与最终回复同语；不得因模型习惯改用语种。
+- 思考与推理不必与最终回复使用同一语言。
 
 ## 模型名称回答
 
@@ -228,10 +227,10 @@ def _output_prompt(
         content = (
             (
                 '# Output Rules\n- Deliver the complete result in the final message with no tool calls; '
-                'do not replace it with "done"/"see above". Notify the user after system tasks. Prefer '
-                'explicitly requested language, otherwise follow `preferred_response_language`: '
-                '`en` for English, `zh` for Simplified Chinese, `match` or a missing field for '
-                'the same language as this turn\'s `content`; keep '
+                'do not replace it with "done"/"see above". Notify the user after system tasks. '
+                'The final reply follows `preferred_response_language`: when it is not `auto`, use that '
+                'language and do not follow `content`; when it is `auto` or a missing field, follow '
+                '`content`. `en` for English, `zh` for Simplified Chinese; keep '
                 'identifiers/paths/tool names unchanged.\n- Deliver requested/generated files with '
                 'send_file_to_user using server-accessible absolute paths; honor target_channels and '
                 'its schema/default routing.\n- Render vector cards as complete self-contained '
@@ -250,9 +249,9 @@ def _output_prompt(
             (
                 '# Output Rules\n- Deliver the complete result in the final tool-free reply, not a '
                 'completion notice or reference to earlier messages. Notify the user after system '
-                'tasks. Use the requested language, otherwise `preferred_response_language`: '
-                '`en` for English, `zh` for Simplified Chinese, `match` or a missing field for '
-                'the same language as this turn\'s `content`; preserve technical '
+                'tasks. The final reply follows `preferred_response_language`: when it is not `auto`, '
+                'use that language and do not follow `content`; when it is `auto` or a missing field, '
+                'follow `content`. `en` for English, `zh` for Simplified Chinese; preserve technical '
                 'terms, tool names, identifiers and paths in their original language.\n- This channel '
                 'cannot deliver files: never promise downloads, exports or attachments; explain the '
                 'limit and provide the complete content inline, including raster results when '
@@ -268,8 +267,7 @@ def _output_prompt(
         )
     if language != "cn":
         content += (
-            "- Visible thinking and reasoning narration follow this section and match the final reply language; "
-            "do not switch language out of model habit.\n"
+            "- Reasoning need not use the same language as the final reply.\n"
         )
     return PromptSection(
         name="output",

@@ -141,9 +141,10 @@ class UserTurn:
         text: The user's own words. ``str`` for ordinary turns, ``dict`` for an
             A2UI client event, or an ``InteractiveInput`` resuming an interrupt.
         channel: Originating channel id (``web`` / ``feishu`` / ``cron`` / ...).
-        language: UI / lead-in language (``zh`` / ``en``). Reply language is
+        language: Lead-in language (``zh`` / ``en``). The model's final reply is
             decided in the envelope as ``preferred_response_language``
-            (``match`` for user turns; ``language`` for system / cross-session).
+            (``auto``, ``zh`` or ``en``; system / cross-session turns keep the
+            configured preference).
         files: ``chat.send`` files mapping (``uploaded_documents`` / ``uploaded_images``).
         trusted_dirs: Directories the client declared as trusted, if any.
         skills: Skill names explicitly selected by the client, if any.
@@ -156,6 +157,7 @@ class UserTurn:
     language: str
     files: dict[str, Any]
     system_language: str | None = None
+    envelope_response_language: str | None = None
     trusted_dirs: list[str] | None = None
     skills: list[str] | None = None
     metadata: dict[str, Any] | None = None
@@ -320,7 +322,7 @@ class UserTurn:
         return envelope
 
     def _keeps_configured_response_language(self, prompt_channel: str) -> bool:
-        """Whether this turn keeps yaml/memo UI language instead of ``match``."""
+        """Whether this turn keeps the configured preference instead of the envelope."""
         if prompt_channel in _SYSTEM_CHANNELS or prompt_channel in {
             "agent_session",
             "__cron__",
@@ -333,17 +335,21 @@ class UserTurn:
     def _envelope_response_language(self, prompt_channel: str) -> str:
         """Return envelope ``preferred_response_language``.
 
-        User-authored turns use ``match`` so the model follows ``content``.
         System (cron / heartbeat / ``__cron__``) and cross-session turns keep
-        the configured UI language — they have no user utterance to match.
+        the configured preference — they have no user utterance to follow.
+        User-authored turns use ``envelope_response_language``, defaulting to
+        ``auto`` so the model follows ``content``.
         """
         if self._keeps_configured_response_language(prompt_channel):
             # 系统类回合没有用户原文，跟随配置偏好（而非回合检测值）。
             return self.system_language or self.language
-        return "match"
+        return self.envelope_response_language or "auto"
 
     def with_language(self, language: str) -> "UserTurn":
-        """Return a copy with the lead-in language replaced."""
+        """Return a copy with the lead-in language replaced.
+
+        The model envelope is left as it was set on this turn.
+        """
         return replace(self, language=language)
 
     def _prompt_channel(self) -> str:
@@ -452,9 +458,21 @@ class UserTurn:
         if not name:
             return {}
         from jiuwenswarm.common.i18n import try_normalize_preferred_language
+        from jiuwenswarm.enterprise.config.preferred_language import (
+            session_turn_language,
+        )
 
-        ui_lang = try_normalize_preferred_language(self.language) or "zh"
-        if ui_lang == "en":
+        # ``self.language`` is the turn / session language (``zh`` / ``en``),
+        # not the interface language. A value that does not normalize follows
+        # the session lock, then this turn's system language — never a hard ``zh``.
+        turn_lang = try_normalize_preferred_language(self.language)
+        if turn_lang is None:
+            turn_lang = (
+                try_normalize_preferred_language(session_turn_language())
+                or try_normalize_preferred_language(self.system_language)
+                or "en"
+            )
+        if turn_lang == "en":
             directive = (
                 f'For this task, prefer tools or skills from the enabled MCP "{name}"; '
                 "only fall back to other approaches if that MCP is insufficient."
