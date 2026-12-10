@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -693,8 +692,14 @@ def test_model_credential_fingerprint_reports_bearer_api_key() -> None:
     assert (scheme, source) == ("Bearer", "")
 
 
-def test_model_credential_fingerprint_reports_missing_auth() -> None:
+def test_model_credential_fingerprint_reports_missing_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Only a placeholder key without scoped overlay is genuinely missing auth."""
+    from jiuwenswarm.common import local_env_config as env_cfg
+
+    monkeypatch.setattr(env_cfg, "is_task_env_overlay_bound", lambda: False)
+    monkeypatch.setattr(env_cfg, "read_default_headers", lambda: {})
     mcc = SimpleNamespace(
         custom_headers={}, api_key=patch_mod._HUAWEI_MAAS_PLACEHOLDER_API_KEY
     )
@@ -705,7 +710,7 @@ def test_model_credential_fingerprint_reports_missing_auth() -> None:
 
 
 def test_trigger_logs_fingerprint_without_raw_secret(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = SimpleNamespace(
         model_client_config=SimpleNamespace(
@@ -724,13 +729,24 @@ def test_trigger_logs_fingerprint_without_raw_secret(
     async def _fake_hook(**kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(patch_mod, "apply_model_http_hook", _fake_hook)
-    with caplog.at_level(logging.INFO, logger="jiuwenswarm.llm_sse_patch"):
-        asyncio.run(
-            patch_mod._trigger_before_model_http(client, {})  # pylint: disable=protected-access
-        )
+    recorded: list[str] = []
 
-    text = "\n".join(record.getMessage() for record in caplog.records)
+    class _RecordingLogger:
+        def info(self, fmt: str, *args: Any, **kwargs: Any) -> None:
+            recorded.append(fmt % args)
+
+        def debug(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+    monkeypatch.setattr(patch_mod, "apply_model_http_hook", _fake_hook)
+    # A module-local logger stub keeps the assertion independent of the
+    # process logging config (caplog depends on propagate/handler setup).
+    monkeypatch.setattr(patch_mod, "logger", _RecordingLogger())
+    asyncio.run(
+        patch_mod._trigger_before_model_http(client, {})  # pylint: disable=protected-access
+    )
+
+    text = "\n".join(recorded)
     assert "[MODEL_HTTP_CRED]" in text
     assert "host=modelgw-0009" in text
     assert "request_source=scheduletask" in text
@@ -739,3 +755,50 @@ def test_trigger_logs_fingerprint_without_raw_secret(
         f"auth_fp={patch_mod.credential_fingerprint('Basic SECRET-VALUE')}"
         in text
     )
+
+
+def test_model_factory_logs_credential_fingerprint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """模型装配（on_reload_config 下发点）也要打出同一凭证指纹。"""
+    from jiuwenswarm.common import local_env_config as env_cfg
+    from jiuwenswarm.server.runtime.agent_adapter.deep import model_factory as mf
+
+    monkeypatch.setattr(
+        env_cfg,
+        "read_default_headers",
+        lambda: {
+            "Authorization": "Basic SECRET-VALUE",
+            "X-Request-Source": "scheduletask",
+        },
+    )
+    recorded: list[str] = []
+
+    class _RecordingLogger:
+        def info(self, fmt: str, *args: Any, **kwargs: Any) -> None:
+            recorded.append(fmt % args)
+
+        def warning(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        def debug(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+    monkeypatch.setattr(mf, "logger", _RecordingLogger())
+    mcc = {
+        "model_name": "deepseek-v4.1-flash-1017",
+        "api_base": (
+            "https://modelgw-0009.officeace.cn-southwest-2."
+            "huaweicloud-agentarts.com/v2"
+        ),
+        "api_key": "huawei-maas-session",
+    }
+    mf._build_model_from_entry(mcc, {})  # pylint: disable=protected-access
+
+    text = "\n".join(recorded)
+    assert (
+        f"auth_fp={patch_mod.credential_fingerprint('Basic SECRET-VALUE')}"
+        in text
+    )
+    assert "request_source=scheduletask" in text
+    assert "SECRET-VALUE" not in text

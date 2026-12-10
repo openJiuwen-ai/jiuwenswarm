@@ -1001,28 +1001,27 @@ def _model_credential_fingerprint(
             headers.setdefault(str(key).lower(), value)
 
     auth = _extract_authorization_header(headers) if headers else None
+    request_source = str(headers.get("x-request-source") or "")
     if auth is None:
         auth = _resolve_model_client_authorization(model_client_config)
+        if not request_source:
+            # The scoped MaaS fallback carries X-Request-Source next to
+            # Authorization; read it so scheduled traffic stays attributable
+            # even when only the overlay (not custom_headers) holds the tip.
+            try:
+                from jiuwenswarm.common.local_env_config import read_default_headers
 
-    request_source = str(headers.get("x-request-source") or "")
-    if not request_source:
-        # The scoped MaaS fallback carries X-Request-Source next to
-        # Authorization; read it so scheduled traffic stays attributable even
-        # when only the overlay (not custom_headers) holds the tip headers.
-        try:
-            from jiuwenswarm.common.local_env_config import read_default_headers
-
-            scoped_headers = read_default_headers() or {}
-            request_source = next(
-                (
-                    str(value)
-                    for key, value in scoped_headers.items()
-                    if str(key).lower() == "x-request-source"
-                ),
-                "",
-            )
-        except Exception:  # noqa: BLE001 - observability must not block the call
-            request_source = ""
+                scoped_headers = read_default_headers() or {}
+                request_source = next(
+                    (
+                        str(value)
+                        for key, value in scoped_headers.items()
+                        if str(key).lower() == "x-request-source"
+                    ),
+                    "",
+                )
+            except Exception:  # noqa: BLE001 - observability must not block the call
+                request_source = ""
 
     if auth is not None:
         value = auth[1]
