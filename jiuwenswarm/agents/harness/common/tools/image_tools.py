@@ -370,6 +370,10 @@ async def _invoke_model_image_generation(prompt: str, size: str = "1024x1024", q
         endpoint_profile = endpoint_profile or "dashscope"
 
     try:
+        if endpoint_profile == "dashscope":
+            from jiuwenswarm.agents.harness.common.tools.gen_toolkits import dashscope_generation_base
+
+            api_base = dashscope_generation_base(api_base)
         _mcc_kwargs: dict[str, Any] = dict(
             client_id="image_gen_client",
             client_provider=provider,
