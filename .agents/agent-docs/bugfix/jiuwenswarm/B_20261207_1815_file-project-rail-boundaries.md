@@ -85,9 +85,29 @@ python -m pytest tests/unit_tests/server/test_gateway_adapter.py tests/unit_test
 
 保留 `resolve_project_dir()` 的严格校验，仅调整夹具：归档 fixture 创建真实 `work` 目录；遗留会话使用当前平台真实目录；项目绑定测试创建并使用真实 `bound` / `bound2` 路径。Windows、Python 3.14.2 下运行归档生命周期全文件及这两个会话测试，结果为 **126 passed in 46.74s**，覆盖报告中的所有失败场景；仍需由 Linux 全量测试确认平台结果。
 
+### 2026-12-10 复核修正：默认项目目录被整体拒绝（issue #8087）
+
+Web 端「新建空白项目」只输入项目名时创建失败，报 `project_dir must not be a home, system, credential, or application data directory`。这是上文 F-016 修复引入的回归，`releases/0.2.11` 与 `develop` 均受影响。
+
+- **根因**：空白项目目录由 `resolve_default_project_dir()` 生成在 `<agent 根>/workspace/<work_mode>/<项目名>`，位于数据目录内，被“`get_user_workspace_dir()` 完整包含拒绝”的规则一并拒绝；!12134 只为应用市场目录开了豁免。`_create_project()` 先 `mkdir` 再注册，注册被拒时还会在数据目录内残留空目录。已建在默认位置的项目，置顶保存经 `save_project()` 走同一校验，同样失败。
+- **为何未被发现**：`test_project_handlers.py` 的 `project_store_dir` 夹具把 agent 根指向数据目录外的临时目录，默认目录不落在数据目录内，`test_create_without_project_dir` 始终通过。
+- **修正**：`resolve_project_dir()` 把应用市场目录与默认项目目录统一为“受管项目根”，只放行其严格子目录；各模式桶根（一次暴露全部空白项目）、agent 工作区本身及数据目录内其余状态继续拒绝，敏感目录名只检查受管根以下部分。模式集合取 `SUPPORTED_WORK_MODES`，与默认目录生成规则同源。`_create_project()` 在注册失败时回收本次新建的空目录，已存在的目录不删除。
+- **未采用外移默认位置**：企业版只有 `profile/` 落共享卷、跨 Pod 存活，外移会在 Pod 重建后丢失目录，并使既有的默认位置项目成为孤儿，且属于产品行为变更。
+- **回归用例**：`test_path_boundaries.py` 按真实安装布局覆盖三种模式的默认项目目录及其子目录可注册，桶根、agent 工作区、memory、extensions、会话轨迹、config、auth 仍拒绝，指向桶外的符号链接与桶内敏感目录名仍拒绝。`test_project_handlers.py` 改用真实路径解析复现默认目录位于数据目录内的创建与置顶，并覆盖注册被拒时只回收本次生成的目录。
+
+Windows、Python 3.11、仓库 `.venv` 下执行：
+
+```text
+.venv/Scripts/python.exe -m pytest tests/unit_tests/common/test_path_boundaries.py tests/unit_tests/server/test_project_handlers.py tests/unit_tests/test_project_store.py tests/unit_tests/test_app_web_raw_file.py tests/unit_tests/server/test_gateway_adapter.py tests/unit_tests/server/test_session_project_binding.py tests/unit_tests/server/test_archive_lifecycle.py -q -o addopts="" --asyncio-mode=auto
+```
+
+候选为 `fix0.2.11/8087-blank-project-default-dir`（基于 `09faca6b11`）与 `fix-dev/8087-blank-project-default-dir`（基于 `993de1370e`），结果分别为 **374 passed, 1 skipped, 1 failed** 与 **392 passed, 1 skipped**。跳过项是仅 POSIX 适用的系统目录用例。失败项 `test_upload_chunk_concurrent_same_name_does_not_clobber` 是并发上传用例，不经过 `resolve_project_dir()`，在未修改的基线上单独重跑同样时过时不过（基线 3 次中 1 次失败，修复后 3 次中 2 次失败），不计入本次修复。未修复时，两个分支上均有 5 条用例（4 条边界放行用例加 1 条 handler 复现用例）以原文报错失败。
+
+未运行全仓测试，未在 Linux/macOS 实机、企业版多租户部署或 Web 界面上实际操作验证；界面链路仅由 AgentServer 侧 handler 用例覆盖。
+
 ## 防错模式与资料同步
 
-路径授权必须在注册写入和后续读取两侧执行，不能只信任持久化配置；外部 URL 的验证范围必须包含每次重定向；动态执行入口必须在实际执行前验证已安装内容，而不是只在初次导入时检查。
+路径授权必须在注册写入和后续读取两侧执行，不能只信任持久化配置；外部 URL 的验证范围必须包含每次重定向；动态执行入口必须在实际执行前验证已安装内容，而不是只在初次导入时检查；调整路径授权边界时必须按生产布局验证默认项目目录仍可注册，把受管目录移到数据目录外的夹具会掩盖这类回归。
 
 本记录和索引由文档同步工具维护。现有产品文档仅 `jiuwenbox/README.md` 的部署绑定配置发生变化，已同步；其他变更属于服务端安全约束，无前端 UI 或新增终端用户文案。
 
