@@ -129,6 +129,13 @@ interface RouteRow {
 }
 
 const ROUTES: Record<string, RouteRow> = {
+  'marketplace.auth_mode': { verb: 'GET', path: '/marketplace/auth-mode', kind: 'unary' },
+  'assets.publish.describe': { verb: 'POST', path: '/marketplace/asset-publish/describe', kind: 'unary' },
+  'assets.publish.prepare': { verb: 'POST', path: '/marketplace/asset-publish/prepare', kind: 'unary' },
+  'assets.publish.commit': { verb: 'POST', path: '/marketplace/asset-publish/commit', kind: 'unary' },
+  'assets.publish.status': { verb: 'POST', path: '/marketplace/asset-publish/status', kind: 'unary' },
+  'assets.publish.records': { verb: 'POST', path: '/marketplace/asset-publish/records', kind: 'unary' },
+  'assets.publish.local_status': { verb: 'POST', path: '/marketplace/asset-publish/local-status', kind: 'unary' },
   'media.persist': { verb: 'POST', path: '/sessions/{session_id}/media', kind: 'unary' },
   'media.discard': { verb: 'DELETE', path: '/sessions/{session_id}/media', kind: 'unary' },
   // session.assets.remove 暂不提供 HTTP。 gateway中 DELETE 一条因协议枚举缺失不可达
@@ -942,8 +949,9 @@ export class WebHttpClient {
       if (method === 'chat.interrupt' && chatSessionId) {
         this.pendingInterrupts.set(chatSessionId, requestId);
       }
+      const assetPublishing = method.startsWith('assets.publish.') || method === 'marketplace.auth_mode';
       const headers: Record<string, string> = {
-        ...this.identityHeaders(requestId, params ?? {}),
+        ...this.identityHeaders(requestId, params ?? {}, !assetPublishing),
         Accept: assembled.kind === 'unary' ? 'application/json' : 'text/event-stream',
       };
       if (assembled.jsonBody) {
@@ -1013,6 +1021,9 @@ export class WebHttpClient {
       }
 
       window.clearTimeout(timeoutId);
+      if (method === 'marketplace.auth_mode' && response.status === 404) {
+        throw this.createWebError(i18n.t('network.requestFailed'), 'METHOD_NOT_FOUND', requestId);
+      }
       const payload = await this.readUnaryPayload(response, requestId);
       this.inflight.delete(requestId);
       // chat.send 在拿到响应前已登记 sseInflight。非 SSE 响应走 unary 时
@@ -1408,9 +1419,10 @@ export class WebHttpClient {
 
   private identityHeaders(
     requestId: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    includeFederationToken = true,
   ): Record<string, string> {
-    return buildRuntimeIdentityHeaders(requestId, params);
+    return buildRuntimeIdentityHeaders(requestId, params, undefined, includeFederationToken);
   }
 
   private authenticatedFetch(input: RequestInfo | URL, init: RequestInit): Promise<Response> {
