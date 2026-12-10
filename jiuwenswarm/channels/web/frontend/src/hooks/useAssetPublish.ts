@@ -279,7 +279,7 @@ export function useAssetPublish(
         const failureKey = publishFailureKey(failure);
         const admissionRejected = mode === 'keycloak' && [
           'authRequired', 'publishCredentialRequired', 'publishIdentityMismatch', 'publishForbidden', 'publishModeUnsupported',
-          'publishAuthUnavailable',
+          'publishAuthUnavailable', 'publishHubMisconfigured', 'publishAudienceMismatch',
         ].includes(failureKey);
         const rejection = definitiveCommitRejection(failure);
         if (admissionRejected) {
@@ -304,7 +304,7 @@ export function useAssetPublish(
     }
   };
   const retrySkillPack = async () => {
-    if (reference.kind !== 'skillpack' || !record || !canRetrySkillPack(record) ||
+    if (mode !== 'gitcode' || reference.kind !== 'skillpack' || !record || !canRetrySkillPack(record) ||
       !getStoredOAuthToken() || busyRef.current || activeSubmission.current) return;
     busyRef.current = true;
     setBusy(true);
@@ -316,7 +316,7 @@ export function useAssetPublish(
     try {
       // Resume the persisted plan, not a new preflight: independently uploaded
       // members and uncertain upload IDs must remain owned by this operation.
-      const next = await assetPublishApi.commit(record.draft_id || operationId, generateUuidV4());
+      const next = await assetPublishApi.commit(record.draft_id || operationId, generateUuidV4(), mode);
       if (current(version)) updateSubmission(next);
     } catch (failure) {
       if (current(version)) {

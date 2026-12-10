@@ -8999,6 +8999,8 @@
       "signInRequired": "Publishing requires an active Keycloak session from the portal.",
       "identityMismatch": "Publishing could not verify the Keycloak session for the current portal account.",
       "forbidden": "Your account does not have permission to publish this asset.",
+      "hubMisconfigured": "The target SkillHub URL is invalid. Contact your administrator to check the publishing configuration.",
+      "audienceMismatch": "The portal session token is not intended for the target SkillHub. Contact your administrator to check the Keycloak client configuration.",
       "modeUnsupported": "This publishing method or asset type is unavailable in the current environment.",
       "unavailable": "Publishing sign-in is temporarily unavailable. Try again or contact your administrator."
     },

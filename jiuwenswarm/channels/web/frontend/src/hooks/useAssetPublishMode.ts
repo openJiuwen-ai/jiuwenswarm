@@ -16,12 +16,13 @@ export function useAssetPublishMode() {
       void assetPublishApi.authMode().then(
         ({ auth_mode: next }) => {
           if (current && version === generation) {
-            setMode(next === 'keycloak' || next === 'gitcode' ? next : undefined);
+            setMode((previous) => (next === 'keycloak' || next === 'gitcode' ? next : previous ?? undefined));
           }
         },
         (error: { code?: string }) => {
           if (current && version === generation) {
-            setMode(error?.code === 'METHOD_NOT_FOUND' ? 'gitcode' : undefined);
+            // Keep the last configured mode when the Gateway fails briefly during reconnection.
+            setMode((previous) => previous ?? (error?.code === 'METHOD_NOT_FOUND' ? 'gitcode' : undefined));
           }
         },
       );

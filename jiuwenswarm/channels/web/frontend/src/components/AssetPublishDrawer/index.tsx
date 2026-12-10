@@ -330,6 +330,7 @@ const messages = {
   },
 };
 type MessageKey = keyof typeof messages.en;
+const isMessageKey = (key: string): key is MessageKey => Object.hasOwn(messages.en, key);
 function hubHost(value?: string): string {
   if (!value) return '';
   try {
@@ -359,6 +360,7 @@ function AssetPublishDrawer({
     enterprise ? agentContextKey(enterprise.selected) : undefined,
   );
   const canReview = authMode === 'keycloak' ? Boolean(enterprise?.user.user_id) : state.loggedIn;
+  const failureText = (key: string) => text(isMessageKey(key) ? key : 'requestFailed');
   const authErrorText = (key: string) => {
     switch (key) {
       case 'authRequired':
@@ -369,6 +371,10 @@ function AssetPublishDrawer({
         return t('assetPublish.auth.identityMismatch');
       case 'publishForbidden':
         return t('assetPublish.auth.forbidden');
+      case 'publishHubMisconfigured':
+        return t('assetPublish.auth.hubMisconfigured');
+      case 'publishAudienceMismatch':
+        return t('assetPublish.auth.audienceMismatch');
       case 'publishModeUnsupported':
         return t('assetPublish.auth.modeUnsupported');
       case 'publishAuthUnavailable':
@@ -425,7 +431,7 @@ function AssetPublishDrawer({
     // Prefer the Hub's own guidance when it is short enough; it is more specific than any code table.
     const reported = typeof issue?.message === 'string' ? issue.message.trim() : '';
     if (reported) return reported;
-    return safeKey === 'requestFailed' ? text('requestFailed') : text(safeKey as MessageKey);
+    return failureText(safeKey);
   };
   const panel = useRef<HTMLElement | null>(null);
   const [review, setReview] = useState(false);
@@ -732,11 +738,11 @@ function AssetPublishDrawer({
           )}
           {showResult && (
             <>
-              {reference.kind === 'skillpack' && state.record && canRetrySkillPack(state.record) ? (
+              {authMode === 'gitcode' && reference.kind === 'skillpack' && state.record && canRetrySkillPack(state.record) ? (
                 <button
                   type="button"
                   data-testid="asset-publish-retry-pack"
-                  disabled={!canReview || state.submissionLocked || state.busy}
+                  disabled={!state.loggedIn || state.submissionLocked || state.busy}
                   onClick={() => void state.retrySkillPack()}
                 >
                   {text(state.busy ? 'busy' : 'retryPack')}
@@ -810,7 +816,9 @@ function AssetPublishDrawer({
             {state.description?.hub_url && (
               <span data-testid="asset-publish-destination">{hubHost(state.description.hub_url)}</span>
             )}
-            {!state.loggedIn && <span>{t('assetPublish.auth.signInRequired')}</span>}
+            {!state.loggedIn && (
+              <span data-testid="asset-publish-portal-sign-in-required">{t('assetPublish.auth.signInRequired')}</span>
+            )}
           </div>
         </section>
       ) : authMode === undefined ? (
@@ -906,7 +914,7 @@ function AssetPublishDrawer({
       {state.error && (
         <p role="alert" className="text-danger" data-testid="asset-publish-error">
           {authErrorText(state.error) ??
-            text(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : (state.error as MessageKey))}
+            failureText(isApp && state.error === 'versionConflict' ? 'appVersionConflict' : state.error)}
         </p>
       )}
       {!review && !showResult && (

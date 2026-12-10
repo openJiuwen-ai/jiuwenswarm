@@ -152,7 +152,7 @@ test('the enterprise publishing panel uses portal wording in Chinese and English
       await act(async () => i18next.changeLanguage(language));
       const account = find('asset-publish-account-card');
       assert.ok(account.textContent.includes(locale.assetPublish.auth.portalAccount));
-      assert.ok(account.textContent.includes(locale.assetPublish.auth.signInRequired));
+      assert.equal(find('asset-publish-portal-sign-in-required').textContent, locale.assetPublish.auth.signInRequired);
       assert.equal(find('asset-publish-provider'), null);
     }
   } finally {
@@ -211,9 +211,16 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
   dom.virtualConsole.on('jsdomError', captureNavigation);
   const openWindow = t.mock.method(window, 'open', () => null);
   t.mock.method(webClient, 'getState', () => 'ready');
+  const stateHandlers = new Set();
+  t.mock.method(webClient, 'onStateChange', (handler) => {
+    stateHandlers.add(handler);
+    return () => stateHandlers.delete(handler);
+  });
+  let modeError;
   const request = t.mock.method(webClient, 'request', async (method) => {
     switch (method) {
       case 'marketplace.auth_mode':
+        if (modeError) throw { code: modeError };
         return { auth_mode: 'keycloak' };
       case 'assets.publish.describe':
         return { ...description, records: [oldRecord] };
@@ -245,6 +252,14 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
     await tick();
     assert.equal(find('asset-publish-commit').disabled, false);
 
+    for (const code of ['TIMEOUT', 'METHOD_NOT_FOUND']) {
+      modeError = code;
+      await act(async () => stateHandlers.forEach((handler) => handler('ready')));
+      assert.ok(find('asset-publish-review'));
+      assert.equal(find('asset-publish-commit').disabled, false);
+      assert.equal(find('asset-publish-provider'), null);
+    }
+
     await act(async () => {
       // Lose the portal credential after review, before the drawer resyncs its session state.
       localStorage.removeItem('openjiuwen_federation');
@@ -258,7 +273,11 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
     assert.equal(window.location.href, originalUrl);
     assert.equal(openWindow.mock.callCount(), 0);
     assert.deepEqual(navigationErrors, []);
-    assert.deepEqual(requestMethods(), ['marketplace.auth_mode', 'assets.publish.describe', 'assets.publish.prepare']);
+    const requestsBeforeCommit = [
+      'marketplace.auth_mode', 'assets.publish.describe', 'assets.publish.prepare',
+      'marketplace.auth_mode', 'marketplace.auth_mode',
+    ];
+    assert.deepEqual(requestMethods(), requestsBeforeCommit);
     assert.equal(commit.mock.callCount(), 1);
     const [draftId, requestId, mode] = commit.mock.calls[0].arguments;
     assert.equal(draftId, draft.draft_id);
@@ -273,9 +292,7 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
     await act(async () => find('asset-publish-commit').click());
     assert.equal(commit.mock.callCount(), 2);
     assert.deepEqual(commit.mock.calls[1].arguments, [draftId, requestId, 'keycloak']);
-    assert.deepEqual(requestMethods(), [
-      'marketplace.auth_mode', 'assets.publish.describe', 'assets.publish.prepare', 'assets.publish.commit',
-    ]);
+    assert.deepEqual(requestMethods(), [...requestsBeforeCommit, 'assets.publish.commit']);
     const [, submitted] = request.mock.calls.at(-1).arguments;
     assert.equal(submitted.draft_id, draftId);
     assert.equal(submitted.request_id, requestId);
@@ -284,6 +301,35 @@ test('missing Keycloak credentials unlock the drawer and preserve the draft and 
     if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
     dom.virtualConsole.off('jsdomError', captureNavigation);
     localStorage.removeItem('openjiuwen_federation');
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('Keycloak does not offer recovery for a SkillPack operation', async (t) => {
+  const { EnterpriseContext } = await import('../node_modules/.cache/asset-publish-ui/services/enterpriseContext.js');
+  const { webClient } = await import('../node_modules/.cache/asset-publish-ui/services/webClient.js');
+  const user = { user_id: 'portal-owner' };
+  const selected = { bot_id: 'bot', group_id: 'group', user_id: user.user_id, cluster_id: 'cluster' };
+  const paused = {
+    operation_id: 'paused-pack', execution_status: 'failed', stage: 'reauth_required',
+    error: { code: 'AUTH_REQUIRED' },
+  };
+  t.mock.method(webClient, 'getState', () => 'ready');
+  t.mock.method(assetPublishApi, 'authMode', async () => ({ auth_mode: 'keycloak' }));
+  t.mock.method(assetPublishApi, 'describe', async () => ({ ...description, records: [paused] }));
+  const commit = t.mock.method(assetPublishApi, 'commit');
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await act(async () => root.render(
+      React.createElement(EnterpriseContext.Provider, { value: { user, selected } }, React.createElement(AssetPublishHost)),
+    ));
+    await act(async () => openAssetPublish({ kind: 'skillpack', local_id: 'legacy-pack' }));
+    await act(async () => find('asset-publish-record').click());
+    assert.ok(find('asset-publish-result'));
+    assert.equal(find('asset-publish-retry-pack'), null);
+    assert.equal(commit.mock.callCount(), 0);
+  } finally {
+    if (find('asset-publish-close')) await act(async () => find('asset-publish-close').click());
     delete window.__JIUWENSWARM_EDITION__;
   }
 });
@@ -1240,8 +1286,8 @@ test('paused SkillPack retries its persisted operation once without preparing or
     assetPublishApi.prepare = async () => { prepares++; return draft; };
     const commits = [];
     let finish;
-    assetPublishApi.commit = (draftId, requestId) => {
-      commits.push({ draftId, requestId });
+    assetPublishApi.commit = (draftId, requestId, mode) => {
+      commits.push({ draftId, requestId, mode });
       return new Promise((resolve) => { finish = resolve; });
     };
     await act(async () => openAssetPublish({ kind: 'skillpack', local_id: stage }));
@@ -1257,6 +1303,7 @@ test('paused SkillPack retries its persisted operation once without preparing or
     });
     assert.equal(commits.length, 1);
     assert.equal(commits[0].draftId, paused.operation_id);
+    assert.equal(commits[0].mode, 'gitcode');
     assert.match(commits[0].requestId, /^[a-f0-9-]{36}$/);
     assert.equal(find('asset-publish-retry-pack').disabled, true);
     await act(async () => finish({ ...paused, execution_status: 'uploading', stage: 'waiting_member_review', error: null }));
