@@ -969,7 +969,11 @@ def create_sandbox_sysop_card(
                 else:
                     mounts.append({"host_path": str(source), "target": str(leaf), "options": [mode]})
                 consultation_mount = (str(source), str(leaf), mode)
-            custom_id = _entry_custom_id(isolation_custom_id, project_dir, consultation_mount=consultation_mount)
+            custom_id = _entry_custom_id(
+                isolation_custom_id or "default",
+                project_dir,
+                consultation_mount=consultation_mount,
+            )
             connection = extra_params.pop("connection", None) or {}
             # The HTTP provider gets the endpoint from the launcher and authentication from the card.
             token = connection.get("token")
