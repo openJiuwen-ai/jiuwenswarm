@@ -7,7 +7,7 @@ const { outputFiles } = buildSync({
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
 const {
-  getTaskProgressPercent, getExecutionProgress, getWorkflowAgentCounts, hasRunningTask,
+  getTaskProgressPercent, getExecutionProgress, getWorkflowAgentCounts, hasRunningTask, withMemberExecutionState,
   getTaskEstimateLimit, loadTaskProgressEstimates, mergeTaskProgressEstimates, saveTaskProgressEstimates,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
@@ -215,4 +215,29 @@ test('a blocked storage property never breaks the board', () => {
   } finally {
     delete globalThis.sessionStorage;
   }
+});
+
+
+test('member idle freezes only its ordinary unfinished tasks without changing task ownership or status', () => {
+  const tasks = [
+    { task_id: 'write', assignee: 'writer', status: 'in_progress' },
+    { task_id: 'review', assignee: 'reviewer', status: 'in_progress' },
+    { task_id: 'legacy', assignee: 'unknown', status: 'in_progress' },
+    { task_id: 'workflow', assignee: 'writer', status: 'in_progress', workflow_run_id: 'run' },
+    { task_id: 'application:job', assignee: 'writer', status: 'in_progress' },
+    { task_id: 'done', assignee: 'writer', status: 'completed' },
+    { task_id: 'awaiting-review', assignee: 'writer', status: 'in_review' },
+    { task_id: 'paused', assignee: 'reviewer', status: 'in_progress', progress_frozen: true },
+  ];
+  const members = [{ member_id: 'writer', execution_status: 'IDLE' }, { member_id: 'reviewer', execution_status: 'running' }];
+  const shown = withMemberExecutionState(tasks, members);
+  assert.equal(shown[0].progress_frozen, true);
+  assert.equal(shown[0].status, 'in_progress');
+  assert.equal(shown[0].assignee, 'writer');
+  assert.equal(hasRunningTask([shown[0]], [], true), false);
+  for (let i = 1; i < tasks.length; i++) assert.equal(shown[i], tasks[i]);
+  assert.equal(tasks[0].progress_frozen, undefined);
+  const resumed = withMemberExecutionState(tasks, [{ member_id: 'writer', execution_status: 'running' }]);
+  assert.equal(resumed[0], tasks[0]);
+  assert.equal(hasRunningTask([resumed[0]], [], true), true);
 });
