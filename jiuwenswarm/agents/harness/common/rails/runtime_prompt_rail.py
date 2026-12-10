@@ -33,6 +33,10 @@ from openjiuwen.harness.rails.base import DeepAgentRail
 from jiuwenswarm.agents.harness.common.prompt.priority_registry import (
     SystemPromptPriority,
 )
+from jiuwenswarm.agents.harness.common.prompt.deferred_tool_catalog import (
+    RUNTIME_ENVIRONMENT_SECTION,
+    register_deferred_tool_catalog_prefix,
+)
 from jiuwenswarm.agents.harness.common.prompt.shell_environment import (
     get_shell_capabilities,
     shell_capability_facts,
@@ -585,13 +589,15 @@ class RuntimePromptRail(DeepAgentRail):
         if self._uses_round_execution_paths():
             self._bind_execution_paths()
         if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            engine = getattr(getattr(ctx, "agent", None), "context_engine", None)
+            register_deferred_tool_catalog_prefix(engine)
             from jiuwenswarm.agents.harness.common.prompt.user_prompt_builder import (
                 ensure_multimodal_image_window_mutator,
             )
 
             ensure_multimodal_image_window_mutator(
                 ctx.context, multimodal_image_files_for_context(ctx),
-                context_engine=getattr(getattr(ctx, "agent", None), "context_engine", None),
+                context_engine=engine,
                 render_user_xml=True,
             )
         runtime_state = await self._refresh_dynamic_attachments(ctx)
@@ -869,9 +875,20 @@ class RuntimePromptRail(DeepAgentRail):
         caps = await get_shell_capabilities(sys.platform)
         shell_facts = shell_capability_facts("cn" if chinese else "en", sys.platform, caps)
         platform_label = "当前平台" if chinese else "Platform"
-        runtime_content += (
-            f"\n- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n{shell_facts}"
-        )
+        environment_facts = f"- {platform_label}: {sys.platform} ({platform.system()} {platform.release()})\n{shell_facts}"
+        if getattr(self.attachment_manager, "group_after_user_message", False) is True:
+            environment_heading = "# 运行环境信息" if chinese else "# Runtime Environment Facts"
+            published = await self._upsert_prompt_attachment(
+                ctx,
+                section=RUNTIME_ENVIRONMENT_SECTION,
+                content=f"{environment_heading}\n\n{environment_facts}",
+                kind=PromptAttachmentKind.RUNTIME,
+                priority=95,
+            )
+            if not published:
+                runtime_content += f"\n{environment_facts}"
+        else:
+            runtime_content += f"\n{environment_facts}"
         if self._has_web_project_roots():
             instructions = await asyncio.to_thread(self._read_web_project_instructions)
             if instructions:

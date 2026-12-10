@@ -1,6 +1,6 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Project the bundled tool catalogue and concise attachments into the model window."""
+"""Project the initial tool catalogue and stable environment before the first question."""
 
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ from openjiuwen.harness.prompts.prompt_attachment_manager import (
 )
 from openjiuwen.harness.rails.base import DeepAgentRail
 
-_SECTION = "progressive_deferred_tools"
+_CATALOGUE_SECTION = "progressive_deferred_tools"
+RUNTIME_ENVIRONMENT_SECTION = "runtime.environment"
+_RUNTIME_ENVIRONMENT_HEADINGS = ("# Runtime Environment Facts\n", "# 运行环境信息\n")
 _REGISTERED = "_jiuwenswarm_deferred_tool_catalog_prefix_registered"
 _SEPARATOR = "\n\n---\n\n"
 _OPEN_REMINDER = "<system-reminder>\n"
@@ -32,6 +34,10 @@ _DELTA_INTROS = {
     "以下动态上下文已经变化；如与历史内容冲突，请以本消息中的最新内容为准。":
         "系统上下文已更新，冲突时以本条为准。",
 }
+_COMBINED_PREFIX_INTROS = (
+    "Use `tool_search` to find deferred tools. The execution environment is also listed below.",
+    "通过 `tool_search` 查找延迟工具。下方也列出当前执行环境。",
+)
 _GENERIC_INTRO = ("Supplementary context provided by the system.", "以下是系统提供的补充上下文。")
 _SNAPSHOT_INTROS = (
     (
@@ -41,6 +47,10 @@ _SNAPSHOT_INTROS = (
     (
         ("# Skills\n", "# 技能\n"),
         ("The system lists skills available in this session.", "以下是本会话可用的技能。"),
+    ),
+    (
+        _RUNTIME_ENVIRONMENT_HEADINGS,
+        ("Current execution environment.", "以下是当前执行环境。"),
     ),
     (
         (
@@ -118,30 +128,35 @@ def compact_initial_tool_catalogue(body: str) -> str | None:
     return None
 
 
-def _split_initial_catalogue(content: str, expected_hash: str) -> tuple[str, str | None] | None:
+def _split_initial_attachment(
+    content: str, section_name: str, kind: PromptAttachmentKind, expected_hash: str,
+) -> tuple[str, str | None] | None:
     if not content.startswith(_OPEN_REMINDER) or not content.endswith(_CLOSE_REMINDER):
         return None
     notice, first_gap, rest = content[:-len(_CLOSE_REMINDER)].partition("\n\n")
     intro, second_gap, body = rest.partition("\n\n")
-    if not first_gap or not second_gap:
+    if not first_gap or not second_gap or intro not in _SNAPSHOT_LANGUAGES:
         return None
     prefix = notice + first_gap + intro + second_gap
     sections = body.split(_SEPARATOR)
     for index, section in enumerate(sections):
-        compacted = compact_initial_tool_catalogue(section)
-        if compacted is None:
+        if section_name == _CATALOGUE_SECTION:
+            rendered = compact_initial_tool_catalogue(section)
+        else:
+            rendered = section if section.startswith(_RUNTIME_ENVIRONMENT_HEADINGS) else None
+        if rendered is None:
             continue
-        # The history state includes all active sections, even for messages from another group.
-        # Match the registered tool section before moving any rendered text.
+        # The history state contains sections from all groups. Match the
+        # registered hash before moving any rendered text.
         attachment = PromptAttachment(
-            id=_SECTION, section=_SECTION, session_id="", kind=PromptAttachmentKind.TOOL,
+            id=section_name, section=section_name, session_id="", kind=kind,
             content=section, content_kind="text/markdown",
         )
         if hash_prompt_attachment(attachment) != expected_hash:
             continue
         remaining = sections[:index] + sections[index + 1:]
         return (
-            prefix + compacted + _CLOSE_REMINDER,
+            prefix + rendered + _CLOSE_REMINDER,
             prefix + _SEPARATOR.join(remaining) + _CLOSE_REMINDER if remaining else None,
         )
     return None
@@ -169,13 +184,13 @@ def _snapshot_intro(body: str, language: int) -> str:
     return (intros.pop() if len(intros) == 1 else _GENERIC_INTRO)[language]
 
 
-async def _project_catalogue_prefix(context: ModelContext, window: ContextWindow) -> ContextWindow:
-    messages = list(window.context_messages)
+def _move_initial_attachment(
+    messages: list[BaseMessage], compaction_id: str | None, section_name: str, kind: PromptAttachmentKind,
+) -> tuple[int, str] | None:
     first_user = next((
         index for index, message in enumerate(messages)
         if isinstance(message, UserMessage) and not (message.metadata or {}).get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY)
     ), len(messages))
-    compaction_id = getattr(context, "summary_compaction_id", None)
     for index, message in enumerate(messages):
         metadata = message.metadata or {}
         if not isinstance(message, UserMessage) or not isinstance(message.content, str):
@@ -185,20 +200,62 @@ async def _project_catalogue_prefix(context: ModelContext, window: ContextWindow
             continue
         if compaction_id and metadata.get("summary_compaction_id") != compaction_id:
             continue
-        section_hash = state.get(_SECTION)
+        section_hash = state.get(section_name)
         if not isinstance(section_hash, str):
             continue
-        split = _split_initial_catalogue(message.content, section_hash)
+        split = _split_initial_attachment(message.content, section_name, kind, section_hash)
         if split is None:
             continue
         prefix, remaining = split
         if remaining is None:
             messages.pop(index)
         else:
-            metadata = _expand_attachment_batch(messages, metadata)
+            metadata = _resize_attachment_batch(messages, metadata, 1)
             messages[index] = message.model_copy(update={"content": remaining, "metadata": metadata})
-        messages.insert(min(index, first_user), message.model_copy(update={"content": prefix, "metadata": metadata}))
-        break
+        target = min(index, first_user)
+        messages.insert(target, message.model_copy(update={"content": prefix, "metadata": metadata}))
+        return target, prefix
+    return None
+
+
+def _merge_initial_prefixes(
+    messages: list[BaseMessage], catalogue: tuple[int, str], environment: tuple[int, str],
+) -> None:
+    env_index, env_content = environment
+    # Splitting the environment can replace message objects when it updates
+    # batch metadata. Reidentify the already moved catalogue by its text.
+    cat_index = next((
+        index for index, message in enumerate(messages)
+        if message.content == catalogue[1]
+        and (message.metadata or {}).get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY)
+    ), None)
+    if cat_index is None:
+        return
+    cat_message, env_message = messages[cat_index], messages[env_index]
+    cat_metadata = cat_message.metadata or {}
+    env_metadata = env_message.metadata or {}
+    batch = cat_metadata.get("attachment_batch")
+    if batch is None or env_metadata.get("attachment_batch") != batch:
+        return
+
+    _, cat_intro, cat_body = catalogue[1].removesuffix(_CLOSE_REMINDER).split("\n\n", 2)
+    _, env_intro, env_body = env_content.removesuffix(_CLOSE_REMINDER).split("\n\n", 2)
+    if cat_intro != env_intro:
+        return
+    intro = _COMBINED_PREFIX_INTROS[_SNAPSHOT_LANGUAGES[cat_intro]]
+    combined = f"{_OPEN_REMINDER}{intro}\n\n{cat_body}{_SEPARATOR}{env_body}{_CLOSE_REMINDER}"
+    messages.pop(max(cat_index, env_index))
+    metadata = _resize_attachment_batch(messages, cat_metadata, -1)
+    messages[min(cat_index, env_index)] = cat_message.model_copy(update={"content": combined, "metadata": metadata})
+
+
+async def _project_catalogue_prefix(context: ModelContext, window: ContextWindow) -> ContextWindow:
+    messages = list(window.context_messages)
+    compaction_id = getattr(context, "summary_compaction_id", None)
+    catalogue = _move_initial_attachment(messages, compaction_id, _CATALOGUE_SECTION, PromptAttachmentKind.TOOL)
+    environment = _move_initial_attachment(messages, compaction_id, RUNTIME_ENVIRONMENT_SECTION, PromptAttachmentKind.RUNTIME)
+    if catalogue is not None and environment is not None:
+        _merge_initial_prefixes(messages, catalogue, environment)
 
     for index, message in enumerate(messages):
         if (message.metadata or {}).get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY) and isinstance(message.content, str):
@@ -210,13 +267,13 @@ async def _project_catalogue_prefix(context: ModelContext, window: ContextWindow
     return window.model_copy(update={"context_messages": messages})
 
 
-def _expand_attachment_batch(messages: list[BaseMessage], metadata: dict) -> dict:
-    """Keep Core's snapshot accounting valid after splitting a model-window message."""
+def _resize_attachment_batch(messages: list[BaseMessage], metadata: dict, delta: int) -> dict:
+    """Keep Core's snapshot accounting valid after changing the number of messages."""
     batch = metadata.get("attachment_batch")
     if batch is None:
         return {**metadata, "attachment_batch": "jiuwenswarm_tool_catalogue_prefix", "attachment_batch_size": 2}
 
-    size = metadata["attachment_batch_size"] + 1
+    size = metadata["attachment_batch_size"] + delta
     for index, message in enumerate(messages):
         current = message.metadata or {}
         if current.get("attachment_batch") == batch:
