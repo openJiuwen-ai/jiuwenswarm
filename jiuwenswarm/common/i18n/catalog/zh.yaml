@@ -47,3 +47,15 @@ enterprise.team.dissolved_remote_idle: "团队已清空并解散，远端成员�
 enterprise.team.dissolve_cleanup_incomplete: "团队解散清理未完成，请查看后端日志确认原因。"
 
 tools.memory.channel_access_denied: "当前群聊记忆权限不允许此操作"
+
+plan.approval.continue: "用户希望继续规划"
+plan.approval.rejected: "用户拒绝"
+plan.approval.unknown: "未知选项: {value}"
+
+a4p.cron_scope_denied: "定时任务无法使用交互式审批。job={job} tool={tool}；{reason}。请检查运行上下文中注入的 A4P action/params scope、token 有效期和 agent 绑定；不要原样重试 scope 外调用。"
+
+tools.memory.access_forbidden: "记忆系统已禁用，禁止访问"
+tools.memory.group_write_edit_forbidden: "群聊模式下禁止写入/编辑记忆文件"
+
+tools.video.delivery_failed: "视频已生成，但自动投递到会话失败：{delivery}\n本地文件：{path}"
+tools.video.generation_failed: "视频生成任务 {job_id} 未能成功完成：{result}"

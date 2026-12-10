@@ -47,3 +47,15 @@ enterprise.team.dissolved_remote_idle: "The team has been cleared and dissolved;
 enterprise.team.dissolve_cleanup_incomplete: "Team dissolve cleanup did not finish; check backend logs for details."
 
 tools.memory.channel_access_denied: "This operation is not allowed by the current group chat memory permissions"
+
+plan.approval.continue: "The user wants to continue planning"
+plan.approval.rejected: "The user rejected this"
+plan.approval.unknown: "Unknown option: {value}"
+
+a4p.cron_scope_denied: "Scheduled tasks cannot use interactive approval. job={job} tool={tool}; {reason}. Check the A4P action/params scope, token lifetime, and agent binding in the runtime context; do not retry an out-of-scope call unchanged."
+
+tools.memory.access_forbidden: "Memory is disabled; access is not allowed"
+tools.memory.group_write_edit_forbidden: "Writing or editing memory files is not allowed in group chat"
+
+tools.video.delivery_failed: "The video was generated, but automatic delivery to the session failed: {delivery}\nLocal file: {path}"
+tools.video.generation_failed: "Video generation job {job_id} did not finish successfully: {result}"

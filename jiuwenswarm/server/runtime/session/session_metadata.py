@@ -528,6 +528,15 @@ _UPLOAD_DOC_NAMED_BLOCK_RE = re.compile(
 _UPLOAD_DOC_COLLAPSED_RE = re.compile(
     r"(?:^|\s)【上传文档】\s+@[\s\S]*$"
 )
+_UPLOAD_DOC_BLOCK_EN_RE = re.compile(
+    r"(?:^|\n)\[Uploaded documents\](?:\n|$)[\s\S]*$"
+)
+_UPLOAD_DOC_COLLAPSED_EN_RE = re.compile(
+    r"(?:^|\s)\[Uploaded documents\]\s+@[\s\S]*$"
+)
+_ASSET_REF_BLOCK_RE = re.compile(
+    r"\n*\[(?:引用素材|Referenced assets)\][\s\S]*$"
+)
 _AT_PATH_RE = re.compile(r'@(?:"([^"]+)"|(\S+))')
 
 
@@ -1598,12 +1607,14 @@ def _enqueue_write(  # pylint: disable=too-many-arguments,huawei-too-many-argume
 
 
 def _strip_upload_document_blocks_for_title(content: str) -> str:
-    """从标题候选中去掉【上传文档】提示块（含收成单行后的形态）。"""
-    if "【上传文档" not in content:
+    """从标题候选中去掉上传文档提示块（中文或英文头，含收成单行后的形态）。"""
+    if "【上传文档" not in content and "[Uploaded documents]" not in content:
         return content
     cleaned = _UPLOAD_DOC_BLOCK_RE.sub("", content)
+    cleaned = _UPLOAD_DOC_BLOCK_EN_RE.sub("", cleaned)
     cleaned = _UPLOAD_DOC_NAMED_BLOCK_RE.sub("", cleaned)
     cleaned = _UPLOAD_DOC_COLLAPSED_RE.sub("", cleaned)
+    cleaned = _UPLOAD_DOC_COLLAPSED_EN_RE.sub("", cleaned)
     return cleaned.strip()
 
 
@@ -1624,6 +1635,7 @@ def _auto_title(content: str) -> str:
     # 先剥离所有小写 XML 注入标签，
     # 避免将系统提示/文件注入/工具标签误识别为会话标题
     cleaned = _INJECTED_TAG_RE.sub("", content).strip()
+    cleaned = _ASSET_REF_BLOCK_RE.sub("", cleaned).strip()
     cleaned, _ = strip_debug_directive(cleaned)
     if not cleaned:
         return ""

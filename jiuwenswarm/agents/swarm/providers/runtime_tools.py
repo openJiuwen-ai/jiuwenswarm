@@ -43,6 +43,13 @@ from jiuwenswarm.common.cron_session import is_cron_execution_context
 
 logger = logging.getLogger(__name__)
 
+
+def _copy_language(raw: object) -> str:
+    """Harness ``cn`` / ``en`` for tool copy. Missing values follow the turn."""
+    from jiuwenswarm.common.i18n import resolved_runtime_language, to_runtime_language
+
+    return to_runtime_language(raw) or resolved_runtime_language()
+
 # Provider name constants; namespaced under the shared "swarm." prefix.
 CRON_TOOLS = "swarm.cron_tools"
 SEND_FILE = "swarm.send_file"
@@ -84,7 +91,11 @@ def build_session_messaging_tools(
     _ = params
     if str(getattr(ctx, "role", "") or "") != "leader":
         return []
-    return list(SessionMessagingToolkit().get_tools())
+    return list(
+        SessionMessagingToolkit().get_tools(
+            language=_copy_language(getattr(ctx, "language", None)),
+        )
+    )
 
 
 class CronToolsInput(ConstructionInput):
@@ -322,10 +333,7 @@ def build_send_file_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> lis
         return []
 
     try:
-        from jiuwenswarm.common.i18n import try_normalize_preferred_language
-
-        # Catalog uses zh/en; team harness language is cn/en.
-        send_lang = try_normalize_preferred_language(inp.language) or "en"
+        copy_language = _copy_language(inp.language)
         toolkit = SendFileToolkit(
             request_id=inp.request_id,
             session_id=inp.session_id,
@@ -334,10 +342,10 @@ def build_send_file_tools(params: dict[str, Any], ctx: SwarmBuildContext) -> lis
             user_id=inp.user_id,
             project_dir=inp.project_dir,
             team_workspace_root=inp.team_workspace_root,
-            language=send_lang,
+            language=copy_language,
             require_execution_authorization=smart_session is not None,
         )
-        tools = list(toolkit.get_tools(language=inp.language))
+        tools = list(toolkit.get_tools(language=copy_language))
         logger.info(
             "[swarm.send_file] built %d send-file tools for channel=%s",
             len(tools),
