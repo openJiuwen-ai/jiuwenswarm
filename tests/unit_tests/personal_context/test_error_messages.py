@@ -48,6 +48,56 @@ def test_serialized_history_errors_use_only_stable_code_prefix():
     assert payload["last_error"]["message"] == "raw"
 
 
+@pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.parametrize("run_state", ["partial_succeeded", "succeeded"])
+def test_organization_reasons_survive_run_and_item_error_localization(language, run_state):
+    from jiuwenswarm.server.personal_context.error_messages import localize_payload
+
+    payload = {
+        "run_state": run_state, "completed_items": 8, "failed_items": 2 if run_state == "partial_succeeded" else 0,
+        "last_error": "PCS_ORGANIZATION_DIRECTORY_DESCRIPTION",
+        "item_errors": [
+            {"item_ref": "one.md", "code": 154004, "message": "PCS_ORGANIZATION_TIMEOUT"},
+            {"item_ref": "two.md", "code": 154004, "message": "PCS_ORGANIZATION_BALANCED_RESPONSE"},
+        ],
+    }
+    translated = localize_payload(payload, language)
+    assert translated["run_state"] == run_state
+    assert translated["completed_items"] == 8 and translated["failed_items"] == payload["failed_items"]
+    assert ("目录说明" if language == "zh" else "directory description") in translated["last_error"]
+    assert translated["last_error_stage"] == "pipeline"
+    assert translated["last_error_code"] == ""
+    assert ("超时" if language == "zh" else "timed out") in translated["item_errors"][0]["message"]
+    assert ("补问" if language == "zh" else "corrected") in translated["item_errors"][1]["message"]
+    assert payload["item_errors"][0]["message"] == "PCS_ORGANIZATION_TIMEOUT"
+
+
+@pytest.mark.parametrize("identifier,stage", [
+    ("PCS_ORGANIZATION_TIMEOUT", "timeout"),
+    ("PCS_ORGANIZATION_CONFIG_INVALID", "config"),
+    ("PCS_ORGANIZATION_PUBLICATION_FAILED", "publish"),
+    ("PCS_ORGANIZATION_IO_FAILED", "pipeline"),
+])
+def test_organization_stages_preserve_numeric_codes_only_when_provided(identifier, stage):
+    from jiuwenswarm.server.personal_context.error_messages import describe_error
+
+    assert describe_error(identifier) == {"code": "", "stage": stage}
+    assert describe_error({"code": 154004, "message": identifier}) == {"code": "154004", "stage": stage}
+
+
+def test_organization_identifiers_require_an_exact_safe_match():
+    from jiuwenswarm.server.personal_context.error_messages import describe_error, localize_error
+
+    for error in ["PCS_ORGANIZATION_TIMEOUT token=private-value", "PCS_ORGANIZATION_FUTURE"]:
+        assert describe_error(error) == {"code": "", "stage": "unknown"}
+        for language in ["zh", "en"]:
+            message = localize_error(error, language)
+            assert "private-value" not in message
+            assert "PCS_ORGANIZATION" not in message
+    message = localize_error({"code": 154004, "message": "PCS_ORGANIZATION_TIMEOUT token=private-value"}, "en")
+    assert "Content processing failed" in message and "private-value" not in message
+
+
 def test_run_records_expose_failure_stage_and_business_code():
     from jiuwenswarm.server.personal_context.error_messages import localize_payload
 
