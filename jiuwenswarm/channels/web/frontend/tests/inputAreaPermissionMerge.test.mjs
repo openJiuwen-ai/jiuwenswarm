@@ -1668,6 +1668,50 @@ test('enterprise swarmflow gate hides the attach menu entry when denied', async 
   });
 });
 
+test('enterprise edition hides the swarmflow budget config entry', async () => {
+  window.__JIUWENSWARM_EDITION__ = 'enterprise';
+  try {
+    await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+      await click(byId('chat-panel-input-attach-trigger'));
+      const entry = document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"]');
+      assert.ok(entry, 'the swarmflow toggle itself stays available in enterprise');
+      assert.equal(
+        document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]'),
+        null,
+        'budget config gear is hidden in enterprise: the in-session budget cap is managed by the control plane',
+      );
+      // 拨开开关后同样没有配置入口可点。
+      await act(async () => entry.querySelector('.chat-mode-select__option-main').click());
+      assert.equal(useSessionStore.getState().getRuntime(sessionId).enableSwarmflow, true);
+      assert.equal(
+        document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]'),
+        null,
+      );
+    });
+  } finally {
+    delete window.__JIUWENSWARM_EDITION__;
+  }
+});
+
+test('community edition keeps the swarmflow budget config panel', async () => {
+  await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
+    await click(byId('chat-panel-input-attach-trigger'));
+    const configBtn = document.querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow-config"]');
+    assert.ok(configBtn, 'community keeps the budget config entry');
+    assert.ok(configBtn.disabled, 'config stays disabled while the toggle is off');
+    await act(async () => {
+      document
+        .querySelector('[data-testid="chat-panel-input-attach-menu-swarmflow"] .chat-mode-select__option-main')
+        .click();
+    });
+    assert.equal(useSessionStore.getState().getRuntime(sessionId).enableSwarmflow, true);
+    await click(configBtn);
+    const panel = document.querySelector('[data-testid="chat-panel-swarmflow-config-panel"]');
+    assert.ok(panel, 'budget config panel opens after the toggle is on');
+    assert.ok(panel.querySelector('input'), 'the token budget input is rendered');
+  });
+});
+
 test('touching the swarmflow toggle marks the session as expressed', async () => {
   await mount({ sessionId: 'new', mode: 'team' }, async ({ sessionId }) => {
     await click(byId('chat-panel-input-attach-trigger'));
