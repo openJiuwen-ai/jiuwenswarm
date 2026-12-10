@@ -29,6 +29,7 @@ from openjiuwen.harness.personal_context import PersonalContext
 
 from jiuwenswarm.common.config import get_config, get_default_models
 from jiuwenswarm.common.model_catalog import ModelCatalog
+from jiuwenswarm.common.model_retry import build_model_anomaly_detection_rail
 from jiuwenswarm.common.model_routing_registry import ModelSelectionResolver
 from jiuwenswarm.common.opencode_go import SCOPE_AUX, inject_session_header, inject_session_into_selection
 from jiuwenswarm.common.openrouter_attribution import inject_attribution_headers
@@ -47,7 +48,6 @@ _LOGGER = logging.getLogger(__name__)
 _CONFIG_FILENAME = "personal_context.yaml"
 _MAX_CONFIG_BYTES = 4 * 1024 * 1024
 _STOP_TIMEOUT_SECONDS = 60.0
-_PERSONAL_CONTEXT_MODEL_MAX_RETRIES = 2
 _PAT_VALIDATION_TIMEOUT_SECONDS = 15.0
 _MAX_PAT_RESPONSE_BYTES = 1024 * 1024
 _REPOSITORY_PAT_FIELDS = {"github": "token", "gitcode": "pat"}
@@ -485,7 +485,7 @@ def _model_configs_for_entry(
     except Exception:
         # Provider validation errors may contain credentials from the model entry.
         _raise_host_error("selected JiuwenSwarm model is invalid", reason="model_invalid")
-    return client.model_copy(update={"max_retries": _PERSONAL_CONTEXT_MODEL_MAX_RETRIES}), config
+    return client, config
 
 
 def _normalize_provider_credentials(value: object) -> dict[str, dict[str, str]]:
@@ -755,7 +755,10 @@ class PersonalContextHostAPI:
     def __init__(self, *, home: str | Path) -> None:
         self._home = Path(home).expanduser().resolve()
         self._config_path = self._home / _CONFIG_FILENAME
-        self._personal_context = PersonalContext(home=self._home, model_factory=llm.Model)
+        self._personal_context = PersonalContext(
+            home=self._home, model_factory=llm.Model,
+            model_retry_factory=build_model_anomaly_detection_rail,
+        )
         self._config: PersonalContext.Config | None = None
         self._stored_config: dict[str, object] | None = None
         self._operation_lock = asyncio.Lock()
@@ -2075,7 +2078,10 @@ class PersonalContextHostAPI:
         )
         if previous is None:
             previous_instance = self._personal_context
-            self._personal_context = PersonalContext(home=self._home, model_factory=llm.Model)
+            self._personal_context = PersonalContext(
+                home=self._home, model_factory=llm.Model,
+                model_retry_factory=build_model_anomaly_detection_rail,
+            )
             discard = getattr(previous_instance, "shutdown", None)
             if callable(discard):
                 discard()
