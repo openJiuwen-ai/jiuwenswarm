@@ -29,9 +29,10 @@ def _mgr():
 async def get_default_policy():
     """Return the default policy new sandboxes inherit.
 
-    This is the in-memory ``SandboxManager.policy`` -- i.e. the YAML loaded at
-    startup (or ``update_policy.yaml`` when present), plus any
+    This is the in-memory ``SandboxManager.policy`` -- the YAML loaded at
+    startup from ``JIUWENBOX_POLICY_PATH`` (or the bundled default), plus any
     ``PUT /policies`` update that passed ``update_default_policy: true``.
+    A leftover ``update_policy.yaml`` is not read at startup.
     Sandboxes created without a ``policy`` body (or with ``policy_mode: append``)
     are resolved against it.
     """
