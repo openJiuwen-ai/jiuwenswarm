@@ -56,7 +56,7 @@ files:
 - `None` 继续使用默认值；真实 `bool`、`int`、`float` 行为不变；未知字符串不再按真值规则静默转换为真；
 - MCP `enabled` 区分“键缺失”（默认 `True`）与“键存在但为 null/字符串”（按解析结果），保持原有缺失语义；
 - `verify_ssl` 的保存路径与 Web/TUI“测试连接”路径使用同一解析函数，两侧结果一致；
-- team swarmflow 在 `_resolve_session_swarmflow_config` 收敛 request params、persisted metadata 和 config.yaml 三个来源，避免上游先把 `"false"` 转成 `True`，`team_manager` 再解析已无意义；
+- team swarmflow 在 `_resolve_session_swarmflow_config` 收敛 request params、persisted metadata 和 config.yaml 三个来源，避免上游先把 `"false"` 转成 `True`，`team_manager` 再解析已无意义；`_persist_swarmflow_gate_snapshot` 的持久化镜像与 TUI 配置回显也使用同一解析，避免面板显示与生效值不一致；
 - dreaming 的环境变量与 YAML 值共用同一词汇表（`"on"` / `"off"` 不再出现 env 与 YAML 结果不一致）。
 
 ## 回归证据与适用范围
@@ -85,7 +85,8 @@ tests/unit_tests/common/test_config_string_boolean_boundaries.py -k "coerce or s
 - `"false"` / `"0"` / `"no"` / `"off"` / `""` 与 `"true"` / `"1"` / `"yes"` / `"on"` 在 subagent runtime、`verify_ssl`、sandbox token、hooks、dreaming、MCP、swarmflow 各入口的解析结果；
 - `verify_ssl` 扁平 payload 保存路径与 Web/TUI 测试连接入口；
 - MCP 字符串 `enabled: "false"` 写入 state.json 后保持禁用；
-- swarmflow 的 config.yaml、request params、persisted metadata 三个来源均不被字符串反转。
+- swarmflow 的 config.yaml、request params、persisted metadata 三个来源均不被字符串反转；
+- swarmflow 持久化镜像与 TUI 回显在 `"false"` 下保持关闭。
 
 未覆盖：真实浏览器/TUI 界面点击；接口层解析已由 handler 和配置读取函数覆盖。整包 `tests/unit_tests/common` 与 memory 目录在本地还有 5 个文件因已安装 `openjiuwen` 缺少 `SYSTEM_PROMPT_SECTIONS_EXTRAS_KEY` 无法收集，与本变更无关，未计入验证结果。
 

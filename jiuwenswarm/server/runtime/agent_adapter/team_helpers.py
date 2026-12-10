@@ -1350,7 +1350,9 @@ def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str
     """
     existing_swarmflow = restore_session_swarmflow_config(session_id) or {}
     persist_session_swarmflow_config(session_id, {
-        "enable_swarmflow": bool(existing_swarmflow.get("enable_swarmflow", False)),
+        "enable_swarmflow": coerce_config_bool(
+            existing_swarmflow.get("enable_swarmflow", False), False
+        ),
         "swarmflow_budget": existing_swarmflow.get("swarmflow_budget"),
         "swarmflow_budget_cap": swarmflow_config.get("swarmflow_budget_cap"),
         "swarmflow_allowed": bool(
@@ -1358,9 +1360,11 @@ def _persist_swarmflow_gate_snapshot(session_id: str, swarmflow_config: dict[str
         ),
         # Mirror = effective-on AND not user-expressed: a carried-over intent
         # (persisted enable=true) must not read as a default mirror.
-        "swarmflow_default_enabled": bool(
-            swarmflow_config.get("enable_swarmflow", False)
-            and not swarmflow_config.get("swarmflow_user_enable", False)
+        "swarmflow_default_enabled": (
+            coerce_config_bool(swarmflow_config.get("enable_swarmflow", False), False)
+            and not coerce_config_bool(
+                swarmflow_config.get("swarmflow_user_enable", False), False
+            )
         ),
     })
 

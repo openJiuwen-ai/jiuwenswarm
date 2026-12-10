@@ -515,7 +515,9 @@ async def config_get_handler(
         # swarmflow toggle lives at modes.team.jiuwen_team.enable_swarmflow
         _team_cfg = (raw.get("modes") or {}).get("team") or {}
         _jiuwen_team_cfg = _team_cfg.get("jiuwen_team") or {}
-        _swarmflow_enabled = bool(_jiuwen_team_cfg.get("enable_swarmflow", False))
+        _swarmflow_enabled = coerce_config_bool(
+            _jiuwen_team_cfg.get("enable_swarmflow", False), False
+        )
         payload["enable_swarmflow"] = "true" if _swarmflow_enabled else "false"
         # swarmflow budget ceiling (integer token limit; absent/None → unbounded)
         _swarmflow_budget = _jiuwen_team_cfg.get("swarmflow_budget")
