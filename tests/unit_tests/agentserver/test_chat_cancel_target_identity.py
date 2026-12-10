@@ -1,0 +1,302 @@
+"""chat.interrupt 定向取消：携带 params.request_id 时只能影响目标执行。
+
+缺陷：``handle_chat_cancel_dispatch`` 只按 ``session_id`` 取
+``session_stream_tasks``，对同 session 的所有活跃流任务无差别 ``cancel()``，
+既不读取请求里已携带的 ``params.request_id``，活动任务表也没登记执行身份。
+于是旧执行 A 的迟到取消会连带杀掉同会话的新执行 B。
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from jiuwenswarm.common.e2a.wire_codec import parse_agent_server_wire_unary
+from jiuwenswarm.common.schema.agent import AgentRequest, AgentResponse
+from jiuwenswarm.common.schema.message import ReqMethod
+from jiuwenswarm.server.context import StreamTaskEntry
+from jiuwenswarm.server.handlers import chat
+
+
+def _cancel_request(*, session_id="same-session", target=None, targets=None) -> AgentRequest:
+    params: dict = {"intent": "cancel"}
+    if target is not None:
+        params["request_id"] = target
+    if targets is not None:
+        params["request_ids"] = list(targets)
+    return AgentRequest(
+        request_id="interrupt-req",
+        channel_id="officeclaw",
+        session_id=session_id,
+        req_method=ReqMethod.CHAT_CANCEL,
+        params=params,
+        is_stream=False,
+        timestamp=0.0,
+    )
+
+
+async def _live_task() -> asyncio.Task:
+    started = asyncio.Event()
+
+    async def _run() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_run())
+    await asyncio.wait_for(started.wait(), 1)
+    return task
+
+
+def _ctx(request: AgentRequest, entries: dict):
+    services = SimpleNamespace(
+        session_stream_tasks={request.session_id: entries},
+        agent_manager=SimpleNamespace(),
+    )
+    sink = SimpleNamespace(send_wire=AsyncMock())
+    return SimpleNamespace(request=request, services=services, sink=sink)
+
+
+def _interrupt_payload(ctx) -> dict:
+    assert ctx.sink.send_wire.await_count == 1
+    return parse_agent_server_wire_unary(ctx.sink.send_wire.await_args.args[0]).payload
+
+
+@pytest.mark.asyncio
+async def test_targeted_cancel_only_stops_matching_execution(monkeypatch):
+    """同 session 有 A、B 两条活执行时，取消 A 只停 A；会话级清理不得执行。"""
+    session_cancel = AsyncMock(
+        return_value=AgentResponse(
+            request_id="interrupt-req", channel_id="officeclaw", ok=True, payload={}
+        )
+    )
+    monkeypatch.setattr(chat, "_handle_cancel", session_cancel)
+
+    task_a = await _live_task()
+    task_b = await _live_task()
+    stop_a = asyncio.Event()
+    stop_b = asyncio.Event()
+    ctx = _ctx(
+        _cancel_request(target="request-A"),
+        {
+            task_a: StreamTaskEntry(stop_event=stop_a, request_id="request-A"),
+            task_b: StreamTaskEntry(stop_event=stop_b, request_id="request-B"),
+        },
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        assert task_a.cancelled(), "目标执行必须被取消"
+        assert stop_a.is_set()
+        assert not task_b.done(), "非目标执行不得被取消"
+        assert not stop_b.is_set()
+        session_cancel.assert_not_awaited()
+        payload = _interrupt_payload(ctx)
+        assert payload["success"] is True
+        assert payload["message"] == "目标执行已取消"
+    finally:
+        for task in (task_a, task_b):
+            task.cancel()
+        await asyncio.gather(task_a, task_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_target_keeps_session_scope(monkeypatch):
+    """未携带目标身份的旧客户端：保持会话级语义（全部取消 + 走 _handle_cancel）。"""
+    session_cancel = AsyncMock(
+        return_value=AgentResponse(
+            request_id="interrupt-req", channel_id="officeclaw", ok=True,
+            payload={"event_type": "chat.interrupt_result", "success": True},
+        )
+    )
+    monkeypatch.setattr(chat, "_handle_cancel", session_cancel)
+
+    task_a = await _live_task()
+    task_b = await _live_task()
+    stop_a = asyncio.Event()
+    stop_b = asyncio.Event()
+    ctx = _ctx(
+        _cancel_request(),
+        {
+            task_a: StreamTaskEntry(stop_event=stop_a, request_id="request-A"),
+            task_b: StreamTaskEntry(stop_event=stop_b, request_id="request-B"),
+        },
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        assert task_a.cancelled() and task_b.cancelled()
+        assert stop_a.is_set() and stop_b.is_set()
+        session_cancel.assert_awaited_once()
+    finally:
+        for task in (task_a, task_b):
+            task.cancel()
+        await asyncio.gather(task_a, task_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_request_ids_list_matches_any_target(monkeypatch):
+    """params.request_ids 集合按交集匹配：命中集合内任一身份才取消。"""
+    session_cancel = AsyncMock(
+        return_value=AgentResponse(
+            request_id="interrupt-req", channel_id="officeclaw", ok=True, payload={}
+        )
+    )
+    monkeypatch.setattr(chat, "_handle_cancel", session_cancel)
+
+    task_a = await _live_task()
+    task_b = await _live_task()
+    stop_a = asyncio.Event()
+    stop_b = asyncio.Event()
+    ctx = _ctx(
+        _cancel_request(targets=["request-A", "request-X"]),
+        {
+            task_a: StreamTaskEntry(stop_event=stop_a, request_id="request-A"),
+            task_b: StreamTaskEntry(stop_event=stop_b, request_id="request-B"),
+        },
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        assert task_a.cancelled()
+        assert not task_b.done()
+        assert not stop_b.is_set()
+        session_cancel.assert_not_awaited()
+    finally:
+        for task in (task_a, task_b):
+            task.cancel()
+        await asyncio.gather(task_a, task_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_unknown_identity_entry_is_not_treated_as_target(monkeypatch):
+    """登记项没有身份（空串）时不能被当作目标，避免误判后走会话级清理。"""
+    session_cancel = AsyncMock(
+        return_value=AgentResponse(
+            request_id="interrupt-req", channel_id="officeclaw", ok=True, payload={}
+        )
+    )
+    monkeypatch.setattr(chat, "_handle_cancel", session_cancel)
+
+    task_b = await _live_task()
+    stop_b = asyncio.Event()
+    ctx = _ctx(
+        _cancel_request(target="request-A"),
+        {task_b: StreamTaskEntry(stop_event=stop_b, request_id="")},
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        assert not task_b.done()
+        assert not stop_b.is_set()
+        session_cancel.assert_not_awaited()
+        assert _interrupt_payload(ctx)["code"] == "TARGET_NOT_RUNNING"
+    finally:
+        task_b.cancel()
+        await asyncio.gather(task_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stale_team_cancel_does_not_cancel_team_runtime(monkeypatch):
+    """team 模式下目标已结束：不得调用 cancel_session_runtime 清掉当前 team run。"""
+    from jiuwenswarm.agents.harness import team as team_pkg
+
+    team_manager = SimpleNamespace(
+        cancel_session_runtime=AsyncMock(return_value=True),
+        pause_session_runtime=AsyncMock(return_value=True),
+        has_stream_task=lambda sid: True,
+    )
+    monkeypatch.setattr(team_pkg, "get_team_manager", lambda channel_id: team_manager)
+
+    task_b = await _live_task()
+    stop_b = asyncio.Event()
+    request = AgentRequest(
+        request_id="interrupt-req",
+        channel_id="officeclaw",
+        session_id="same-session",
+        req_method=ReqMethod.CHAT_CANCEL,
+        params={
+            "intent": "cancel",
+            "request_id": "old-request-A",
+            "mode": "team",
+            "team_name": "oc_team_t",
+        },
+        is_stream=False,
+        timestamp=0.0,
+    )
+    ctx = _ctx(
+        request,
+        {task_b: StreamTaskEntry(stop_event=stop_b, request_id="new-request-B")},
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        team_manager.cancel_session_runtime.assert_not_awaited()
+        assert not task_b.done()
+        assert not stop_b.is_set()
+        assert _interrupt_payload(ctx)["code"] == "TARGET_NOT_RUNNING"
+    finally:
+        task_b.cancel()
+        await asyncio.gather(task_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_targeted_cancel_of_only_execution_keeps_session_cleanup(monkeypatch):
+    """目标就是唯一存活执行时，仍要走会话级清理（普通停止不能被收窄）。"""
+    session_cancel = AsyncMock(
+        return_value=AgentResponse(
+            request_id="interrupt-req",
+            channel_id="officeclaw",
+            ok=True,
+            payload={"event_type": "chat.interrupt_result", "success": True},
+        )
+    )
+    monkeypatch.setattr(chat, "_handle_cancel", session_cancel)
+
+    task_a = await _live_task()
+    stop_a = asyncio.Event()
+    ctx = _ctx(
+        _cancel_request(target="request-A"),
+        {task_a: StreamTaskEntry(stop_event=stop_a, request_id="request-A")},
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        assert task_a.cancelled()
+        assert stop_a.is_set()
+        session_cancel.assert_awaited_once()
+    finally:
+        task_a.cancel()
+        await asyncio.gather(task_a, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stale_cancel_leaves_current_execution_running(monkeypatch):
+    """取消目标 A 时同 session 只有 B 在跑：B 不得被取消，也不得做会话级清理。"""
+    session_cancel = AsyncMock(
+        return_value=AgentResponse(
+            request_id="interrupt-req", channel_id="officeclaw", ok=True, payload={}
+        )
+    )
+    monkeypatch.setattr(chat, "_handle_cancel", session_cancel)
+
+    task_b = await _live_task()
+    stop_b = asyncio.Event()
+    ctx = _ctx(
+        _cancel_request(target="old-request-A"),
+        {task_b: StreamTaskEntry(stop_event=stop_b, request_id="new-request-B")},
+    )
+    try:
+        await asyncio.wait_for(chat.handle_chat_cancel_dispatch(ctx), 2)
+
+        assert not task_b.done(), "旧执行的取消不得取消当前执行"
+        assert not stop_b.is_set(), "旧执行的取消不得置位当前执行的停止信号"
+        session_cancel.assert_not_awaited()
+        payload = _interrupt_payload(ctx)
+        assert payload["event_type"] == "chat.interrupt_result"
+        assert payload["success"] is False
+        assert payload["code"] == "TARGET_NOT_RUNNING"
+    finally:
+        task_b.cancel()
+        await asyncio.gather(task_b, return_exceptions=True)
