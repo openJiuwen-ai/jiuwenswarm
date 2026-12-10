@@ -533,7 +533,12 @@ def _render_user_message_xml(
     tool_context: dict[str, Any],
     native_images: list[dict[str, Any]],
 ) -> str:
-    attributes = {name: _xml_text(envelope[name]) for name in _USER_MESSAGE_ATTRIBUTES}
+    attributes = {
+        name: _xml_text(envelope[name])
+        for name in _USER_MESSAGE_ATTRIBUTES
+        if name != "timestamp"
+        and not (name == "preferred_response_language" and envelope[name] == "match")
+    }
     root = ElementTree.Element("user_message", attributes)
     if preamble:
         ElementTree.SubElement(root, "interaction_context").text = _xml_text(preamble)
@@ -684,6 +689,26 @@ def _is_user_message(message: Any) -> bool:
     if str(role or "").lower() == "user":
         return True
     return message.__class__.__name__ == "UserMessage"
+
+
+def external_user_request_timestamp(messages: Any) -> str | None:
+    """Return the latest ordinary external user's timestamp from raw history."""
+    if not isinstance(messages, (list, tuple)):
+        return None
+
+    for message in reversed(messages):
+        if not _is_user_message(message):
+            continue
+        metadata = message.get("metadata") if isinstance(message, dict) else getattr(message, "metadata", None)
+        if isinstance(metadata, Mapping) and metadata.get(PROMPT_ATTACHMENT_HISTORY_METADATA_KEY):
+            continue
+        content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+        parsed = _read_user_envelope(content) if isinstance(content, str) else None
+        if parsed is None:
+            return None
+        timestamp = parsed[0].get("timestamp")
+        return timestamp if isinstance(timestamp, str) and timestamp.strip() else None
+    return None
 
 
 def _append_image_files_to_content(

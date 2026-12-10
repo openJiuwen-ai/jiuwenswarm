@@ -1285,6 +1285,58 @@ async def test_runtime_dynamic_sections_go_to_prompt_attachment_when_manager_ava
     assert "## Browser Agent Routing Rules" not in prompt
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "timestamp_label"),
+    [("en", "Current request time: "), ("cn", "当前请求时间：")],
+)
+async def test_runtime_setting_attachment_carries_current_external_user_timestamp(
+    language,
+    timestamp_label,
+    tmp_path,
+    monkeypatch,
+):
+    import json
+
+    from openjiuwen.core.foundation.llm.schema.message import UserMessage
+
+    from jiuwenswarm.server.runtime.a2ui import integration as a2ui_integration
+    from jiuwenswarm.server.runtime.agent_adapter.user_turn import UserTurn
+
+    monkeypatch.setattr(_utils_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        a2ui_integration,
+        "_get_runtime_a2ui_config",
+        lambda: SimpleNamespace(enabled=False),
+    )
+    turn = UserTurn(
+        text="What time is it?",
+        channel="web",
+        language=language,
+        files={},
+        origin_kind="external_user_authored",
+    )
+    query = turn.render()
+    envelope = json.loads(query[query.index("{"):])
+    builder = SystemPromptBuilder(language=language)
+    agent = _FakeAgent(builder)
+    runtime_rail = RuntimePromptRail(language=language, channel="web")
+    runtime_rail.init(agent)
+    context = SimpleNamespace(get_messages=lambda: [UserMessage(content=query)])
+    ctx = AgentCallbackContext(
+        agent=agent,
+        inputs=None,
+        session=_FakeSession(),
+        context=context,
+        extra={},
+    )
+
+    await runtime_rail.before_model_call(ctx)
+
+    runtime = await _runtime_attachment_content(agent, "runtime.setting")
+    assert f"{timestamp_label}{envelope['timestamp']}" in runtime
+
+
 @pytest.mark.parametrize(
     ("language", "heading", "required", "forbidden"),
     [
