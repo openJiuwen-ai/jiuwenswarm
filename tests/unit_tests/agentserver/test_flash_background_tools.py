@@ -468,13 +468,19 @@ async def test_deferred_sdk_round_can_reattach_same_candidate(bound):
 @pytest.mark.parametrize("data,pending", [({}, False), ({"background_task_id": " "}, False),
                                         ({"background_task_id": "job"}, True)])
 async def test_incomplete_receipt_still_emits_paired_tool_result(data, pending):
-    from openjiuwen.core.foundation.tool.tool_runtime import BackgroundReceipt
+    from openjiuwen.harness.tools.base_tool import ToolOutput
     from jiuwenswarm.agents.harness.common.rails.stream_event_rail import JiuSwarmStreamEventRail
+    try:
+        from openjiuwen.core.foundation.tool.tool_runtime import BackgroundReceipt
+    except ImportError:
+        BackgroundReceipt = None
 
     session = SimpleNamespace(write_stream=AsyncMock())
+    # Older SDKs can only produce ordinary tool results, even if their data contains a task ID.
+    result_class = BackgroundReceipt or ToolOutput
     await JiuSwarmStreamEventRail()._emit_tool_result(
-        session, SimpleNamespace(id="call", name="bash"), BackgroundReceipt(success=True, data=data)
+        session, SimpleNamespace(id="call", name="bash"), result_class(success=True, data=data)
     )
     result = session.write_stream.await_args.args[0].payload["tool_result"]
     assert result["tool_call_id"] == "call" and isinstance(result["result"], str)
-    assert result.get("background_pending", False) is pending
+    assert result.get("background_pending", False) is (pending and BackgroundReceipt is not None)
