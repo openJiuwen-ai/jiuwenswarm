@@ -353,7 +353,7 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     key = JEV_PROVIDER_DEFAULTS[provider]["api_key_env"]
     cleared = await adapter.handle(AgentRequest(
         request_id="clear-key", channel_id="web", session_id="session", req_method=ReqMethod.CONFIG_SAVE_ALL,
-        params={"config": {f"jev_{provider}_api_key": "", "moa_jev_enabled": "false"}},
+        params={"config": {f"jev_{provider}_api_key": ""}},
     ))
     assert cleared.ok is True
     callback.assert_awaited_once()
@@ -364,10 +364,7 @@ async def test_clear_jev_retains_connection_and_other_credentials(tmp_path, monk
     expected_decision = {**original["browser"]["decision"], "mode": "llm", "display_name": ""}
     persisted = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert persisted["browser"] == {**original["browser"], "decision": expected_decision}
-    assert persisted["experimental"] == {
-        "multi_model_collaboration_enabled": True,
-        "multi_model_collaboration": {"jev_enabled": False, "verifier_interval": 5},
-    }
+    assert persisted["experimental"] == original["experimental"]
     restored = await adapter.handle(AgentRequest(
         request_id="read-browser", channel_id="web", session_id="session", req_method=ReqMethod.PATH_GET, params={},
     ))

@@ -10,9 +10,6 @@ const start = appSource.indexOf(startMarker) + startMarker.length;
 const end = appSource.indexOf('}, [request, t]);', start);
 assert.ok(start >= startMarker.length && end > start, 'App configuration callback is present');
 const callback = appSource.slice(start, end + 1);
-assert.match(callback, /getMultiModelCollaborationRevision\(\)/);
-assert.match(callback, /applyMultiModelCollaborationSnapshot\(/);
-assert.doesNotMatch(callback, /setMultiModelCollaborationEnabled\(/);
 
 const dependencyNames = [
   'request', 'setA2UIFeatureEnabled', 'normalizeA2UIEnabled', 'setRSIFeatureEnabled',
@@ -35,9 +32,10 @@ const updateCallback = appSource.slice(updateStart, updateEnd + 1);
 await build({
   stdin: {
     contents: `
-      import { applyMultiModelCollaborationSnapshot, getMultiModelCollaborationRevision,
-        isMultiModelCollaborationEnabled } from './src/features/multiModelCollaboration/featureConfig';
-      export * from './src/features/multiModelCollaboration/featureConfig';
+      import { parseSwarmflowGate, parseSwarmflowDefaultEnabled, useSessionStore } from './src/stores/sessionStore';
+      import { NEW_CONVERSATION_ID } from './src/multi-session/state/newConversationLifecycle';
+      import { setTeamLeaderHarnessConfig, getTeamLeaderHarnessConfig } from './src/features/teamDispatch/leaderHarness';
+      export { useSessionStore, setTeamLeaderHarnessConfig, getTeamLeaderHarnessConfig };
       export function createAppFetchConfig({ ${dependencyNames.join(', ')} }) { return ${callback}; }
       export function createAppStartupUpdateEffect({ isEnterprise, FEATURE_APP_UPDATER_UI, isConnected,
         startupUpdateCheckRef, window, request, CustomEvent }) { return ${updateCallback}; }
@@ -49,10 +47,21 @@ await build({
   platform: 'node',
   format: 'esm',
   packages: 'external',
+  define: { 'import.meta.env': '{"DEV":false}' },
   outfile: 'node_modules/.cache/app-collaboration-snapshot.mjs',
 });
-const { createAppFetchConfig, createAppStartupUpdateEffect, isMultiModelCollaborationEnabled, setMultiModelCollaborationEnabled } =
-  await import('../node_modules/.cache/app-collaboration-snapshot.mjs');
+const {
+  createAppFetchConfig,
+  createAppStartupUpdateEffect,
+  useSessionStore,
+  setTeamLeaderHarnessConfig,
+  getTeamLeaderHarnessConfig,
+} = await import('../node_modules/.cache/app-collaboration-snapshot.mjs');
+const initialSessionState = useSessionStore.getState();
+test.afterEach(() => {
+  useSessionStore.setState(initialSessionState, true);
+  setTeamLeaderHarnessConfig({});
+});
 
 function deferred() {
   let resolve, reject;
@@ -94,62 +103,26 @@ function appFixture(reads, { enterprise = false, preview = false, guideEvaluated
     methods, ready, errors, guide, guideSteps, dependencies };
 }
 
-test('late App config read cannot revert a confirmed settings save in either feature store or serverConfig', async () => {
-  setMultiModelCollaborationEnabled(false);
-  const oldRead = deferred();
-  const app = appFixture([oldRead]);
-  const pending = app.fetchConfig();
-  // The settings save has succeeded while App's earlier read is still in flight.
-  setMultiModelCollaborationEnabled(true);
-  oldRead.resolve({ multi_model_collaboration_enabled: false });
-  await pending;
-  assert.equal(isMultiModelCollaborationEnabled(), true);
-  assert.equal(app.serverConfigs.at(-1).multi_model_collaboration_enabled, true);
-});
-
-test('a fresh App reload after a stale read still accepts the current server value', async () => {
-  setMultiModelCollaborationEnabled(false);
-  const oldRead = deferred();
-  const freshRead = deferred();
-  const app = appFixture([oldRead, freshRead]);
-  const staleRequest = app.fetchConfig();
-  setMultiModelCollaborationEnabled(true);
-  oldRead.resolve({ multi_model_collaboration_enabled: false });
-  await staleRequest;
-  const freshRequest = app.fetchConfig();
-  freshRead.resolve({ multi_model_collaboration_enabled: false });
-  await freshRequest;
-  assert.equal(isMultiModelCollaborationEnabled(), false);
-  assert.equal(app.serverConfigs.at(-1).multi_model_collaboration_enabled, false);
-});
-
-test('an unchanged-revision App read enables collaboration normally', async () => {
-  setMultiModelCollaborationEnabled(false);
-  const read = deferred();
-  const app = appFixture([read]);
-  const pending = app.fetchConfig();
-  read.resolve({ multi_model_collaboration_enabled: true });
-  await pending;
-  assert.equal(isMultiModelCollaborationEnabled(), true);
-  assert.equal(app.serverConfigs.at(-1).multi_model_collaboration_enabled, true);
-});
-
-test('App config reads retain upstream scheduled dispatch synchronization alongside collaboration', async () => {
-  setMultiModelCollaborationEnabled(false);
+test('App config reads retain scheduled dispatch, leader harness and SwarmFlow settings', async () => {
   const enabledRead = deferred();
   const disabledRead = deferred();
   const app = appFixture([enabledRead, disabledRead]);
   const enabling = app.fetchConfig();
-  enabledRead.resolve({ multi_model_collaboration_enabled: true, team_scheduled_dispatch_enabled: true });
+  enabledRead.resolve({
+    team_scheduled_dispatch_enabled: true,
+    team_leader_harness: 'codex',
+    external_cli_agent_codex_enabled: true,
+    swarmflow_allowed: 'false',
+  });
   await enabling;
   assert.deepEqual(app.dispatchSnapshots, [true]);
-  assert.equal(isMultiModelCollaborationEnabled(), true);
+  assert.equal(getTeamLeaderHarnessConfig().defaultHarness, 'codex');
+  assert.equal(useSessionStore.getState().swarmflowGate, false);
   const disabling = app.fetchConfig();
-  disabledRead.resolve({ multi_model_collaboration_enabled: true, team_scheduled_dispatch_enabled: false });
+  disabledRead.resolve({ team_scheduled_dispatch_enabled: false });
   await disabling;
   assert.deepEqual(app.dispatchSnapshots, [true, false]);
   assert.equal(app.serverConfigs.at(-1).team_scheduled_dispatch_enabled, false);
-  assert.equal(isMultiModelCollaborationEnabled(), true);
 });
 
 for (const enterprise of [false, true]) {
@@ -239,7 +212,7 @@ test('a newer configuration read wins when responses complete in reverse order',
   assert.equal(await old, false);
   assert.deepEqual(app.serverConfigs.map((v) => v.marker), ['current']);
   assert.deepEqual(app.ready, [true]);
-  assert.equal(isMultiModelCollaborationEnabled(), false);
+  assert.equal(app.serverConfigs[0].multi_model_collaboration_enabled, false);
 });
 
 test('invalidating a disconnected request prevents late configuration application', async () => {

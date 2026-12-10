@@ -15,6 +15,7 @@ const LIFECYCLE_ERROR_KEYS: Record<string, string> = {
   SESSION_INPUT_DELIVERY_FAILED: 'chat.steerDeliveryFailed',
   SWARMFLOW_SESSION_BUDGET_EXHAUSTED: 'swarmflow.budgetExhaustedSession',
   WORKSPACE_QUOTA_EXCEEDED: 'agent.quota.chatBlockBody',
+  JEV_CONFIGURATION_REQUIRED: 'chat.modelSelector.jevConfigurationRequired',
 };
 
 // "ambiguous legacy model name"（ModelSelectionError 固定文案）：模型目录存在

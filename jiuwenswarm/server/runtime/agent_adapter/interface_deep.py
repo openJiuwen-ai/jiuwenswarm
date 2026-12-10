@@ -2764,6 +2764,8 @@ class JiuWenSwarmDeepAdapter:
         self._moa_runtime = None
         self._moa_enabled = False
         self._moa_fingerprint = None
+        self._moa_root_rails: tuple[Any, ...] = ()
+        self._moa_product_rails_instance: DeepAgent | None = None
         self._model_client_config: ModelClientConfig | None = None
         self._model_request_config: ModelRequestConfig | None = None
         self._last_resolved_model: Model | None = None
@@ -5167,6 +5169,10 @@ class JiuWenSwarmDeepAdapter:
             self._is_session_active(sid)
             or self._is_deep_agent_executing_for_session(sid)
         )
+
+    def has_live_session_work(self, session_id: str) -> bool:
+        """Include pending permission ownership when deciding whether to reuse a task."""
+        return self._is_session_live(session_id) or self._has_live_root_permission_owner(session_id)
 
     def _has_conflicting_inflight_turn(self, session_id: str) -> bool:
         """True when a peer turn is already executing for this session.
@@ -8787,6 +8793,32 @@ class JiuWenSwarmDeepAdapter:
         """Cache by resolved content, not only ID: edits take effect without restart."""
         return self._get_model_factory().resolve_selection(self, requested, can_access)
 
+    def _consultation_skill_dir(self) -> str | None:
+        """Return the shared Skill directory from this invocation's frozen MoA runtime."""
+        runtime = getattr(self, "_moa_runtime", None)
+        return getattr(getattr(runtime, "config", None), "consultation_skill_dir", None)
+
+    async def _attach_moa_product_rails(self) -> None:
+        """Attach task capture to the JEV execution root."""
+        instance = self._instance
+        if instance is None or getattr(self, "_moa_product_rails_instance", None) is instance:
+            return
+        skill_dir = self._consultation_skill_dir()
+        if skill_dir is None:
+            return
+        from jiuwenswarm.server.runtime.moa_policy import ConsultationPolicyStore
+        from jiuwenswarm.server.runtime.moa_policy_evolution import PolicyCaptureRail, PolicyTaskOwner
+
+        directory = Path(skill_dir)
+        owner = PolicyTaskOwner(ConsultationPolicyStore(directory.parent), self._moa_runtime.aggregator)
+        # Core's MoA retirement hook reads this optional host-owned binding.
+        setattr(instance, "_moa_scope_owner", owner)
+        capture = PolicyCaptureRail(owner, directory)
+        instance.add_rail(capture)
+        self._moa_root_rails = (capture,)
+        self._moa_product_rails_instance = instance
+
+
     def _resolve_model_for_request(self, request: AgentRequest) -> Model:
         model = self._resolve_base_model_for_request(request)
         if self._moa_runtime is not None or request.channel_id != "acp":
@@ -8825,9 +8857,9 @@ class JiuWenSwarmDeepAdapter:
         if getattr(self, "_moa_runtime", None) is not None:
             access = self.moa_access_kwargs(request)
             if access:
-                from jiuwenswarm.server.runtime.moa_runtime import resolve_moa_settings
+                from jiuwenswarm.server.runtime.moa_runtime import resolve_authorized_moa_group
 
-                resolve_moa_settings(
+                resolve_authorized_moa_group(
                     self._instance_overrides.get("moa_config_snapshot") or self._config_base_cache,
                     self._instance_overrides.get("moa_model_selection"),
                     can_access=access["moa_can_access"],
@@ -9493,6 +9525,7 @@ class JiuWenSwarmDeepAdapter:
             project_dir=project_dir,
             is_code_agent=self._is_code_agent,
             startup_mode=get_sandbox_startup_mode(),
+            consultation_skill_dir=self._consultation_skill_dir(),
         )
 
     def _resolve_project_dir_for_sandbox(self) -> str | None:
@@ -9889,6 +9922,7 @@ class JiuWenSwarmDeepAdapter:
             return
 
         extra = launcher.extra_params or {}
+        skill_dir = self._consultation_skill_dir()
         extra["excluded_commands"] = list(runtime.get("excluded_commands") or [])
         extra["fallback_on_failure"] = bool(runtime.get("fallback_on_failure", False))
         new_policy, upload_list = build_filesystem_policy(
@@ -9896,7 +9930,14 @@ class JiuWenSwarmDeepAdapter:
             project_dir=self._resolve_project_dir_for_sandbox(),
             is_code_agent=self._is_code_agent,
             startup_mode=get_sandbox_startup_mode(),
+            consultation_skill_dir=skill_dir,
         )
+        conch = (extra.get("policy") or {}).get("conch")
+        if skill_dir is not None and isinstance(conch, dict):
+            extra["fallback_on_failure"] = False
+            policy_mounts = new_policy["filesystem_policy"].get("bind_mounts", [])
+            directory_mounts = [mount for mount in policy_mounts if Path(mount["host_path"]).is_dir()]
+            new_policy = {"conch": conch | {"filesystem_policy": {"bind_mounts": directory_mounts}}}
         extra["policy"] = new_policy
         # provider 侧契约: 沙箱 sysop 永远带这两个 key, mode 固定 ``mount``,
         # upload_list 当前一定是空 list。
@@ -9915,6 +9956,7 @@ class JiuWenSwarmDeepAdapter:
         if files_changed:
             try:
                 from openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox import (
+                    build_jiuwenbox_shared_scope_key,
                     force_recreate_jiuwenbox_sandbox,
                 )
             except Exception as exc:
@@ -9925,8 +9967,17 @@ class JiuWenSwarmDeepAdapter:
                 )
                 return
             try:
+                shared_key = None
+                if skill_dir is not None:
+                    isolation_key = self._sys_operation_isolation_key(card)
+                    if not isolation_key:
+                        logger.warning("Cannot recreate the consultation Skill sandbox without an isolation key")
+                        return
+                    shared_key = build_jiuwenbox_shared_scope_key(str(launcher.base_url), isolation_key)
                 new_sandbox_id = await force_recreate_jiuwenbox_sandbox(
                     launcher.base_url,
+                    shared_key=shared_key,
+                    sandbox_runtime=extra.get("api_sandbox_runtime") if skill_dir is not None else None,
                     policy=new_policy,
                     policy_mode=extra.get("policy_mode", "append"),
                     preserve_files_upload=upload_list,
@@ -13049,6 +13100,9 @@ class JiuWenSwarmDeepAdapter:
             rails_list.append(self._permission_rail)
         if self._heartbeat_rail is not None:
             rails_list.append(self._heartbeat_rail)
+        for rail in getattr(self, "_moa_root_rails", ()):
+            if rail not in rails_list:
+                rails_list.append(rail)
         return rails_list
 
     def _tool_owner_id(self) -> str:
@@ -13475,6 +13529,81 @@ class JiuWenSwarmDeepAdapter:
                 exc,
             )
 
+    async def requires_moa_plan_session(self, request: AgentRequest) -> bool:
+        """Only an actual multi-model session needs request-bound plan preparation."""
+        from jiuwenswarm.common.model_catalog import ModelCatalog
+        from jiuwenswarm.common.model_errors import ModelSelectionError
+        from jiuwenswarm.server.runtime.model_routing_registry import ModelSelectionResolver
+        from jiuwenswarm.server.runtime.moa_runtime import effective_moa_enabled, read_session_model_selection
+        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
+
+        sid = request.session_id or "default"
+        params = request.params if isinstance(request.params, dict) else {}
+        mode = self._session_instance_mode
+        if is_team_mode(mode) or self._is_cron_execution_session(sid, has_persisted_id=False):
+            return False
+        existing = self._get_cached_session_adapter(sid)
+        if existing is not None:
+            if getattr(existing, "_external_harness_binding", None) is not None:
+                return False
+            if existing.has_live_session_work(sid):
+                runtime = getattr(existing, "_moa_runtime", None)
+                return runtime is not None and runtime.config is not None
+
+        explicit = params.get("model_selection")
+        model_name = params.get("model_name")
+        if explicit is None and model_name and not isinstance(model_name, str):
+            return False
+        restoring = explicit is None and not model_name
+        try:
+            selection = read_session_model_selection(explicit, model_name, None)
+            if not restoring and (selection is None or selection.type != "model_group"):
+                return False
+            metadata = await run_history_io(get_session_metadata, sid, cache_bust=True, enable_writeback=False)
+            if self._is_cron_execution_session(sid, has_persisted_id=bool(metadata.get("cron_id"))):
+                return False
+            if restoring:
+                selection = read_session_model_selection(None, None, metadata.get("model_selection"))
+            if selection is None:
+                return False
+            config = await run_history_io(get_config)
+            catalog = ModelCatalog(config)
+            if restoring:
+                selection = ModelSelectionResolver(catalog).restore(selection)
+            if not effective_moa_enabled(config, selection, mode=mode):
+                return False
+            group = catalog.get_group(selection.id)
+        except (ModelSelectionError, OSError, ValidationError, ValueError):
+            # Keep invalid selections or unavailable metadata on the ordinary admission path.
+            return False
+        return group.get("enabled", True) and sum(
+            route.get("enabled") is not False
+            for route in (group.get("routes") or ()) if isinstance(route, dict)
+        ) > 1
+
+    async def prepare_live_session_instance(
+        self,
+        request: AgentRequest,
+        *,
+        runtime_binding: dict[str, Any] | None,
+        mcp_needed: list[str],
+    ) -> Any | None:
+        """Admit the actual selection and MCP snapshot without reserving a turn."""
+        params = request.params if isinstance(request.params, dict) else {}
+        access = self.moa_access_kwargs(request)
+        await self.reconcile_session_mcp(
+            request.session_id,
+            mcp_needed,
+            model_name=params.get("model_name"),
+            history_before_request_id=request.request_id,
+            runtime_binding=runtime_binding,
+            model_selection=params.get("model_selection"),
+            moa_enabled=params.get("moa_enabled"),
+            moa_can_access=access.get("moa_can_access"),
+            retain_moa_snapshot=self._is_interrupt_resume_dispatch(params),
+        )
+        return self.get_live_session_instance(request.session_id)
+
     async def ensure_live_session_instance(self, session_id: str | None) -> Any | None:
         """Start the session-scoped adapter if needed and return its DeepAgent.
 
@@ -13815,6 +13944,7 @@ class JiuWenSwarmDeepAdapter:
         # callback 告警, fail-open 不阻断)。
         _dispatch_ssas_init_tasks(build_loop)
         await _await_ssas_init_tasks()
+        await self._attach_moa_product_rails()
 
         # progressive_tool_enabled=True armed AbilityManager's deferred-tool
         # assignment (whitelist-based) during _initial_configure. That same
