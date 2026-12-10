@@ -7,11 +7,13 @@ author_email: hanmeng22@huawei.com
 modules:
   - jiuwenswarm/agents/harness/common/tools
   - jiuwenswarm/agents/harness/common/rails
+  - jiuwenswarm/agents/harness/common/prompt
   - jiuwenswarm/server/runtime/agent_adapter
 files:
   - jiuwenswarm/agents/harness/common/tools/tool_discovery_catalog.py
   - jiuwenswarm/agents/harness/common/tools/tool_retrieval_toolkits.py
   - jiuwenswarm/agents/harness/common/rails/tool_retrieval_prompt_rail.py
+  - jiuwenswarm/agents/harness/common/prompt/deferred_tool_catalog.py
   - jiuwenswarm/agents/harness/code/rails/heartbeat_rail.py
   - jiuwenswarm/agents/harness/team/rails/team_member_skill_toolkit_rail.py
   - jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
@@ -20,7 +22,7 @@ files:
 
 # 渐进式工具发现语言与原始执行契约
 
-最近一次修订：2026-12-02。
+最近一次修订：2026-12-10。
 
 ## 范围与语言选择
 
@@ -45,6 +47,8 @@ send_file 的工具说明和 schema 跟随模型运行语言，发送成功、�
 - `cron_create_job` 的中文别名覆盖提醒和通知表达，包括“提醒我”“一次性提醒”“通知我”“定时通知”；这些词参与词法召回，不代表已具备语义检索能力。
 - 分类模式按 category 或 keyword 发现工具，再按实际返回名称获取 schema。query 模式在识别能力后可使用当前目录已公开的准确名称，不得猜测未注册工具名称或重复相近检索。
 - MCP 通过 `McpToolCard` / `McpToolInfo` 类型与内置元数据隔离，名称、描述和 schema 保留提供方原文；连接器分组仍遵守 MCP 注册名称协议。未知工具不进行自动翻译。
+- 默认 query 路径启用 `progressive_tool_enabled` 时，内置 Work/Code 的首份逐项工具目录在模型请求窗口独立显示，并排在首条用户问题前。每项保留原工具名、顺序和触发检索的短描述。该投影只处理正文与 Core section 状态一致的首份目录，Skills、后续目录更新和完整工具定义沿用原有载体与顺序。优化分类目录路径沿用原行为。
+- 同一模型窗口投影将附件前言缩为一句。正文可明确识别为同一类别时使用类别提示，混合附件和其他附件使用通用提示。增量提示保留冲突时以最新内容为准的语义，Core 的历史和移除通知保持原样。
 
 ## 执行与版本不变量
 
