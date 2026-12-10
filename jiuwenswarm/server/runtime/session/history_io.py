@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any, Callable
 
+from jiuwenswarm.common.eval_mode import is_eval_mode
 
-_SKIP_EVAL_PROCESS_HISTORY = os.getenv("JIUWENSWARM_EVAL_SKIP_PROCESS_HISTORY") == "1"
+
+# Kept as a module-level alias so existing tests can patch this name directly.
+_SKIP_EVAL_PROCESS_HISTORY = is_eval_mode()
 _EVAL_PROCESS_EVENTS = frozenset({"context.usage", "chat.llm_call_end", "chat.usage_metadata"})
 
 

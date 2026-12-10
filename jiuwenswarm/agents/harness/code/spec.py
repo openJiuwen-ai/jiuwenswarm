@@ -43,6 +43,7 @@ from jiuwenswarm.common.config import (
     get_skill_evolution_enabled,
     is_subagent_runtime_enabled,
 )
+from jiuwenswarm.common.eval_mode import is_eval_mode
 from jiuwenswarm.common.tool_ownership import register_tool
 from jiuwenswarm.agents.harness.common.tools.multimodal_config import MULTIMODAL_TOOL_NAMES
 
@@ -294,14 +295,15 @@ def convert_code_config_to_deep_agent_spec(
     The product adapter can reuse the detached tree across its read-only
     providers. Other callers retain separate copies for each provider.
     """
+    eval_mode = is_eval_mode()
     register_code_spec_providers()
     config_snapshot = deepcopy(config_base)
     react_snapshot = deepcopy(react_config)
     config_snapshot["react"] = react_snapshot
     mode_config = config_snapshot.get("modes", {}).get("code", {})
     mode_config = mode_config if isinstance(mode_config, dict) else {}
-    configured_rails = list(mode_config.get("rails") or [])
-    configured_tools = list(mode_config.get("tools") or [])
+    configured_rails = [] if eval_mode else list(mode_config.get("rails") or [])
+    configured_tools = [] if eval_mode else list(mode_config.get("tools") or [])
     configured_subagents = react_snapshot.get("subagents")
     configured_subagents = (
         deepcopy(configured_subagents) if isinstance(configured_subagents, dict) else {}
@@ -322,30 +324,31 @@ def convert_code_config_to_deep_agent_spec(
         project_dir=project_dir,
     )
     subagent_event_kwargs: dict[str, Any] = {}
-    try:
-        from openjiuwen.core.runner import Runner
-        from jiuwenswarm.agents.swarm.registry import (
-            EVENT_SUBAGENT_TYPES,
-            SUBAGENT_REGISTRATION_MODE,
-            supports_subagent_registration_event,
-        )
+    if not eval_mode:
+        try:
+            from openjiuwen.core.runner import Runner
+            from jiuwenswarm.agents.swarm.registry import (
+                EVENT_SUBAGENT_TYPES,
+                SUBAGENT_REGISTRATION_MODE,
+                supports_subagent_registration_event,
+            )
 
-        extension_bus = Runner.get_extension_bus()
-        if supports_subagent_registration_event() and extension_bus is not None:
-            context.extension_bus = extension_bus
-            subagent_event_kwargs = {
-                "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
-                "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
-            }
-    except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
-        # An older local agent-core keeps the existing static subagent path.
-        subagent_event_kwargs = {}
+            extension_bus = Runner.get_extension_bus()
+            if supports_subagent_registration_event() and extension_bus is not None:
+                context.extension_bus = extension_bus
+                subagent_event_kwargs = {
+                    "subagent_registration_mode": SUBAGENT_REGISTRATION_MODE,
+                    "event_subagent_types": list(EVENT_SUBAGENT_TYPES),
+                }
+        except (AttributeError, ImportError, RuntimeError, TypeError, ValueError):
+            # An older local agent-core keeps the existing static subagent path.
+            subagent_event_kwargs = {}
     spec = DeepAgentSpec(
         model=_model_spec(model),
         card=card,
         system_prompt=system_prompt,
         rails=[_CODE_RAIL_DECLARATION.model_copy(update={"params": {"configured_rails": configured_rails}})],
-        tools=[
+        tools=[] if eval_mode else [
             _CODE_TOOL_DECLARATION.model_copy(update={
                 "params": {
                     "configured_tools": configured_tools,
@@ -354,7 +357,7 @@ def convert_code_config_to_deep_agent_spec(
                 },
             })
         ],
-        subagents=[
+        subagents=[] if eval_mode else [
             SubAgentSpec(
                 agent_card=AgentCard(
                     id=f"{card.id}.code-subagents",
@@ -367,14 +370,19 @@ def convert_code_config_to_deep_agent_spec(
         ],
         enable_task_loop=(
             bool(react_snapshot.get("enable_task_loop", True))
-            or get_skill_evolution_enabled(config_snapshot)
+            or (not eval_mode and get_skill_evolution_enabled(config_snapshot))
         ),
-        enable_subagent_runtime=is_subagent_runtime_enabled(config_snapshot),
+        enable_subagent_runtime=not eval_mode and is_subagent_runtime_enabled(config_snapshot),
+        **({
+            "enable_security_rail": False,
+            "enable_model_anomaly_detection_rail": False,
+            "enable_tool_resilience_rail": False,
+        } if eval_mode else {}),
         **({"max_iterations": max_iterations} if max_iterations is not None else {}),
         workspace=WorkspaceSpec(root_path=workspace_root or "./", language=language),
         sys_operation=_sys_operation_spec(sys_operation, sys_operation_card),
         language=language,
-        enable_read_image_multimodal=enable_read_image_multimodal,
+        enable_read_image_multimodal=False if eval_mode else enable_read_image_multimodal,
         # Preserve create_deep_agent()'s historical default for code mode.
         restrict_to_sandbox=True,
         context_engine_config=context_engine_config,
@@ -382,7 +390,7 @@ def convert_code_config_to_deep_agent_spec(
         auto_create_workspace=False,
         completion_timeout=completion_timeout,
         progressive_tool=ProgressiveToolSpec(
-            enabled=get_progressive_tool_enabled(config_snapshot)
+            enabled=not eval_mode and get_progressive_tool_enabled(config_snapshot)
         ),
         **subagent_event_kwargs,
     )

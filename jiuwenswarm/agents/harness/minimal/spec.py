@@ -11,6 +11,7 @@ from openjiuwen.harness.schema.deep_agent_spec import (
 )
 
 from jiuwenswarm.agents.harness.minimal.prompt import SYSTEM_PROMPT
+from jiuwenswarm.common.eval_mode import is_eval_mode
 
 TOOLS_PROVIDER = "jiuwenswarm.minimal.tools"
 RAILS_PROVIDER = "jiuwenswarm.minimal.rails"
@@ -54,7 +55,7 @@ def build_minimal_spec(
         enable_async_subagent=False, enable_subagent_runtime=False,
         add_general_purpose_agent=False, enable_skill_discovery=False,
         enable_security_rail=False, enable_model_anomaly_detection_rail=False,
-        enable_tool_resilience_rail=False, enable_read_image_multimodal=True,
+        enable_tool_resilience_rail=False, enable_read_image_multimodal=not is_eval_mode(),
         enable_sys_operation=True, progressive_tool=ProgressiveToolSpec(enabled=False),
         auto_create_workspace=False, restrict_to_sandbox=True,
         context_engine_config=context_engine_config,
