@@ -422,6 +422,39 @@ test('my system plugin list hides ranking sorts and forwards the source filter',
   });
 });
 
+test('office suite cards follow the source filter instead of posing as builtin plugins', async () => {
+  await i18next.changeLanguage('zh');
+  const calls = resetState();
+  const props = {
+    ...marketProps(calls, 'plugin'),
+    officeSuites: {
+      office: { installed: false, problems: [], apps: { word: 'installed' } },
+      wps: { installed: true, problems: [], apps: {} },
+    },
+  };
+  const suiteCard = (host, title) =>
+    host.querySelector(`[data-testid="connector-market-card"][data-variant="${title}"]`);
+  const pickSource = async (host, value) => {
+    await act(async () => host.querySelector('[data-testid="marketplace-source-filter-plaza"]').click());
+    await act(async () => host.querySelector(
+      `[data-testid="marketplace-source-filter-plaza-option"][data-variant="${value}"]`,
+    ).click());
+  };
+
+  await render(MarketplacePage, props, async host => {
+    assert.ok(suiteCard(host, 'WorkSwarm for Office'));
+    assert.ok(suiteCard(host, 'WorkSwarm for WPS'));
+
+    await pickSource(host, 'builtin');
+    assert.equal(suiteCard(host, 'WorkSwarm for Office'), null);
+    assert.equal(suiteCard(host, 'WorkSwarm for WPS'), null);
+
+    await pickSource(host, 'installed');
+    assert.equal(suiteCard(host, 'WorkSwarm for Office'), null);
+    assert.ok(suiteCard(host, 'WorkSwarm for WPS'));
+  });
+});
+
 test('market list offers hot and download ranking sorts', async () => {
   await i18next.changeLanguage('zh');
   const calls = resetState();

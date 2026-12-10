@@ -227,27 +227,40 @@ export function CreatePluginPage({ onBack, onCreated, editId }: CreatePluginPage
     setFieldErrors({ id: false, name: false, description: false });
     setSubmitting(true);
     setSubmitError(null);
-    const ok = editId
-      ? await updatePlugin({
-          id: editId,
-          ...(id.trim() !== editId ? { new_id: id.trim() } : {}),
-          name: name.trim(),
-          description: description.trim(),
-          skills: skillIds,
-          mcps: mcpIds,
-        })
-      : await createPlugin({
-          id,
-          name,
-          description,
-          skills: skillIds,
-          mcps: mcpIds,
-        });
+    if (editId) {
+      const outcome = await updatePlugin({
+        id: editId,
+        ...(id.trim() !== editId ? { new_id: id.trim() } : {}),
+        name: name.trim(),
+        description: description.trim(),
+        skills: skillIds,
+        mcps: mcpIds,
+      });
+      setSubmitting(false);
+      if (outcome.status === 'updated') {
+        onCreated(id.trim());
+      } else {
+        // 新增的 connector 未连接/未认证时后端不落盘，单独提示；其余失败沿用通用文案。
+        setSubmitError(t(
+          outcome.code === 'PLUGIN_CONNECTOR_NOT_READY'
+            ? 'connectorMarket.plugin.connectorAuthIncomplete'
+            : 'connectorMarket.plugin.updateError',
+        ));
+      }
+      return;
+    }
+    const ok = await createPlugin({
+      id,
+      name,
+      description,
+      skills: skillIds,
+      mcps: mcpIds,
+    });
     setSubmitting(false);
     if (ok) {
-      onCreated(editId ? id.trim() : undefined);
+      onCreated(undefined);
     } else {
-      setSubmitError(t(editId ? 'connectorMarket.plugin.updateError' : 'connectorMarket.create.submitError'));
+      setSubmitError(t('connectorMarket.create.submitError'));
     }
   }
 

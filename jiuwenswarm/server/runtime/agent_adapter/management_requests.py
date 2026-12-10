@@ -911,6 +911,8 @@ class ManagementRequests:
             if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
                 if isinstance(exc, package_manager.PluginNotEditableError):
                     error_payload["code"] = "PLUGIN_NOT_EDITABLE"
+                elif isinstance(exc, package_manager.PluginConnectorNotReadyError):
+                    error_payload["code"] = "PLUGIN_CONNECTOR_NOT_READY"
                 elif isinstance(exc, KeyError):
                     error_payload["code"] = "PLUGIN_NOT_FOUND"
                 elif isinstance(exc, ValueError):
@@ -929,7 +931,7 @@ class ManagementRequests:
             # mirroring the mcp.* error envelope.
             if method == ReqMethod.PLUGIN_PACKAGES_UPDATE:
                 code = error_payload.get("code")
-                if code in {"PLUGIN_NOT_FOUND", "PLUGIN_NOT_EDITABLE"}:
+                if code in {"PLUGIN_NOT_FOUND", "PLUGIN_NOT_EDITABLE", "PLUGIN_CONNECTOR_NOT_READY"}:
                     error_payload["type"] = "update_failed"
                 elif code == "PLUGIN_BAD_REQUEST":
                     error_payload["type"] = "bad_request"

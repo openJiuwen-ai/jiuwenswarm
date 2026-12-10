@@ -211,3 +211,83 @@ def test_update_plugin_package_keeps_files_when_the_ledger_write_fails(
 
     assert (root / "mine").is_dir()
     assert not (root / "renamed").exists()
+
+
+def _seed_connector(name: str, state: str) -> None:
+    from jiuwenswarm.server.runtime.mcp.state_store import upsert_mcp_record
+
+    upsert_mcp_record(name, {"transport": "stdio", "command": "echo"}, state=state)
+
+
+def test_update_waits_for_an_added_connectors_authentication(
+    extension_workspace: Path,
+) -> None:
+    catalog.create_plugin_package(
+        {"id": "mine", "name": "N", "description": "D", "skills": [], "mcps": []}
+    )
+    pkg = extension_workspace / "plugins" / "plugin_packages" / "local" / "mine"
+    before = (pkg / "manifest.json").read_text(encoding="utf-8")
+    _seed_connector("amap", "disconnected")
+
+    with pytest.raises(catalog.PluginConnectorNotReadyError) as excinfo:
+        catalog.update_plugin_package({"id": "mine", "mcps": ["amap"]})
+
+    assert excinfo.value.pending_connectors == ["amap"]
+    # Nothing is written until the connector is connected.
+    assert (pkg / "manifest.json").read_text(encoding="utf-8") == before
+
+
+def test_update_saves_an_added_connector_once_connected(
+    extension_workspace: Path,
+) -> None:
+    catalog.create_plugin_package(
+        {"id": "mine", "name": "N", "description": "D", "skills": [], "mcps": []}
+    )
+    pkg = extension_workspace / "plugins" / "plugin_packages" / "local" / "mine"
+    _seed_connector("amap", "connected")
+
+    result = catalog.update_plugin_package({"id": "mine", "mcps": ["amap"]})
+
+    assert result["type"] == "updated"
+    manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["mcps"] == [{"connector": "amap"}]
+
+
+def test_update_keeps_an_offline_binding_editable(
+    extension_workspace: Path,
+) -> None:
+    catalog.create_plugin_package(
+        {"id": "mine", "name": "N", "description": "D", "skills": [], "mcps": ["amap"]}
+    )
+    pkg = extension_workspace / "plugins" / "plugin_packages" / "local" / "mine"
+    _seed_connector("amap", "disconnected")
+
+    result = catalog.update_plugin_package(
+        {"id": "mine", "name": "New", "mcps": ["amap"]}
+    )
+
+    assert result["item"]["id"] == "mine"
+    manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["mcps"] == [{"connector": "amap"}]
+    assert manifest["display_name"] == {"zh": "New", "en": "New"}
+
+
+def test_update_removing_a_connector_only_drops_the_reference(
+    extension_workspace: Path,
+) -> None:
+    catalog.create_plugin_package(
+        {"id": "mine", "name": "N", "description": "D", "skills": [], "mcps": ["amap"]}
+    )
+    pkg = extension_workspace / "plugins" / "plugin_packages" / "local" / "mine"
+    _seed_connector("amap", "connected")
+    from jiuwenswarm.server.runtime.mcp import state_store
+
+    record_before = state_store.get_mcp_record("amap")
+
+    result = catalog.update_plugin_package({"id": "mine", "mcps": []})
+
+    assert result["type"] == "updated"
+    manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert "mcps" not in manifest
+    # The connector and its credentials stay managed from the connector page.
+    assert state_store.get_mcp_record("amap") == record_before

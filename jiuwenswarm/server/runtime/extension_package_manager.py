@@ -4884,6 +4884,18 @@ class PluginNotEditableError(ValueError):
     """Raised when a plugin package is not a user-editable local package."""
 
 
+class PluginConnectorNotReadyError(RuntimeError):
+    """Raised when connectors added by an edit are not connected yet.
+
+    Nothing has been written when this is raised; the caller reports the
+    failure and the user connects them from the connector picker first.
+    """
+
+    def __init__(self, pending_connectors: list[str]) -> None:
+        self.pending_connectors = list(pending_connectors)
+        super().__init__(f"connector not connected: {', '.join(pending_connectors)}")
+
+
 def _normalized_display_names(value: Any) -> set[str]:
     if isinstance(value, dict):
         return {
@@ -5018,6 +5030,18 @@ def update_plugin_package(params: dict) -> dict[str, Any]:
         for mcp_name in mcp_names:
             if not _connector_installed(mcp_name):
                 raise ValueError(f"connector is not installed: {mcp_name}")
+        # A newly added connector must finish its authentication before the edit is
+        # saved; bindings that were already there stay editable while offline. The
+        # connectors themselves (records, credentials) are never touched here, so
+        # removing one only drops the reference in this package's manifest.
+        bound = {
+            str(spec.get("connector", "")).strip()
+            for spec in manifest.get("mcps") or []
+            if isinstance(spec, dict) and isinstance(spec.get("connector"), str)
+        }
+        pending = unready_connectors([n for n in mcp_names if n not in bound])
+        if pending:
+            raise PluginConnectorNotReadyError(pending)
     if has_skills:
         raw_skills = params.get("skills")
         if not isinstance(raw_skills, list):
