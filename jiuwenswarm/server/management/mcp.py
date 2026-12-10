@@ -20,6 +20,7 @@ from e2a.wire_codec import encode_agent_response_for_wire
 from jiuwenswarm.server.ws_send import send_wire_payload
 from jiuwenswarm.common.schema.agent import AgentRequest
 from jiuwenswarm.common.schema.agent import AgentResponse
+from jiuwenswarm.common.config import coerce_config_bool
 from jiuwenswarm.common.config import get_config
 from jiuwenswarm.common.config import get_config_yaml_mcp_servers
 from jiuwenswarm.common.config import get_mcp_server_config
@@ -246,7 +247,7 @@ class McpManagement:
             raise ValueError("transport must be one of stdio|sse|http")
         payload: dict[str, Any] = {
             "name": name,
-            "enabled": bool(merged.get("enabled", True)),
+            "enabled": coerce_config_bool(merged.get("enabled", True), True),
             "transport": transport,
         }
         if transport == "stdio":
@@ -1992,7 +1993,9 @@ class McpManagement:
                 )
                 return _ok({"record": record})
             if action == "state_set_enabled":
-                state_store.set_mcp_enabled(name, enabled=bool(params.get("enabled")))
+                state_store.set_mcp_enabled(
+                    name, enabled=coerce_config_bool(params.get("enabled"), False)
+                )
                 return _ok({})
             if action == "state_remove":
                 return _ok({"record": state_store.remove_mcp_record(name)})

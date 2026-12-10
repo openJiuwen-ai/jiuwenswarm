@@ -60,6 +60,40 @@ def test_add_string_false_enabled_stays_disabled(tmp_path: Path) -> None:
         assert ss.get_mcp_record("string-false")["enabled"] is False
 
 
+def test_handler_payload_normalization_keeps_string_false(tmp_path: Path) -> None:
+    """The command.mcp main path must not pre-flip ``"false"`` to True."""
+    from jiuwenswarm.server.handlers import mcp as mcp_handlers
+
+    payload = mcp_handlers._normalize_mcp_payload({
+        "name": "handler-false",
+        "transport": "sse",
+        "url": "http://x/sse",
+        "enabled": "false",
+    })
+    assert payload["enabled"] is False
+
+    with (
+        patch("jiuwenswarm.server.runtime.mcp.state_store.get_workspace_dir", return_value=tmp_path),
+        patch("jiuwenswarm.common.config.CONFIG_YAML_PATH", tmp_path / "config.yaml"),
+    ):
+        cfg.dump_yaml_round_trip(tmp_path / "config.yaml", {"mcp": {"servers": []}})
+        entry, _ = cfg.upsert_mcp_server(payload)
+        assert entry["enabled"] is False
+        assert ss.get_mcp_record("handler-false")["enabled"] is False
+
+
+def test_management_payload_normalization_keeps_string_false() -> None:
+    from jiuwenswarm.server.management.mcp import McpManagement
+
+    payload = McpManagement._normalize_mcp_payload({
+        "name": "management-false",
+        "transport": "sse",
+        "url": "http://x/sse",
+        "enabled": "false",
+    })
+    assert payload["enabled"] is False
+
+
 def test_add_existing_in_config_yaml_updates_in_place(tmp_path: Path) -> None:
     """A name already in config.yaml (legacy stock) is updated in place — it
     does NOT migrate to state.json. The source stays where the user put it."""

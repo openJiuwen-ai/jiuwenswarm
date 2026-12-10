@@ -12,6 +12,8 @@ modules:
   - jiuwenswarm/agents/harness/common/memory
   - jiuwenswarm/agents/harness/team
   - jiuwenswarm/server/runtime/agent_adapter
+  - jiuwenswarm/server/handlers
+  - jiuwenswarm/server/management
 files:
   - jiuwenswarm/common/config.py
   - jiuwenswarm/common/config_panel/models_handlers.py
@@ -21,6 +23,8 @@ files:
   - jiuwenswarm/agents/harness/common/memory/external_memory_builder.py
   - jiuwenswarm/agents/harness/team/team_manager.py
   - jiuwenswarm/server/runtime/agent_adapter/team_helpers.py
+  - jiuwenswarm/server/handlers/mcp.py
+  - jiuwenswarm/server/management/mcp.py
   - tests/unit_tests/common/test_config_string_boolean_boundaries.py
   - tests/unit_tests/agentserver/mcp/test_mcp_dual_source_routing.py
   - tests/unit_tests/agentserver/memory/test_external_memory_builder.py
@@ -54,7 +58,7 @@ files:
 
 - 所有列出入口改用 `coerce_config_bool(value, default)`，`default` 保持该配置项原有缺省值；
 - `None` 继续使用默认值；真实 `bool`、`int`、`float` 行为不变；未知字符串不再按真值规则静默转换为真；
-- MCP `enabled` 区分“键缺失”（默认 `True`）与“键存在但为 null/字符串”（按解析结果），保持原有缺失语义；
+- MCP `enabled` 区分“键缺失”（默认 `True`）与“键存在但为 null/字符串”（按解析结果），保持原有缺失语义；`command.mcp` add/update 的 `_normalize_mcp_payload` 在进入 `upsert_mcp_server` 前也会归一 `enabled`，Web 与 management 两条主链路的归一同样改用 `coerce_config_bool`，否则字符串会在 handler 层先被反转；
 - `verify_ssl` 的保存路径与 Web/TUI“测试连接”路径使用同一解析函数，两侧结果一致；
 - team swarmflow 在 `_resolve_session_swarmflow_config` 收敛 request params、persisted metadata 和 config.yaml 三个来源，避免上游先把 `"false"` 转成 `True`，`team_manager` 再解析已无意义；`_persist_swarmflow_gate_snapshot` 的持久化镜像与 TUI 配置回显也使用同一解析，避免面板显示与生效值不一致；
 - dreaming 的环境变量与 YAML 值共用同一词汇表（`"on"` / `"off"` 不再出现 env 与 YAML 结果不一致）。
@@ -72,7 +76,7 @@ tests/unit_tests/common/test_config_string_boolean_boundaries.py
 tests/unit_tests/agentserver/mcp/test_mcp_dual_source_routing.py
 tests/unit_tests/agentserver/memory/test_external_memory_builder.py
 tests/unit_tests/agentserver/test_session_swarmflow_config.py
-81 passed
+84 passed
 
 tests/unit_tests/test_config.py
 tests/unit_tests/common/test_hooks_config.py
@@ -85,6 +89,7 @@ tests/unit_tests/common/test_config_string_boolean_boundaries.py -k "coerce or s
 - `"false"` / `"0"` / `"no"` / `"off"` / `""` 与 `"true"` / `"1"` / `"yes"` / `"on"` 在 subagent runtime、`verify_ssl`、sandbox token、hooks、dreaming、MCP、swarmflow 各入口的解析结果；
 - `verify_ssl` 扁平 payload 保存路径与 Web/TUI 测试连接入口；
 - MCP 字符串 `enabled: "false"` 写入 state.json 后保持禁用；
+- `command.mcp` 与 management 的 `_normalize_mcp_payload` 不再把字符串 `"false"` 预先反转为 `True`；
 - swarmflow 的 config.yaml、request params、persisted metadata 三个来源均不被字符串反转；
 - swarmflow 持久化镜像与 TUI 回显在 `"false"` 下保持关闭。
 
