@@ -467,13 +467,16 @@ function buildCellData(workbook: Workbook, cell: Cell, palette: string[], regist
   };
 }
 
+// ExcelJS decodes Excel serial dates in UTC; SSF interprets Date objects in local time.
+function excelDateSerial(value: Date, date1904: boolean): number {
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+  return (value.getTime() - epoch) / 86_400_000;
+}
+
 function formatCellValue(value: unknown, numberFormat: string | undefined, date1904: boolean): string {
   if (value === null || value === undefined) return '';
   if (value instanceof Date) {
-    // ExcelJS decodes serials to UTC-based dates, but SSF interprets Date inputs in local time.
-    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-    const serial = (value.getTime() - epoch) / 86_400_000;
-    return SSF.format(numberFormat || 'm/d/yy', serial, { date1904 });
+    return SSF.format(numberFormat || 'm/d/yy', excelDateSerial(value, date1904), { date1904 });
   }
   if (typeof value === 'number') return SSF.format(numberFormat || 'General', value, { date1904 });
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
@@ -837,6 +840,7 @@ async function parseChart(archive: JSZip, path: string, workbook?: Workbook): Pr
   const series: ParsedChartSeries[] = [];
   let activeSeries: ParsedChartSeries | undefined;
   let chartType: SpreadsheetChart['type'] = 'line';
+  let scatterStyle = 'marker';
   let title = '';
   let categoryAxisTitle = '';
   let valueAxisTitle = '';
@@ -848,12 +852,26 @@ async function parseChart(archive: JSZip, path: string, workbook?: Workbook): Pr
     stack.push(tag.local);
     if (tag.local === 'lineChart') chartType = 'line';
     if (tag.local === 'scatterChart') chartType = 'scatter';
+    if (tag.local === 'scatterStyle') scatterStyle = xmlAttribute(tag, 'val') || 'marker';
     if (tag.local === 'pieChart' || tag.local === 'doughnutChart') chartType = 'pie';
     if (tag.local === 'barChart') chartType = xmlAttribute(tag, 'barDir') === 'bar' ? 'bar' : 'column';
     if (tag.local === 'barDir') chartType = xmlAttribute(tag, 'val') === 'bar' ? 'bar' : 'column';
     if (tag.local === 'ser') {
       activeSeries = { categories: [], values: [] };
+      if (stack.includes('scatterChart')) {
+        activeSeries.scatterLine = ['line', 'lineMarker', 'smooth', 'smoothMarker'].includes(scatterStyle);
+        activeSeries.scatterMarkers = ['marker', 'lineMarker', 'smoothMarker'].includes(scatterStyle);
+      }
       series.push(activeSeries);
+    }
+    if (activeSeries?.scatterLine !== undefined) {
+      if (stack.at(-2) === 'ln' && stack.at(-3) === 'spPr' && stack.at(-4) === 'ser') {
+        if (tag.local === 'noFill') activeSeries.scatterLine = false;
+        if (tag.local === 'solidFill' || tag.local === 'gradFill' || tag.local === 'pattFill') activeSeries.scatterLine = true;
+      }
+      if (tag.local === 'symbol' && stack.at(-2) === 'marker' && stack.at(-3) === 'ser') {
+        activeSeries.scatterMarkers = xmlAttribute(tag, 'val') !== 'none';
+      }
     }
     if (tag.local === 'pt') pointIndex = Number(xmlAttribute(tag, 'idx')) || 0;
     if (tag.local === 'legendPos') {
@@ -864,10 +882,10 @@ async function parseChart(archive: JSZip, path: string, workbook?: Workbook): Pr
       const value = xmlAttribute(tag, 'val');
       if (value && /^[0-9a-f]{6}$/i.test(value)) activeSeries.color = `#${applyTint(value, 0)}`;
     }
-    if (tag.local === 't' || tag.local === 'v' || tag.local === 'f') text = '';
+    if (tag.local === 't' || tag.local === 'v' || tag.local === 'f' || tag.local === 'formatCode') text = '';
   });
   parser.on('text', value => {
-    if (stack.at(-1) === 't' || stack.at(-1) === 'v' || stack.at(-1) === 'f') text += value;
+    if (['t', 'v', 'f', 'formatCode'].includes(stack.at(-1) ?? '')) text += value;
   });
   parser.on('closetag', tag => {
     if (!activeSeries && tag.local !== 't' && tag.local !== 'v') {
@@ -890,6 +908,9 @@ async function parseChart(archive: JSZip, path: string, workbook?: Workbook): Pr
           if (Number.isFinite(numeric)) activeSeries.values[pointIndex] = numeric;
         }
       }
+    }
+    if (tag.local === 'formatCode' && activeSeries && stack.includes('xVal') && SSF.is_date(text.trim())) {
+      activeSeries.scatterXDateFormat = { format: text.trim(), date1904: Boolean(workbook?.properties.date1904) };
     }
     if (tag.local === 'f' && activeSeries) {
       const reference = text.trim();
@@ -918,15 +939,29 @@ async function parseChart(archive: JSZip, path: string, workbook?: Workbook): Pr
 
 function hydrateChartSeries(series: ParsedChartSeries, workbook: Workbook): void {
   if (!series.name && series.nameReference) series.name = resolveChartRange(series.nameReference, workbook).map(String).join('');
-  if (series.categories.length === 0 && series.categoryReference) series.categories = resolveChartRange(series.categoryReference, workbook).map(String);
+  const scatter = series.scatterLine !== undefined;
+  if (series.categories.length === 0 && series.categoryReference) {
+    series.categories = resolveChartRange(series.categoryReference, workbook, scatter, scatter ? series : undefined).map(String);
+  }
   if (series.values.length === 0 && series.valueReference) {
-    series.values = resolveChartRange(series.valueReference, workbook)
-      .map(value => Number(value))
-      .filter(value => Number.isFinite(value));
+    const cells = resolveChartRange(series.valueReference, workbook, scatter);
+    cells.forEach((cell, index) => {
+      const value = Number(cell);
+      if (Number.isFinite(value) && (!scatter || cell !== '')) {
+        // Leave gaps at missing Y cells so later values still pair with the X from their own row.
+        if (scatter) series.values[index] = value;
+        else series.values.push(value);
+      }
+    });
   }
 }
 
-function resolveChartRange(reference: string, workbook: Workbook): Array<string | number> {
+function resolveChartRange(
+  reference: string,
+  workbook: Workbook,
+  scatter = false,
+  xSeries?: ParsedChartSeries,
+): Array<string | number> {
   const match = /^(?:'((?:[^']|'')+)'|([^'!]+))!\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/i.exec(reference.trim());
   if (!match) return [];
   const sheetName = (match[1] ?? match[2]).replace(/''/g, "'");
@@ -938,8 +973,21 @@ function resolveChartRange(reference: string, workbook: Workbook): Array<string 
   for (let row = start.row; row <= end.row; row += 1) {
     for (let column = start.column; column <= end.column; column += 1) {
       const cell = worksheet.getCell(row, column);
-      const value = chartCellValue(cell.value);
+      const raw = cell.value;
+      const evaluated = isFormulaValue(raw) ? raw.result : raw;
+      let value: string | number | undefined;
+      if (scatter && evaluated instanceof Date) {
+        const date1904 = Boolean(workbook.properties.date1904);
+        if (xSeries && !xSeries.scatterXDateFormat) {
+          const format = cell.numFmt && SSF.is_date(cell.numFmt) ? cell.numFmt : 'yyyy-mm-dd';
+          xSeries.scatterXDateFormat = { format, date1904 };
+        }
+        value = excelDateSerial(evaluated, date1904);
+      } else {
+        value = chartCellValue(raw);
+      }
       if (typeof value === 'number' || typeof value === 'string') values.push(value);
+      else if (scatter) values.push('');
     }
   }
   return values;
